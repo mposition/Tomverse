@@ -46,7 +46,7 @@ test("Code saves its execution preference and only sends requests through the sh
     await modelMenu.click();
     await expect(model.locator('option[value="image-only"]')).toHaveCount(0);
     await model.selectOption("fake-coder");
-    await expect(page.getByText("Connect Codex to use this model.")).toBeVisible();
+    await expect(page.getByText("Codex · Commercial integration approval required")).toBeVisible();
     await expect(send).toBeDisabled();
     await assert.rejects(page.evaluate(() => window.desktop.start({ prompt: "Bypass UI", model: "fake-coder", mode: "ask", effort: "default",
       executionMode: "tomverse_api" })), /execution route is unavailable/);

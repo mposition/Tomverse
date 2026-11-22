@@ -32,6 +32,11 @@ export type SavedCliPath = { path: string } & (
 );
 export type CliPaths = Partial<Record<CliProvider, SavedCliPath>>;
 
+export type CliBillingSource = "provider_subscription" | "provider_api" | "unknown";
+export type CliAccount =
+  | { status: "signedIn"; billingSource: CliBillingSource }
+  | { status: "signInRequired" | "signInExpired" | "accountUnknown"; billingSource: "unknown" };
+
 export const codeProviders = {
   ...providerClis,
   cohere: null,
@@ -47,7 +52,7 @@ export const codeProviders = {
 
 export const tomverseApiExecution = { executionMode: "tomverse_api", billingSource: "tomverse_credits" } as const;
 
-type CodeRoute = typeof tomverseApiExecution | { executionMode: "provider_cli"; cli: string } | { executionMode: null };
+type CodeRoute = typeof tomverseApiExecution | { executionMode: "provider_cli"; provider: CliProvider; cli: string } | { executionMode: null };
 
 // Registration describes vendor support. The API catalog supplies eligibility;
 // provider CLI readiness will come from the connected adapter's own catalog.
@@ -56,5 +61,5 @@ export function codeRouteFor(preference: CodeExecutionMode, model: { id: string;
   if (preference === "tomverse_api") return tomverseApiExecution;
   if (model.id === "smart-adaptive" || !Object.hasOwn(codeProviders, model.provider)) return { executionMode: null };
   const cli = codeProviders[model.provider as keyof typeof codeProviders];
-  return cli === null ? tomverseApiExecution : { executionMode: "provider_cli", cli };
+  return cli === null ? tomverseApiExecution : { executionMode: "provider_cli", provider: model.provider as CliProvider, cli };
 }

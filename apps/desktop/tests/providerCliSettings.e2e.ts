@@ -40,6 +40,17 @@ test("Development CLIs check typed and selected paths and persist the requested 
     await expect(page.getByText("DeepSeek Harness · Preview")).toBeVisible();
     await expect(page.getByText("Cursor")).toHaveCount(0);
     await page.getByRole("button", { name: "Codex · Set path" }).click();
+    await expect(page.getByText("Commercial integration approval required")).toBeVisible();
+    await expect(page.getByText("Unknown", { exact: true })).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => window.desktop.checkCliAccount("openai")),
+      { status: "accountUnknown", billingSource: "unknown" });
+    await app.evaluate(({ shell }) => {
+      const check = globalThis as typeof globalThis & { cliAuthGuide?: string };
+      shell.openExternal = async (url) => { check.cliAuthGuide = url; };
+    });
+    await page.getByRole("button", { name: "Official sign-in guide" }).click();
+    await expect.poll(() => app!.evaluate(() => (globalThis as typeof globalThis & { cliAuthGuide?: string }).cliAuthGuide))
+      .toBe("https://developers.openai.com/codex/auth");
     const path = page.getByLabel("Executable file location");
     const browse = page.getByRole("button", { name: "Browse", exact: true });
     const save = page.getByRole("button", { name: "Check and save", exact: true });

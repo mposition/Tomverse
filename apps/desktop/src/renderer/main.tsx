@@ -8,6 +8,7 @@ import "@tomverse/ui-tokens/tokens.css";
 import logo from "../../../../public/tomverse-logo.png";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
 import { desktopChatCopy } from "../../../../locales/desktopChat";
+import { desktopCliAccountCopy } from "../../../../locales/desktopCliAccount";
 import { desktopCodeExecutionCopy } from "../../../../locales/desktopCodeExecution";
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
 import { desktopFilesCopy } from "../../../../locales/desktopFiles";
@@ -520,7 +521,8 @@ function Desktop() {
           {historyDraft && !busy && <p className="notice">{copy.newHistoryRequest}</p>}
           {!busy && selectedModel && <p className="notice" role="status">
             {codeRoute.executionMode === "tomverse_api" ? "Tomverse API" : codeRoute.executionMode === "provider_cli"
-              ? executionCopy.cliUnavailable.replace("{cli}", () => codeRoute.cli) : executionCopy.apiRequired}
+              ? codeRoute.provider === "openai" ? `${codeRoute.cli} · ${desktopCliAccountCopy[language].codexApproval}`
+                : executionCopy.cliUnavailable.replace("{cli}", () => codeRoute.cli) : executionCopy.apiRequired}
           </p>}
           <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
             {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
@@ -603,7 +605,8 @@ function Desktop() {
           attachments={reviewAttachments} online={online}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
         {surface === "settings" ? cliSettings && snapshot
-          ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} provider={cliSettings === "list" ? undefined : cliSettings} goTo={setCliSettings} />
+          ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} provider={cliSettings === "list" ? undefined : cliSettings}
+            goTo={setCliSettings} authFixture={snapshot.cliAuthFixture} />
           : <section className="settings">
           <section className="execution-settings">
             <h2>{executionCopy.heading}</h2>

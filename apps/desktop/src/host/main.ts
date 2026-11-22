@@ -15,6 +15,7 @@ import { cliFilePath, cliPathInput, cliProvider, cliProviders, codeExecutionMode
   type CliPaths, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath } from "./provider-cli-path";
+import { probeIsolatedClaudeAccount, unknownCliAccount } from "./claude-account";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
@@ -77,6 +78,7 @@ const accountWeb = {
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
+declare const DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: boolean;
 const assetTypes: Record<string, string> = { ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const fixtureSchema = z.object({
   root: z.string().min(1), profile: z.string().min(1),
@@ -127,6 +129,7 @@ let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
 let configuringCli = false;
+let cliAccountProbe: AbortController | undefined;
 let projectRoot: ProjectRoot | null = null;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
@@ -152,6 +155,7 @@ const state: Snapshot = {
   codeNotifications: { available: false, enabled: false },
   codeExecutionPreference: "tomverse_api",
   cliPaths: {},
+  cliAuthFixture: !app.isPackaged && DESKTOP_CLI_AUTH_FIXTURE_ALLOWED,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
@@ -290,7 +294,8 @@ async function saveCliPath({ provider, path }: z.infer<typeof cliPathInput>) {
   if (configuringCli || closing) throw new Error("The CLI settings are busy.");
   configuringCli = true;
   try {
-    const result = await inspectCliPath(provider, path);
+    const inspection = await inspectCliPath(provider, path);
+    const result = inspection.status === "pathVerified" ? { status: inspection.status, version: inspection.version } : inspection;
     if (closing) return { status: "checkFailed" } as const;
     if (result.status === "pathVerified" || result.status === "versionUnverified") {
       writeCliPaths({ ...state.cliPaths, [provider]: { path, ...result } });
@@ -310,6 +315,33 @@ function removeCliPath(provider: CliProvider) {
   const paths = { ...state.cliPaths };
   delete paths[provider];
   writeCliPaths(paths);
+}
+
+async function checkCliAccount(provider: CliProvider) {
+  if (app.isPackaged || provider !== "anthropic" || configuringCli || closing) return unknownCliAccount;
+  const saved = state.cliPaths[provider];
+  if (!saved || saved.status !== "pathVerified") return unknownCliAccount;
+  const controller = new AbortController();
+  cliAccountProbe = controller;
+  configuringCli = true;
+  try {
+    const inspection = await inspectCliPath(provider, saved.path);
+    if (controller.signal.aborted || closing) return unknownCliAccount;
+    if (inspection.status !== "pathVerified" || inspection.version !== saved.version) {
+      state.cliPaths = { ...state.cliPaths, [provider]: { path: saved.path, status: "checkRequired" } };
+      broadcast();
+      return unknownCliAccount;
+    }
+    return await probeIsolatedClaudeAccount(inspection.executable, controller.signal);
+  } finally {
+    configuringCli = false;
+    cliAccountProbe = undefined;
+  }
+}
+
+async function openCliAuthGuide(provider: CliProvider) {
+  if (provider === "openai") await shell.openExternal("https://developers.openai.com/codex/auth");
+  if (provider === "anthropic") await shell.openExternal("https://code.claude.com/docs/en/authentication");
 }
 
 function loadCodeNotifications() {
@@ -1525,6 +1557,9 @@ function registerIpc() {
   main("desktop:choose-cli-path", chooseCliPath);
   main("desktop:save-cli-path", (value) => saveCliPath(cliPathInput.parse(value)));
   main("desktop:remove-cli-path", (value) => removeCliPath(cliProvider.parse(value)));
+  const readCliAccount = DESKTOP_CLI_AUTH_FIXTURE_ALLOWED ? checkCliAccount : () => unknownCliAccount;
+  main("desktop:check-cli-account", (value) => readCliAccount(cliProvider.parse(value)));
+  main("desktop:open-cli-auth-guide", (value) => openCliAuthGuide(cliProvider.parse(value)));
   main("desktop:choose-root", chooseRoot);
   main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));
   main("desktop:remove-handoff", (value) => removeWorkspaceHandoff(z.uuid().parse(value)));
@@ -1774,6 +1809,7 @@ else {
     }
   });
   app.on("will-quit", () => {
+    cliAccountProbe?.abort();
     loginAttempt?.abort();
     linkAttempt?.abort();
     renewal?.controller.abort();

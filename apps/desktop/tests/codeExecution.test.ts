@@ -14,6 +14,6 @@ test("Code classifies the approved CLI providers without treating registered pro
   assert.deepEqual(codeRouteFor("provider_cli", { id: "smart-adaptive", provider: "tomverse" }), { executionMode: null });
   assert.deepEqual(codeRouteFor("provider_cli", { id: "unexpected", provider: "constructor" }), { executionMode: null });
   assert.equal(codeRouteFor("tomverse_api", { id: "openai-model", provider: "openai" }), tomverseApiExecution);
-  assert.deepEqual(codeRouteFor("provider_cli", { id: "openai-model", provider: "openai" }), { executionMode: "provider_cli", cli: "Codex" });
+  assert.deepEqual(codeRouteFor("provider_cli", { id: "openai-model", provider: "openai" }), { executionMode: "provider_cli", provider: "openai", cli: "Codex" });
   assert.equal(codeRouteFor("provider_cli", { id: "groq-model", provider: "groq" }), tomverseApiExecution);
 });

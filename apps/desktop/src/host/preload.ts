@@ -17,6 +17,8 @@ if (trustedWindow) {
     chooseCliPath: () => ipcRenderer.invoke("desktop:choose-cli-path"),
     saveCliPath: (input: Parameters<DesktopApi["saveCliPath"]>[0]) => ipcRenderer.invoke("desktop:save-cli-path", input),
     removeCliPath: (provider: Parameters<DesktopApi["removeCliPath"]>[0]) => ipcRenderer.invoke("desktop:remove-cli-path", provider),
+    checkCliAccount: (provider: Parameters<DesktopApi["checkCliAccount"]>[0]) => ipcRenderer.invoke("desktop:check-cli-account", provider),
+    openCliAuthGuide: (provider: Parameters<DesktopApi["openCliAuthGuide"]>[0]) => ipcRenderer.invoke("desktop:open-cli-auth-guide", provider),
     subscribe(listener: (snapshot: Snapshot) => void) {
       const onState = (_event: Electron.IpcRendererEvent, snapshot: Snapshot) => listener(snapshot);
       ipcRenderer.on("desktop:changed", onState);

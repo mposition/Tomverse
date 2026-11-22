@@ -67,6 +67,7 @@ export function inspectAppArchive(archive) {
   assert.equal(manifest.main, "dist/host/main.cjs");
   const main = extractFile(archive, join("dist", "host", "main.cjs"));
   assert.equal(main.includes("--desktop-fixture"), false, "The packaged app contains the development fixture launcher.");
+  assert.equal(main.includes("tomverse-claude-account-"), false, "The packaged app contains the isolated CLI authentication launcher.");
   return { manifest, entries: entries.length };
 }
 
