@@ -11,6 +11,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
+import { codeExecutionMode, codeRouteFor, tomverseApiExecution, type CodeExecutionMode } from "../code-execution";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
@@ -145,12 +146,14 @@ const state: Snapshot = {
   root: null, project: null, draftNamespace: null, handoff: null, models: [], task: null, history: [], moreHistory: false, busy: false,
   localFixture: fixture !== null, version: app.getVersion(), language: null, update: { stage: "unavailable" },
   codeNotifications: { available: false, enabled: false },
+  codeExecutionPreference: "tomverse_api",
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
 };
 const updates = () => configureUpdates(() => state.busy || !!pendingMutation || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
 const codeNotificationsPath = () => join(app.getPath("userData"), "code-notifications.txt");
+const codeExecutionPreferencePath = () => join(app.getPath("userData"), "code-execution-preference.txt");
 const languagePath = () => join(app.getPath("userData"), "language.txt");
 const nativeCopy = () => desktopNativeCopy[state.language ?? "en"];
 const windowBoundsPath = () => join(app.getPath("userData"), "window-bounds.json");
@@ -223,6 +226,20 @@ function setLanguage(language: Language) {
   if (state.language === language) return;
   writeFileAtomic(languagePath(), language);
   state.language = language;
+  broadcast();
+}
+
+function loadCodeExecutionPreference() {
+  try {
+    const result = codeExecutionMode.safeParse(readFileSync(codeExecutionPreferencePath(), "utf8"));
+    if (result.success) state.codeExecutionPreference = result.data;
+  } catch { /* A new profile uses the existing Tomverse API route. */ }
+}
+
+function setCodeExecutionPreference(mode: CodeExecutionMode) {
+  if (state.codeExecutionPreference === mode) return;
+  writeFileAtomic(codeExecutionPreferencePath(), mode);
+  state.codeExecutionPreference = mode;
   broadcast();
 }
 
@@ -668,6 +685,7 @@ function loadHistory(id: string) {
   state.task = {
     id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task", key),
     status, entries, model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: status === "unknown", savedLocally: true,
+    execution: tomverseApiExecution,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
     transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),
   };
@@ -1434,6 +1452,7 @@ function registerIpc() {
   });
   main("desktop:state", () => ({ ...state, handoff: currentHandoff() }));
   main("desktop:language", (value) => setLanguage(z.enum(SUPPORTED_LANGUAGES).parse(value)));
+  main("desktop:code-execution-preference", (value) => setCodeExecutionPreference(codeExecutionMode.parse(value)));
   main("desktop:choose-root", chooseRoot);
   main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));
   main("desktop:remove-handoff", (value) => removeWorkspaceHandoff(z.uuid().parse(value)));
@@ -1446,15 +1465,20 @@ function registerIpc() {
     broadcast();
   });
   main("desktop:start", (value) => {
-    const { handoffId, ...draft } = startInput.parse(value);
+    const { handoffId, executionMode, ...draft } = startInput.parse(value);
     if (recoveryCheckPending()) throw new Error("Wait for the recovery check to finish.");
     const connection = codeConnection();
     const project = projectRoot;
     const scope = currentHistoryScope();
+    const model = state.models.find((candidate) => candidate.id === draft.model);
+    const preference = state.codeExecutionPreference;
     if (!worker || !connection || !project || !scope || state.busy || pendingMutation || signingOut || linkAttempt || suspended || closing ||
-        state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === draft.model)) {
+        state.update.stage === "installing" || choosing || !model) {
       throw new Error("Choose an available project and Code connection first.");
     }
+    const route = codeRouteFor(preference, model);
+    if (route.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
+    if (executionMode && executionMode !== route.executionMode) throw new Error("The Code execution route changed. Check the selected route and try again.");
     assertProjectRoot(project);
     const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
     const references = (input.referenceIds ?? []).map((referenceId) => {
@@ -1468,8 +1492,8 @@ function registerIpc() {
     const prompt = cleanText(input.prompt, connection.key);
     discardTransientTask(state.task);
     state.task = { id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
-      changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
-    send({ type: "start", runId: id, project, scope, protectedRoot: app.getPath("userData"), connection, input, references });
+      execution: route, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
+    send({ type: "start", runId: id, project, scope, protectedRoot: app.getPath("userData"), connection, input, references, preference });
     if (handoffId) removeWorkspaceHandoff(handoffId);
     codeReferences.clear();
     broadcast();
@@ -1714,6 +1738,7 @@ else {
     session.defaultSession.setPermissionCheckHandler(() => false);
     session.defaultSession.on("will-download", (event) => event.preventDefault());
     loadLanguage();
+    loadCodeExecutionPreference();
     loadCodeNotifications();
     powerMonitor.on("suspend", () => {
       suspended = true;

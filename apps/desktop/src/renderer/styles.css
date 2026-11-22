@@ -91,6 +91,12 @@ pre, code { font-family: var(--font-code); }
 .welcome p, .settings p { margin-block: 20px; color: var(--muted); }
 .desktop-language { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 20px; }
 .desktop-language select { min-height: 36px; max-width: 100%; padding-inline: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.execution-settings { max-width: 760px; margin-bottom: 24px; }
+.execution-settings h2 { font-size: 28px; line-height: 1.5; }
+.execution-settings > p { margin-block: 8px 16px; }
+.execution-setting-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-block: 20px; border-bottom: 1px solid var(--line); }
+.execution-setting-row small { display: block; margin-top: 4px; color: var(--muted); }
+.execution-setting-row select { min-height: 36px; padding-inline: 10px; border-radius: 8px; background: var(--raised); }
 .chat-content { width: min(100%, 896px); padding-top: 68px; }
 .chat-composer-slot { width: min(100%, 896px); padding-bottom: clamp(14px, 5vh, 52px); }
 .chat-composer { min-height: 154px; }

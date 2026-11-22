@@ -8,6 +8,7 @@ import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contra
 import type { WorkspaceReference } from "../../tomverse-cli/src/runtime";
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
+import { codeExecutionMode, type CodeExecutionMode, type tomverseApiExecution } from "./code-execution";
 
 type DesktopDetail = keyof typeof desktopNativeCopy.en;
 
@@ -21,6 +22,7 @@ export const startInput = z.object({
   mode: z.enum(["ask", "agent", "plan"]),
   model: z.string().min(1).max(240),
   effort: z.enum(["default", "low", "high"]),
+  executionMode: codeExecutionMode.optional(),
   saveHistory: z.boolean().optional(),
   handoffId: z.uuid().optional(),
   referenceIds: z.array(z.uuid()).max(MAX_CODE_REFERENCES).refine((items) => new Set(items).size === items.length).optional(),
@@ -45,7 +47,7 @@ export type WorkspaceHandoff = { id: string; target: WorkspaceHandoffInput["targ
 export type Decision = z.infer<typeof decisions>;
 export type WebDestination = z.infer<typeof webDestination>;
 export type AccountWebDestination = z.infer<typeof accountWebDestination>;
-export type Model = { id: string; name: string; efforts: Array<"low" | "high"> };
+export type Model = { id: string; name: string; provider: string; efforts: Array<"low" | "high"> };
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 export type Entry = { role: "user" | "assistant"; text: string } | CodeEventEntry;
@@ -85,6 +87,7 @@ export type Task = {
   effort?: StartInput["effort"];
   actual?: StartInput["effort"];
   model?: string;
+  execution?: typeof tomverseApiExecution;
   changes: Change[];
   checks: Verification[];
   transmission: Transmission[];
@@ -120,6 +123,7 @@ export type Snapshot = {
   language: Language | null;
   update: UpdateState;
   codeNotifications: { available: boolean; enabled: boolean };
+  codeExecutionPreference: CodeExecutionMode;
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];
@@ -142,6 +146,7 @@ export type ApprovalRequest = {
 export type DesktopApi = {
   state(): Promise<Snapshot>;
   setLanguage(language: Language): Promise<void>;
+  setCodeExecutionPreference(mode: CodeExecutionMode): Promise<void>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   chooseRoot(): Promise<boolean>;
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;

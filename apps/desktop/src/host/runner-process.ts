@@ -9,6 +9,7 @@ import {
 import { SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
+import { codeRouteFor } from "../code-execution";
 import { cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
@@ -27,6 +28,7 @@ let active: ActiveRun | undefined;
 let recovery: { requestId: string; abort: AbortController } | undefined;
 let transient: { journal: Journal; scopeHome: string } | undefined;
 const send = (event: WorkerEvent) => parent.postMessage(event);
+const supportsCodeApi = (model: CatalogModel) => model.tools && model.protocols.includes("chat_completions");
 const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway(
   resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: true }, {}),
   connection.key,
@@ -99,8 +101,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     const gateway = gatewayFor(command.connection, control.abort.signal);
     catalog = await gateway.models();
     assertAllowed();
-    const model = catalog.find((item) => item.id === command.input.model && item.tools);
+    const model = catalog.find((item) => item.id === command.input.model && supportsCodeApi(item));
     if (!model) throw new Error("The selected model is unavailable.");
+    const execution = codeRouteFor(command.preference, model);
+    if (execution.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
+    task.execution = execution;
     const workspace = new Workspace(command.project.path, [command.protectedRoot]);
     const references = command.references.map((reference) => {
       const current = workspace.reference(reference.path);
@@ -387,8 +392,8 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     if (transient?.journal.state.id === data.sessionId) transient = undefined;
   } else if (data.type === "catalog") {
     void gatewayFor(data.connection).models().then((catalog) => {
-      send({ type: "catalog", requestId: data.requestId, models: catalog.filter((model) => model.tools).map(({ id, name, reasoningEfforts }) => ({
-        id, name, efforts: reasoningEfforts ?? [],
+      send({ type: "catalog", requestId: data.requestId, models: catalog.filter(supportsCodeApi).map(({ id, name, provider, reasoningEfforts }) => ({
+        id, name, provider, efforts: reasoningEfforts ?? [],
       })) });
     }).catch(() => send({ type: "catalog-failed", requestId: data.requestId }));
   } else if (data.type === "start") {

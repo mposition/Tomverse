@@ -2,13 +2,15 @@ import type { ApprovalRequest, Change, ChangeInspection, CommandInspection, Deci
 import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
+import type { CodeExecutionMode } from "../code-execution";
 
 export type Connection = { endpoint: string; key: string };
 export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot; scope: HistoryScope };
 type RecordedItem = RecordedSession & { recordId: string };
 export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
-  | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput; references: WorkspaceReference[] }
+  | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
+    references: WorkspaceReference[]; preference: CodeExecutionMode }
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "stop"; runId: string }
   | (RecordedItem & { type: "read-change" })

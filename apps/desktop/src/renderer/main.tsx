@@ -8,6 +8,7 @@ import "@tomverse/ui-tokens/tokens.css";
 import logo from "../../../../public/tomverse-logo.png";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
 import { desktopChatCopy } from "../../../../locales/desktopChat";
+import { desktopCodeExecutionCopy } from "../../../../locales/desktopCodeExecution";
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
 import { desktopFilesCopy } from "../../../../locales/desktopFiles";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
@@ -17,6 +18,7 @@ import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type StartInput, type Task, type WebDestination } from "../contract";
+import { codeExecutionMode, codeRouteFor } from "../code-execution";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
 import { EventEntry, EventLogExport } from "./EventLog";
@@ -106,6 +108,7 @@ function TaskConversation({ task, language }: { task: Task; language: Language }
     </div>}
     <footer className="task-status" aria-live="polite">
       <span>{copy[statusLabels[task.status]]}</span>
+      {task.execution?.executionMode === "tomverse_api" && <span>Tomverse API</span>}
       {task.savedLocally === false && <span>{copy.sessionOnly}</span>}
       {task.effort && task.effort !== "default" && <span>{copy.requestedEffort.replace("{effort}", copy[effortLabels[task.effort]])}</span>}
       {task.actual && <span>{copy.appliedEffort.replace("{effort}", copy[effortLabels[task.actual]])}</span>}
@@ -123,6 +126,7 @@ function Desktop() {
   const language = snapshot?.language ?? legacyLanguage;
   const copy = desktopShellCopy[language];
   const controls = desktopControlsCopy[language];
+  const executionCopy = desktopCodeExecutionCopy[language];
   const common = mobileCopy[language];
   const native = desktopNativeCopy[language];
   const chatCopy = desktopChatCopy[language];
@@ -241,6 +245,7 @@ function Desktop() {
   const busy = snapshot?.busy || requesting;
   const models = snapshot?.models ?? [];
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
+  const codeRoute = codeRouteFor(snapshot?.codeExecutionPreference ?? "tomverse_api", selectedModel);
   const update = snapshot?.update;
   const account = snapshot?.account;
   const nativeChat = surface === "chat" && account?.stage === "connected";
@@ -343,11 +348,12 @@ function Desktop() {
 
   async function send(event: FormEvent) {
     event.preventDefault();
-    if (!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || !selectedModel || busy) return;
+    const { executionMode } = codeRoute;
+    if (!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || !selectedModel || busy || executionMode !== "tomverse_api") return;
     setRequesting(true);
     nearBottom.current = true;
     await act(async () => {
-      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort, saveHistory, handoffId: codeHandoff?.id,
+      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort, saveHistory, handoffId: codeHandoff?.id, executionMode,
         referenceIds: codeReferences.map(({ id }) => id) });
       changeDraft("");
       setSaveHistory(true);
@@ -503,6 +509,10 @@ function Desktop() {
         <div className="composer-slot">
           {alertText && <p className="notice" role="alert">{alertText}</p>}
           {historyDraft && !busy && <p className="notice">{copy.newHistoryRequest}</p>}
+          {!busy && selectedModel && <p className="notice" role="status">
+            {codeRoute.executionMode === "tomverse_api" ? "Tomverse API" : codeRoute.executionMode === "provider_cli"
+              ? executionCopy.cliUnavailable.replace("{cli}", () => codeRoute.cli) : executionCopy.apiRequired}
+          </p>}
           <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
             {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
             <textarea ref={composer} aria-label={copy.codeRequest} placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
@@ -559,7 +569,8 @@ function Desktop() {
                     <small>{copy.effortFallback}</small>}
                 </div>
               </details>
-              <button className="send" type="submit" aria-label={copy.sendCode} disabled={!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || !selectedModel || busy}><ArrowUp size={19} /></button>
+              <button className="send" type="submit" aria-label={copy.sendCode}
+                disabled={!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || busy || codeRoute.executionMode !== "tomverse_api"}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
             </div>
           </form>
@@ -583,6 +594,25 @@ function Desktop() {
           attachments={reviewAttachments} online={online}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
+          <section className="execution-settings">
+            <h2>{executionCopy.heading}</h2>
+            <p>{executionCopy.nextTasks}</p>
+            <div className="execution-setting-row">
+              <div>
+                <label htmlFor="desktop-code-execution">{executionCopy.preference}</label>
+                <small id="desktop-code-execution-info">{executionCopy.description}</small>
+              </div>
+              <select id="desktop-code-execution" aria-describedby="desktop-code-execution-info"
+                value={snapshot?.codeExecutionPreference ?? "tomverse_api"} disabled={!snapshot} onChange={(event) => {
+                  const next = codeExecutionMode.safeParse(event.currentTarget.value);
+                  if (next.success) void act(() => window.desktop.setCodeExecutionPreference(next.data));
+                }}>
+                <option value="tomverse_api">Tomverse API</option>
+                <option value="provider_cli">{executionCopy.providerCli}</option>
+              </select>
+            </div>
+            {notice === "actionFailed" && <p role="alert">{copy.actionFailed}</p>}
+          </section>
           <label className="desktop-language">{common.language}
             <select value={language} disabled={!snapshot} onChange={(event) => {
               const next = event.currentTarget.value;
