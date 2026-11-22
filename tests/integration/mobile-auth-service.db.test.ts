@@ -260,7 +260,7 @@ test("Desktop reads its own resources through the exact origin and route allowli
     delete process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
     assert.equal((await conversation(own.id)).status, 503);
     process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
-    for (const origin of ["", "null", "*", "https://elsewhere.test", "tomverse://desktop.evil.test", "tomverse://desktop/"]) {
+    for (const origin of ["", "null", "*", "https://elsewhere.test", "tomverse://desktop.evil.test", "tomverse://desktop/", "tomverse://desktop:3000"]) {
       assert.equal((await conversation(own.id, origin)).ok, false, origin);
     }
     const authenticated = await conversation(own.id);
