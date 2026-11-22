@@ -257,13 +257,16 @@ function Desktop() {
     setRequesting(false);
   }
 
-  function openCodeProject() {
-    return act(async () => {
+  async function openCodeProject(trigger: HTMLButtonElement) {
+    await act(async () => {
       if (await window.desktop.chooseRoot()) setCodeReferences([]);
     });
+    if (trigger.isConnected) trigger.focus();
   }
 
-  async function attachCodeReferences(kind: CodeReference["kind"]) {
+  async function attachCodeReferences(kind: CodeReference["kind"], button: HTMLButtonElement) {
+    const menu = button.closest("details");
+    menu?.removeAttribute("open");
     const namespace = previousNamespace.current;
     setRequesting(true);
     await act(async () => {
@@ -273,6 +276,7 @@ function Desktop() {
       if (result.rejected) setNotice(`Some items could not be attached. Choose up to ${MAX_CODE_REFERENCES} accessible files or folders in this project.`);
     });
     setRequesting(false);
+    menu?.querySelector("summary")?.focus();
   }
 
   async function send(event: FormEvent) {
@@ -347,7 +351,7 @@ function Desktop() {
             {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>Load more tasks</button>}
           </details>}
         </div>
-        <button type="button" className="soft open-folder" disabled={busy} onClick={() => void openCodeProject()}>Open local folder</button>
+        <button type="button" className="soft open-folder" disabled={busy} onClick={(event) => void openCodeProject(event.currentTarget)}>Open local folder</button>
       </>}
       <div className="resize" role="separator" tabIndex={0} aria-label="Resize history" aria-orientation="vertical"
         onPointerDown={resizeHistory} onKeyDown={(event) => {
@@ -407,7 +411,8 @@ function Desktop() {
           <div className="content">
             {task ? <TaskConversation task={task} /> : <section className="welcome">
               <h2>What shall we build?</h2>
-              <div className="project-picker"><button type="button" className="soft" title={snapshot?.root ?? undefined} disabled={busy} onClick={() => void openCodeProject()}>
+              <div className="project-picker"><button type="button" className="soft" title={snapshot?.root ?? undefined} disabled={busy}
+                onClick={(event) => void openCodeProject(event.currentTarget)}>
                 <Folder size={19} /> {snapshot?.project ?? "Open a folder"} <ChevronDown size={14} /></button>
                 {snapshot?.project && <span>Local project</span>}
               </div>
@@ -445,15 +450,9 @@ function Desktop() {
                 <summary className="icon" aria-label="Attach project files or folders"><Plus size={18} /></summary>
                 <div className="model-popover">
                   <button className="soft" type="button" disabled={busy || codeReferences.length >= MAX_CODE_REFERENCES}
-                    onClick={(event) => {
-                      event.currentTarget.closest("details")?.removeAttribute("open");
-                      void attachCodeReferences("file");
-                    }}><File size={15} /> Attach files</button>
+                    onClick={(event) => void attachCodeReferences("file", event.currentTarget)}><File size={15} /> Attach files</button>
                   <button className="soft" type="button" disabled={busy || codeReferences.length >= MAX_CODE_REFERENCES}
-                    onClick={(event) => {
-                      event.currentTarget.closest("details")?.removeAttribute("open");
-                      void attachCodeReferences("folder");
-                    }}><Folder size={15} /> Attach folders</button>
+                    onClick={(event) => void attachCodeReferences("folder", event.currentTarget)}><Folder size={15} /> Attach folders</button>
                 </div>
               </details>}
               <select aria-label="Code mode" value={mode} disabled={busy} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>

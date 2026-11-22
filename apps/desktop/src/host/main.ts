@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, powerMonitor, protocol, safeStorage, session, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { link, open, readFile, realpath, unlink } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -147,6 +147,11 @@ const state: Snapshot = {
 };
 const updates = () => configureUpdates(() => state.busy || !!pendingMutation || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
 const codeNotificationsPath = () => join(app.getPath("userData"), "code-notifications.txt");
+const windowBoundsPath = () => join(app.getPath("userData"), "window-bounds.json");
+const windowBounds = z.object({
+  x: z.int().min(-1_000_000).max(1_000_000), y: z.int().min(-1_000_000).max(1_000_000),
+  width: z.int().positive().max(100_000), height: z.int().positive().max(100_000),
+});
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
 const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
 const codeKeyVault = (accountId: string) => createCodeKeyVault(join(app.getPath("userData"),
@@ -1524,10 +1529,41 @@ function registerIpc() {
   });
 }
 
+function fitWindowBounds(saved: Electron.Rectangle, workArea: Electron.Rectangle): Electron.Rectangle {
+  const width = Math.min(Math.max(saved.width, 630), workArea.width);
+  const height = Math.min(Math.max(saved.height, 450), workArea.height);
+  return {
+    x: Math.max(workArea.x, Math.min(saved.x, workArea.x + workArea.width - width)),
+    y: Math.max(workArea.y, Math.min(saved.y, workArea.y + workArea.height - height)),
+    width, height,
+  };
+}
+
 function createMainWindow() {
-  const window = newWindow({ width: 1440, height: 960, minWidth: 630, minHeight: 450 });
+  const primary = screen.getPrimaryDisplay().workArea;
+  let saved: Electron.Rectangle | undefined;
+  try { saved = windowBounds.parse(JSON.parse(readFileSync(windowBoundsPath(), "utf8"))); }
+  catch { /* The first launch and an unreadable preference both use the primary display. */ }
+  const workArea = saved ? screen.getDisplayMatching(saved).workArea : primary;
+  const window = newWindow({
+    ...(saved ? fitWindowBounds(saved, workArea) : { width: Math.min(1440, workArea.width), height: Math.min(960, workArea.height) }),
+    minWidth: Math.min(630, workArea.width), minHeight: Math.min(450, workArea.height),
+  });
   mainWindow = window;
   window.on("focus", () => void checkBrowserSession());
+  function keepWindowOnDisplay() {
+    if (window.isDestroyed() || window.isMaximized() || window.isMinimized() || window.isFullScreen()) return;
+    const bounds = window.getBounds();
+    const area = screen.getDisplayMatching(bounds).workArea;
+    window.setMinimumSize(Math.min(630, area.width), Math.min(450, area.height));
+    const visible = fitWindowBounds(bounds, area);
+    if (bounds.x !== visible.x || bounds.y !== visible.y || bounds.width !== visible.width || bounds.height !== visible.height) {
+      window.setBounds(visible);
+    }
+  }
+  screen.on("display-removed", keepWindowOnDisplay);
+  screen.on("display-metrics-changed", keepWindowOnDisplay);
+  window.on("restore", keepWindowOnDisplay);
   let recovering = false;
   async function recoverWorkspace(replaceWindow: boolean) {
     if (window.isDestroyed() || recovering || closing) return;
@@ -1560,9 +1596,14 @@ function createMainWindow() {
     if (state.busy || pendingMutation) {
       event.preventDefault();
       requestQuit();
+      return;
     }
+    try { writeFileAtomic(windowBoundsPath(), JSON.stringify(window.getNormalBounds())); }
+    catch { /* A preference write must not prevent closing the app. */ }
   });
   window.once("closed", () => {
+    screen.off("display-removed", keepWindowOnDisplay);
+    screen.off("display-metrics-changed", keepWindowOnDisplay);
     if (mainWindow === window) {
       chatTurn?.abort();
       mainWindow = null;

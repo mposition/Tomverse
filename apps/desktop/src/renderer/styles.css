@@ -212,3 +212,9 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 @media (prefers-reduced-motion: no-preference) {
   .rail-tool, .soft, .icon { transition: background-color 140ms ease; }
 }
+@media (forced-colors: active) {
+  :root, :root.dark { --focus: Highlight; }
+  .logo { forced-color-adjust: none; }
+  .primary, .soft, .icon { border: 1px solid ButtonText; }
+  .rail-tool[aria-pressed="true"], .projects li button[aria-current] { border: 2px solid Highlight; }
+}

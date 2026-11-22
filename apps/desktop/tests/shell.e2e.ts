@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { _electron as electron, expect } from "@playwright/test";
+import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 
 const require = createRequire(import.meta.url);
 const executablePath: string = require("electron");
@@ -17,7 +17,7 @@ const shellUrl = "tomverse://desktop/";
 test("Desktop isolates its shell and restores its preferences after a renderer crash and restart", { timeout: 60_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "tomverse-shell-"));
   const launch = () => electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
-  let application;
+  let application: ElectronApplication | undefined;
   try {
     application = await launch();
     let page = await application.firstWindow();
@@ -108,12 +108,28 @@ test("Desktop isolates its shell and restores its preferences after a renderer c
       (globalThis as typeof globalThis & { desktopLoadFailure: string }).desktopLoadFailure), "The Desktop workspace could not open.");
     await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible();
     await page.getByRole("button", { name: "Use light theme" }).click();
+    const previousBounds = await application.evaluate(({ BrowserWindow, screen }) => {
+      const window = BrowserWindow.getAllWindows()[0]!;
+      const area = screen.getPrimaryDisplay().workArea;
+      window.setBounds({ x: area.x, y: area.y, width: Math.min(850, area.width), height: Math.min(620, area.height) });
+      return window.getNormalBounds();
+    });
     await application.close();
     application = undefined;
+    const boundsPath = join(profile, "window-bounds.json");
+    assert.deepEqual(JSON.parse(await readFile(boundsPath, "utf8")), previousBounds);
+    await writeFile(boundsPath, JSON.stringify({ ...previousBounds, x: 100_000, y: 100_000 }));
     application = await launch();
     page = await application.firstWindow();
     await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Use dark theme" })).toBeVisible();
+    await expect.poll(() => application!.evaluate(({ BrowserWindow, screen }) => {
+      const bounds = BrowserWindow.getAllWindows()[0]!.getNormalBounds();
+      return screen.getAllDisplays().some(({ workArea }) => bounds.x >= workArea.x && bounds.y >= workArea.y &&
+        bounds.x + bounds.width <= workArea.x + workArea.width && bounds.y + bounds.height <= workArea.y + workArea.height);
+    })).toBe(true);
+    await page.emulateMedia({ forcedColors: "active" });
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--focus").trim()), "Highlight");
   } finally {
     if (application) await application.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

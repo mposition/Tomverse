@@ -71,6 +71,11 @@ test("Code shows only its task receipts and preserves Smart Adaptive pin and app
     await setNotificationFocus(false);
     await page.getByRole("button", { name: "Open local folder" }).click();
     await page.getByLabel("Code mode").selectOption("ask");
+    const composing = page.getByRole("textbox", { name: "Code request" });
+    await composing.fill("조합 중");
+    await composing.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true });
+    await expect(composing).toHaveValue("조합 중");
+    assert.equal(gateway.completions.length, 0);
     const select = async (model: string, effort: string) => {
       const menu = page.getByLabel("Model and reasoning effort");
       await menu.click();
@@ -364,12 +369,14 @@ setTimeout(() => process.exit(0), 35000).unref();
     await attach.click();
     await page.getByRole("button", { name: "Attach files", exact: true }).click();
     await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
+    await expect(attach).toBeFocused();
     await expect(page.getByRole("alert")).toContainText("Some items could not be attached");
     await draftReferences.getByRole("button", { name: "Remove check.mjs" }).click();
     await expect(draftReferences.getByRole("listitem")).toHaveCount(1);
     await attach.click();
     await page.getByRole("button", { name: "Attach folders", exact: true }).click();
     await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
+    await expect(attach).toBeFocused();
     await expect(draftReferences).toContainText("fixtures");
     await page.getByRole("button", { name: "Open local folder" }).click();
     await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
