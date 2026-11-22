@@ -90,11 +90,12 @@ export function useReviewRun(history: History) {
   return { running, question, answers, notice, outcomeId, imageOffer, clearImageOffer: () => setImageOffer(undefined), send };
 }
 
-export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, attachments }: {
+export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, attachments, online }: {
   history: History; capability: ReviewCapability | null; run: ReturnType<typeof useReviewRun>;
   onFollowUp?: (draft: string) => void;
   onImages: (offer: ReviewImageOffer) => void;
   attachments: DesktopAttachmentDraft;
+  online: boolean;
 }) {
   const [models, setModels] = useState<ChatModel[]>([]);
   const [modeChoice, setModeChoice] = useState<ReviewMode | null>(null);
@@ -183,7 +184,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
   {showComposer && <div className="composer-slot chat-composer-slot">
     <form className="composer chat-composer" aria-label="Review composer" onSubmit={async (event) => {
       event.preventDefault();
-      if (!choices.length || (!history.draft.trim() && !attachments.files.length) || run.running) return;
+      if (!online || !choices.length || (!history.draft.trim() && !attachments.files.length) || run.running) return;
       const attachmentUploadIds = await attachments.prepare();
       if (!attachmentUploadIds) return;
       if (await run.send(mode, choices, actualEffort, attachmentUploadIds)) attachments.clear();
@@ -230,7 +231,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
         {run.running
           ? <button className="send stop" type="button" aria-label="Stop Review" onClick={() => void window.desktop.stopChat()}><Square size={16} /></button>
           : <button className="send" type="submit" aria-label="Send Review question"
-            disabled={!choices.length || (!history.draft.trim() && !attachments.files.length) || attachments.uploading}><ArrowUp size={18} /></button>}
+            disabled={!online || !choices.length || (!history.draft.trim() && !attachments.files.length) || attachments.uploading}><ArrowUp size={18} /></button>}
       </div>
     </form>
   </div>}

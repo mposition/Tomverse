@@ -9,6 +9,7 @@ import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
 import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
 import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
 import { GeneratedFiles } from "./GeneratedFiles";
+import { readDesktopDraft, writeDesktopDraft } from "./draft-store";
 import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress, DesktopTextProduct,
 } from "../chat-contract";
@@ -29,7 +30,7 @@ function mergeChatMessages(previous: ChatConversation["messages"], incoming: Cha
     (first.createdAt ?? "").localeCompare(second.createdAt ?? "") || first.id.localeCompare(second.id));
 }
 
-export function useChatHistory(active: boolean, product: DesktopTextProduct = "chat") {
+export function useChatHistory(active: boolean, product: DesktopTextProduct, account: string | undefined) {
   const [rows, setRows] = useState<ChatHistoryRow[]>([]);
   const [searchResult, setSearchResult] = useState<{ query: string; hits: ChatHistoryHit[]; failed: boolean } | null>(null);
   const [query, setQuery] = useState("");
@@ -41,7 +42,9 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
   const [opening, setOpening] = useState(false);
   const [writing, setWriting] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraftValue] = useState("");
+  const draftScope = useRef("new");
+  const draftAccount = useRef(account);
   const [live, setLive] = useState<ChatTurnProgress | null>(null);
   const [sending, setSending] = useState(false);
   const sendingId = useRef<string | null>(null);
@@ -50,6 +53,21 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
   const openVersion = useRef(0);
   const listQuery = searching ? query.trim() : "";
   const result = searchResult?.query === listQuery ? searchResult : null;
+
+  function setDraft(value: string) {
+    setDraftValue(value);
+    writeDesktopDraft(draftAccount.current, `${product}:${draftScope.current}`, value);
+  }
+
+  function selectDraft(scope: string) {
+    draftScope.current = scope;
+    setDraftValue(readDesktopDraft(draftAccount.current, `${product}:${scope}`));
+  }
+
+  useEffect(() => {
+    draftAccount.current = account;
+    setDraftValue(readDesktopDraft(account, `${product}:${draftScope.current}`));
+  }, [account, product]);
 
   useEffect(() => window.desktop.subscribe((snapshot) => {
     if (snapshot.account.stage === "connected") {
@@ -69,7 +87,9 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
     setOpening(false);
     setWriting(false);
     setSending(false);
-    setDraft("");
+    draftScope.current = "new";
+    draftAccount.current = undefined;
+    setDraftValue("");
     setLive(null);
     sendingId.current = null;
     setStarterSeed(Math.floor(Math.random() * STARTER_ORDER_SEED_LIMIT));
@@ -107,16 +127,19 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
 
   useEffect(() => window.desktop.subscribeChat((change) => {
     if (sendingId.current !== change.requestId) return;
-    if (change.savedPrompt !== undefined) setDraft("");
+    if (change.savedPrompt !== undefined) {
+      setDraftValue("");
+      writeDesktopDraft(draftAccount.current, `${product}:${draftScope.current}`, "");
+    }
     setLive((current) => ({ ...current, ...change }));
-  }), []);
+  }), [product]);
 
   async function open(row: ChatHistoryRow | null) {
     const request = ++openVersion.current;
     setSelected(row);
     setConversation(null);
     setLive(null);
-    setDraft("");
+    selectDraft(row?.id ?? "new");
     setOpening(Boolean(row && !row.isLocked));
     setNotice(row?.isLocked ? "Unlock this conversation in Tomverse on the web." : "");
     if (!row || row.isLocked) return;
@@ -179,6 +202,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
     setNotice("");
     try {
       if (await window.desktop.removeChat(id)) {
+        writeDesktopDraft(draftAccount.current, `${product}:${id}`, "");
         setRows((items) => items.filter((row) => row.id !== id));
         if (openVersion.current === request) await open(null);
       }
@@ -191,6 +215,14 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
   }
 
   function applyConversation(saved: ChatConversation) {
+    if (draftScope.current === "new") {
+      const unsent = readDesktopDraft(draftAccount.current, `${product}:new`);
+      if (unsent && !readDesktopDraft(draftAccount.current, `${product}:${saved.id}`)) {
+        writeDesktopDraft(draftAccount.current, `${product}:${saved.id}`, unsent);
+        writeDesktopDraft(draftAccount.current, `${product}:new`, "");
+      }
+    }
+    selectDraft(saved.id);
     setSelected(saved);
     setConversation((previous) => previous?.id === saved.id
       ? { ...saved, messages: mergeChatMessages(previous.messages, saved.messages), messagePage: previous.messagePage }
@@ -209,8 +241,8 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
     try {
       const result = await window.desktop.sendChat({ ...input, prompt: draft, requestId, conversationId: previous?.id });
       if (sendingId.current !== requestId) return false;
-      if (result.conversation) applyConversation(result.conversation);
       if (result.savedQuestion) setDraft("");
+      if (result.conversation) applyConversation(result.conversation);
       setLive(result.partial && result.conversation ? {
         requestId, conversationId: result.conversation.id, text: result.partial, applied: result.applied,
       } : null);
@@ -230,7 +262,8 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
 
   return { rows, hits: result?.hits ?? [], query, setQuery, searching, setSearching, listStatus, searchFailed: result?.failed === true, listQuery,
     selected, conversation, notice, opening, writing, open, more, rename, remove, applyConversation,
-    draft, setDraft, sending, send, live, starterSeed, reload: () => setRefresh((value) => value + 1) };
+    draft, setDraft, newDraft: () => readDesktopDraft(draftAccount.current, `${product}:new`),
+    sending, send, live, starterSeed, reload: () => setRefresh((value) => value + 1) };
 }
 
 type History = ReturnType<typeof useChatHistory>;
@@ -389,9 +422,10 @@ function ImportedSource({ id }: { id: string }) {
   </section>;
 }
 
-export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments }: {
+export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments, online }: {
   chat: History; chatWrite: boolean; autoOffered: boolean; chatImport: boolean; starters?: ChatStarter[];
   attachments: DesktopAttachmentDraft;
+  online: boolean;
 }) {
   const [models, setModels] = useState<ChatModel[]>([]);
   const [modelError, setModelError] = useState(false);
@@ -423,7 +457,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedModel || (!chat.draft.trim() && !attachments.files.length) || chat.sending) return;
+    if (!online || !selectedModel || (!chat.draft.trim() && !attachments.files.length) || chat.sending) return;
     const attachmentUploadIds = await attachments.prepare();
     if (!attachmentUploadIds) return;
     const saved = await chat.send({ modelId: selectedModel.id, selectionMode: mode, effort: effortEnabled ? effort : "default", attachmentUploadIds });
@@ -540,7 +574,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
           {chat.sending
             ? <button className="send stop" type="button" aria-label="Stop Chat response" onClick={() => void window.desktop.stopChat()}><Square size={17} /></button>
             : <button className="send" type="submit" aria-label="Send Chat message"
-              disabled={!selectedModel || (!chat.draft.trim() && !attachments.files.length) || chat.writing || attachments.uploading}><ArrowUp size={18} /></button>}
+              disabled={!online || !selectedModel || (!chat.draft.trim() && !attachments.files.length) || chat.writing || attachments.uploading}><ArrowUp size={18} /></button>}
         </div>
       </form>
     </div>}

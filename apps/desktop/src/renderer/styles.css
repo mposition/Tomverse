@@ -182,6 +182,8 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 .send { width: 36px; height: 36px; display: grid; place-items: center; color: #fff; background: var(--action); border-radius: 11px; }
 .stop { background: var(--raised); }
 .notice { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+.account-web-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.offline-notice { margin: 0; padding: 8px 16px; color: var(--muted); background: var(--raised); font-size: 12px; }
 .approval { height: 100dvh; display: flex; flex-direction: column; gap: 12px; padding: 20px; }
 .approval header { display: flex; gap: 9px; align-items: center; }
 .approval-content { flex: 1; min-height: 0; overflow: auto; }

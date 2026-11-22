@@ -128,6 +128,75 @@ test("Desktop connects the selected web account through Chromium and the local c
       const { verifyAttachments } = await import("./attachment-fixture");
       await verifyAttachments(application, desktop, origin, Number(process.env.DESKTOP_E2E_ATTACHMENT_PORT), profile);
     }
+    if (process.env.DESKTOP_E2E_DRAFTS === "true") {
+      const title = "Saved draft conversation " + randomUUID();
+      const created = await context.request.post(origin + "/api/products/chat/conversations", { data: { title }, headers: { origin } });
+      assert.equal(created.ok(), true, await created.text());
+      const { id } = await created.json();
+      try {
+        await application.evaluate(({ dialog, shell }, localOrigin) => {
+          const host = globalThis as typeof globalThis & {
+            draftRequests: number; acceptSetting: boolean; settingsTargets: string[]; settingsDetails: string[];
+          };
+          host.draftRequests = 0;
+          host.acceptSetting = false;
+          host.settingsTargets = [];
+          host.settingsDetails = [];
+          const realFetch = globalThis.fetch;
+          globalThis.fetch = (target, init) => {
+            if (String(target) === localOrigin + "/api/chat" && init?.method === "POST") {
+              host.draftRequests++;
+              throw new Error("A draft must be explicitly sent.");
+            }
+            return realFetch(target, init);
+          };
+          shell.openExternal = async (url) => { host.settingsTargets.push(url); };
+          dialog.showMessageBox = async (_window: unknown, options?: Electron.MessageBoxOptions) => {
+            host.settingsDetails.push(options?.detail ?? "");
+            return { response: host.acceptSetting ? 1 : 0, checkboxChecked: false };
+          };
+        }, origin);
+        await desktop.getByRole("button", { name: "Chat", exact: true }).click();
+        const input = desktop.getByRole("textbox", { name: "Chat message" });
+        const sendDraft = desktop.getByRole("button", { name: "Send Chat message" });
+        await desktop.getByRole("button", { name: title, exact: true }).click();
+        await input.fill("A draft for an existing conversation");
+        await desktop.getByRole("button", { name: "New chat", exact: true }).click();
+        await expect(input).toHaveValue("");
+        await desktop.evaluate(() => window.dispatchEvent(new Event("offline")));
+        await input.fill("An unsent offline draft");
+        await expect(desktop.getByText("You’re offline. You can keep editing this draft.")).toBeVisible();
+        await expect(sendDraft).toBeDisabled();
+        await input.press("Enter");
+        await desktop.evaluate(() => window.dispatchEvent(new Event("online")));
+        await expect(sendDraft).toBeEnabled();
+        await desktop.getByRole("button", { name: title, exact: true }).click();
+        await expect(input).toHaveValue("A draft for an existing conversation");
+        await desktop.getByRole("button", { name: "New chat", exact: true }).click();
+        await expect(input).toHaveValue("An unsent offline draft");
+        assert.equal(await application.evaluate(() => (globalThis as typeof globalThis & { draftRequests: number }).draftRequests), 0);
+        await desktop.getByRole("button", { name: "Desktop settings" }).click();
+        await desktop.getByRole("button", { name: "Delete account", exact: true }).click();
+        const settings = () => application!.evaluate(() => {
+          const host = globalThis as typeof globalThis & { settingsTargets: string[]; settingsDetails: string[] };
+          return { targets: host.settingsTargets, details: host.settingsDetails };
+        });
+        await expect.poll(async () => (await settings()).details.length).toBe(1);
+        assert.deepEqual((await settings()).targets, []);
+        await application.evaluate(() => { (globalThis as typeof globalThis & { acceptSetting: boolean }).acceptSetting = true; });
+        for (const label of ["Manage billing", "Export account data", "Delete account"]) {
+          await desktop.getByRole("button", { name: label, exact: true }).click();
+        }
+        await expect.poll(async () => (await settings()).targets.length).toBe(3);
+        const confirmed = await settings();
+        assert.deepEqual(confirmed.targets, ["https://tomverse.app/chat?settings=plan", "https://tomverse.app/settings/data",
+          "https://tomverse.app/chat?settings=account"]);
+        assert.ok(confirmed.details.every((detail) => detail.includes(email) && detail.includes("sign in again")));
+      } finally {
+        const deleted = await context.request.delete(origin + `/api/conversations/${id}`, { headers: { origin } });
+        assert.equal(deleted.ok(), true, await deleted.text());
+      }
+    }
     if (process.env.DESKTOP_E2E_CHAT_HISTORY === "true") {
       const title = "Web chat " + randomUUID();
       const phrase = "History query " + randomUUID();
@@ -310,6 +379,11 @@ test("Desktop connects the selected web account through Chromium and the local c
       }
       const renewed = await readFile(join(profile, "desktop-session.dat"));
       assert.equal(renewed.includes("refreshToken"), false);
+      if (process.env.DESKTOP_E2E_DRAFTS === "true") {
+        await restored.getByRole("button", { name: "Chat", exact: true }).click();
+        await expect(restored.getByRole("textbox", { name: "Chat message" })).toHaveValue("An unsent offline draft");
+        await restored.getByRole("button", { name: "Desktop settings" }).click();
+      }
       if (gateway) {
         await restored.getByRole("button", { name: "Code", exact: true }).click();
         await restored.getByRole("button", { name: "Open local folder" }).click();
@@ -406,6 +480,9 @@ test("Desktop connects the selected web account through Chromium and the local c
       }, origin);
       await restored.getByRole("button", { name: "Sign out of Desktop" }).click();
       await expect(restored.getByText("Signed out locally. Tomverse could not confirm this device was revoked.")).toBeVisible();
+      if (process.env.DESKTOP_E2E_DRAFTS === "true") {
+        assert.equal(await restored.evaluate(() => Object.keys(localStorage).some((key) => key.startsWith("tomverse.desktopDraft:"))), false);
+      }
       await assert.rejects(readFile(join(profile, "desktop-session.dat")), { code: "ENOENT" });
       await application.close();
       application = undefined;

@@ -18,6 +18,7 @@ import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace,
 import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
 import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
 import { useAttachmentDraft } from "./AttachmentDraft";
+import { clearDesktopDrafts, readCodeDraft, writeDesktopDraft } from "./draft-store";
 import "./styles.css";
 
 declare global {
@@ -100,24 +101,47 @@ function Desktop() {
   const [notice, setNotice] = useState("");
   const [requesting, setRequesting] = useState(false);
   const [historyDraft, setHistoryDraft] = useState(false);
+  const [online, setOnline] = useState(() => navigator.onLine);
   const scroll = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
   const previousNamespace = useRef<string | null>(null);
+  const previousAccount = useRef<string | undefined>(undefined);
+  const accountDraft = snapshot?.account.stage === "connected" ? snapshot.account.draftNamespace : undefined;
+  const codeDraft = accountDraft ?? (snapshot?.localFixture ? "local-fixture" : undefined);
 
   useEffect(() => {
     let alive = true;
     let gotEvent = false;
-    const unsubscribe = window.desktop.subscribe((state) => {
-      gotEvent = true;
+    function accept(state: Snapshot) {
+      const nextAccount = state.account.stage === "connected" ? state.account.draftNamespace : undefined;
+      if (previousAccount.current && previousAccount.current !== nextAccount &&
+          (state.account.stage === "idle" || state.account.stage === "expired" || nextAccount)) {
+        clearDesktopDrafts(previousAccount.current);
+        previousAccount.current = undefined;
+      }
+      previousAccount.current = nextAccount ?? previousAccount.current;
       setSnapshot(state);
       if (state.account.stage !== "connected") setReviewReference("");
+    }
+    const unsubscribe = window.desktop.subscribe((state) => {
+      gotEvent = true;
+      accept(state);
     });
-    void window.desktop.state().then((state) => { if (alive && !gotEvent) setSnapshot(state); })
+    void window.desktop.state().then((state) => { if (alive && !gotEvent) accept(state); })
       .catch(() => { if (alive) setNotice("The desktop host could not connect."); });
     return () => { alive = false; unsubscribe(); };
   }, []);
   useEffect(() => applyTheme(theme), [theme]);
+  useEffect(() => {
+    const update = (event: Event) => setOnline(event.type === "online");
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
   useLayoutEffect(() => {
     if (composer.current) {
       composer.current.style.height = "auto";
@@ -131,11 +155,11 @@ function Desktop() {
     const namespace = snapshot?.draftNamespace ?? null;
     if (namespace !== previousNamespace.current) {
       previousNamespace.current = namespace;
-      setPrompt(namespace ? localStorage.getItem(`tomverse.draft:${namespace}`) ?? "" : "");
+      setPrompt(namespace ? readCodeDraft(codeDraft, namespace) : "");
       setCodeReferences([]);
       setHistoryDraft(false);
     }
-  }, [snapshot?.draftNamespace]);
+  }, [codeDraft, snapshot?.draftNamespace]);
 
   const select = (next: Surface) => { setSurface(next); setImagesOpen(false); setNotice(""); };
   const task = snapshot?.task;
@@ -145,9 +169,9 @@ function Desktop() {
   const update = snapshot?.update;
   const account = snapshot?.account;
   const nativeChat = surface === "chat" && account?.stage === "connected";
-  const chat = useChatHistory(nativeChat);
+  const chat = useChatHistory(nativeChat, "chat", accountDraft);
   const nativeReview = surface === "review" && account?.stage === "connected";
-  const review = useChatHistory(nativeReview, "review");
+  const review = useChatHistory(nativeReview, "review", accountDraft);
   const reviewRun = useReviewRun(review);
   const chatAttachments = useAttachmentDraft(chat.selected?.id ?? "new",
     snapshot?.capabilities?.attachments === true && snapshot.capabilities.chatWrite);
@@ -158,7 +182,7 @@ function Desktop() {
   const images = useImageWorkspace(nativeImages);
   function openReviewReference(reference: string) {
     select("chat");
-    if (chat.draft.trim() || chatAttachments.files.length) setReviewReference(reference);
+    if (chat.draft.trim() || chat.newDraft().trim() || chatAttachments.files.length) setReviewReference(reference);
     else void chat.open(null).then(() => chat.setDraft(reference));
   }
   const codeKey = snapshot?.codeKey;
@@ -170,7 +194,7 @@ function Desktop() {
 
   function changeDraft(value: string) {
     setPrompt(value);
-    if (snapshot?.draftNamespace) localStorage.setItem(`tomverse.draft:${snapshot.draftNamespace}`, value);
+    if (snapshot?.draftNamespace) writeDesktopDraft(codeDraft, `code:${snapshot.draftNamespace}`, value);
   }
 
   async function attachCodeReferences(kind: CodeReference["kind"]) {
@@ -187,7 +211,7 @@ function Desktop() {
 
   async function send(event: FormEvent) {
     event.preventDefault();
-    if (!prompt.trim() || !snapshot?.root || !selectedModel || busy) return;
+    if (!online || !prompt.trim() || !snapshot?.root || !selectedModel || busy) return;
     setRequesting(true);
     nearBottom.current = true;
     await act(async () => {
@@ -289,6 +313,9 @@ function Desktop() {
             : <button className="icon" type="button" aria-label="Desktop settings" onClick={() => select("settings")}><Ellipsis size={18} /></button>}
         </div>
       </header>
+      {!online && (surface === "code" || nativeChat || nativeReview) && <p className="offline-notice" role="status">
+        You’re offline. You can keep editing this draft.
+      </p>}
       {surface === "code" ? <>
         <div className="scroll" ref={scroll} onScroll={(event) => {
           const pane = event.currentTarget;
@@ -366,7 +393,7 @@ function Desktop() {
                   </select></label>
                 </div>
               </details>
-              <button className="send" type="submit" aria-label="Send Code request" disabled={!prompt.trim() || !snapshot?.root || !selectedModel || busy}><ArrowUp size={19} /></button>
+              <button className="send" type="submit" aria-label="Send Code request" disabled={!online || !prompt.trim() || !snapshot?.root || !selectedModel || busy}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label="Stop Code task" onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
             </div>
           </form>
@@ -375,17 +402,18 @@ function Desktop() {
         : nativeChat ? <>{reviewReference && <div className="review-reference" role="status">
           <p>Add the Review reference to your Chat draft?</p>
           <button className="primary" type="button" onClick={() => {
-            const combined = chat.draft.trim() ? `${chat.draft.trimEnd()}\n\n${reviewReference}` : reviewReference;
+            const previous = chat.newDraft().trimEnd() || chat.draft.trimEnd();
+            const combined = previous ? `${previous}\n\n${reviewReference}` : reviewReference;
             setReviewReference("");
             void chat.open(null).then(() => chat.setDraft(combined));
           }}>Add to draft</button>
           <button className="soft" type="button" onClick={() => setReviewReference("")}>Cancel</button>
         </div>}<ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
         autoOffered={snapshot?.capabilities?.autoSelection === true} chatImport={snapshot?.capabilities?.chatImport === true}
-        starters={snapshot?.capabilities?.chatStarters} attachments={chatAttachments} /></> : nativeReview ? <ReviewWorkspace history={review}
+        starters={snapshot?.capabilities?.chatStarters} attachments={chatAttachments} online={online} /></> : nativeReview ? <ReviewWorkspace history={review}
           capability={snapshot?.capabilities?.review ?? null} run={reviewRun}
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
-          attachments={reviewAttachments}
+          attachments={reviewAttachments} online={online}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
           <h2>Tomverse account</h2>
@@ -394,6 +422,17 @@ function Desktop() {
             <p role="status">Connected as {account.label}</p>
             {account.storage === "session" && <p>Secure storage is unavailable. Sign in again after closing Desktop.</p>}
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.signOut())}>Sign out of Desktop</button>
+            <div className="account-web-actions">
+              <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("billing"))}>
+                <ExternalLink size={15} /> Manage billing
+              </button>
+              <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("export"))}>
+                <ExternalLink size={15} /> Export account data
+              </button>
+              <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("delete"))}>
+                <ExternalLink size={15} /> Delete account
+              </button>
+            </div>
           </> : account?.stage === "restoring" ? <p role="status">Checking your saved Desktop session…</p>
             : account?.stage === "signing-out" ? <p role="status">Signing out…</p>
             : account?.stage === "waiting" ? <>

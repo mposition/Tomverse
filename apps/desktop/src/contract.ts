@@ -24,10 +24,12 @@ export const decisions = z.object({
   action: z.enum(["once", "run", "deny"]),
 }).strict();
 export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image", "keys", "imports"]);
+export const accountWebDestination = z.enum(["billing", "export", "delete"]);
 
 export type StartInput = z.infer<typeof startInput>;
 export type Decision = z.infer<typeof decisions>;
 export type WebDestination = z.infer<typeof webDestination>;
+export type AccountWebDestination = z.infer<typeof accountWebDestination>;
 export type Model = { id: string; name: string; efforts: Array<"low" | "high"> };
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type Entry = { role: "user" | "assistant" | "event"; text: string };
@@ -62,7 +64,7 @@ export type UpdateState = {
 };
 export type TaskSummary = { id: string; title: string; status: string };
 export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
-  | { stage: "connected"; label: string; storage: "device" | "session" }) & { detail?: string };
+  | { stage: "connected"; label: string; storage: "device" | "session"; draftNamespace: string }) & { detail?: string };
 export type CodeKeyState = ({ stage: "missing" | "checking" } | { stage: "connected"; prefix: string; storage: "device" | "session" }) & { detail?: string };
 
 export type Snapshot = {
@@ -109,6 +111,7 @@ export type DesktopApi = {
   readChange(id: string): Promise<string | null>;
   exportDiagnostics(): Promise<boolean>;
   openWeb(destination: WebDestination): Promise<void>;
+  openAccountWeb(destination: AccountWebDestination): Promise<boolean>;
   checkUpdate(): Promise<void>;
   installUpdate(): Promise<void>;
   signIn(): Promise<void>;

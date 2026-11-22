@@ -6,8 +6,8 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, listSessions, normalizeRoot, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
-import { codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
-  type ApprovalRequest, type CodeReference, type Decision, type Snapshot } from "../contract";
+import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
+  type AccountWebDestination, type ApprovalRequest, type CodeReference, type Decision, type Snapshot } from "../contract";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
@@ -35,6 +35,7 @@ import { IMAGE_QUALITY_BY_PRESET } from "../../../../lib/imageGenerationPricing"
 import { attachmentBytesInput, type AttachmentBytesInput, type AttachmentUpload } from "../attachment-contract";
 import { CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentLimits";
 import { requireArtifactFormat, sanitizeArtifactFilename } from "../../../../lib/generatedArtifactCore";
+import { SETTINGS_TAB_QUERY_PARAM } from "../../../../lib/settingsNavigation";
 
 const origin = DESKTOP_APP_ORIGIN;
 const shellUrl = origin + "/";
@@ -49,6 +50,11 @@ const unsafeSwitches = [
 ];
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api",
   image: IMAGE_WORKSPACE_WEB_PATH, imports: "/settings/imports" } as const;
+const accountWeb = {
+  billing: { label: "Manage billing", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=plan" },
+  export: { label: "Export account data", path: "/settings/data" },
+  delete: { label: "Delete account", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=account" },
+} as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
@@ -467,7 +473,8 @@ function scheduleSessionCheck(delay: number) {
 function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession, storage: StorageMode) {
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
   browserSession = saved;
-  state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage };
+  state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage,
+    draftNamespace: createHash("sha256").update(saved.accountId).digest("hex") };
   if (!linkedCode && !fixture) void restoreCodeKey(saved);
   else if (fixture && !catalogRequest) requestCodeCatalog();
   void readDesktopCapabilities(saved.accessToken, AbortSignal.timeout(5_000), accountOrigin).catch(() => null).then((result) => {
@@ -703,6 +710,22 @@ async function removeChat(id: string) {
     await api.remove(id);
     return true;
   }, "chat");
+}
+
+async function openAccountWeb(destination: AccountWebDestination) {
+  const account = state.account;
+  const window = mainWindow;
+  const accountSignal = chatSession.signal;
+  if (account.stage !== "connected" || !window || window.isDestroyed() || signingOut || closing) return false;
+  const settings = accountWeb[destination];
+  const { response } = await dialog.showMessageBox(window, {
+    type: "question", title: settings.label, message: `${settings.label} in your browser?`,
+    detail: `Use the same Tomverse account (${account.label}). Tomverse may ask you to sign in again before continuing.`,
+    buttons: ["Cancel", "Open Tomverse"], cancelId: 0, defaultId: 0, noLink: true,
+  });
+  if (response !== 1 || window !== mainWindow || window.isDestroyed() || accountSignal.aborted || signingOut || closing) return false;
+  await shell.openExternal(DESKTOP_LIVE_ORIGIN + settings.path);
+  return true;
 }
 
 async function sendChat(input: ChatTurnInput): Promise<ChatTurnResult> {
@@ -1046,6 +1069,7 @@ function registerIpc() {
   main("desktop:read-change", (id) => readSelectedChange(z.string().min(1).max(128).parse(id)));
   main("desktop:export-diagnostics", exportDiagnostics);
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));
+  main("desktop:account-web", (destination) => openAccountWeb(accountWebDestination.parse(destination)));
   main("desktop:check-update", update.check);
   main("desktop:install-update", update.install);
   main("desktop:sign-in", signIn);

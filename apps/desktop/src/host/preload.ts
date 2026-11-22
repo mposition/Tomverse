@@ -27,6 +27,7 @@ if (trustedWindow) {
     readChange: (id: string) => ipcRenderer.invoke("desktop:read-change", id),
     exportDiagnostics: () => ipcRenderer.invoke("desktop:export-diagnostics"),
     openWeb: (destination: Parameters<DesktopApi["openWeb"]>[0]) => ipcRenderer.invoke("desktop:web", destination),
+    openAccountWeb: (destination: Parameters<DesktopApi["openAccountWeb"]>[0]) => ipcRenderer.invoke("desktop:account-web", destination),
     checkUpdate: () => ipcRenderer.invoke("desktop:check-update"),
     installUpdate: () => ipcRenderer.invoke("desktop:install-update"),
     signIn: () => ipcRenderer.invoke("desktop:sign-in"),
