@@ -47,7 +47,8 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
       const toolMessages = body.messages.filter((message: { role: string }) => message.role === "tool");
       if (conversation.includes("Inspect the project")) {
         if (!toolMessages.length) return { toolCalls: [{ name: "list_files", args: { path: "fixtures" } }] };
-        if (toolMessages.length === 1) return { toolCalls: [{ name: "read_file", args: { path: "sum.mjs" } }] };
+        if (toolMessages.length === 1) return { toolCalls: [{ name: "search_text", args: { pattern: "Read this only", path: "fixtures" } }] };
+        if (toolMessages.length === 2) return { toolCalls: [{ name: "read_file", args: { path: "sum.mjs" } }] };
         return { text: htmlAnswer };
       }
       if (conversation.includes("Refuse hidden credential")) {
@@ -175,10 +176,13 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     assert.doesNotMatch(firstReferenceRequest.content, /marker\.txt|check\.mjs|outside\.txt|sample-project|\.env/);
     assert.ok(gateway.completions.slice(requestsBeforeAttach).some((request) => JSON.stringify(request.body.messages).includes("fixtures/marker.txt")));
     assert.equal(await page.getByTestId("model-markup-probe").count(), 0);
-    assert.ok(gateway.completions.at(-1)?.body.tools.every((tool: { function: { name: string } }) =>
-      !["apply_patch", "run_command"].includes(tool.function.name)));
+    assert.deepEqual(gateway.completions.at(-1)?.body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort(),
+      ["list_files", "read_file", "search_text"]);
+    assert.ok(gateway.completions.slice(requestsBeforeAttach).some((request) =>
+      request.body.messages.some((message: { role: string; content: string }) =>
+        message.role === "tool" && message.content.includes("Read this only when needed."))));
     await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
-    await page.getByText("API requests · 3", { exact: true }).click();
+    await page.getByText("API requests · 4", { exact: true }).click();
     await expect(page.getByText("File read · sum.mjs", { exact: true })).toBeVisible();
     await expect(page.getByText("Included project instructions", { exact: true }).first()).toBeVisible();
     const diagnosticsPath = join(tmp, "diagnostics.json");

@@ -27,6 +27,7 @@ const manifest = JSON.parse(extractFile(archive, "package.json").toString("utf8"
 assert.equal(manifest.productName, name);
 const main = extractFile(archive, normalize(manifest.main));
 assert.equal(main.includes("--desktop-fixture"), false);
+assert.ok(extractFile(archive, normalize("dist/host/runner-process.cjs")).includes("Tomverse Code"));
 const icon = extractFile(archive, join("dist", "host", "tomverse-icon.png"));
 assert.deepEqual(icon, await readFile("../../public/tomverse-logo.png"));
 assert.match(extractFile(archive, join("dist", "renderer", "index.html")).toString("utf8"), /<title>Tomverse Desktop<\/title>/);
@@ -37,9 +38,10 @@ async function verifyWindows() {
   let child;
   let exited;
   try {
+    const standaloneEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "path"));
     child = spawn(binary, [
       `--user-data-dir=${profile}`, "--desktop-fixture", join(profile, "must-not-be-opened.json"),
-    ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, stdio: "ignore", windowsHide: true });
+    ], { env: { ...standaloneEnv, PATH: profile, ELECTRON_RUN_AS_NODE: "1" }, stdio: "ignore", windowsHide: true });
     exited = once(child, "exit");
     // Handle spawn errors immediately while polling for the window.
     void exited.catch(() => {});
@@ -53,6 +55,10 @@ async function verifyWindows() {
       await setTimeout(150);
     }
     assert.equal(title, name, `Packaged application exited early or never showed its window (exit code ${child.exitCode}).`);
+    const runtime = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      `(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Where-Object { $_.CommandLine -match 'utility-sub-type=node\\.mojom\\.NodeService' }).Name`],
+    { timeout: 8_000 });
+    assert.match(runtime.stdout, /Tomverse Desktop\.exe/i, "The packaged executable must start its bundled Code worker with an empty PATH.");
     await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
       `(Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue).CloseMainWindow() | Out-Null`], { timeout: 3_000 });
     assert.equal(await Promise.race([exited.then(([code]) => code), setTimeout(6_000, "timeout", { ref: false })]), 0);
@@ -75,4 +81,5 @@ if (process.platform === "win32") await verifyWindows();
 console.log(JSON.stringify({
   platform: process.platform, arch: process.arch, fixtureExcluded: true, title: name, verifiedFuses: true,
   nativeWindowSmoke: process.platform === "win32", iconSha256: createHash("sha256").update(icon).digest("hex"),
+  standaloneCodeWorker: process.platform === "win32",
 }));
