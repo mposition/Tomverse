@@ -13,7 +13,21 @@
   --muted: #52627d;
   --action: #385af5;
   --focus: #385af5;
-  font-family: "Noto Sans KR", "Segoe UI", system-ui, sans-serif;
+  --font-ui: Geist, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-code: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-ui);
+}
+:root:lang(ko) {
+  --font-ui: "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --font-code: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans KR", "Malgun Gothic", monospace;
+}
+:root:lang(zh) {
+  --font-ui: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-code: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans SC", "Microsoft YaHei", monospace;
+}
+:root:lang(zh-Hant) {
+  --font-ui: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-code: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans TC", "Microsoft JhengHei", monospace;
 }
 :root.dark {
   color-scheme: dark;
@@ -37,11 +51,13 @@ button { border: 0; background: transparent; }
 button:disabled, select:disabled { cursor: default; opacity: .5; }
 h1, h2, h3, p { margin: 0; }
 pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.desktop { height: 100dvh; display: flex; overflow: hidden; }
-.rail { width: 72px; flex: none; display: flex; flex-direction: column; align-items: center; padding: 24px 8px 19px; background: var(--rail); color: var(--rail-text); }
+pre, code { font-family: var(--font-code); }
+.desktop { --rail-width: 72px; height: 100dvh; display: flex; overflow: hidden; position: relative; }
+.rail { width: var(--rail-width); flex: none; display: flex; flex-direction: column; align-items: center; padding: 24px 8px 19px; background: var(--rail); color: var(--rail-text); }
 .logo { display: block; object-fit: contain; border-radius: 10px; background: #fff; }
 .rail-tools { display: grid; gap: 8px; margin-top: 36px; }
-.rail-tool { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 6px; width: 56px; height: 58px; border-radius: 12px; font-size: 10px; }
+.rail-tool { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 6px; width: 56px; height: 58px; border-radius: 12px; font-size: 11px; }
+.rail-tool span { max-width: 100%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .rail-tool[aria-pressed="true"] { color: var(--rail-active-text); background: var(--rail-active); }
 .rail-tool:hover:not([aria-pressed="true"]) { background: #1a2741; }
 .rail-settings { margin-top: auto; }
@@ -73,6 +89,8 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 .welcome { margin-top: clamp(18px, 7vh, 72px); }
 .welcome h2 { font-size: clamp(23px, 2.2vw, 32px); letter-spacing: -.035em; }
 .welcome p, .settings p { margin-block: 20px; color: var(--muted); }
+.desktop-language { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 20px; }
+.desktop-language select { min-height: 36px; max-width: 100%; padding-inline: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .chat-content { width: min(100%, 896px); padding-top: 68px; }
 .chat-composer-slot { width: min(100%, 896px); padding-bottom: clamp(14px, 5vh, 52px); }
 .chat-composer { min-height: 154px; }
@@ -204,10 +222,30 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   .project-label { display: none; }
 }
 @media (max-width: 650px) {
-  .rail { width: 58px; padding-inline: 4px; }
+  .desktop { --rail-width: 58px; }
+  .rail { padding-inline: 4px; }
   .rail-tool { width: 48px; }
   .content, .composer-slot { padding-inline: 13px; }
   .composer-actions { gap: 7px; }
+}
+@media (max-width: 700px) {
+  .history {
+    position: absolute; z-index: 4; inset: 0 auto 0 var(--rail-width);
+    max-width: calc(100% - var(--rail-width) - 42px);
+    overflow-y: auto;
+  }
+  .history .resize { display: none; }
+  .header { padding-inline: 8px; }
+  .header-tools { gap: 2px; min-width: 0; }
+  .project-picker, .web-launcher { flex-wrap: wrap; }
+  .code-retention { white-space: normal; }
+}
+@media (max-height: 420px) {
+  .rail { overflow-y: auto; scrollbar-width: thin; gap: 14px; padding-block: 12px; }
+  .rail-tools { margin-top: 0; }
+  .rail-settings { flex: none; }
+  .composer-slot { padding-bottom: 6px; }
+  .composer { padding-block: 8px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .rail-tool, .soft, .icon { transition: background-color 140ms ease; }

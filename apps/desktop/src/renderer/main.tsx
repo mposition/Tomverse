@@ -6,6 +6,10 @@ import {
 } from "lucide-react";
 import "@tomverse/ui-tokens/tokens.css";
 import logo from "../../../../public/tomverse-logo.png";
+import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
+import { desktopControlsCopy } from "../../../../locales/desktopControls";
+import { desktopShellCopy } from "../../../../locales/desktopShell";
+import { mobileCopy } from "../../../../locales/mobile";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type StartInput, type Task, type WebDestination } from "../contract";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
@@ -31,40 +35,56 @@ declare global {
 
 type Surface = "code" | Exclude<WebDestination, "image" | "keys" | "imports">;
 type Theme = "dark" | "light";
+type ShellCopy = (typeof desktopShellCopy)[Language];
+const languagePreference = "tomverse.language";
 const nav = [
   { id: "chat", label: "Chat", icon: MessageCircle },
   { id: "review", label: "Review", icon: Sparkles },
   { id: "code", label: "Code", icon: SquareTerminal },
-  { id: "plugins", label: "Plugins", icon: Puzzle },
+  { id: "plugins", label: null, icon: Puzzle },
 ] as const;
-const names: Record<Surface, string> = { chat: "Chat", review: "Review", code: "Tomverse Code", plugins: "Plugins", settings: "Settings" };
-const statusCopy: Record<Task["status"], string> = {
-  starting: "Starting", running: "Running", approval: "Waiting for approval", stopping: "Stopping",
-  completed: "Completed", blocked: "Waiting", stopped: "Stopped", unknown: "Outcome unconfirmed", failed: "Failed",
-};
-const effortCopy = { default: "Default", low: "Low", high: "High" } as const;
+const statusLabels = {
+  starting: "starting", running: "running", approval: "approval", stopping: "stopping", completed: "completed",
+  blocked: "waiting", stopped: "stopped", unknown: "unconfirmed", failed: "failed",
+} as const satisfies Record<Task["status"], keyof ShellCopy>;
+const effortLabels = {
+  default: "defaultEffort", low: "lowEffort", high: "highEffort",
+} as const satisfies Record<StartInput["effort"], keyof ShellCopy>;
+const languageNames = Object.fromEntries(SUPPORTED_LANGUAGES.map((language) =>
+  [language, new Intl.DisplayNames(language, { type: "language" }).of(language) ?? language]));
+
+function readLanguage(): Language {
+  const saved = localStorage.getItem(languagePreference);
+  return isLanguage(saved) ? saved : "en";
+}
+
+function applyLanguage(language: Language) {
+  document.documentElement.lang = language;
+  localStorage.setItem(languagePreference, language);
+}
+const compactHistoryQuery = "(max-width: 700px)";
 
 function applyTheme(theme: Theme) {
   document.documentElement.classList.toggle("dark", theme === "dark");
   localStorage.setItem("tomverse.theme", theme);
 }
 
-function CodeReferenceLabel({ reference }: { reference: NonNullable<Task["references"]>[number] }) {
+function CodeReferenceLabel({ reference, copy }: { reference: NonNullable<Task["references"]>[number]; copy: ShellCopy }) {
   const Icon = reference.kind === "folder" ? Folder : File;
-  const path = reference.path === "." ? "Project folder" : reference.path;
+  const path = reference.path === "." ? copy.rootFolder : reference.path;
   return <><Icon size={14} aria-hidden="true" /><span title={reference.path}>{path}</span></>;
 }
 
-function TaskConversation({ task }: { task: Task }) {
+function TaskConversation({ task, copy }: { task: Task; copy: ShellCopy }) {
   return <>
-    <ol className="thread" aria-label="Task conversation">
+    <ol className="thread" aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => <li className={`entry entry--${entry.role}`} key={index}>
         {entry.role === "event"
           ? <EventEntry text={entry.text} />
           : entry.role === "assistant" ? <div data-handoff-content="code"><AnswerMessage text={entry.text} /></div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
-            {index === 0 && !!task.references?.length && <ul className="saved-attachments" aria-label="Attached project references">
-              {task.references.map((reference) => <li key={reference.path}><CodeReferenceLabel reference={reference} /></li>)}
+            {index === 0 && !!task.references?.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
+              {task.references.map((reference) => <li key={reference.path}><CodeReferenceLabel reference={reference} copy={copy} /></li>)}
             </ul>}
           </div>}
       </li>)}
@@ -76,10 +96,10 @@ function TaskConversation({ task }: { task: Task }) {
       {task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport />}
     </div>}
     <footer className="task-status" aria-live="polite">
-      <span>{statusCopy[task.status]}</span>
-      {task.savedLocally === false && <span>Session only</span>}
-      {task.effort && task.effort !== "default" && <span>Requested effort · {effortCopy[task.effort]}</span>}
-      {task.actual && <span>Applied effort · {effortCopy[task.actual]}</span>}
+      <span>{copy[statusLabels[task.status]]}</span>
+      {task.savedLocally === false && <span>{copy.sessionOnly}</span>}
+      {task.effort && task.effort !== "default" && <span>{copy.requestedEffort.replace("{effort}", copy[effortLabels[task.effort]])}</span>}
+      {task.actual && <span>{copy.appliedEffort.replace("{effort}", copy[effortLabels[task.actual]])}</span>}
     </footer>
     <AnswerBasis task={task} />
     <BlockedPanel key={task.id ?? "new"} task={task} />
@@ -90,7 +110,14 @@ function Desktop() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [surface, setSurface] = useState<Surface>("code");
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
-  const [historyOpen, setHistoryOpen] = useState(true);
+  const [language, setLanguage] = useState(readLanguage);
+  const copy = desktopShellCopy[language];
+  const controls = desktopControlsCopy[language];
+  const common = mobileCopy[language];
+  const names: Record<Surface, string> = {
+    chat: "Chat", review: "Review", code: "Tomverse Code", plugins: copy.plugins, settings: common.settings,
+  };
+  const [historyOpen, setHistoryOpen] = useState(() => !matchMedia(compactHistoryQuery).matches);
   const [imagesOpen, setImagesOpen] = useState(false);
   const [reviewReference, setReviewReference] = useState("");
   const [historyWidth, setHistoryWidth] = useState(252);
@@ -110,6 +137,7 @@ function Desktop() {
   const scroll = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const historyToggle = useRef<HTMLButtonElement>(null);
   const previousNamespace = useRef<string | null>(null);
   const previousAccount = useRef<string | undefined>(undefined);
   const previousCodeKey = useRef<string | undefined>(undefined);
@@ -146,6 +174,18 @@ function Desktop() {
     return () => { alive = false; unsubscribe(); };
   }, []);
   useEffect(() => applyTheme(theme), [theme]);
+  useLayoutEffect(() => applyLanguage(language), [language]);
+  useEffect(() => {
+    const compact = matchMedia(compactHistoryQuery);
+    function resize(event: MediaQueryListEvent) {
+      if (event.matches) {
+        if (document.getElementById("desktop-history")?.contains(document.activeElement)) historyToggle.current?.focus();
+        setHistoryOpen(false);
+      }
+    }
+    compact.addEventListener("change", resize);
+    return () => compact.removeEventListener("change", resize);
+  }, []);
   useEffect(() => {
     const update = (event: Event) => setOnline(event.type === "online");
     window.addEventListener("online", update);
@@ -310,20 +350,27 @@ function Desktop() {
   }
 
   return <div className="desktop" style={{ "--history-width": `${historyWidth}px` } as React.CSSProperties}>
-    <nav className="rail" aria-label="Workspaces">
+    <nav className="rail" aria-label={copy.workspaces}>
       <img className="logo" src={logo} width="36" height="36" alt="Tomverse" />
       <div className="rail-tools">
         {nav.map(({ id, label, icon: Icon }) => <button key={id} className="rail-tool" type="button" aria-pressed={surface === id} title={names[id]}
-          onClick={() => select(id)}><Icon size={21} aria-hidden="true" /><span>{label}</span></button>)}
+          onClick={() => select(id)}><Icon size={21} aria-hidden="true" /><span>{label ?? names[id]}</span></button>)}
       </div>
-      <button type="button" className="rail-tool rail-settings" aria-pressed={surface === "settings"} onClick={() => select("settings")}>
-        <SlidersHorizontal size={19} aria-hidden="true" /><span>Settings</span>
+      <button type="button" className="rail-tool rail-settings" aria-pressed={surface === "settings"} title={common.settings}
+        onClick={() => select("settings")}>
+        <SlidersHorizontal size={19} aria-hidden="true" /><span>{common.settings}</span>
       </button>
     </nav>
-    {historyOpen && <aside className="history" aria-label="History">
+    {historyOpen && <aside id="desktop-history" className="history" aria-label={copy.history} onKeyDown={(event) => {
+      if (!event.defaultPrevented && event.key === "Escape" && matchMedia(compactHistoryQuery).matches) {
+        setHistoryOpen(false);
+        historyToggle.current?.focus();
+      }
+    }}>
       <div className="history-header">
         <h1>{names[surface]}</h1>
-        {surface === "code" && <button className="icon" type="button" aria-label="Search history" aria-expanded={searchOpen} onClick={() => setSearchOpen(!searchOpen)}><Search size={18} /></button>}
+        {surface === "code" && <button className="icon" type="button" aria-label={copy.searchHistory} aria-expanded={searchOpen}
+          onClick={() => setSearchOpen(!searchOpen)}><Search size={18} /></button>}
         {nativeChat && !nativeImages && <ChatHistorySearch chat={chat} />}
         {nativeReview && !nativeImages && <ChatHistorySearch chat={review} />}
       </div>
@@ -335,8 +382,9 @@ function Desktop() {
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
           setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
-        }}><Plus size={14} /> New task</button>
-        {searchOpen && <input className="history-search" aria-label="Filter task history" autoFocus value={search} onChange={(event) => setSearch(event.currentTarget.value)} />}
+        }}><Plus size={14} /> {copy.newTask}</button>
+        {searchOpen && <input className="history-search" aria-label={copy.filterHistory} autoFocus value={search}
+          onChange={(event) => setSearch(event.currentTarget.value)} />}
         <div className="projects">
           {snapshot?.project && <details open>
             <summary><Folder size={16} /> <span>{snapshot.project}</span></summary>
@@ -344,16 +392,16 @@ function Desktop() {
               {snapshot.history.filter((entry) => entry.title.toLowerCase().includes(search.toLowerCase())).map((entry) => <li key={entry.id}>
                 <button type="button" disabled={busy} aria-current={task?.id === entry.id ? "page" : undefined} title={entry.title}
                   onClick={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}>
-                  <span>{entry.title || "Code task"}</span>
+                  <span>{entry.title || copy.codeTask}</span>
                 </button>
               </li>)}
             </ul>
-            {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>Load more tasks</button>}
+            {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>{copy.moreTasks}</button>}
           </details>}
         </div>
-        <button type="button" className="soft open-folder" disabled={busy} onClick={(event) => void openCodeProject(event.currentTarget)}>Open local folder</button>
+        <button type="button" className="soft open-folder" disabled={busy} onClick={(event) => void openCodeProject(event.currentTarget)}>{copy.openLocalFolder}</button>
       </>}
-      <div className="resize" role="separator" tabIndex={0} aria-label="Resize history" aria-orientation="vertical"
+      <div className="resize" role="separator" tabIndex={0} aria-label={copy.resizeHistory} aria-orientation="vertical"
         onPointerDown={resizeHistory} onKeyDown={(event) => {
           if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
             event.preventDefault();
@@ -372,9 +420,9 @@ function Desktop() {
     }}>
       <header className="header">
         <strong>{nativeImages ? (images.rows.find((row) => row.id === images.selected)?.title ?? "Image workspace")
-          : nativeChat ? (chat.selected ? chatTitle(chat.selected) : "New chat")
+          : nativeChat ? (chat.selected ? chatTitle(chat.selected) : common.newChat)
           : nativeReview ? (review.selected ? chatTitle(review.selected) : "New review")
-            : surface === "code" ? task?.title || "New Code task" : names[surface]}</strong>
+            : surface === "code" ? task?.title || copy.newCodeTask : names[surface]}</strong>
         <div className="header-tools">
           {selectedExcerpt && handoffSource && <button className="soft" type="button" disabled={busy || chat.sending || chat.writing}
             onMouseDown={(event) => event.preventDefault()} onClick={() => void handoffSelection()}>
@@ -391,12 +439,14 @@ function Desktop() {
                 }}>Delete local task</button>
               </div>
             </details>}
-          <button className="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} type="button"
+          <button className="icon" aria-label={theme === "dark" ? copy.useLight : copy.useDark} type="button"
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Moon size={17} /> : <Sun size={17} />}</button>
-          <button className="icon" type="button" aria-label={historyOpen ? "Hide history" : "Show history"} onClick={() => setHistoryOpen(!historyOpen)}><PanelLeft size={18} /></button>
+          <button ref={historyToggle} className="icon" type="button" aria-label={historyOpen ? copy.hideHistory : copy.showHistory}
+            aria-expanded={historyOpen} aria-controls={historyOpen ? "desktop-history" : undefined}
+            onClick={() => setHistoryOpen(!historyOpen)}><PanelLeft size={18} /></button>
           {nativeChat && !nativeImages && snapshot?.capabilities?.chatWrite && chat.selected && !chat.selected.isLocked
             ? <ChatConversationActions key={chat.selected.id} chat={chat} />
-            : <button className="icon" type="button" aria-label="Desktop settings" onClick={() => select("settings")}><Ellipsis size={18} /></button>}
+            : <button className="icon" type="button" aria-label={copy.desktopSettings} onClick={() => select("settings")}><Ellipsis size={18} /></button>}
         </div>
       </header>
       {handoffNotice && <p className="offline-notice" role="alert">{handoffNotice}</p>}
@@ -409,16 +459,16 @@ function Desktop() {
           nearBottom.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 48;
         }}>
           <div className="content">
-            {task ? <TaskConversation task={task} /> : <section className="welcome">
-              <h2>What shall we build?</h2>
+            {task ? <TaskConversation task={task} copy={copy} /> : <section className="welcome">
+              <h2>{copy.build}</h2>
               <div className="project-picker"><button type="button" className="soft" title={snapshot?.root ?? undefined} disabled={busy}
                 onClick={(event) => void openCodeProject(event.currentTarget)}>
-                <Folder size={19} /> {snapshot?.project ?? "Open a folder"} <ChevronDown size={14} /></button>
-                {snapshot?.project && <span>Local project</span>}
+                <Folder size={19} /> {snapshot?.project ?? copy.openFolder} <ChevronDown size={14} /></button>
+                {snapshot?.project && <span>{copy.localProject}</span>}
               </div>
               {!snapshot?.localFixture && codeKey?.stage !== "connected" && (
-                account?.stage === "unavailable" ? <p>Desktop Code account connection is unavailable in this build.</p>
-                  : <button className="soft" type="button" onClick={() => select("settings")}>Connect a Code key</button>
+                account?.stage === "unavailable" ? <p>{copy.codeLinkUnavailable}</p>
+                  : <button className="soft" type="button" onClick={() => select("settings")}>{copy.connectCodeKey}</button>
               )}
             </section>}
           </div>
@@ -426,19 +476,19 @@ function Desktop() {
         <div className="composer-slot">
           {notice && <p className="notice" role="alert">{notice}</p>}
           {historyDraft && !busy && <p className="notice">A new request starts a separate task.</p>}
-          <form className="composer" onSubmit={send} aria-label="Code composer">
+          <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
             {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} />}
-            <textarea ref={composer} aria-label="Code request" placeholder={task ? "Add a request…" : "What do you want to build or fix?"} value={prompt}
+            <textarea ref={composer} aria-label={copy.codeRequest} placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
               onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                   event.preventDefault(); event.currentTarget.form?.requestSubmit();
                 }
               }} />
-            {!!codeReferences.length && <ul className="attachment-draft" aria-label="Project references">
+            {!!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
               {codeReferences.map((reference) => <li key={reference.id}>
-                <CodeReferenceLabel reference={reference} />
-                <button className="icon" type="button" disabled={busy} aria-label={`Remove ${reference.path}`}
+                <CodeReferenceLabel reference={reference} copy={copy} />
+                <button className="icon" type="button" disabled={busy} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
                   onClick={() => void act(async () => {
                     await window.desktop.removeCodeReference(reference.id);
                     setCodeReferences((current) => current.filter(({ id }) => id !== reference.id));
@@ -447,43 +497,43 @@ function Desktop() {
             </ul>}
             <div className="composer-actions">
               {snapshot?.draftNamespace && <details className="model-menu code-attach-menu">
-                <summary className="icon" aria-label="Attach project files or folders"><Plus size={18} /></summary>
+                <summary className="icon" aria-label={copy.attachReferences}><Plus size={18} /></summary>
                 <div className="model-popover">
                   <button className="soft" type="button" disabled={busy || codeReferences.length >= MAX_CODE_REFERENCES}
-                    onClick={(event) => void attachCodeReferences("file", event.currentTarget)}><File size={15} /> Attach files</button>
+                    onClick={(event) => void attachCodeReferences("file", event.currentTarget)}><File size={15} /> {copy.attachFiles}</button>
                   <button className="soft" type="button" disabled={busy || codeReferences.length >= MAX_CODE_REFERENCES}
-                    onClick={(event) => void attachCodeReferences("folder", event.currentTarget)}><Folder size={15} /> Attach folders</button>
+                    onClick={(event) => void attachCodeReferences("folder", event.currentTarget)}><Folder size={15} /> {copy.attachFolders}</button>
                 </div>
               </details>}
-              <select aria-label="Code mode" value={mode} disabled={busy} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
-                <option value="agent">Agent</option><option value="ask">Ask</option><option value="plan">Plan only</option>
+              <select aria-label={copy.codeMode} value={mode} disabled={busy} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
+                <option value="agent">{copy.agent}</option><option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
               </select>
-              <span className="permission"><ShieldCheck size={15} /> Manual</span>
+              <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>
               <label className="code-retention">
                 <input type="checkbox" checked={saveHistory} disabled={busy} onChange={(event) => changeSaveHistory(event.currentTarget.checked)} />
-                Save to local history
+                {copy.saveHistory}
               </label>
               <div className="spacer" />
               <details className="model-menu">
-                <summary aria-label="Model and reasoning effort"><Sparkles size={15} />
-                  <span>{selectedModel?.name ?? "Models unavailable"}{effort === "default" ? "" : ` · ${effortCopy[effort]}`}</span><ChevronDown size={14} />
+                <summary aria-label={copy.modelEffort}><Sparkles size={15} />
+                  <span>{selectedModel?.name ?? copy.modelsUnavailable}{effort === "default" ? "" : ` · ${copy[effortLabels[effort]]}`}</span><ChevronDown size={14} />
                 </summary>
                 <div className="model-popover">
-                  <label>Model<select aria-label="Model" value={selectedModel?.id ?? ""} disabled={busy || !models.length}
+                  <label>{copy.model}<select aria-label={copy.model} value={selectedModel?.id ?? ""} disabled={busy || !models.length}
                     onChange={(event) => setModelId(event.currentTarget.value)}>
-                    {!models.length && <option value="">No connected models</option>}
+                    {!models.length && <option value="">{copy.noConnectedModels}</option>}
                     {models.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                   </select></label>
-                  <label>Task reasoning effort<select aria-label="Task reasoning effort" value={effort} disabled={busy}
+                  <label>{copy.reasoningEffort}<select aria-label={copy.reasoningEffort} value={effort} disabled={busy}
                     onChange={(event) => setEffort(event.currentTarget.value as StartInput["effort"])}>
-                    {Object.entries(effortCopy).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+                    {Object.entries(effortLabels).map(([value, key]) => <option value={value} key={value}>{copy[key]}</option>)}
                   </select></label>
                   {effort !== "default" && selectedModel && selectedModel.id !== "smart-adaptive" && !selectedModel.efforts.includes(effort) &&
-                    <small>This model uses its default effort for this selection.</small>}
+                    <small>{copy.effortFallback}</small>}
                 </div>
               </details>
-              <button className="send" type="submit" aria-label="Send Code request" disabled={!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || !selectedModel || busy}><ArrowUp size={19} /></button>
-              {snapshot?.busy && <button className="icon stop" type="button" aria-label="Stop Code task" onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
+              <button className="send" type="submit" aria-label={copy.sendCode} disabled={!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || !selectedModel || busy}><ArrowUp size={19} /></button>
+              {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
             </div>
           </form>
         </div>
@@ -506,34 +556,42 @@ function Desktop() {
           attachments={reviewAttachments} online={online}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
-          <h2>Tomverse account</h2>
+          <label className="desktop-language">{common.language}
+            <select value={language} onChange={(event) => {
+              const next = event.currentTarget.value;
+              if (isLanguage(next)) setLanguage(next);
+            }}>
+              {SUPPORTED_LANGUAGES.map((option) => <option key={option} value={option} lang={option}>{languageNames[option]}</option>)}
+            </select>
+          </label>
+          <h2>{controls.account}</h2>
           {account?.detail && <p role="status">{account.detail}</p>}
           {account?.stage === "connected" ? <>
-            <p role="status">Connected as {account.label}</p>
-            {account.storage === "session" && <p>Secure storage is unavailable. Sign in again after closing Desktop.</p>}
-            <button className="soft" type="button" onClick={() => void act(() => window.desktop.signOut())}>Sign out of Desktop</button>
+            <p role="status">{controls.connectedAs.replace("{account}", () => account.label)}</p>
+            {account.storage === "session" && <p>{controls.sessionStorage}</p>}
+            <button className="soft" type="button" onClick={() => void act(() => window.desktop.signOut())}>{controls.signOut}</button>
             <div className="account-web-actions">
               <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("billing"))}>
-                <ExternalLink size={15} /> Manage billing
+                <ExternalLink size={15} /> {controls.manageBilling}
               </button>
               <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("export"))}>
-                <ExternalLink size={15} /> Export account data
+                <ExternalLink size={15} /> {controls.exportData}
               </button>
               <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("delete"))}>
-                <ExternalLink size={15} /> Delete account
+                <ExternalLink size={15} /> {controls.deleteAccount}
               </button>
             </div>
-          </> : account?.stage === "restoring" ? <p role="status">Checking your saved Desktop session…</p>
-            : account?.stage === "signing-out" ? <p role="status">Signing out…</p>
+          </> : account?.stage === "restoring" ? <p role="status">{controls.restoring}</p>
+            : account?.stage === "signing-out" ? <p role="status">{controls.signingOut}</p>
             : account?.stage === "waiting" ? <>
-              <p role="status">Continue sign-in in your browser.</p>
-              <button className="soft" type="button" onClick={() => void act(() => window.desktop.cancelSignIn())}>Cancel sign-in</button>
+              <p role="status">{controls.continueSignin}</p>
+              <button className="soft" type="button" onClick={() => void act(() => window.desktop.cancelSignIn())}>{controls.cancelSignin}</button>
             </> : <>
-              {account?.stage === "failed" && <p role="alert">Sign-in could not finish. Try again.</p>}
-              {account?.stage === "expired" && <p role="status">Your Desktop session expired.</p>}
-              {account?.stage === "unavailable" ? <p>Desktop sign-in is unavailable in this build.</p>
+              {account?.stage === "failed" && <p role="alert">{controls.signinFailed}</p>}
+              {account?.stage === "expired" && <p role="status">{controls.sessionExpired}</p>}
+              {account?.stage === "unavailable" ? <p>{controls.signinUnavailable}</p>
                 : <button className="soft" type="button" disabled={!account} onClick={() => void act(() => window.desktop.signIn())}>
-                  <ExternalLink size={16} /> Sign in with your browser
+                  <ExternalLink size={16} /> {controls.signInBrowser}
                 </button>}
             </>}
           {snapshot?.codeNotifications.available && <label className="code-retention">
@@ -541,26 +599,26 @@ function Desktop() {
               const enabled = event.currentTarget.checked;
               void act(() => window.desktop.setCodeNotifications(enabled));
             }} />
-            Notify me when Code tasks finish
+            {controls.notifyCode}
           </label>}
-          <h2>Desktop updates</h2><p>Tomverse Desktop {snapshot?.version}</p>
-          <p role="status">{update?.detail ?? (update?.stage === "ready" ? "An update is ready to install." : update?.stage === "downloading" ? "Downloading update…" : update?.stage === "checking" ? "Checking for updates…" : "")}</p>
+          <h2>{controls.updates}</h2><p>Tomverse Desktop {snapshot?.version}</p>
+          <p role="status">{update?.detail ?? (update?.stage === "ready" ? controls.updateReady : update?.stage === "downloading" ? controls.updateDownloading : update?.stage === "checking" ? controls.updateChecking : "")}</p>
           {update?.stage === "ready"
-            ? <button className="soft" disabled={busy} onClick={() => void act(() => window.desktop.installUpdate())}>Restart and update</button>
-            : <button className="soft" disabled={update?.stage !== "idle" && update?.stage !== "failed"} onClick={() => void act(() => window.desktop.checkUpdate())}>Check for updates</button>}
-          {busy && update?.stage === "ready" && <p>Restart is available when the current Code task ends.</p>}
-          <p><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open Tomverse account</button></p>
+            ? <button className="soft" disabled={busy} onClick={() => void act(() => window.desktop.installUpdate())}>{controls.restartUpdate}</button>
+            : <button className="soft" disabled={update?.stage !== "idle" && update?.stage !== "failed"} onClick={() => void act(() => window.desktop.checkUpdate())}>{controls.checkUpdates}</button>}
+          {busy && update?.stage === "ready" && <p>{controls.restartWait}</p>}
+          <p><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> {controls.openAccount}</button></p>
           {account?.stage === "connected" && <section>
-            <h2>Tomverse Code key</h2>
-            {codeKey?.stage === "connected" && <p>Connected as {codeKey.prefix}
-              {codeKey.storage === "session" ? " for this session" : ""}</p>}
+            <h2>{controls.codeKey}</h2>
+            {codeKey?.stage === "connected" && <p>{(codeKey.storage === "session" ? controls.sessionKey : controls.connectedAs)
+              .replace("{account}", () => codeKey.prefix)}</p>}
             {codeKey?.detail && <p role="status">{codeKey.detail}</p>}
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("keys"))}>
-              <ExternalLink size={16} /> Open API key settings
+              <ExternalLink size={16} /> {controls.apiKeySettings}
             </button>
             <button className="soft" type="button" disabled={busy || codeKey?.stage === "checking"}
               onClick={() => void act(() => window.desktop.connectCopiedCodeKey())}>
-              {codeKey?.stage === "checking" ? "Checking key…" : "Connect copied key"}
+              {codeKey?.stage === "checking" ? controls.checkingKey : controls.connectCopiedKey}
             </button>
           </section>}
         </section> : <section className="welcome">
@@ -582,11 +640,14 @@ function Desktop() {
 function Approval() {
   const [request, setRequest] = useState<ApprovalRequest | null>(null);
   const [answering, setAnswering] = useState(false);
+  const language = readLanguage();
+  const copy = desktopControlsCopy[language];
   useEffect(() => {
     applyTheme(localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
+    document.documentElement.lang = language;
     void window.approvalHost.approval().then(setRequest, () => setRequest(null));
-  }, []);
-  if (!request) return <main className="approval"><h1>Review Code action</h1><p>Waiting for the approval request.</p></main>;
+  }, [language]);
+  if (!request) return <main className="approval"><h1>{copy.reviewAction}</h1><p>{copy.waitingForApproval}</p></main>;
   const current = request;
   async function decide(action: "once" | "run" | "deny") {
     setAnswering(true);
@@ -595,33 +656,34 @@ function Approval() {
     } catch { setAnswering(false); }
   }
   return <main className="approval">
-    <header><ShieldCheck size={24} /><h1>Review Code action</h1></header>
+    <header><ShieldCheck size={24} /><h1>{copy.reviewAction}</h1></header>
     <div className="approval-content">
       <p><strong>{request.tool}</strong></p><p><code>{request.root}</code></p>
       {request.explanation && <p>{request.explanation}</p>}
-      {request.command && <section aria-label="Command details">
-        <h2>Exact command</h2>
+      {request.command && <section aria-label={copy.commandDetails}>
+        <h2>{copy.exactCommand}</h2>
         <pre>{request.command.display}</pre>
         <dl>
-          <dt>Executable</dt><dd><code>{request.command.file}</code></dd>
-          <dt>Arguments</dt><dd><pre>{JSON.stringify(request.command.args, null, 2)}</pre></dd>
-          <dt>Working directory</dt><dd><code>{request.command.cwd}</code></dd>
-          <dt>Environment names</dt><dd><code>{request.command.env.join(", ") || "None"}</code></dd>
-          <dt>Timeout</dt><dd>{request.command.timeoutMs} ms</dd>
+          <dt>{copy.executable}</dt><dd><code>{request.command.file}</code></dd>
+          <dt>{copy.arguments}</dt><dd><pre>{JSON.stringify(request.command.args, null, 2)}</pre></dd>
+          <dt>{copy.workingDirectory}</dt><dd><code>{request.command.cwd}</code></dd>
+          <dt>{copy.environment}</dt><dd><code>{request.command.env.join(", ") || copy.none}</code></dd>
+          <dt>{copy.timeout}</dt><dd>{request.command.timeoutMs} ms</dd>
         </dl>
       </section>}
       {request.files?.map((file) => <section key={file.path} className="diff" aria-label={file.path}>
-        <h2>{file.path} · {file.action}</h2><p>{file.eol} · BOM {file.bom ? "present" : "absent"}</p>
+        <h2>{file.path} · {file.action === "create" || file.action === "update" || file.action === "delete" ? copy[file.action] : file.action}</h2>
+        <p>{file.eol} · {file.bom ? copy.bomPresent : copy.bomAbsent}</p>
         <div className="diff-columns">
-          <div><h3>Before</h3><pre>{file.before ?? "File absent"}</pre></div>
-          <div><h3>After</h3><pre>{file.after ?? "File removed"}</pre></div>
+          <div><h3>{copy.before}</h3><pre>{file.before ?? copy.missingFile}</pre></div>
+          <div><h3>{copy.after}</h3><pre>{file.after ?? copy.removedFile}</pre></div>
         </div>
       </section>)}
     </div>
     <footer>
-      <button className="soft" autoFocus disabled={answering} onClick={() => void decide("deny")}>Deny</button>
-      {request.canRemember && <button className="soft" disabled={answering} onClick={() => void decide("run")}>Allow for this run</button>}
-      <button className="primary" disabled={answering} onClick={() => void decide("once")}>Allow once</button>
+      <button className="soft" autoFocus disabled={answering} onClick={() => void decide("deny")}>{copy.deny}</button>
+      {request.canRemember && <button className="soft" disabled={answering} onClick={() => void decide("run")}>{copy.allowRun}</button>}
+      <button className="primary" disabled={answering} onClick={() => void decide("once")}>{copy.allowOnce}</button>
     </footer>
   </main>;
 }

@@ -130,6 +130,75 @@ test("Desktop isolates its shell and restores its preferences after a renderer c
     })).toBe(true);
     await page.emulateMedia({ forcedColors: "active" });
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--focus").trim()), "Highlight");
+    await page.emulateMedia({ forcedColors: "none" });
+    await application.evaluate(({ BrowserWindow, Menu }) => {
+      const zoomRoles = Menu.getApplicationMenu()?.items.flatMap((entry) => entry.submenu?.items.map((item) => item.role?.toLowerCase()) ?? []);
+      if (!zoomRoles?.includes("zoomin") || !zoomRoles.includes("zoomout") || !zoomRoles.includes("resetzoom")) {
+        throw new Error("The native scale controls are unavailable.");
+      }
+      const window = BrowserWindow.getAllWindows()[0]!;
+      window.setSize(690, 560);
+      window.webContents.setZoomFactor(2);
+    });
+    await expect(page.getByRole("complementary", { name: "History", exact: true })).toHaveCount(0);
+    const historyToggle = page.getByRole("button", { name: "Show history", exact: true });
+    await expect(historyToggle).toHaveAttribute("aria-expanded", "false");
+    await historyToggle.focus();
+    await page.keyboard.press("Enter");
+    const openHistory = page.getByRole("complementary", { name: "History", exact: true });
+    await expect(openHistory).toBeVisible();
+    await openHistory.getByRole("button", { name: "Open local folder" }).focus();
+    await page.keyboard.press("Escape");
+    await expect(historyToggle).toBeFocused();
+    const composer = page.getByRole("form", { name: "Code composer" });
+    await expect(composer.getByRole("textbox", { name: "Code request" })).toBeVisible();
+    await expect(composer.getByRole("button", { name: "Send Code request" })).toBeInViewport({ ratio: 1 });
+    assert.ok(await page.evaluate(() => {
+      const work = document.querySelector("main.work")!;
+      return work.scrollWidth <= work.clientWidth + 1;
+    }));
+  } finally {
+    if (application) await application.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("Desktop loads all supported workspace languages and restores the selection after restart", { timeout: 60_000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), "tomverse-shell-language-"));
+  const launch = () => electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launch();
+    let page = await application.firstWindow();
+    const options = [
+      { id: "en", settings: "Settings", language: "Language", heading: "What shall we build?", request: "Code request" },
+      { id: "de", settings: "Einstellungen", language: "Sprache", heading: "Was wollen wir erstellen?", request: "Code-Anfrage" },
+      { id: "es", settings: "Ajustes", language: "Idioma", heading: "¿Qué vamos a crear?", request: "Solicitud de Code" },
+      { id: "fr", settings: "Paramètres", language: "Langue", heading: "Que souhaitons-nous créer ?", request: "Demande Code" },
+      { id: "pt", settings: "Definições", language: "Idioma", heading: "O que vamos criar?", request: "Pedido de Code" },
+      { id: "zh", settings: "设置", language: "语言", heading: "我们要构建什么？", request: "Code 请求", font: "Noto Sans SC" },
+      { id: "ko", settings: "설정", language: "언어", heading: "무엇을 만들어 볼까요?", request: "Code 요청", font: "Noto Sans KR" },
+      { id: "zh-Hant", settings: "設定", language: "語言", heading: "我們要打造什麼？", request: "Code 請求", font: "Noto Sans TC" },
+    ] as const;
+    let current: typeof options[number] = options[0];
+    for (const next of options) {
+      await page.getByRole("button", { name: current.settings, exact: true }).click();
+      const languages = page.getByRole("combobox", { name: current.language, exact: true });
+      await expect(languages.getByRole("option")).toHaveCount(8);
+      await languages.selectOption(next.id);
+      await page.getByRole("button", { name: "Code", exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", next.id);
+      await expect(page.getByRole("heading", { name: next.heading, exact: true })).toBeVisible();
+      await expect(page.getByRole("textbox", { name: next.request, exact: true })).toBeVisible();
+      if ("font" in next) await expect(page.locator("body")).toHaveCSS("font-family", new RegExp(next.font));
+      current = next;
+    }
+    await application.close();
+    application = undefined;
+    application = await launch();
+    page = await application.firstWindow();
+    await expect(page.locator("html")).toHaveAttribute("lang", current.id);
+    await expect(page.getByRole("heading", { name: current.heading, exact: true })).toBeVisible();
   } finally {
     if (application) await application.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
