@@ -28,7 +28,7 @@ npm run desktop:package -- --platform=win32 --arch=x64
 npm run desktop:pack:verify
 ```
 
-The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles go to `dist/package` under this workspace. After building the matching portable bundle, run `npm run desktop:package:native` on macOS to create a local `.pkg` or on Debian x64 with `dpkg-deb` to create a local `.deb`. Debian desktop testing requires a graphical session and Chromium user namespaces. macOS signing and notarization require an Apple signing environment.
+The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles go to `dist/package` under this workspace. macOS builds produced on a Mac are signed ad hoc for local use. After building the matching portable bundle, run `npm run desktop:package:native` on macOS to verify the app signature and create a local `.pkg`, or on Debian x64 with `dpkg-deb` to create a local `.deb`. Debian desktop testing requires a graphical session and Chromium user namespaces. Release signing and notarization require an Apple signing environment.
 
 The packaged resources include `THIRD_PARTY_NOTICES.txt` with the bundled JavaScript dependency notices. Electron and Chromium include their runtime license files in the bundle.
 

@@ -20,7 +20,8 @@ if (!["win32-x64", "darwin-x64", "darwin-arm64", "linux-x64"].includes(target)) 
 const [platform, arch] = target.split("-");
 const bundle = resolve(values.out ?? "dist/package", `${name}-${target}`);
 const appBundle = join(bundle, name + ".app");
-const binary = platform === "win32" ? join(bundle, name + ".exe") : join(bundle, name);
+const binary = platform === "darwin" ? join(appBundle, "Contents", "MacOS", name)
+  : platform === "win32" ? join(bundle, name + ".exe") : join(bundle, name);
 const archive = platform === "darwin" ? join(appBundle, "Contents", "Resources", "app.asar")
   : join(bundle, "resources", "app.asar");
 const fuses = await getCurrentFuseWire(platform === "darwin" ? appBundle : binary);
@@ -33,10 +34,9 @@ assert.equal(fuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation],
 const { manifest, entries: archiveEntries } = inspectAppArchive(archive);
 const portableFiles = platform === "darwin" ? undefined : await inspectPortablePayload(bundle, platform);
 if (platform === "linux") assert.equal(manifest.desktopName, "app.tomverse.desktop.desktop");
-if (platform !== "darwin") {
-  assert.match(await readFile(join(bundle, "LICENSE"), "utf8"), /Copyright.*Electron/i);
-  assert.match(await readFile(join(bundle, "LICENSES.chromium.html"), "utf8"), /Chromium/);
-}
+const licenses = platform === "darwin" ? dirname(archive) : bundle;
+assert.match(await readFile(join(licenses, "LICENSE"), "utf8"), /Copyright.*Electron/i);
+assert.match(await readFile(join(licenses, "LICENSES.chromium.html"), "utf8"), /Chromium/);
 const notices = await readFile(join(dirname(archive), "THIRD_PARTY_NOTICES.txt"), "utf8");
 assert.match(notices, /\bzod@[^\n]+\(MIT\)/);
 assert.match(notices, /^## react - .+\(MIT\)$/m);
@@ -160,5 +160,8 @@ console.log(JSON.stringify({
   archiveSha256: await sha256(archive),
   thirdPartyNotices: true,
   portableUpgrade,
-  executableSha256: platform === "darwin" ? undefined : await sha256(binary),
+  executableSha256: await sha256(binary),
+  frameworkSha256: platform === "darwin"
+    ? await sha256(join(appBundle, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework"))
+    : undefined,
 }));

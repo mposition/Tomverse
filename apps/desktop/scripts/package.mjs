@@ -1,4 +1,5 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -14,6 +15,9 @@ if (!["win32-x64", "darwin-x64", "darwin-arm64", "linux-x64"].includes(`${platfo
   throw new Error("Choose Windows x64, macOS x64/arm64, or Linux x64.");
 }
 const manifest = JSON.parse(await readFile("package.json", "utf8"));
+const require = createRequire(import.meta.url);
+const electronVersion = manifest.devDependencies.electron;
+const checksums = JSON.parse(await readFile(require.resolve("electron/checksums.json"), "utf8"));
 const version = values.version ?? manifest.version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Use a numeric x.y.z Desktop package version.");
 const stage = await mkdtemp(join(tmpdir(), "tomverse-desktop-package-"));
@@ -51,12 +55,22 @@ try {
   const bundles = await packager({
     dir: app, out, platform, arch, asar: true, prune: false, name: "Tomverse Desktop",
     appBundleId: "app.tomverse.desktop", executableName: "Tomverse Desktop",
-    electronVersion: manifest.devDependencies.electron,
+    electronVersion,
+    download: { checksums },
     icon: platform === "win32" ? resolve("../../app/favicon.ico") : platform === "darwin" ? targetIcon : undefined,
     win32metadata: { CompanyName: "Tomverse", ProductName: "Tomverse Desktop" },
+    osxSign: platform === "darwin" && process.platform === "darwin"
+      ? { identity: "-", identityValidation: false, preAutoEntitlements: false, continueOnError: false }
+      : undefined,
     extraResource: [notices],
     afterExtract: [async ({ buildPath, platform: target }) => {
       const executable = target === "darwin" ? "Electron.app" : target === "win32" ? "electron.exe" : "electron";
+      if (target === "darwin") {
+        // pkgbuild installs the .app component without its neighboring files.
+        const resources = join(buildPath, executable, "Contents", "Resources");
+        await Promise.all(["LICENSE", "LICENSES.chromium.html"].map((file) =>
+          copyFile(join(buildPath, file), join(resources, file))));
+      }
       // Packager writes the archive integrity metadata and restores the macOS signature after extraction.
       await flipFuses(join(buildPath, executable), {
         version: FuseVersion.V1,

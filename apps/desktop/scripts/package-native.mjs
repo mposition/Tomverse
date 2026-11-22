@@ -28,6 +28,7 @@ if (!/^\d+\.\d+\.\d+$/.test(manifest.version)) {
 
 if (process.platform === "darwin") {
   const installer = join(out, `Tomverse-Desktop-${manifest.version}-${platform}.pkg`);
+  await run("codesign", ["--verify", "--deep", "--strict", application]);
   await run("pkgbuild", ["--component", application, "--identifier", appId, "--version", manifest.version,
     "--install-location", "/Applications", installer]);
   console.log(installer);
