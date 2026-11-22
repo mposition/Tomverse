@@ -1,13 +1,17 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
+import { link, open, readFile, realpath, unlink } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, listSessions, normalizeRoot, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { decisions, sessionId, startInput, webDestination, type ApprovalRequest, type Decision, type Snapshot } from "../contract";
-import { chatId, chatPageInput, chatRenameInput, chatSearch, chatSourceInput, chatTurnInput, type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult } from "../chat-contract";
+import {
+  chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput,
+  type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
+  type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult,
+} from "../chat-contract";
 import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { configureUpdates } from "./updates";
@@ -24,12 +28,15 @@ import { DESKTOP_APP_ORIGIN } from "../../../../lib/desktopReadApiContract";
 import { desktopChatApi } from "./chat-api";
 import { REVIEW_PREFILL_MAX_CHARS, reviewPrefillHref } from "../../../../lib/chatReviewHandoff";
 import { continuationPath } from "../../../../lib/continuationRoutes";
+import { imageRequest } from "../images-contract";
+import { imageDownloadExtension, imageDownloadFilename } from "../../../../lib/imageAssetDownload";
+import { IMAGE_QUALITY_BY_PRESET } from "../../../../lib/imageGenerationPricing";
 
 const origin = DESKTOP_APP_ORIGIN;
 const shellUrl = origin + "/";
 const approvalUrl = origin + "/approval";
 const contentPolicy = [
-  "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self'", "font-src 'self'",
+  "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob:", "font-src 'self'",
   "base-uri 'none'", "form-action 'none'", "frame-src 'none'", "frame-ancestors 'none'",
 ].join("; ");
 const unsafeSwitches = [
@@ -566,10 +573,12 @@ async function checkBrowserSession() {
   if (browserSession === active && !signingOut) scheduleSessionCheck(Math.max(0, Math.min(15_000, active.expiresAt - Date.now() - 30_000)));
 }
 
-async function withChatAccount<T>(action: (api: ReturnType<typeof desktopChatApi>) => Promise<T>, writing = false) {
+async function withChatAccount<T>(action: (api: ReturnType<typeof desktopChatApi>) => Promise<T>, writing?: DesktopTextProduct | "images") {
   const active = browserSession;
   if (!active || signingOut || closing) throw new Error("Connect your Tomverse account first.");
-  if (writing && (!state.capabilities?.chatWrite || chatWriting)) throw new Error("Desktop Chat changes are unavailable.");
+  const writeAvailable = writing === "review" ? state.capabilities?.review
+    : writing === "images" ? state.capabilities?.images : state.capabilities?.chatWrite;
+  if (writing && (!writeAvailable || chatWriting)) throw new Error("Desktop conversation changes are unavailable.");
   const signal = chatSession.signal;
   const isCurrent = () => !signingOut && !closing && !signal.aborted && browserSession?.accountId === active.accountId;
   const request = (session: StoredDesktopSession) => action(desktopChatApi(session.accessToken, signal, accountOrigin));
@@ -604,7 +613,7 @@ async function removeChat(id: string) {
         browserSession?.accountId !== owner) return false;
     await api.remove(id);
     return true;
-  }, true);
+  }, "chat");
 }
 
 async function sendChat(input: ChatTurnInput): Promise<ChatTurnResult> {
@@ -663,7 +672,134 @@ async function sendChat(input: ChatTurnInput): Promise<ChatTurnResult> {
     } finally {
       if (chatTurn === turn) chatTurn = null;
     }
-  }, true);
+  }, "chat");
+}
+
+async function sendReview(input: ReviewTurnInput): Promise<ReviewTurnResult> {
+  const capability = state.capabilities?.review;
+  if (!capability || input.choices.length > capability.modelLimit || (input.mode === "easy" && !capability.easy)) {
+    throw new Error("The selected Review options are unavailable.");
+  }
+  return withChatAccount(async (api) => {
+    const window = mainWindow;
+    const turn = new AbortController();
+    chatTurn = turn;
+    const signal = turn.signal;
+    const accountSignal = chatSession.signal;
+    let id = input.conversationId;
+    let savedQuestion = false;
+    let dispatching = false;
+    const responses = new Map<string, { id: string; text: string }>();
+    const publish = (update: Omit<ReviewTurnProgress, "requestId" | "conversationId">) => {
+      if (!id || !window || window !== mainWindow || window.isDestroyed() || window.webContents.isDestroyed() ||
+          accountSignal.aborted || signal.aborted || signingOut || closing) return;
+      window.webContents.send("review:progress", { requestId: input.requestId, conversationId: id, ...update });
+    };
+    try {
+      try {
+        let current = id ? await api.conversation({ id, product: "review" }, true, signal) : null;
+        let modelIds = input.choices;
+        if (input.mode === "easy") {
+          const context = current?.messages.filter((message) => message.role === "user").slice(-2)
+            .map((message) => message.content).join("\n") ?? "";
+          const decision = await api.routeReview(input, context, signal);
+          if (decision?.kind === "image" && state.capabilities?.images) {
+            const models = decision.choices.flatMap(({ modelId }) => modelId ? [modelId] : []);
+            if (models.length) return { conversation: null, status: "saved", savedQuestion: false, partial: [],
+              imageOffer: { prompt: input.prompt, models, quality: IMAGE_QUALITY_BY_PRESET[decision.preset],
+                unavailable: decision.choices.flatMap(({ modelId, provider }) => modelId ? [] : [provider]) } };
+          }
+          if (decision?.kind !== "text" || decision.choices.some((choice) => !choice.modelId)) {
+            throw new Error("Tomverse could not route this Review as text.");
+          }
+          modelIds = decision.choices.map((choice) => choice.modelId!);
+        }
+        if (input.effort !== "default") {
+          const effort = input.effort;
+          const models = await api.models();
+          if (input.mode !== "professional" || modelIds.some((modelId) =>
+            !models.find((model) => model.id === modelId)?.reasoningEfforts?.includes(effort))) {
+            throw new Error("The selected models do not share this reasoning effort.");
+          }
+        }
+        if (!id) {
+          id = await api.createReview(modelIds, input.prompt, signal);
+        } else if (current) {
+          await api.configureReview(current, modelIds, signal);
+        }
+        current = await api.conversation({ id, product: "review" }, true, signal);
+        if (current.selectedModels.length !== modelIds.length || !modelIds.every((modelId) => current!.selectedModels.includes(modelId))) {
+          throw new Error("Tomverse did not confirm the selected Review models.");
+        }
+        const admission = modelIds.length > 1 ? await api.admitReview(current, input, modelIds, signal) : undefined;
+        const sourceId = await api.saveQuestion(id, input, signal);
+        savedQuestion = true;
+        publish({ savedPrompt: input.prompt });
+        const saved = await api.conversation({ id, product: "review" }, true, signal);
+        dispatching = true;
+        await Promise.allSettled(modelIds.map(async (modelId) => {
+          const assistant = { id: randomUUID(), text: "" };
+          responses.set(modelId, assistant);
+          let lastProgressAt = 0;
+          await api.stream(saved, { modelId, selectionMode: "manual", effort: input.effort, review: true, admission },
+            sourceId, assistant.id, signal, (text) => {
+              assistant.text = text;
+              const now = Date.now();
+              if (now - lastProgressAt >= 50) {
+                lastProgressAt = now;
+                publish({ modelId, text });
+              }
+            });
+        }));
+      } catch {
+        // Keep any saved question available for a readback after a refusal or transport failure.
+      }
+      const savedId = id;
+      const conversation = savedId && !accountSignal.aborted
+        ? await withChatAccount((fresh) => fresh.conversation({ id: savedId, product: "review" }, true)).catch(() => null)
+        : null;
+      const stored = new Map(conversation?.messages.map((message) => [message.id, message]));
+      const partial = [...responses].flatMap(([modelId, response]) =>
+        response.text && !stored.has(response.id) ? [{ modelId, text: response.text }] : []);
+      const completed = [...responses.values()].filter(({ id }) => stored.get(id)?.status === "normal").length;
+      const status = completed && completed === responses.size ? "saved" : signal.aborted ? "stopped"
+        : completed || partial.length ? "partial" : dispatching ? "unconfirmed" : "failed";
+      return { conversation, status, savedQuestion, partial };
+    } finally {
+      if (chatTurn === turn) chatTurn = null;
+    }
+  }, "review");
+}
+
+async function saveImage(id: string, modelId: string) {
+  const window = mainWindow;
+  const accountSignal = chatSession.signal;
+  const owner = browserSession?.accountId;
+  if (!window || window.isDestroyed() || !owner || signingOut || closing) return false;
+  const image = await withChatAccount((api) => api.imageBytes(id, false));
+  const extension = imageDownloadExtension(image.mimeType);
+  if (window.isDestroyed() || accountSignal.aborted || signingOut || closing) return false;
+  const target = await dialog.showSaveDialog(window, {
+    title: "Save generated image", defaultPath: imageDownloadFilename({ generationId: id, modelId, mimeType: image.mimeType }),
+    filters: [{ name: "Image", extensions: [extension] }],
+  });
+  if (target.canceled || !target.filePath || window.isDestroyed() || accountSignal.aborted || signingOut || closing ||
+      browserSession?.accountId !== owner) return false;
+  const staging = join(dirname(target.filePath), `.tomverse-image-${randomUUID()}.tmp`);
+  const file = await open(staging, "wx", 0o600);
+  try {
+    try {
+      await file.writeFile(image.bytes);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    if (accountSignal.aborted || signingOut || closing || browserSession?.accountId !== owner) return false;
+    await link(staging, target.filePath);
+    return true;
+  } finally {
+    await unlink(staging).catch(() => {});
+  }
 }
 
 async function restoreBrowserSession() {
@@ -790,10 +926,13 @@ function registerIpc() {
   main("desktop:sign-out", signOut);
   main("desktop:connect-copied-code-key", connectCopiedCodeKey);
   main("desktop:cancel-sign-in", () => loginAttempt?.abort());
-  main("chat:history", () => withChatAccount((api) => api.history()));
+  main("chat:history", (value) => {
+    const product = desktopTextProduct.default("chat").parse(value);
+    return withChatAccount((api) => api.history(product));
+  });
   main("chat:search", (value) => {
-    const query = chatSearch.parse(value);
-    return withChatAccount((api) => api.search(query));
+    const { query, product } = chatHistorySearchInput.parse(value);
+    return withChatAccount((api) => api.search(query, product));
   });
   main("chat:conversation", (value) => {
     const page = chatPageInput.parse(value);
@@ -809,12 +948,31 @@ function registerIpc() {
     shell.openExternal(DESKTOP_LIVE_ORIGIN + continuationPath(chatId.parse(value))));
   main("chat:rename", (value) => {
     const input = chatRenameInput.parse(value);
-    return withChatAccount((api) => api.rename(input), true);
+    return withChatAccount((api) => api.rename(input), "chat");
   });
   main("chat:remove", (value) => removeChat(chatId.parse(value)));
   main("chat:models", () => withChatAccount((api) => api.models()));
   main("chat:send", (value) => sendChat(chatTurnInput.parse(value)));
   main("chat:stop", () => chatTurn?.abort());
+  main("review:send", (value) => sendReview(reviewTurnInput.parse(value)));
+  main("image:conversations", () => withChatAccount((api) => api.imageConversations()));
+  main("image:history", (value) => withChatAccount((api) => api.imageHistory(chatId.parse(value))));
+  main("image:group", (value) => withChatAccount((api) => api.imageGroup(chatId.parse(value))));
+  main("image:generate", (value) => {
+    const input = imageRequest.parse(value);
+    const capability = state.capabilities?.images;
+    if (!capability || input.models.length > capability.maxModels || input.models.some((id) => {
+      const model = capability.models.find((item) => item.id === id);
+      return !model || input.pricing[id] !== model.pricingVersion ||
+        !model.prices.some(({ size, quality }) => size === input.size && quality === input.quality);
+    })) throw new Error("Tomverse could not confirm the quoted image models and prices.");
+    return withChatAccount((api) => api.generateImages(input), "images");
+  });
+  main("image:preview", (value) => withChatAccount((api) => api.imageBytes(chatId.parse(value), true)));
+  main("image:save", (value) => {
+    const input = z.object({ id: chatId, modelId: z.string().min(1).max(120) }).strict().parse(value);
+    return saveImage(input.id, input.modelId);
+  });
   ipcMain.handle("approval:read", (event) => {
     trusted(event, approvalWindow, approvalUrl);
     return pending;

@@ -6,6 +6,8 @@ The default build starts with no signed-in Desktop account. Chat, Review, Plugin
 
 A connected Desktop Chat account reads its web history through the same conversation API. The server-side `TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED` switch defaults off and requires Desktop authentication. Once enabled, Desktop uses the existing Chat model and credit checks for text questions. Deleting a conversation requires confirmation in the app.
 
+`TOMVERSE_DESKTOP_REVIEW_ENABLED` also defaults off. It controls Desktop Review execution and authenticated image workspace requests. Review uses the existing routing, admission, and model entitlements. Image generation uses the server's catalogue and quoted price for each model and starts when the user confirms Generate.
+
 ## Run on your development machine
 
 From the repository root, with the workspace dependencies and Electron binary installed:

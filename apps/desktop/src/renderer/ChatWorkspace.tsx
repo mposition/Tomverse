@@ -8,7 +8,7 @@ import { starterSeedMayWrite, type StarterSeedMemory } from "../../../../lib/cha
 import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
 import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
 import type {
-  ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress,
+  ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress, DesktopTextProduct,
 } from "../chat-contract";
 
 const effortLabels = { default: "Default", low: "Low", high: "High" };
@@ -27,7 +27,7 @@ function mergeChatMessages(previous: ChatConversation["messages"], incoming: Cha
     (first.createdAt ?? "").localeCompare(second.createdAt ?? "") || first.id.localeCompare(second.id));
 }
 
-export function useChatHistory(active: boolean) {
+export function useChatHistory(active: boolean, product: DesktopTextProduct = "chat") {
   const [rows, setRows] = useState<ChatHistoryRow[]>([]);
   const [searchResult, setSearchResult] = useState<{ query: string; hits: ChatHistoryHit[]; failed: boolean } | null>(null);
   const [query, setQuery] = useState("");
@@ -78,13 +78,13 @@ export function useChatHistory(active: boolean) {
     if (!active) return;
     wasConnected.current = true;
     let current = true;
-    void window.desktop.chatHistory().then((items) => {
+    void window.desktop.chatHistory(product).then((items) => {
       if (!current) return;
       setRows(items);
       setListStatus("ready");
     }, () => { if (current) setListStatus("failed"); });
     return () => { current = false; };
-  }, [active, refresh]);
+  }, [active, product, refresh]);
   useEffect(() => {
     if (!active) return;
     function reload() { setRefresh((value) => value + 1); }
@@ -96,12 +96,12 @@ export function useChatHistory(active: boolean) {
     if (!active || listQuery.length < 2) return;
     let current = true;
     const timer = setTimeout(() => {
-      void window.desktop.chatSearch(listQuery).then((items) => {
+      void window.desktop.chatSearch(listQuery, product).then((items) => {
         if (current) setSearchResult({ query: listQuery, hits: items, failed: false });
       }, () => { if (current) setSearchResult({ query: listQuery, hits: [], failed: true }); });
     }, 280);
     return () => { current = false; clearTimeout(timer); };
-  }, [active, listQuery]);
+  }, [active, product, listQuery]);
 
   useEffect(() => window.desktop.subscribeChat((change) => {
     if (sendingId.current !== change.requestId) return;
@@ -119,7 +119,7 @@ export function useChatHistory(active: boolean) {
     setNotice(row?.isLocked ? "Unlock this conversation in Tomverse on the web." : "");
     if (!row || row.isLocked) return;
     try {
-      const item = await window.desktop.chatConversation({ id: row.id });
+      const item = await window.desktop.chatConversation({ id: row.id, product });
       if (openVersion.current === request) setConversation(item);
     } catch {
       if (openVersion.current === request) setNotice("Could not load this conversation.");
@@ -135,7 +135,7 @@ export function useChatHistory(active: boolean) {
     setOpening(true);
     setNotice("");
     try {
-      const page = await window.desktop.chatConversation({ id: conversation.id, cursor });
+      const page = await window.desktop.chatConversation({ id: conversation.id, cursor, product });
       if (openVersion.current === request) {
         setConversation({ ...page, messages: mergeChatMessages(conversation.messages, page.messages) });
       }
@@ -188,6 +188,14 @@ export function useChatHistory(active: boolean) {
     }
   }
 
+  function applyConversation(saved: ChatConversation) {
+    setSelected(saved);
+    setConversation((previous) => previous?.id === saved.id
+      ? { ...saved, messages: mergeChatMessages(previous.messages, saved.messages), messagePage: previous.messagePage }
+      : saved);
+    setRefresh((value) => value + 1);
+  }
+
   async function send(input: Omit<ChatTurnInput, "requestId" | "conversationId" | "prompt">) {
     if (writing || sendingId.current || !draft.trim() || (selected && !conversation)) return;
     const requestId = crypto.randomUUID();
@@ -199,19 +207,13 @@ export function useChatHistory(active: boolean) {
     try {
       const result = await window.desktop.sendChat({ ...input, prompt: draft, requestId, conversationId: previous?.id });
       if (sendingId.current !== requestId) return;
-      if (result.conversation) {
-        const saved = result.conversation;
-        setSelected(saved);
-        if (previous?.id === saved.id) {
-          setConversation({ ...saved, messages: mergeChatMessages(previous.messages, saved.messages), messagePage: previous.messagePage });
-        } else setConversation(saved);
-      }
+      if (result.conversation) applyConversation(result.conversation);
       if (result.savedQuestion) setDraft("");
       setLive(result.partial && result.conversation ? {
         requestId, conversationId: result.conversation.id, text: result.partial, applied: result.applied,
       } : null);
       setNotice(statusNotice[result.status]);
-      setRefresh((value) => value + 1);
+      if (!result.conversation) setRefresh((value) => value + 1);
     } catch {
       if (sendingId.current === requestId) setNotice(statusNotice.failed);
     } finally {
@@ -223,7 +225,7 @@ export function useChatHistory(active: boolean) {
   }
 
   return { rows, hits: result?.hits ?? [], query, setQuery, searching, setSearching, listStatus, searchFailed: result?.failed === true, listQuery,
-    selected, conversation, notice, opening, writing, open, more, rename, remove,
+    selected, conversation, notice, opening, writing, open, more, rename, remove, applyConversation,
     draft, setDraft, sending, send, live, starterSeed, reload: () => setRefresh((value) => value + 1) };
 }
 
@@ -234,13 +236,15 @@ export function ChatHistorySearch({ chat }: { chat: History }) {
     onClick={() => chat.setSearching(!chat.searching)}><Search size={18} /></button>;
 }
 
-export function ChatHistory({ chat }: { chat: History }) {
+export function ChatHistory({ chat, product = "chat", busy = false, onImages }: {
+  chat: History; product?: DesktopTextProduct; busy?: boolean; onImages?: () => void;
+}) {
   const launcher = useRef<HTMLDetailsElement>(null);
   const matching = chat.rows.filter((row) => !chat.listQuery ||
     chatTitle(row).toLocaleLowerCase().includes(chat.listQuery.toLocaleLowerCase()));
   const byId = new Map(chat.rows.map((row) => [row.id, row]));
   function historyButton(row: ChatHistoryRow, label = chatTitle(row), snippet?: string) {
-    return <button type="button" disabled={chat.sending || chat.writing} aria-current={chat.selected?.id === row.id ? "page" : undefined}
+    return <button type="button" disabled={busy || chat.sending || chat.writing} aria-current={chat.selected?.id === row.id ? "page" : undefined}
       title={label} onClick={() => void chat.open(row)}>
       {row.isLocked && <Lock size={13} aria-label="Locked" />}<span>{label}</span>
       {snippet && <small>{snippet}</small>}
@@ -258,8 +262,8 @@ export function ChatHistory({ chat }: { chat: History }) {
   const hits = chat.hits.filter((hit) => byId.has(hit.conversationId));
   return <>
     <div className="chat-new-launcher">
-      <button className="soft new-task" type="button" disabled={chat.sending || chat.writing}
-        onClick={() => void chat.open(null)}><Plus size={14} /> New chat</button>
+      <button className="soft new-task" type="button" disabled={busy || chat.sending || chat.writing}
+        onClick={() => void chat.open(null)}><Plus size={14} /> {product === "review" ? "New review" : "New chat"}</button>
       <details className="chat-new-menu" ref={launcher} onToggle={(event) => {
         const menu = event.currentTarget;
         if (menu.open) menu.querySelector("button")?.focus();
@@ -273,8 +277,9 @@ export function ChatHistory({ chat }: { chat: History }) {
         <div className="chat-action-menu" role="menu">
           <button type="button" role="menuitem" onClick={() => {
             if (launcher.current) launcher.current.open = false;
-            void window.desktop.openWeb("image");
-          }}>Open image workspace on the web</button>
+            if (onImages) onImages();
+            else void window.desktop.openWeb("image");
+          }}>{onImages ? "Image workspace" : "Open image workspace on the web"}</button>
         </div>
       </details>
     </div>
@@ -330,7 +335,7 @@ export function ChatConversationActions({ chat }: { chat: History }) {
   </details>;
 }
 
-function ChatMarkdown({ content }: { content: string }) {
+export function ChatMarkdown({ content }: { content: string }) {
   return <AnswerMarkdown components={{
     a: ({ children }) => <span>{children}</span>,
     img: ({ alt }) => <span>{alt}</span>,

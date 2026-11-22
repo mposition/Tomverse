@@ -380,6 +380,64 @@ test("Desktop reads its own resources through the exact origin and route allowli
   }
 });
 
+test("Desktop Review and Images require their server switch and keep product and owner boundaries", async () => {
+  const { issueMobileSession } = await service();
+  const review = await import("@/app/api/products/review/conversations/route");
+  const images = await import("@/app/api/images/generations/route");
+  const download = await import("@/app/api/images/generations/[generationId]/download/route");
+  const preflight = await import("@/app/api/chat/preflight/route");
+  const deleteConversation = (await import("@/app/api/conversations/[conversationId]/route")).DELETE;
+  const user = await createUser();
+  const other = await createUser();
+  const foreign = await prisma.conversation.create({
+    data: { userId: other.id, title: "Foreign review", selectedModels: "[]", productKey: "review" },
+  });
+  const ownChat = await prisma.conversation.create({
+    data: { userId: user.id, title: "Own Chat", selectedModels: "[]", productKey: "chat" },
+  });
+  const { tokens } = await issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
+  const make = (path: string, method = "GET", payload?: object) => new Request("https://tomverse.test" + path, {
+    method,
+    headers: { Authorization: "Bearer " + tokens.accessToken, Origin: "tomverse://desktop", "Content-Type": "application/json" },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  });
+  const names = ["TOMVERSE_DESKTOP_AUTH_ENABLED", "TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED", "TOMVERSE_DESKTOP_REVIEW_ENABLED"] as const;
+  const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
+    process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED = "true";
+    delete process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED;
+    const create = () => review.POST(make("/api/products/review/conversations", "POST", { title: "New desktop review" }));
+    assert.equal((await create()).status, 401);
+    assert.equal((await images.GET(make("/api/images/generations?requestKey=not-found"))).status, 401);
+    process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED = "true";
+    const created = await create();
+    assert.equal(created.status, 200, await created.clone().text());
+    const id = (await created.json()).id;
+    assert.equal((await prisma.conversation.findUniqueOrThrow({ where: { id } })).productKey, "review");
+    assert.equal((await deleteConversation(make(`/api/conversations/${id}`, "DELETE"),
+      { params: Promise.resolve({ conversationId: id }) })).status, 403);
+    for (const conversationId of [foreign.id, ownChat.id]) {
+      const result = await preflight.POST(make("/api/chat/preflight", "POST", {
+        comparisonId: Date.now().toString(), conversationId, modelIds: ["gpt-6-luna", "gpt-5-6-luna"],
+        prompt: "Local fixture", attachments: [],
+      }));
+      assert.equal(result.status, 403);
+    }
+    assert.equal((await images.GET(make("/api/images/generations?requestKey=not-found"))).status, 404);
+    assert.equal((await images.POST(make("/api/images/generations", "POST", { prompt: "" }))).status, 400);
+    const absentId = "missing-desktop-image";
+    assert.equal((await download.GET(make(`/api/images/generations/${absentId}/download?preview=1`),
+      { params: Promise.resolve({ generationId: absentId }) })).status, 404);
+  } finally {
+    for (const name of names) {
+      const value = previous[name];
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 test("Desktop binds only an active Code key belonging to the current eligible account", async () => {
   const { issueMobileSession } = await service();
   const { generateExternalApiKey } = await import("@/lib/externalApiKeyCore");

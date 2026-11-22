@@ -1,10 +1,13 @@
 import { z } from "zod";
 import { CONVERSATION_TITLE_MAX_LENGTH } from "../../../lib/conversationRename";
 import { CHAT_MAX_MESSAGE_CHARACTERS } from "../../../lib/chatRequestLimits";
+import type { ModelMinimumPlan } from "../../../lib/models";
 
 export const chatId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
+export const desktopTextProduct = z.enum(["chat", "review"]);
 export const chatSearch = z.string().trim().min(2).max(80);
-export const chatPageInput = z.object({ id: chatId, cursor: chatId.optional() }).strict();
+export const chatHistorySearchInput = z.object({ query: chatSearch, product: desktopTextProduct.optional() }).strict();
+export const chatPageInput = z.object({ id: chatId, cursor: chatId.optional(), product: desktopTextProduct.optional() }).strict();
 export const chatSourceInput = z.object({ id: chatId, offset: z.number().int().nonnegative().optional() }).strict();
 export const chatRenameInput = z.object({ id: chatId, title: z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH) }).strict();
 export const chatEffort = z.enum(["low", "default", "high"]);
@@ -14,6 +17,17 @@ export const chatTurnInput = z.object({
   prompt: z.string().trim().min(1).max(CHAT_MAX_MESSAGE_CHARACTERS),
   modelId: z.string().min(1).max(120),
   selectionMode: z.enum(["auto", "manual"]),
+  effort: chatEffort,
+}).strict();
+export const reviewCapability = z.object({
+  easy: z.boolean(), modelLimit: z.number().int().positive(), plan: z.enum(["Free", "Pro", "Max"]),
+});
+export const reviewTurnInput = z.object({
+  requestId: z.uuid(),
+  conversationId: chatId.optional(),
+  prompt: chatTurnInput.shape.prompt,
+  mode: z.enum(["easy", "professional"]),
+  choices: z.array(z.string().min(1).max(100)).min(1).max(3).refine((items) => new Set(items).size === items.length),
   effort: chatEffort,
 }).strict();
 export const chatHistoryRow = z.object({
@@ -54,6 +68,7 @@ export type ChatHistoryRow = z.infer<typeof chatHistoryRow>;
 export type ChatHistoryHit = z.infer<typeof chatHistoryHit>;
 export type ChatConversation = z.infer<typeof chatConversation>;
 export type ChatPageInput = z.infer<typeof chatPageInput>;
+export type DesktopTextProduct = z.infer<typeof desktopTextProduct>;
 export const chatImportedSource = z.object({
   provider: z.string(),
   source: z.object({
@@ -70,6 +85,8 @@ export type ChatTurnInput = z.infer<typeof chatTurnInput>;
 export type ChatModel = {
   id: string;
   name: string;
+  provider: string;
+  minimumPlan: ModelMinimumPlan;
   reasoningEfforts?: Array<"low" | "high">;
 };
 export type ChatStarter = { id: string; label: string; outcome: string; seed: string };
@@ -87,7 +104,28 @@ export type ChatTurnResult = {
   partial: string;
   applied?: z.infer<typeof chatEffort>;
 };
+export type ReviewCapability = z.infer<typeof reviewCapability>;
+export type ReviewTurnInput = z.infer<typeof reviewTurnInput>;
+export type ReviewTurnProgress = ChatTurnProgress & { modelId?: string };
+export type ReviewImageOffer = {
+  prompt: string;
+  models: string[];
+  quality: "low" | "medium" | "high";
+  unavailable: string[];
+};
+export type ReviewTurnResult = {
+  conversation: ChatConversation | null;
+  savedQuestion: boolean;
+  status: ChatTurnResult["status"];
+  partial: Array<{ modelId: string; text: string }>;
+  imageOffer?: ReviewImageOffer;
+};
 
 export function isDesktopChat(row: ChatHistoryRow) {
   return row.kind === "chat" && (row.surface === "chat" || (row.surface === "continuation" && row.productKey === "chat"));
+}
+
+export function isDesktopReview(row: ChatHistoryRow) {
+  return row.kind === "chat" && ((row.surface === "workspace" && (row.productKey === "review" || row.productKey == null)) ||
+    (row.surface === "continuation" && row.productKey === "review"));
 }

@@ -1,0 +1,277 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, Download, Plus } from "lucide-react";
+import type { ChatHistoryRow, ReviewImageOffer } from "../chat-contract";
+import type { ImageCapability, ImageGeneration, ImageRequest } from "../images-contract";
+
+const activeImage = (image: ImageGeneration) => ["pending", "processing", "settling"].includes(image.status);
+const sizeLabels = { "1024x1024": "Square", "1536x1024": "Landscape", "1024x1536": "Portrait" };
+const qualityLabels = { low: "Draft", medium: "Standard", high: "Final" };
+
+export function useImageWorkspace(active: boolean) {
+  const [rows, setRows] = useState<ChatHistoryRow[]>([]);
+  const [selected, setSelected] = useState<string>();
+  const [images, setImages] = useState<ImageGeneration[]>([]);
+  const [prompt, setPrompt] = useState("");
+  const [notice, setNotice] = useState("");
+  const [sending, setSending] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [offer, setOffer] = useState<ReviewImageOffer>();
+  const [seed, setSeed] = useState<ReviewImageOffer>();
+  const [seedVersion, setSeedVersion] = useState(0);
+  const operation = useRef(0);
+  const lastRequest = useRef<{ signature: string; id: string } | null>(null);
+  const groups = useMemo(() => [...new Set(images.filter(activeImage).map((image) => image.groupId))], [images]);
+
+  useEffect(() => window.desktop.subscribe((snapshot) => {
+    if (snapshot.account.stage === "connected") return;
+    operation.current++;
+    lastRequest.current = null;
+    setRows([]);
+    setSelected(undefined);
+    setImages([]);
+    setPrompt("");
+    setNotice("");
+    setSending(false);
+    setOffer(undefined);
+    setSeed(undefined);
+  }), []);
+  useEffect(() => {
+    if (!active) return;
+    let current = true;
+    void window.desktop.imageConversations().then((history) => {
+      if (current) setRows(history);
+    }, () => { if (current) setNotice("Could not load image history."); });
+    return () => { current = false; };
+  }, [active, refresh]);
+  useEffect(() => {
+    if (!active || !groups.length) return;
+    let current = true;
+    const timer = setTimeout(async () => {
+      const results = await Promise.allSettled(groups.map((id) => window.desktop.imageGroup(id)));
+      if (!current) return;
+      setImages((before) => {
+        const next = new Map(before.map((image) => [image.generationId, image]));
+        for (const result of results) {
+          if (result.status !== "fulfilled") continue;
+          for (const image of result.value.generations) next.set(image.generationId, image);
+        }
+        return [...next.values()];
+      });
+    }, 5000);
+    return () => { current = false; clearTimeout(timer); };
+  }, [active, groups]);
+
+  async function open(id?: string) {
+    if (sending) return;
+    const request = ++operation.current;
+    lastRequest.current = null;
+    setSelected(id);
+    setImages([]);
+    setNotice("");
+    setPrompt("");
+    setOffer(undefined);
+    setSeed(undefined);
+    setSeedVersion((version) => version + 1);
+    if (!id) return;
+    try {
+      const result = await window.desktop.imageHistory(id);
+      if (operation.current === request) setImages(result.generations);
+    } catch {
+      if (operation.current === request) setNotice("Could not load images for this conversation.");
+    }
+  }
+
+  async function generate(selection: Omit<ImageRequest, "prompt" | "idempotencyKey" | "conversationId">) {
+    if (sending || !prompt.trim()) return;
+    const request = ++operation.current;
+    const payload = { ...selection, prompt, conversationId: selected };
+    const signature = JSON.stringify(payload);
+    const idempotencyKey = lastRequest.current?.signature === signature ? lastRequest.current.id : crypto.randomUUID();
+    lastRequest.current = { signature, id: idempotencyKey };
+    setSending(true);
+    setNotice("");
+    try {
+      const receipt = await window.desktop.generateImages({ ...payload, idempotencyKey });
+      if (operation.current !== request) return;
+      setSelected(receipt.conversationId);
+      lastRequest.current = null;
+      setPrompt("");
+      setRefresh((value) => value + 1);
+      const result = await window.desktop.imageHistory(receipt.conversationId);
+      if (operation.current === request) setImages(result.generations);
+    } catch {
+      if (operation.current === request) {
+        setNotice("Tomverse could not confirm the image request. Check image history before generating again.");
+        setRefresh((value) => value + 1);
+      }
+    } finally {
+      if (operation.current === request) setSending(false);
+    }
+  }
+
+  function applyImageOffer(reference: ReviewImageOffer) {
+    if (sending) return;
+    operation.current++;
+    lastRequest.current = null;
+    setSelected(undefined);
+    setImages([]);
+    setNotice("");
+    setOffer(undefined);
+    setPrompt(reference.prompt);
+    setSeed(reference);
+    setSeedVersion((version) => version + 1);
+  }
+
+  return { rows, selected, images, prompt, setPrompt, notice, sending, open, generate, offer, seed, seedVersion,
+    offerImages: (reference: ReviewImageOffer) => prompt.trim() ? setOffer(reference) : applyImageOffer(reference),
+    applyImageOffer, dismissOffer: () => setOffer(undefined) };
+}
+
+type Workspace = ReturnType<typeof useImageWorkspace>;
+
+export function ImageHistoryList({ workspace, onClose }: { workspace: Workspace; onClose: () => void }) {
+  return <>
+    <button className="soft" type="button" disabled={workspace.sending} onClick={() => void workspace.open()}>
+      <Plus size={15}/> New comparison
+    </button>
+    <div className="projects chat-history">
+      <ul>{workspace.rows.map((row) => <li key={row.id}>
+        <button type="button" aria-current={workspace.selected === row.id ? "page" : undefined} disabled={workspace.sending}
+          onClick={() => void workspace.open(row.id)}><span>{row.title}</span></button>
+      </li>)}</ul>
+    </div>
+    <button className="soft" type="button" onClick={onClose}>Back to conversations</button>
+  </>;
+}
+
+function ImageResult({ image, name }: { image: ImageGeneration; name: string }) {
+  const card = useRef<HTMLLIElement | null>(null);
+  const [visible, setVisible] = useState(false);
+  const [preview, setPreview] = useState<string>();
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (!card.current || visible) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) { setVisible(true); observer.disconnect(); }
+    }, { rootMargin: "160px" });
+    observer.observe(card.current);
+    return () => observer.disconnect();
+  }, [visible]);
+  useEffect(() => {
+    if (image.status !== "succeeded" || !visible) return;
+    let alive = true;
+    let objectUrl: string | undefined;
+    void window.desktop.previewImage(image.generationId).then(({ mimeType, bytes }) => {
+      if (!alive) return;
+      objectUrl = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType }));
+      setPreview(objectUrl);
+    }, () => { if (alive) setNotice("Could not load the image preview."); });
+    return () => {
+      alive = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [image.generationId, image.status, visible]);
+  async function save() {
+    setSaving(true);
+    setNotice("");
+    try {
+      if (await window.desktop.saveImage({ id: image.generationId, modelId: image.modelId })) setNotice("Image saved.");
+    } catch {
+      setNotice("Could not save the image. Choose a new file name and try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <li className="review-answer image-result" ref={card}>
+    <h3>{name}</h3>
+    {preview && <img src={preview} alt={image.prompt}/>}
+    {activeImage(image) && <p role="status">Generating…</p>}
+    {image.status === "failed" && <p>{image.refunded ? "Generation failed and credits were refunded." : "Generation failed."}</p>}
+    {image.status === "succeeded" && <button className="soft" type="button" disabled={saving} onClick={() => void save()}>
+      <Download size={15}/> Save image
+    </button>}
+    {notice && <p className="notice" role="status">{notice}</p>}
+  </li>;
+}
+
+export function ImageWorkspace({ workspace, capability }: { workspace: Workspace; capability: ImageCapability | null }) {
+  const [size, setSize] = useState<ImageRequest["size"]>("1024x1024");
+  const [quality, setQuality] = useState<ImageRequest["quality"]>(workspace.seed?.quality ?? "medium");
+  const [selected, setSelected] = useState<string[]>(workspace.seed?.models ?? []);
+  const available = (capability?.models ?? []).map((model) => ({
+    ...model, price: model.prices.find((price) => price.size === size && price.quality === quality)?.credits,
+  }));
+  const picked = available.filter((model) => selected.includes(model.id));
+  const quoted = !!picked.length && picked.every((model) => model.price !== undefined);
+  const credits = picked.reduce((sum, model) => sum + (model.price ?? 0), 0);
+  const groups = new Map<string, Map<string, ImageGeneration>>();
+  for (const image of workspace.images) {
+    const group = groups.get(image.groupId) ?? new Map();
+    const old = group.get(image.targetId);
+    if (!old || old.attemptNumber < image.attemptNumber) group.set(image.targetId, image);
+    groups.set(image.groupId, group);
+  }
+  return <>
+    <div className="scroll">
+      <div className="content review-content">
+        {workspace.offer && <section className="review-reference" aria-label="Replace the image draft">
+          <p>Use the Review image suggestion in place of your current image draft?</p>
+          <button type="button" className="primary" onClick={() => workspace.applyImageOffer(workspace.offer!)}>Use suggestion</button>
+          <button type="button" className="soft" onClick={workspace.dismissOffer}>Keep draft</button>
+        </section>}
+        {workspace.notice && <p className="notice" role="status">{workspace.notice}</p>}
+        {!workspace.images.length && <section className="welcome chat-welcome">
+          <h2>Generate and compare images</h2>
+          <p>Describe one image and choose the models to generate it.</p>
+        </section>}
+        {[...groups].map(([groupId, images]) => <section className="review-turn" key={groupId}>
+          <h2>{images.values().next().value?.prompt}</h2>
+          <ul className="review-answers" aria-label="Generated images">
+            {[...images.values()].map((image) => <ImageResult key={image.generationId} image={image}
+              name={available.find(({ id }) => id === image.modelId)?.name ?? image.modelId} />)}
+          </ul>
+        </section>)}
+      </div>
+    </div>
+    {capability && <div className="composer-slot chat-composer-slot">
+      <form className="composer chat-composer" aria-label="Image composer" onSubmit={(event) => {
+        event.preventDefault();
+        if (!quoted) return;
+        void workspace.generate({ size, quality, models: picked.map(({ id }) => id),
+          pricing: Object.fromEntries(picked.map(({ id, pricingVersion }) => [id, pricingVersion])) });
+      }}>
+        <textarea aria-label="Image description" placeholder="Describe your image…" value={workspace.prompt}
+          disabled={workspace.sending} maxLength={8000} onChange={(event) => workspace.setPrompt(event.currentTarget.value)} />
+        <div className="composer-actions">
+          <label>Aspect ratio <select value={size} disabled={workspace.sending}
+            onChange={(event) => setSize(event.currentTarget.value as ImageRequest["size"])}>
+            {Object.entries(sizeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label>Quality <select value={quality} disabled={workspace.sending}
+            onChange={(event) => setQuality(event.currentTarget.value as ImageRequest["quality"])}>
+            {Object.entries(qualityLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <details className="model-menu">
+            <summary aria-label="Image model picker">Image models{picked.length ? ` · ${picked.length} selected` : ""}</summary>
+            <div className="model-popover review-picker">
+              <fieldset disabled={workspace.sending}><legend>Image models</legend>
+                {available.map((model) => <label key={model.id}>
+                  <input type="checkbox" checked={selected.includes(model.id)} disabled={!selected.includes(model.id) &&
+                    (model.price === undefined || selected.length >= capability.maxModels)}
+                    onChange={(event) => setSelected(event.currentTarget.checked
+                      ? [...selected, model.id] : selected.filter((id) => id !== model.id))} />
+                  {model.name}{model.price !== undefined && ` · ${model.price} credits`}
+                </label>)}
+              </fieldset>
+            </div>
+          </details>
+          <span className="spacer" />
+          <button className="primary" type="submit" disabled={!workspace.prompt.trim() || !quoted || workspace.sending}>
+            <ArrowUp size={16}/> {quoted ? `Generate · ${credits} credits` : "Generate"}
+          </button>
+        </div>
+      </form>
+    </div>}
+  </>;
+}

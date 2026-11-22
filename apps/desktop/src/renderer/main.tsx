@@ -14,6 +14,8 @@ import { BlockedPanel } from "./BlockedPanel";
 import { TransmissionPanel } from "./TransmissionPanel";
 import { VerificationPanel } from "./VerificationPanel";
 import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
+import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
+import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
 import "./styles.css";
 
 declare global {
@@ -73,6 +75,8 @@ function Desktop() {
   const [surface, setSurface] = useState<Surface>("code");
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
   const [historyOpen, setHistoryOpen] = useState(true);
+  const [imagesOpen, setImagesOpen] = useState(false);
+  const [reviewReference, setReviewReference] = useState("");
   const [historyWidth, setHistoryWidth] = useState(252);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -91,7 +95,11 @@ function Desktop() {
   useEffect(() => {
     let alive = true;
     let gotEvent = false;
-    const unsubscribe = window.desktop.subscribe((state) => { gotEvent = true; setSnapshot(state); });
+    const unsubscribe = window.desktop.subscribe((state) => {
+      gotEvent = true;
+      setSnapshot(state);
+      if (state.account.stage !== "connected") setReviewReference("");
+    });
     void window.desktop.state().then((state) => { if (alive && !gotEvent) setSnapshot(state); })
       .catch(() => { if (alive) setNotice("The desktop host could not connect."); });
     return () => { alive = false; unsubscribe(); };
@@ -115,7 +123,7 @@ function Desktop() {
     }
   }, [snapshot?.draftNamespace]);
 
-  const select = (next: Surface) => { setSurface(next); setNotice(""); };
+  const select = (next: Surface) => { setSurface(next); setImagesOpen(false); setNotice(""); };
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
   const models = snapshot?.models ?? [];
@@ -124,6 +132,17 @@ function Desktop() {
   const account = snapshot?.account;
   const nativeChat = surface === "chat" && account?.stage === "connected";
   const chat = useChatHistory(nativeChat);
+  const nativeReview = surface === "review" && account?.stage === "connected";
+  const review = useChatHistory(nativeReview, "review");
+  const reviewRun = useReviewRun(review);
+  const imageCapability = snapshot?.capabilities?.images ?? null;
+  const nativeImages = imagesOpen && !!imageCapability && (nativeChat || nativeReview);
+  const images = useImageWorkspace(nativeImages);
+  function openReviewReference(reference: string) {
+    select("chat");
+    if (chat.draft.trim()) setReviewReference(reference);
+    else void chat.open(null).then(() => chat.setDraft(reference));
+  }
   const codeKey = snapshot?.codeKey;
 
   async function act(action: () => Promise<unknown>) {
@@ -178,9 +197,13 @@ function Desktop() {
       <div className="history-header">
         <h1>{names[surface]}</h1>
         {surface === "code" && <button className="icon" type="button" aria-label="Search history" aria-expanded={searchOpen} onClick={() => setSearchOpen(!searchOpen)}><Search size={18} /></button>}
-        {nativeChat && <ChatHistorySearch chat={chat} />}
+        {nativeChat && !nativeImages && <ChatHistorySearch chat={chat} />}
+        {nativeReview && !nativeImages && <ChatHistorySearch chat={review} />}
       </div>
-      {nativeChat && <ChatHistory chat={chat} />}
+      {nativeImages && <ImageHistoryList workspace={images} onClose={() => setImagesOpen(false)} />}
+      {nativeChat && !nativeImages && <ChatHistory chat={chat} onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
+      {nativeReview && !nativeImages && <ChatHistory chat={review} product="review" busy={reviewRun.running}
+        onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
           setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
@@ -212,13 +235,16 @@ function Desktop() {
     </aside>}
     <main className="work">
       <header className="header">
-        <strong>{nativeChat ? (chat.selected ? chatTitle(chat.selected) : "New chat") : surface === "code" ? task?.title || "New Code task" : names[surface]}</strong>
+        <strong>{nativeImages ? (images.rows.find((row) => row.id === images.selected)?.title ?? "Image workspace")
+          : nativeChat ? (chat.selected ? chatTitle(chat.selected) : "New chat")
+          : nativeReview ? (review.selected ? chatTitle(review.selected) : "New review")
+            : surface === "code" ? task?.title || "New Code task" : names[surface]}</strong>
         <div className="header-tools">
           {surface === "code" && snapshot?.project && <span className="project-label"><Folder size={16} />{snapshot.project}</span>}
           <button className="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} type="button"
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Moon size={17} /> : <Sun size={17} />}</button>
           <button className="icon" type="button" aria-label={historyOpen ? "Hide history" : "Show history"} onClick={() => setHistoryOpen(!historyOpen)}><PanelLeft size={18} /></button>
-          {nativeChat && snapshot?.capabilities?.chatWrite && chat.selected && !chat.selected.isLocked
+          {nativeChat && !nativeImages && snapshot?.capabilities?.chatWrite && chat.selected && !chat.selected.isLocked
             ? <ChatConversationActions key={chat.selected.id} chat={chat} />
             : <button className="icon" type="button" aria-label="Desktop settings" onClick={() => select("settings")}><Ellipsis size={18} /></button>}
         </div>
@@ -280,9 +306,21 @@ function Desktop() {
             </div>
           </form>
         </div>
-      </> : nativeChat ? <ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
+      </> : nativeImages ? <ImageWorkspace key={images.seedVersion} workspace={images} capability={imageCapability} />
+        : nativeChat ? <>{reviewReference && <div className="review-reference" role="status">
+          <p>Add the Review reference to your Chat draft?</p>
+          <button className="primary" type="button" onClick={() => {
+            const combined = chat.draft.trim() ? `${chat.draft.trimEnd()}\n\n${reviewReference}` : reviewReference;
+            setReviewReference("");
+            void chat.open(null).then(() => chat.setDraft(combined));
+          }}>Add to draft</button>
+          <button className="soft" type="button" onClick={() => setReviewReference("")}>Cancel</button>
+        </div>}<ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
         autoOffered={snapshot?.capabilities?.autoSelection === true} chatImport={snapshot?.capabilities?.chatImport === true}
-        starters={snapshot?.capabilities?.chatStarters} /> : <div className="scroll"><div className="content">
+        starters={snapshot?.capabilities?.chatStarters} /></> : nativeReview ? <ReviewWorkspace history={review}
+          capability={snapshot?.capabilities?.review ?? null} run={reviewRun}
+          onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
+          onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
           <h2>Tomverse account</h2>
           {account?.detail && <p role="status">{account.detail}</p>}

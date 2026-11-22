@@ -46,7 +46,7 @@ import {
   resolveDocumentLanguage,
 } from "@/lib/documentLanguage";
 import { verifyMobileAccessTokenString } from "@/lib/mobileAccessToken";
-import { DESKTOP_APP_ORIGIN, desktopChatWriteEnabled, desktopChatWriteRoute } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopWriteApiRoute } from "@/lib/desktopReadApiContract";
 import { MOBILE_AUTH_ERROR_CODES, N1B_BEARER_ROUTES } from "@/lib/mobileAuthContract";
 import { isNativeAppOrigin } from "@/lib/nativeAppCors";
 import {
@@ -301,8 +301,8 @@ export function proxy(request: NextRequest) {
       nativeParityBearerRoute(request.nextUrl.pathname, request.method, process.env.TOMVERSE_NATIVE_PARITY_ENABLED === "true", process.env.TOMVERSE_NATIVE_WORKSPACE_ENABLED === "true") ||
       (process.env.TOMVERSE_NATIVE_PARITY_ENABLED === "true" && nativeArtifactRevisionBearerRoute(request.nextUrl.pathname, request.method, generatedArtifactRevisionEnabled())));
   const nativeBilling = process.env.MOBILE_BILLING_ENABLED === "true" && request.method === "POST" && request.nextUrl.pathname === "/api/mobile/billing";
-  const desktopChat = desktopChatWriteEnabled() && request.headers.get("origin") === DESKTOP_APP_ORIGIN &&
-    desktopChatWriteRoute(request.nextUrl.pathname, request.method);
+  const desktopChat = request.headers.get("origin") === DESKTOP_APP_ORIGIN &&
+    desktopWriteApiRoute(request.nextUrl.pathname, request.method);
   if (desktopChat && (request.headers.has("cookie") || request.headers.has("x-tomverse-conversation-unlocks"))) {
     return blockedBearerResponse();
   }

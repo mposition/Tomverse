@@ -1,0 +1,224 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, ChevronDown, Square } from "lucide-react";
+import { canUseModelWithPlan } from "../../../../lib/models";
+import type { ChatConversation, ChatModel, ReviewCapability, ReviewImageOffer, ReviewTurnInput, ReviewTurnResult } from "../chat-contract";
+import { ChatMarkdown, type useChatHistory } from "./ChatWorkspace";
+
+type Message = ChatConversation["messages"][number];
+type ReviewTurn = { question: Message; answers: Message[] };
+type History = ReturnType<typeof useChatHistory>;
+type ReviewMode = ReviewTurnInput["mode"];
+type Effort = ReviewTurnInput["effort"];
+const effortNames = { low: "Low", default: "Default", high: "High" };
+const reviewNotices: Record<ReviewTurnResult["status"], string> = {
+  saved: "", partial: "One or more responses ended early.", stopped: "Review stopped.",
+  failed: "Could not start Review. Check the selected models and try again.",
+  unconfirmed: "Tomverse could not confirm the Review responses. Reload the conversation before trying again.",
+};
+
+function reviewTurns(messages: readonly Message[]) {
+  const turns: ReviewTurn[] = [];
+  for (const message of messages) {
+    if (message.role === "user") turns.push({ question: message, answers: [] });
+    else if (message.role === "assistant") turns.at(-1)?.answers.push(message);
+  }
+  return turns;
+}
+
+export function useReviewRun(history: History) {
+  const request = useRef<string | null>(null);
+  const hasReviewRun = useRef(false);
+  const [running, setRunning] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [question, setQuestion] = useState("");
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [outcomeId, setOutcomeId] = useState<string>();
+  const [imageOffer, setImageOffer] = useState<ReviewImageOffer>();
+  useEffect(() => window.desktop.subscribeReview((event) => {
+    if (event.requestId !== request.current) return;
+    if (event.savedPrompt !== undefined) setQuestion(event.savedPrompt);
+    const { modelId, text } = event;
+    if (modelId && text !== undefined) setAnswers((before) => ({ ...before, [modelId]: text }));
+  }), []);
+  useEffect(() => window.desktop.subscribe((snapshot) => {
+    if (snapshot.account.stage === "connected" || !hasReviewRun.current) return;
+    hasReviewRun.current = false;
+    request.current = null;
+    setRunning(false);
+    setNotice("");
+    setQuestion("");
+    setAnswers({});
+    setOutcomeId(undefined);
+    setImageOffer(undefined);
+  }), []);
+
+  async function send(mode: ReviewMode, choices: string[], effort: Effort) {
+    if (request.current || !history.draft.trim() || (history.selected && !history.conversation)) return;
+    const requestId = crypto.randomUUID();
+    request.current = requestId;
+    hasReviewRun.current = true;
+    setRunning(true);
+    setNotice("");
+    setQuestion("");
+    setAnswers({});
+    setOutcomeId(undefined);
+    setImageOffer(undefined);
+    try {
+      const result = await window.desktop.sendReview({ mode, choices, effort, requestId, prompt: history.draft,
+        conversationId: history.conversation?.id });
+      if (request.current !== requestId) return;
+      if (result.savedQuestion) history.setDraft("");
+      if (result.conversation) history.applyConversation(result.conversation);
+      setQuestion("");
+      setAnswers(Object.fromEntries(result.partial.map(({ modelId, text }) => [modelId, text])));
+      setNotice(reviewNotices[result.status]);
+      setOutcomeId(result.conversation?.id ?? history.selected?.id);
+      setImageOffer(result.imageOffer);
+    } catch {
+      if (request.current === requestId) setNotice(reviewNotices.failed);
+    } finally {
+      if (request.current === requestId) {
+        request.current = null;
+        setRunning(false);
+      }
+    }
+  }
+  return { running, question, answers, notice, outcomeId, imageOffer, clearImageOffer: () => setImageOffer(undefined), send };
+}
+
+export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages }: {
+  history: History; capability: ReviewCapability | null; run: ReturnType<typeof useReviewRun>;
+  onFollowUp?: (draft: string) => void;
+  onImages: (offer: ReviewImageOffer) => void;
+}) {
+  const [models, setModels] = useState<ChatModel[]>([]);
+  const [modeChoice, setModeChoice] = useState<ReviewMode | null>(null);
+  const [picked, setPicked] = useState<{ conversationId?: string; mode: ReviewMode; choices: string[] }>();
+  const [effort, setEffort] = useState<Effort>("default");
+  useEffect(() => {
+    let active = true;
+    void window.desktop.chatModels().then((available) => {
+      if (active) setModels(available);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  const byId = new Map(models.map((model) => [model.id, model.name]));
+  const turns = reviewTurns(history.conversation?.messages ?? []);
+  const mode = capability?.easy ? modeChoice ?? "easy" : "professional";
+  const eligible = useMemo(() => models.filter((model) => capability && canUseModelWithPlan(capability.plan, model)), [models, capability]);
+  const providerIds = [...new Set(eligible.map((model) => model.provider))];
+  const id = history.selected?.id;
+  const options = mode === "easy" ? providerIds.map((provider) => ({ id: provider, name: provider })) : eligible;
+  const storedModelIds = history.conversation?.selectedModels ?? [];
+  const selected = picked && picked.conversationId === id && picked.mode === mode ? picked.choices : mode === "easy"
+    ? [...new Set(eligible.filter((model) => storedModelIds.includes(model.id)).map((model) => model.provider))]
+    : storedModelIds.filter((modelId) => eligible.some((model) => model.id === modelId));
+  const choices = selected.slice(0, Math.min(3, capability?.modelLimit ?? 0));
+  const levels = mode === "professional" && choices.length
+    ? (["low", "high"] as const).filter((level) =>
+      choices.every((modelId) => eligible.find((model) => model.id === modelId)?.reasoningEfforts?.includes(level)))
+    : [];
+  const actualEffort = effort === "default" || levels.includes(effort) ? effort : "default";
+  const showOutcome = run.running || run.outcomeId === id;
+  const liveAnswers = showOutcome ? Object.entries(run.answers) : [];
+  const showComposer = capability && !history.selected?.isLocked && (!id || history.conversation);
+
+  return <><div className="scroll">
+    <div className="content review-content">
+      {!history.selected && !run.running && <section className="welcome chat-welcome">
+        <h2>Compare answers</h2>
+        <p>Ask one question and see how different models answer it.</p>
+        {!capability && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("review")}>Open Review on the web</button>}
+      </section>}
+      {history.opening && !history.conversation && <p role="status">Loading conversation…</p>}
+      {history.notice && <p className="notice" role="status">{history.notice}</p>}
+      {history.conversation && !turns.length && !run.running && <p className="notice">No questions have been sent in this review.</p>}
+      {turns.map(({ question, answers }) => <section className="review-turn" aria-label="Review question and answers" key={question.id}>
+        <h2>{question.content}</h2>
+        {answers.length > 0 && <ul className="review-answers" aria-label="Model answers">
+          {answers.map((answer) => <li className="review-answer" key={answer.id}>
+            <h3>{answer.modelId ? byId.get(answer.modelId) ?? answer.modelId : "Model unavailable"}</h3>
+            <ChatMarkdown content={answer.content} />
+            {answer.searchMetadata?.reasoningEffort?.applied &&
+              <small className="chat-effort">Reasoning effort · {effortNames[answer.searchMetadata.reasoningEffort.applied]}
+                {answer.searchMetadata.reasoningEffort.requested !== answer.searchMetadata.reasoningEffort.applied &&
+                  ` · Requested ${effortNames[answer.searchMetadata.reasoningEffort.requested]}`}</small>}
+            {answer.status === "incomplete" && <p className="notice">Incomplete response</p>}
+            {answer.status === "normal" && onFollowUp && <button className="chat-review-link" type="button" onClick={() => {
+              const modelName = answer.modelId ? byId.get(answer.modelId) ?? answer.modelId : "Review model";
+              onFollowUp(`Original question:\n${question.content.slice(0, 1500)}\n\nReview answer from ${modelName}:\n${answer.content.slice(0, 7000)}\n\nFollow-up: `);
+            }}>Continue in Chat</button>}
+          </li>)}
+        </ul>}
+      </section>)}
+      {(run.question || liveAnswers.length > 0) && <section className="review-turn" aria-label="Current Review answers">
+        {run.question && <h2>{run.question}</h2>}
+        {liveAnswers.length > 0 && <ul className="review-answers" aria-label="Responses received">
+          {liveAnswers.map(([modelId, text]) => <li className="review-answer" key={modelId}>
+            <h3>{byId.get(modelId) ?? modelId}</h3><ChatMarkdown content={text} />
+          </li>)}
+        </ul>}
+      </section>}
+      {run.running && !liveAnswers.length && <p className="notice" role="status">Waiting for Review responses…</p>}
+      {showOutcome && run.notice && <p className="notice" role="status">{run.notice}</p>}
+      {showOutcome && run.imageOffer && <section className="review-reference" aria-label="Image comparison suggestion">
+        <p>{run.imageOffer.unavailable.length ? `Image models unavailable for ${run.imageOffer.unavailable.join(", ")}.`
+          : "Review found image models for this prompt."}</p>
+        <button className="soft" type="button" onClick={() => {
+          onImages(run.imageOffer!);
+          run.clearImageOffer();
+        }}>Review image options</button>
+      </section>}
+      {history.conversation?.messagePage.nextCursor && <button className="soft" type="button" disabled={history.opening}
+        onClick={() => void history.more()}>Load more messages</button>}
+    </div>
+  </div>
+  {showComposer && <div className="composer-slot chat-composer-slot">
+    <form className="composer chat-composer" aria-label="Review composer" onSubmit={(event) => {
+      event.preventDefault();
+      if (choices.length) void run.send(mode, choices, actualEffort);
+    }}>
+      <textarea aria-label="Review question" placeholder="Ask models the same question…" value={history.draft} disabled={run.running}
+        onChange={(event) => history.setDraft(event.currentTarget.value)} onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }
+        }} />
+      <div className="composer-actions">
+        <span className="spacer"/>
+        <details className="model-menu">
+          <summary aria-label="Review mode and models">
+            {mode === "easy" ? "Easy" : "Professional"}
+            {actualEffort !== "default" && ` · ${effortNames[actualEffort]}`} <ChevronDown size={15} />
+          </summary>
+          <div className="model-popover review-picker">
+            {capability.easy && <label>Mode <select value={mode} disabled={run.running}
+              onChange={(event) => setModeChoice(event.currentTarget.value as ReviewMode)}>
+              <option value="easy">Easy</option><option value="professional">Professional</option>
+            </select></label>}
+            <fieldset disabled={run.running}>
+              <legend>{mode === "easy" ? "Providers" : "Models"}</legend>
+              {options.map((option) => <label key={option.id}>
+                <input type="checkbox" checked={choices.includes(option.id)}
+                  disabled={!choices.includes(option.id) && choices.length >= Math.min(3, capability.modelLimit)}
+                  onChange={(event) => setPicked({ conversationId: id, mode, choices: event.currentTarget.checked
+                    ? [...choices, option.id] : choices.filter((choice) => choice !== option.id) })} />
+                {option.name}
+              </label>)}
+            </fieldset>
+            {levels.length > 0 && <label>Reasoning effort <select value={actualEffort} disabled={run.running}
+              onChange={(event) => setEffort(event.currentTarget.value as Effort)}>
+              <option value="default">Default</option>
+              {levels.map((level) => <option value={level} key={level}>{effortNames[level]}</option>)}
+            </select></label>}
+          </div>
+        </details>
+        {run.running
+          ? <button className="send stop" type="button" aria-label="Stop Review" onClick={() => void window.desktop.stopChat()}><Square size={16} /></button>
+          : <button className="send" type="submit" aria-label="Send Review question" disabled={!choices.length || !history.draft.trim()}><ArrowUp size={18} /></button>}
+      </div>
+    </form>
+  </div>}
+  </>;
+}

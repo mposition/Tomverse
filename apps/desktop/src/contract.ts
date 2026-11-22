@@ -1,8 +1,9 @@
 import { z } from "zod";
 import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatPageInput, ChatRenameInput, ChatSourceInput, ChatStarter,
-  ChatTurnInput, ChatTurnProgress, ChatTurnResult,
+  ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult,
 } from "./chat-contract";
+import type { ImageBytes, ImageCapability, ImageGroup, ImageHistory, ImageReceipt, ImageRequest } from "./images-contract";
 
 export const startInput = z.object({
   prompt: z.string().trim().min(1).max(24_000),
@@ -69,7 +70,10 @@ export type Snapshot = {
   version: string;
   update: UpdateState;
   account: AccountState;
-  capabilities: { autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[] } | null;
+  capabilities: {
+    autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];
+    review: ReviewCapability | null; images: ImageCapability | null;
+  } | null;
   codeKey: CodeKeyState;
 };
 
@@ -101,8 +105,8 @@ export type DesktopApi = {
   signOut(): Promise<void>;
   connectCopiedCodeKey(): Promise<void>;
   cancelSignIn(): Promise<void>;
-  chatHistory(): Promise<ChatHistoryRow[]>;
-  chatSearch(query: string): Promise<ChatHistoryHit[]>;
+  chatHistory(product?: DesktopTextProduct): Promise<ChatHistoryRow[]>;
+  chatSearch(query: string, product?: DesktopTextProduct): Promise<ChatHistoryHit[]>;
   chatConversation(input: ChatPageInput): Promise<ChatConversation>;
   chatImportedSource(input: ChatSourceInput): Promise<ChatImportedSource>;
   openReviewDraft(prompt: string): Promise<void>;
@@ -113,6 +117,14 @@ export type DesktopApi = {
   sendChat(input: ChatTurnInput): Promise<ChatTurnResult>;
   stopChat(): Promise<void>;
   subscribeChat(listener: (progress: ChatTurnProgress) => void): () => void;
+  sendReview(input: ReviewTurnInput): Promise<ReviewTurnResult>;
+  subscribeReview(listener: (progress: ReviewTurnProgress) => void): () => void;
+  imageConversations(): Promise<ChatHistoryRow[]>;
+  imageHistory(id: string): Promise<ImageHistory>;
+  imageGroup(id: string): Promise<ImageGroup>;
+  generateImages(input: ImageRequest): Promise<ImageReceipt>;
+  previewImage(id: string): Promise<ImageBytes>;
+  saveImage(input: { id: string; modelId: string }): Promise<boolean>;
   approval(): Promise<ApprovalRequest | null>;
   decide(input: Decision): Promise<boolean>;
 };

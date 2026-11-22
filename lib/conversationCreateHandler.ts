@@ -55,7 +55,7 @@ import {
 import { clampRuntimeSelectedModels } from "@/lib/modelRegistry";
 import { resolveNewConversationSelectedModels } from "@/lib/newConversationSelectedModels";
 import { prisma } from "@/lib/prisma";
-import { DESKTOP_APP_ORIGIN } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopTextWriteEnabled } from "@/lib/desktopReadApiContract";
 
 const modelSchema = z.string().min(1).max(120);
 
@@ -108,6 +108,10 @@ export const createConversationForProduct = async (
     }
 
     const userId = session.user.id;
+    const desktop = req.headers.get("origin") === DESKTOP_APP_ORIGIN;
+    if (desktop && !desktopTextWriteEnabled(productKey)) {
+      return NextResponse.json({ error: "Desktop writing is unavailable in this workspace." }, { status: 403 });
+    }
     // Only the Chat entry route can supply its server-admitted principal.
     if (initialAutoOwnerId !== undefined && (productKey !== "chat" || initialAutoOwnerId !== userId)) {
       return NextResponse.json({ error: "Conversation access denied." }, { status: 403 });
@@ -117,7 +121,7 @@ export const createConversationForProduct = async (
       day: 100,
     });
     const body = await readLimitedJson<z.infer<typeof createConversationSchema>>(req, 8 * 1024,
-      req.headers.get("origin") === DESKTOP_APP_ORIGIN ? desktopConversationCreateSchema : createConversationSchema);
+      desktop ? desktopConversationCreateSchema : createConversationSchema);
     const title = body.title || "New chat";
 
       const userSettings = await prisma.userSettings.findUnique({

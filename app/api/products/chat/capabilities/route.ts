@@ -4,11 +4,16 @@ import { NextResponse } from "next/server";
 import { voiceConversationConfig } from "@tomverse/chat-core";
 import { randomUUID } from "node:crypto";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
-import { DESKTOP_APP_ORIGIN, desktopChatWriteEnabled } from "@/lib/desktopReadApiContract";
-import { isChatStarterEnabled, isExternalContinuationEnabledCached, isExternalImportEnabled } from "@/lib/appSettings";
+import { DESKTOP_APP_ORIGIN, desktopChatWriteEnabled, desktopReviewWriteEnabled } from "@/lib/desktopReadApiContract";
+import { isChatStarterEnabled, isExternalContinuationEnabledCached, isExternalImportEnabled, isImageGenerationEnabledCached } from "@/lib/appSettings";
 import { CHAT_STARTER_MAX_VISIBLE, selectVisibleStarterCards } from "@/lib/chatStarterAvailability";
 import { chatStarterCatalogFor } from "@/lib/chatStarterCatalog";
 import { workspaceWelcomeCopy } from "@/locales/workspaceWelcome";
+import { effectivePlanModelLimit, getUserBillingPlan, planAllowsFeature } from "@/lib/billingEntitlements";
+import { reviewEasyEnabled } from "@/lib/reviewRouting";
+import { refreshImageModelCatalog } from "@/lib/modelCatalog";
+import { imageModelOwner } from "@/lib/imageModelRegistry";
+import { imageGroupMaxModels } from "@/lib/imageGroupLimits";
 
 import { autoAvailabilityFor } from "@/lib/autoAvailability";
 import { autoSelectionCapability } from "@/lib/autoRoutingUi";
@@ -27,12 +32,13 @@ import { promptRefinerChatExecutionRelease } from
 
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
-async function desktopChatCapabilities() {
+async function desktopChatCapabilities(userId: string) {
   const desktopWrite = desktopChatWriteEnabled();
-  const [startersEnabled, importEnabled, continuationEnabled] = await Promise.all([
+  const [startersEnabled, importEnabled, continuationEnabled, reviewPlan] = await Promise.all([
     desktopWrite ? isChatStarterEnabled().catch(() => false) : false,
     isExternalImportEnabled().catch(() => false),
     isExternalContinuationEnabledCached().catch(() => false),
+    desktopReviewWriteEnabled() ? getUserBillingPlan(userId).catch(() => null) : null,
   ]);
   const starters = startersEnabled ? selectVisibleStarterCards({
     signedIn: true, plan: null, enabledFlags: new Set(), knownFlags: new Set(), modelCapabilities: new Set(),
@@ -41,7 +47,17 @@ async function desktopChatCapabilities() {
     const copy = cards[entry.labelKey.split(".")[2] as keyof typeof cards];
     return copy && availability.state === "available" ? [{ id: entry.id, ...copy }] : [];
   }) : [];
-  return { desktopWrite, desktopImport: importEnabled && continuationEnabled, desktopStarters: starters };
+  const imageEnabled = reviewPlan && planAllowsFeature(reviewPlan, "imageGeneration") &&
+    await isImageGenerationEnabledCached().catch(() => false);
+  const catalog = imageEnabled ? await refreshImageModelCatalog().catch(() => []) : [];
+  const images = catalog.filter((model) => !model.disabledReason).map((model) => ({
+    id: model.id, name: model.name, provider: imageModelOwner(model), pricingVersion: model.pricingVersion,
+    prices: model.prices.map(({ quality, size, credits }) => ({ quality, size, credits })),
+  }));
+  return { desktopWrite, desktopImport: importEnabled && continuationEnabled, desktopStarters: starters,
+    ...(reviewPlan ? { desktopReview: { easy: reviewEasyEnabled(), modelLimit: effectivePlanModelLimit(reviewPlan), plan: reviewPlan.tier } } : {}),
+    ...(images.length ? { desktopImages: { maxModels: imageGroupMaxModels(), models: images } } : {}),
+  };
 }
 
 /**
@@ -119,7 +135,7 @@ export async function GET(request: Request) {
   try {
     const [availability, desktop] = await Promise.all([
       autoAvailabilityFor(session.user.id),
-      request.headers.get("origin") === DESKTOP_APP_ORIGIN ? desktopChatCapabilities() : null,
+      request.headers.get("origin") === DESKTOP_APP_ORIGIN ? desktopChatCapabilities(session.user.id) : null,
     ]);
     const voice = voiceConversationConfig(process.env);
     return NextResponse.json(

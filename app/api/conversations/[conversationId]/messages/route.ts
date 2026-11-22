@@ -1,7 +1,7 @@
 import { CHAT_MAX_MESSAGE_BODY_BYTES, CHAT_MAX_MESSAGE_CHARACTERS } from "@/lib/chatRequestLimits";
 import { CHAT_MAX_ATTACHMENTS_PER_MESSAGE } from "@/lib/chatAttachmentLimits";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
-import { DESKTOP_APP_ORIGIN } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopTextWriteEnabled } from "@/lib/desktopReadApiContract";
 ﻿import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { reviewHandoffDescriptorSchema } from "@/lib/reviewContinuationHandoffCore";
@@ -171,7 +171,7 @@ export async function POST(
           return NextResponse.json({ error: "You do not have access to this conversation." }, { status: 403 });
       }
       const desktop = req.headers.get("origin") === DESKTOP_APP_ORIGIN;
-      if (desktop && (existingConv.kind !== "chat" || existingConv.productKey !== "chat")) {
+      if (desktop && (existingConv.kind !== "chat" || !desktopTextWriteEnabled(existingConv.productKey))) {
         return NextResponse.json({ error: "This conversation belongs to another workspace." }, { status: 403 });
       }
       if (

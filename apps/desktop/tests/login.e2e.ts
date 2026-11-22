@@ -43,6 +43,8 @@ test("Desktop connects the selected web account through Chromium and the local c
       await writeFile(descriptor, JSON.stringify({ profile, root: project, endpoint: gateway.base, key: TEST_KEY }));
     }
     application = await launch();
+    const reviewFixture = process.env.DESKTOP_E2E_REVIEW === "true" ? await import("./review-fixture") : null;
+    if (reviewFixture) await reviewFixture.installReviewCapabilities(application, origin);
     browser = await chromium.launch();
     const context = await browser.newContext();
     await context.route("**/*", (route) => {
@@ -121,6 +123,7 @@ test("Desktop connects the selected web account through Chromium and the local c
     assert.equal(account.stage, "connected");
     assert.equal(account.label, email);
     assert.equal(await desktop.evaluate(() => Object.keys(localStorage).some((key) => /auth|token/i.test(key))), false);
+    if (reviewFixture) await reviewFixture.verifyReviewAndImages(application, desktop, { origin, profile, email });
     if (process.env.DESKTOP_E2E_CHAT_HISTORY === "true") {
       const title = "Web chat " + randomUUID();
       const phrase = "History query " + randomUUID();

@@ -71,8 +71,7 @@ import {
 import { describeAutoCohortRefusal } from "@/lib/autoCohort";
 import { CONVERSATION_TITLE_MAX_LENGTH } from "@/lib/conversationRename";
 import { isReservedContinuationTitle } from "@/lib/continuationTitlePreservation";
-import { CHAT_PRODUCT_KEY } from "@/lib/conversationProduct";
-import { DESKTOP_APP_ORIGIN } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopTextWriteEnabled } from "@/lib/desktopReadApiContract";
 
 const modelSchema = z.string().min(1).max(120);
 const updateConversationSchema = z
@@ -115,7 +114,7 @@ const updateConversationSchema = z
   );
 const desktopConversationUpdateSchema = z.object({
     title: z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH).optional(),
-    selectedModels: z.array(modelSchema).length(1).optional(),
+    selectedModels: z.array(modelSchema).min(1).max(APP_DEFAULTS.maxSelectedModels).optional(),
     selectionMode: z.enum(SELECTION_MODES).optional(),
 }).strict().refine((body) => Object.keys(body).length > 0);
 const MESSAGE_PAGE_SIZE = 50;
@@ -438,7 +437,8 @@ export async function PATCH(
         if (existingConv.userId !== userId) {
             return NextResponse.json({ error: "You do not have access to this conversation." }, { status: 403 });
         }
-        if (desktop && (existingConv.productKey !== CHAT_PRODUCT_KEY || existingConv.kind !== "chat")) {
+        if (desktop && (!desktopTextWriteEnabled(existingConv.productKey) || existingConv.kind !== "chat" ||
+            (existingConv.productKey === "chat" && (body.selectedModels?.length ?? 1) > 1))) {
             return NextResponse.json({ error: "This conversation belongs to another workspace." }, { status: 403 });
         }
 
@@ -830,7 +830,7 @@ export async function DELETE(req: Request, { params }: Params) {
           return NextResponse.json({ error: "You do not have access to this conversation." }, { status: 403 });
       }
     if (req.headers.get("origin") === DESKTOP_APP_ORIGIN &&
-        (existingConv.productKey !== CHAT_PRODUCT_KEY || existingConv.kind !== "chat")) {
+        (existingConv.productKey !== "chat" || !desktopTextWriteEnabled("chat") || existingConv.kind !== "chat")) {
       return NextResponse.json({ error: "This conversation belongs to another workspace." }, { status: 403 });
     }
     logSecurityAuditEvent("conversation.delete", {

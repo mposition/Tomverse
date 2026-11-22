@@ -3,7 +3,7 @@ import { appendRouterSearchEvidence, prepareRouterSearch, withGroundedSourceGuid
 import { createGroundedCitationStream } from "@/lib/groundedCitationLinks";
 import { createChatSearchObservation, type ChatSearchObservation } from "@/lib/chatSearchObservation";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
-import { DESKTOP_APP_ORIGIN } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopTextWriteEnabled } from "@/lib/desktopReadApiContract";
 import { copyGeneratedArtifactForRevision, generatedArtifactCopySchema, GeneratedArtifactRevisionError } from "@/lib/generatedArtifactRevision";
 import {
     stepCountIs,
@@ -1539,7 +1539,7 @@ async function handleChatPost(
         const desktop = req.headers.get("origin") === DESKTOP_APP_ORIGIN;
         if (desktop && (!body || typeof body !== "object" ||
             Object.keys(body).some((key) => !["messages", "modelId", "conversationId", "assistantMessageId",
-                "sourceUserMessageId", "reasoningEffort", "webSearchMode"].includes(key)))) {
+                "sourceUserMessageId", "reasoningEffort", "webSearchMode", "admissionToken", "contextBundle"].includes(key)))) {
             return tracedJsonError("Invalid Desktop Chat request.", "INVALID_REQUEST", 400, traceId);
         }
         const currentLocation = parseChatLocation(
@@ -1567,6 +1567,15 @@ async function handleChatPost(
         if (desktop && (!conversationId || !assistantMessageId || !sourceUserMessageId ||
             requestMessages.some((message) => message.attachments?.length))) {
             return tracedJsonError("Desktop Chat requires a saved text question.", "INVALID_REQUEST", 400, traceId);
+        }
+        if (desktop) {
+            const desktopConversation = conversationId && session?.user?.id
+                ? await prisma.conversation.findFirst({ where: { id: conversationId, userId: session.user.id, password: null },
+                    select: { productKey: true, kind: true } }) : null;
+            if (!desktopTextWriteEnabled(desktopConversation?.productKey) || desktopConversation?.kind !== "chat" ||
+                (desktopConversation.productKey === "chat" && (admissionToken || contextBundle))) {
+                return tracedJsonError("This conversation belongs to another workspace.", "CONVERSATION_ACCESS_DENIED", 403, traceId);
+            }
         }
         if (reasoningEffort && (!reasoningEffortEnabled() || deepResearchDepth || researchMode === "preview")) {
             return tracedJsonError("Reasoning effort is unavailable for this request.", "REASONING_EFFORT_UNAVAILABLE", 409, traceId);
@@ -2158,7 +2167,6 @@ async function handleChatPost(
                       // a miss here simply reads as "not an Auto conversation".
                       where: { id: conversationId, userId: session.user.id },
                       select: {
-                          ...(desktop ? { kind: true } : {}),
                           ...(contextBundle || wantsFusion ? { password: true, passwordVersion: true, kind: true, memoryMode: true, assistantProfileVersionId: true } : {}),
                           ...(wantsFusion ? {
                               selectedModels: true, disabledPanels: true, chatRecoveryEpoch: true,
@@ -2174,9 +2182,6 @@ async function handleChatPost(
                       },
                   })
                 : null;
-        if (desktop && (conversationRouting?.productKey !== "chat" || conversationRouting.kind !== "chat")) {
-            return tracedJsonError("This conversation belongs to another workspace.", "CONVERSATION_ACCESS_DENIED", 403, traceId);
-        }
         if (conversationRouting?.continuationBridge) continuation.receipt = continuationReceipt({
             traceId, assistantMessageId: assistantMessageId ?? "", selected: req.headers.has(PASSAGE_HEADER), outcome: "not_prepared" });
         if (guestAutoCapability) {

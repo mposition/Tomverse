@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { DesktopApi, Snapshot } from "../contract";
-import type { ChatTurnProgress } from "../chat-contract";
+import type { ChatTurnProgress, DesktopTextProduct, ReviewTurnProgress } from "../chat-contract";
 
 const trustedWindow = location.pathname === "/approval";
 if (trustedWindow) {
@@ -31,8 +31,8 @@ if (trustedWindow) {
     signOut: () => ipcRenderer.invoke("desktop:sign-out"),
     connectCopiedCodeKey: () => ipcRenderer.invoke("desktop:connect-copied-code-key"),
     cancelSignIn: () => ipcRenderer.invoke("desktop:cancel-sign-in"),
-    chatHistory: () => ipcRenderer.invoke("chat:history"),
-    chatSearch: (query: string) => ipcRenderer.invoke("chat:search", query),
+    chatHistory: (product?: DesktopTextProduct) => ipcRenderer.invoke("chat:history", product),
+    chatSearch: (query: string, product?: DesktopTextProduct) => ipcRenderer.invoke("chat:search", { query, product }),
     chatConversation: (input: Parameters<DesktopApi["chatConversation"]>[0]) => ipcRenderer.invoke("chat:conversation", input),
     chatImportedSource: (input: Parameters<DesktopApi["chatImportedSource"]>[0]) => ipcRenderer.invoke("chat:imported-source", input),
     openReviewDraft: (prompt: string) => ipcRenderer.invoke("chat:review-draft", prompt),
@@ -47,5 +47,17 @@ if (trustedWindow) {
       ipcRenderer.on("chat:progress", onProgress);
       return () => ipcRenderer.removeListener("chat:progress", onProgress);
     },
+    sendReview: (input: Parameters<DesktopApi["sendReview"]>[0]) => ipcRenderer.invoke("review:send", input),
+    subscribeReview(listener: (progress: ReviewTurnProgress) => void) {
+      const onProgress = (_event: Electron.IpcRendererEvent, progress: ReviewTurnProgress) => listener(progress);
+      ipcRenderer.on("review:progress", onProgress);
+      return () => ipcRenderer.removeListener("review:progress", onProgress);
+    },
+    imageConversations: () => ipcRenderer.invoke("image:conversations"),
+    imageHistory: (id: string) => ipcRenderer.invoke("image:history", id),
+    imageGroup: (id: string) => ipcRenderer.invoke("image:group", id),
+    generateImages: (input: Parameters<DesktopApi["generateImages"]>[0]) => ipcRenderer.invoke("image:generate", input),
+    previewImage: (id: string) => ipcRenderer.invoke("image:preview", id),
+    saveImage: (input: Parameters<DesktopApi["saveImage"]>[0]) => ipcRenderer.invoke("image:save", input),
   } satisfies Omit<DesktopApi, "approval" | "decide">);
 }
