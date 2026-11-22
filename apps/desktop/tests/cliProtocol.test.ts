@@ -23,7 +23,9 @@ const fixture = String.raw`
       if (frame.method === "initialize") {
         assert.equal(frame.params.clientInfo.name, "tomverse_desktop");
         if (scenario === "early") { reply({ id: 2, result: { data: [codexModel], nextCursor: null } }); continue; }
-        reply({ id: 1, result: { codexHome: profile, platformOs: "windows" },
+        const platform = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
+        reply({ id: 1, result: { codexHome: scenario === "wrongProfile" ? profile + "-other" : profile,
+          platformOs: scenario === "wrongPlatform" ? "unexpected-platform" : platform },
           ...(scenario === "contradictory" ? { error: { code: -32603 } } : {}) });
         reply({ method: "remoteControl/status/changed", params: {} });
       } else if (frame.method === "model/list") {
@@ -119,6 +121,8 @@ test("CLI transport performs each official initialization and returns model meta
 test("CLI transport rejects out-of-order, duplicate, unsolicited and invalid replies", async () => {
   await Promise.all([
     assert.rejects(start("openai", "early").result, /unexpected response/),
+    assert.rejects(start("openai", "wrongPlatform").result, /platformOs/),
+    assert.rejects(start("openai", "wrongProfile").result, /isolated profile/),
     assert.rejects(start("openai", "duplicate").result, /duplicate model ID/),
     assert.rejects(start("openai", "contradictory").result, /reported a protocol error/),
     assert.rejects(start("anthropic", "tool").result, /requested an action/),

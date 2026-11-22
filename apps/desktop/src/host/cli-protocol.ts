@@ -9,7 +9,7 @@ import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type { CliProtocolCheck, CliProtocolModel, CliProtocolProvider } from "../code-execution";
-import { releaseArchiveName, stageCliArchive } from "./provider-cli-path";
+import { releaseArchiveName, stageCliArchive, stageCliExecutable } from "./provider-cli-path";
 import { stageMiniMaxRuntime } from "./minimax-runtime";
 import { stageZCodeRuntime } from "./zcode-runtime";
 
@@ -24,7 +24,8 @@ const frameSchema = z.record(z.string(), z.unknown());
 const id = z.string().min(1).max(160).regex(/^[\w.:/[\]-]+$/);
 const name = z.string().trim().min(1).max(160);
 const effort = z.string().min(1).max(24).regex(/^[a-z][a-z0-9_-]*$/);
-const codexInit = z.object({ codexHome: z.string(), platformOs: z.literal("windows") });
+const codexPlatform = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
+const codexInit = z.object({ codexHome: z.string(), platformOs: z.literal(codexPlatform) });
 const codexModels = z.object({
   data: z.array(z.object({ id, displayName: name, hidden: z.boolean().optional(),
     supportedReasoningEfforts: z.array(z.object({ reasoningEffort: effort })).max(12).optional() })).max(20),
@@ -74,7 +75,8 @@ async function* frames(stream: Readable) {
 async function inspectCodex(io: ProtocolIo, profile: string, version: string): Promise<VerifiedProtocol> {
   io.send({ method: "initialize", id: 1, params: { clientInfo: { name: "tomverse_desktop", title: "Tomverse Desktop", version } } });
   const init = codexInit.parse((await io.read((message) => message.id === 1)).result);
-  if (normalize(init.codexHome).toLowerCase() !== normalize(profile).toLowerCase()) throw new Error("Codex did not use the isolated profile.");
+  const normalizeProfile = (path: string) => process.platform === "win32" ? normalize(path).toLowerCase() : normalize(path);
+  if (normalizeProfile(init.codexHome) !== normalizeProfile(profile)) throw new Error("Codex did not use the isolated profile.");
   io.send({ method: "initialized" });
   io.send({ method: "model/list", id: 2, params: { limit: 20, includeHidden: false } });
   const catalog = codexModels.parse((await io.read((message) => message.id === 2)).result);
@@ -191,7 +193,7 @@ export async function inspectCliProcess(child: ChildProcessByStdio<Writable, Rea
   }
 }
 
-function acpEnvironment(env: NodeJS.ProcessEnv, profile: string) {
+function isolatedCliEnvironment(env: NodeJS.ProcessEnv, profile: string) {
   return commandEnv([], { SystemRoot: env.SystemRoot, WINDIR: env.WINDIR, ComSpec: env.ComSpec, OS: env.OS,
     PROCESSOR_ARCHITECTURE: env.PROCESSOR_ARCHITECTURE, PATH: profile, HOME: profile, USERPROFILE: profile,
     APPDATA: profile, LOCALAPPDATA: profile, TEMP: profile, TMP: profile, TMPDIR: profile });
@@ -208,7 +210,7 @@ async function unpackCliArchive(provider: CliProtocolProvider, file: string, pro
   if (windows && !isAbsolute(systemRoot)) throw new Error("Windows system tools are unavailable.");
   const tar = windows ? join(systemRoot, "System32", "tar.exe") : "/usr/bin/tar";
   const wheelOnLinux = !windows && archiveName.endsWith(".whl");
-  const env = acpEnvironment(commandEnv(), profile);
+  const env = isolatedCliEnvironment(commandEnv(), profile);
   const distribution = join(profile, "distribution");
   await mkdir(distribution, { mode: 0o700 });
   const child = spawn(wheelOnLinux ? "/usr/bin/python3" : tar,
@@ -224,23 +226,25 @@ async function unpackCliArchive(provider: CliProtocolProvider, file: string, pro
 
 async function protocolLaunch(provider: CliProtocolProvider, file: string, profile: string, base: string,
     version: string, signal: AbortSignal) {
-  const env = commandEnv();
+  const env = isolatedCliEnvironment(commandEnv(), profile);
   switch (provider) {
     case "openai":
-      return { executable: file, args: ["app-server", "--listen", "stdio://", "--disable", "remote_control", "-c", `openai_base_url=${JSON.stringify(`${base}/v1`)}`],
+      return { executable: await stageCliExecutable(provider, file, profile, version, signal),
+        args: ["app-server", "--listen", "stdio://", "--disable", "remote_control", "-c", `openai_base_url=${JSON.stringify(`${base}/v1`)}`],
         env: { ...env, CODEX_HOME: profile, OPENAI_BASE_URL: `${base}/v1` } };
     case "anthropic":
-      return { executable: file, args: ["--print", "--bare", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan",
+      return { executable: await stageCliExecutable(provider, file, profile, version, signal),
+        args: ["--print", "--bare", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan",
         "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence"],
         env: { ...env, CLAUDE_CONFIG_DIR: profile, ANTHROPIC_BASE_URL: base, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" } };
     case "google":
       return { executable: file, args: ["acp", "--disable-telemetry", "--include-default-customizations=false", "--gemini-dir", join(profile, "gemini"),
         "--app-data-dir", join(profile, "app"), "--log-file", join(profile, "acp.log"), "--cloud_code_endpoint", base],
-        env: { ...acpEnvironment(env, profile), AGY_CLI_DISABLE_AUTO_UPDATE: "true" } };
+        env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } };
     case "xai":
       await writeFile(join(profile, "config.toml"), "[features]\nremote_fetch = false\nmanaged_config = false\ntelemetry = false\n");
       return { executable: file, args: ["--no-auto-update", "agent", "stdio"], env: {
-        ...acpEnvironment(env, profile), GROK_HOME: profile, GROK_TELEMETRY_ENABLED: "false",
+        ...env, GROK_HOME: profile, GROK_TELEMETRY_ENABLED: "false",
       } };
     case "qwen": {
       const root = join(await unpackCliArchive(provider, file, profile, version, signal), "qwen-code");
@@ -252,24 +256,24 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
       }));
       const executable = process.platform === "win32" ? join(root, "node", "node.exe") : join(root, "node", "bin", "node");
       return { executable, args: [join(root, "lib", "cli-entry.js"), "--acp", "--bare", "--approval-mode", "plan"],
-        env: { ...acpEnvironment(env, profile), QWEN_HOME: config, QWEN_USAGE_STATISTICS_ENABLED: "false" } };
+        env: { ...env, QWEN_HOME: config, QWEN_USAGE_STATISTICS_ENABLED: "false" } };
     }
     case "moonshot":
       return { executable: file, args: ["acp"], env: {
-        ...acpEnvironment(env, profile), KIMI_CODE_HOME: profile, KIMI_DISABLE_TELEMETRY: "1",
+        ...env, KIMI_CODE_HOME: profile, KIMI_DISABLE_TELEMETRY: "1",
         KIMI_CODE_BASE_URL: `${base}/v1`, KIMI_CODE_OAUTH_HOST: base,
       } };
     case "mistral": {
       const distribution = await unpackCliArchive(provider, file, profile, version, signal);
       await writeFile(join(profile, "config.toml"), "enable_telemetry = false\nenable_update_checks = false\nenable_notifications = false\n");
       const executable = join(distribution, process.platform === "win32" ? "vibe-acp.exe" : "vibe-acp");
-      return { executable, args: [], env: { ...acpEnvironment(env, profile),
+      return { executable, args: [], env: { ...env,
         VIBE_HOME: profile, PYTHONNOUSERSITE: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
       } };
     }
     case "minimax": {
       const { executable, entry } = await stageMiniMaxRuntime(file, join(profile, "distribution"), signal);
-      return { executable, args: ["--no-global-search-paths", entry, "acp"], env: { ...acpEnvironment(env, profile),
+      return { executable, args: ["--no-global-search-paths", entry, "acp"], env: { ...env,
         MINIMAX_DATA_DIR: profile, DO_NOT_TRACK: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
       } };
     }
@@ -278,14 +282,14 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
       const filename = process.platform === "win32" ? "deepseek-harness-sdk-runtime-win-x64.exe" : "deepseek-harness-sdk-runtime-linux-x64";
       const executable = join(distribution, "deepseek_harness_runtime", "runtime", filename);
       if (process.platform !== "win32") await Promise.all([chmod(executable, 0o700), chmod(`${executable}-rg`, 0o700)]);
-      return { executable, args: ["--profile", "acp"], env: { ...acpEnvironment(env, profile),
+      return { executable, args: ["--profile", "acp"], env: { ...env,
         DSH_HOME: profile, DSH_TELEMETRY_DISABLED: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
       } };
     }
     case "zhipu": {
       const { executable, entry, config } = await stageZCodeRuntime(file, join(profile, "distribution"), signal);
       return { executable, args: ["--no-global-search-paths", entry, "app-server", "--stdio"], env: {
-        ...acpEnvironment(env, profile), ELECTRON_RUN_AS_NODE: "1", ZCODE_RUNTIME_ENV: "production",
+        ...env, ELECTRON_RUN_AS_NODE: "1", ZCODE_RUNTIME_ENV: "production",
         ZCODE_MODEL_TELEMETRY_ENABLED: "false", ZCODE_HOME: profile, ZCODE_STORAGE_DIR: join(profile, "storage"),
         ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: config, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(profile, "provider_config.json"),
         ZCODE_HTTP_PROXY: base, HTTP_PROXY: base, HTTPS_PROXY: base, ALL_PROXY: base, NODE_USE_ENV_PROXY: "1",
@@ -308,7 +312,8 @@ export async function probeIsolatedCliProtocol(provider: CliProtocolProvider, fi
     unexpectedRequest = true;
     socket.destroy();
   });
-  const timeoutMs = releaseArchiveName(provider) || provider === "minimax" || provider === "zhipu" ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
+  const stagedRelease = releaseArchiveName(provider) || provider === "openai" || provider === "anthropic" || provider === "minimax" || provider === "zhipu";
+  const timeoutMs = stagedRelease ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]);
   try {
     endpoint.listen(0, "127.0.0.1");

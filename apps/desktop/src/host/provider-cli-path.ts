@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
-import { basename, extname, isAbsolute } from "node:path";
+import { basename, extname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { CliPathCheck, CliProvider } from "../code-execution";
 import { miniMaxVersion, verifyMiniMaxRuntime } from "./minimax-runtime";
@@ -27,6 +27,8 @@ const x64Releases: Partial<Record<NodeJS.Platform, Partial<Record<CliProvider, C
       archive: "deepseek_harness_runtime_bin-0.2.2rc2-py3-none-win_amd64.whl" },
   },
   linux: {
+    openai: { version: "0.171.0-alpha.13", bytes: 315250104, sha256: "63279cf1860a285495fa0bad3c40f5eb38c3487f7425adb603bcbd49175fcaf8" },
+    anthropic: { version: "2.1.278", bytes: 234119480, sha256: "5c4735937844e84f8a93306e841a5b0e12252909b07870f789b190468da147ab" },
     google: { version: "1.5.14", bytes: 273240776, sha256: "37873b8062391b6202a3d3199ec012abc9e53aab720d26cd65699441497d8c94" },
     qwen: { version: "0.28.4", bytes: 94092856, sha256: "15d471ca7f08eed7898ec9c3dcf2e66dc8c29b61a943d0daece6cb19f48da3e7", archive: "qwen-code-linux-x64.tar.gz" },
     moonshot: { version: "2.7.2", bytes: 193596608, sha256: "7f82148d26467874400d19ee8d23ead13cece9cd0c17648a5622cae480a5a596" },
@@ -112,7 +114,10 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
       if (!release || (release.archive && !archive) || opened.size !== release.bytes) return { status: "versionUnverified" };
       const hash = createHash("sha256");
       // Read only the selected build's declared length, even if the file grows during inspection.
-      for await (const chunk of file.createReadStream({ start: 0, end: opened.size - 1, autoClose: false })) hash.update(chunk);
+      for await (const chunk of file.createReadStream({ start: 0, end: opened.size - 1, autoClose: false })) {
+        signal?.throwIfAborted();
+        hash.update(chunk);
+      }
       const current = await lstat(target);
       if (current.dev !== opened.dev || current.ino !== opened.ino || current.size !== opened.size || current.mtimeMs !== opened.mtimeMs ||
           await realpath(selectedPath) !== target) return { status: "checkFailed" };
@@ -132,15 +137,30 @@ export async function stageCliArchive(provider: CliProvider, source: string, des
   if (!release?.archive || release.version !== version || basename(destination) !== release.archive) {
     throw new Error("The CLI release archive could not be verified.");
   }
+  await stageCliRelease(provider, release, source, destination, signal);
+}
+
+export async function stageCliExecutable(provider: CliProvider, source: string, directory: string, version: string, signal: AbortSignal) {
+  const release = releases?.[provider];
+  if (!release || release.archive || release.version !== version) throw new Error("The CLI executable release could not be verified.");
+  const filename = windows ? executableNames[provider] + ".exe" : executableNames[provider];
+  const destination = join(directory, filename);
+  await stageCliRelease(provider, release, source, destination, signal);
+  return destination;
+}
+
+async function stageCliRelease(provider: CliProvider, release: CliRelease, source: string, destination: string, signal: AbortSignal) {
+  const asset = release.archive ? "archive" : "executable";
   const file = await open(source, localReadFlags);
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.size !== release.bytes) throw new Error("The CLI archive changed before staging.");
+    if (!stat.isFile() || stat.size !== release.bytes) throw new Error(`The CLI ${asset} changed before staging.`);
     await pipeline(file.createReadStream({ start: 0, end: release.bytes - 1, autoClose: false }),
-      createWriteStream(destination, { flags: "wx", mode: 0o600 }), { signal });
+      createWriteStream(destination, { flags: "wx", mode: release.archive ? 0o600 : 0o700 }), { signal });
   } finally {
     await file.close();
   }
-  const staged = await inspectCliPath(provider, destination);
-  if (staged.status !== "pathVerified" || staged.version !== version) throw new Error("The staged CLI archive did not match its release.");
+  signal.throwIfAborted();
+  const staged = await inspectCliPath(provider, destination, signal);
+  if (staged.status !== "pathVerified" || staged.version !== release.version) throw new Error(`The staged CLI ${asset} did not match its release.`);
 }
