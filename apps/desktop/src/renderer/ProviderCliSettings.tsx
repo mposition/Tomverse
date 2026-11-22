@@ -143,13 +143,13 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
     </div>
     {protocol && <div className="provider-cli-result">
       <span role="status">{protocolCopy[protocol.status]}</span>
-      {protocol.status === "verified" && <details className="provider-cli-models">
+      {protocol.status === "verified" && (protocol.models === null ? <p>{protocolCopy.access}</p> : <details className="provider-cli-models">
         <summary>{protocolCopy.catalog} ({protocol.models.length}{protocol.catalogComplete ? "" : "+"})</summary>
         <p>{protocolCopy.access}</p>
         <ul>{protocol.models.map((model) => <li key={model.id}>
           {model.name}{model.efforts.length > 0 && <small>{model.efforts.join(", ")}</small>}
         </li>)}</ul>
-      </details>}
+      </details>)}
     </div>}
   </section>;
 }

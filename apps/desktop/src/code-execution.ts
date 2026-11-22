@@ -37,11 +37,14 @@ export type CliAccount =
   | { status: "signedIn"; billingSource: CliBillingSource }
   | { status: "signInRequired" | "signInExpired" | "accountUnknown"; billingSource: "unknown" };
 
-export type CliProtocolProvider = Extract<CliProvider, "openai" | "anthropic">;
-export const isCliProtocolProvider = (provider: CliProvider): provider is CliProtocolProvider => provider === "openai" || provider === "anthropic";
+const cliProtocolProviders = ["openai", "anthropic", "google", "xai"] as const satisfies readonly CliProvider[];
+export type CliProtocolProvider = (typeof cliProtocolProviders)[number];
+export const isCliProtocolProvider = (provider: CliProvider): provider is CliProtocolProvider =>
+  cliProtocolProviders.some((candidate) => candidate === provider);
 export type CliProtocolModel = { id: string; name: string; efforts: string[] };
 export type CliProtocolCheck =
   | { status: "verified"; protocol: "codex_app_server" | "claude_control"; models: CliProtocolModel[]; catalogComplete: boolean }
+  | { status: "verified"; protocol: "acp"; protocolVersion: 1; models: null }
   | { status: "unavailable" | "failed" | "cancelled" };
 
 export const codeProviders = {

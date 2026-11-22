@@ -324,7 +324,7 @@ function removeCliPath(provider: CliProvider) {
 }
 
 async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "protocol", blocked: (status: "unavailable" | "cancelled") => T,
-    run: (executable: string, signal: AbortSignal) => Promise<T>): Promise<T> {
+    run: (executable: string, signal: AbortSignal, executableVersion: string) => Promise<T>): Promise<T> {
   if (app.isPackaged || configuringCli || closing) return blocked("unavailable");
   const saved = state.cliPaths[provider];
   if (!saved || saved.status !== "pathVerified") return blocked("unavailable");
@@ -339,7 +339,7 @@ async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "pro
       broadcast();
       return blocked("unavailable");
     }
-    return await run(inspection.executable, controller.signal);
+    return await run(inspection.executable, controller.signal, inspection.version);
   } finally {
     configuringCli = false;
     cliInspection = undefined;
@@ -354,7 +354,8 @@ async function checkCliAccount(provider: CliProvider) {
 async function checkCliProtocol(provider: CliProvider): Promise<CliProtocolCheck> {
   if (!isCliProtocolProvider(provider)) return { status: "unavailable" };
   return checkVerifiedCli(provider, "protocol", (status): CliProtocolCheck => ({ status }),
-    (executable, signal) => probeIsolatedCliProtocol(provider, executable, app.getVersion(), signal));
+    (executable, signal, executableVersion) => probeIsolatedCliProtocol(provider, executable,
+      { client: app.getVersion(), executable: executableVersion }, signal));
 }
 
 async function openCliAuthGuide(provider: CliProvider) {

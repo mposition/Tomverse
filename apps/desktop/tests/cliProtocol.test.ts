@@ -29,7 +29,7 @@ const fixture = String.raw`
       } else if (frame.method === "model/list") {
         reply({ id: 2, result: { data: scenario === "duplicate" ? [codexModel, codexModel] : [codexModel], nextCursor: null } });
       }
-    } else {
+    } else if (provider === "anthropic") {
       assert.equal(frame.type, "control_request");
       assert.equal(frame.request.subtype, "initialize");
       received.push(frame.request.subtype);
@@ -37,6 +37,29 @@ const fixture = String.raw`
       reply({ type: "control_response", response: { subtype: "success", request_id: frame.request_id,
         response: { current_permission_mode: "plan", models: [{ value: "opus[1m]", displayName: "Opus (1M)", supportedEffortLevels: ["max"] }],
           account: { token: "fixture-token-not-for-renderer" } } } });
+    } else {
+      assert.deepEqual(frame, {
+        jsonrpc: "2.0", id: 1, method: "initialize", params: {
+          protocolVersion: 1, clientCapabilities: {},
+          clientInfo: { name: "tomverse-desktop", title: "Tomverse Desktop", version: "0.1.15" },
+        },
+      });
+      received.push(frame.method);
+      if (scenario === "permission") { reply({ jsonrpc: "2.0", id: 42, method: "session/request_permission" }); continue; }
+      if (scenario === "notification") { reply({ jsonrpc: "2.0", method: "session/update", params: {} }); continue; }
+      const grok = provider === "xai";
+      reply({ jsonrpc: scenario === "wrongEnvelope" ? undefined : "2.0", id: 1, result: {
+        protocolVersion: scenario === "wrongVersion" ? 3 : 1,
+        agentInfo: grok ? undefined : { name: scenario === "wrongAgent" ? "Other ACP Agent" : "Antigravity ACP Server", version: "1.5.14" },
+        authMethods: [{ id: grok && scenario !== "unknownAuth" ? "grok.com" : "oauth-personal", name: "Sign in" }],
+        models: [{ id: "never-return-a-catalog-from-initialize" }],
+      } });
+      if (grok) {
+        const update = { jsonrpc: "2.0", method: "_x.ai/mcp/servers_updated",
+          params: { mcpServers: scenario === "hasMcpServer" ? [{ name: "unexpected" }] : [] } };
+        reply(update);
+        if (scenario === "duplicateUpdate") reply(update);
+      }
     }
   }
   if (scenario === "success") assert.deepEqual(received, provider === "openai" ? ["initialize", "initialized", "model/list"] : ["initialize"]);
@@ -47,15 +70,21 @@ function start(provider: CliProtocolProvider, scenario: string, abort?: AbortSig
   const child = spawn(process.execPath, ["--input-type=module", "--eval", fixture, provider, scenario, profile], {
     signal, killSignal: "SIGKILL", shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
   });
-  return { child, result: inspectCliProcess(child, provider, profile, "0.1.14", signal) };
+  return { child, result: inspectCliProcess(child, provider, profile,
+    { client: "0.1.15", executable: provider === "xai" ? "1.0.92" : scenario === "wrongBinaryVersion" ? "1.5.13" : "1.5.14" }, signal) };
 }
 
 test("CLI transport performs each official initialization and returns model metadata only", async () => {
-  const [codex, claude] = await Promise.all([start("openai", "success").result, start("anthropic", "success").result]);
+  const [codex, claude, antigravity, grok] = await Promise.all([
+    start("openai", "success").result, start("anthropic", "success").result,
+    start("google", "success").result, start("xai", "success").result,
+  ]);
   assert.deepEqual(codex, { status: "verified", protocol: "codex_app_server", catalogComplete: true,
     models: [{ id: "demo-codex", name: "Demo Codex", efforts: ["high"] }] });
   assert.deepEqual(claude, { status: "verified", protocol: "claude_control", catalogComplete: true,
     models: [{ id: "opus[1m]", name: "Opus (1M)", efforts: ["max"] }] });
+  assert.deepEqual(antigravity, { status: "verified", protocol: "acp", protocolVersion: 1, models: null });
+  assert.deepEqual(grok, antigravity);
 });
 
 test("CLI transport rejects out-of-order, duplicate, unsolicited and invalid replies", async () => {
@@ -64,6 +93,15 @@ test("CLI transport rejects out-of-order, duplicate, unsolicited and invalid rep
     assert.rejects(start("openai", "duplicate").result, /duplicate model ID/),
     assert.rejects(start("openai", "contradictory").result, /reported a protocol error/),
     assert.rejects(start("anthropic", "tool").result, /requested an action/),
+    assert.rejects(start("google", "permission").result, /requested an action/),
+    assert.rejects(start("google", "notification").result, /unexpected message during initialization/),
+    assert.rejects(start("google", "wrongVersion").result, /protocolVersion/),
+    assert.rejects(start("google", "wrongEnvelope").result, /jsonrpc/),
+    assert.rejects(start("google", "wrongAgent").result, /identity did not match/),
+    assert.rejects(start("google", "wrongBinaryVersion").result, /identity did not match/),
+    assert.rejects(start("xai", "unknownAuth").result, /identity did not match/),
+    assert.rejects(start("xai", "hasMcpServer").result, /Unexpected response while closing/),
+    assert.rejects(start("xai", "duplicateUpdate").result, /Unexpected response while closing/),
     assert.rejects(start("openai", "oversize").result, /output limit/),
     assert.rejects(start("openai", "truncated").result, /incomplete message/),
   ]);

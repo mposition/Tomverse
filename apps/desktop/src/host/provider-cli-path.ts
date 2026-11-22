@@ -9,10 +9,18 @@ const executableNames = {
   mistral: "vibe-acp", minimax: "mcode", deepseek: "dsh", zhipu: "zcode",
 } satisfies Record<CliProvider, string>;
 
-// Signed Windows x64 native builds verified on the Desktop test host.
-const windowsReleases: Partial<Record<CliProvider, { version: string; bytes: number; sha256: string }>> = {
-  openai: { version: "0.171.0-alpha.13", bytes: 407428400, sha256: "180cc98d8be7b3edc1d881875692444d8462cdc00a8209c6093bc499f0918d30" },
-  anthropic: { version: "2.1.278", bytes: 237232800, sha256: "006ea5c8638f67f10a5ae66bb232fd267c9f6af294e3f03f4cfcf1fd3f2cced8" },
+type CliRelease = { version: string; bytes: number; sha256: string };
+// Upstream x64 release binaries verified on the Desktop test hosts.
+const x64Releases: Partial<Record<NodeJS.Platform, Partial<Record<CliProvider, CliRelease>>>> = {
+  win32: {
+    openai: { version: "0.171.0-alpha.13", bytes: 407428400, sha256: "180cc98d8be7b3edc1d881875692444d8462cdc00a8209c6093bc499f0918d30" },
+    anthropic: { version: "2.1.278", bytes: 237232800, sha256: "006ea5c8638f67f10a5ae66bb232fd267c9f6af294e3f03f4cfcf1fd3f2cced8" },
+    google: { version: "1.5.14", bytes: 238615704, sha256: "34352ef15084b2d6c71bcc6e95a232425203223245e5cae82343d69495c3bd42" },
+    xai: { version: "1.0.92", bytes: 187417232, sha256: "060e51f93743b540e59c5cf9c81c0ce7b48b61c263f09235d981a6ababb1c9d7" },
+  },
+  linux: {
+    google: { version: "1.5.14", bytes: 273240776, sha256: "37873b8062391b6202a3d3199ec012abc9e53aab720d26cd65699441497d8c94" },
+  },
 };
 
 type CliPathInspection = Exclude<CliPathCheck, { status: "pathVerified" }> | { status: "pathVerified"; version: string; executable: string };
@@ -65,7 +73,7 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
       if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || !await looksExecutable(file, opened.size, zcodeBundle)) {
         return { status: "wrongFile" };
       }
-      const release = windows && process.arch === "x64" ? windowsReleases[provider] : undefined;
+      const release = process.arch === "x64" ? x64Releases[process.platform]?.[provider] : undefined;
       if (!release || opened.size !== release.bytes) return { status: "versionUnverified" };
       const hash = createHash("sha256");
       // Read only the selected build's declared length, even if the file grows during inspection.
