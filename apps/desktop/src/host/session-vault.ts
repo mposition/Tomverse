@@ -10,6 +10,7 @@ const secretSession = z.object({
 }).strict();
 
 export type StoredDesktopSession = z.infer<typeof secretSession>;
+const secretCodeKey = z.object({ accountId: z.string().min(1).max(128), key: z.string().min(1).max(160) }).strict();
 export type StorageMode = "device" | "session";
 type SafeStoragePort = Pick<Electron.SafeStorage,
   "isAsyncEncryptionAvailable" | "encryptStringAsync" | "decryptStringAsync" |
@@ -18,7 +19,9 @@ type SafeStoragePort = Pick<Electron.SafeStorage,
 const strongLinuxBackend = new Set(["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"]);
 const hasLinuxKeyringCipher = (ciphertext: Buffer) => ciphertext.subarray(0, 3).toString("ascii") === "v11";
 
-export function createSessionVault(path: string, storage: SafeStoragePort, platform: NodeJS.Platform) {
+function createEncryptedVault<T>(path: string, storage: SafeStoragePort, platform: NodeJS.Platform,
+  schema: z.ZodType<T>, isReadable: (value: T) => boolean,
+) {
   // Electron 45's asynchronous Linux fallback does not expose the chosen key
   // provider. The pinned synchronous format lets us require a keyring ciphertext.
   async function encryptionAvailable() {
@@ -28,10 +31,10 @@ export function createSessionVault(path: string, storage: SafeStoragePort, platf
     return storage.isAsyncEncryptionAvailable();
   }
 
-  async function save(value: StoredDesktopSession, signal?: AbortSignal): Promise<StorageMode> {
+  async function save(value: T, signal?: AbortSignal): Promise<StorageMode> {
     try {
       if (!(await encryptionAvailable())) return "session";
-      const plain = JSON.stringify(secretSession.parse(value));
+      const plain = JSON.stringify(schema.parse(value));
       const encrypted = platform === "linux" ? storage.encryptString(plain) : await storage.encryptStringAsync(plain);
       if (!encrypted.length || (platform === "linux" && !hasLinuxKeyringCipher(encrypted))) return "session";
       signal?.throwIfAborted();
@@ -42,7 +45,7 @@ export function createSessionVault(path: string, storage: SafeStoragePort, platf
     }
   }
 
-  async function read(): Promise<StoredDesktopSession | null> {
+  async function read(): Promise<T | null> {
     try {
       const info = await lstat(path);
       if (!info.isFile() || info.size < 1 || info.size > 16_384 || !(await encryptionAvailable())) return null;
@@ -51,8 +54,8 @@ export function createSessionVault(path: string, storage: SafeStoragePort, platf
       const decoded = platform === "linux"
         ? { result: storage.decryptString(encrypted), shouldReEncrypt: false }
         : await storage.decryptStringAsync(encrypted);
-      const parsed = secretSession.parse(JSON.parse(decoded.result));
-      if (parsed.expiresAt <= Date.now() && !parsed.refreshToken) return null;
+      const parsed = schema.parse(JSON.parse(decoded.result));
+      if (!isReadable(parsed)) return null;
       if (decoded.shouldReEncrypt) await save(parsed);
       return parsed;
     } catch {
@@ -70,3 +73,9 @@ export function createSessionVault(path: string, storage: SafeStoragePort, platf
     },
   };
 }
+
+export const createSessionVault = (path: string, storage: SafeStoragePort, platform: NodeJS.Platform) =>
+  createEncryptedVault(path, storage, platform, secretSession, (value) => value.expiresAt > Date.now() || Boolean(value.refreshToken));
+
+export const createCodeKeyVault = (path: string, storage: SafeStoragePort, platform: NodeJS.Platform, accountId: string) =>
+  createEncryptedVault(path, storage, platform, secretCodeKey, (value) => value.accountId === accountId);

@@ -285,6 +285,54 @@ test("Desktop reads its own resources through the exact origin and route allowli
   }
 });
 
+test("Desktop binds only an active Code key belonging to the current eligible account", async () => {
+  const { issueMobileSession } = await service();
+  const { generateExternalApiKey } = await import("@/lib/externalApiKeyCore");
+  const { POST } = await import("@/app/api/auth/desktop/code-key/route");
+  const user = await createUser();
+  const other = await createUser();
+  await prisma.user.updateMany({ where: { id: { in: [user.id, other.id] } }, data: { plan: "Pro" } });
+  const seedKey = async (userId: string, options: { expiresAt?: Date; revokedAt?: Date } = {}) => {
+    const generated = generateExternalApiKey();
+    await prisma.externalApiKey.create({ data: { userId, name: "Desktop fixture", keyPrefix: generated.keyPrefix,
+      secretDigest: generated.secretDigest, ...options } });
+    return generated;
+  };
+  const own = await seedKey(user.id);
+  const foreign = await seedKey(other.id);
+  const expired = await seedKey(user.id, { expiresAt: new Date(Date.now() - 10_000) });
+  const revoked = await seedKey(user.id, { revokedAt: new Date() });
+  const { tokens } = await issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
+  const validate = (key: string, headers: Record<string, string> = {}) => POST(new Request("https://tomverse.test/api/auth/desktop/code-key", {
+    method: "POST", headers: { Authorization: `Bearer ${tokens.accessToken}`, "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ key }),
+  }));
+  const switches = ["TOMVERSE_DESKTOP_AUTH_ENABLED", "EXTERNAL_API_ENABLED", "EXTERNAL_API_ALLOWED_USER_IDS"] as const;
+  const previous = Object.fromEntries(switches.map((name) => [name, process.env[name]]));
+  try {
+    process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
+    process.env.EXTERNAL_API_ALLOWED_USER_IDS = "*";
+    delete process.env.EXTERNAL_API_ENABLED;
+    assert.equal((await validate(own.key)).status, 503);
+    process.env.EXTERNAL_API_ENABLED = "true";
+    for (const key of [foreign.key, expired.key, revoked.key, own.keyPrefix, "arbitrary-clipboard-text"]) {
+      assert.equal((await validate(key)).status, 403);
+    }
+    assert.equal((await validate(own.key, { Origin: "tomverse://desktop" })).status, 403);
+    assert.equal((await validate(own.key, { Cookie: "next-auth.session-token=ambient" })).status, 403);
+    const accepted = await validate(own.key);
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(await accepted.json(), { ok: true, keyPrefix: own.keyPrefix });
+    await prisma.user.update({ where: { id: user.id }, data: { plan: "Free" } });
+    assert.equal((await validate(own.key)).status, 403);
+  } finally {
+    for (const name of switches) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+  }
+});
+
 test("a refresh consumes its token, mints a successor, and links the chain", async () => {
   const { rotateMobileSession } = await service();
   const user = await createUser();

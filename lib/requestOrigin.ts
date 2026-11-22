@@ -50,6 +50,7 @@ const EXEMPT_MUTATION_PATHS = [
   "/api/auth/desktop/exchange",
   "/api/auth/desktop/refresh",
   "/api/auth/desktop/logout",
+  "/api/auth/desktop/code-key",
   // App-owned email proof; default-off, no ambient session, existing OTP limits.
   "/api/auth/mobile/email",
   // External inference API (docs/policy/external-api.md). Called by coding

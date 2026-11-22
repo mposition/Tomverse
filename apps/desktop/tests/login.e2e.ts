@@ -19,6 +19,7 @@ const intent = process.env.DESKTOP_E2E_AUTH_INTENT === "signup" ? "signup" : "si
 const sessionEnd = process.env.DESKTOP_E2E_SESSION_END;
 const secondEmail = process.env.DESKTOP_E2E_SECOND_EMAIL;
 const secondCode = process.env.DESKTOP_E2E_SECOND_CODE;
+const copiedCodeKey = process.env.DESKTOP_E2E_CODE_KEY;
 
 test("Desktop connects the selected web account through Chromium and the local callback", {
   timeout: 90_000, skip: !origin || !email || !emailCode ? "Requires an isolated local Next.js authentication fixture" : false,
@@ -96,6 +97,17 @@ test("Desktop connects the selected web account through Chromium and the local c
     await expect(desktop.getByText(`Connected as ${email}`)).toBeVisible();
     await expect.poll(() => desktop.evaluate(async () =>
       typeof (await window.desktop.state()).capabilities?.autoSelection)).toBe("boolean");
+    if (copiedCodeKey) {
+      await application.evaluate(({ clipboard }, availableKey) => {
+        clipboard.readText = async () => availableKey;
+      }, copiedCodeKey);
+      await desktop.getByRole("button", { name: "Connect copied key" }).click();
+      const prefix = copiedCodeKey.split("_").slice(0, 2).join("_");
+      await expect(desktop.getByText(`Connected as ${prefix}`)).toBeVisible();
+      await expect.poll(() => desktop.evaluate(async () => (await window.desktop.state()).models.length)).toBeGreaterThan(0);
+      assert.equal(await desktop.evaluate(async (key) =>
+        JSON.stringify(await window.desktop.state()).includes(key), copiedCodeKey), false);
+    }
     const account = await desktop.evaluate(async () => (await window.desktop.state()).account);
     assert.equal(account.stage, "connected");
     assert.equal(account.label, email);
@@ -120,6 +132,10 @@ test("Desktop connects the selected web account through Chromium and the local c
       const restored = await application.firstWindow();
       await restored.getByRole("button", { name: "Desktop settings" }).click();
       await expect(restored.getByText(`Connected as ${email}`)).toBeVisible();
+      if (copiedCodeKey) {
+        const prefix = copiedCodeKey.split("_").slice(0, 2).join("_");
+        await expect(restored.getByText(`Connected as ${prefix}`)).toBeVisible();
+      }
       const renewed = await readFile(join(profile, "desktop-session.dat"));
       assert.equal(renewed.includes("refreshToken"), false);
       if (gateway) {

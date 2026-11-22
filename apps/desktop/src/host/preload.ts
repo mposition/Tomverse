@@ -28,6 +28,7 @@ if (trustedWindow) {
     installUpdate: () => ipcRenderer.invoke("desktop:install-update"),
     signIn: () => ipcRenderer.invoke("desktop:sign-in"),
     signOut: () => ipcRenderer.invoke("desktop:sign-out"),
+    connectCopiedCodeKey: () => ipcRenderer.invoke("desktop:connect-copied-code-key"),
     cancelSignIn: () => ipcRenderer.invoke("desktop:cancel-sign-in"),
   } satisfies Omit<DesktopApi, "approval" | "decide">);
 }

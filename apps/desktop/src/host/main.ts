@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, session, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -8,14 +8,16 @@ import { z } from "zod";
 import { Journal, listSessions, normalizeRoot, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { decisions, sessionId, startInput, webDestination, type ApprovalRequest, type Decision, type Snapshot } from "../contract";
 import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus, journalTransmission } from "./journal-view";
-import type { WorkerCommand, WorkerEvent } from "./messages";
+import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { configureUpdates } from "./updates";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
 import {
   DesktopSessionRefused, readBrowserAccount, refreshBrowserSession, revokeBrowserSession, signInThroughBrowser, type BrowserAccount,
 } from "./browser-login";
-import { createSessionVault, type StorageMode, type StoredDesktopSession } from "./session-vault";
+import { createCodeKeyVault, createSessionVault, type StorageMode, type StoredDesktopSession } from "./session-vault";
 import { readDesktopCapabilities } from "./desktop-capabilities";
+import { CodeKeyRefused, readCopiedCodeKey, verifyCodeKey } from "./code-key";
+import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 import { DESKTOP_APP_ORIGIN } from "../../../../lib/desktopReadApiContract";
 
@@ -30,7 +32,7 @@ const unsafeSwitches = [
   "inspect", "inspect-brk", "inspect-port", "remote-debugging-port", "remote-debugging-pipe",
   "no-sandbox", "disable-setuid-sandbox", "disable-web-security", "allow-running-insecure-content", "ignore-certificate-errors",
 ];
-const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", image: IMAGE_WORKSPACE_WEB_PATH } as const;
+const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api", image: IMAGE_WORKSPACE_WEB_PATH } as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
@@ -77,19 +79,33 @@ let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
 let renewal: { controller: AbortController; done: Promise<void> } | null = null;
 let signingOut = false;
 let invalidatingSession = false;
+let linkedCode: { accountId: string; connection: Connection } | null = null;
+let linkAttempt: AbortController | null = null;
+let catalogRequest: string | null = null;
 const state: Snapshot = {
   root: null, project: null, draftNamespace: null, models: [], task: null, history: [], moreHistory: false, busy: false,
   localFixture: fixture !== null, version: app.getVersion(), update: { stage: "unavailable" },
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
+  codeKey: { stage: "missing" },
 };
 const updates = () => configureUpdates(() => state.busy || closing, (update) => { state.update = update; broadcast(); });
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
 const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
+const codeKeyVault = (accountId: string) => createCodeKeyVault(join(app.getPath("userData"),
+  "code-key-" + createHash("sha256").update(accountId).digest("hex") + ".dat"), safeStorage, process.platform, accountId);
+
+function codeConnection() {
+  if (linkedCode && linkedCode.accountId === browserSession?.accountId) return linkedCode.connection;
+  return fixture;
+}
 
 function workspaceNamespace() {
-  if (!state.root || !fixture) return null;
-  return createHash("sha256").update(JSON.stringify([browserSession?.accountId ?? "fixture", state.root, fixture.endpoint, fixture.key])).digest("hex");
+  const connection = codeConnection();
+  if (!state.root || !connection) return null;
+  const scope = [browserSession?.accountId ?? "fixture", state.root, connection.endpoint];
+  if (connection === fixture) scope.push(connection.key);
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
 
 function getHistoryHome() {
@@ -219,11 +235,14 @@ function onWorkerMessage(event: WorkerEvent) {
     return;
   }
   if (event.type === "catalog") {
+    if (event.requestId !== catalogRequest) return;
     canRestartWorker = true;
     state.models = event.models;
   } else if (event.type === "catalog-failed") {
+    if (event.requestId !== catalogRequest) return;
     canRestartWorker = true;
     state.models = [];
+    if (state.codeKey.stage === "connected") state.codeKey = { ...state.codeKey, detail: "Code models could not load. Check your key and connection." };
   } else if (event.runId === runId) {
     const discarded = event.runId === discardedRunId;
     if (discarded && event.type !== "finished") return;
@@ -275,7 +294,14 @@ function bootWorker() {
     }
     broadcast();
   });
-  if (fixture) send({ type: "catalog", connection: fixture });
+  requestCodeCatalog();
+}
+
+function requestCodeCatalog() {
+  const connection = codeConnection();
+  state.models = [];
+  catalogRequest = worker && connection ? randomUUID() : null;
+  if (catalogRequest && connection) send({ type: "catalog", requestId: catalogRequest, connection });
 }
 
 async function chooseRoot() {
@@ -309,7 +335,7 @@ function loadHistory(id: string) {
   if (state.busy || !home || !state.history.some((row) => row.id === id)) return;
   const saved = Journal.read(join(home, "sessions", id));
   if (saved.workspace.root !== state.root) return;
-  const entries = journalEntries(saved, fixture?.key);
+  const entries = journalEntries(saved, codeConnection()?.key);
   const actual = saved.generations.at(-1)?.appliedEffort ?? undefined;
   state.task = {
     id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task"),
@@ -367,6 +393,8 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
   browserSession = saved;
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage };
+  if (!linkedCode && !fixture) void restoreCodeKey(saved);
+  else if (fixture && !catalogRequest) requestCodeCatalog();
   void readDesktopCapabilities(saved.accessToken, AbortSignal.timeout(5_000), accountOrigin).catch(() => null).then((result) => {
     if (browserSession !== saved || signingOut) return;
     state.capabilities = result;
@@ -388,6 +416,68 @@ function clearAccountWorkspace() {
   state.root = null;
   state.project = null;
   state.capabilities = null;
+  linkAttempt?.abort();
+  linkAttempt = null;
+  linkedCode = null;
+  state.codeKey = { stage: "missing" };
+  requestCodeCatalog();
+}
+
+async function linkCodeKey(key: string, owner: StoredDesktopSession, persist: boolean) {
+  if (linkAttempt || signingOut || state.busy || browserSession?.accountId !== owner.accountId) return;
+  const attempt = new AbortController();
+  linkAttempt = attempt;
+  const previous = state.codeKey;
+  state.codeKey = { stage: "checking" };
+  broadcast();
+  const vault = codeKeyVault(owner.accountId);
+  try {
+    const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(8_000)]);
+    const prefix = await verifyCodeKey(key, owner.accessToken, signal, accountOrigin);
+    signal.throwIfAborted();
+    let storage: StorageMode = "device";
+    if (persist) {
+      await vault.clear();
+      storage = await vault.save({ accountId: owner.accountId, key }, signal);
+    }
+    signal.throwIfAborted();
+    if (browserSession?.accountId !== owner.accountId) return;
+    linkedCode = { accountId: owner.accountId, connection: { key,
+      endpoint: (accountOrigin ?? DESKTOP_LIVE_ORIGIN) + "/api/code/v1" } };
+    state.codeKey = { stage: "connected", prefix, storage };
+    state.task = null;
+    refreshHistory();
+    requestCodeCatalog();
+  } catch (error) {
+    if (browserSession?.accountId !== owner.accountId || attempt.signal.aborted) return;
+    if (!persist && error instanceof CodeKeyRefused) await vault.clear().catch(() => {});
+    if (attempt.signal.aborted) return;
+    state.codeKey = { ...previous, detail: error instanceof CodeKeyRefused
+      ? "Use an active Code key from this Tomverse account." : "Could not verify the Code key." };
+  } finally {
+    if (linkAttempt === attempt) {
+      linkAttempt = null;
+      broadcast();
+    }
+  }
+}
+
+async function restoreCodeKey(owner: StoredDesktopSession) {
+  const saved = await codeKeyVault(owner.accountId).read();
+  if (saved && !linkedCode && browserSession === owner) await linkCodeKey(saved.key, owner, false);
+}
+
+async function connectCopiedCodeKey() {
+  const owner = browserSession;
+  if (!owner || signingOut || state.busy || linkAttempt) return;
+  const key = readCopiedCodeKey(await clipboard.readText());
+  if (browserSession?.accountId !== owner.accountId || signingOut) return;
+  if (!key) {
+    state.codeKey = { ...state.codeKey, detail: "Copy an active Tomverse Code key first." };
+    broadcast();
+    return;
+  }
+  await linkCodeKey(key, owner, true);
 }
 
 async function expireAccount() {
@@ -551,17 +641,19 @@ function registerIpc() {
   main("desktop:new-task", () => { if (!state.busy) { state.task = null; broadcast(); } });
   main("desktop:start", (value) => {
     const input = startInput.parse(value);
+    const connection = codeConnection();
     const root = state.root;
     const storage = getHistoryHome();
-    if (!worker || !fixture || !root || !storage || state.busy || state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
+    if (!worker || !connection || !root || !storage || state.busy || signingOut || linkAttempt ||
+        state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
       throw new Error("Choose an available project and Code connection first.");
     }
     const id = randomUUID();
     runId = id;
     state.busy = true;
-    const prompt = cleanText(input.prompt, fixture.key);
+    const prompt = cleanText(input.prompt, connection.key);
     state.task = { id: null, root, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }], changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent" };
-    send({ type: "start", runId: id, root, storage, protectedRoot: app.getPath("userData"), connection: fixture, input });
+    send({ type: "start", runId: id, root, storage, protectedRoot: app.getPath("userData"), connection, input });
     broadcast();
   });
   main("desktop:stop", stop);
@@ -574,6 +666,7 @@ function registerIpc() {
   main("desktop:install-update", update.install);
   main("desktop:sign-in", signIn);
   main("desktop:sign-out", signOut);
+  main("desktop:connect-copied-code-key", connectCopiedCodeKey);
   main("desktop:cancel-sign-in", () => loginAttempt?.abort());
   ipcMain.handle("approval:read", (event) => {
     trusted(event, approvalWindow, approvalUrl);
@@ -643,8 +736,10 @@ else {
   });
   app.on("will-quit", () => {
     loginAttempt?.abort();
+    linkAttempt?.abort();
     renewal?.controller.abort();
     browserSession = null;
+    linkedCode = null;
     clearTimeout(sessionExpiry);
     clearTimeout(quitTimer);
     const child = worker;

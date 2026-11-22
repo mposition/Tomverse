@@ -212,10 +212,10 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     send({ type: "change-diff", requestId: data.requestId, text: readRecordedChange(data) });
   } else if (data.type === "catalog") {
     void gatewayFor(data.connection).models().then((catalog) => {
-      send({ type: "catalog", models: catalog.filter((model) => model.tools).map(({ id, name, reasoningEfforts }) => ({
+      send({ type: "catalog", requestId: data.requestId, models: catalog.filter((model) => model.tools).map(({ id, name, reasoningEfforts }) => ({
         id, name, efforts: reasoningEfforts ?? [],
       })) });
-    }).catch(() => send({ type: "catalog-failed" }));
+    }).catch(() => send({ type: "catalog-failed", requestId: data.requestId }));
   } else if (data.type === "start") {
     void execute(data);
   } else if (active?.runId === data.runId && data.type === "stop") {

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createSessionVault } from "../src/host/session-vault";
+import { createCodeKeyVault, createSessionVault } from "../src/host/session-vault";
 
 const cleartext = { accountId: "account", accessToken: "sensitive-test-token", expiresAt: Date.now() + 120_000 };
 const fakeCipher = Buffer.from("v11-test-ciphertext");
@@ -33,6 +33,11 @@ test("the vault writes encrypted bytes and restores only an unexpired Desktop se
   assert.equal(await vault.read(), null);
   await vault.clear();
   await assert.rejects(readFile(path), { code: "ENOENT" });
+  const firstAccount = createCodeKeyVault(path, storage, "win32", "first");
+  const otherAccount = createCodeKeyVault(path, storage, "win32", "second");
+  assert.equal(await firstAccount.save({ accountId: "first", key: "sensitive-fixture-key" }), "device");
+  assert.equal(await otherAccount.read(), null);
+  assert.deepEqual(await firstAccount.read(), { accountId: "first", key: "sensitive-fixture-key" });
 });
 
 test("a locked store, unavailable encryption and a Linux fallback keep credentials in the session", async (context) => {

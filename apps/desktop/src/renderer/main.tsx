@@ -22,7 +22,7 @@ declare global {
   }
 }
 
-type Surface = "code" | Exclude<WebDestination, "image">;
+type Surface = "code" | Exclude<WebDestination, "image" | "keys">;
 type Theme = "dark" | "light";
 const nav = [
   { id: "chat", label: "Chat", icon: MessageCircle },
@@ -121,6 +121,7 @@ function Desktop() {
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
   const update = snapshot?.update;
   const account = snapshot?.account;
+  const codeKey = snapshot?.codeKey;
 
   async function act(action: () => Promise<unknown>) {
     setNotice("");
@@ -227,7 +228,10 @@ function Desktop() {
                 <Folder size={19} /> {snapshot?.project ?? "Open a folder"} <ChevronDown size={14} /></button>
                 {snapshot?.project && <span>Local project</span>}
               </div>
-              {!snapshot?.localFixture && <p>Desktop Code account connection is unavailable in this build.</p>}
+              {!snapshot?.localFixture && codeKey?.stage !== "connected" && (
+                account?.stage === "unavailable" ? <p>Desktop Code account connection is unavailable in this build.</p>
+                  : <button className="soft" type="button" onClick={() => select("settings")}>Connect a Code key</button>
+              )}
             </section>}
           </div>
         </div>
@@ -297,6 +301,19 @@ function Desktop() {
             : <button className="soft" disabled={update?.stage !== "idle" && update?.stage !== "failed"} onClick={() => void act(() => window.desktop.checkUpdate())}>Check for updates</button>}
           {busy && update?.stage === "ready" && <p>Restart is available when the current Code task ends.</p>}
           <p><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open Tomverse account</button></p>
+          {account?.stage === "connected" && <section>
+            <h2>Tomverse Code key</h2>
+            {codeKey?.stage === "connected" && <p>Connected as {codeKey.prefix}
+              {codeKey.storage === "session" ? " for this session" : ""}</p>}
+            {codeKey?.detail && <p role="status">{codeKey.detail}</p>}
+            <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("keys"))}>
+              <ExternalLink size={16} /> Open API key settings
+            </button>
+            <button className="soft" type="button" disabled={busy || codeKey?.stage === "checking"}
+              onClick={() => void act(() => window.desktop.connectCopiedCodeKey())}>
+              {codeKey?.stage === "checking" ? "Checking key…" : "Connect copied key"}
+            </button>
+          </section>}
         </section> : <section className="welcome">
           <h2>{names[surface]}</h2><p>Continue in Tomverse on the web.</p>
           {surface === "chat" && snapshot?.capabilities?.autoSelection && <p>Automatic model selection is available for your account.</p>}

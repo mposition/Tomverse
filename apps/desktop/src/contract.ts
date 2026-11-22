@@ -12,7 +12,7 @@ export const decisions = z.object({
   id: z.uuid(),
   action: z.enum(["once", "run", "deny"]),
 }).strict();
-export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image"]);
+export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image", "keys"]);
 
 export type StartInput = z.infer<typeof startInput>;
 export type Decision = z.infer<typeof decisions>;
@@ -50,6 +50,7 @@ export type UpdateState = {
 export type TaskSummary = { id: string; title: string; status: string };
 export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
   | { stage: "connected"; label: string; storage: "device" | "session" }) & { detail?: string };
+export type CodeKeyState = ({ stage: "missing" | "checking" } | { stage: "connected"; prefix: string; storage: "device" | "session" }) & { detail?: string };
 
 export type Snapshot = {
   root: string | null;
@@ -65,6 +66,7 @@ export type Snapshot = {
   update: UpdateState;
   account: AccountState;
   capabilities: { autoSelection: boolean } | null;
+  codeKey: CodeKeyState;
 };
 
 export type ApprovalRequest = {
@@ -93,6 +95,7 @@ export type DesktopApi = {
   installUpdate(): Promise<void>;
   signIn(): Promise<void>;
   signOut(): Promise<void>;
+  connectCopiedCodeKey(): Promise<void>;
   cancelSignIn(): Promise<void>;
   approval(): Promise<ApprovalRequest | null>;
   decide(input: Decision): Promise<boolean>;
