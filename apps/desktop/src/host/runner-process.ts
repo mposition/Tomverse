@@ -9,7 +9,7 @@ import {
 import { SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
-import { codeRouteFor, tomverseApiExecution } from "../code-execution";
+import { codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
 import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
@@ -17,6 +17,7 @@ import { desktopCodeNotice } from "./desktop-notice";
 import { matchesHistory } from "./history-scope";
 
 const parent = process.parentPort;
+declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 type ActiveRun = {
   runId: string;
   cancelled: boolean;
@@ -36,6 +37,56 @@ const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway
   (input, init) => fetch(input, { ...init, signal: AbortSignal.any([...(signal ? [signal] : []), ...(init?.signal ? [init.signal] : []), AbortSignal.timeout(90_000)]) }),
   "tomverse-desktop",
 );
+
+async function executeCodexFixture(command: Extract<WorkerCommand, { type: "start-codex-fixture" }>) {
+  if (active) return;
+  const prompt = cleanText(command.prompt);
+  const user = { role: "user" as const, text: prompt };
+  const task: Task = {
+    id: null, root: command.project.path, title: prompt.slice(0, 80), status: "starting", entries: [user],
+    execution: codexFixtureExecution, readOnly: true, savedLocally: false, changes: [], checks: [], transmission: [],
+  };
+  if (recovery) {
+    task.status = "failed";
+    task.entries.push(desktopCodeNotice("recoveryRunning"));
+    send({ type: "finished", runId: command.runId, task });
+    return;
+  }
+  const control: ActiveRun = { runId: command.runId, cancelled: false, abort: new AbortController() };
+  active = control;
+  transient = undefined;
+  let planPosition: number | undefined;
+  try {
+    const { runCodexFixture } = await import("./codex-fixture-run");
+    task.status = await runCodexFixture(command.fixture, { project: command.project, prompt: command.prompt,
+      mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal }, (observation) => {
+      task.status = control.cancelled ? "stopping" : "running";
+      task.nativeSession = observation.session;
+      task.model = observation.session.model;
+      task.entries = [user, ...observation.messages.map((text) => ({ role: "assistant" as const, text: cleanText(text) }))];
+      if (observation.rows.length) {
+        planPosition ??= task.entries.length;
+        task.entries.splice(planPosition, 0, { role: "plan" });
+        task.plan = {
+          activeId: observation.rows.find(({ state }) => state === "running")?.id ?? null,
+          items: observation.rows.map((row) => ({
+            id: row.id, title: cleanText(row.title), complete: row.state === "completed", cancelled: row.state === "cancelled",
+            completionUnverified: row.state === "unverified", nativeAssignment: row.assignment,
+            evidence: row.evidence.map((entry) => ({ tool: "run_command", state: entry.result, assignment: entry.model })),
+          })),
+        };
+      }
+      send({ type: "task", runId: command.runId, task });
+    });
+  } catch {
+    task.status = task.nativeSession ? "unknown" : "failed";
+  } finally {
+    if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
+    if (task.status === "failed" && !task.nativeSession) task.entries.push(desktopCodeNotice("runtimeFailed"));
+    active = undefined;
+    send({ type: "finished", runId: command.runId, task });
+  }
+}
 
 function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalRequest {
   const clean = (text: string) => cleanText(text);
@@ -450,6 +501,8 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     }).catch(() => send({ type: "catalog-failed", requestId: data.requestId }));
   } else if (data.type === "start" || data.type === "resume") {
     void execute(data);
+  } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "start-codex-fixture") {
+    void executeCodexFixture(data);
   } else if (data.type === "follow-up") {
     let queued = false;
     try { queued = active?.runId === data.runId && active.queueFollowUp?.(data.text) === true; }

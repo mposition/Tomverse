@@ -63,6 +63,7 @@ export const codeProviders = {
 } as const satisfies Record<AiProvider | RuntimeImageProvider, string | null>;
 
 export const tomverseApiExecution = { executionMode: "tomverse_api", billingSource: "tomverse_credits" } as const;
+export const codexFixtureExecution = { executionMode: "provider_cli", provider: "openai", cli: "Codex", billingSource: "unknown" } as const;
 
 type CodeRoute = typeof tomverseApiExecution | { executionMode: "provider_cli"; provider: CliProvider; cli: string } | { executionMode: null };
 

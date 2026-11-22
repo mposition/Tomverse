@@ -3,6 +3,7 @@ import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
+import type { CodeNativeAssignment } from "../contract";
 import { initializeCodex, readCliFrames, type Frame } from "./cli-protocol";
 
 export const codexFixtureProvider = "tomverse_fixture";
@@ -29,7 +30,7 @@ const commandItem = z.object({
 const publicMessage = z.object({ text: z.string().max(24_000) });
 const rerouted = binding.extend({ fromModel: modelId, toModel: modelId });
 
-type Assignment = { model: string; threadId: string; turnId: string };
+type Assignment = CodeNativeAssignment;
 type ReadEvidence = { id: string; result: "running" | "succeeded" | "failed" | "unconfirmed"; model: Assignment };
 export type CodexPlanRow = {
   id: string;
@@ -43,11 +44,12 @@ export type CodexTurnObservation = {
   session: Assignment;
   threadEffort?: string;
   requestedEffort?: "low" | "high";
+  hasUnconfirmedCommand?: true;
   rows: CodexPlanRow[];
   messages: string[];
 };
 type Row = { title: string; phase: z.infer<typeof nativeStep>["status"] | "cancelled"; assignment?: Assignment; evidence: ReadEvidence[] };
-type StartedRead = { command: string; evidence: ReadEvidence };
+type StartedRead = { command: string; cwd: string; evidence: ReadEvidence };
 
 const phaseOrder = { pending: 0, inProgress: 1, completed: 2, cancelled: 3 };
 const rowId = (text: string) => `codex-${createHash("sha256").update(text).digest("hex").slice(0, 24)}`;
@@ -55,7 +57,7 @@ const samePath = (a: string, b: string) => process.platform === "win32" ? normal
 
 export async function observeCodexFixtureTurn(
   child: { stdout: Readable; stdin: Writable },
-  input: { profile: string; root: string; version: string; model: string; prompt: string; effort?: "low" | "high"; signal: AbortSignal },
+  input: { profile: string; root: string; version: string; model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high"; signal: AbortSignal },
   publish: (observation: CodexTurnObservation) => void,
 ): Promise<CodexTurnObservation> {
   const incoming = readCliFrames(child.stdout, 1024 * 1024);
@@ -83,6 +85,7 @@ export async function observeCodexFixtureTurn(
   send({ id: 2, method: "thread/start", params: {
     cwd: input.root, model: modelId.parse(input.model), modelProvider: codexFixtureProvider,
     ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
+    ...(input.planOnly ? { developerInstructions: "Inspect the workspace read-only. Publish an ordered plan and stop before implementation." } : {}),
   } });
   const thread = threadResponse.parse((await reply((frame) => frame.id === 2)).result);
   if (!samePath(input.root, thread.cwd) || !samePath(input.root, thread.thread.cwd) || thread.model !== input.model) {
@@ -98,6 +101,7 @@ export async function observeCodexFixtureTurn(
   const session = { model: thread.model, threadId: thread.thread.id, turnId: started.turn.id };
   let currentModel = session.model;
   let status: CodexTurnObservation["status"] = "running";
+  let hasUnconfirmedCommand: true | undefined;
   let rows: Row[] = [];
   const reads = new Map<string, StartedRead>();
   const messages = new Map<string, string>();
@@ -105,7 +109,8 @@ export async function observeCodexFixtureTurn(
   const matchesTurn = (value: z.infer<typeof binding>) => value.threadId === session.threadId && value.turnId === session.turnId;
   const assignment = () => ({ ...session, model: currentModel });
   const observation = (): CodexTurnObservation => ({
-    status, session, threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, messages: [...messages.values()],
+    status, session, threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, hasUnconfirmedCommand,
+    messages: [...messages.values()],
     rows: rows.map((row) => ({
       id: rowId(row.title), title: row.title, assignment: row.assignment, evidence: row.evidence.map((item) => ({ ...item })),
       state: row.phase === "cancelled" ? "cancelled" : row.phase === "pending" ? "pending"
@@ -168,17 +173,20 @@ export async function observeCodexFixtureTurn(
         }
         if (item.type === "commandExecution") {
           const command = commandItem.safeParse(item);
-          if (!command.success || !samePath(input.root, command.data.cwd)) continue;
+          if (!command.success) {
+            hasUnconfirmedCommand = true;
+            continue;
+          }
           if (frame.method === "item/started" && command.data.status === "inProgress") {
-            const row = rows.find(({ phase }) => phase === "inProgress");
-            if (!row || reads.has(item.id)) continue;
+            if (reads.has(item.id)) continue;
             if (reads.size >= 64) throw new Error("Too many Codex read results to verify the turn.");
             const evidence: ReadEvidence = { id: item.id, result: "running", model: assignment() };
-            reads.set(item.id, { command: command.data.command, evidence });
-            row.evidence.push(evidence);
+            reads.set(item.id, { command: command.data.command, cwd: command.data.cwd, evidence });
+            if (samePath(input.root, command.data.cwd)) rows.find(({ phase }) => phase === "inProgress")?.evidence.push(evidence);
           } else if (frame.method === "item/completed") {
             const read = reads.get(item.id);
-            if (!read || read.evidence.result !== "running" || read.command !== command.data.command || command.data.status === "inProgress") continue;
+            if (!read || read.evidence.result !== "running" || read.command !== command.data.command ||
+                !samePath(read.cwd, command.data.cwd) || command.data.status === "inProgress") continue;
             read.evidence.result = command.data.status !== "completed" || command.data.exitCode !== 0 ? "failed"
               : command.data.commandActions.length && command.data.commandActions.every(({ type }) => type !== "unknown") ? "succeeded" : "unconfirmed";
           }
@@ -187,7 +195,12 @@ export async function observeCodexFixtureTurn(
         const result = turnEnd.safeParse(frame.params);
         if (!result.success || result.data.threadId !== session.threadId || result.data.turn.id !== session.turnId) continue;
         status = result.data.turn.status;
-        for (const { evidence } of reads.values()) if (evidence.result === "running") evidence.result = "unconfirmed";
+        for (const { evidence } of reads.values()) {
+          if (evidence.result === "running") {
+            hasUnconfirmedCommand = true;
+            evidence.result = "unconfirmed";
+          }
+        }
         if (status === "interrupted") for (const row of rows) if (row.phase !== "completed") row.phase = "cancelled";
       } else {
         continue;

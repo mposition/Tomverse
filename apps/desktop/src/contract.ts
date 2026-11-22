@@ -10,7 +10,7 @@ import type { TaskPlan, TaskPlanEvidence } from "../../tomverse-cli/src/task-pla
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
 import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
-  type CodeExecutionMode, type tomverseApiExecution } from "./code-execution";
+  type CodeExecutionMode, type codexFixtureExecution, type tomverseApiExecution } from "./code-execution";
 
 type DesktopDetail = keyof typeof desktopNativeCopy.en;
 
@@ -54,8 +54,16 @@ export type Model = { id: string; name: string; provider: string; efforts: Array
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 export type Entry = { role: "user" | "assistant"; text: string } | { role: "plan" } | CodeEventEntry;
+export type CodeNativeAssignment = { model: string; threadId: string; turnId: string };
 export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
-  items: Array<Omit<TaskPlan["items"][number], "evidence"> & { evidence: Array<Omit<TaskPlanEvidence, "callId"> & { actualModel?: string }> }>;
+  items: Array<Omit<TaskPlan["items"][number], "evidence"> & {
+    nativeAssignment?: CodeNativeAssignment;
+    completionUnverified?: boolean;
+    evidence: Array<Omit<TaskPlanEvidence, "callId" | "assignment"> & {
+      assignment?: TaskPlanEvidence["assignment"] | CodeNativeAssignment;
+      actualModel?: string;
+    }>;
+  }>;
 };
 export type Change = { id: string; path: string; kind: string; current: string };
 export type ChangeInspection = { text: string | null; current: string; canUndo: boolean };
@@ -94,7 +102,8 @@ export type Task = {
   effort?: StartInput["effort"];
   actual?: StartInput["effort"];
   model?: string;
-  execution?: typeof tomverseApiExecution;
+  execution?: typeof tomverseApiExecution | typeof codexFixtureExecution;
+  nativeSession?: CodeNativeAssignment;
   changes: Change[];
   checks: Verification[];
   transmission: Transmission[];
@@ -136,6 +145,7 @@ export type Snapshot = {
   cliPaths: CliPaths;
   cliAuthFixture: boolean;
   cliProtocolFixture: boolean;
+  codexFixtureModel?: string;
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];

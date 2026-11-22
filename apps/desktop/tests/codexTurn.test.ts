@@ -117,4 +117,18 @@ test("A failed native turn does not leave a plan item running or verify an unfin
   assert.equal(result.status, "failed");
   assert.equal(result.rows[0]?.state, "unverified");
   assert.equal(result.rows[0]?.evidence[0]?.result, "unconfirmed");
+  assert.equal(result.hasUnconfirmedCommand, true);
+});
+
+test("An unplanned command still requires confirmation before reporting Stop", async (context) => {
+  const child = fixture((send) => {
+    send(item("item/started", { type: "commandExecution", id: "read-1", cwd: root,
+      command: "cat marker.txt", source: "unifiedExecStartup", commandActions: [{ type: "read" }], status: "inProgress" }));
+    send(terminal("interrupted"));
+  });
+  context.after(child.close);
+  const result = await observeCodexFixtureTurn(child, { profile, root, version: "0.1.0", model, prompt: "Read only",
+    signal: new AbortController().signal }, () => undefined);
+  assert.deepEqual(result.rows, []);
+  assert.equal(result.hasUnconfirmedCommand, true);
 });

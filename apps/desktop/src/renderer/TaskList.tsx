@@ -16,15 +16,18 @@ function rowStatus(row: Row, activeId: CodeTaskPlan["activeId"], run: RunStatus,
   if (row.evidence.some((entry) => entry.state === "unconfirmed") ||
       run === "unknown" && (last?.state === "approval" || last?.state === "running" || row.id === activeId)) return "unconfirmed";
   if (last?.state === "approval") return "approval";
-  if (last?.state === "failed" || last?.state === "denied") return "blocked";
+  if (row.completionUnverified || last?.state === "failed" || last?.state === "denied") return "blocked";
+  if (row.id === activeId && (run === "running" || run === "approval" || run === "stopping")) return "running";
   if (!last) return "pending";
-  return row.id === activeId && (run === "running" || run === "approval" || run === "stopping") ? "running" : "blocked";
+  return "blocked";
 }
 
 export function TaskList({ plan, run, models, language }: { plan: CodeTaskPlan; run: RunStatus; models: Model[]; language: Language }) {
   const copy = desktopTaskListCopy(language);
   const shell = desktopShellCopy[language];
   const modelName = (id: string) => models.find((model) => model.id === id)?.name ?? id;
+  const modelLabel = (assignment: NonNullable<Row["evidence"][number]["assignment"]>) =>
+    "threadId" in assignment ? assignment.model : modelName(assignment.model);
   const progress = copy.progress.replace("{done}", plan.items.filter((row) => row.complete).length.toLocaleString(language))
     .replace("{total}", plan.items.length.toLocaleString(language));
   const labels: Record<RowStatus, string> = {
@@ -41,7 +44,8 @@ export function TaskList({ plan, run, models, language }: { plan: CodeTaskPlan; 
       {plan.items.map((row) => {
         const latest = row.evidence.length > (row.evidenceStart ?? 0) ? row.evidence.at(-1) : undefined;
         const status = rowStatus(row, plan.activeId, run, latest);
-        const model = latest?.assignment ? modelName(latest.assignment.model) : latest ? copy.unknownModel : copy.assigning;
+        const assignment = row.nativeAssignment ?? latest?.assignment;
+        const model = assignment ? modelLabel(assignment) : latest || row.completionUnverified ? copy.unknownModel : copy.assigning;
         const contents = <>
           <span className="code-task-list-icon" role="img" aria-label={labels[status]}>
             <img className="light-icon" src={row.complete ? lightCheck : lightCircle} alt="" width={14} height={14} />
@@ -55,7 +59,9 @@ export function TaskList({ plan, run, models, language }: { plan: CodeTaskPlan; 
           {row.evidence.length ? <details>
             <summary className="code-task-list-row" aria-label={`${row.title} · ${labels[status]} · ${model} · ${copy.details}`}>{contents}</summary>
             <ul className="code-task-list-evidence">{row.evidence.map((entry, index) => <li key={index}>
-              {entry.tool} · {toolStates[entry.state]}{entry.assignment && ` · ${modelName(entry.assignment.model)} · #${entry.assignment.requestSeq}`}
+              {entry.tool} · {toolStates[entry.state]}{entry.assignment && ` · ${modelLabel(entry.assignment)}`}
+              {entry.assignment && ("requestSeq" in entry.assignment ? ` · #${entry.assignment.requestSeq}`
+                : <> · Codex · <code>{entry.assignment.threadId} / {entry.assignment.turnId}</code></>)}
               {entry.actualModel && <> · {copy.actualModel} {modelName(entry.actualModel)}</>}
             </li>)}</ul>
           </details> : <div className="code-task-list-row">{contents}</div>}

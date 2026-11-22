@@ -11,7 +11,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
+import { cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath, releaseArchiveName } from "./provider-cli-path";
@@ -24,6 +24,7 @@ import {
 } from "../chat-contract";
 import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
+import { codexFixtureInput } from "./codex-fixture-input";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
@@ -89,6 +90,7 @@ const fixtureSchema = z.object({
   root: z.string().min(1), profile: z.string().min(1),
   endpoint: z.url().regex(/^http:\/\/127\.0\.0\.1:[0-9]+\/api\/code\/v1$/),
   key: z.literal("tvk_abcdefgh_" + "A".repeat(43)),
+  codex: codexFixtureInput.optional(),
 }).strict();
 
 protocol.registerSchemesAsPrivileged([{ scheme: "tomverse", privileges: { standard: true, secure: true } }]);
@@ -96,6 +98,7 @@ if (!app.isPackaged) app.setName(desktopName);
 if (windowsTaskbarId) app.setAppUserModelId(windowsTaskbarId);
 
 const fixture = DESKTOP_FIXTURE_ALLOWED && !app.isPackaged ? readFixture() : null;
+const codexRunFixture = fixture?.codex;
 
 function readFixture() {
   const index = process.argv.indexOf("--desktop-fixture");
@@ -163,6 +166,7 @@ const state: Snapshot = {
   cliPaths: {},
   cliAuthFixture: !app.isPackaged && DESKTOP_CLI_AUTH_FIXTURE_ALLOWED,
   cliProtocolFixture: !app.isPackaged && DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED,
+  codexFixtureModel: codexRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
@@ -1618,10 +1622,31 @@ function registerIpc() {
     const connection = codeConnection();
     const project = projectRoot;
     const scope = currentHistoryScope();
-    const model = state.models.find((candidate) => candidate.id === draft.model);
     const preference = state.codeExecutionPreference;
-    if (!worker || !connection || !project || !scope || state.busy || pendingMutation || signingOut || linkAttempt || suspended || closing ||
-        state.update.stage === "installing" || choosing || !model) {
+    if (!worker || !project || state.busy || pendingMutation || signingOut || linkAttempt || suspended || closing ||
+        state.update.stage === "installing" || choosing) {
+      throw new Error("Choose an available project and Code connection first.");
+    }
+    if (DESKTOP_FIXTURE_ALLOWED && codexRunFixture && preference === "provider_cli") {
+      if (executionMode !== "provider_cli" || draft.model !== codexRunFixture.model || draft.mode === "agent" || draft.effort !== "default" ||
+          handoffId || draft.referenceIds?.length || draft.saveHistory !== false || !draft.prompt) {
+        throw new Error("The Codex fixture accepts read-only, session-only requests.");
+      }
+      assertProjectRoot(project);
+      const id = randomUUID();
+      const prompt = cleanText(draft.prompt, connection?.key);
+      discardTransientTask(state.task);
+      state.task = { id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
+        execution: codexFixtureExecution, changes: [], checks: [], transmission: [], readOnly: true, savedLocally: false };
+      runId = id;
+      state.busy = true;
+      codeReferences.clear();
+      send({ type: "start-codex-fixture", runId: id, project, fixture: codexRunFixture, prompt: draft.prompt, mode: draft.mode, clientVersion: app.getVersion() });
+      broadcast();
+      return;
+    }
+    const model = state.models.find((candidate) => candidate.id === draft.model);
+    if (!connection || !scope || !model) {
       throw new Error("Choose an available project and Code connection first.");
     }
     const route = codeRouteFor(preference, model);

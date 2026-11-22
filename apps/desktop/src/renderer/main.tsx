@@ -118,6 +118,7 @@ function TaskConversation({ task, models, language }: { task: Task; models: Mode
     <footer className="task-status" aria-live="polite">
       <span>{copy[statusLabels[task.status]]}</span>
       {task.execution?.executionMode === "tomverse_api" && <span>Tomverse API</span>}
+      {task.execution?.executionMode === "provider_cli" && <span>{desktopCodeExecutionCopy[language].codexFixture}</span>}
       {task.savedLocally === false && <span>{copy.sessionOnly}</span>}
       {task.effort && task.effort !== "default" && <span>{copy.requestedEffort.replace("{effort}", copy[effortLabels[task.effort]])}</span>}
       {task.actual && <span>{copy.appliedEffort.replace("{effort}", copy[effortLabels[task.actual]])}</span>}
@@ -254,9 +255,11 @@ function Desktop() {
   const select = (next: Surface) => { setSurface(next); setCliSettings(null); setImagesOpen(false); setNotice(null); setHandoffNotice(null); };
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
-  const models = snapshot?.models ?? [];
+  const codexFixtureModel = snapshot?.codeExecutionPreference === "provider_cli" ? snapshot.codexFixtureModel : undefined;
+  const models: Model[] = codexFixtureModel ? [{ id: codexFixtureModel, name: codexFixtureModel, provider: "openai", efforts: [] }] : snapshot?.models ?? [];
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
   const codeRoute = codeRouteFor(snapshot?.codeExecutionPreference ?? "tomverse_api", selectedModel);
+  const codeMode = codexFixtureModel && mode === "agent" ? "ask" : mode;
   const update = snapshot?.update;
   const account = snapshot?.account;
   const nativeChat = surface === "chat" && account?.stage === "connected";
@@ -274,9 +277,9 @@ function Desktop() {
   const handoff = snapshot?.handoff;
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
   const canFollowUp = snapshot?.busy && task?.id && task.status === "running" && !task.pendingFollowUp && !codeHandoff && !codeReferences.length;
-  const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy
-    ? canFollowUp && prompt.trim()
-    : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api");
+  const canStartCode = codexFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length
+    : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
+  const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy ? canFollowUp && prompt.trim() : canStartCode);
   const handoffSource = account?.stage === "connected" && !nativeImages && (snapshot?.localFixture || snapshot?.codeKey.stage === "connected")
     ? nativeChat && chat.conversation ? "chat" : surface === "code" && snapshot?.capabilities?.chatWrite && task?.id ? "code" : null : null;
   const selectedExcerpt = useHandoffSelection(handoffSource, handoffSource === "chat" ? chat.conversation?.id : task?.id);
@@ -318,7 +321,7 @@ function Desktop() {
 
   function changeDraft(value: string) {
     setPrompt(value);
-    if (saveHistory && snapshot?.draftNamespace && !(snapshot.busy && task?.savedLocally === false)) {
+    if (saveHistory && !codexFixtureModel && snapshot?.draftNamespace && !(snapshot.busy && task?.savedLocally === false)) {
       writeDesktopDraft(codeDraft, `code:${snapshot.draftNamespace}`, value);
     }
   }
@@ -379,11 +382,12 @@ function Desktop() {
       return;
     }
     const { executionMode } = codeRoute;
-    if (!selectedModel || executionMode !== "tomverse_api") return;
+    if (!selectedModel || (executionMode !== "tomverse_api" && !(codexFixtureModel && executionMode === "provider_cli"))) return;
     setRequesting(true);
     nearBottom.current = true;
     await act(async () => {
-      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort, saveHistory, handoffId: codeHandoff?.id, executionMode,
+      await window.desktop.start({ prompt, model: selectedModel.id, mode: codeMode, effort: codexFixtureModel ? "default" : effort,
+        saveHistory: !codexFixtureModel && saveHistory, handoffId: codeHandoff?.id, executionMode,
         referenceIds: codeReferences.map(({ id }) => id) });
       changeDraft("");
       setSaveHistory(true);
@@ -545,7 +549,7 @@ function Desktop() {
           {alertText && <p className="notice" role="alert">{alertText}</p>}
           {historyDraft && !busy && <p className="notice">{copy.newHistoryRequest}</p>}
           {!busy && selectedModel && <p className="notice" role="status">
-            {codeRoute.executionMode === "tomverse_api" ? "Tomverse API" : codeRoute.executionMode === "provider_cli"
+            {codexFixtureModel ? executionCopy.codexFixture : codeRoute.executionMode === "tomverse_api" ? "Tomverse API" : codeRoute.executionMode === "provider_cli"
               ? codeRoute.provider === "openai" ? `${codeRoute.cli} · ${desktopCliAccountCopy[language].codexApproval}`
                 : executionCopy.cliUnavailable.replace("{cli}", () => codeRoute.cli) : executionCopy.apiRequired}
           </p>}
@@ -569,7 +573,7 @@ function Desktop() {
               </li>)}
             </ul>}
             <div className="composer-actions">
-              {snapshot?.draftNamespace && <details className="model-menu code-attach-menu">
+              {snapshot?.draftNamespace && !codexFixtureModel && <details className="model-menu code-attach-menu">
                 <summary className="icon" aria-label={copy.attachReferences}><Plus size={18} /></summary>
                 <div className="model-popover">
                   <button className="soft" type="button" disabled={busy || codeReferences.length >= MAX_CODE_REFERENCES}
@@ -578,18 +582,18 @@ function Desktop() {
                     onClick={(event) => void attachCodeReferences("folder", event.currentTarget)}><Folder size={15} /> {copy.attachFolders}</button>
                 </div>
               </details>}
-              <select aria-label={copy.codeMode} value={mode} disabled={busy} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
-                <option value="agent">{copy.agent}</option><option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
+              <select aria-label={copy.codeMode} value={codeMode} disabled={busy} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
+                <option value="agent" disabled={!!codexFixtureModel}>{copy.agent}</option><option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
               </select>
               <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>
               <label className="code-retention">
-                <input type="checkbox" checked={saveHistory} disabled={busy} onChange={(event) => changeSaveHistory(event.currentTarget.checked)} />
+                <input type="checkbox" checked={!codexFixtureModel && saveHistory} disabled={busy || !!codexFixtureModel} onChange={(event) => changeSaveHistory(event.currentTarget.checked)} />
                 {copy.saveHistory}
               </label>
               <div className="spacer" />
               <details className="model-menu">
                 <summary aria-label={copy.modelEffort}><Sparkles size={15} />
-                  <span>{selectedModel?.name ?? copy.modelsUnavailable}{effort === "default" ? "" : ` · ${copy[effortLabels[effort]]}`}</span><ChevronDown size={14} />
+                  <span>{selectedModel?.name ?? copy.modelsUnavailable}{effort === "default" || codexFixtureModel ? "" : ` · ${copy[effortLabels[effort]]}`}</span><ChevronDown size={14} />
                 </summary>
                 <div className="model-popover">
                   <label>{copy.model}<select aria-label={copy.model} value={selectedModel?.id ?? ""} disabled={busy || !models.length}
@@ -597,11 +601,11 @@ function Desktop() {
                     {!models.length && <option value="">{copy.noConnectedModels}</option>}
                     {models.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                   </select></label>
-                  <label>{copy.reasoningEffort}<select aria-label={copy.reasoningEffort} value={effort} disabled={busy}
+                  <label>{copy.reasoningEffort}<select aria-label={copy.reasoningEffort} value={codexFixtureModel ? "default" : effort} disabled={busy || !!codexFixtureModel}
                     onChange={(event) => setEffort(event.currentTarget.value as StartInput["effort"])}>
                     {Object.entries(effortLabels).map(([value, key]) => <option value={value} key={value}>{copy[key]}</option>)}
                   </select></label>
-                  {effort !== "default" && selectedModel && selectedModel.id !== "smart-adaptive" && !selectedModel.efforts.includes(effort) &&
+                  {!codexFixtureModel && effort !== "default" && selectedModel && selectedModel.id !== "smart-adaptive" && !selectedModel.efforts.includes(effort) &&
                     <small>{copy.effortFallback}</small>}
                 </div>
               </details>

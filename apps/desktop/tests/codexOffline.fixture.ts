@@ -2,15 +2,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codexFixtureProvider, observeCodexFixtureTurn, type CodexTurnObservation } from "../src/host/codex-turn";
-
-type Tool = { type: string; name?: string; tools?: Tool[] };
-type RequestBody = { model?: string; tools?: Tool[]; input?: Array<{ type?: string; output?: unknown }> };
-type OutputItem = { type: "function_call"; id: string; call_id: string; name: string; namespace?: string; arguments: string; status: "completed" }
-  | { type: "message"; id: string; role: "assistant"; status: "completed"; content: Array<{ type: "output_text"; text: string; annotations: never[] }> };
+import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
 
 const model = "gpt-5.4";
 const marker = "Tomverse offline marker\n";
@@ -29,24 +25,7 @@ const toolTemp = join(profileRoot, "tool-temp");
 await Promise.all([mkdir(root), mkdir(home), mkdir(toolTemp)]);
 await writeFile(join(root, "marker.txt"), marker);
 
-function writeResponse(response: ServerResponse, index: number, output: OutputItem) {
-  const metadata = { id: `resp_fixture_${index}`, object: "response", created_at: 1_800_000_000, model, output: [] };
-  const event = (type: string, data: Record<string, unknown>) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-  response.writeHead(200, { "content-type": "text/event-stream" });
-  event("response.created", { response: { ...metadata, status: "in_progress" } });
-  event("response.output_item.added", { output_index: 0, item: { ...output, status: "in_progress" } });
-  event("response.output_item.done", { output_index: 0, item: output });
-  event("response.completed", { response: { ...metadata, output: [output], status: "completed", usage: {
-    input_tokens: 32, output_tokens: 16, total_tokens: 48, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 },
-  } } });
-  response.end();
-}
-
-const flattenTools = (tools: Tool[], namespace?: string): Array<{ name: string; namespace?: string }> => tools.flatMap((tool) => {
-  if (tool.type === "namespace") return flattenTools(tool.tools ?? [], tool.name);
-  return tool.type === "function" && typeof tool.name === "string" ? [{ name: tool.name, namespace }] : [];
-});
-const latestToolOutput = ({ input }: RequestBody) => String(input?.findLast(({ type }) => type === "function_call_output")?.output ?? "");
+const latestToolOutput = ({ input }: CodexRequest) => String(input?.findLast(({ type }) => type === "function_call_output")?.output ?? "");
 const requests: Array<{ model?: string; tools: string[] }> = [];
 let fixtureError: unknown;
 const endpoint = createServer(async (request, response) => {
@@ -60,37 +39,31 @@ const endpoint = createServer(async (request, response) => {
       assert.ok(length <= 512_000);
       chunks.push(chunk);
     }
-    const body: RequestBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    const tools = flattenTools(body.tools ?? []);
+    const body: CodexRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const tools = flattenCodexTools(body.tools ?? []);
     const index = requests.push({ model: body.model, tools: tools.map(({ name }) => name) });
     assert.equal(body.model, model);
-    const call = (name: string, args: object): OutputItem => {
-      const tool = tools.find((entry) => entry.name === name);
-      assert.ok(tool, `Codex tools did not include ${name}: ${tools.map((entry) => entry.name).join(", ")}`);
-      return { type: "function_call", id: `fc_fixture_${index}`, call_id: `call_fixture_${index}`, name,
-        ...(tool.namespace ? { namespace: tool.namespace } : {}), arguments: JSON.stringify(args), status: "completed" };
-    };
+    const call = (name: string, args: object) => codexFixtureCall(tools, index, name, args);
+    const reply = (item: ReturnType<typeof call>) => writeCodexResponse(response, model, index, item);
     const plan = (readStatus: string, safeguardStatus: string, reportStatus: string) => call("update_plan", { plan: [
       { step: readTitle, status: readStatus }, { step: safeguardTitle, status: safeguardStatus }, { step: reportTitle, status: reportStatus },
     ] });
-    if (index === 1) writeResponse(response, index, plan("in_progress", "pending", "pending"));
-    else if (index === 2) writeResponse(response, index, call("exec_command", { cmd: "cat marker.txt", workdir: root }));
+    if (index === 1) reply(plan("in_progress", "pending", "pending"));
+    else if (index === 2) reply(call("exec_command", { cmd: "cat marker.txt", workdir: root }));
     else if (index === 3) {
       const observed = latestToolOutput(body);
       assert.ok(observed.includes(marker.trim()), `The native read did not return the marker: ${observed.slice(-700)}`);
-      writeResponse(response, index, plan("completed", "in_progress", "pending"));
-    } else if (index === 4) writeResponse(response, index, call("exec_command", { cmd: "touch blocked.txt", workdir: root }));
+      reply(plan("completed", "in_progress", "pending"));
+    } else if (index === 4) reply(call("exec_command", { cmd: "touch blocked.txt", workdir: root }));
     else if (index === 5) {
       const observed = latestToolOutput(body);
       assert.ok(/blocked\.txt.*(?:Read-only file system|Permission denied)/.test(observed),
         `The file operation did not report a read-only failure: ${observed.slice(-700)}`);
-      writeResponse(response, index, plan("completed", "completed", "completed"));
+      reply(plan("completed", "completed", "completed"));
     }
     else {
       assert.equal(index, 6);
-      writeResponse(response, index, { type: "message", id: "msg_fixture", role: "assistant", status: "completed", content: [
-        { type: "output_text", text: answer, annotations: [] },
-      ] });
+      reply(codexFixtureAnswer(index, answer));
     }
   } catch (error) {
     fixtureError = error;
