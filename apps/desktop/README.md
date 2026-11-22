@@ -21,7 +21,7 @@ npm run desktop:test:e2e
 
 For the Desktop and mobile device-auth database regression suite, set `TEST_DATABASE_URL` to a dedicated, disposable loopback PostgreSQL database with a test marker in its name. Run `npm run desktop:test:db` to apply migrations, check for schema drift, and run the integration tests. The tests reset fixture tables in that database.
 
-The packaged smoke test is read-only against the package. It starts the packaged executable with a temporary profile and checks the renderer, title, brand asset, default update state, and fixture exclusion.
+The package verifier checks the app archive, fixture exclusion, license notices, and the Windows or Linux runtime payload. On Windows it also starts the packaged executable with a temporary profile to check the native window, taskbar icon, and Code worker.
 
 ```sh
 npm run desktop:package -- --platform=win32 --arch=x64
@@ -39,6 +39,12 @@ npm run desktop:package:msix -- --publisher "CN=Your signing certificate subject
 ```
 
 To smoke-test profile compatibility on Windows, build a second version into a separate output directory with `desktop:package -- --out=dist/package/qa --version=0.1.1`. Run `npm --workspace @tomverse/desktop run pack:verify -- --out=dist/package/qa --previous "dist/package/Tomverse Desktop-win32-x64"` to launch both executables against a temporary profile and confirm that the older build can still open it. This exercises portable binaries. Test installer updates with signed packages.
+
+Run the installed lifecycle test from the repository root in a disposable Windows user session. Provide two ascending MSIX versions signed with the same trusted test certificate. The test installs and launches the first version, checks that a real profile file survives the Windows package update, and checks uninstall and reinstall through the Windows package manager.
+
+```powershell
+powershell.exe -NoProfile -File apps/desktop/scripts/verify-msix-lifecycle.ps1 -Previous "<signed older MSIX>" -Update "<signed newer MSIX>"
+```
 
 ## Update channel
 

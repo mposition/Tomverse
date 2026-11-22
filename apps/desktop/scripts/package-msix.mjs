@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { extractFile } from "@electron/asar";
 import sharp from "sharp";
+import { inspectAppArchive, inspectPortablePayload } from "./package-payload.mjs";
 
 const { values } = parseArgs({
   options: { publisher: { type: "string" }, makeappx: { type: "string" }, out: { type: "string" } },
@@ -17,9 +18,10 @@ const name = "Tomverse Desktop";
 const out = resolve(values.out ?? "dist/package");
 const bundle = join(out, `${name}-win32-x64`);
 const archive = join(bundle, "resources", "app.asar");
-const manifest = JSON.parse(extractFile(archive, "package.json").toString("utf8"));
+const { manifest } = inspectAppArchive(archive);
+const portableFiles = await inspectPortablePayload(bundle, "win32");
 const versionParts = /^\d+\.\d+\.\d+$/.test(manifest.version) ? manifest.version.split(".").map(Number) : [];
-if (manifest.productName !== name || versionParts.length !== 3 || versionParts.some((part) => part > 65535)) {
+if (versionParts.length !== 3 || versionParts.some((part) => part > 65535)) {
   throw new Error("Build the Windows x64 Desktop bundle with a numeric x.y.z version before making the MSIX.");
 }
 const version = [...versionParts, 0].join(".");
@@ -61,12 +63,7 @@ try {
       .png().toFile(join(stage, file))));
 
   const mappings = [[manifestPath, "AppxManifest.xml"], ...logos.map(([file]) => [join(stage, file), join("Assets", file)])];
-  for (const entry of await readdir(bundle, { recursive: true, withFileTypes: true })) {
-    if (entry.isDirectory()) continue;
-    if (!entry.isFile()) throw new Error(`Unexpected Windows bundle entry ${entry.name}.`);
-    const file = join(entry.parentPath, entry.name);
-    mappings.push([file, relative(bundle, file)]);
-  }
+  mappings.push(...portableFiles.map((file) => [join(bundle, file), file]));
   const mapFile = join(stage, "mapping.txt");
   await writeFile(mapFile, `[Files]\r\n${mappings.map(([source, target]) => `"${source}" "${target}"`).join("\r\n")}\r\n`);
   const { stdout } = await promisify(execFile)(values.makeappx ?? "makeappx.exe",

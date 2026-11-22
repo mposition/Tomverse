@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { chmod, copyFile, cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { extractFile } from "@electron/asar";
+import { inspectAppArchive, inspectPortablePayload } from "./package-payload.mjs";
 
 const name = "Tomverse Desktop";
 const packageName = "tomverse-desktop";
@@ -20,8 +21,8 @@ const bundle = join(out, `${name}-${platform}`);
 const application = join(bundle, `${name}.app`);
 const archive = process.platform === "darwin" ? join(application, "Contents", "Resources", "app.asar")
   : join(bundle, "resources", "app.asar");
-const manifest = JSON.parse(extractFile(archive, "package.json").toString("utf8"));
-if (manifest.name !== packageName || manifest.productName !== name || !/^\d+\.\d+\.\d+$/.test(manifest.version)) {
+const { manifest } = inspectAppArchive(archive);
+if (!/^\d+\.\d+\.\d+$/.test(manifest.version)) {
   throw new Error("Build the matching Tomverse Desktop bundle before packaging an installer.");
 }
 
@@ -31,6 +32,7 @@ if (process.platform === "darwin") {
     "--install-location", "/Applications", installer]);
   console.log(installer);
 } else {
+  const portableFiles = await inspectPortablePayload(bundle, "linux");
   const installer = join(out, `tomverse-desktop_${manifest.version}_amd64.deb`);
   const scratch = await mkdtemp(join(tmpdir(), "tomverse-deb-"));
   const root = join(scratch, "root");
@@ -41,9 +43,10 @@ if (process.platform === "darwin") {
     const icons = join(root, "usr", "share", "icons", "hicolor", "192x192", "apps");
     const doc = join(root, "usr", "share", "doc", packageName);
     const control = join(root, "DEBIAN");
-    await Promise.all([bin, applications, icons, doc, control].map((dir) => mkdir(dir, { recursive: true })));
+    await Promise.all([bin, applications, icons, doc, control, join(appRoot, "locales"), join(appRoot, "resources")]
+      .map((dir) => mkdir(dir, { recursive: true })));
     await chmod(root, 0o755);
-    await cp(bundle, appRoot, { recursive: true, verbatimSymlinks: true });
+    await Promise.all(portableFiles.map((file) => copyFile(join(bundle, file), join(appRoot, file))));
     await Promise.all([name, "chrome_crashpad_handler", "chrome-sandbox"].map((file) => chmod(join(appRoot, file), 0o755)));
     await symlink(`../lib/${packageName}/${name}`, join(bin, packageName));
     await writeFile(join(applications, `${appId}.desktop`), [

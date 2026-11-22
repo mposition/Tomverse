@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
-import { extractFile, listPackage } from "@electron/asar";
+import { extractFile } from "@electron/asar";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
+import { inspectAppArchive, inspectPortablePayload } from "./package-payload.mjs";
 
 const name = "Tomverse Desktop";
 const { values } = parseArgs({ options: { out: { type: "string" }, previous: { type: "string" }, target: { type: "string" } } });
@@ -29,8 +30,8 @@ assert.equal(fuses[FuseV1Options.EnableNodeCliInspectArguments], FuseState.DISAB
 assert.equal(fuses[FuseV1Options.OnlyLoadAppFromAsar], FuseState.ENABLE);
 assert.equal(fuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation],
   platform === "linux" ? FuseState.DISABLE : FuseState.ENABLE);
-const manifest = JSON.parse(extractFile(archive, "package.json").toString("utf8"));
-assert.equal(manifest.productName, name);
+const { manifest, entries: archiveEntries } = inspectAppArchive(archive);
+const portableFiles = platform === "darwin" ? undefined : await inspectPortablePayload(bundle, platform);
 if (platform === "linux") assert.equal(manifest.desktopName, "app.tomverse.desktop.desktop");
 if (platform !== "darwin") {
   assert.match(await readFile(join(bundle, "LICENSE"), "utf8"), /Copyright.*Electron/i);
@@ -40,19 +41,6 @@ const notices = await readFile(join(dirname(archive), "THIRD_PARTY_NOTICES.txt")
 assert.match(notices, /\bzod@[^\n]+\(MIT\)/);
 assert.match(notices, /^## react - .+\(MIT\)$/m);
 assert.match(notices, /^## lucide-react - .+\(ISC\)$/m);
-const archivePaths = listPackage(archive).map((entry) => entry.replaceAll("\\", "/").slice(1));
-const expectedArchivePaths = [
-  "package.json", "dist", "dist/host", "dist/host/main.cjs", "dist/host/preload.cjs",
-  "dist/host/runner-process.cjs", "dist/host/tomverse-icon.ico", "dist/host/tomverse-icon.png",
-  "dist/renderer", "dist/renderer/index.html", "dist/renderer/assets",
-];
-for (const entry of expectedArchivePaths) assert.ok(archivePaths.includes(entry), `Missing packaged entry ${entry}.`);
-for (const entry of archivePaths) {
-  assert.ok(expectedArchivePaths.includes(entry) ||
-    /^dist\/renderer\/assets\/[\w-]+-[\w-]+\.(js|css|png|svg|woff2)$/.test(entry), `Unexpected packaged entry ${entry}.`);
-}
-const main = extractFile(archive, normalize(manifest.main));
-assert.equal(main.includes("--desktop-fixture"), false);
 assert.ok(extractFile(archive, normalize("dist/host/runner-process.cjs")).includes("Tomverse Code"));
 const icon = extractFile(archive, join("dist", "host", "tomverse-icon.png"));
 assert.deepEqual(icon, await readFile("../../public/tomverse-logo.png"));
@@ -167,7 +155,8 @@ console.log(JSON.stringify({
   nativeWindowSmoke, iconSha256: createHash("sha256").update(icon).digest("hex"),
   nativeTaskbarIcon: nativeWindowSmoke,
   standaloneCodeWorker: nativeWindowSmoke,
-  archiveEntries: archivePaths.length,
+  archiveEntries,
+  portablePayloadFiles: portableFiles?.length,
   archiveSha256: await sha256(archive),
   thirdPartyNotices: true,
   portableUpgrade,
