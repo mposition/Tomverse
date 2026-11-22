@@ -18,6 +18,17 @@ const accountResponse = z.object({
 export type BrowserAccount = z.infer<typeof accountResponse>["account"];
 export type BrowserSession = { account: BrowserAccount; tokens: Omit<z.infer<typeof sessionResponse>, "ok"> };
 
+export async function readBrowserAccount(accessToken: string, signal: AbortSignal, origin = DESKTOP_LIVE_ORIGIN) {
+  const response = await fetch(new URL("/api/auth/desktop/session", origin), {
+    headers: { Authorization: "Bearer " + accessToken }, redirect: "error", cache: "no-store", signal,
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("The connected Desktop account could not be confirmed.");
+  }
+  return accountResponse.parse(await response.json()).account;
+}
+
 function showBrowserResult(response: ServerResponse, status: number, message: string) {
   response.writeHead(status, {
     "Content-Type": "text/plain; charset=utf-8",
@@ -73,16 +84,15 @@ export async function signInThroughBrowser(options: {
         body: JSON.stringify({ clientId: DESKTOP_AUTH_CLIENT, redirectUri: "http://" + host + DESKTOP_CALLBACK_PATH,
           state, grant, codeVerifier: verifier, appVersion: options.version }),
       });
-      if (!exchange.ok) throw new Error("The Desktop grant was rejected.");
+      if (!exchange.ok) {
+        await exchange.body?.cancel().catch(() => {});
+        throw new Error("The Desktop grant was rejected.");
+      }
       const { accessToken, expiresIn } = sessionResponse.parse(await exchange.json());
-      const account = await fetch(new URL("/api/auth/desktop/session", origin), {
-        headers: { Authorization: "Bearer " + accessToken }, redirect: "error", cache: "no-store", signal,
-      });
-      if (!account.ok) throw new Error("The connected Desktop account could not be confirmed.");
-      const payload = accountResponse.parse(await account.json());
+      const account = await readBrowserAccount(accessToken, signal, origin);
       signal.throwIfAborted();
       showBrowserResult(response, 200, "Tomverse Desktop is connected. You can return to the app.");
-      accept({ account: payload.account, tokens: { accessToken, expiresIn } });
+      accept({ account, tokens: { accessToken, expiresIn } });
     } catch (error) {
       showBrowserResult(response, 400, "Desktop sign-in could not be completed. Restart sign-in in the app.");
       reject(error);

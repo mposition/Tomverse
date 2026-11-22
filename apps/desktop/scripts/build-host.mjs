@@ -2,6 +2,11 @@ import { copyFile } from "node:fs/promises";
 import { build } from "esbuild";
 
 const updateOrigin = process.env.TOMVERSE_DESKTOP_UPDATE_ORIGIN ?? "";
+const packaged = process.argv.includes("--packaged");
+const testAuthOrigin = packaged ? "" : process.env.TOMVERSE_DESKTOP_AUTH_TEST_ORIGIN ?? "";
+if (testAuthOrigin && !/^http:\/\/127\.0\.0\.1:[0-9]{4,5}$/.test(testAuthOrigin)) {
+  throw new Error("The Desktop authentication fixture must use IPv4 loopback.");
+}
 if (updateOrigin && !/^https:\/\/[A-Za-z0-9.-]+$/.test(updateOrigin)) {
   throw new Error("Set TOMVERSE_DESKTOP_UPDATE_ORIGIN to the HTTPS release origin without a port or path.");
 }
@@ -20,10 +25,11 @@ await build({
   outdir: "dist/host",
   define: {
     DESKTOP_UPDATE_ORIGIN: JSON.stringify(updateOrigin),
-    DESKTOP_FIXTURE_ALLOWED: String(!process.argv.includes("--packaged")),
+    DESKTOP_FIXTURE_ALLOWED: String(!packaged),
     DESKTOP_AUTH_ALLOWED: String(process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true"),
+    DESKTOP_AUTH_FIXTURE_ORIGIN: JSON.stringify(testAuthOrigin),
   },
-  minifySyntax: process.argv.includes("--packaged"),
+  minifySyntax: packaged,
 });
 
 await copyFile("../../public/tomverse-logo.png", "dist/host/tomverse-icon.png");

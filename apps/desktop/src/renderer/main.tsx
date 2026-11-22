@@ -272,7 +272,10 @@ function Desktop() {
       </> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
           <h2>Tomverse account</h2>
-          {account?.stage === "connected" ? <p role="status">Connected as {account.label}</p>
+          {account?.stage === "connected" ? <>
+            <p role="status">Connected as {account.label}</p>
+            {account.storage === "session" && <p>Secure storage is unavailable. Sign in again after closing Desktop.</p>}
+          </> : account?.stage === "restoring" ? <p role="status">Checking your saved Desktop session…</p>
             : account?.stage === "waiting" ? <>
               <p role="status">Continue sign-in in your browser.</p>
               <button className="soft" type="button" onClick={() => void act(() => window.desktop.cancelSignIn())}>Cancel sign-in</button>

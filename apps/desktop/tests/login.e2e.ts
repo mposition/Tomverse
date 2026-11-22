@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, chromium, expect } from "@playwright/test";
@@ -22,10 +22,11 @@ test("Desktop connects the selected web account through Chromium and the local c
   assert.ok(origin && email && emailCode);
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d{4,5}$/);
   const profile = await mkdtemp(resolve(tmpdir(), "tomverse-login-e2e-"));
+  const launch = () => electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`] });
   let application;
   let browser;
   try {
-    application = await electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`] });
+    application = await launch();
     browser = await chromium.launch();
     const context = await browser.newContext();
     await context.route("**/*", (route) => {
@@ -35,19 +36,11 @@ test("Desktop connects the selected web account through Chromium and the local c
     const web = await context.newPage();
     const desktop = await application.firstWindow();
     await application.evaluate(({ shell }, localOrigin) => {
-      const realFetch = globalThis.fetch;
       const testHost = globalThis as typeof globalThis & { loginTarget?: string };
       shell.openExternal = async (url) => {
         const target = new URL(url);
-        if (target.origin !== "https://tomverse.app" || target.pathname !== "/auth/desktop") throw new Error("Unexpected Desktop destination.");
-        testHost.loginTarget = localOrigin + target.pathname + target.search;
-      };
-      globalThis.fetch = (input, init) => {
-        const url = new URL(String(input));
-        if (url.origin !== "https://tomverse.app" || !url.pathname.startsWith("/api/auth/desktop/")) {
-          throw new Error("Unexpected Desktop login request.");
-        }
-        return realFetch(localOrigin + url.pathname, init);
+        if (target.origin !== localOrigin || target.pathname !== "/auth/desktop") throw new Error("Unexpected Desktop destination.");
+        testHost.loginTarget = target.href;
       };
     }, origin);
     await desktop.getByRole("button", { name: "Desktop settings" }).click();
@@ -86,8 +79,27 @@ test("Desktop connects the selected web account through Chromium and the local c
     await web.getByRole("button", { name: "Continue in Desktop" }).click();
     await expect(web.getByText("Tomverse Desktop is connected. You can return to the app.")).toBeVisible();
     await expect(desktop.getByText(`Connected as ${email}`)).toBeVisible();
-    assert.deepEqual(await desktop.evaluate(async () => (await window.desktop.state()).account), { stage: "connected", label: email });
+    const account = await desktop.evaluate(async () => (await window.desktop.state()).account);
+    assert.equal(account.stage, "connected");
+    assert.equal(account.label, email);
     assert.equal(await desktop.evaluate(() => Object.keys(localStorage).some((key) => /auth|token/i.test(key))), false);
+    if (process.platform === "win32") {
+      assert.equal(account.storage, "device");
+      const encrypted = await readFile(join(profile, "desktop-session.dat"));
+      assert.equal(encrypted.includes("accessToken"), false);
+      const protectedByOs = await application.evaluate(async ({ safeStorage }, bytes) => {
+        const { result } = await safeStorage.decryptStringAsync(Buffer.from(bytes, "base64"));
+        const vault = JSON.parse(result);
+        return typeof vault.accessToken === "string" && vault.accessToken.length > 100 && typeof vault.expiresAt === "number";
+      }, encrypted.toString("base64"));
+      assert.equal(protectedByOs, true);
+      await application.close();
+      application = undefined;
+      application = await launch();
+      const restored = await application.firstWindow();
+      await restored.getByRole("button", { name: "Desktop settings" }).click();
+      await expect(restored.getByText(`Connected as ${email}`)).toBeVisible();
+    }
   } finally {
     await browser?.close();
     await application?.close();

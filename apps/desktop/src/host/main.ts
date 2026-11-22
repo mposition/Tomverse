@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -11,7 +11,8 @@ import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus
 import type { WorkerCommand, WorkerEvent } from "./messages";
 import { configureUpdates } from "./updates";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
-import { signInThroughBrowser, type BrowserSession } from "./browser-login";
+import { readBrowserAccount, signInThroughBrowser, type BrowserAccount } from "./browser-login";
+import { createSessionVault, type StorageMode, type StoredDesktopSession } from "./session-vault";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 
 const origin = "tomverse://desktop";
@@ -28,6 +29,7 @@ const unsafeSwitches = [
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", image: IMAGE_WORKSPACE_WEB_PATH } as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
+declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
 const assetTypes: Record<string, string> = { ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const fixtureSchema = z.object({
   root: z.string().min(1), profile: z.string().min(1),
@@ -65,7 +67,7 @@ let canRestartWorker = true;
 let choosing = false;
 let historyCursor: string | null = null;
 let loginAttempt: AbortController | null = null;
-let browserSession: BrowserSession | null = null;
+let browserSession: StoredDesktopSession | null = null;
 let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
 const state: Snapshot = {
   root: null, project: null, models: [], task: null, history: [], moreHistory: false, busy: false,
@@ -73,6 +75,8 @@ const state: Snapshot = {
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
 };
 const updates = () => configureUpdates(() => state.busy || closing, (update) => { state.update = update; broadcast(); });
+const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
+const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
 
 function getHistoryHome() {
   if (!state.root || !fixture) return null;
@@ -334,6 +338,41 @@ async function exportDiagnostics() {
   return true;
 }
 
+function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession, storage: StorageMode) {
+  if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
+  browserSession = saved;
+  state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage };
+  sessionExpiry = setTimeout(() => {
+    browserSession = null;
+    state.account = { stage: "expired" };
+    broadcast();
+  }, saved.expiresAt - Date.now());
+}
+
+async function restoreBrowserSession() {
+  if (!DESKTOP_AUTH_ALLOWED) return;
+  const attempt = new AbortController();
+  loginAttempt = attempt;
+  state.account = { stage: "restoring" };
+  try {
+    const saved = await sessionVault().read();
+    if (!saved) {
+      state.account = { stage: "idle" };
+      return;
+    }
+    const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(5_000)]);
+    const account = await readBrowserAccount(saved.accessToken, signal, accountOrigin);
+    signal.throwIfAborted();
+    if (account.id !== saved.accountId) throw new Error("The saved Desktop account changed.");
+    setBrowserSession(account, saved, "device");
+  } catch {
+    state.account = { stage: "idle" };
+  } finally {
+    loginAttempt = null;
+    broadcast();
+  }
+}
+
 async function signIn() {
   if (!DESKTOP_AUTH_ALLOWED || loginAttempt || browserSession || closing) return;
   const attempt = new AbortController();
@@ -342,15 +381,15 @@ async function signIn() {
   broadcast();
   try {
     const result = await signInThroughBrowser({ openExternal: (url) => shell.openExternal(url),
-      version: app.getVersion(), signal: attempt.signal });
+      version: app.getVersion(), signal: attempt.signal, origin: accountOrigin });
     attempt.signal.throwIfAborted();
-    browserSession = result;
-    state.account = { stage: "connected", label: result.account.email ?? result.account.name ?? "Tomverse account" };
-    sessionExpiry = setTimeout(() => {
-      browserSession = null;
-      state.account = { stage: "expired" };
-      broadcast();
-    }, result.tokens.expiresIn * 1_000);
+    const saved = { accountId: result.account.id, accessToken: result.tokens.accessToken,
+      expiresAt: Date.now() + result.tokens.expiresIn * 1_000 };
+    const vault = sessionVault();
+    await vault.clear();
+    const storage = await vault.save(saved, attempt.signal);
+    attempt.signal.throwIfAborted();
+    setBrowserSession(result.account, saved, storage);
   } catch {
     state.account = { stage: attempt.signal.aborted ? "idle" : "failed" };
   } finally {
@@ -493,6 +532,7 @@ else {
     session.defaultSession.on("will-download", (event) => event.preventDefault());
     registerIpc();
     bootWorker();
+    void restoreBrowserSession();
     createMainWindow();
   });
 }

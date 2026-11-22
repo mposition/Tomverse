@@ -48,8 +48,8 @@ export type UpdateState = {
   detail?: string;
 };
 export type TaskSummary = { id: string; title: string; status: string };
-export type AccountState = { stage: "unavailable" | "idle" | "waiting" | "failed" | "expired" }
-  | { stage: "connected"; label: string };
+export type AccountState = { stage: "unavailable" | "idle" | "waiting" | "restoring" | "failed" | "expired" }
+  | { stage: "connected"; label: string; storage: "device" | "session" };
 
 export type Snapshot = {
   root: string | null;
