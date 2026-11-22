@@ -4,7 +4,13 @@ import { ArrowRight, ArrowUp, ChevronDown, Ellipsis, Lock, MessageCircle, Plus, 
 import { continuationDisplayTitle } from "../../../../lib/continuationDisplayTitle";
 import { CONVERSATION_TITLE_MAX_LENGTH, renameDecision } from "../../../../lib/conversationRename";
 import { seededStarterOrder, STARTER_ORDER_SEED_LIMIT } from "../../../../lib/chatStarterAvailability";
+import { chatStarterCatalogFor } from "../../../../lib/chatStarterCatalog";
 import { starterSeedMayWrite, type StarterSeedMemory } from "../../../../lib/chatStarterSeed";
+import type { Language } from "../../../../lib/language";
+import { desktopChatCopy } from "../../../../locales/desktopChat";
+import { desktopShellCopy } from "../../../../locales/desktopShell";
+import { mobileCopy } from "../../../../locales/mobile";
+import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
 import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
 import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
@@ -13,17 +19,14 @@ import { HandoffDraft } from "./WorkspaceHandoff";
 import { readDesktopDraft, writeDesktopDraft } from "./draft-store";
 import type { WorkspaceHandoff } from "../contract";
 import type {
-  ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress, DesktopTextProduct,
+  ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct,
 } from "../chat-contract";
 
-const effortLabels = { default: "Default", low: "Low", high: "High" };
+type ChatNotice = keyof typeof desktopChatCopy.en;
 const statusNotice = {
-  saved: "",
-  partial: "The response ended early. Any text received is shown below.",
-  stopped: "Response stopped.",
-  failed: "Could not send the question. Check the conversation before trying again.",
-  unconfirmed: "Tomverse could not confirm the response. Reload the conversation before trying again.",
-};
+  saved: null, partial: "partial", stopped: "stopped", failed: "failed", unconfirmed: "unconfirmed",
+} as const satisfies Record<ChatTurnResult["status"], ChatNotice | null>;
+const chatStarters = chatStarterCatalogFor("chat");
 
 function mergeChatMessages(previous: ChatConversation["messages"], incoming: ChatConversation["messages"]) {
   const messages = new Map(previous.map((message) => [message.id, message]));
@@ -32,7 +35,7 @@ function mergeChatMessages(previous: ChatConversation["messages"], incoming: Cha
     (first.createdAt ?? "").localeCompare(second.createdAt ?? "") || first.id.localeCompare(second.id));
 }
 
-export function useChatHistory(active: boolean, product: DesktopTextProduct, account: string | undefined) {
+export function useChatHistory(active: boolean, product: DesktopTextProduct, account: string | undefined, language: Language) {
   const [rows, setRows] = useState<ChatHistoryRow[]>([]);
   const [searchResult, setSearchResult] = useState<{ query: string; hits: ChatHistoryHit[]; failed: boolean } | null>(null);
   const [query, setQuery] = useState("");
@@ -40,7 +43,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
   const [listStatus, setListStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [selected, setSelected] = useState<ChatHistoryRow | null>(null);
   const [conversation, setConversation] = useState<ChatConversation | null>(null);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<ChatNotice | null>(null);
   const [opening, setOpening] = useState(false);
   const [writing, setWriting] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -95,7 +98,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     setLive(null);
     sendingId.current = null;
     setStarterSeed(Math.floor(Math.random() * STARTER_ORDER_SEED_LIMIT));
-    setNotice("");
+    setNotice(null);
   }), []);
 
   useEffect(() => {
@@ -143,13 +146,13 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     setLive(null);
     selectDraft(row?.id ?? "new");
     setOpening(Boolean(row && !row.isLocked));
-    setNotice(row?.isLocked ? "Unlock this conversation in Tomverse on the web." : "");
+    setNotice(row?.isLocked ? "unlockConversation" : null);
     if (!row || row.isLocked) return;
     try {
       const item = await window.desktop.chatConversation({ id: row.id, product });
       if (openVersion.current === request) setConversation(item);
     } catch {
-      if (openVersion.current === request) setNotice("Could not load this conversation.");
+      if (openVersion.current === request) setNotice("conversationLoadFailure");
     } finally {
       if (openVersion.current === request) setOpening(false);
     }
@@ -160,14 +163,14 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     if (!cursor || !conversation || opening) return;
     const request = ++openVersion.current;
     setOpening(true);
-    setNotice("");
+    setNotice(null);
     try {
       const page = await window.desktop.chatConversation({ id: conversation.id, cursor, product });
       if (openVersion.current === request) {
         setConversation({ ...page, messages: mergeChatMessages(conversation.messages, page.messages) });
       }
     } catch {
-      if (openVersion.current === request) setNotice("Could not load more messages.");
+      if (openVersion.current === request) setNotice("messagesLoadFailure");
     } finally {
       if (openVersion.current === request) setOpening(false);
     }
@@ -175,12 +178,12 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
 
   async function rename(title: string) {
     if (!selected || writing) return false;
-    const decision = renameDecision({ initialValue: chatTitle(selected), nextValue: title });
+    const decision = renameDecision({ initialValue: chatTitle(selected, language), nextValue: title });
     if (decision.action !== "save") return decision.action === "none";
     const id = selected.id;
     const request = openVersion.current;
     setWriting(true);
-    setNotice("");
+    setNotice(null);
     try {
       const updated = await window.desktop.renameChat({ id, title: decision.title });
       setRows((items) => items.map((row) => row.id === id ? { ...row, title: updated.title } : row));
@@ -188,7 +191,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
       setRefresh((value) => value + 1);
       return true;
     } catch {
-      if (openVersion.current === request) setNotice("Could not confirm the rename. Check the conversation history.");
+      if (openVersion.current === request) setNotice("renameUnconfirmed");
       setRefresh((value) => value + 1);
       return false;
     } finally {
@@ -201,7 +204,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     const id = selected.id;
     const request = openVersion.current;
     setWriting(true);
-    setNotice("");
+    setNotice(null);
     try {
       if (await window.desktop.removeChat(id)) {
         writeDesktopDraft(draftAccount.current, `${product}:${id}`, "");
@@ -209,7 +212,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
         if (openVersion.current === request) await open(null);
       }
     } catch {
-      if (openVersion.current === request) setNotice("Could not confirm deletion. Check the conversation history.");
+      if (openVersion.current === request) setNotice("deleteUnconfirmed");
     } finally {
       setRefresh((value) => value + 1);
       setWriting(false);
@@ -239,7 +242,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     sendingId.current = requestId;
     setSending(true);
     setLive(null);
-    setNotice("");
+    setNotice(null);
     try {
       const result = await window.desktop.sendChat({ ...input, prompt: draft, requestId, conversationId: previous?.id });
       if (sendingId.current !== requestId) return false;
@@ -263,7 +266,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
   }
 
   return { rows, hits: result?.hits ?? [], query, setQuery, searching, setSearching, listStatus, searchFailed: result?.failed === true, listQuery,
-    selected, conversation, notice, opening, writing, open, more, rename, remove, applyConversation,
+    selected, conversation, language, notice: notice ? desktopChatCopy[language][notice] : "", opening, writing, open, more, rename, remove, applyConversation,
     draft, setDraft, newDraft: () => readDesktopDraft(draftAccount.current, `${product}:new`),
     sending, send, live, starterSeed, reload: () => setRefresh((value) => value + 1) };
 }
@@ -271,7 +274,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
 type History = ReturnType<typeof useChatHistory>;
 
 export function ChatHistorySearch({ chat }: { chat: History }) {
-  return <button type="button" className="icon" aria-label="Search conversations" aria-expanded={chat.searching}
+  return <button type="button" className="icon" aria-label={desktopChatCopy[chat.language].searchConversations} aria-expanded={chat.searching}
     onClick={() => chat.setSearching(!chat.searching)}><Search size={18} /></button>;
 }
 
@@ -279,13 +282,15 @@ export function ChatHistory({ chat, product = "chat", busy = false, onImages }: 
   chat: History; product?: DesktopTextProduct; busy?: boolean; onImages?: () => void;
 }) {
   const launcher = useRef<HTMLDetailsElement>(null);
+  const { language } = chat;
+  const copy = desktopChatCopy[language];
   const matching = chat.rows.filter((row) => !chat.listQuery ||
-    chatTitle(row).toLocaleLowerCase().includes(chat.listQuery.toLocaleLowerCase()));
+    chatTitle(row, language).toLocaleLowerCase(language).includes(chat.listQuery.toLocaleLowerCase(language)));
   const byId = new Map(chat.rows.map((row) => [row.id, row]));
-  function historyButton(row: ChatHistoryRow, label = chatTitle(row), snippet?: string) {
+  function historyButton(row: ChatHistoryRow, label = chatTitle(row, language), snippet?: string) {
     return <button type="button" disabled={busy || chat.sending || chat.writing} aria-current={chat.selected?.id === row.id ? "page" : undefined}
       title={label} onClick={() => void chat.open(row)}>
-      {row.isLocked && <Lock size={13} aria-label="Locked" />}<span>{label}</span>
+      {row.isLocked && <Lock size={13} aria-label={copy.locked} />}<span>{label}</span>
       {snippet && <small>{snippet}</small>}
     </button>;
   }
@@ -302,7 +307,7 @@ export function ChatHistory({ chat, product = "chat", busy = false, onImages }: 
   return <>
     <div className="chat-new-launcher">
       <button className="soft new-task" type="button" disabled={busy || chat.sending || chat.writing}
-        onClick={() => void chat.open(null)}><Plus size={14} /> {product === "review" ? "New review" : "New chat"}</button>
+        onClick={() => void chat.open(null)}><Plus size={14} /> {product === "review" ? copy.newReview : mobileCopy[language].newChat}</button>
       <details className="chat-new-menu" ref={launcher} onToggle={(event) => {
         const menu = event.currentTarget;
         if (menu.open) menu.querySelector("button")?.focus();
@@ -312,51 +317,54 @@ export function ChatHistory({ chat, product = "chat", busy = false, onImages }: 
         event.currentTarget.open = false;
         event.currentTarget.querySelector("summary")?.focus();
       }}>
-        <summary className="soft" aria-label="New chat options"><ChevronDown size={14} /></summary>
+        <summary className="soft" aria-label={copy.newOptions}><ChevronDown size={14} /></summary>
         <div className="chat-action-menu" role="menu">
           <button type="button" role="menuitem" onClick={() => {
             if (launcher.current) launcher.current.open = false;
             if (onImages) onImages();
             else void window.desktop.openWeb("image");
-          }}>{onImages ? "Image workspace" : "Open image workspace on the web"}</button>
+          }}>{onImages ? copy.imageWorkspace : copy.openImagesWeb}</button>
         </div>
       </details>
     </div>
-    {chat.searching && <input autoFocus className="history-search" aria-label="Search conversation history"
+    {chat.searching && <input autoFocus className="history-search" aria-label={copy.searchHistory}
       value={chat.query} maxLength={80} onChange={(event) => chat.setQuery(event.currentTarget.value)} />}
     <div className="projects chat-history">
-      {chat.listStatus === "loading" && !chat.rows.length && <p role="status">Loading conversations…</p>}
-      {chat.listStatus === "failed" && <button className="soft" type="button" onClick={chat.reload}>Retry history</button>}
-      {chat.listStatus === "ready" && !chat.rows.length && <p>No conversations yet.</p>}
-      {group("Pinned", true)}
-      {group("Recent conversations", false)}
-      {hits.length > 0 && <section className="chat-history-group" aria-label="Matching messages">
-        <h2>Matching messages</h2>
+      {chat.listStatus === "loading" && !chat.rows.length && <p role="status">{copy.loadingConversations}</p>}
+      {chat.listStatus === "failed" && <button className="soft" type="button" onClick={chat.reload}>{copy.retryHistory}</button>}
+      {chat.listStatus === "ready" && !chat.rows.length && <p>{copy.emptyHistory}</p>}
+      {group(copy.pinned, true)}
+      {group(copy.recent, false)}
+      {hits.length > 0 && <section className="chat-history-group" aria-label={copy.matching}>
+        <h2>{copy.matching}</h2>
         <ul>{hits.map((hit) => <li key={hit.id}>{historyButton(byId.get(hit.conversationId)!, hit.conversationTitle, hit.snippet)}</li>)}</ul>
       </section>}
-      {chat.searchFailed && <p role="status">Message search is unavailable.</p>}
+      {chat.searchFailed && <p role="status">{copy.searchUnavailable}</p>}
     </div>
   </>;
 }
 
-export function chatTitle(row: ChatHistoryRow) {
-  return continuationDisplayTitle({ storedTitle: row.title || "New chat", isContinuation: row.surface === "continuation",
-    sourceTitle: row.sourceTitle, fallback: "Continued chat" });
+export function chatTitle(row: ChatHistoryRow, language: Language) {
+  return continuationDisplayTitle({ storedTitle: row.title || mobileCopy[language].newChat, isContinuation: row.surface === "continuation",
+    sourceTitle: row.sourceTitle, fallback: desktopChatCopy[language].continuedChat });
 }
 
 export function ChatConversationActions({ chat }: { chat: History }) {
   const [draft, setDraft] = useState<string | null>(null);
   const menu = useRef<HTMLDetailsElement>(null);
+  const { language } = chat;
+  const copy = desktopChatCopy[language];
+  const handoff = reviewHandoffCopy[language === "zh-Hant" ? "zhHant" : language];
   if (!chat.selected || chat.selected.isLocked) return null;
   return <details ref={menu} className="chat-conversation-actions">
-    <summary className="icon" aria-label="Conversation actions"><Ellipsis size={18} /></summary>
+    <summary className="icon" aria-label={copy.conversationActions}><Ellipsis size={18} /></summary>
     <div className="chat-action-menu">
       {draft === null ? <>
-        <button type="button" disabled={chat.writing || chat.sending} onClick={() => setDraft(chatTitle(chat.selected!))}>Rename conversation</button>
+        <button type="button" disabled={chat.writing || chat.sending} onClick={() => setDraft(chatTitle(chat.selected!, language))}>{copy.rename}</button>
         <button type="button" disabled={chat.writing || chat.sending} onClick={() => {
           if (menu.current) menu.current.open = false;
           void chat.remove();
-        }}>Delete conversation</button>
+        }}>{copy.deleteConversation}</button>
       </> : <form onSubmit={(event) => {
         event.preventDefault();
         void chat.rename(draft).then((saved) => {
@@ -365,10 +373,10 @@ export function ChatConversationActions({ chat }: { chat: History }) {
           if (menu.current) menu.current.open = false;
         });
       }}>
-        <input className="history-search" autoFocus aria-label="Conversation name" value={draft}
+        <input className="history-search" autoFocus aria-label={copy.conversationName} value={draft}
           maxLength={CONVERSATION_TITLE_MAX_LENGTH} onChange={(event) => setDraft(event.currentTarget.value)} />
-        <button className="soft" type="button" onClick={() => setDraft(null)}>Cancel</button>
-        <button className="primary" type="submit" disabled={!draft.trim() || chat.writing}>Save name</button>
+        <button className="soft" type="button" onClick={() => setDraft(null)}>{handoff.cancel}</button>
+        <button className="primary" type="submit" disabled={!draft.trim() || chat.writing}>{copy.saveName}</button>
       </form>}
     </div>
   </details>;
@@ -381,7 +389,8 @@ export function ChatMarkdown({ content }: { content: string }) {
   }}>{content}</AnswerMarkdown>;
 }
 
-function ImportedSource({ id }: { id: string }) {
+function ImportedSource({ id, language }: { id: string; language: Language }) {
+  const copy = desktopChatCopy[language];
   const [timeline, setTimeline] = useState<ChatImportedSource | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -402,25 +411,25 @@ function ImportedSource({ id }: { id: string }) {
   }, [id, offset]);
 
   const source = timeline?.source;
-  return <section className="chat-imported-source" aria-label="Imported conversation">
-    <h3>Imported conversation{timeline && ` · ${timeline.provider}`}</h3>
-    {loading && <p role="status">Loading imported messages…</p>}
-    {error && <button className="soft" type="button" onClick={() => void window.desktop.openChatContinuation(id)}>Open imported thread on the web</button>}
-    {source?.status === "deleted" && <p>The original conversation was deleted.</p>}
+  return <section className="chat-imported-source" aria-label={copy.importedConversation}>
+    <h3>{copy.importedConversation}{timeline && ` · ${timeline.provider}`}</h3>
+    {loading && <p role="status">{copy.loadingImported}</p>}
+    {error && <button className="soft" type="button" onClick={() => void window.desktop.openChatContinuation(id)}>{copy.openImportedWeb}</button>}
+    {source?.status === "deleted" && <p>{copy.deletedImported}</p>}
     {source?.status === "locked" && <button className="soft" type="button"
-      onClick={() => void window.desktop.openChatContinuation(id)}>Unlock imported thread on the web</button>}
+      onClick={() => void window.desktop.openChatContinuation(id)}>{copy.unlockImportedWeb}</button>}
     {source?.status === "available" && <>
       {(source.offset ?? 0) > 0 && <button className="soft" type="button" disabled={loading} onClick={() => {
         setLoading(true);
         setError(false);
         setOffset(Math.max(0, (source.offset ?? 0) - 50));
-      }}>Load earlier imported messages</button>}
+      }}>{copy.earlierImported}</button>}
       <ol className="thread chat-thread">
         {source.messages?.filter((message) => message.role === "user" || message.role === "assistant").map((message) =>
           <li className={`entry entry--${message.role}`} key={message.id}><ChatMarkdown content={message.content} /></li>)}
       </ol>
     </>}
-    <p className="chat-continuation-divider">Continued in Tomverse</p>
+    <p className="chat-continuation-divider">{copy.continued}</p>
   </section>;
 }
 
@@ -430,6 +439,11 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
   online: boolean;
   handoff?: WorkspaceHandoff;
 }) {
+  const { language } = chat;
+  const copy = desktopChatCopy[language];
+  const shellCopy = desktopShellCopy[language];
+  const effortLabels = { default: shellCopy.defaultEffort, low: shellCopy.lowEffort, high: shellCopy.highEffort };
+  const starterCopy = workspaceWelcomeCopy[language].starter;
   const [models, setModels] = useState<ChatModel[]>([]);
   const [modelError, setModelError] = useState(false);
   const [picker, setPicker] = useState<{ id: string; mode: "auto" | "manual"; conversation?: string }>();
@@ -482,69 +496,73 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
     }}>
     <div className="content chat-content">
       {!chat.selected && !chat.sending && <section className="welcome chat-welcome">
-        <h2>Good to see you again.</h2>
-        <p>What can I help you with today?</p>
-        {!chatWrite && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("chat")}>Open Chat on the web</button>}
+        <h2>{copy.welcome}</h2>
+        <p>{copy.welcomeHelp}</p>
+        {!chatWrite && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("chat")}>{copy.openChatWeb}</button>}
         {chatImport && <button className="chat-import" type="button" onClick={() => void window.desktop.openWeb("imports")}>
-          <MessageCircle size={20} /><span><strong>Continue an AI conversation</strong>
-            <small>Import conversations from ChatGPT, Claude, Gemini or Perplexity.</small></span><ArrowRight size={18} />
+          <MessageCircle size={20} /><span><strong>{copy.continueImported}</strong>
+            <small>{copy.importDescription}</small></span><ArrowRight size={18} />
         </button>}
-        {!!starters?.length && <section className="chat-starters" aria-label="Starter suggestions">
-          <h3>{workspaceWelcomeCopy.en.starter.title}</h3>
-          <ul>{seededStarterOrder(starters, chat.starterSeed).map((item) => <li key={item.id}>
-            <button type="button" onClick={() => {
-              if (starterSeedMayWrite({ draft: chat.draft, memory: lastSeed.current })) {
-                chat.setDraft(item.seed);
-                lastSeed.current = { scope: "new", text: item.seed, restore: "off", applied: "off" };
-              }
-              composer.current?.focus();
-            }}><Sparkles size={16} /><strong>{item.label}</strong><small>{item.outcome}</small></button>
-          </li>)}</ul>
-          <p>{workspaceWelcomeCopy.en.starter.hint}</p>
+        {!!starters?.length && <section className="chat-starters" aria-label={copy.starterSuggestions}>
+          <h3>{starterCopy.title}</h3>
+          <ul>{seededStarterOrder(starters, chat.starterSeed).map((item) => {
+            const entry = language === "en" ? undefined : chatStarters.find(({ id }) => id === item.id);
+            const card = entry ? starterCopy.cards[entry.labelKey.split(".")[2] as keyof typeof starterCopy.cards] ?? item : item;
+            return <li key={item.id}>
+              <button type="button" onClick={() => {
+                if (starterSeedMayWrite({ draft: chat.draft, memory: lastSeed.current })) {
+                  chat.setDraft(card.seed);
+                  lastSeed.current = { scope: "new", text: card.seed, restore: "off", applied: "off" };
+                }
+                composer.current?.focus();
+              }}><Sparkles size={16} /><strong>{card.label}</strong><small>{card.outcome}</small></button>
+            </li>;
+          })}</ul>
+          <p>{starterCopy.hint}</p>
         </section>}
       </section>}
-      {chat.opening && !chat.conversation && <p role="status">Loading conversation…</p>}
+      {chat.opening && !chat.conversation && <p role="status">{copy.loadingConversation}</p>}
       {chat.notice && <p className="notice" role="status">{chat.notice}</p>}
-      {chat.conversation?.surface === "continuation" && <ImportedSource key={chat.conversation.id} id={chat.conversation.id} />}
+      {chat.conversation?.surface === "continuation" && <ImportedSource key={chat.conversation.id} id={chat.conversation.id} language={language} />}
       {(chat.conversation || chat.sending || live) && <>
-        <ol className="thread chat-thread" aria-label="Chat conversation">
+        <ol className="thread chat-thread" aria-label={copy.transcript}>
           {currentMessages.map((message) => {
             const review = message.role === "assistant" && message.status === "normal"
-              ? reviewSeedFromChat(currentMessages, message.id, "Earlier questions") : null;
+              ? reviewSeedFromChat(currentMessages, message.id, copy.earlierQuestions) : null;
             return <li className={`entry entry--${message.role}`} key={message.id}>
               <div data-handoff-content="chat">{message.role === "user" ? message.content : <ChatMarkdown content={message.content} />}</div>
-              {message.role === "user" && <SavedAttachments message={message} />}
-              <GeneratedFiles artifacts={message.artifacts} />
+              {message.role === "user" && <SavedAttachments message={message} language={language} />}
+              <GeneratedFiles artifacts={message.artifacts} language={language} />
               {message.searchMetadata?.reasoningEffort && <small className="chat-effort">
-                {message.searchMetadata.reasoningEffort.applied && `Reasoning effort · ${effortLabels[message.searchMetadata.reasoningEffort.applied]}`}
+                {message.searchMetadata.reasoningEffort.applied && `${copy.reasoningEffort} · ${effortLabels[message.searchMetadata.reasoningEffort.applied]}`}
                 {message.searchMetadata.reasoningEffort.requested !== message.searchMetadata.reasoningEffort.applied &&
-                  ` · Requested ${effortLabels[message.searchMetadata.reasoningEffort.requested]}`}
+                  ` · ${copy.requested.replace("{effort}", effortLabels[message.searchMetadata.reasoningEffort.requested])}`}
               </small>}
               {review && chat.conversation && (chat.conversation.surface === "continuation"
-                ? <button className="chat-review-link" type="button" onClick={() => void window.desktop.openChatContinuation(chat.conversation!.id)}>Compare on the web</button>
-                : <button className="chat-review-link" type="button" onClick={() => void window.desktop.openReviewDraft(review)}>Compare in Review</button>)}
+                ? <button className="chat-review-link" type="button" onClick={() => void window.desktop.openChatContinuation(chat.conversation!.id)}>{copy.compareWeb}</button>
+                : <button className="chat-review-link" type="button" onClick={() => void window.desktop.openReviewDraft(review)}>{copy.compareReview}</button>)}
             </li>;
           })}
           {live?.savedPrompt && <li className="entry entry--user">{live.savedPrompt}</li>}
           {live?.text && <li className="entry entry--assistant">
             <ChatMarkdown content={live.text} />
-            {live.applied && <small className="chat-effort">Reasoning effort · {effortLabels[live.applied]}</small>}
+            {live.applied && <small className="chat-effort">{copy.reasoningEffort} · {effortLabels[live.applied]}</small>}
           </li>}
         </ol>
-        {chat.sending && !live?.text && <p className="chat-effort" role="status">Waiting for a response…</p>}
+        {chat.sending && !live?.text && <p className="chat-effort" role="status">{copy.waiting}</p>}
         {chat.conversation?.messagePage.nextCursor && <button className="soft" type="button" disabled={chat.opening || chat.sending}
-          onClick={() => void chat.more()}>Load more messages</button>}
+          onClick={() => void chat.more()}>{copy.loadMessages}</button>}
       </>}
     </div>
     </div>
     {showComposer && <div className="composer-slot chat-composer-slot">
-      {modelError && <p className="notice" role="alert">The Chat model catalog is unavailable.</p>}
-      <form className="composer chat-composer" onSubmit={submit} aria-label="Chat composer">
-        {draftExcerpt && <HandoffDraft handoff={draftExcerpt} busy={chat.sending} />}
+      {modelError && <p className="notice" role="alert">{copy.modelsUnavailable}</p>}
+      <form className="composer chat-composer" onSubmit={submit} aria-label={copy.composer}>
+        {draftExcerpt && <HandoffDraft handoff={draftExcerpt} busy={chat.sending} language={language} />}
         <AttachmentDraftStatus draft={attachments} busy={chat.sending} />
-        <textarea ref={composer} aria-label="Chat message" value={chat.draft} disabled={chat.sending || attachments.uploading}
+        <textarea ref={composer} aria-label={copy.message} value={chat.draft} disabled={chat.sending || attachments.uploading}
           onPaste={attachments.onPaste}
-          placeholder={activeId ? "Ask a follow-up…" : "What can I help you with?"}
+          placeholder={activeId ? copy.followUp : copy.ask}
           onChange={(event) => {
             lastSeed.current = null;
             chat.setDraft(event.currentTarget.value);
@@ -558,13 +576,13 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
           <AttachmentPicker draft={attachments} busy={chat.sending} />
           <span className="spacer" />
           <details className="model-menu">
-            <summary aria-label="Chat model and reasoning effort">
+            <summary aria-label={copy.modelEffort}>
               {mode === "auto" && <Sparkles size={15} />}
-              {mode === "auto" ? "Smart Adaptive" : selectedModel?.name ?? "Model"}
+              {mode === "auto" ? "Smart Adaptive" : selectedModel?.name ?? shellCopy.model}
               {effortEnabled && effort !== "default" && ` · ${effortLabels[effort]}`} <ChevronDown size={15} />
             </summary>
             <div className="model-popover">
-              <label>Model <select value={mode === "auto" ? "" : selectedModel?.id ?? ""} disabled={chat.sending || !selectedModel}
+              <label>{shellCopy.model} <select aria-label={shellCopy.model} value={mode === "auto" ? "" : selectedModel?.id ?? ""} disabled={chat.sending || !selectedModel}
                 onChange={(event) => setPicker({
                   id: event.currentTarget.value || selectedModel!.id,
                   mode: event.currentTarget.value ? "manual" : "auto", conversation: activeId,
@@ -572,15 +590,15 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
                 {availableAuto && <option value="">Smart Adaptive</option>}
                 {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
               </select></label>
-              {effortEnabled && <label>Reasoning effort <select value={effort} disabled={chat.sending}
+              {effortEnabled && <label>{copy.reasoningEffort} <select aria-label={copy.reasoningEffort} value={effort} disabled={chat.sending}
                 onChange={(event) => setEffort(event.currentTarget.value as ChatTurnInput["effort"])}>
                 {(["low", "default", "high"] as const).map((value) => <option key={value} value={value}>{effortLabels[value]}</option>)}
               </select></label>}
             </div>
           </details>
           {chat.sending
-            ? <button className="send stop" type="button" aria-label="Stop Chat response" onClick={() => void window.desktop.stopChat()}><Square size={17} /></button>
-            : <button className="send" type="submit" aria-label="Send Chat message"
+            ? <button className="send stop" type="button" aria-label={copy.stop} onClick={() => void window.desktop.stopChat()}><Square size={17} /></button>
+            : <button className="send" type="submit" aria-label={copy.send}
               disabled={!online || !selectedModel || (!chat.draft.trim() && !attachments.files.length && !draftExcerpt) || chat.writing || attachments.uploading}><ArrowUp size={18} /></button>}
         </div>
       </form>

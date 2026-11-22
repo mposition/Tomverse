@@ -45,6 +45,8 @@ test("Desktop connects the selected web account through Chromium and the local c
       await writeFile(descriptor, JSON.stringify({ profile, root: project, endpoint: gateway.base, key: TEST_KEY }));
     }
     application = await launch();
+    const textLocales = process.env.DESKTOP_E2E_TEXT_LOCALES === "true" ? await import("./text-locale-fixture") : null;
+    if (textLocales) await textLocales.installTextLocalesFixture(application, origin);
     const reviewFixture = process.env.DESKTOP_E2E_REVIEW === "true" ? await import("./review-fixture") : null;
     if (reviewFixture) await reviewFixture.installReviewCapabilities(application, origin);
     browser = await chromium.launch();
@@ -125,6 +127,12 @@ test("Desktop connects the selected web account through Chromium and the local c
     assert.equal(account.stage, "connected");
     assert.equal(account.label, email);
     assert.equal(await desktop.evaluate(() => Object.keys(localStorage).some((key) => /auth|token/i.test(key))), false);
+    if (textLocales) {
+      const runningApplication = application;
+      await testContext.test("Signed-in Chat and Review expose all eight languages and keep IME input local", () =>
+        textLocales.verifyTextLocales(runningApplication, desktop));
+      return;
+    }
     if (handoffMode && gateway) {
       const { verifyHandoff } = await import("./handoff-fixture");
       const handoffApplication = application;

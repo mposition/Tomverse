@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
+import type { Language } from "../../../../lib/language";
+import { desktopFilesCopy } from "../../../../locales/desktopFiles";
 import type { WorkspaceHandoff } from "../contract";
 
 function selectableText(node: Node | null) {
@@ -25,15 +27,16 @@ export function useHandoffSelection(source: "chat" | "code" | null, sourceId?: s
   return selection?.source === source && selection.sourceId === sourceId ? selection.excerpt : "";
 }
 
-export function HandoffDraft({ handoff, busy }: { handoff: WorkspaceHandoff; busy: boolean }) {
+export function HandoffDraft({ handoff, busy, language }: { handoff: WorkspaceHandoff; busy: boolean; language: Language }) {
   const source = handoff.target === "chat" ? "Code" : "Chat";
+  const copy = desktopFilesCopy[language];
   return <div className="handoff-draft">
     <details>
-      <summary title={handoff.project}>{`Excerpt from ${source}`}</summary>
+      <summary title={handoff.project}>{copy.excerptFrom.replace("{source}", source)}</summary>
       <pre>{handoff.excerpt}</pre>
     </details>
-    <small>Sending starts a new request and may use credits.</small>
-    <button className="icon" type="button" aria-label="Remove excerpt" disabled={busy}
+    <small>{copy.creditsNote}</small>
+    <button className="icon" type="button" aria-label={copy.removeExcerpt} disabled={busy}
       onClick={() => void window.desktop.removeHandoff(handoff.id)}><X size={14} /></button>
   </div>;
 }

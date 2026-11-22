@@ -7,9 +7,13 @@ import {
 import "@tomverse/ui-tokens/tokens.css";
 import logo from "../../../../public/tomverse-logo.png";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
+import { desktopChatCopy } from "../../../../locales/desktopChat";
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
+import { desktopFilesCopy } from "../../../../locales/desktopFiles";
+import { desktopReviewCopy } from "../../../../locales/desktopReview";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { mobileCopy } from "../../../../locales/mobile";
+import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type StartInput, type Task, type WebDestination } from "../contract";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
@@ -114,6 +118,10 @@ function Desktop() {
   const copy = desktopShellCopy[language];
   const controls = desktopControlsCopy[language];
   const common = mobileCopy[language];
+  const chatCopy = desktopChatCopy[language];
+  const filesCopy = desktopFilesCopy[language];
+  const reviewCopy = desktopReviewCopy[language];
+  const reviewHandoff = reviewHandoffCopy[language === "zh-Hant" ? "zhHant" : language];
   const names: Record<Surface, string> = {
     chat: "Chat", review: "Review", code: "Tomverse Code", plugins: copy.plugins, settings: common.settings,
   };
@@ -223,17 +231,17 @@ function Desktop() {
   const update = snapshot?.update;
   const account = snapshot?.account;
   const nativeChat = surface === "chat" && account?.stage === "connected";
-  const chat = useChatHistory(nativeChat, "chat", accountDraft);
+  const chat = useChatHistory(nativeChat, "chat", accountDraft, language);
   const nativeReview = surface === "review" && account?.stage === "connected";
-  const review = useChatHistory(nativeReview, "review", accountDraft);
+  const review = useChatHistory(nativeReview, "review", accountDraft, language);
   const reviewRun = useReviewRun(review);
   const chatAttachments = useAttachmentDraft(chat.selected?.id ?? "new",
-    snapshot?.capabilities?.attachments === true && snapshot.capabilities.chatWrite);
+    snapshot?.capabilities?.attachments === true && snapshot.capabilities.chatWrite, language);
   const reviewAttachments = useAttachmentDraft(review.selected?.id ?? "new",
-    snapshot?.capabilities?.attachments === true && Boolean(snapshot.capabilities.review));
+    snapshot?.capabilities?.attachments === true && Boolean(snapshot.capabilities.review), language);
   const imageCapability = snapshot?.capabilities?.images ?? null;
   const nativeImages = imagesOpen && !!imageCapability && (nativeChat || nativeReview);
-  const images = useImageWorkspace(nativeImages);
+  const images = useImageWorkspace(nativeImages, language);
   const handoff = snapshot?.handoff;
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
   const handoffSource = account?.stage === "connected" && !nativeImages && (snapshot?.localFixture || snapshot?.codeKey.stage === "connected")
@@ -254,7 +262,7 @@ function Desktop() {
   async function handoffSelection() {
     if (!selectedExcerpt || !handoffSource || busy || chat.sending || chat.writing) return;
     if (selectedExcerpt.length > MAX_HANDOFF_EXCERPT_CHARACTERS) {
-      setHandoffNotice(`Select up to ${MAX_HANDOFF_EXCERPT_CHARACTERS.toLocaleString("en-US")} characters.`);
+      setHandoffNotice(filesCopy.excerptLimit.replace("{limit}", MAX_HANDOFF_EXCERPT_CHARACTERS.toLocaleString(language)));
       return;
     }
     setRequesting(true);
@@ -271,7 +279,7 @@ function Desktop() {
       }
       select(result.target);
     } catch {
-      setHandoffNotice("The selection could not be added to this draft.");
+      setHandoffNotice(filesCopy.excerptFailed);
     } finally { setRequesting(false); }
   }
 
@@ -419,14 +427,14 @@ function Desktop() {
       if (nativeReview && !reviewRun.running) reviewAttachments.onDrop(event);
     }}>
       <header className="header">
-        <strong>{nativeImages ? (images.rows.find((row) => row.id === images.selected)?.title ?? "Image workspace")
-          : nativeChat ? (chat.selected ? chatTitle(chat.selected) : common.newChat)
-          : nativeReview ? (review.selected ? chatTitle(review.selected) : "New review")
+        <strong>{nativeImages ? (images.rows.find((row) => row.id === images.selected)?.title ?? chatCopy.imageWorkspace)
+          : nativeChat ? (chat.selected ? chatTitle(chat.selected, language) : common.newChat)
+          : nativeReview ? (review.selected ? chatTitle(review.selected, language) : chatCopy.newReview)
             : surface === "code" ? task?.title || copy.newCodeTask : names[surface]}</strong>
         <div className="header-tools">
           {selectedExcerpt && handoffSource && <button className="soft" type="button" disabled={busy || chat.sending || chat.writing}
             onMouseDown={(event) => event.preventDefault()} onClick={() => void handoffSelection()}>
-            {handoffSource === "chat" ? "Use selection in Code" : "Use selection in Chat"}
+            {handoffSource === "chat" ? filesCopy.useInCode : filesCopy.useInChat}
           </button>}
           {surface === "code" && snapshot?.project && <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{snapshot.project}</span>}
           {surface === "code" && task?.id && task.savedLocally && snapshot?.history.some((row) => row.id === task.id) &&
@@ -477,7 +485,7 @@ function Desktop() {
           {notice && <p className="notice" role="alert">{notice}</p>}
           {historyDraft && !busy && <p className="notice">A new request starts a separate task.</p>}
           <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
-            {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} />}
+            {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
             <textarea ref={composer} aria-label={copy.codeRequest} placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
               onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
               onKeyDown={(event) => {
@@ -539,14 +547,14 @@ function Desktop() {
         </div>
       </> : nativeImages ? <ImageWorkspace key={images.seedVersion} workspace={images} capability={imageCapability} />
         : nativeChat ? <>{reviewReference && <div className="review-reference" role="status">
-          <p>Add the Review reference to your Chat draft?</p>
+          <p>{reviewCopy.referencePrompt}</p>
           <button className="primary" type="button" onClick={() => {
             const previous = chat.newDraft().trimEnd() || chat.draft.trimEnd();
             const combined = previous ? `${previous}\n\n${reviewReference}` : reviewReference;
             setReviewReference("");
             void chat.open(null).then(() => chat.setDraft(combined));
-          }}>Add to draft</button>
-          <button className="soft" type="button" onClick={() => setReviewReference("")}>Cancel</button>
+          }}>{reviewCopy.addToDraft}</button>
+          <button className="soft" type="button" onClick={() => setReviewReference("")}>{reviewHandoff.cancel}</button>
         </div>}<ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
         autoOffered={snapshot?.capabilities?.autoSelection === true} chatImport={snapshot?.capabilities?.chatImport === true}
         starters={snapshot?.capabilities?.chatStarters} attachments={chatAttachments} online={online}
@@ -627,7 +635,7 @@ function Desktop() {
           <div className="web-launcher"><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open {names[surface]}</button>
             {surface === "chat" && <details className="web-launcher-menu">
               <summary className="soft" aria-label="More Chat actions"><ChevronDown size={16} /></summary>
-              <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("image"))}>Open image workspace on the web</button>
+              <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("image"))}>{chatCopy.openImagesWeb}</button>
             </details>}
           </div>
         </section>}

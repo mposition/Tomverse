@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from
 import { Paperclip, X } from "lucide-react";
 import { chatAttachmentAcceptAttribute, resolveChatAttachmentFormat } from "../../../../lib/chatAttachmentFormats";
 import { CHAT_MAX_ATTACHMENTS_PER_MESSAGE, CHAT_MAX_ATTACHMENT_BYTES, CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentLimits";
+import type { Language } from "../../../../lib/language";
+import { desktopFilesCopy } from "../../../../locales/desktopFiles";
+import { desktopShellCopy } from "../../../../locales/desktopShell";
 import type { AttachmentUpload } from "../attachment-contract";
 import type { ChatConversation } from "../chat-contract";
 
@@ -9,9 +12,11 @@ type DraftFile = { id: string; file: File; mediaType: string; receipt?: Attachme
 type Transfer = { id?: string; cancelled: boolean };
 const noFiles: DraftFile[] = [];
 
-export function useAttachmentDraft(scope: string, enabled: boolean) {
+type AttachmentNotice = "unsupportedFiles" | "cleanupUnconfirmed" | "uploadUnconfirmed" | "cancelledUpload";
+
+export function useAttachmentDraft(scope: string, enabled: boolean, language: Language) {
   const [drafts, setDrafts] = useState<Record<string, DraftFile[]>>({});
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<AttachmentNotice | null>(null);
   const [uploading, setUploading] = useState(false);
   const transfer = useRef<Transfer | null>(null);
   const hasDrafts = useRef(false);
@@ -28,7 +33,7 @@ export function useAttachmentDraft(scope: string, enabled: boolean) {
     hasDrafts.current = false;
     if (transfer.current) transfer.current.cancelled = true;
     setDrafts({});
-    setNotice("");
+    setNotice(null);
   }), []);
 
   function add(incoming: FileList | readonly File[]) {
@@ -46,7 +51,7 @@ export function useAttachmentDraft(scope: string, enabled: boolean) {
       total += file.size;
       next.push({ id: crypto.randomUUID(), file, mediaType: format.mediaType });
     }
-    setNotice(rejected ? "Some files were unsupported or exceeded the attachment limits." : "");
+    setNotice(rejected ? "unsupportedFiles" : null);
     if (next.length) {
       hasDrafts.current = true;
       setDrafts((previous) => ({ ...previous, [scope]: [...(previous[scope] ?? []), ...next] }));
@@ -56,10 +61,10 @@ export function useAttachmentDraft(scope: string, enabled: boolean) {
   async function remove(item: DraftFile) {
     if (uploading) return;
     setDrafts((previous) => ({ ...previous, [scope]: (previous[scope] ?? []).filter(({ id }) => id !== item.id) }));
-    setNotice("");
+    setNotice(null);
     if (item.receipt) {
       try { await window.desktop.discardAttachment(item.receipt.uploadId); }
-      catch { setNotice("Tomverse could not confirm cleanup of the removed upload."); }
+      catch { setNotice("cleanupUnconfirmed"); }
     }
   }
 
@@ -69,7 +74,7 @@ export function useAttachmentDraft(scope: string, enabled: boolean) {
     const attempt: Transfer = { cancelled: false };
     transfer.current = attempt;
     setUploading(true);
-    setNotice("");
+    setNotice(null);
     const ids: string[] = [];
     try {
       for (const item of files) {
@@ -91,17 +96,17 @@ export function useAttachmentDraft(scope: string, enabled: boolean) {
       }
       return ids;
     } catch {
-      if (!attempt.cancelled) setNotice("Tomverse could not confirm the attachment upload.");
+      if (!attempt.cancelled) setNotice("uploadUnconfirmed");
       return null;
     } finally {
-      if (attempt.cancelled && hasDrafts.current) setNotice("Upload cancelled.");
+      if (attempt.cancelled && hasDrafts.current) setNotice("cancelledUpload");
       if (transfer.current === attempt) transfer.current = null;
       setUploading(false);
     }
   }
 
   return {
-    enabled, files, notice, uploading, add, remove, prepare, cancel,
+    enabled, files, language, notice: notice ? desktopFilesCopy[language][notice] : "", uploading, add, remove, prepare, cancel,
     clear: () => setDrafts((previous) => ({ ...previous, [scope]: [] })),
     onDrop(event: DragEvent) {
       if (!event.dataTransfer.types.includes("Files")) return;
@@ -130,31 +135,34 @@ export function AttachmentPicker({ draft, busy = false }: { draft: DesktopAttach
         if (event.currentTarget.files) draft.add(event.currentTarget.files);
         event.currentTarget.value = "";
       }} />
-    <button className="icon" type="button" aria-label="Attach files" disabled={busy || draft.uploading}
+    <button className="icon" type="button" aria-label={desktopShellCopy[draft.language].attachFiles} disabled={busy || draft.uploading}
       onClick={() => picker.current?.click()}><Paperclip size={17} /></button>
   </>;
 }
 
 export function AttachmentDraftStatus({ draft, busy = false }: { draft: DesktopAttachmentDraft; busy?: boolean }) {
+  const copy = desktopFilesCopy[draft.language];
+  const { removeReference } = desktopShellCopy[draft.language];
   return <>
-    {draft.files.length > 0 && <ul className="attachment-draft" aria-label="Files to attach">
+    {draft.files.length > 0 && <ul className="attachment-draft" aria-label={copy.filesToAttach}>
       {draft.files.map((item) => <li key={item.id}><span>{item.file.name}</span>
-        <button className="icon" type="button" disabled={busy || draft.uploading} aria-label={`Remove ${item.file.name}`}
+        <button className="icon" type="button" disabled={busy || draft.uploading} aria-label={removeReference.replace("{path}", () => item.file.name)}
           onClick={() => void draft.remove(item)}><X size={14} /></button>
       </li>)}
     </ul>}
     {draft.uploading && <div className="attachment-progress">
-      <p role="status">Uploading attachments…</p><button className="soft" type="button" onClick={draft.cancel}>Cancel upload</button>
+      <p role="status">{copy.uploading}</p><button className="soft" type="button" onClick={draft.cancel}>{copy.cancelUpload}</button>
     </div>}
     {draft.notice && <p className="notice" role="status">{draft.notice}</p>}
   </>;
 }
 
-export function SavedAttachments({ message }: { message: ChatConversation["messages"][number] }) {
+export function SavedAttachments({ message, language }: { message: ChatConversation["messages"][number]; language: Language }) {
   if (!message.attachments?.length) return null;
-  return <ul className="saved-attachments" aria-label="Attached files">
+  const copy = desktopFilesCopy[language];
+  return <ul className="saved-attachments" aria-label={copy.attachedFiles}>
     {message.attachments.map((item) => <li key={item.id}><Paperclip size={14} />
-      <span>{item.name}{item.unavailableAt && " · unavailable"}</span>
+      <span>{item.name}{item.unavailableAt && ` · ${copy.unavailable}`}</span>
     </li>)}
   </ul>;
 }
