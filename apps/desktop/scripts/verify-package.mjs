@@ -55,6 +55,13 @@ async function verifyWindows() {
       await setTimeout(150);
     }
     assert.equal(title, name, `Packaged application exited early or never showed its window (exit code ${child.exitCode}).`);
+    const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive",
+      "-File", resolve("scripts", "read-windows-taskbar.ps1"), "-ProcessId", String(child.pid)], { timeout: 12_000 });
+    const taskbar = JSON.parse(stdout);
+    assert.equal(taskbar.appId, "app.tomverse.desktop");
+    assert.equal(taskbar.name, name);
+    assert.equal(taskbar.command, `"${binary}"`);
+    assert.equal(taskbar.icon.replace(/,0$/, ""), binary);
     const runtime = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
       `(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Where-Object { $_.CommandLine -match 'utility-sub-type=node\\.mojom\\.NodeService' }).Name`],
     { timeout: 8_000 });
@@ -81,5 +88,6 @@ if (process.platform === "win32") await verifyWindows();
 console.log(JSON.stringify({
   platform: process.platform, arch: process.arch, fixtureExcluded: true, title: name, verifiedFuses: true,
   nativeWindowSmoke: process.platform === "win32", iconSha256: createHash("sha256").update(icon).digest("hex"),
+  nativeTaskbarIcon: process.platform === "win32",
   standaloneCodeWorker: process.platform === "win32",
 }));

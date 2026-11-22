@@ -33,3 +33,4 @@ await build({
 });
 
 await copyFile("../../public/tomverse-logo.png", "dist/host/tomverse-icon.png");
+await copyFile("../../app/favicon.ico", "dist/host/tomverse-icon.ico");

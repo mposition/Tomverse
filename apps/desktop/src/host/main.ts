@@ -44,6 +44,10 @@ import { requireArtifactFormat, sanitizeArtifactFilename } from "../../../../lib
 import { SETTINGS_TAB_QUERY_PARAM } from "../../../../lib/settingsNavigation";
 
 const origin = DESKTOP_APP_ORIGIN;
+const desktopName = "Tomverse Desktop";
+const windowsTaskbarId = process.platform === "win32" && !process.windowsStore
+  ? app.isPackaged ? "app.tomverse.desktop" : "app.tomverse.desktop.dev"
+  : null;
 const shellUrl = origin + "/";
 const approvalUrl = origin + "/approval";
 const contentPolicy = [
@@ -72,7 +76,8 @@ const fixtureSchema = z.object({
 }).strict();
 
 protocol.registerSchemesAsPrivileged([{ scheme: "tomverse", privileges: { standard: true, secure: true } }]);
-if (!app.isPackaged) app.setName("Tomverse Desktop");
+if (!app.isPackaged) app.setName(desktopName);
+if (windowsTaskbarId) app.setAppUserModelId(windowsTaskbarId);
 
 const fixture = DESKTOP_FIXTURE_ALLOWED && !app.isPackaged ? readFixture() : null;
 
@@ -290,7 +295,7 @@ function harden(window: BrowserWindow) {
 function newWindow(options: Electron.BrowserWindowConstructorOptions) {
   const window = new BrowserWindow({
     show: false,
-    title: "Tomverse Desktop",
+    title: desktopName,
     icon: join(__dirname, "tomverse-icon.png"),
     autoHideMenuBar: true,
     backgroundColor: "#111725",
@@ -300,6 +305,15 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
       nodeIntegration: false, webviewTag: false, devTools: fixture !== null,
     },
   });
+  if (windowsTaskbarId && !options.parent) {
+    const executable = `"${process.execPath}"`;
+    window.setAppDetails({
+      appId: windowsTaskbarId,
+      appIconPath: app.isPackaged ? process.execPath : join(__dirname, "tomverse-icon.ico"),
+      relaunchCommand: app.isPackaged ? executable : `${executable} "${app.getAppPath()}"`,
+      relaunchDisplayName: desktopName,
+    });
+  }
   harden(window);
   window.once("ready-to-show", () => { if (!window.isDestroyed()) window.show(); });
   return window;
