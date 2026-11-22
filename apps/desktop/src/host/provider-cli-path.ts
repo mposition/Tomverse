@@ -22,12 +22,16 @@ const x64Releases: Partial<Record<NodeJS.Platform, Partial<Record<CliProvider, C
     qwen: { version: "0.28.4", bytes: 75594158, sha256: "81234b13006160d5bd6b9ab2d5a072964d38796c83e23ee3395c626cb141458a", archive: "qwen-code-win-x64.zip" },
     moonshot: { version: "2.7.2", bytes: 162408736, sha256: "d976d17f1ef722fb7cc04532a4ec32dd26eabce1cc27cc77900d783312ed8a04" },
     mistral: { version: "3.1.4", bytes: 95639517, sha256: "4f8681d6e0496a258ba62acf57188961ebdfdc5799f26fe218adb43c637c7b79", archive: "vibe-acp-windows-x86_64-3.1.4.zip" },
+    deepseek: { version: "0.2.2-rc.2", bytes: 86959936, sha256: "a791af95a97be205a73354c6819e95b5fe2ff40a57ef8a78d53c188ee33e9aea",
+      archive: "deepseek_harness_runtime_bin-0.2.2rc2-py3-none-win_amd64.whl" },
   },
   linux: {
     google: { version: "1.5.14", bytes: 273240776, sha256: "37873b8062391b6202a3d3199ec012abc9e53aab720d26cd65699441497d8c94" },
     qwen: { version: "0.28.4", bytes: 94092856, sha256: "15d471ca7f08eed7898ec9c3dcf2e66dc8c29b61a943d0daece6cb19f48da3e7", archive: "qwen-code-linux-x64.tar.gz" },
     moonshot: { version: "2.7.2", bytes: 193596608, sha256: "7f82148d26467874400d19ee8d23ead13cece9cd0c17648a5622cae480a5a596" },
     mistral: { version: "3.1.4", bytes: 143787163, sha256: "934a79356755821a31e6ce1aee7f7f1eacb6b1e6c78901acf1eb7fc4650aece7", archive: "vibe-acp-linux-x86_64-3.1.4.tar.gz" },
+    deepseek: { version: "0.2.2-rc.2", bytes: 97364370, sha256: "3c8f15a7a92b12857032995ec5dbcc105f192c36218e9b6bb2c5b54b4ee7db17",
+      archive: "deepseek_harness_runtime_bin-0.2.2rc2-py3-none-manylinux_2_28_x86_64.whl" },
   },
 };
 
@@ -44,10 +48,10 @@ function isLocalPath(path: string) {
   return !windows || (/^[a-z]:[\\/]/i.test(path) && !path.slice(2).includes(":"));
 }
 
-async function matchesFileFormat(file: FileHandle, size: number, nodeBundle: boolean, archive: boolean) {
+async function matchesFileFormat(file: FileHandle, size: number, nodeBundle: boolean, archive?: string) {
   const header = Buffer.alloc(64);
   const { bytesRead } = await file.read(header, 0, header.length, 0);
-  if (archive) return windows ? header.toString("hex", 0, 4) === "504b0304" : header.toString("hex", 0, 2) === "1f8b";
+  if (archive) return archive.endsWith(".tar.gz") ? header.toString("hex", 0, 2) === "1f8b" : header.toString("hex", 0, 4) === "504b0304";
   if (nodeBundle) return /^#![^\r\n]*\bnode\b/.test(header.toString("utf8"));
   if (windows) {
     if (bytesRead < header.length || header.toString("ascii", 0, 2) !== "MZ") return false;
@@ -86,7 +90,7 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
   const name = windows ? basename(filename, extname(filename)).toLowerCase() : filename;
   const zcodeBundle = provider === "zhipu" && filename.toLowerCase() === "zcode.cjs";
   const release = releases?.[provider];
-  const archive = filename.toLowerCase() === release?.archive;
+  const archive = filename.toLowerCase() === release?.archive ? release.archive : undefined;
   const codexReleaseName = provider === "openai" && /^codex-(?:x86_64|aarch64)-(?:pc-windows-msvc|apple-darwin|unknown-linux-(?:gnu|musl))$/.test(name);
   if (!zcodeBundle && !archive && ((windows && extname(filename).toLowerCase() !== ".exe") || (name !== executableNames[provider] && !codexReleaseName))) {
     return { status: "wrongFile" };

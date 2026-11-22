@@ -31,13 +31,13 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
     await writeFile(bundle, "#!/usr/bin/env node\n");
     assert.deepEqual(await inspectCliPath("zhipu", bundle), { status: "versionUnverified" });
 
-    for (const [provider, version] of [["qwen", "0.28.4"], ["mistral", "3.1.4"]] as const) {
+    for (const [provider, version] of [["qwen", "0.28.4"], ["mistral", "3.1.4"], ["deepseek", "0.2.2-rc.2"]] as const) {
       const archiveName = releaseArchiveName(provider);
       if (!archiveName) continue;
       const archive = join(directory, archiveName);
       await writeFile(archive, "not an archive");
       assert.deepEqual(await inspectCliPath(provider, archive), { status: "wrongFile" });
-      await writeFile(archive, Buffer.from(windows ? "504b0304" : "1f8b", "hex"));
+      await writeFile(archive, Buffer.from(archiveName.endsWith(".tar.gz") ? "1f8b" : "504b0304", "hex"));
       assert.deepEqual(await inspectCliPath(provider, archive), { status: "versionUnverified" });
       assert.deepEqual(await inspectCliPath("openai", archive), { status: "wrongFile" });
       const staged = join(root, archiveName);

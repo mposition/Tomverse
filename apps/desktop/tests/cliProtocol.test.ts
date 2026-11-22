@@ -55,6 +55,7 @@ const fixture = String.raw`
         moonshot: { agent: { name: "Kimi Code CLI", version: "2.7.2" }, auth: "login" },
         mistral: { agent: { name: "@mistralai/mistral-vibe", version: "3.1.4" }, auth: "browser-auth" },
         minimax: { agent: { name: "minimax-code", version: "0.7.9" } },
+        deepseek: { agent: { name: "deepseek-harness-acp", version: scenario === "wrongBridgeVersion" ? "0.2.2-rc.2" : "0.0.1" } },
       };
       const { agent, auth } = providers[provider];
       reply({ jsonrpc: scenario === "wrongEnvelope" ? undefined : "2.0", id: 1, result: {
@@ -80,16 +81,16 @@ function start(provider: CliProtocolProvider, scenario: string, abort?: AbortSig
     signal, killSignal: "SIGKILL", shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
   });
   const versions = { openai: "0.171.0-alpha.13", anthropic: "2.1.278", google: "1.5.14", xai: "1.0.92", qwen: "0.28.4",
-    moonshot: "2.7.2", mistral: "3.1.4", minimax: "0.7.9" };
+    moonshot: "2.7.2", mistral: "3.1.4", minimax: "0.7.9", deepseek: "0.2.2-rc.2" };
   return { child, result: inspectCliProcess(child, provider, profile,
     { client: "0.1.15", executable: scenario === "wrongBinaryVersion" ? "0.0.0" : versions[provider] }, signal) };
 }
 
 test("CLI transport performs each official initialization and returns model metadata only", async () => {
-  const [codex, claude, antigravity, grok, qwen, kimi, vibe, minimax] = await Promise.all([
+  const [codex, claude, antigravity, grok, qwen, kimi, vibe, minimax, deepseek] = await Promise.all([
     start("openai", "success").result, start("anthropic", "success").result,
     start("google", "success").result, start("xai", "success").result, start("qwen", "success").result, start("moonshot", "success").result,
-    start("mistral", "success").result, start("minimax", "success").result,
+    start("mistral", "success").result, start("minimax", "success").result, start("deepseek", "success").result,
   ]);
   assert.deepEqual(codex, { status: "verified", protocol: "codex_app_server", catalogComplete: true,
     models: [{ id: "demo-codex", name: "Demo Codex", efforts: ["high"] }] });
@@ -101,6 +102,7 @@ test("CLI transport performs each official initialization and returns model meta
   assert.deepEqual(kimi, antigravity);
   assert.deepEqual(vibe, antigravity);
   assert.deepEqual(minimax, antigravity);
+  assert.deepEqual(deepseek, antigravity);
 });
 
 test("CLI transport rejects out-of-order, duplicate, unsolicited and invalid replies", async () => {
@@ -123,6 +125,7 @@ test("CLI transport rejects out-of-order, duplicate, unsolicited and invalid rep
     assert.rejects(start("moonshot", "wrongAgent").result, /identity did not match/),
     assert.rejects(start("mistral", "wrongBinaryVersion").result, /identity did not match/),
     assert.rejects(start("minimax", "wrongAgent").result, /identity did not match/),
+    assert.rejects(start("deepseek", "wrongBridgeVersion").result, /identity did not match/),
     assert.rejects(start("openai", "oversize").result, /output limit/),
     assert.rejects(start("openai", "truncated").result, /incomplete message/),
   ]);

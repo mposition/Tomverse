@@ -293,7 +293,7 @@ async function chooseCliPath(provider?: CliProvider) {
     const result = await dialog.showOpenDialog(window, {
       title: installation ? copy.installationFolder : archive ? copy.releaseArchive : copy.path,
       properties: [installation ? "openDirectory" : "openFile", "showHiddenFiles", "dontAddToRecent"],
-      ...(archiveFile ? { filters: [{ name: copy.releaseArchive, extensions: [archiveFile.endsWith(".zip") ? "zip" : "gz"] }] } : {}),
+      ...(archiveFile ? { filters: [{ name: copy.releaseArchive, extensions: [extname(archiveFile).slice(1)] }] } : {}),
     });
     return result.canceled || closing ? null : result.filePaths[0] ?? null;
   } finally {

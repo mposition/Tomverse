@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize } from "node:path";
@@ -43,7 +43,8 @@ const grokMcpUpdate = z.object({
   params: z.object({ mcpServers: z.tuple([]) }),
 }).strict();
 const acpAgentNames = {
-  google: "Antigravity ACP Server", qwen: "qwen-code", moonshot: "Kimi Code CLI", mistral: "@mistralai/mistral-vibe", minimax: "minimax-code",
+  google: "Antigravity ACP Server", qwen: "qwen-code", moonshot: "Kimi Code CLI", mistral: "@mistralai/mistral-vibe",
+  minimax: "minimax-code", deepseek: "deepseek-harness-acp",
 } as const;
 
 async function* frames(stream: Readable) {
@@ -91,10 +92,12 @@ async function inspectAcp(io: ProtocolIo, provider: AcpProvider, versions: Versi
     protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "tomverse-desktop", title: "Tomverse Desktop", version: versions.client },
   } });
   const { result } = acpInit.parse(await io.read((message) => message.id === 1));
+  // The pinned DeepSeek release reports the bridge version in its handshake.
+  const agentVersion = provider === "deepseek" ? "0.0.1" : versions.executable;
   const expectedAgent = provider === "xai"
     ? result.authMethods?.some((method) => method.id === "grok.com") &&
       (!result.agentInfo || result.agentInfo.version === versions.executable)
-    : result.agentInfo?.name === acpAgentNames[provider] && result.agentInfo.version === versions.executable;
+    : result.agentInfo?.name === acpAgentNames[provider] && result.agentInfo.version === agentVersion;
   if (!expectedAgent) {
     throw new Error("The ACP agent identity did not match the verified CLI.");
   }
@@ -180,10 +183,12 @@ async function unpackCliArchive(provider: CliProtocolProvider, file: string, pro
   const systemRoot = process.env.SystemRoot ?? "";
   if (windows && !isAbsolute(systemRoot)) throw new Error("Windows system tools are unavailable.");
   const tar = windows ? join(systemRoot, "System32", "tar.exe") : "/usr/bin/tar";
+  const wheelOnLinux = !windows && archiveName.endsWith(".whl");
   const env = acpEnvironment(commandEnv(), profile);
   const distribution = join(profile, "distribution");
   await mkdir(distribution, { mode: 0o700 });
-  const child = spawn(tar, ["-xf", archive, "-C", distribution], {
+  const child = spawn(wheelOnLinux ? "/usr/bin/python3" : tar,
+    wheelOnLinux ? ["-I", "-m", "zipfile", "-e", archive, distribution] : ["-xf", archive, "-C", distribution], {
     cwd: profile, env: { ...env, PATH: windows ? profile : "/usr/bin:/bin" },
     signal, killSignal: "SIGKILL", windowsHide: true, shell: false, stdio: "ignore",
   });
@@ -242,6 +247,15 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
       const { executable, entry } = await stageMiniMaxRuntime(file, join(profile, "distribution"), signal);
       return { executable, args: ["--no-global-search-paths", entry, "acp"], env: { ...acpEnvironment(env, profile),
         MINIMAX_DATA_DIR: profile, DO_NOT_TRACK: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
+      } };
+    }
+    case "deepseek": {
+      const distribution = await unpackCliArchive(provider, file, profile, version, signal);
+      const filename = process.platform === "win32" ? "deepseek-harness-sdk-runtime-win-x64.exe" : "deepseek-harness-sdk-runtime-linux-x64";
+      const executable = join(distribution, "deepseek_harness_runtime", "runtime", filename);
+      if (process.platform !== "win32") await Promise.all([chmod(executable, 0o700), chmod(`${executable}-rg`, 0o700)]);
+      return { executable, args: ["--profile", "acp"], env: { ...acpEnvironment(env, profile),
+        DSH_HOME: profile, DSH_TELEMETRY_DISABLED: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
       } };
     }
   }
