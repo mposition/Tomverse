@@ -36,6 +36,8 @@ if (process.platform === "darwin") {
   const installer = join(out, `tomverse-desktop_${manifest.version}_amd64.deb`);
   const scratch = await mkdtemp(join(tmpdir(), "tomverse-deb-"));
   const root = join(scratch, "root");
+  const executables = new Set([name, "chrome_crashpad_handler", "chrome-sandbox"]);
+  const originalUmask = process.umask(0o022);
   try {
     const appRoot = join(root, "usr", "lib", packageName);
     const bin = join(root, "usr", "bin");
@@ -46,8 +48,11 @@ if (process.platform === "darwin") {
     await Promise.all([bin, applications, icons, doc, control, join(appRoot, "locales"), join(appRoot, "resources")]
       .map((dir) => mkdir(dir, { recursive: true })));
     await chmod(root, 0o755);
-    await Promise.all(portableFiles.map((file) => copyFile(join(bundle, file), join(appRoot, file))));
-    await Promise.all([name, "chrome_crashpad_handler", "chrome-sandbox"].map((file) => chmod(join(appRoot, file), 0o755)));
+    await Promise.all(portableFiles.map(async (file) => {
+      const destination = join(appRoot, file);
+      await copyFile(join(bundle, file), destination);
+      await chmod(destination, executables.has(file) ? 0o755 : 0o644);
+    }));
     await symlink(`../lib/${packageName}/${name}`, join(bin, packageName));
     await writeFile(join(applications, `${appId}.desktop`), [
       "[Desktop Entry]", "Type=Application", `Name=${name}`, `Exec=${packageName}`,
@@ -61,11 +66,14 @@ if (process.platform === "darwin") {
       "Description: Tomverse Chat, Review and Code desktop workspaces", "",
     ].join("\n"));
     await writeFile(join(icons, `${appId}.png`), extractFile(archive, join("dist", "host", "tomverse-icon.png")));
-    await copyFile(join(bundle, "LICENSE"), join(doc, "copyright"));
+    const copyright = join(doc, "copyright");
+    await copyFile(join(bundle, "LICENSE"), copyright);
+    await chmod(copyright, 0o644);
     await symlink(`../../../lib/${packageName}/resources/THIRD_PARTY_NOTICES.txt`, join(doc, "THIRD_PARTY_NOTICES.txt"));
     await run("dpkg-deb", ["--root-owner-group", "--build", root, installer], { timeout: 120_000 });
     console.log(installer);
   } finally {
+    process.umask(originalUmask);
     await rm(scratch, { recursive: true, force: true });
   }
 }
