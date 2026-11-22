@@ -10,7 +10,7 @@ const executableNames = {
   mistral: "vibe-acp", minimax: "mcode", deepseek: "dsh", zhipu: "zcode",
 } satisfies Record<CliProvider, string>;
 
-type CliRelease = { version: string; bytes: number; sha256: string };
+type CliRelease = { version: string; bytes: number; sha256: string; archive?: string };
 // Upstream x64 release files verified on the Desktop test hosts.
 const x64Releases: Partial<Record<NodeJS.Platform, Partial<Record<CliProvider, CliRelease>>>> = {
   win32: {
@@ -18,13 +18,15 @@ const x64Releases: Partial<Record<NodeJS.Platform, Partial<Record<CliProvider, C
     anthropic: { version: "2.1.278", bytes: 237232800, sha256: "006ea5c8638f67f10a5ae66bb232fd267c9f6af294e3f03f4cfcf1fd3f2cced8" },
     google: { version: "1.5.14", bytes: 238615704, sha256: "34352ef15084b2d6c71bcc6e95a232425203223245e5cae82343d69495c3bd42" },
     xai: { version: "1.0.92", bytes: 187417232, sha256: "060e51f93743b540e59c5cf9c81c0ce7b48b61c263f09235d981a6ababb1c9d7" },
-    qwen: { version: "0.28.4", bytes: 75594158, sha256: "81234b13006160d5bd6b9ab2d5a072964d38796c83e23ee3395c626cb141458a" },
+    qwen: { version: "0.28.4", bytes: 75594158, sha256: "81234b13006160d5bd6b9ab2d5a072964d38796c83e23ee3395c626cb141458a", archive: "qwen-code-win-x64.zip" },
     moonshot: { version: "2.7.2", bytes: 162408736, sha256: "d976d17f1ef722fb7cc04532a4ec32dd26eabce1cc27cc77900d783312ed8a04" },
+    mistral: { version: "3.1.4", bytes: 95639517, sha256: "4f8681d6e0496a258ba62acf57188961ebdfdc5799f26fe218adb43c637c7b79", archive: "vibe-acp-windows-x86_64-3.1.4.zip" },
   },
   linux: {
     google: { version: "1.5.14", bytes: 273240776, sha256: "37873b8062391b6202a3d3199ec012abc9e53aab720d26cd65699441497d8c94" },
-    qwen: { version: "0.28.4", bytes: 94092856, sha256: "15d471ca7f08eed7898ec9c3dcf2e66dc8c29b61a943d0daece6cb19f48da3e7" },
+    qwen: { version: "0.28.4", bytes: 94092856, sha256: "15d471ca7f08eed7898ec9c3dcf2e66dc8c29b61a943d0daece6cb19f48da3e7", archive: "qwen-code-linux-x64.tar.gz" },
     moonshot: { version: "2.7.2", bytes: 193596608, sha256: "7f82148d26467874400d19ee8d23ead13cece9cd0c17648a5622cae480a5a596" },
+    mistral: { version: "3.1.4", bytes: 143787163, sha256: "934a79356755821a31e6ce1aee7f7f1eacb6b1e6c78901acf1eb7fc4650aece7", archive: "vibe-acp-linux-x86_64-3.1.4.tar.gz" },
   },
 };
 
@@ -34,7 +36,7 @@ const windows = process.platform === "win32";
 const windowsShim = /\.(?:cmd|bat|com|ps1|js|vbs|lnk)$/i;
 const localReadFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const releases = process.arch === "x64" ? x64Releases[process.platform] : undefined;
-export const qwenArchiveName = releases?.qwen ? windows ? "qwen-code-win-x64.zip" : "qwen-code-linux-x64.tar.gz" : undefined;
+export const releaseArchiveName = (provider: CliProvider) => releases?.[provider]?.archive;
 
 function isLocalPath(path: string) {
   if (!isAbsolute(path) || /[\u0000-\u001f\u007f]/u.test(path)) return false;
@@ -66,9 +68,10 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
   const filename = basename(selectedPath);
   const name = windows ? basename(filename, extname(filename)).toLowerCase() : filename;
   const zcodeBundle = provider === "zhipu" && filename.toLowerCase() === "zcode.cjs";
-  const qwenArchive = provider === "qwen" && filename.toLowerCase() === qwenArchiveName;
+  const release = releases?.[provider];
+  const archive = filename.toLowerCase() === release?.archive;
   const codexReleaseName = provider === "openai" && /^codex-(?:x86_64|aarch64)-(?:pc-windows-msvc|apple-darwin|unknown-linux-(?:gnu|musl))$/.test(name);
-  if (!zcodeBundle && !qwenArchive && ((windows && extname(filename).toLowerCase() !== ".exe") || (name !== executableNames[provider] && !codexReleaseName))) {
+  if (!zcodeBundle && !archive && ((windows && extname(filename).toLowerCase() !== ".exe") || (name !== executableNames[provider] && !codexReleaseName))) {
     return { status: "wrongFile" };
   }
   try {
@@ -76,15 +79,14 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
     if (!isLocalPath(target)) return { status: "invalidPath" };
     if (windows && extname(target).toLowerCase() !== extname(filename).toLowerCase()) return { status: "windowsShim" };
     const before = await lstat(target);
-    if (!before.isFile() || (!windows && !zcodeBundle && !qwenArchive && !(before.mode & 0o111))) return { status: "wrongFile" };
+    if (!before.isFile() || (!windows && !zcodeBundle && !archive && !(before.mode & 0o111))) return { status: "wrongFile" };
     const file = await open(target, localReadFlags);
     try {
       const opened = await file.stat();
-      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || !await matchesFileFormat(file, opened.size, zcodeBundle, qwenArchive)) {
+      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || !await matchesFileFormat(file, opened.size, zcodeBundle, archive)) {
         return { status: "wrongFile" };
       }
-      const release = provider !== "qwen" || qwenArchive ? releases?.[provider] : undefined;
-      if (!release || opened.size !== release.bytes) return { status: "versionUnverified" };
+      if (!release || (release.archive && !archive) || opened.size !== release.bytes) return { status: "versionUnverified" };
       const hash = createHash("sha256");
       // Read only the selected build's declared length, even if the file grows during inspection.
       for await (const chunk of file.createReadStream({ start: 0, end: opened.size - 1, autoClose: false })) hash.update(chunk);
@@ -102,18 +104,20 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
   }
 }
 
-export async function stageQwenArchive(source: string, destination: string, version: string, signal: AbortSignal) {
-  const release = releases?.qwen;
-  if (!release || release.version !== version) throw new Error("The Qwen Code release could not be verified.");
+export async function stageCliArchive(provider: CliProvider, source: string, destination: string, version: string, signal: AbortSignal) {
+  const release = releases?.[provider];
+  if (!release?.archive || release.version !== version || basename(destination) !== release.archive) {
+    throw new Error("The CLI release archive could not be verified.");
+  }
   const file = await open(source, localReadFlags);
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.size !== release.bytes) throw new Error("The Qwen Code archive changed before staging.");
+    if (!stat.isFile() || stat.size !== release.bytes) throw new Error("The CLI archive changed before staging.");
     await pipeline(file.createReadStream({ start: 0, end: release.bytes - 1, autoClose: false }),
       createWriteStream(destination, { flags: "wx", mode: 0o600 }), { signal });
   } finally {
     await file.close();
   }
-  const staged = await inspectCliPath("qwen", destination);
-  if (staged.status !== "pathVerified" || staged.version !== version) throw new Error("The staged Qwen Code archive did not match its release.");
+  const staged = await inspectCliPath(provider, destination);
+  if (staged.status !== "pathVerified" || staged.version !== version) throw new Error("The staged CLI archive did not match its release.");
 }

@@ -3,7 +3,7 @@ import { access, chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { inspectCliPath, qwenArchiveName, stageQwenArchive } from "../src/host/provider-cli-path";
+import { inspectCliPath, releaseArchiveName, stageCliArchive } from "../src/host/provider-cli-path";
 
 const windows = process.platform === "win32";
 const codex = windows ? "codex.exe" : "codex";
@@ -27,15 +27,17 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
     await writeFile(bundle, "#!/usr/bin/env node\n");
     assert.deepEqual(await inspectCliPath("zhipu", bundle), { status: "versionUnverified" });
 
-    if (qwenArchiveName) {
-      const archive = join(directory, qwenArchiveName);
+    for (const [provider, version] of [["qwen", "0.28.4"], ["mistral", "3.1.4"]] as const) {
+      const archiveName = releaseArchiveName(provider);
+      if (!archiveName) continue;
+      const archive = join(directory, archiveName);
       await writeFile(archive, "not an archive");
-      assert.deepEqual(await inspectCliPath("qwen", archive), { status: "wrongFile" });
+      assert.deepEqual(await inspectCliPath(provider, archive), { status: "wrongFile" });
       await writeFile(archive, Buffer.from(windows ? "504b0304" : "1f8b", "hex"));
-      assert.deepEqual(await inspectCliPath("qwen", archive), { status: "versionUnverified" });
+      assert.deepEqual(await inspectCliPath(provider, archive), { status: "versionUnverified" });
       assert.deepEqual(await inspectCliPath("openai", archive), { status: "wrongFile" });
-      const staged = join(root, qwenArchiveName);
-      await assert.rejects(stageQwenArchive(archive, staged, "0.28.4", new AbortController().signal), /archive changed/);
+      const staged = join(root, archiveName);
+      await assert.rejects(stageCliArchive(provider, archive, staged, version, new AbortController().signal), /archive changed/);
       await assert.rejects(access(staged), { code: "ENOENT" });
     }
 

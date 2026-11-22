@@ -9,7 +9,7 @@ import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type { CliProtocolCheck, CliProtocolModel, CliProtocolProvider } from "../code-execution";
-import { qwenArchiveName, stageQwenArchive } from "./provider-cli-path";
+import { releaseArchiveName, stageCliArchive } from "./provider-cli-path";
 
 const maxOutputBytes = 256 * 1024;
 type Frame = Record<string, unknown>;
@@ -41,7 +41,9 @@ const grokMcpUpdate = z.object({
   jsonrpc: z.literal("2.0"), method: z.literal("_x.ai/mcp/servers_updated"),
   params: z.object({ mcpServers: z.tuple([]) }),
 }).strict();
-const acpAgentNames = { google: "Antigravity ACP Server", qwen: "qwen-code", moonshot: "Kimi Code CLI" } as const;
+const acpAgentNames = {
+  google: "Antigravity ACP Server", qwen: "qwen-code", moonshot: "Kimi Code CLI", mistral: "@mistralai/mistral-vibe",
+} as const;
 
 async function* frames(stream: Readable) {
   let buffer = "";
@@ -167,24 +169,27 @@ function acpEnvironment(env: NodeJS.ProcessEnv, profile: string) {
     APPDATA: profile, LOCALAPPDATA: profile, TEMP: profile, TMP: profile, TMPDIR: profile });
 }
 
-async function unpackQwenArchive(file: string, profile: string, version: string, signal: AbortSignal) {
-  if (!qwenArchiveName) throw new Error("No verified Qwen Code release for this platform.");
-  const archive = join(profile, qwenArchiveName);
-  await stageQwenArchive(file, archive, version, signal);
+async function unpackCliArchive(provider: CliProtocolProvider, file: string, profile: string, version: string, signal: AbortSignal) {
+  const archiveName = releaseArchiveName(provider);
+  if (!archiveName) throw new Error("No verified CLI archive for this platform.");
+  const archive = join(profile, archiveName);
+  await stageCliArchive(provider, file, archive, version, signal);
   signal.throwIfAborted();
   const windows = process.platform === "win32";
   const systemRoot = process.env.SystemRoot ?? "";
   if (windows && !isAbsolute(systemRoot)) throw new Error("Windows system tools are unavailable.");
   const tar = windows ? join(systemRoot, "System32", "tar.exe") : "/usr/bin/tar";
   const env = acpEnvironment(commandEnv(), profile);
-  const child = spawn(tar, ["-xf", archive, "-C", profile], {
+  const distribution = join(profile, "distribution");
+  await mkdir(distribution, { mode: 0o700 });
+  const child = spawn(tar, ["-xf", archive, "-C", distribution], {
     cwd: profile, env: { ...env, PATH: windows ? profile : "/usr/bin:/bin" },
     signal, killSignal: "SIGKILL", windowsHide: true, shell: false, stdio: "ignore",
   });
   child.on("error", () => {});
   const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
-  if (code !== 0 || signal.aborted) throw new Error("Qwen Code archive extraction did not complete.");
-  return join(profile, "qwen-code");
+  if (code !== 0 || signal.aborted) throw new Error("CLI archive extraction did not complete.");
+  return distribution;
 }
 
 async function protocolLaunch(provider: CliProtocolProvider, file: string, profile: string, base: string,
@@ -208,7 +213,7 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
         ...acpEnvironment(env, profile), GROK_HOME: profile, GROK_TELEMETRY_ENABLED: "false",
       } };
     case "qwen": {
-      const root = await unpackQwenArchive(file, profile, version, signal);
+      const root = join(await unpackCliArchive(provider, file, profile, version, signal), "qwen-code");
       const config = join(profile, "config");
       await mkdir(config);
       await writeFile(join(config, "settings.json"), JSON.stringify({
@@ -224,6 +229,14 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
         ...acpEnvironment(env, profile), KIMI_CODE_HOME: profile, KIMI_DISABLE_TELEMETRY: "1",
         KIMI_CODE_BASE_URL: `${base}/v1`, KIMI_CODE_OAUTH_HOST: base,
       } };
+    case "mistral": {
+      const distribution = await unpackCliArchive(provider, file, profile, version, signal);
+      await writeFile(join(profile, "config.toml"), "enable_telemetry = false\nenable_update_checks = false\nenable_notifications = false\n");
+      const executable = join(distribution, process.platform === "win32" ? "vibe-acp.exe" : "vibe-acp");
+      return { executable, args: [], env: { ...acpEnvironment(env, profile),
+        VIBE_HOME: profile, PYTHONNOUSERSITE: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
+      } };
+    }
   }
 }
 
@@ -237,7 +250,7 @@ export async function probeIsolatedCliProtocol(provider: CliProtocolProvider, fi
     if (provider !== "anthropic" || request.method !== "HEAD" || request.url !== "/api/hello") unexpectedRequest = true;
     response.writeHead(404).end();
   });
-  const timeoutMs = provider === "qwen" ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
+  const timeoutMs = releaseArchiveName(provider) ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]);
   try {
     endpoint.listen(0, "127.0.0.1");

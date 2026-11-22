@@ -11,10 +11,10 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { cliFilePath, cliPathInput, cliProvider, cliProviders, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
+import { cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesReleaseArchive, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
-import { inspectCliPath, qwenArchiveName } from "./provider-cli-path";
+import { inspectCliPath, releaseArchiveName } from "./provider-cli-path";
 import { probeIsolatedClaudeAccount, unknownCliAccount } from "./claude-account";
 import { probeIsolatedCliProtocol } from "./cli-protocol";
 import {
@@ -287,11 +287,12 @@ async function chooseCliPath(provider?: CliProvider) {
   configuringCli = true;
   try {
     const copy = desktopProviderCliCopy[state.language ?? "en"];
-    const archive = provider === "qwen";
+    const archive = provider !== undefined && cliUsesReleaseArchive(provider);
+    const archiveFile = provider ? releaseArchiveName(provider) : undefined;
     const result = await dialog.showOpenDialog(window, {
       title: archive ? copy.releaseArchive : copy.path,
       properties: ["openFile", "showHiddenFiles", "dontAddToRecent"],
-      ...(archive && qwenArchiveName ? { filters: [{ name: copy.releaseArchive, extensions: [process.platform === "win32" ? "zip" : "gz"] }] } : {}),
+      ...(archiveFile ? { filters: [{ name: copy.releaseArchive, extensions: [archiveFile.endsWith(".zip") ? "zip" : "gz"] }] } : {}),
     });
     return result.canceled || closing ? null : result.filePaths[0] ?? null;
   } finally {
