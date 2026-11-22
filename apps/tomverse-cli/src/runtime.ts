@@ -100,11 +100,14 @@ export const sessionCost = async (gateway: Gateway, journal: Journal) => {
         .sort((x, y) => (x.lookupAt ?? "").localeCompare(y.lookupAt ?? ""))
         .slice(0, 40);
     for (const g of open) {
+        g.lookup = undefined;
         try {
             const found = await gateway.requestStatus(g.requestId ? { requestId: g.requestId } : { idempotencyKey: g.idempotencyKey });
-            g.lookup = found.found ? "found" : "not_found";
-            g.receipt = found.found ? found.receipt : null;
-            if (found.found) g.requestId = found.receipt.requestId;
+            if (!found.found || !g.requestId || found.receipt.requestId === g.requestId) {
+                g.lookup = found.found ? "found" : "not_found";
+                g.receipt = found.found ? found.receipt : null;
+                if (found.found) g.requestId = found.receipt.requestId;
+            }
         } catch {
             // left as it was: unknown
         }

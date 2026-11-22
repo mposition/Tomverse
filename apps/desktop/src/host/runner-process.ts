@@ -2,13 +2,15 @@ import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import {
   ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, UndoError, Workspace, canUndoChange, createSession, readProjectInstructions,
-  renderChange, resolveEndpoint, sessionCost, undoChange, viewChange,
+  reconcile, renderChange, resolveEndpoint, sessionCost, sha256, undoChange, viewChange,
   type ApprovalView, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
+import { SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
 import { cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
+import { matchesHistory } from "./history-scope";
 
 const parent = process.parentPort;
 type ActiveRun = {
@@ -19,6 +21,7 @@ type ActiveRun = {
   approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"]) => void };
 };
 let active: ActiveRun | undefined;
+let recovery: { requestId: string; abort: AbortController } | undefined;
 const send = (event: WorkerEvent) => parent.postMessage(event);
 const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway(
   resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: true }, {}),
@@ -95,7 +98,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     task.references = references;
     mkdirSync(command.storage, { mode: 0o700, recursive: true });
     journal = createSession(command.storage, {
-      root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, model,
+      root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, keyIdentity: sha256(command.connection.key), model,
       readOnly: command.input.mode !== "agent",
       limits: { maxRequests: DEFAULTS.maxRequests, timeoutMs: DEFAULTS.timeoutMinutes * 60_000, commandTimeoutMs: DEFAULTS.commandTimeoutSeconds * 1000 },
     });
@@ -195,7 +198,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       if (record) record.prompt = command.input.prompt;
       journal.commit();
     }
-    task.status = journalStatus(journal.state);
+    task.status = journal.broken ? "unknown" : journalStatus(journal.state);
     const finalEntries = journalEntries(journal.state, command.connection.key);
     if (!task.entries.some((entry) => entry.role === "assistant")) {
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
@@ -217,10 +220,46 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       task.checks = journalChecks(journal.state);
       task.transmission = journalTransmission(journal.state, command.connection.key);
       task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
+      task.canCheckRecovery = task.status === "unknown" || undefined;
       journal.release();
     }
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
+  }
+}
+
+async function checkRecovery(command: Extract<WorkerCommand, { type: "check-recovery" }>): Promise<WorkerEvent> {
+  const reply = { type: "recovery-detail", requestId: command.requestId } as const;
+  if (active || recovery) return { ...reply, recovery: { status: "locked" } };
+  const abort = new AbortController();
+  recovery = { requestId: command.requestId, abort };
+  let journal: Journal | undefined;
+  try {
+    assertProjectRoot(command.project);
+    const key = command.connection.key;
+    const receiptSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(3_000)]);
+    const gateway = gatewayFor(command.connection, receiptSignal);
+    if (gateway.endpoint.base !== command.scope.base || sha256(key) !== command.scope.keyIdentity) {
+      return { ...reply, recovery: { status: "unavailable" } };
+    }
+    journal = Journal.open(command.storage, command.sessionId);
+    if (!matchesHistory(journal.state, command.scope, command.storage) || journalStatus(journal.state) !== "unknown") {
+      return { ...reply, recovery: { status: "unavailable" } };
+    }
+    const notes = reconcile(journal).map((note) => cleanText(note, key));
+    if (journal.state.generations.length) await sessionCost(gateway, journal);
+    abort.signal.throwIfAborted();
+    assertProjectRoot(command.project);
+    const transmission = journalTransmission(journal.state, key);
+    return { ...reply, recovery: { status: "checked", notes }, evidence: {
+      changes: journalChanges(journal.state), checks: journalChecks(journal.state), transmission,
+      actual: transmission.findLast((record) => record.purpose === "agent")?.appliedEffort,
+    } };
+  } catch (error) {
+    return { ...reply, recovery: { status: error instanceof SessionLockedError ? "locked" : "unavailable" } };
+  } finally {
+    journal?.release();
+    recovery = undefined;
   }
 }
 
@@ -229,7 +268,7 @@ function readRecorded<T>(command: Extract<WorkerCommand, { type: "read-change" |
   let journal: Journal | undefined;
   try {
     journal = Journal.open(command.storage, command.sessionId);
-    if (journal.state.workspace.root !== command.project.path) return null;
+    if (!matchesHistory(journal.state, command.scope, command.storage)) return null;
     assertProjectRoot(command.project);
     return read(journal);
   } catch {
@@ -257,7 +296,7 @@ function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change
   let journal: Journal | undefined;
   try {
     journal = Journal.open(command.storage, command.sessionId);
-    if (journal.state.workspace.root !== command.project.path || journalStatus(journal.state) === "unknown") {
+    if (!matchesHistory(journal.state, command.scope, command.storage) || journalStatus(journal.state) === "unknown") {
       return { ...reply, result: "unavailable" };
     }
     assertProjectRoot(command.project);
@@ -275,6 +314,10 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     send({ type: "change-diff", requestId: data.requestId, inspection: readRecorded(data, (journal) => readRecordedChange(journal, data.recordId)) });
   } else if (data.type === "read-command") {
     send({ type: "command-detail", requestId: data.requestId, inspection: readRecorded(data, (journal) => journalCommand(journal.state, data.recordId)) });
+  } else if (data.type === "check-recovery") {
+    void checkRecovery(data).then(send);
+  } else if (data.type === "cancel-recovery") {
+    if (recovery?.requestId === data.requestId) recovery.abort.abort();
   } else if (data.type === "undo-change") {
     send(undoRecordedChange(data));
   } else if (data.type === "catalog") {

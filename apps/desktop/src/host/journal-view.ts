@@ -72,7 +72,7 @@ export function journalTransmission(state: SessionState, key?: string): Transmis
     seq: generation.seq, purpose: generation.purpose, state: generation.state,
     model: cleanText(generation.routedModel ?? generation.receipt?.modelId ?? "", key) || undefined,
     httpStatus: generation.httpStatus, appliedEffort: isEffort(generation.appliedEffort) ? generation.appliedEffort : undefined,
-    receipt: transmissionReceipt(generation), contents: generation.transmission,
+    receipt: transmissionReceipt(generation), receiptNotFound: generation.lookup === "not_found" || undefined, contents: generation.transmission,
   }));
 }
 

@@ -79,7 +79,7 @@ function TaskConversation({ task }: { task: Task }) {
       {task.actual && <span>Applied effort · {effortCopy[task.actual]}</span>}
     </footer>
     <AnswerBasis task={task} />
-    <BlockedPanel status={task.status} />
+    <BlockedPanel key={task.id ?? "new"} task={task} />
   </>;
 }
 
@@ -107,6 +107,7 @@ function Desktop() {
   const composer = useRef<HTMLTextAreaElement>(null);
   const previousNamespace = useRef<string | null>(null);
   const previousAccount = useRef<string | undefined>(undefined);
+  const previousCodeKey = useRef<string | undefined>(undefined);
   const accountDraft = snapshot?.account.stage === "connected" ? snapshot.account.draftNamespace : undefined;
   const codeDraft = accountDraft ?? (snapshot?.localFixture ? "local-fixture" : undefined);
 
@@ -121,6 +122,10 @@ function Desktop() {
         previousAccount.current = undefined;
       }
       previousAccount.current = nextAccount ?? previousAccount.current;
+      if (state.codeKey.stage === "connected" && previousCodeKey.current !== state.codeKey.prefix) {
+        previousCodeKey.current = state.codeKey.prefix;
+        setCodeReferences([]);
+      }
       setSnapshot(state);
       if (state.account.stage !== "connected") setReviewReference("");
     }

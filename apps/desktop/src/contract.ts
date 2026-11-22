@@ -36,6 +36,7 @@ export type Entry = { role: "user" | "assistant" | "event"; text: string };
 export type Change = { id: string; path: string; kind: string; current: string };
 export type ChangeInspection = { text: string | null; current: string; canUndo: boolean };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
+export type RecoveryResult = { status: "checked"; notes: string[] } | { status: "locked" | "unavailable" };
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
 export type CommandInspection = {
   command?: { file: string; args: string[]; cwd: string; envNames: string[]; timeoutMs: number; mode: "argv" | "shell" };
@@ -50,6 +51,7 @@ export type CommandInspection = {
 export type Transmission = {
   seq: number; purpose: string; state: string; model?: string; httpStatus?: number; appliedEffort?: StartInput["effort"];
   receipt: { status: "held" | "settled" | "released"; credits: number } | { status: "unknown" };
+  receiptNotFound?: boolean;
   contents?: { model?: string; effort?: Exclude<StartInput["effort"], "default">;
     projectInstructions: boolean; projectInstructionsTruncated?: boolean; messageCount: number; toolResultCount: number;
     listedPathCount?: number; truncatedListingCount?: number;
@@ -67,6 +69,7 @@ export type Task = {
   changes: Change[];
   checks: Verification[];
   transmission: Transmission[];
+  canCheckRecovery?: boolean;
   readOnly?: boolean;
   references?: WorkspaceReference[];
 };
@@ -125,6 +128,7 @@ export type DesktopApi = {
   readChange(id: string): Promise<ChangeInspection | null>;
   undoChange(id: string): Promise<UndoChangeResult>;
   readCommand(id: string): Promise<CommandInspection | null>;
+  checkRecovery(id: string): Promise<RecoveryResult>;
   exportDiagnostics(): Promise<boolean>;
   openWeb(destination: WebDestination): Promise<void>;
   openAccountWeb(destination: AccountWebDestination): Promise<boolean>;

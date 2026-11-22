@@ -8,13 +8,14 @@ import { z } from "zod";
 import { Journal, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
   type AccountWebDestination, type ApprovalRequest, type Change, type CodeReference,
-  type Decision, type Snapshot, type UndoChangeResult } from "../contract";
+  type Decision, type RecoveryResult, type Snapshot, type UndoChangeResult } from "../contract";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
 import { cleanText, journalChanges, journalChecks, journalEntries, journalReferences, journalStatus, journalTransmission } from "./journal-view";
+import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
 import { configureUpdates } from "./updates";
@@ -90,7 +91,8 @@ let approvalWindow: BrowserWindow | null = null;
 let worker: Electron.UtilityProcess | null = null;
 let runId: string | null = null;
 let discardedRunId: string | null = null;
-type InspectionEvent = Extract<WorkerEvent, { type: "change-diff" | "command-detail" }>;
+type InspectionEvent = Extract<WorkerEvent, { type: "change-diff" | "command-detail" | "recovery-detail" }>;
+type InspectionRequest = { type: "read-change" | "read-command"; recordId: string } | { type: "check-recovery" };
 let pendingInspection: { id: string; settle: (event: InspectionEvent | null) => void } | null = null;
 let pendingUndo: { id: string; settle: (result: UndoChangeResult, changes?: Change[]) => void } | null = null;
 let confirmingUndo = false;
@@ -102,6 +104,7 @@ let choosing = false;
 let projectRoot: ProjectRoot | null = null;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
+const historyStorage = new Map<string, string>();
 let loginAttempt: AbortController | null = null;
 let browserSession: StoredDesktopSession | null = null;
 let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
@@ -143,17 +146,27 @@ function workspaceNamespace() {
   return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
 
-function getHistoryHome() {
-  const namespace = workspaceNamespace();
-  if (!namespace) return null;
-  return join(app.getPath("userData"), "code", namespace);
+function currentHistoryScope() {
+  const connection = codeConnection();
+  if (!projectRoot || !connection) return null;
+  const owner = linkedCode?.connection === connection ? linkedCode.accountId : null;
+  return codeHistoryScope(app.getPath("userData"), owner, projectRoot, connection);
 }
 
 function refreshHistory(more = false) {
   if (more && historyCursor === null) return;
-  const home = getHistoryHome();
-  const sorted = home ? listSessions(home).filter(({ readable, id, root }) => readable && root === state.root && sessionId.safeParse(id).success)
-    .map(({ id, firstTask, status }) => ({ id, title: cleanText(firstTask), status })).sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1) : [];
+  const scope = currentHistoryScope();
+  const key = codeConnection()?.key;
+  historyStorage.clear();
+  const rows: Snapshot["history"] = [];
+  if (scope) for (const storage of [scope.home, scope.legacyHome]) {
+    for (const { id, firstTask, status, readable } of listSessions(storage, (saved) => matchesHistory(saved, scope, storage))) {
+      if (!sessionId.safeParse(id).success || historyStorage.has(id) || (!readable && storage !== scope.home)) continue;
+      historyStorage.set(id, storage);
+      rows.push({ id, title: readable ? cleanText(firstTask, key) : "Unreadable Code task", status });
+    }
+  }
+  const sorted = rows.sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
   const page = nextTaskPage(sorted, more ? historyCursor : null);
   state.history = more ? appendTaskPage(state.history, page.items) : page.items;
   historyCursor = page.cursor;
@@ -266,7 +279,7 @@ function showApproval(request: ApprovalRequest) {
 }
 
 function onWorkerMessage(event: WorkerEvent) {
-  if (event.type === "change-diff" || event.type === "command-detail") {
+  if (event.type === "change-diff" || event.type === "command-detail" || event.type === "recovery-detail") {
     if (pendingInspection?.id === event.requestId) pendingInspection.settle(event);
     return;
   }
@@ -330,6 +343,8 @@ function bootWorker() {
     runId = null;
     discardedRunId = null;
     state.busy = false;
+    refreshHistory();
+    if (state.task?.status === "unknown") state.task.canCheckRecovery = Boolean(historyRecord(state.task.id));
     if (closing) app.quit();
     else if (canRestartWorker) {
       canRestartWorker = false;
@@ -397,7 +412,8 @@ async function chooseCodeReferences(kind: CodeReference["kind"]) {
       title: kind === "file" ? "Attach project files" : "Attach project folders",
       properties: [kind === "file" ? "openFile" : "openDirectory", "multiSelections"],
     });
-    if (window !== mainWindow || window.isDestroyed() || session.aborted || namespace !== workspaceNamespace() || signingOut || closing) {
+    if (window !== mainWindow || window.isDestroyed() || session.aborted || connection !== codeConnection() ||
+        namespace !== workspaceNamespace() || signingOut || closing) {
       throw new Error("The Code project changed.");
     }
     let rejected = 0;
@@ -430,30 +446,51 @@ async function chooseCodeReferences(kind: CodeReference["kind"]) {
   }
 }
 
+function historyRecord(id: string | null | undefined) {
+  const scope = currentHistoryScope();
+  const storage = id && historyStorage.get(id);
+  if (!id || !scope || !projectRoot || (storage !== scope.home && storage !== scope.legacyHome)) return null;
+  return { storage, scope, project: projectRoot, sessionId: id };
+}
+
 function loadHistory(id: string) {
-  const home = getHistoryHome();
-  if (state.busy || pendingUndo || !home || !state.history.some((row) => row.id === id)) return;
-  const saved = Journal.read(join(home, "sessions", id));
-  if (saved.workspace.root !== state.root) return;
+  const record = historyRecord(id);
+  if (state.busy || pendingUndo || !record || !state.history.some((row) => row.id === id)) return;
+  assertProjectRoot(record.project);
+  let saved: ReturnType<typeof Journal.read>;
+  try {
+    saved = Journal.read(join(record.storage, "sessions", id));
+  } catch {
+    if (record.storage !== record.scope.home) return;
+    state.task = {
+      id, root: record.project.path, title: "Unreadable Code task", status: "unknown", entries: [
+        { role: "event", text: "The saved checkpoint is unreadable. Check the session folder before retrying." },
+      ], changes: [], checks: [], transmission: [],
+    };
+    broadcast();
+    return;
+  }
+  if (saved.id !== id || !matchesHistory(saved, record.scope, record.storage)) return;
   const key = codeConnection()?.key;
   const entries = journalEntries(saved, key);
   const transmission = journalTransmission(saved, key);
   const actual = transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
+  const status = journalStatus(saved);
   state.task = {
-    id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task"),
-    status: journalStatus(saved), entries, model: saved.model.pinned ?? saved.model.requested,
+    id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task", key),
+    status, entries, model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: status === "unknown",
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
     transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),
   };
   broadcast();
 }
 
-function readSelectedRecord<T>(type: "read-change" | "read-command", recordId: string, read: (event: InspectionEvent) => T | null): Promise<T | null> {
-  const task = state.task;
-  const storage = getHistoryHome();
-  const project = projectRoot;
-  if (state.busy || pendingUndo || !worker || !storage || !task?.id || !project) return Promise.resolve(null);
-  const taskId = task.id;
+function readSelectedRecord<T>(request: InspectionRequest, read: (event: InspectionEvent) => T | null): Promise<T | null> {
+  const record = historyRecord(state.task?.id);
+  const runtime = worker;
+  const connection = codeConnection();
+  if (state.busy || pendingUndo || !runtime || !connection || !record || signingOut || closing) return Promise.resolve(null);
+  const { project, sessionId: taskId, scope } = record;
   const id = randomUUID();
   pendingInspection?.settle(null);
   return new Promise((resolve) => {
@@ -461,24 +498,44 @@ function readSelectedRecord<T>(type: "read-change" | "read-command", recordId: s
     pendingInspection = { id, settle: (event) => {
       clearTimeout(timer);
       pendingInspection = null;
-      resolve(event && projectRoot === project && state.task?.id === taskId ? read(event) : null);
+      if (!event && request.type === "check-recovery" && worker === runtime) {
+        try { send({ type: "cancel-recovery", requestId: id }); } catch { /* The worker may have exited. */ }
+      }
+      resolve(event && projectRoot === project && state.task?.id === taskId && codeConnection() === connection &&
+        currentHistoryScope()?.home === scope.home ? read(event) : null);
     } };
-    try { send({ type, requestId: id, storage, project, sessionId: taskId, recordId }); }
+    try {
+      if (request.type === "check-recovery") send({ ...request, requestId: id, ...record, connection });
+      else send({ ...request, requestId: id, ...record });
+    }
     catch { pendingInspection?.settle(null); }
   });
 }
 
+async function checkSelectedRecovery(taskId: string): Promise<RecoveryResult> {
+  const task = state.task;
+  if (task?.id !== taskId || !task.canCheckRecovery) return { status: "unavailable" };
+  const recovery = await readSelectedRecord({ type: "check-recovery" }, (event) => {
+    if (event.type !== "recovery-detail" || state.task !== task) return null;
+    if (event.evidence) {
+      Object.assign(task, event.evidence);
+      broadcast();
+    }
+    return event.recovery;
+  });
+  return recovery ?? { status: "unavailable" };
+}
+
 async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
   const task = state.task;
-  const taskId = task?.id;
-  const storage = getHistoryHome();
-  const project = projectRoot;
+  const record = historyRecord(task?.id);
   const owner = mainWindow;
   const session = chatSession.signal;
   const runtime = worker;
   const change = task?.changes.find((entry) => entry.id === changeId);
-  if (!taskId || !storage || !project || !owner || !runtime || !change || change.current !== "applied" ||
+  if (!record || !owner || !runtime || !change || change.current !== "applied" ||
       state.busy || pendingUndo || confirmingUndo || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
+  const { project, sessionId: taskId, scope } = record;
   confirmingUndo = true;
   try {
     const { response } = await dialog.showMessageBox(owner, {
@@ -489,7 +546,7 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
         state.busy || pendingUndo || choosing || state.update.stage === "installing" ||
-        state.task?.id !== taskId || projectRoot !== project || getHistoryHome() !== storage) return "unavailable";
+        state.task?.id !== taskId || projectRoot !== project || currentHistoryScope()?.home !== scope.home) return "unavailable";
     const id = randomUUID();
     return await new Promise<UndoChangeResult>((resolve) => {
       const timer = setTimeout(() => {
@@ -502,14 +559,14 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
       pendingUndo = { id, settle: (result, changes) => {
         clearTimeout(timer);
         pendingUndo = null;
-        if (!session.aborted && projectRoot === project && state.task?.id === taskId && changes) {
+        if (!session.aborted && projectRoot === project && state.task?.id === taskId && currentHistoryScope()?.home === scope.home && changes) {
           state.task.changes = changes;
           broadcast();
         }
         resolve(result);
         if (closing) app.quit();
       } };
-      try { send({ type: "undo-change", requestId: id, storage, project, sessionId: taskId, recordId: changeId }); }
+      try { send({ type: "undo-change", requestId: id, ...record, recordId: changeId }); }
       catch { pendingUndo?.settle("unavailable"); }
     });
   } finally {
@@ -569,6 +626,7 @@ function clearAccountWorkspace() {
   pendingInspection?.settle(null);
   state.task = null;
   state.history = [];
+  historyStorage.clear();
   state.moreHistory = false;
   historyCursor = null;
   state.root = null;
@@ -608,6 +666,8 @@ async function linkCodeKey(key: string, owner: StoredDesktopSession, persist: bo
     }
     signal.throwIfAborted();
     if (browserSession?.accountId !== owner.accountId) return;
+    pendingInspection?.settle(null);
+    if (linkedCode?.connection.key !== key) codeReferences.clear();
     linkedCode = { accountId: owner.accountId, connection: { key,
       endpoint: (accountOrigin ?? DESKTOP_LIVE_ORIGIN) + "/api/code/v1" } };
     state.codeKey = { stage: "connected", prefix, storage };
@@ -1114,7 +1174,7 @@ function registerIpc() {
     const input = startInput.parse(value);
     const connection = codeConnection();
     const project = projectRoot;
-    const storage = getHistoryHome();
+    const storage = currentHistoryScope()?.home;
     if (!worker || !connection || !project || !storage || state.busy || pendingUndo || signingOut || linkAttempt ||
         state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
       throw new Error("Choose an available project and Code connection first.");
@@ -1141,13 +1201,14 @@ function registerIpc() {
   main("desktop:read-change", (value) => {
     const id = z.string().min(1).max(128).parse(value);
     return state.task?.changes.some((change) => change.id === id)
-      ? readSelectedRecord("read-change", id, (event) => event.type === "change-diff" ? event.inspection : null) : null;
+      ? readSelectedRecord({ type: "read-change", recordId: id }, (event) => event.type === "change-diff" ? event.inspection : null) : null;
   });
   main("desktop:read-command", (value) => {
     const id = z.string().regex(/^command-\d{1,8}$/).parse(value);
     return state.task?.checks.some((check) => check.id === id)
-      ? readSelectedRecord("read-command", id, (event) => event.type === "command-detail" ? event.inspection : null) : null;
+      ? readSelectedRecord({ type: "read-command", recordId: id }, (event) => event.type === "command-detail" ? event.inspection : null) : null;
   });
+  main("desktop:check-recovery", (id) => checkSelectedRecovery(sessionId.parse(id)));
   main("desktop:undo-change", (id) => undoSelectedChange(z.string().min(1).max(128).parse(id)));
   main("desktop:export-diagnostics", exportDiagnostics);
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));

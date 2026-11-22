@@ -290,19 +290,31 @@ export class Journal {
         }
         const journal = new Journal(state, dir, io);
         journal.acquireLock();
-        journal.commit();
-        return journal;
+        try {
+            journal.commit();
+            return journal;
+        } catch (error) {
+            journal.release();
+            throw error;
+        }
     }
 
     static open(home: string, id: string, io: JournalIo = { writeFileAtomic }) {
         if (!/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/.test(id)) throw new JournalError(`'${id}' is not a session id.`);
         const dir = join(sessionsDir(home), id);
         if (!existsSync(join(dir, "session.json"))) throw new JournalError(`No session ${id}.`);
-        const journal = new Journal(Journal.read(dir), dir, io);
-        journal.acquireLock();
-        // Re-read under the lock: another writer may have just finished.
-        Object.assign(journal.state, Journal.read(dir));
-        return journal;
+        const lock = join(dir, "lock");
+        claimLock(lock, id);
+        try {
+            const state = Journal.read(dir);
+            if (state.id !== id) throw new JournalError(`Session ${id} does not match its checkpoint.`);
+            const journal = new Journal(state, dir, io);
+            journal.lockPath = lock;
+            return journal;
+        } catch (error) {
+            try { unlinkSync(lock); } catch { /* Keep the checkpoint error. */ }
+            throw error;
+        }
     }
 
     /** Reads a checkpoint; falls back to the previous one only to report, never silently. */
@@ -438,7 +450,7 @@ export type SessionSummary = {
     readable: boolean;
 };
 
-export const listSessions = (home: string): SessionSummary[] => {
+export const listSessions = (home: string, include: (state: SessionState) => boolean = () => true): SessionSummary[] => {
     const dir = sessionsDir(home);
     if (!existsSync(dir)) return [];
     const out: SessionSummary[] = [];
@@ -447,6 +459,7 @@ export const listSessions = (home: string): SessionSummary[] => {
         if (!statSync(path).isDirectory()) continue;
         try {
             const state = Journal.read(path);
+            if (state.id !== id || !include(state)) continue;
             out.push({
                 id: state.id,
                 root: state.workspace.root,
