@@ -12,6 +12,7 @@ import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contr
 import { cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
+import { desktopCodeNotice } from "./desktop-notice";
 import { matchesHistory } from "./history-scope";
 
 const parent = process.parentPort;
@@ -64,7 +65,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   };
   if (recovery) {
     task.status = "failed";
-    task.entries.push({ role: "event", text: "The Code recovery check is still running. Try again once it finishes." });
+    task.entries.push(desktopCodeNotice("recoveryRunning"));
     send({ type: "finished", runId: command.runId, task });
     return;
   }
@@ -72,8 +73,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   active = control;
   transient = undefined;
   const publish = () => send({ type: "task", runId: command.runId, task });
-  const addEvent = (text: string) => {
-    task.entries.push({ role: "event", text: clean(text).slice(0, 1_200) });
+  const addEvent = (event: string | ReturnType<typeof desktopCodeNotice>) => {
+    const entry = typeof event === "string" ? { role: "event" as const, text: event } : event;
+    task.entries.push({ ...entry, text: clean(entry.text).slice(0, 1_200) });
     if (task.entries.length > 96) task.entries.splice(1, 1);
   };
   let journal: ReturnType<typeof createSession> | undefined;
@@ -120,7 +122,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     task.status = "running";
     assertAllowed();
     const instructions = readProjectInstructions(workspace);
-    if (instructions?.truncated) addEvent("Project instructions exceed the context limit. Only the first 32,000 characters were included.");
+    if (instructions?.truncated) addEvent(desktopCodeNotice("instructionClipped"));
     publish();
     const memory = new ApprovalMemory();
     const output: Output = {
@@ -176,7 +178,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
             ...(view.patch?.flatMap((file) => [file.path, file.beforeText, file.afterText]) ?? []),
           ];
           if (details.some((text) => typeof text === "string" && hasCredential(text, command.connection.key))) {
-            addEvent("The action was blocked because its exact approval details contain a credential.");
+            addEvent(desktopCodeNotice("actionCredential"));
             publish();
             return { approved: false, reason: "Credential present in the proposed operation." };
           }
@@ -218,9 +220,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     }
   } catch {
     task.status = control.cancelled && !journal ? "stopped" : journal ? "unknown" : "failed";
-    addEvent(task.status === "unknown"
-      ? "The run ended before its final state could be confirmed. Review the task evidence and the workspace before retrying."
-      : control.cancelled ? "Stopped before tool execution." : "The Code runtime could not start the task.");
+    addEvent(desktopCodeNotice(task.status === "unknown" ? "runUnknown" : control.cancelled ? "runStoppedEarly" : "runtimeFailed"));
   } finally {
     clearTimeout(streamTimer);
     if (journal) {

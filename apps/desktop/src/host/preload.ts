@@ -11,6 +11,7 @@ if (trustedWindow) {
 } else {
   contextBridge.exposeInMainWorld("desktop", {
     state: () => ipcRenderer.invoke("desktop:state"),
+    setLanguage: (language: Parameters<DesktopApi["setLanguage"]>[0]) => ipcRenderer.invoke("desktop:language", language),
     subscribe(listener: (snapshot: Snapshot) => void) {
       const onState = (_event: Electron.IpcRendererEvent, snapshot: Snapshot) => listener(snapshot);
       ipcRenderer.on("desktop:changed", onState);

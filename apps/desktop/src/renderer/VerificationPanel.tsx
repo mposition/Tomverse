@@ -1,8 +1,21 @@
 import { useState } from "react";
+import type { Language } from "../../../../lib/language";
+import { desktopControlsCopy } from "../../../../locales/desktopControls";
+import { desktopEvidenceCopy } from "../../../../locales/desktopEvidence";
+import { desktopShellCopy } from "../../../../locales/desktopShell";
 import type { CommandInspection, Verification } from "../contract";
+import { formatEvidence } from "./evidence-copy";
 import { verificationBasis } from "./verificationBasis";
 
-function CommandResult({ check }: { check: Verification }) {
+function CommandResult({ check, language }: { check: Verification; language: Language }) {
+  const copy = desktopEvidenceCopy[language];
+  const controls = desktopControlsCopy[language];
+  const shellCopy = desktopShellCopy[language];
+  const statuses: Record<string, string> = {
+    ok: copy.exited, exited: copy.exited, cancelled: copy.cancelled, timeout: copy.timedOut,
+    unconfirmed: shellCopy.unconfirmed, failed: shellCopy.failed,
+  };
+  const state = Object.hasOwn(statuses, check.state) ? statuses[check.state] : check.state;
   const [detail, setDetail] = useState<CommandInspection | null>();
   const [reading, setReading] = useState(false);
   async function load() {
@@ -16,35 +29,37 @@ function CommandResult({ check }: { check: Verification }) {
   return <details onToggle={(event) => {
     if (event.currentTarget.open && !detail) void load();
   }}>
-    <summary>{check.tool} · {check.state === "ok" ? "exited" : check.state}{check.exitCode === undefined ? "" : ` · exit ${check.exitCode}`}</summary>
-    {reading && <p role="status">Loading command record…</p>}
-    {detail === null && !reading && <button className="soft" type="button" onClick={() => void load()}>Reload command record</button>}
+    <summary>{check.tool} · {state}{check.exitCode === undefined ? "" : ` · ${formatEvidence(copy.exit, language, { code: check.exitCode })}`}</summary>
+    {reading && <p role="status">{copy.loadingCommand}</p>}
+    {detail === null && !reading && <button className="soft" type="button" onClick={() => void load()}>{copy.reloadCommand}</button>}
     {detail && <>
       {detail.command ? <dl className="command-record">
-        <dt>Mode</dt><dd>{detail.command.mode === "shell" ? "Shell" : "Direct program"}</dd>
-        <dt>Executable</dt><dd><code>{detail.command.file}</code></dd>
-        <dt>Arguments</dt><dd><pre>{JSON.stringify(detail.command.args, null, 2)}</pre></dd>
-        <dt>Working directory</dt><dd><code>{detail.command.cwd}</code></dd>
-        <dt>Environment names</dt><dd><code>{detail.command.envNames.join(", ") || "None"}</code></dd>
-        <dt>Timeout</dt><dd>{detail.command.timeoutMs} ms</dd>
-      </dl> : <p>The execution details are unavailable in this record.</p>}
+        <dt>{copy.mode}</dt><dd>{detail.command.mode === "shell" ? copy.shell : copy.direct}</dd>
+        <dt>{controls.executable}</dt><dd><code>{detail.command.file}</code></dd>
+        <dt>{controls.arguments}</dt><dd><pre>{JSON.stringify(detail.command.args, null, 2)}</pre></dd>
+        <dt>{controls.workingDirectory}</dt><dd><code>{detail.command.cwd}</code></dd>
+        <dt>{controls.environment}</dt><dd><code>{detail.command.envNames.join(", ") || controls.none}</code></dd>
+        <dt>{controls.timeout}</dt><dd>{detail.command.timeoutMs} ms</dd>
+      </dl> : <p>{copy.commandUnavailable}</p>}
       {(detail.elapsedMs !== undefined || detail.signal) && <p>
-        {detail.elapsedMs !== undefined && `Elapsed ${detail.elapsedMs} ms`}{detail.signal && ` · Signal ${detail.signal}`}
+        {detail.elapsedMs !== undefined && formatEvidence(copy.elapsed, language, { ms: detail.elapsedMs })}
+        {detail.signal && ` · ${formatEvidence(copy.signal, language, { signal: detail.signal })}`}
       </p>}
       {detail.error && <p role="status">{detail.error}</p>}
-      {detail.stdout && <><h4>Standard output</h4><pre aria-label="Standard output">{detail.stdout}</pre></>}
-      {detail.stdoutOmitted > 0 && <p>{detail.stdoutOmitted} standard output bytes omitted</p>}
-      {detail.stderr && <><h4>Standard error</h4><pre aria-label="Standard error">{detail.stderr}</pre></>}
-      {detail.stderrOmitted > 0 && <p>{detail.stderrOmitted} standard error bytes omitted</p>}
+      {detail.stdout && <><h4>{copy.stdout}</h4><pre role="region" aria-label={copy.stdout} tabIndex={0}>{detail.stdout}</pre></>}
+      {detail.stdoutOmitted > 0 && <p>{formatEvidence(copy.stdoutOmitted, language, { count: detail.stdoutOmitted })}</p>}
+      {detail.stderr && <><h4>{copy.stderr}</h4><pre role="region" aria-label={copy.stderr} tabIndex={0}>{detail.stderr}</pre></>}
+      {detail.stderrOmitted > 0 && <p>{formatEvidence(copy.stderrOmitted, language, { count: detail.stderrOmitted })}</p>}
     </>}
   </details>;
 }
 
-export function VerificationPanel({ checks }: { checks: Verification[] }) {
+export function VerificationPanel({ checks, language }: { checks: Verification[]; language: Language }) {
   if (!checks.length) return null;
   const basis = verificationBasis(checks);
-  return <details><summary>Command results · {checks.length}</summary>
-    <p>{basis.passed} exited successfully · {basis.failed} failed · {basis.unconfirmed} unconfirmed</p>
-    <ul>{checks.map((check) => <li key={check.id}><CommandResult check={check} /></li>)}</ul>
+  const copy = desktopEvidenceCopy[language];
+  return <details><summary>{formatEvidence(copy.commandResults, language, { count: checks.length })}</summary>
+    <p>{formatEvidence(copy.commandSummary, language, basis)}</p>
+    <ul>{checks.map((check) => <li key={check.id}><CommandResult check={check} language={language} /></li>)}</ul>
   </details>;
 }

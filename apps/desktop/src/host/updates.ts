@@ -7,7 +7,7 @@ const CHECK_INTERVAL = 6 * 60 * 60_000;
 export function configureUpdates(isBusy: () => boolean, publish: (state: UpdateState) => void) {
   let stage: UpdateState["stage"] = "unavailable";
   let available = false;
-  const set = (next: UpdateState["stage"], detail?: string) => {
+  const set = (next: UpdateState["stage"], detail?: UpdateState["detail"]) => {
     stage = next;
     publish({ stage: next, detail });
   };
@@ -17,28 +17,26 @@ export function configureUpdates(isBusy: () => boolean, publish: (state: UpdateS
     try {
       autoUpdater.checkForUpdates();
     } catch {
-      set("failed", "The update check failed. Try again later.");
+      set("failed", "updateCheckFailure");
     }
   };
   const install = () => {
     if (!available || stage !== "ready" || isBusy()) return;
-    set("installing", "Restarting to install the update.");
+    set("installing", "updateInstalling");
     try {
-      void Promise.resolve(autoUpdater.quitAndInstall()).catch(() => set("failed", "The update could not be installed."));
+      void Promise.resolve(autoUpdater.quitAndInstall()).catch(() => set("failed", "updateInstallFailure"));
     } catch {
-      set("failed", "The update could not be installed.");
+      set("failed", "updateInstallFailure");
     }
   };
   if (!app.isPackaged || !DESKTOP_UPDATE_ORIGIN || process.platform === "linux") {
-    set("unavailable", process.platform === "linux"
-      ? "Install updates through your Linux package installation channel."
-      : "This build has no signed update channel configured.");
+    set("unavailable", process.platform === "linux" ? "updateLinux" : "updateNoFeed");
     return { check, install };
   }
 
   // Electron selects its native MSIX updater for Windows packaged apps.
   if (process.platform === "win32" && !process.windowsStore) {
-    set("unavailable", "Automatic updates require the signed Windows MSIX package.");
+    set("unavailable", "updateMSIX");
     return { check, install };
   }
   try {
@@ -47,13 +45,13 @@ export function configureUpdates(isBusy: () => boolean, publish: (state: UpdateS
     available = true;
     set("idle");
   } catch {
-    set("unavailable", "The update channel could not be configured.");
+    set("unavailable", "updateConfigFailure");
     return { check, install };
   }
   autoUpdater.on("update-available", () => set("downloading"));
-  autoUpdater.on("update-not-available", () => set("idle", "You're up to date."));
+  autoUpdater.on("update-not-available", () => set("idle", "updateCurrent"));
   autoUpdater.on("update-downloaded", () => set("ready"));
-  autoUpdater.on("error", () => set("failed", "The update could not be verified or downloaded."));
+  autoUpdater.on("error", () => set("failed", "updateFailure"));
   const first = setTimeout(check, 30_000);
   const periodic = setInterval(check, CHECK_INTERVAL);
   app.once("will-quit", () => { clearTimeout(first); clearInterval(periodic); });

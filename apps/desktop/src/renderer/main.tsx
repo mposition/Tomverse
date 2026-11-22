@@ -10,6 +10,7 @@ import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/
 import { desktopChatCopy } from "../../../../locales/desktopChat";
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
 import { desktopFilesCopy } from "../../../../locales/desktopFiles";
+import { desktopNativeCopy } from "../../../../locales/desktopNative";
 import { desktopReviewCopy } from "../../../../locales/desktopReview";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { mobileCopy } from "../../../../locales/mobile";
@@ -40,6 +41,8 @@ declare global {
 type Surface = "code" | Exclude<WebDestination, "image" | "keys" | "imports">;
 type Theme = "dark" | "light";
 type ShellCopy = (typeof desktopShellCopy)[Language];
+type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "rejectedReferences";
+type HandoffNotice = "excerptLimit" | "excerptFailed";
 const languagePreference = "tomverse.language";
 const nav = [
   { id: "chat", label: "Chat", icon: MessageCircle },
@@ -79,13 +82,15 @@ function CodeReferenceLabel({ reference, copy }: { reference: NonNullable<Task["
   return <><Icon size={14} aria-hidden="true" /><span title={reference.path}>{path}</span></>;
 }
 
-function TaskConversation({ task, copy }: { task: Task; copy: ShellCopy }) {
+function TaskConversation({ task, language }: { task: Task; language: Language }) {
+  const copy = desktopShellCopy[language];
+  const native = desktopNativeCopy[language];
   return <>
     <ol className="thread" aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => <li className={`entry entry--${entry.role}`} key={index}>
         {entry.role === "event"
-          ? <EventEntry text={entry.text} />
-          : entry.role === "assistant" ? <div data-handoff-content="code"><AnswerMessage text={entry.text} /></div> : <div>
+          ? <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
+          : entry.role === "assistant" ? <div data-handoff-content="code"><AnswerMessage text={entry.text} language={language} /></div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
             {index === 0 && !!task.references?.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
               {task.references.map((reference) => <li key={reference.path}><CodeReferenceLabel reference={reference} copy={copy} /></li>)}
@@ -94,10 +99,10 @@ function TaskConversation({ task, copy }: { task: Task; copy: ShellCopy }) {
       </li>)}
     </ol>
     {(task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0) && <div className="evidence">
-      {task.changes.length > 0 && <DiffPanel key={`changes-${task.id}`} changes={task.changes} />}
-      <VerificationPanel key={`commands-${task.id}`} checks={task.checks} />
-      {task.transmission.length > 0 && <TransmissionPanel records={task.transmission} />}
-      {task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport />}
+      {task.changes.length > 0 && <DiffPanel key={`changes-${task.id}`} changes={task.changes} language={language} />}
+      <VerificationPanel key={`commands-${task.id}`} checks={task.checks} language={language} />
+      {task.transmission.length > 0 && <TransmissionPanel records={task.transmission} language={language} />}
+      {task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport language={language} />}
     </div>}
     <footer className="task-status" aria-live="polite">
       <span>{copy[statusLabels[task.status]]}</span>
@@ -105,8 +110,8 @@ function TaskConversation({ task, copy }: { task: Task; copy: ShellCopy }) {
       {task.effort && task.effort !== "default" && <span>{copy.requestedEffort.replace("{effort}", copy[effortLabels[task.effort]])}</span>}
       {task.actual && <span>{copy.appliedEffort.replace("{effort}", copy[effortLabels[task.actual]])}</span>}
     </footer>
-    <AnswerBasis task={task} />
-    <BlockedPanel key={task.id ?? "new"} task={task} />
+    <AnswerBasis task={task} language={language} />
+    <BlockedPanel key={task.id ?? "new"} task={task} language={language} />
   </>;
 }
 
@@ -114,10 +119,12 @@ function Desktop() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [surface, setSurface] = useState<Surface>("code");
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
-  const [language, setLanguage] = useState(readLanguage);
+  const [legacyLanguage] = useState(readLanguage);
+  const language = snapshot?.language ?? legacyLanguage;
   const copy = desktopShellCopy[language];
   const controls = desktopControlsCopy[language];
   const common = mobileCopy[language];
+  const native = desktopNativeCopy[language];
   const chatCopy = desktopChatCopy[language];
   const filesCopy = desktopFilesCopy[language];
   const reviewCopy = desktopReviewCopy[language];
@@ -137,8 +144,8 @@ function Desktop() {
   const [mode, setMode] = useState<StartInput["mode"]>("agent");
   const [effort, setEffort] = useState<StartInput["effort"]>("default");
   const [modelId, setModelId] = useState("");
-  const [notice, setNotice] = useState("");
-  const [handoffNotice, setHandoffNotice] = useState("");
+  const [notice, setNotice] = useState<ShellNotice | null>(null);
+  const [handoffNotice, setHandoffNotice] = useState<HandoffNotice | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [historyDraft, setHistoryDraft] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
@@ -170,7 +177,7 @@ function Desktop() {
       setSnapshot(state);
       if (state.account.stage !== "connected") {
         setReviewReference("");
-        setHandoffNotice("");
+        setHandoffNotice(null);
       }
     }
     const unsubscribe = window.desktop.subscribe((state) => {
@@ -178,11 +185,17 @@ function Desktop() {
       accept(state);
     });
     void window.desktop.state().then((state) => { if (alive && !gotEvent) accept(state); })
-      .catch(() => { if (alive) setNotice("The desktop host could not connect."); });
+      .catch(() => { if (alive) setNotice("hostUnavailable"); });
     return () => { alive = false; unsubscribe(); };
   }, []);
   useEffect(() => applyTheme(theme), [theme]);
   useLayoutEffect(() => applyLanguage(language), [language]);
+  const savedLanguage = snapshot?.language;
+  useEffect(() => {
+    if (savedLanguage === null && legacyLanguage !== "en") {
+      void window.desktop.setLanguage(legacyLanguage).catch(() => {});
+    }
+  }, [savedLanguage, legacyLanguage]);
   useEffect(() => {
     const compact = matchMedia(compactHistoryQuery);
     function resize(event: MediaQueryListEvent) {
@@ -223,7 +236,7 @@ function Desktop() {
     }
   }, [codeDraft, snapshot?.draftNamespace]);
 
-  const select = (next: Surface) => { setSurface(next); setImagesOpen(false); setNotice(""); setHandoffNotice(""); };
+  const select = (next: Surface) => { setSurface(next); setImagesOpen(false); setNotice(null); setHandoffNotice(null); };
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
   const models = snapshot?.models ?? [];
@@ -255,18 +268,18 @@ function Desktop() {
   const codeKey = snapshot?.codeKey;
 
   async function act(action: () => Promise<unknown>) {
-    setNotice("");
-    try { await action(); } catch { setNotice("The desktop host could not complete that action."); }
+    setNotice(null);
+    try { await action(); } catch { setNotice("actionFailed"); }
   }
 
   async function handoffSelection() {
     if (!selectedExcerpt || !handoffSource || busy || chat.sending || chat.writing) return;
     if (selectedExcerpt.length > MAX_HANDOFF_EXCERPT_CHARACTERS) {
-      setHandoffNotice(filesCopy.excerptLimit.replace("{limit}", MAX_HANDOFF_EXCERPT_CHARACTERS.toLocaleString(language)));
+      setHandoffNotice("excerptLimit");
       return;
     }
     setRequesting(true);
-    setHandoffNotice("");
+    setHandoffNotice(null);
     try {
       const result = handoffSource === "chat"
         ? await window.desktop.confirmHandoff({ target: "code", excerpt: selectedExcerpt })
@@ -279,7 +292,7 @@ function Desktop() {
       }
       select(result.target);
     } catch {
-      setHandoffNotice(filesCopy.excerptFailed);
+      setHandoffNotice("excerptFailed");
     } finally { setRequesting(false); }
   }
 
@@ -293,16 +306,17 @@ function Desktop() {
     if (snapshot?.draftNamespace) writeDesktopDraft(codeDraft, `code:${snapshot.draftNamespace}`, value ? prompt : "");
   }
 
-  async function deleteLocalTask(id: string) {
+  async function deleteLocalTask(id: string, menu: HTMLDetailsElement | null) {
     setRequesting(true);
     await act(async () => {
       const result = await window.desktop.deleteHistory(id);
       if (result === "deleted") setHistoryDraft(false);
-      if (result === "locked") setNotice("This task is open in another Code process.");
-      if (result === "unconfirmed") setNotice("The deletion outcome is unconfirmed. Check local Code history before retrying.");
-      if (result === "unavailable") setNotice("This local task is unavailable for deletion.");
+      if (result === "locked") setNotice("taskLocked");
+      if (result === "unconfirmed") setNotice("deleteUnconfirmed");
+      if (result === "unavailable") setNotice("deleteUnavailable");
     });
     setRequesting(false);
+    if (menu?.isConnected) menu.querySelector("summary")?.focus();
   }
 
   async function openCodeProject(trigger: HTMLButtonElement) {
@@ -321,7 +335,7 @@ function Desktop() {
       const result = await window.desktop.chooseCodeReferences(kind);
       if (previousNamespace.current !== namespace) return;
       setCodeReferences(result.references);
-      if (result.rejected) setNotice(`Some items could not be attached. Choose up to ${MAX_CODE_REFERENCES} accessible files or folders in this project.`);
+      if (result.rejected) setNotice("rejectedReferences");
     });
     setRequesting(false);
     menu?.querySelector("summary")?.focus();
@@ -357,6 +371,7 @@ function Desktop() {
     target.addEventListener("lostpointercapture", clear);
   }
 
+  const alertText = notice ? copy[notice].replace("{limit}", MAX_CODE_REFERENCES.toLocaleString(language)) : "";
   return <div className="desktop" style={{ "--history-width": `${historyWidth}px` } as React.CSSProperties}>
     <nav className="rail" aria-label={copy.workspaces}>
       <img className="logo" src={logo} width="36" height="36" alt="Tomverse" />
@@ -397,7 +412,8 @@ function Desktop() {
           {snapshot?.project && <details open>
             <summary><Folder size={16} /> <span>{snapshot.project}</span></summary>
             <ul>
-              {snapshot.history.filter((entry) => entry.title.toLowerCase().includes(search.toLowerCase())).map((entry) => <li key={entry.id}>
+              {snapshot.history.map((entry) => ({ ...entry, title: entry.unreadable ? native.unreadableTask : entry.title }))
+                .filter((entry) => entry.title.toLowerCase().includes(search.toLowerCase())).map((entry) => <li key={entry.id}>
                 <button type="button" disabled={busy} aria-current={task?.id === entry.id ? "page" : undefined} title={entry.title}
                   onClick={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}>
                   <span>{entry.title || copy.codeTask}</span>
@@ -430,7 +446,7 @@ function Desktop() {
         <strong>{nativeImages ? (images.rows.find((row) => row.id === images.selected)?.title ?? chatCopy.imageWorkspace)
           : nativeChat ? (chat.selected ? chatTitle(chat.selected, language) : common.newChat)
           : nativeReview ? (review.selected ? chatTitle(review.selected, language) : chatCopy.newReview)
-            : surface === "code" ? task?.title || copy.newCodeTask : names[surface]}</strong>
+            : surface === "code" ? (task?.unreadable ? native.unreadableTask : task?.title || copy.newCodeTask) : names[surface]}</strong>
         <div className="header-tools">
           {selectedExcerpt && handoffSource && <button className="soft" type="button" disabled={busy || chat.sending || chat.writing}
             onMouseDown={(event) => event.preventDefault()} onClick={() => void handoffSelection()}>
@@ -439,12 +455,13 @@ function Desktop() {
           {surface === "code" && snapshot?.project && <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{snapshot.project}</span>}
           {surface === "code" && task?.id && task.savedLocally && snapshot?.history.some((row) => row.id === task.id) &&
             <details className="chat-conversation-actions">
-              <summary className="icon" aria-label="Code task actions"><Ellipsis size={18} /></summary>
+              <summary className="icon" aria-label={copy.codeActions}><Ellipsis size={18} /></summary>
               <div className="chat-action-menu">
                 <button type="button" disabled={busy} onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  if (task.id) void deleteLocalTask(task.id);
-                }}>Delete local task</button>
+                  const menu = event.currentTarget.closest("details");
+                  menu?.removeAttribute("open");
+                  if (task.id) void deleteLocalTask(task.id, menu);
+                }}>{native.deleteHistoryAccept}</button>
               </div>
             </details>}
           <button className="icon" aria-label={theme === "dark" ? copy.useLight : copy.useDark} type="button"
@@ -457,9 +474,11 @@ function Desktop() {
             : <button className="icon" type="button" aria-label={copy.desktopSettings} onClick={() => select("settings")}><Ellipsis size={18} /></button>}
         </div>
       </header>
-      {handoffNotice && <p className="offline-notice" role="alert">{handoffNotice}</p>}
+      {handoffNotice && <p className="offline-notice" role="alert">
+        {filesCopy[handoffNotice].replace("{limit}", MAX_HANDOFF_EXCERPT_CHARACTERS.toLocaleString(language))}
+      </p>}
       {!online && (surface === "code" || nativeChat || nativeReview) && <p className="offline-notice" role="status">
-        You’re offline. You can keep editing this draft.
+        {copy.offline}
       </p>}
       {surface === "code" ? <>
         <div className="scroll" ref={scroll} onScroll={(event) => {
@@ -467,7 +486,7 @@ function Desktop() {
           nearBottom.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 48;
         }}>
           <div className="content">
-            {task ? <TaskConversation task={task} copy={copy} /> : <section className="welcome">
+            {task ? <TaskConversation task={task} language={language} /> : <section className="welcome">
               <h2>{copy.build}</h2>
               <div className="project-picker"><button type="button" className="soft" title={snapshot?.root ?? undefined} disabled={busy}
                 onClick={(event) => void openCodeProject(event.currentTarget)}>
@@ -482,8 +501,8 @@ function Desktop() {
           </div>
         </div>
         <div className="composer-slot">
-          {notice && <p className="notice" role="alert">{notice}</p>}
-          {historyDraft && !busy && <p className="notice">A new request starts a separate task.</p>}
+          {alertText && <p className="notice" role="alert">{alertText}</p>}
+          {historyDraft && !busy && <p className="notice">{copy.newHistoryRequest}</p>}
           <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
             {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
             <textarea ref={composer} aria-label={copy.codeRequest} placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
@@ -565,15 +584,15 @@ function Desktop() {
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
           <label className="desktop-language">{common.language}
-            <select value={language} onChange={(event) => {
+            <select value={language} disabled={!snapshot} onChange={(event) => {
               const next = event.currentTarget.value;
-              if (isLanguage(next)) setLanguage(next);
+              if (isLanguage(next)) void act(() => window.desktop.setLanguage(next));
             }}>
               {SUPPORTED_LANGUAGES.map((option) => <option key={option} value={option} lang={option}>{languageNames[option]}</option>)}
             </select>
           </label>
           <h2>{controls.account}</h2>
-          {account?.detail && <p role="status">{account.detail}</p>}
+          {account?.detail && <p role="status">{native[account.detail]}</p>}
           {account?.stage === "connected" ? <>
             <p role="status">{controls.connectedAs.replace("{account}", () => account.label)}</p>
             {account.storage === "session" && <p>{controls.sessionStorage}</p>}
@@ -610,7 +629,9 @@ function Desktop() {
             {controls.notifyCode}
           </label>}
           <h2>{controls.updates}</h2><p>Tomverse Desktop {snapshot?.version}</p>
-          <p role="status">{update?.detail ?? (update?.stage === "ready" ? controls.updateReady : update?.stage === "downloading" ? controls.updateDownloading : update?.stage === "checking" ? controls.updateChecking : "")}</p>
+          <p role="status">{update?.detail ? native[update.detail]
+            : update?.stage === "ready" ? controls.updateReady : update?.stage === "downloading" ? controls.updateDownloading
+              : update?.stage === "checking" ? controls.updateChecking : ""}</p>
           {update?.stage === "ready"
             ? <button className="soft" disabled={busy} onClick={() => void act(() => window.desktop.installUpdate())}>{controls.restartUpdate}</button>
             : <button className="soft" disabled={update?.stage !== "idle" && update?.stage !== "failed"} onClick={() => void act(() => window.desktop.checkUpdate())}>{controls.checkUpdates}</button>}
@@ -620,7 +641,7 @@ function Desktop() {
             <h2>{controls.codeKey}</h2>
             {codeKey?.stage === "connected" && <p>{(codeKey.storage === "session" ? controls.sessionKey : controls.connectedAs)
               .replace("{account}", () => codeKey.prefix)}</p>}
-            {codeKey?.detail && <p role="status">{codeKey.detail}</p>}
+            {codeKey?.detail && <p role="status">{native[codeKey.detail]}</p>}
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("keys"))}>
               <ExternalLink size={16} /> {controls.apiKeySettings}
             </button>
@@ -630,16 +651,17 @@ function Desktop() {
             </button>
           </section>}
         </section> : <section className="welcome">
-          <h2>{names[surface]}</h2><p>Continue in Tomverse on the web.</p>
-          {surface === "chat" && snapshot?.capabilities?.autoSelection && <p>Automatic model selection is available for your account.</p>}
-          <div className="web-launcher"><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open {names[surface]}</button>
+          <h2>{names[surface]}</h2><p>{copy.webFallback}</p>
+          {surface === "chat" && snapshot?.capabilities?.autoSelection && <p>{copy.autoOffered}</p>}
+          <div className="web-launcher"><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}>
+            <ExternalLink size={16} /> {copy.openSurface.replace("{surface}", () => names[surface])}</button>
             {surface === "chat" && <details className="web-launcher-menu">
-              <summary className="soft" aria-label="More Chat actions"><ChevronDown size={16} /></summary>
+              <summary className="soft" aria-label={copy.moreChatActions}><ChevronDown size={16} /></summary>
               <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("image"))}>{chatCopy.openImagesWeb}</button>
             </details>}
           </div>
         </section>}
-        {notice && <p className="notice" role="alert">{notice}</p>}
+        {alertText && <p className="notice" role="alert">{alertText}</p>}
       </div></div>}
     </main>
   </div>;
@@ -648,13 +670,13 @@ function Desktop() {
 function Approval() {
   const [request, setRequest] = useState<ApprovalRequest | null>(null);
   const [answering, setAnswering] = useState(false);
-  const language = readLanguage();
+  const language = request?.language ?? readLanguage();
   const copy = desktopControlsCopy[language];
   useEffect(() => {
     applyTheme(localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
-    document.documentElement.lang = language;
     void window.approvalHost.approval().then(setRequest, () => setRequest(null));
-  }, [language]);
+  }, []);
+  useLayoutEffect(() => { document.documentElement.lang = language; }, [language]);
   if (!request) return <main className="approval"><h1>{copy.reviewAction}</h1><p>{copy.waitingForApproval}</p></main>;
   const current = request;
   async function decide(action: "once" | "run" | "deny") {

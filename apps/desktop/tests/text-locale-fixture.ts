@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { desktopChatCopy } from "../../../locales/desktopChat";
 import { workspaceWelcomeCopy } from "../../../locales/workspaceWelcome";
+import { expectWindowsAccessibleNames } from "./windows-accessibility";
 
 export async function installTextLocalesFixture(application: ElectronApplication, origin: string) {
   await application.evaluate((_electron, localOrigin) => {
@@ -61,6 +62,7 @@ export async function verifyTextLocales(application: ElectronApplication, page: 
       await page.getByRole("button", { name: new RegExp(card.label) }).click();
       await expect(chat).toBeFocused();
       await expect(chat).toHaveValue(card.seed);
+      await expectWindowsAccessibleNames(application, page, { "Chat 메시지": "ControlType.Edit", "Chat 메시지 보내기": "ControlType.Button" });
       await page.getByRole("form", { name: "Chat 작성창" }).locator('input[type="file"]').setInputFiles({
         name: "fixture.txt", mimeType: "text/plain", buffer: Buffer.from("Local file fixture"),
       });
@@ -81,6 +83,9 @@ export async function verifyTextLocales(application: ElectronApplication, page: 
     await picker.click();
     await question.fill("검토 질문");
     await expect(page.getByRole("button", { name: sendLabel, exact: true })).toBeEnabled();
+    if (language === "ko") await expectWindowsAccessibleNames(application, page, {
+      "Review 질문": "ControlType.Edit", "Review 질문 보내기": "ControlType.Button",
+    });
     await question.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true });
     await expect(question).toHaveValue("검토 질문");
     if (language === "de") {
@@ -92,6 +97,7 @@ export async function verifyTextLocales(application: ElectronApplication, page: 
       await page.getByLabel("Bildmodelle auswählen", { exact: true }).click();
       await page.getByRole("checkbox", { name: "Local image model · 1.200 Credits", exact: true }).check();
       await expect(page.getByRole("button", { name: "Erstellen · 1.200 Credits", exact: true })).toBeEnabled();
+      await expectWindowsAccessibleNames(application, page, { Bildbeschreibung: "ControlType.Edit", "Erstellen · 1.200 Credits": "ControlType.Button" });
     }
     current = row;
   }

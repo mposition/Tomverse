@@ -180,7 +180,14 @@ test("Desktop loads all supported workspace languages and restores the selection
       { id: "ko", settings: "설정", language: "언어", heading: "무엇을 만들어 볼까요?", request: "Code 요청", font: "Noto Sans KR" },
       { id: "zh-Hant", settings: "設定", language: "語言", heading: "我們要打造什麼？", request: "Code 請求", font: "Noto Sans TC" },
     ] as const;
-    let current: typeof options[number] = options[0];
+    await expect(page.getByRole("textbox", { name: "Code request", exact: true })).toBeVisible();
+    await page.evaluate(() => localStorage.setItem("tomverse.language", "ko"));
+    await page.reload();
+    await expect(page.getByRole("textbox", { name: "Code 요청", exact: true })).toBeVisible();
+    await expect.poll(() => readFile(join(profile, "language.txt"), "utf8").catch(() => "")).toBe("ko");
+    await assert.rejects(page.evaluate(() => window.desktop.setLanguage("ja" as "en")));
+    assert.equal(await page.evaluate(async () => (await window.desktop.state()).language), "ko");
+    let current: typeof options[number] = options[6];
     for (const next of options) {
       await page.getByRole("button", { name: current.settings, exact: true }).click();
       const languages = page.getByRole("combobox", { name: current.language, exact: true });
@@ -197,6 +204,8 @@ test("Desktop loads all supported workspace languages and restores the selection
     application = undefined;
     application = await launch();
     page = await application.firstWindow();
+    assert.equal(await readFile(join(profile, "language.txt"), "utf8"), current.id);
+    assert.equal(await page.evaluate(async () => (await window.desktop.state()).language), current.id);
     await expect(page.locator("html")).toHaveAttribute("lang", current.id);
     await expect(page.getByRole("heading", { name: current.heading, exact: true })).toBeVisible();
   } finally {

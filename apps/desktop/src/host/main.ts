@@ -33,6 +33,7 @@ import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 import { DESKTOP_APP_ORIGIN } from "../../../../lib/desktopReadApiContract";
 import { desktopChatApi } from "./chat-api";
+import { desktopCodeNotice } from "./desktop-notice";
 import { REVIEW_PREFILL_MAX_CHARS, reviewPrefillHref } from "../../../../lib/chatReviewHandoff";
 import { continuationPath } from "../../../../lib/continuationRoutes";
 import { CHAT_MAX_MESSAGE_CHARACTERS } from "../../../../lib/chatRequestLimits";
@@ -43,6 +44,9 @@ import { attachmentBytesInput, type AttachmentBytesInput, type AttachmentUpload 
 import { CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentLimits";
 import { requireArtifactFormat, sanitizeArtifactFilename } from "../../../../lib/generatedArtifactCore";
 import { SETTINGS_TAB_QUERY_PARAM } from "../../../../lib/settingsNavigation";
+import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
+import { desktopControlsCopy } from "../../../../locales/desktopControls";
+import { desktopNativeCopy } from "../../../../locales/desktopNative";
 
 const origin = DESKTOP_APP_ORIGIN;
 const desktopName = "Tomverse Desktop";
@@ -62,9 +66,9 @@ const unsafeSwitches = [
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api",
   image: IMAGE_WORKSPACE_WEB_PATH, imports: "/settings/imports" } as const;
 const accountWeb = {
-  billing: { label: "Manage billing", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=plan" },
-  export: { label: "Export account data", path: "/settings/data" },
-  delete: { label: "Delete account", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=account" },
+  billing: { label: "manageBilling", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=plan" },
+  export: { label: "exportData", path: "/settings/data" },
+  delete: { label: "deleteAccount", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=account" },
 } as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
@@ -139,7 +143,7 @@ let linkAttempt: AbortController | null = null;
 let catalogRequest: string | null = null;
 const state: Snapshot = {
   root: null, project: null, draftNamespace: null, handoff: null, models: [], task: null, history: [], moreHistory: false, busy: false,
-  localFixture: fixture !== null, version: app.getVersion(), update: { stage: "unavailable" },
+  localFixture: fixture !== null, version: app.getVersion(), language: null, update: { stage: "unavailable" },
   codeNotifications: { available: false, enabled: false },
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
@@ -147,6 +151,8 @@ const state: Snapshot = {
 };
 const updates = () => configureUpdates(() => state.busy || !!pendingMutation || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
 const codeNotificationsPath = () => join(app.getPath("userData"), "code-notifications.txt");
+const languagePath = () => join(app.getPath("userData"), "language.txt");
+const nativeCopy = () => desktopNativeCopy[state.language ?? "en"];
 const windowBoundsPath = () => join(app.getPath("userData"), "window-bounds.json");
 const windowBounds = z.object({
   x: z.int().min(-1_000_000).max(1_000_000), y: z.int().min(-1_000_000).max(1_000_000),
@@ -187,7 +193,8 @@ function refreshHistory(more = false) {
     for (const { id, firstTask, status, readable } of listSessions(storage, (saved) => matchesHistory(saved, scope, storage))) {
       if (!sessionId.safeParse(id).success || historyStorage.has(id) || (!readable && storage !== scope.home)) continue;
       historyStorage.set(id, storage);
-      rows.push({ id, title: readable ? cleanText(firstTask, key) : "Unreadable Code task", status });
+      rows.push(readable ? { id, title: cleanText(firstTask, key), status }
+        : { id, title: desktopNativeCopy.en.unreadableTask, status, unreadable: true });
     }
   }
   const sorted = rows.sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
@@ -203,6 +210,20 @@ function broadcast() {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send("desktop:changed", state);
   }
+}
+
+function loadLanguage() {
+  try {
+    const saved = readFileSync(languagePath(), "utf8");
+    if (isLanguage(saved)) state.language = saved;
+  } catch { /* The renderer can migrate a saved language from earlier builds. */ }
+}
+
+function setLanguage(language: Language) {
+  if (state.language === language) return;
+  writeFileAtomic(languagePath(), language);
+  state.language = language;
+  broadcast();
 }
 
 function loadCodeNotifications() {
@@ -221,7 +242,8 @@ function setCodeNotifications(enabled: boolean) {
 function notifyCodeResult(status: Task["status"]) {
   const window = mainWindow;
   if (!state.codeNotifications.enabled || !Notification.isSupported() || !window || window.isDestroyed() || window.isFocused() || closing || suspended) return;
-  const body = status === "completed" ? "A Code task finished." : status === "stopped" ? "A Code task stopped." : "A Code task needs attention.";
+  const copy = nativeCopy();
+  const body = status === "completed" ? copy.taskFinished : status === "stopped" ? copy.taskStopped : copy.taskAttention;
   try { new Notification({ title: "Tomverse Desktop", body }).show(); }
   catch { /* Desktop notifications may be unavailable in this OS session. */ }
 }
@@ -265,15 +287,16 @@ async function confirmWorkspaceHandoff(input: WorkspaceHandoffInput): Promise<Wo
     if (!project || !scope || session.aborted || connection !== codeConnection() || owner !== mainWindow || owner.isDestroyed()) return null;
     assertProjectRoot(project);
     const target = input.target === "code" ? "Code" : "Chat";
+    const copy = nativeCopy();
     const detail = [
-      `${input.target === "code" ? "Target project folder" : "Source project folder"} ${project.path}`,
+      `${input.target === "code" ? copy.targetFolder : copy.sourceFolder} ${project.path}`,
       excerpt,
-      `The selected text will be added to a ${target} draft. Sending the draft starts a new request and may use credits.`,
-      currentHandoff() ? "This replaces the previous draft excerpt." : "",
+      copy.draftDetail.replace("{target}", target),
+      currentHandoff() ? copy.draftReplace : "",
     ].filter(Boolean).join("\n\n");
     const { response } = await dialog.showMessageBox(owner, {
-      type: "question", title: `${target} draft`, message: `Add the selected text to a ${target} draft?`, detail,
-      buttons: ["Cancel", "Add to draft"], cancelId: 0, defaultId: 0, noLink: true,
+      type: "question", title: copy.draftTitle.replace("{target}", target), message: copy.draftPrompt.replace("{target}", target), detail,
+      buttons: [copy.cancel, copy.addDraft], cancelId: 0, defaultId: 0, noLink: true,
     });
     if (response !== 1 || session.aborted || browserSession?.accountId !== account.accountId || owner !== mainWindow || owner.isDestroyed() ||
         signingOut || closing || suspended || state.busy || pendingMutation || chatWriting ||
@@ -384,10 +407,10 @@ function requestQuit() {
   stop();
   quitTimer = setTimeout(async () => {
     if ((!state.busy && !pendingMutation) || !closing) return;
+    const copy = nativeCopy();
     const { response } = await dialog.showMessageBox({
-      type: "warning", message: "Code has not confirmed it stopped.",
-      detail: "A file operation, command, or external request may still be running. Check its outcome before retrying.",
-      buttons: ["Keep waiting", "Quit without confirmation"], defaultId: 0, cancelId: 0,
+      type: "warning", message: copy.quitPrompt, detail: copy.quitDetail,
+      buttons: [copy.keepWaiting, copy.quitUnconfirmed], defaultId: 0, cancelId: 0,
     });
     if ((!state.busy && !pendingMutation) || !closing) return;
     if (response === 1) {
@@ -403,7 +426,7 @@ function requestQuit() {
 
 function showApproval(request: ApprovalRequest) {
   pending = request;
-  const window = newWindow({ parent: mainWindow ?? undefined, modal: true, width: 840, height: 680, minWidth: 520, minHeight: 420, title: "Tomverse Code Approval" });
+  const window = newWindow({ parent: mainWindow ?? undefined, modal: true, width: 840, height: 680, minWidth: 520, minHeight: 420, title: nativeCopy().approvalTitle });
   approvalWindow = window;
   window.once("closed", () => {
     if (approvalWindow !== window) return;
@@ -430,7 +453,7 @@ function onWorkerMessage(event: WorkerEvent) {
     if (event.requestId !== catalogRequest) return;
     canRestartWorker = true;
     state.models = [];
-    if (state.codeKey.stage === "connected") state.codeKey = { ...state.codeKey, detail: "Code models could not load. Check your key and connection." };
+    if (state.codeKey.stage === "connected") state.codeKey = { ...state.codeKey, detail: "codeCatalogFailure" };
   } else if (event.runId === runId) {
     const discarded = event.runId === discardedRunId;
     if (discarded && event.type !== "finished") return;
@@ -475,7 +498,7 @@ function bootWorker() {
     state.models = [];
     if (runId && state.task) {
       state.task.status = "unknown";
-      state.task.entries.push({ role: "event", text: "The Code process exited. Check the workspace before starting another task." });
+      state.task.entries.push(desktopCodeNotice("processExited"));
     }
     runId = null;
     discardedRunId = null;
@@ -507,7 +530,7 @@ async function chooseRoot() {
   try {
     const chosen = fixture
       ? fixture.root
-      : (await dialog.showOpenDialog(mainWindow!, { properties: ["openDirectory"] })).filePaths[0];
+      : (await dialog.showOpenDialog(mainWindow!, { title: nativeCopy().openFolder, properties: ["openDirectory"] })).filePaths[0];
     if (!chosen || state.busy || pendingMutation || browserSession?.accountId !== owner) return false;
     const project = bindProjectRoot(chosen);
     const root = project.path;
@@ -548,9 +571,10 @@ async function chooseCodeReferences(kind: CodeReference["kind"]) {
   choosing = true;
   try {
     assertProjectRoot(project);
+    const copy = nativeCopy();
     const { filePaths, canceled } = await dialog.showOpenDialog(window, {
       defaultPath: root,
-      title: kind === "file" ? "Attach project files" : "Attach project folders",
+      title: kind === "file" ? copy.attachFiles : copy.attachFolders,
       properties: [kind === "file" ? "openFile" : "openDirectory", "multiSelections"],
     });
     if (window !== mainWindow || window.isDestroyed() || session.aborted || connection !== codeConnection() ||
@@ -618,8 +642,8 @@ function loadHistory(id: string) {
     if (record.storage !== record.scope.home) return;
     discardTransientTask(state.task);
     state.task = {
-      id, root: record.project.path, title: "Unreadable Code task", status: "unknown", savedLocally: true, entries: [
-        { role: "event", text: "The saved checkpoint is unreadable. Check the session folder before retrying." },
+      id, root: record.project.path, title: desktopNativeCopy.en.unreadableTask, unreadable: true, status: "unknown", savedLocally: true, entries: [
+        desktopCodeNotice("unreadableCheckpoint"),
       ], changes: [], checks: [], transmission: [],
     };
     broadcast();
@@ -725,10 +749,11 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
   const { project, sessionId: taskId, scope } = record;
   confirmingMutation = true;
   try {
+    const copy = nativeCopy();
     const { response } = await dialog.showMessageBox(owner, {
-      type: "warning", title: "Undo Code edit", message: "Undo this Code file edit?",
-      detail: `${change.path.replaceAll("\n", "\\n")}\nThis reverses one recorded Code edit. Command changes are outside this undo.`,
-      buttons: ["Cancel", "Undo file edit"], defaultId: 0, cancelId: 0, noLink: true,
+      type: "warning", title: copy.undoTitle, message: copy.undoPrompt,
+      detail: `${change.path.replaceAll("\n", "\\n")}\n${copy.undoDetail}`,
+      buttons: [copy.cancel, copy.undoAccept], defaultId: 0, cancelId: 0, noLink: true,
     });
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
@@ -760,10 +785,11 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
   try {
     const directoryIdentity = pathIdentity(join(storage, "sessions", taskId), "directory");
     if (!directoryIdentity) return "unavailable";
+    const copy = nativeCopy();
     const { response } = await dialog.showMessageBox(owner, {
-      type: "warning", title: "Delete local Code history", message: "Delete this local Code task?",
-      detail: `${task.title}\nThis removes the task record and its local backups. Project files stay in the project.`,
-      buttons: ["Cancel", "Delete local task"], defaultId: 0, cancelId: 0, noLink: true,
+      type: "warning", title: copy.deleteHistoryTitle, message: copy.deleteHistoryPrompt,
+      detail: `${task.unreadable ? copy.unreadableTask : task.title}\n${copy.deleteHistoryDetail}`,
+      buttons: [copy.cancel, copy.deleteHistoryAccept], defaultId: 0, cancelId: 0, noLink: true,
     });
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
@@ -792,7 +818,7 @@ async function exportDiagnostics() {
   const session = chatSession.signal;
   if (state.busy || pendingMutation || signingOut || closing || !task?.id || !owner || owner.isDestroyed()) return false;
   const result = await dialog.showSaveDialog(owner, {
-    title: "Save Code diagnostics", defaultPath: "tomverse-code-diagnostics.json",
+    title: nativeCopy().saveDiagnostics, defaultPath: "tomverse-code-diagnostics.json",
     filters: [{ name: "JSON", extensions: ["json"] }],
   });
   if (result.canceled || !result.filePath || owner !== mainWindow || owner.isDestroyed() || session.aborted ||
@@ -900,8 +926,7 @@ async function linkCodeKey(key: string, owner: StoredDesktopSession, persist: bo
     if (browserSession?.accountId !== owner.accountId || attempt.signal.aborted) return;
     if (!persist && error instanceof CodeKeyRefused) await vault.clear().catch(() => {});
     if (attempt.signal.aborted) return;
-    state.codeKey = { ...previous, detail: error instanceof CodeKeyRefused
-      ? "Use an active Code key from this Tomverse account." : "Could not verify the Code key." };
+    state.codeKey = { ...previous, detail: error instanceof CodeKeyRefused ? "useActiveKey" : "keyVerifyFailure" };
   } finally {
     if (linkAttempt === attempt) {
       linkAttempt = null;
@@ -921,7 +946,7 @@ async function connectCopiedCodeKey() {
   const key = readCopiedCodeKey(await clipboard.readText());
   if (browserSession?.accountId !== owner.accountId || signingOut) return;
   if (!key) {
-    state.codeKey = { ...state.codeKey, detail: "Copy an active Tomverse Code key first." };
+    state.codeKey = { ...state.codeKey, detail: "copyKey" };
     broadcast();
     return;
   }
@@ -1054,9 +1079,10 @@ async function removeChat(id: string) {
     const conversation = await api.conversation({ id });
     const window = mainWindow;
     if (!window || window.isDestroyed()) return false;
+    const copy = nativeCopy();
     const { response } = await dialog.showMessageBox(window, {
-      type: "warning", title: "Delete conversation?", message: "Permanently delete this conversation from Tomverse?",
-      detail: conversation.title, buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0, noLink: true,
+      type: "warning", title: copy.deleteConversationTitle, message: copy.deleteConversationPrompt,
+      detail: conversation.title, buttons: [copy.cancel, copy.deleteAccept], defaultId: 0, cancelId: 0, noLink: true,
     });
     if (response !== 1 || window.isDestroyed() || window !== mainWindow || signingOut || closing ||
         browserSession?.accountId !== owner) return false;
@@ -1071,10 +1097,12 @@ async function openAccountWeb(destination: AccountWebDestination) {
   const accountSignal = chatSession.signal;
   if (account.stage !== "connected" || !window || window.isDestroyed() || signingOut || closing) return false;
   const settings = accountWeb[destination];
+  const copy = nativeCopy();
+  const label = desktopControlsCopy[state.language ?? "en"][settings.label];
   const { response } = await dialog.showMessageBox(window, {
-    type: "question", title: settings.label, message: `${settings.label} in your browser?`,
-    detail: `Use the same Tomverse account (${account.label}). Tomverse may ask you to sign in again before continuing.`,
-    buttons: ["Cancel", "Open Tomverse"], cancelId: 0, defaultId: 0, noLink: true,
+    type: "question", title: label, message: copy.accountBrowser.replace("{action}", () => label),
+    detail: copy.accountHint.replace("{account}", () => account.label),
+    buttons: [copy.cancel, copy.openTomverse], cancelId: 0, defaultId: 0, noLink: true,
   });
   if (response !== 1 || window !== mainWindow || window.isDestroyed() || accountSignal.aborted || signingOut || closing) return false;
   await shell.openExternal(DESKTOP_LIVE_ORIGIN + settings.path);
@@ -1282,11 +1310,12 @@ async function saveGeneratedFile(load: () => Promise<{ bytes: Uint8Array; sugges
 }
 
 function saveImage(id: string, modelId: string) {
+  const copy = nativeCopy();
   return saveGeneratedFile(async () => {
     const image = await withChatAccount((api) => api.imageBytes(id, false));
     return { bytes: image.bytes, suggestedName: imageDownloadFilename({ generationId: id, modelId, mimeType: image.mimeType }),
       extension: imageDownloadExtension(image.mimeType) };
-  }, "Save generated image", "Image");
+  }, copy.saveImage, copy.imageFilter);
 }
 
 function saveArtifact(input: SaveArtifactInput) {
@@ -1295,7 +1324,7 @@ function saveArtifact(input: SaveArtifactInput) {
     bytes: await withChatAccount((api) => api.artifactBytes(input)),
     suggestedName: sanitizeArtifactFilename(input.filename, input.format),
     extension: format.extension.slice(1),
-  }), "Save generated file", format.label);
+  }), nativeCopy().saveGenerated, format.label);
 }
 
 async function restoreBrowserSession() {
@@ -1373,11 +1402,11 @@ async function signOut() {
       try {
         await revokeBrowserSession(active.refreshToken, AbortSignal.timeout(5_000), accountOrigin);
       } catch {
-        state.account = { stage: "idle", detail: "Signed out locally. Tomverse could not confirm this device was revoked." };
+        state.account = { stage: "idle", detail: "signOutRevokeFailure" };
       }
     }
   } catch {
-    state.account = { ...connected, detail: "Could not remove the saved session. Try signing out again." };
+    state.account = { ...connected, detail: "signOutStorageFailure" };
   } finally {
     signingOut = false;
     if (browserSession === active) scheduleSessionCheck(0);
@@ -1392,6 +1421,7 @@ function registerIpc() {
     return action(input);
   });
   main("desktop:state", () => ({ ...state, handoff: currentHandoff() }));
+  main("desktop:language", (value) => setLanguage(z.enum(SUPPORTED_LANGUAGES).parse(value)));
   main("desktop:choose-root", chooseRoot);
   main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));
   main("desktop:remove-handoff", (value) => removeWorkspaceHandoff(z.uuid().parse(value)));
@@ -1521,7 +1551,7 @@ function registerIpc() {
   main("artifact:save", (value) => saveArtifact(saveArtifactInput.parse(value)));
   ipcMain.handle("approval:read", (event) => {
     trusted(event, approvalWindow, approvalUrl);
-    return pending;
+    return pending ? { ...pending, language: state.language ?? "en" } : null;
   });
   ipcMain.handle("approval:decide", (event, value: unknown) => {
     trusted(event, approvalWindow, approvalUrl);
@@ -1568,9 +1598,10 @@ function createMainWindow() {
   async function recoverWorkspace(replaceWindow: boolean) {
     if (window.isDestroyed() || recovering || closing) return;
     recovering = true;
+    const copy = nativeCopy();
     const { response } = await dialog.showMessageBox({
-      type: "error", title: "Tomverse Desktop", message: "The Desktop workspace could not open.",
-      buttons: ["Retry", "Quit"], defaultId: 0, cancelId: 1,
+      type: "error", title: "Tomverse Desktop", message: copy.workspaceFailed,
+      buttons: [copy.retry, copy.quit], defaultId: 0, cancelId: 1,
     });
     recovering = false;
     if (window.isDestroyed() || closing) return;
@@ -1662,6 +1693,7 @@ else {
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     session.defaultSession.on("will-download", (event) => event.preventDefault());
+    loadLanguage();
     loadCodeNotifications();
     powerMonitor.on("suspend", () => {
       suspended = true;

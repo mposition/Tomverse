@@ -363,7 +363,7 @@ export function ChatConversationActions({ chat }: { chat: History }) {
         <button type="button" disabled={chat.writing || chat.sending} onClick={() => setDraft(chatTitle(chat.selected!, language))}>{copy.rename}</button>
         <button type="button" disabled={chat.writing || chat.sending} onClick={() => {
           if (menu.current) menu.current.open = false;
-          void chat.remove();
+          void chat.remove().finally(() => menu.current?.querySelector("summary")?.focus());
         }}>{copy.deleteConversation}</button>
       </> : <form onSubmit={(event) => {
         event.preventDefault();

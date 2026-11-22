@@ -1,13 +1,16 @@
+import type { Language } from "../../../../lib/language";
+import { desktopEvidenceCopy } from "../../../../locales/desktopEvidence";
 import type { Task } from "../contract";
 
-export function AnswerMessage({ text }: { text: string }) {
-  return <div aria-label="Model response">{text}</div>;
+export function AnswerMessage({ text, language }: { text: string; language: Language }) {
+  return <div role="group" aria-label={desktopEvidenceCopy[language].modelResponse}>{text}</div>;
 }
 
-export function AnswerBasis({ task }: { task: Task }) {
+export function AnswerBasis({ task, language }: { task: Task; language: Language }) {
   if (!task.readOnly || task.status !== "completed" || !task.entries.some((entry) => entry.role === "assistant")) return null;
   const model = task.transmission.at(-1)?.model ?? task.model;
+  const copy = desktopEvidenceCopy[language];
   return <p className="notice">
-    Read-only answer{model && ` · ${model}`}. Review the reasoning against the source before using it.
+    {copy.readOnly}{model && ` · ${model}`}. {copy.readOnlyHint}
   </p>;
 }

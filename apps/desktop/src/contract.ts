@@ -6,6 +6,10 @@ import type {
 import type { ImageBytes, ImageCapability, ImageGroup, ImageHistory, ImageReceipt, ImageRequest } from "./images-contract";
 import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contract";
 import type { WorkspaceReference } from "../../tomverse-cli/src/runtime";
+import type { Language } from "../../../lib/language";
+import type { desktopNativeCopy } from "../../../locales/desktopNative";
+
+type DesktopDetail = keyof typeof desktopNativeCopy.en;
 
 export const MAX_CODE_REFERENCES = 10;
 export const MAX_CODE_PROMPT_CHARACTERS = 24_000;
@@ -43,7 +47,8 @@ export type WebDestination = z.infer<typeof webDestination>;
 export type AccountWebDestination = z.infer<typeof accountWebDestination>;
 export type Model = { id: string; name: string; efforts: Array<"low" | "high"> };
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
-export type Entry = { role: "user" | "assistant" | "event"; text: string };
+export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
+export type Entry = { role: "user" | "assistant"; text: string } | CodeEventEntry;
 export type Change = { id: string; path: string; kind: string; current: string };
 export type ChangeInspection = { text: string | null; current: string; canUndo: boolean };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
@@ -84,6 +89,7 @@ export type Task = {
   checks: Verification[];
   transmission: Transmission[];
   canCheckRecovery?: boolean;
+  unreadable?: true;
   savedLocally?: boolean;
   readOnly?: boolean;
   references?: WorkspaceReference[];
@@ -92,12 +98,12 @@ export type CodeReference = WorkspaceReference & { id: string };
 
 export type UpdateState = {
   stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
-  detail?: string;
+  detail?: DesktopDetail;
 };
-export type TaskSummary = { id: string; title: string; status: string };
+export type TaskSummary = { id: string; title: string; status: string; unreadable?: true };
 export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
-  | { stage: "connected"; label: string; storage: "device" | "session"; draftNamespace: string }) & { detail?: string };
-export type CodeKeyState = ({ stage: "missing" | "checking" } | { stage: "connected"; prefix: string; storage: "device" | "session" }) & { detail?: string };
+  | { stage: "connected"; label: string; storage: "device" | "session"; draftNamespace: string }) & { detail?: DesktopDetail };
+export type CodeKeyState = ({ stage: "missing" | "checking" } | { stage: "connected"; prefix: string; storage: "device" | "session" }) & { detail?: DesktopDetail };
 
 export type Snapshot = {
   root: string | null;
@@ -111,6 +117,7 @@ export type Snapshot = {
   busy: boolean;
   localFixture: boolean;
   version: string;
+  language: Language | null;
   update: UpdateState;
   codeNotifications: { available: boolean; enabled: boolean };
   account: AccountState;
@@ -122,6 +129,7 @@ export type Snapshot = {
 };
 
 export type ApprovalRequest = {
+  language?: Language;
   id: string;
   root: string;
   tool: string;
@@ -133,6 +141,7 @@ export type ApprovalRequest = {
 
 export type DesktopApi = {
   state(): Promise<Snapshot>;
+  setLanguage(language: Language): Promise<void>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   chooseRoot(): Promise<boolean>;
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;

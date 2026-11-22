@@ -1,16 +1,17 @@
 import { useState } from "react";
+import type { Language } from "../../../../lib/language";
+import { desktopEvidenceCopy } from "../../../../locales/desktopEvidence";
 import type { RecoveryResult, RunStatus, Task } from "../contract";
 
-const guidance: Partial<Record<RunStatus, string>> = {
-  blocked: "The Code runtime paused the task. Open its recorded events to see the reported limit or approval.",
-  failed: "Open the recorded events to see the failure reported by the Code runtime.",
-  unknown: "Review the workspace and recorded API requests before retrying. The run may have had an effect.",
+const guidance: Partial<Record<RunStatus, keyof typeof desktopEvidenceCopy.en>> = {
+  blocked: "blockedGuide", failed: "failedGuide", unknown: "unknownGuide",
 };
 
-export function BlockedPanel({ task }: { task: Task }) {
+export function BlockedPanel({ task, language }: { task: Task; language: Language }) {
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<RecoveryResult | null>(null);
   const message = guidance[task.status];
+  const copy = desktopEvidenceCopy[language];
   const id = task.id;
   if (!message) return null;
 
@@ -22,14 +23,14 @@ export function BlockedPanel({ task }: { task: Task }) {
   }
 
   return <div className="notice">
-    <p>{message}</p>
+    <p>{copy[message]}</p>
     {id && task.status === "unknown" && task.canCheckRecovery && <button type="button" disabled={checking}
-      onClick={() => void check(id)}>{checking ? "Checking…" : "Check recovery"}</button>}
+      onClick={() => void check(id)}>{checking ? copy.checking : copy.checkRecovery}</button>}
     {result && <div role="status">
       {result.status === "checked" ? <>
-        <p>Review the recorded API requests and any file or command evidence above.</p>
+        <p>{copy.reviewEvidence}</p>
         {result.notes.length > 0 && <ul>{result.notes.map((note, index) => <li key={index}>{note}</li>)}</ul>}
-      </> : <p>{result.status === "locked" ? "This task is open in another Code process. Try again once it closes." : "Recovery evidence is unavailable."}</p>}
+      </> : <p>{result.status === "locked" ? copy.recoveryLocked : copy.recoveryUnavailable}</p>}
     </div>}
   </div>;
 }

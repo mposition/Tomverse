@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type Page } from "@playwright/test";
 import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { cancelWindowsDialog, expectWindowsAccessibleNames } from "./windows-accessibility";
 
 const require = createRequire(import.meta.url);
 const electronPath: string = require("electron");
@@ -308,6 +309,7 @@ setTimeout(() => process.exit(0), 35000).unref();
     await expect(deny.getByRole("heading", { name: "Code 작업 승인" })).toBeVisible();
     await expect(deny.getByRole("heading", { name: "sum.mjs · 수정" })).toBeVisible();
     await expect(deny.getByRole("button", { name: "거부", exact: true })).toBeFocused();
+    await expectWindowsAccessibleNames(application, deny, { "거부": "ControlType.Button", "한 번 허용": "ControlType.Button" });
     assert.equal(await deny.evaluate(() => typeof window.desktop), "undefined");
     await expect(deny.getByText("Correct the sum function.", { exact: true })).toBeVisible();
     assert.equal(await readFile(join(root, "sum.mjs"), "utf8"), original);
@@ -488,6 +490,26 @@ setTimeout(() => process.exit(0), 35000).unref();
     await expect(page.getByText("The reversible batch was applied.")).toBeVisible();
     assert.deepEqual(await readFile(join(root, "lines-crlf.txt")), Buffer.from("\ufeffstart\r\nedited\r\nend\r\n"));
     await assert.rejects(readFile(join(root, "undo-deleted.txt")), { code: "ENOENT" });
+    if (process.platform === "win32") {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("combobox", { name: "Language", exact: true }).selectOption("de");
+      await page.getByRole("button", { name: "Code", exact: true }).click();
+      await expect(page.getByRole("group", { name: "Modellantwort" })).toContainText("The reversible batch was applied.");
+      await page.getByText("Änderungen · 3", { exact: true }).click();
+      await page.getByRole("button", { name: "large-new.txt", exact: true }).click();
+      const undo = page.getByRole("button", { name: "Dateibearbeitung rückgängig machen", exact: true });
+      await expect(undo).toBeEnabled();
+      await expectWindowsAccessibleNames(application, page, { "Dateibearbeitung rückgängig machen": "ControlType.Button" });
+      await Promise.all([
+        cancelWindowsDialog(application, "Code-Bearbeitung rückgängig machen", "Abbrechen"),
+        undo.click(),
+      ]);
+      await expect(undo).toBeFocused();
+      assert.equal(await readFile(join(root, "large-new.txt"), "utf8"), largeDiff);
+      await page.getByRole("button", { name: "Einstellungen", exact: true }).click();
+      await page.getByRole("combobox", { name: "Sprache", exact: true }).selectOption("en");
+      await page.getByRole("button", { name: "Code", exact: true }).click();
+    }
     await page.getByText("Changes · 3", { exact: true }).click();
     await page.getByRole("button", { name: "large-new.txt", exact: true }).click();
     const fileDiff = page.getByLabel("Recorded file diff");
