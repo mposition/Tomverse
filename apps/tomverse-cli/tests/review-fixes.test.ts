@@ -19,10 +19,11 @@ import { captureOutput } from "./helpers.js";
 import { Runner, findCompactionCut } from "../src/agent.js";
 import { renderFileDiff, safeText } from "../src/display.js";
 import { canonicalDigest } from "../src/session.js";
-import { undoChange, UndoError, viewChanges } from "../src/changes.js";
+import { renderChange, undoChange, UndoError, viewChanges } from "../src/changes.js";
 import { chmodSync, renameSync, statSync, symlinkSync } from "node:fs";
 import { planCommand, runCommand, CommandError } from "../src/commands.js";
 import { renderApproval } from "../src/interactive.js";
+import { applyPlannedPatch, type ToolContext } from "../src/tools.js";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 
@@ -211,6 +212,65 @@ test("undo re-checks the real path: a parent swapped for a link out of the works
             assert.equal(readFileSync(join(outside, "sub", "f.txt"), "utf8"), "new\n", "the file outside is untouched");
         }
     ));
+
+test("a mid-patch conflict reports the applied, failed and unattempted paths separately", async () => {
+    await withGateway(() => ({ text: "done" }), async (gateway) => {
+        const root = makeRepo({ "middle.txt": "original" });
+        const path = join(root, "middle.txt");
+        const { journal } = await makeRunner(gateway, root);
+        const workspace = new Workspace(root);
+        const plan = planPatch(workspace, [
+            { path: "first.txt", action: "create", content: "written" },
+            { path: "middle.txt", action: "update", replacements: [{ old: "original", new: "model text" }] },
+            { path: "last.txt", action: "create", content: "unattempted" },
+        ]);
+        let checks = 0;
+        const ctx: ToolContext = {
+            workspace, journal, readByteLimit: 1024, commandTimeoutMs: 1000, commandEnv: [],
+            signal: () => new AbortController().signal,
+            onActivity() {}, onCommandOutput() {},
+            beforeWrite(edit) {
+                if (edit.path === "middle.txt" && ++checks === 2) writeFileSync(path, "later edit");
+            },
+        };
+        try {
+            const outcome = applyPlannedPatch(ctx, "tool", plan);
+            assert.equal(outcome.status, "partial");
+            assert.deepEqual(outcome.files.map((file) => [file.path, file.status]), [
+                ["first.txt", "applied"], ["middle.txt", "failed"], ["last.txt", "not_attempted"],
+            ]);
+            assert.equal(readFileSync(join(root, "first.txt"), "utf8"), "written");
+            assert.equal(readFileSync(path, "utf8"), "later edit");
+            assert.equal(existsSync(join(root, "last.txt")), false);
+        } finally {
+            journal.release();
+        }
+    });
+});
+
+test("the saved diff survives a same-byte file replacement but undo refuses the replacement", async () => {
+    await withGateway(
+        (body) => toolResultsSinceUser(body).length ? { text: "ok" } :
+            { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "new.txt", action: "create", content: "same bytes\n" }] } }] },
+        async (gateway) => {
+            const root = makeRepo();
+            const { runner, journal } = await makeRunner(gateway, root, { prompter: scriptedPrompter([true]) });
+            try {
+                await runner.runTask("create a test file");
+                const change = journal.state.changes[0]!;
+                const path = join(root, "new.txt");
+                renameSync(path, join(root, "earlier.txt"));
+                writeFileSync(path, "same bytes\n");
+                assert.match(renderChange(journal, change), /\+ same bytes/);
+                assert.equal(viewChanges(journal)[0]!.current, "changed_since");
+                assert.throws(() => undoChange(journal, change.changeId), UndoError);
+                assert.equal(readFileSync(path, "utf8"), "same bytes\n");
+            } finally {
+                journal.release();
+            }
+        },
+    );
+});
 test("search attributes each match by its whole path and never returns a credential file's lines", () =>
     withGateway(
         () => ({ text: "x" }),

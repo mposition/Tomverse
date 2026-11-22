@@ -49,7 +49,20 @@ export function journalStatus(state: SessionState): RunStatus {
 }
 
 export function journalChanges(state: SessionState): Change[] {
-  return state.changes.slice(-80).map((change) => ({ id: change.changeId, path: cleanText(change.path), kind: change.kind, current: change.state }));
+  const rows: Change[] = state.changes.map((change) => ({
+    id: change.changeId, path: cleanText(change.path), kind: change.kind, current: change.state,
+  }));
+  state.tools.forEach((tool, toolIndex) => {
+    if (tool.toolName !== "apply_patch" || !tool.output || typeof tool.output !== "object" ||
+        !("files" in tool.output) || !Array.isArray(tool.output.files)) return;
+    tool.output.files.forEach((file, fileIndex) => {
+      if (typeof file?.path !== "string" || typeof file?.action !== "string" ||
+          !["failed", "not_attempted"].includes(file?.status)) return;
+      if (state.changes.some((change) => change.toolCallId === tool.toolCallId && change.path === file.path)) return;
+      rows.push({ id: `result-${toolIndex}-${fileIndex}`, path: cleanText(file.path), kind: file.action, current: file.status });
+    });
+  });
+  return rows.slice(-80);
 }
 
 export function journalTransmission(state: SessionState): Transmission[] {

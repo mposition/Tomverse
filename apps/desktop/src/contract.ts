@@ -34,6 +34,8 @@ export type Model = { id: string; name: string; efforts: Array<"low" | "high"> }
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type Entry = { role: "user" | "assistant" | "event"; text: string };
 export type Change = { id: string; path: string; kind: string; current: string };
+export type ChangeInspection = { text: string | null; current: string; canUndo: boolean };
+export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
 export type Verification = { tool: string; state: string; exitCode?: number };
 export type Transmission = {
   seq: number; purpose: string; state: string; model?: string; httpStatus?: number; receipt?: string;
@@ -108,7 +110,8 @@ export type DesktopApi = {
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
   moreHistory(): Promise<void>;
-  readChange(id: string): Promise<string | null>;
+  readChange(id: string): Promise<ChangeInspection | null>;
+  undoChange(id: string): Promise<UndoChangeResult>;
   exportDiagnostics(): Promise<boolean>;
   openWeb(destination: WebDestination): Promise<void>;
   openAccountWeb(destination: AccountWebDestination): Promise<boolean>;

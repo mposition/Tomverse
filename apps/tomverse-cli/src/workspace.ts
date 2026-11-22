@@ -147,7 +147,7 @@ export class Workspace {
             throw new PathError(`${rel} can hold credentials, so the CLI does not ${purpose === "read" ? "read" : "change"} it. You can open it yourself.`);
         }
         const exists = missing.length === 0;
-        if (exists && purpose === "write" && lstatSync(absolute).isSymbolicLink()) {
+        if (purpose === "write" && (!same(lexical, absolute) || (exists && lstatSync(lexical).isSymbolicLink()))) {
             throw new PathError(`${rel} is a link; the CLI does not write through links.`);
         }
         return { absolute, relative: rel || ".", exists };

@@ -709,7 +709,7 @@ export class Runner {
                 toolName: view.toolName,
                 inputDigest: canonicalDigest(view.input),
                 binding: view.patch
-                    ? { files: view.patch.map((p) => ({ path: p.path, preimage: p.preimage })) }
+                    ? { files: view.patch.map((p) => ({ path: p.path, preimage: p.preimage, disk: p.binding })) }
                     : view.command
                       ? { cwd: view.command.cwd, program: view.command.file }
                       : {},

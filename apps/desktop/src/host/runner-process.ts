@@ -1,10 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import {
-  ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, Workspace, createSession, readProjectInstructions, renderChange, resolveEndpoint, viewChanges,
+  ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, UndoError, Workspace, canUndoChange, createSession, readProjectInstructions,
+  renderChange, resolveEndpoint, undoChange, viewChange,
   type ApprovalView, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
-import type { ApprovalRequest, Decision, StartInput, Task } from "../contract";
+import type { ApprovalRequest, ChangeInspection, Decision, StartInput, Task } from "../contract";
 import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
@@ -213,17 +214,22 @@ function isEffort(value: unknown): value is StartInput["effort"] {
   return value === "default" || value === "low" || value === "high";
 }
 
-function readRecordedChange(command: Extract<WorkerCommand, { type: "read-change" }>) {
+function readRecordedChange(command: Extract<WorkerCommand, { type: "read-change" }>): ChangeInspection | null {
   if (active) return null;
   let journal: Journal | undefined;
   try {
     journal = Journal.open(command.storage, command.sessionId);
     if (journal.state.workspace.root !== command.project.path) return null;
     assertProjectRoot(command.project);
-    const change = viewChanges(journal).find((item) => item.changeId === command.changeId);
-    if (!change || change.current !== "as_written") return null;
-    const text = cleanText(renderChange(journal, change));
-    return viewChanges(journal).some((item) => item.changeId === command.changeId && item.current === "as_written") ? text : null;
+    const change = journal.state.changes.find((item) => item.changeId === command.changeId);
+    if (!change) return null;
+    const { current } = viewChange(journal, change);
+    let text: string | null = null;
+    if (change.state === "applied" || change.state === "undone") {
+      try { text = cleanText(renderChange(journal, change)); }
+      catch { /* The saved diff may be unavailable on an older record. */ }
+    }
+    return { current, text, canUndo: journalStatus(journal.state) !== "unknown" && canUndoChange(journal, change) };
   } catch {
     return null;
   } finally {
@@ -231,9 +237,30 @@ function readRecordedChange(command: Extract<WorkerCommand, { type: "read-change
   }
 }
 
+function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change" }>): WorkerEvent {
+  const reply = { type: "change-undone", requestId: command.requestId } as const;
+  if (active) return { ...reply, result: "unavailable" };
+  let journal: Journal | undefined;
+  try {
+    journal = Journal.open(command.storage, command.sessionId);
+    if (journal.state.workspace.root !== command.project.path || journalStatus(journal.state) === "unknown") {
+      return { ...reply, result: "unavailable" };
+    }
+    assertProjectRoot(command.project);
+    undoChange(journal, command.changeId, () => assertProjectRoot(command.project), true);
+    return { ...reply, result: "undone", changes: journalChanges(journal.state) };
+  } catch (error) {
+    return { ...reply, result: error instanceof UndoError ? "conflict" : "unconfirmed" };
+  } finally {
+    journal?.release();
+  }
+}
+
 parent.on("message", ({ data }: { data: WorkerCommand }) => {
   if (data.type === "read-change") {
-    send({ type: "change-diff", requestId: data.requestId, text: readRecordedChange(data) });
+    send({ type: "change-diff", requestId: data.requestId, inspection: readRecordedChange(data) });
+  } else if (data.type === "undo-change") {
+    send(undoRecordedChange(data));
   } else if (data.type === "catalog") {
     void gatewayFor(data.connection).models().then((catalog) => {
       send({ type: "catalog", requestId: data.requestId, models: catalog.filter((model) => model.tools).map(({ id, name, reasoningEfforts }) => ({

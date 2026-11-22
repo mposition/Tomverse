@@ -16,7 +16,7 @@ export type { WorkspaceReference } from "./workspace.js";
 export { resolveEndpoint, DEFAULT_ENDPOINT } from "./config.js";
 export type { Endpoint } from "./config.js";
 export { ApprovalMemory } from "./approvals.js";
-export { viewChanges, renderChange, undoChange } from "./changes.js";
+export { viewChange, viewChanges, renderChange, undoChange, canUndoChange, UndoError } from "./changes.js";
 export { safeText, safeLine } from "./display.js";
 export type { Output } from "./display.js";
 export { planPatchCall } from "./tools.js";

@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
-  type AccountWebDestination, type ApprovalRequest, type CodeReference, type Decision, type Snapshot } from "../contract";
+  type AccountWebDestination, type ApprovalRequest, type Change, type ChangeInspection, type CodeReference,
+  type Decision, type Snapshot, type UndoChangeResult } from "../contract";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
@@ -89,7 +90,9 @@ let approvalWindow: BrowserWindow | null = null;
 let worker: Electron.UtilityProcess | null = null;
 let runId: string | null = null;
 let discardedRunId: string | null = null;
-let pendingDiff: { id: string; settle: (text: string | null) => void } | null = null;
+let pendingDiff: { id: string; settle: (inspection: ChangeInspection | null) => void } | null = null;
+let pendingUndo: { id: string; settle: (result: UndoChangeResult, changes?: Change[]) => void } | null = null;
+let confirmingUndo = false;
 let pending: ApprovalRequest | null = null;
 let closing = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -120,7 +123,7 @@ const state: Snapshot = {
   capabilities: null,
   codeKey: { stage: "missing" },
 };
-const updates = () => configureUpdates(() => state.busy || chatWriting || savingGenerated || closing, (update) => { state.update = update; broadcast(); });
+const updates = () => configureUpdates(() => state.busy || !!pendingUndo || chatWriting || savingGenerated || closing, (update) => { state.update = update; broadcast(); });
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
 const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
 const codeKeyVault = (accountId: string) => createCodeKeyVault(join(app.getPath("userData"),
@@ -231,16 +234,17 @@ function requestQuit() {
   closing = true;
   stop();
   quitTimer = setTimeout(async () => {
-    if (!state.busy || !closing) return;
+    if ((!state.busy && !pendingUndo) || !closing) return;
     const { response } = await dialog.showMessageBox({
       type: "warning", message: "Code has not confirmed it stopped.",
-      detail: "A command or external request may still be running. Check its outcome before retrying.",
+      detail: "A file operation, command, or external request may still be running. Check its outcome before retrying.",
       buttons: ["Keep waiting", "Quit without confirmation"], defaultId: 0, cancelId: 0,
     });
-    if (!state.busy || !closing) return;
+    if ((!state.busy && !pendingUndo) || !closing) return;
     if (response === 1) {
       // The saved journal remains the source of evidence for the interrupted run.
       state.busy = false;
+      pendingUndo?.settle("unconfirmed");
       app.quit();
     } else {
       closing = false;
@@ -262,7 +266,11 @@ function showApproval(request: ApprovalRequest) {
 
 function onWorkerMessage(event: WorkerEvent) {
   if (event.type === "change-diff") {
-    if (pendingDiff?.id === event.requestId) pendingDiff.settle(event.text);
+    if (pendingDiff?.id === event.requestId) pendingDiff.settle(event.inspection);
+    return;
+  }
+  if (event.type === "change-undone") {
+    if (pendingUndo?.id === event.requestId) pendingUndo.settle(event.result, event.changes);
     return;
   }
   if (event.type === "catalog") {
@@ -310,6 +318,7 @@ function bootWorker() {
     if (worker !== child) return;
     worker = null;
     pendingDiff?.settle(null);
+    pendingUndo?.settle("unconfirmed");
     pending = null;
     dismissApproval();
     state.models = [];
@@ -339,14 +348,14 @@ function requestCodeCatalog() {
 }
 
 async function chooseRoot() {
-  if (state.busy || choosing) return false;
+  if (state.busy || pendingUndo || choosing) return false;
   choosing = true;
   const owner = browserSession?.accountId;
   try {
     const chosen = fixture
       ? fixture.root
       : (await dialog.showOpenDialog(mainWindow!, { properties: ["openDirectory"] })).filePaths[0];
-    if (!chosen || state.busy || browserSession?.accountId !== owner) return false;
+    if (!chosen || state.busy || pendingUndo || browserSession?.accountId !== owner) return false;
     const project = bindProjectRoot(chosen);
     const root = project.path;
     const protectedRoot = await realpath(app.getPath("userData"));
@@ -422,7 +431,7 @@ async function chooseCodeReferences(kind: CodeReference["kind"]) {
 
 function loadHistory(id: string) {
   const home = getHistoryHome();
-  if (state.busy || !home || !state.history.some((row) => row.id === id)) return;
+  if (state.busy || pendingUndo || !home || !state.history.some((row) => row.id === id)) return;
   const saved = Journal.read(join(home, "sessions", id));
   if (saved.workspace.root !== state.root) return;
   const entries = journalEntries(saved, codeConnection()?.key);
@@ -436,24 +445,65 @@ function loadHistory(id: string) {
   broadcast();
 }
 
-function readSelectedChange(changeId: string): Promise<string | null> {
+function readSelectedChange(changeId: string): Promise<ChangeInspection | null> {
   const task = state.task;
   const storage = getHistoryHome();
   const project = projectRoot;
-  if (state.busy || !worker || !storage || !task?.id || !project || !task.changes.some((change) => change.id === changeId)) return Promise.resolve(null);
+  if (state.busy || pendingUndo || !worker || !storage || !task?.id || !project || !task.changes.some((change) => change.id === changeId)) return Promise.resolve(null);
   const taskId = task.id;
   const id = randomUUID();
   pendingDiff?.settle(null);
   return new Promise((resolve) => {
     const timer = setTimeout(() => pendingDiff?.id === id && pendingDiff.settle(null), 10_000);
-    pendingDiff = { id, settle: (text) => {
+    pendingDiff = { id, settle: (inspection) => {
       clearTimeout(timer);
       pendingDiff = null;
-      resolve(projectRoot === project && state.task?.id === taskId ? text : null);
+      resolve(projectRoot === project && state.task?.id === taskId ? inspection : null);
     } };
     try { send({ type: "read-change", requestId: id, storage, project, sessionId: taskId, changeId }); }
     catch { pendingDiff?.settle(null); }
   });
+}
+
+async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
+  const task = state.task;
+  const taskId = task?.id;
+  const storage = getHistoryHome();
+  const project = projectRoot;
+  const owner = mainWindow;
+  const session = chatSession.signal;
+  const runtime = worker;
+  const change = task?.changes.find((entry) => entry.id === changeId);
+  if (!taskId || !storage || !project || !owner || !runtime || !change || change.current !== "applied" ||
+      state.busy || pendingUndo || confirmingUndo || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
+  confirmingUndo = true;
+  try {
+    const { response } = await dialog.showMessageBox(owner, {
+      type: "warning", title: "Undo Code edit", message: "Undo this Code file edit?",
+      detail: `${change.path.replaceAll("\n", "\\n")}\nThis reverses one recorded Code edit. Command changes are outside this undo.`,
+      buttons: ["Cancel", "Undo file edit"], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (response !== 1) return "cancelled";
+    if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
+        state.busy || pendingUndo || choosing || state.update.stage === "installing" ||
+        state.task?.id !== taskId || projectRoot !== project || getHistoryHome() !== storage) return "unavailable";
+    const id = randomUUID();
+    return await new Promise<UndoChangeResult>((resolve) => {
+      pendingUndo = { id, settle: (result, changes) => {
+        pendingUndo = null;
+        if (!session.aborted && projectRoot === project && state.task?.id === taskId && changes) {
+          state.task.changes = changes;
+          broadcast();
+        }
+        resolve(result);
+        if (closing) app.quit();
+      } };
+      try { send({ type: "undo-change", requestId: id, storage, project, sessionId: taskId, changeId }); }
+      catch { pendingUndo?.settle("unavailable"); }
+    });
+  } finally {
+    confirmingUndo = false;
+  }
 }
 
 async function exportDiagnostics() {
@@ -1048,13 +1098,13 @@ function registerIpc() {
   main("desktop:choose-root", chooseRoot);
   main("desktop:choose-code-references", (value) => chooseCodeReferences(codeReferenceKind.parse(value)));
   main("desktop:remove-code-reference", (value) => { codeReferences.delete(z.uuid().parse(value)); });
-  main("desktop:new-task", () => { if (!state.busy) { state.task = null; broadcast(); } });
+  main("desktop:new-task", () => { if (!state.busy && !pendingUndo) { state.task = null; broadcast(); } });
   main("desktop:start", (value) => {
     const input = startInput.parse(value);
     const connection = codeConnection();
     const project = projectRoot;
     const storage = getHistoryHome();
-    if (!worker || !connection || !project || !storage || state.busy || signingOut || linkAttempt ||
+    if (!worker || !connection || !project || !storage || state.busy || pendingUndo || signingOut || linkAttempt ||
         state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
       throw new Error("Choose an available project and Code connection first.");
     }
@@ -1078,6 +1128,7 @@ function registerIpc() {
   main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
   main("desktop:more-history", () => { refreshHistory(true); broadcast(); });
   main("desktop:read-change", (id) => readSelectedChange(z.string().min(1).max(128).parse(id)));
+  main("desktop:undo-change", (id) => undoSelectedChange(z.string().min(1).max(128).parse(id)));
   main("desktop:export-diagnostics", exportDiagnostics);
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));
   main("desktop:account-web", (destination) => openAccountWeb(accountWebDestination.parse(destination)));
@@ -1190,7 +1241,7 @@ function createMainWindow() {
     void recoverWorkspace(true);
   });
   window.on("close", (event) => {
-    if (state.busy) {
+    if (state.busy || pendingUndo) {
       event.preventDefault();
       requestQuit();
     }
@@ -1213,7 +1264,7 @@ else {
     mainWindow.focus();
   });
   app.on("before-quit", (event) => {
-    if (state.busy) {
+    if (state.busy || pendingUndo) {
       event.preventDefault();
       requestQuit();
     }

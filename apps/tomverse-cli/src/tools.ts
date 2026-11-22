@@ -1,11 +1,12 @@
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { readProcess } from "./readprocess.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { commandEnv, planCommand, runCommand, CommandError, type CommandPlan } from "./commands.js";
-import { currentDigest, planPatch, PatchError, removeFile, writeFileReplacing, type PatchEdit, type PlannedEdit } from "./patch.js";
+import { assertBoundFile, currentDigest, pathIdentity, planPatch, PatchError, removeFile, writeFileReplacing, type PatchEdit, type PlannedEdit } from "./patch.js";
 import { canonicalDigest, JournalError, sha256, type Journal } from "./session.js";
 import { PathError, type Workspace } from "./workspace.js";
 
@@ -262,7 +263,7 @@ const searchTool = async (ctx: ToolContext, input: { pattern: string; path?: str
 };
 
 export const applyPlannedPatch = (ctx: ToolContext, toolCallId: string, planned: PlannedEdit[]) => {
-    const results: Array<{ path: string; action: string; status: "applied" | "failed" | "not_attempted"; error?: string }> = [];
+    const results: Array<{ path: string; action: string; status: "applied" | "failed" | "not_attempted" | "unconfirmed"; error?: string }> = [];
     let failed = false;
     for (const edit of planned) {
         if (failed) {
@@ -270,30 +271,40 @@ export const applyPlannedPatch = (ctx: ToolContext, toolCallId: string, planned:
             continue;
         }
         const changeId = `c${ctx.journal.state.changes.length + 1}-${randomBytes(3).toString("hex")}`;
-        try {
+        let wrote = false;
+        const guard = () => {
             ctx.assertAllowed?.();
             ctx.signal().throwIfAborted();
+            assertBoundFile(ctx.workspace, edit.path, edit.absolute, edit.binding, edit.preimage);
+        };
+        try {
             ctx.beforeWrite?.(edit, toolCallId);
-            // Last look before the write: the path still resolves to the same place...
-            if (ctx.workspace.resolve(edit.path, "write").absolute !== edit.absolute) throw new PatchError(`${edit.path} resolves somewhere else now; it was not written.`);
-            // ...and the file must still be what was approved.
-            if (currentDigest(edit.absolute) !== edit.preimage) throw new PatchError(`${edit.path} changed after it was approved; it was not written.`);
-            const backup = edit.preimage ? ctx.journal.saveBackup(changeId, readFileSync(edit.absolute)) : null;
+            guard();
+            const before = edit.preimage ? readFileSync(edit.absolute) : null;
+            if (before && sha256(before) !== edit.preimage) throw new PatchError(`${edit.path} changed while its backup was being read.`);
             ctx.journal.state.changes.push({
                 changeId,
                 toolCallId,
                 path: edit.path,
                 kind: edit.action,
-                preimage: { sha256: edit.preimage, backup, ...(edit.preimage ? { mode: statSync(edit.absolute).mode & 0o7777 } : {}) },
-                postimage: { sha256: edit.postimage },
+                preimage: { sha256: edit.preimage, backup: before ? ctx.journal.saveBackup(changeId, before) : null,
+                    identity: edit.binding.file, ...(before ? { mode: statSync(edit.absolute).mode & 0o7777 } : {}) },
+                postimage: { sha256: edit.postimage, backup: edit.afterBytes ? ctx.journal.saveBackup(changeId, edit.afterBytes, "post") : null },
                 state: "writing",
             });
             ctx.journal.commit();
             ctx.beforeWrite?.(edit, toolCallId);
-            if (edit.action === "delete") removeFile(edit.absolute);
-            else writeFileReplacing(edit.absolute, edit.afterBytes!);
+            if (edit.action === "delete") {
+                guard();
+                removeFile(edit.absolute);
+            } else {
+                writeFileReplacing(edit.absolute, edit.afterBytes!, undefined, guard, edit.action === "create");
+            }
+            wrote = true;
             const record = ctx.journal.state.changes.find((c) => c.changeId === changeId)!;
-            record.state = currentDigest(edit.absolute) === edit.postimage ? "applied" : "failed";
+            record.directory = pathIdentity(dirname(edit.absolute), "directory") ?? undefined;
+            record.postimage.identity = pathIdentity(edit.absolute, "file");
+            record.state = currentDigest(edit.absolute) === edit.postimage ? "applied" : "writing";
             record.appliedAt = new Date().toISOString();
             ctx.journal.commit();
             if (record.state !== "applied") throw new PatchError(`${edit.path} does not hold the written content afterwards.`);
@@ -302,7 +313,7 @@ export const applyPlannedPatch = (ctx: ToolContext, toolCallId: string, planned:
             failed = true;
             const record = ctx.journal.state.changes.find((c) => c.changeId === changeId);
             if (record && record.state === "writing") {
-                record.state = currentDigest(edit.absolute) === edit.postimage ? "applied" : "failed";
+                record.state = wrote ? "writing" : "failed";
                 try {
                     ctx.journal.commit();
                 } catch {
@@ -310,14 +321,15 @@ export const applyPlannedPatch = (ctx: ToolContext, toolCallId: string, planned:
                 }
             }
             if (error instanceof JournalError) throw error;
-            results.push({ path: edit.path, action: edit.action, status: record?.state === "applied" ? "applied" : "failed", error: (error as Error).message });
+            const status = record?.state === "applied" ? "applied" : wrote ? "unconfirmed" : "failed";
+            results.push({ path: edit.path, action: edit.action, status, error: (error as Error).message });
         }
     }
     const applied = results.filter((r) => r.status === "applied").length;
     return {
         status: failed ? (applied ? "partial" : "error") : "ok",
         files: results,
-        note: failed ? "Not every file was written. Files are written one by one; the ones marked applied are changed, the rest are not." : undefined,
+        note: failed ? "Files are changed one at a time. Check the outcome of every file, especially any marked unconfirmed, before retrying." : undefined,
     };
 };
 
@@ -384,7 +396,13 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                 return toolError(error);
             }
             const bound = decision.approval.binding.files ?? [];
-            const drift = planned.filter((p) => bound.find((b) => b.path === p.path)?.preimage !== p.preimage || !bound.some((b) => b.path === p.path));
+            const drift = planned.filter((p) => {
+                const approved = bound.find((b) => b.path === p.path);
+                return !approved || approved.preimage !== p.preimage || (approved.disk && (
+                    approved.disk.file !== p.binding.file || approved.disk.folder !== p.binding.folder ||
+                    approved.disk.directory !== p.binding.directory
+                ));
+            });
             if (drift.length || bound.length !== planned.length) {
                 return { status: "error", error: `Changed since it was approved, so nothing was written: ${drift.map((d) => d.path).join(", ") || "file set"}. Read the files again and propose a new patch.` };
             }

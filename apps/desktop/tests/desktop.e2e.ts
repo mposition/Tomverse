@@ -32,11 +32,16 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
   await mkdir(profile);
   await mkdir(join(root, "fixtures"));
   const original = "export function sum(a, b) { return a - b; }\n";
+  const crlfSource = Buffer.from("\ufeffstart\r\noriginal\r\nend\r\n");
+  const deletedSource = Buffer.from("visible\u202etext\r\n");
+  const largeDiff = Array.from({ length: 810 }, (_, index) => `line ${index + 1}\n`).join("") + "Visible final line.\n";
   await writeFile(join(root, "sum.mjs"), original);
   await writeFile(join(root, "fixtures", "marker.txt"), "Read this only when needed.");
   await writeFile(join(root, ".env"), "PRIVATE_FIXTURE=guarded");
   await writeFile(join(root, "delete-one.txt"), "Keep this file.");
   await writeFile(join(root, "delete-two.txt"), "Disposable test file.");
+  await writeFile(join(root, "lines-crlf.txt"), crlfSource);
+  await writeFile(join(root, "undo-deleted.txt"), deletedSource);
   const outsidePath = join(tmp, "outside.txt");
   await writeFile(outsidePath, "Outside the project.");
   await writeFile(join(root, "check.mjs"), 'import assert from "node:assert/strict";\nimport { sum } from "./sum.mjs";\nassert.equal(sum(2, 3), 5);\n');
@@ -62,6 +67,14 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
       }
       if (conversation.includes("Stop if the project changes during approval")) {
         return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "swapped.txt", action: "create", content: "Unreachable change." }] } }] };
+      }
+      if (conversation.includes("Apply the reversible file batch")) {
+        return toolMessages.length ? { text: "The reversible batch was applied." } :
+          { toolCalls: [{ name: "apply_patch", args: { edits: [
+            { path: "large-new.txt", action: "create", content: largeDiff },
+            { path: "lines-crlf.txt", action: "update", replacements: [{ old: "original", new: "edited" }] },
+            { path: "undo-deleted.txt", action: "delete" },
+          ] } }] };
       }
       if (conversation.includes("Inspect the project")) {
         if (!toolMessages.length) return { toolCalls: [{ name: "list_files", args: { path: "fixtures" } }] };
@@ -241,7 +254,9 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     await writeFile(join(root, "sum.mjs"), "export const userEdit = true;\n");
     await page.getByText("Changes · 1", { exact: true }).click();
     await page.getByRole("button", { name: "sum.mjs", exact: true }).click();
-    await expect(page.getByText(/The recorded change is unavailable/)).toBeVisible();
+    await expect(page.getByText(/File changed since this edit/)).toBeVisible();
+    await expect(page.getByLabel("Recorded file diff")).toContainText("a + b");
+    await expect(page.getByRole("button", { name: "Undo file edit" })).toHaveCount(0);
     await page.getByRole("button", { name: "Use light theme" }).click();
     assert.equal(await page.locator(".rail").evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(10, 16, 32)");
     await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(870, 500));
@@ -253,6 +268,64 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
 
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await page.getByLabel("Code mode").selectOption("agent");
+    await composer.fill("Apply the reversible file batch");
+    await expect(send).toBeEnabled();
+    const [batchApproval] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send.click()]);
+    await expect(batchApproval.getByRole("heading", { name: "undo-deleted.txt · delete" })).toBeVisible();
+    await answer(batchApproval, "Allow once");
+    await expect(page.getByText("The reversible batch was applied.")).toBeVisible();
+    assert.deepEqual(await readFile(join(root, "lines-crlf.txt")), Buffer.from("\ufeffstart\r\nedited\r\nend\r\n"));
+    await assert.rejects(readFile(join(root, "undo-deleted.txt")), { code: "ENOENT" });
+    await page.getByText("Changes · 3", { exact: true }).click();
+    await page.getByRole("button", { name: "large-new.txt", exact: true }).click();
+    const fileDiff = page.getByLabel("Recorded file diff");
+    const undoEdit = page.getByRole("button", { name: "Undo file edit", exact: true });
+    await expect(fileDiff).toBeVisible();
+    await expect(fileDiff).not.toContainText("Visible final line.");
+    await page.getByRole("button", { name: /Show all lines/ }).click();
+    await expect(fileDiff).toContainText("Visible final line.");
+    await application.evaluate(({ dialog }) => {
+      let attempts = 0;
+      dialog.showMessageBox = async () => ({ response: attempts++ === 0 ? 0 : 1, checkboxChecked: false });
+    });
+    await undoEdit.click();
+    await expect(undoEdit).toBeEnabled();
+    assert.equal(await readFile(join(root, "large-new.txt"), "utf8"), largeDiff);
+    await undoEdit.click();
+    await expect(page.getByText("File edit undone.", { exact: true })).toBeVisible();
+    await assert.rejects(readFile(join(root, "large-new.txt")), { code: "ENOENT" });
+    await expect(fileDiff).toBeVisible();
+    await application.evaluate(({ dialog }, path) => {
+      dialog.showMessageBox = async () => {
+        process.getBuiltinModule("node:fs")!.writeFileSync(path, "Another editor saved this file.");
+        return { response: 1, checkboxChecked: false };
+      };
+    }, join(root, "lines-crlf.txt"));
+    await page.getByRole("button", { name: "lines-crlf.txt", exact: true }).click();
+    await undoEdit.click();
+    await expect(page.getByText(/The file changed before undo/)).toBeVisible();
+    assert.equal(await readFile(join(root, "lines-crlf.txt"), "utf8"), "Another editor saved this file.");
+    await writeFile(join(root, "lines-crlf.txt"), Buffer.from("\ufeffstart\r\nedited\r\nend\r\n"));
+    await application.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    await page.getByRole("button", { name: "lines-crlf.txt", exact: true }).click();
+    await undoEdit.click();
+    await expect(page.getByText("File edit undone.", { exact: true })).toBeVisible();
+    assert.deepEqual(await readFile(join(root, "lines-crlf.txt")), crlfSource);
+    await page.getByRole("button", { name: "undo-deleted.txt", exact: true }).click();
+    await expect(fileDiff).toContainText("\\u{202e}");
+    await undoEdit.click();
+    await expect(page.getByText("File edit undone.", { exact: true })).toBeVisible();
+    assert.deepEqual(await readFile(join(root, "undo-deleted.txt")), deletedSource);
+    await page.getByRole("button", { name: "Inspect the project", exact: true }).click();
+    await expect(page.getByText(htmlAnswer, { exact: true })).toBeVisible();
+    await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Apply the reversible file batch" }).click();
+    await page.getByText("Changes · 3", { exact: true }).click();
+    await page.getByRole("button", { name: "undo-deleted.txt", exact: true }).click();
+    await expect(fileDiff).toContainText("\\u{202e}");
+    await expect(undoEdit).toHaveCount(0);
+
     await composer.fill("Refuse hidden credential");
     await send.click();
     await expect(page.getByText("The protected edit was declined.", { exact: true })).toBeVisible();

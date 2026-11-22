@@ -75,7 +75,7 @@ export type ApprovalRecord = {
     toolName: string;
     inputDigest: string;
     /** What the decision was bound to, checked again right before execution. */
-    binding: { files?: Array<{ path: string; preimage: string | null }>; cwd?: string; program?: string };
+    binding: { files?: Array<{ path: string; preimage: string | null; disk?: import("./patch.js").FileBinding }>; cwd?: string; program?: string };
     decision: "approved" | "denied";
     /** Approved without asking, by an earlier "always" answer in the same process. */
     by?: "remembered_answer";
@@ -102,8 +102,9 @@ export type ChangeRecord = {
     path: string;
     kind: "create" | "update" | "delete";
     /** mode: the permission bits before the change (POSIX), restored by undo. */
-    preimage: { sha256: string | null; backup: string | null; mode?: number };
-    postimage: { sha256: string | null };
+    preimage: { sha256: string | null; backup: string | null; mode?: number; identity?: string | null };
+    postimage: { sha256: string | null; backup?: string | null; identity?: string | null };
+    directory?: string;
     state: "writing" | "applied" | "failed" | "undone";
     appliedAt?: string;
     undoneAt?: string;
@@ -359,9 +360,9 @@ export class Journal {
     /** --no-persist keeps backups in memory: undo works until the process exits. */
     private readonly memoryBackups = new Map<string, Buffer>();
 
-    saveBackup(changeId: string, bytes: Buffer) {
+    saveBackup(changeId: string, bytes: Buffer, image: "pre" | "post" = "pre") {
         if (this.broken) throw this.broken;
-        const name = `${changeId}.pre`;
+        const name = `${changeId}.${image}`;
         if (!this.dir) {
             this.memoryBackups.set(name, Buffer.from(bytes));
             return name;
@@ -375,6 +376,7 @@ export class Journal {
     }
 
     readBackup(name: string) {
+        if (!/^[A-Za-z0-9_-]+\.(pre|post)$/.test(name)) throw new JournalError("Invalid recorded file snapshot.");
         if (!this.dir) return this.memoryBackups.get(name) ?? null;
         return readFileSync(join(this.dir, "backups", name));
     }
