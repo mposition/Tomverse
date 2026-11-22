@@ -23,7 +23,7 @@
     "test:external-api-db": "node --conditions=react-server --experimental-test-module-mocks --no-warnings=ExperimentalWarning --import tsx --test --test-concurrency=1 tests/integration/external-api.db.test.mjs tests/integration/external-api-native.db.test.mjs",
     "desktop:typecheck": "npm --workspace @tomverse/desktop run typecheck",
     "desktop:build": "npm --workspace @tomverse/desktop run build",
-    "desktop:pack:verify": "npm --workspace @tomverse/desktop run pack:verify",
+    "desktop:pack:verify": "npm --workspace @tomverse/desktop run pack:verify --",
     "desktop:package": "npm --workspace @tomverse/desktop run package --",
     "desktop:package:msix": "npm --workspace @tomverse/desktop run package:msix --",
     "desktop:package:native": "npm --workspace @tomverse/desktop run package:native --",
