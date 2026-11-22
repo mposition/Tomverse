@@ -3,7 +3,7 @@ import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatPageInput, ChatRenameInput, ChatSourceInput, ChatStarter,
   ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult, SaveArtifactInput,
 } from "./chat-contract";
-import type { ImageBytes, ImageCapability, ImageGroup, ImageHistory, ImageReceipt, ImageRequest } from "./images-contract";
+import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, ImageHistory, ImageRequest } from "./images-contract";
 import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contract";
 import type { WorkspaceReference } from "../../tomverse-cli/src/runtime";
 import type { Language } from "../../../lib/language";
@@ -186,7 +186,7 @@ export type DesktopApi = {
   imageConversations(): Promise<ChatHistoryRow[]>;
   imageHistory(id: string): Promise<ImageHistory>;
   imageGroup(id: string): Promise<ImageGroup>;
-  generateImages(input: ImageRequest): Promise<ImageReceipt>;
+  generateImages(input: ImageRequest): Promise<ImageGenerationResult>;
   previewImage(id: string): Promise<ImageBytes>;
   saveImage(input: { id: string; modelId: string }): Promise<boolean>;
   saveArtifact(input: SaveArtifactInput): Promise<boolean>;

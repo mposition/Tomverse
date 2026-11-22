@@ -8,7 +8,7 @@ import type { ImageCapability, ImageGeneration, ImageRequest } from "../images-c
 const activeImage = (image: ImageGeneration) => ["pending", "processing", "settling"].includes(image.status);
 const sizeLabels = { "1024x1024": "square", "1536x1024": "landscape", "1024x1536": "portrait" } as const;
 const qualityLabels = { low: "draft", medium: "standard", high: "final" } as const;
-type ImageNotice = "historyFailed" | "loadFailed" | "unconfirmed";
+type ImageNotice = "historyFailed" | "loadFailed" | "unconfirmed" | "priceChanged";
 type ResultNotice = "previewFailed" | "saved" | "saveFailed";
 
 export function useImageWorkspace(active: boolean, language: Language) {
@@ -88,21 +88,28 @@ export function useImageWorkspace(active: boolean, language: Language) {
   async function generate(selection: Omit<ImageRequest, "prompt" | "idempotencyKey" | "conversationId">) {
     if (sending || !prompt.trim()) return;
     const request = ++operation.current;
-    const payload = { ...selection, prompt, conversationId: selected };
+    const { pricing, ...options } = selection;
+    const payload = { ...options, prompt, conversationId: selected };
+    // A new quote for the same image must keep its key to reconcile an earlier request.
     const signature = JSON.stringify(payload);
     const idempotencyKey = lastRequest.current?.signature === signature ? lastRequest.current.id : crypto.randomUUID();
     lastRequest.current = { signature, id: idempotencyKey };
     setSending(true);
     setNotice(null);
     try {
-      const receipt = await window.desktop.generateImages({ ...payload, idempotencyKey });
+      const result = await window.desktop.generateImages({ ...payload, pricing, idempotencyKey });
       if (operation.current !== request) return;
+      if (result.status === "price-changed") {
+        setNotice("priceChanged");
+        return;
+      }
+      const { receipt } = result;
       setSelected(receipt.conversationId);
       lastRequest.current = null;
       setPrompt("");
       setRefresh((value) => value + 1);
-      const result = await window.desktop.imageHistory(receipt.conversationId);
-      if (operation.current === request) setImages(result.generations);
+      const history = await window.desktop.imageHistory(receipt.conversationId);
+      if (operation.current === request) setImages(history.generations);
     } catch {
       if (operation.current === request) {
         setNotice("unconfirmed");

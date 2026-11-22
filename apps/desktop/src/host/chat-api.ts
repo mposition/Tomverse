@@ -14,7 +14,7 @@ import { askReviewRoute } from "../../../../lib/reviewRoutingClient";
 import { detectImageMimeType } from "../../../../lib/imageDimensions";
 import { IMAGE_ORIGINAL_MAX_READ_BYTES } from "../../../../lib/imageGenerationStateCore";
 import { artifactContentDisposition, artifactDownloadPath, requireArtifactFormat } from "../../../../lib/generatedArtifactCore";
-import { imageGroup, imageHistory, imageReceipt, type ImageRequest } from "../images-contract";
+import { imageGroup, imageHistory, imageReceipt, type ImageGenerationResult, type ImageRequest } from "../images-contract";
 import { formatByMediaType, resolveChatAttachmentFormat } from "../../../../lib/chatAttachmentFormats";
 import { attachmentUpload, type AttachmentBytesInput, type AttachmentUpload } from "../attachment-contract";
 import {
@@ -43,7 +43,7 @@ type StreamSelection = Pick<ChatTurnInput, "modelId" | "selectionMode" | "effort
   admission?: { admissionToken: string; contextBundle?: string | null };
 };
 class DesktopApiError extends Error {
-  constructor(readonly status: number) { super("Tomverse refused the Desktop request."); }
+  constructor(readonly status: number, readonly code?: "IMAGE_PRICE_CHANGED") { super("Tomverse refused the Desktop request."); }
 }
 
 async function readBinaryBody(response: Response, size: number) {
@@ -87,6 +87,10 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
   } = {}): Promise<T> {
     const response = await send(path, method, body, { ...options, signal: AbortSignal.any([turnSignal(options.turn), AbortSignal.timeout(15_000)]) });
     if (response.ok) return schema.parse(await response.json());
+    if (response.status === 409 && method === "POST" && path === DESKTOP_IMAGE_GENERATIONS) {
+      const detail = z.object({ code: z.literal("IMAGE_PRICE_CHANGED") }).safeParse(await response.json().catch(() => null));
+      throw new DesktopApiError(response.status, detail.success ? detail.data.code : undefined);
+    }
     await response.body?.cancel().catch(() => {});
     if (response.status === 401) throw new DesktopSessionRefused();
     throw new DesktopApiError(response.status);
@@ -114,16 +118,23 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
     async imageGroup(id: string) {
       return request("/api/images/groups/" + encodeURIComponent(id), imageGroup);
     },
-    async generateImages(input: ImageRequest) {
+    async generateImages(input: ImageRequest): Promise<ImageGenerationResult> {
       try {
-        return await request(DESKTOP_IMAGE_GENERATIONS, imageReceipt, "POST", {
+        const receipt = await request(DESKTOP_IMAGE_GENERATIONS, imageReceipt, "POST", {
           prompt: input.prompt, size: input.size, quality: input.quality,
           idempotencyKey: input.idempotencyKey, conversationId: input.conversationId,
           modelIds: input.models, expectedPricingVersions: input.pricing,
         });
+        return { status: "accepted", receipt };
       } catch (error) {
-        if (error instanceof DesktopSessionRefused || (error instanceof DesktopApiError && error.status < 500)) throw error;
-        return request(DESKTOP_IMAGE_GENERATIONS + "?requestKey=" + encodeURIComponent(input.idempotencyKey), imageReceipt);
+        const priceChanged = error instanceof DesktopApiError && error.code === "IMAGE_PRICE_CHANGED";
+        if (error instanceof DesktopSessionRefused || (error instanceof DesktopApiError && error.status < 500 && !priceChanged)) throw error;
+        const receipt = await request(DESKTOP_IMAGE_GENERATIONS + "?requestKey=" + encodeURIComponent(input.idempotencyKey), imageReceipt)
+          .catch((recoveryError) => {
+            if (priceChanged && recoveryError instanceof DesktopApiError && recoveryError.status === 404) return null;
+            throw recoveryError;
+          });
+        return receipt ? { status: "accepted", receipt } : { status: "price-changed" };
       }
     },
     async imageBytes(id: string, preview: boolean) {

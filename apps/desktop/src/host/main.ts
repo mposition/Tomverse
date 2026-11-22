@@ -840,6 +840,13 @@ function scheduleSessionCheck(delay: number) {
   sessionExpiry = setTimeout(() => void checkBrowserSession(), delay);
 }
 
+async function refreshDesktopCapabilities(session: StoredDesktopSession, { keepCurrentOnFailure = false } = {}) {
+  const capabilities = await readDesktopCapabilities(session.accessToken, AbortSignal.timeout(5_000), accountOrigin).catch(() => null);
+  if (browserSession !== session || signingOut || closing || (keepCurrentOnFailure && !capabilities)) return;
+  state.capabilities = capabilities;
+  broadcast();
+}
+
 function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession, storage: StorageMode) {
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
   browserSession = saved;
@@ -847,11 +854,7 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
     draftNamespace: createHash("sha256").update(saved.accountId).digest("hex") };
   if (!linkedCode && !fixture) void restoreCodeKey(saved);
   else if (fixture && !catalogRequest) requestCodeCatalog();
-  void readDesktopCapabilities(saved.accessToken, AbortSignal.timeout(5_000), accountOrigin).catch(() => null).then((result) => {
-    if (browserSession !== saved || signingOut) return;
-    state.capabilities = result;
-    broadcast();
-  });
+  void refreshDesktopCapabilities(saved);
   scheduleSessionCheck(Math.max(0, Math.min(15_000, saved.expiresAt - Date.now() - 30_000)));
 }
 
@@ -1534,15 +1537,23 @@ function registerIpc() {
   main("image:conversations", () => withChatAccount((api) => api.imageConversations()));
   main("image:history", (value) => withChatAccount((api) => api.imageHistory(chatId.parse(value))));
   main("image:group", (value) => withChatAccount((api) => api.imageGroup(chatId.parse(value))));
-  main("image:generate", (value) => {
+  main("image:generate", async (value) => {
     const input = imageRequest.parse(value);
+    const owner = browserSession;
     const capability = state.capabilities?.images;
-    if (!capability || input.models.length > capability.maxModels || input.models.some((id) => {
-      const model = capability.models.find((item) => item.id === id);
-      return !model || input.pricing[id] !== model.pricingVersion ||
-        !model.prices.some(({ size, quality }) => size === input.size && quality === input.quality);
-    })) throw new Error("Tomverse could not confirm the quoted image models and prices.");
-    return withChatAccount((api) => api.generateImages(input), "images");
+    const models = capability?.models.filter(({ id }) => input.models.includes(id)) ?? [];
+    if (!capability || input.models.length > capability.maxModels || models.length !== input.models.length ||
+        models.some(({ prices }) => !prices.some(({ size, quality }) => size === input.size && quality === input.quality))) {
+      throw new Error("Tomverse could not confirm the quoted image models and prices.");
+    }
+    if (models.some(({ id, pricingVersion }) => input.pricing[id] !== pricingVersion)) {
+      return { status: "price-changed" as const };
+    }
+    const result = await withChatAccount((api) => api.generateImages(input), "images");
+    if (result.status === "price-changed" && owner && browserSession === owner) {
+      await refreshDesktopCapabilities(owner, { keepCurrentOnFailure: true });
+    }
+    return result;
   });
   main("image:preview", (value) => withChatAccount((api) => api.imageBytes(chatId.parse(value), true)));
   main("image:save", (value) => {

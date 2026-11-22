@@ -36,6 +36,7 @@ export const imageGroup = imageHistory.extend({
 export type ImageCapability = z.infer<typeof imageCapability>;
 export type ImageRequest = z.infer<typeof imageRequest>;
 export type ImageReceipt = z.infer<typeof imageReceipt>;
+export type ImageGenerationResult = { status: "accepted"; receipt: ImageReceipt } | { status: "price-changed" };
 export type ImageHistory = z.infer<typeof imageHistory>;
 export type ImageGroup = z.infer<typeof imageGroup>;
 export type ImageGeneration = z.infer<typeof imageGeneration>;

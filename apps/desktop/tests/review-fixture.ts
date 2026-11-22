@@ -46,6 +46,7 @@ export async function verifyReviewAndImages(application: ElectronApplication, de
         reviewDispatches: ReviewDispatch[]; reviewFinish: Array<() => void>;
         reviewPreflights: string[][]; imagePosts: number; receiptReads: number;
         generatedImage?: { idempotencyKey: string; modelIds: string[]; expectedPricingVersions: Record<string, string> };
+        firstImageRequestKey?: string;
       };
       const realFetch = globalThis.fetch;
       host.reviewDispatches = [];
@@ -56,6 +57,18 @@ export async function verifyReviewAndImages(application: ElectronApplication, de
       dialog.showSaveDialog = async () => ({ canceled: false, filePath: config.imageFile });
       globalThis.fetch = async (target, init) => {
         const url = String(target);
+        if (host.imagePosts && url === config.origin + "/api/products/chat/capabilities") {
+          const response = await realFetch(target, init);
+          if (!response.ok) return response;
+          const capabilities = await response.json();
+          return Response.json({
+            ...capabilities,
+            desktopImages: {
+              ...capabilities.desktopImages,
+              models: [{ ...config.imageModel, pricingVersion: "v2", prices: [{ ...config.imageModel.prices[0], credits: 3 }] }],
+            },
+          });
+        }
         if (url === config.origin + "/api/chat/preflight" && init?.method === "POST") {
           const body = JSON.parse(String(init.body));
           host.reviewPreflights.push(body.modelIds);
@@ -79,10 +92,15 @@ export async function verifyReviewAndImages(application: ElectronApplication, de
         if (url === config.origin + "/api/images/generations" && init?.method === "POST") {
           host.generatedImage = JSON.parse(String(init.body));
           host.imagePosts++;
+          if (host.imagePosts === 1) {
+            host.firstImageRequestKey = host.generatedImage!.idempotencyKey;
+            return Response.json({ code: "IMAGE_PRICE_CHANGED" }, { status: 409 });
+          }
           throw new TypeError("Fixture lost the image request response");
         }
         if (host.generatedImage && url === config.origin + "/api/images/generations?requestKey=" + host.generatedImage.idempotencyKey) {
           host.receiptReads++;
+          if (host.imagePosts === 1) return Response.json({ code: "IMAGE_REQUEST_NOT_FOUND" }, { status: 404 });
           return Response.json({ conversationId: config.image.conversationId, groupId: config.image.groupId });
         }
         if (url === config.origin + `/api/conversations/${config.image.conversationId}/generations`) {
@@ -100,7 +118,7 @@ export async function verifyReviewAndImages(application: ElectronApplication, de
         }
         return realFetch(target, init);
       };
-    }, { origin: context.origin, imageFile, image: fixtureImage, pixel });
+    }, { origin: context.origin, imageFile, image: fixtureImage, imageModel: imageFixture, pixel });
 
     await desktop.getByRole("button", { name: "Review", exact: true }).click();
     await desktop.getByLabel("Review mode and models").click();
@@ -154,18 +172,28 @@ export async function verifyReviewAndImages(application: ElectronApplication, de
     await expect(desktop.getByRole("checkbox", { name: "Fixture Image · 2 credits" })).toBeChecked();
     await desktop.getByLabel("Image model picker").click();
     await desktop.getByRole("button", { name: "Generate · 2 credits" }).click();
-    const generated = await application.evaluate(() =>
-      (globalThis as typeof globalThis & { generatedImage?: { modelIds: string[]; expectedPricingVersions: Record<string, string> } }).generatedImage);
-    assert.deepEqual(generated?.modelIds, [imageFixture.id]);
-    assert.deepEqual(generated?.expectedPricingVersions, { [imageFixture.id]: "v1" });
+    await expect(desktop.getByText("The image price changed. Review the current quote before generating.")).toBeVisible();
+    await expect(desktop.getByRole("textbox", { name: "Image description" })).toHaveValue(imagePrompt);
+    assert.equal(await application.evaluate(() => (globalThis as typeof globalThis & { imagePosts: number }).imagePosts), 1);
+    await desktop.getByRole("button", { name: "Generate · 3 credits" }).click();
     await expect(desktop.getByRole("img", { name: imagePrompt })).toBeVisible({ timeout: 15_000 });
+    const generated = await application.evaluate(() => {
+      const host = globalThis as typeof globalThis & {
+        firstImageRequestKey: string;
+        generatedImage: { idempotencyKey: string; modelIds: string[]; expectedPricingVersions: Record<string, string> };
+      };
+      return { firstKey: host.firstImageRequestKey, ...host.generatedImage };
+    });
+    assert.deepEqual(generated.modelIds, [imageFixture.id]);
+    assert.deepEqual(generated.expectedPricingVersions, { [imageFixture.id]: "v2" });
+    assert.equal(generated.idempotencyKey, generated.firstKey);
     await desktop.getByRole("button", { name: "Save image" }).click();
     await expect(desktop.getByText("Image saved.")).toBeVisible();
     assert.deepEqual(await readFile(imageFile), Buffer.from(pixel, "base64"));
     assert.deepEqual(await application.evaluate(() => {
       const host = globalThis as typeof globalThis & { imagePosts: number; receiptReads: number };
       return [host.imagePosts, host.receiptReads];
-    }), [1, 1]);
+    }), [2, 2]);
     await desktop.getByRole("button", { name: "Save image" }).click();
     await expect(desktop.getByText("Could not save the image. Choose a new file name and try again.")).toBeVisible();
     assert.deepEqual(await readFile(imageFile), Buffer.from(pixel, "base64"));

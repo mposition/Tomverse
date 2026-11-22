@@ -110,8 +110,8 @@ test("Code shows only its task receipts and preserves Smart Adaptive pin and app
     const setNotifications = async (enabled: boolean) => {
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       const checkbox = page.getByRole("checkbox", { name: "Notify me when Code tasks finish" });
-      if (enabled) await expect(checkbox).not.toBeChecked();
-      await checkbox.setChecked(enabled);
+      await expect(checkbox).toBeChecked({ checked: !enabled });
+      await checkbox.click();
       await expect(checkbox).toBeChecked({ checked: enabled });
       assert.equal(await readFile(join(profile, "code-notifications.txt"), "utf8"), enabled ? "enabled" : "disabled");
       await page.getByRole("button", { name: "Code", exact: true }).click();
