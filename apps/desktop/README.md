@@ -1,0 +1,31 @@
+# Tomverse Desktop
+
+This workspace contains the Electron main process, a sandboxed preload and local Vite renderer, and a separate Code runtime process that bundles the existing Tomverse CLI headless entry. The approval window is owned by the main process. The renderer receives app capabilities through named IPC methods.
+
+The default build starts with no signed-in Desktop account. Chat, Review, Plugins and the account surface open the existing Tomverse web app. The local-only integration fixture starts a temporary fake HTTP server and fresh application profile. It exercises the real Code runtime and is excluded from packaged builds.
+
+## Run on your development machine
+
+From the repository root, with the workspace dependencies and Electron binary installed:
+
+```sh
+npm run desktop:build
+npm run desktop:start
+npm run desktop:typecheck
+npm run desktop:test:e2e
+```
+
+The packaged smoke test is read-only against the package. It starts the packaged executable with a temporary profile and checks the renderer, title, brand asset, default update state, and fixture exclusion.
+
+```sh
+npm run desktop:package -- --platform=win32 --arch=x64
+npm run desktop:pack:verify
+```
+
+The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles go to `dist/package` under this workspace. Packaging on macOS is required for Apple signing. This workspace currently produces unsigned bundles. An MSIX installer, macOS notarization and an installed Linux distribution remain release work.
+
+## Update channel
+
+Release builds can embed a deployment-controlled HTTPS origin through `TOMVERSE_DESKTOP_UPDATE_ORIGIN` at build time. The feed endpoint is `/desktop/updates/{platform}/{arch}/{currentVersion}`. The packaged Windows path requires signed MSIX package identity. The macOS path uses Electron’s native updater with a signed app and JSON feed. Linux updates follow the supported distribution package path.
+
+The app checks periodically when an update channel is configured. Settings shows download readiness and prompts for a restart. Restart remains disabled while a Code task is active. Signed updates, feed responses and cross-version installation require release artifacts and separate verification.

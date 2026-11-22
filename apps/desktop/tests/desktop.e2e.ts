@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { _electron as electron, expect, type Page } from "@playwright/test";
+import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+
+const require = createRequire(import.meta.url);
+const electronPath: string = require("electron");
+const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
+
+async function answer(page: Page, name: string) {
+  const button = page.getByRole("button", { name, exact: true });
+  await expect(button).toBeEnabled();
+  try {
+    await button.click();
+  } catch (error) {
+    if (!page.isClosed()) throw error;
+  }
+}
+
+test("Electron uses real approval, patch, command, history, effort and Stop over a loopback fixture", { timeout: 90_000 }, async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), "tomverse-desktop-test-"));
+  context.after(() => rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const root = join(tmp, "sample-project");
+  const profile = join(tmp, "profile");
+  await mkdir(root);
+  await mkdir(profile);
+  const original = "export function sum(a, b) { return a - b; }\n";
+  await writeFile(join(root, "sum.mjs"), original);
+  await writeFile(join(root, "check.mjs"), 'import assert from "node:assert/strict";\nimport { sum } from "./sum.mjs";\nassert.equal(sum(2, 3), 5);\n');
+  const gateway = await new FakeGateway({
+    script(body) {
+      const conversation = JSON.stringify(body.messages);
+      if (conversation.includes("Cancel this request")) return { fault: "hang" };
+      if (conversation.includes("Close while approval is pending")) return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-created.txt", action: "create", content: "Approval required." }] } }] };
+      if (conversation.includes("Inspect the project")) return { text: "The project contains a sum function." };
+      const toolMessages = body.messages.filter((message: { role: string }) => message.role === "tool");
+      if (!toolMessages.length) return {
+        toolCalls: [{ name: "apply_patch", args: {
+          edits: [{ path: "sum.mjs", action: "update", replacements: [{ old: "a - b", new: "a + b" }] }],
+          explanation: "Correct the sum function.",
+        } }],
+      };
+      if (conversation.includes("Apply the patch") && toolMessages.length === 1) return {
+        toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "check.mjs"] } }],
+      };
+      return { text: conversation.includes("Apply the patch") ? "The command returned." : "The patch was declined." };
+    },
+  }).start();
+  context.after(() => gateway.stop());
+  const descriptor = join(tmp, "fixture.json");
+  await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY }));
+  const application = await electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 30_000 });
+  let closed = false;
+  try {
+    const page = await application.firstWindow();
+    page.setDefaultTimeout(10_000);
+    const send = page.getByRole("button", { name: "Send Code request" });
+    const composer = page.getByRole("textbox", { name: "Code request" });
+    await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible();
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await expect(page.getByText("sample-project", { exact: true }).first()).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => [typeof window.require, typeof window.approvalHost]), ["undefined", "undefined"]);
+    await composer.fill("Propose a rejected edit");
+    await expect(send).toBeEnabled({ timeout: 15_000 });
+    const deniedWindow = application.waitForEvent("window");
+    await send.click();
+    const deny = await deniedWindow;
+    await expect(deny.getByRole("heading", { name: "Review Code action" })).toBeVisible();
+    assert.equal(await deny.evaluate(() => typeof window.desktop), "undefined");
+    await expect(deny.getByText("Correct the sum function.", { exact: true })).toBeVisible();
+    assert.equal(await readFile(join(root, "sum.mjs"), "utf8"), original);
+    await answer(deny, "Deny");
+    await expect(page.getByText("The patch was declined.", { exact: true })).toBeVisible();
+    assert.equal(await readFile(join(root, "sum.mjs"), "utf8"), original);
+    await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
+
+    await page.getByLabel("Model and reasoning effort").click();
+    await page.getByLabel("Task reasoning effort").selectOption("high");
+    await page.getByLabel("Model and reasoning effort").click();
+    await composer.fill("Apply the patch and run its check");
+    const patchWindow = application.waitForEvent("window");
+    await send.click();
+    const patch = await patchWindow;
+    await expect(patch.getByRole("heading", { name: "sum.mjs · update" })).toBeVisible();
+    await expect(patch.getByText(/a \+ b/)).toBeVisible();
+    const requestReplay = await patch.evaluate(async () => {
+      const pending = await window.approvalHost.approval();
+      if (!pending) return "missing";
+      return window.approvalHost.decide({ id: "2d52a755-739f-46f1-8cb4-506bbf3db123", action: "once" });
+    });
+    assert.equal(requestReplay, false);
+    assert.equal(await readFile(join(root, "sum.mjs"), "utf8"), original);
+    const [command] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), answer(patch, "Allow once")]);
+    await expect(command.getByRole("heading", { name: "Exact command" })).toBeVisible();
+    await expect(command.getByText("check.mjs", { exact: false }).first()).toBeVisible();
+    await answer(command, "Allow once");
+    await expect(page.getByText("The command returned.", { exact: true })).toBeVisible();
+    assert.match(await readFile(join(root, "sum.mjs"), "utf8"), /a \+ b/);
+    await expect(page.getByText("Applied effort · High", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Apply the patch and run its check" })).toBeVisible();
+    await page.getByText("Command results · 1", { exact: true }).click();
+    await expect(page.getByText(/exit 0/)).toBeVisible();
+
+    await page.getByLabel("Code mode").selectOption("ask");
+    await composer.fill("Inspect the project");
+    await send.click();
+    await expect(page.getByText("The project contains a sum function.", { exact: true })).toBeVisible();
+    assert.ok(gateway.completions.at(-1)?.body.tools.every((tool: { function: { name: string } }) =>
+      !["apply_patch", "run_command"].includes(tool.function.name)));
+    await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
+    await page.getByLabel("Model and reasoning effort").click();
+    await page.getByLabel("Model", { exact: true }).selectOption("fake-coder");
+    await page.getByLabel("Model and reasoning effort").click();
+    await composer.fill("Cancel this request");
+    await send.click();
+    await expect.poll(() => gateway.completions.some((request) => JSON.stringify(request.body).includes("Cancel this request"))).toBe(true);
+    const running = await page.evaluate(() => window.desktop.state());
+    assert.equal(running.busy, true, JSON.stringify({ status: running.task?.status, entries: running.task?.entries.map(({ role, text }) => ({ role, text })) }));
+    await page.getByRole("button", { name: "Stop Code task" }).click();
+    await expect(page.getByRole("button", { name: "Stop Code task" })).toHaveCount(0);
+    const namespace = (await readdir(join(profile, "code")))[0]!;
+    const journalRoot = join(profile, "code", namespace, "sessions");
+    const journals = await Promise.all((await readdir(journalRoot)).map(async (id) => JSON.parse(await readFile(join(journalRoot, id, "session.json"), "utf8"))));
+    assert.equal(journals.length, 4);
+    assert.ok(journals.some((journal) => journal.approvals.some((entry: { decision: string }) => entry.decision === "denied")));
+    assert.ok(journals.some((journal) => journal.tools.some((entry: { output?: { exitCode?: number } }) => entry.output?.exitCode === 0)));
+    assert.ok(journals.some((journal) => journal.status === "unknown_outcome" || journal.status === "cancelled"));
+    assert.ok(gateway.completions.some((request) => request.body.tomverse_effort === "high"));
+
+    await page.getByRole("button", { name: "Apply the patch and run its check" }).click();
+    await expect(page.getByText("The command returned.", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Use light theme" }).click();
+    assert.equal(await page.locator(".rail").evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(10, 16, 32)");
+    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(870, 500));
+    const bottom = await page.getByRole("form", { name: "Code composer" }).evaluate((element) => innerHeight - element.getBoundingClientRect().bottom);
+    assert.ok(bottom > 0 && bottom <= 20, `composer gap: ${bottom}`);
+    await page.getByRole("button", { name: "Desktop settings" }).click();
+    await expect(page.getByRole("heading", { name: "Desktop updates" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Check for updates" })).toBeDisabled();
+
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await page.getByLabel("Code mode").selectOption("agent");
+    await composer.fill("Close while approval is pending");
+    const [pending] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send.click()]);
+    await expect(pending.getByRole("heading", { name: "never-created.txt · create" })).toBeVisible();
+    await application.close();
+    closed = true;
+    await assert.rejects(readFile(join(root, "never-created.txt")), { code: "ENOENT" });
+  } finally {
+    if (!closed) await application.close();
+  }
+});

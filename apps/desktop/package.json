@@ -1,0 +1,26 @@
+{
+  "name": "@tomverse/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/host/main.cjs",
+  "scripts": {
+    "build": "vite build && node scripts/build-host.mjs",
+    "typecheck": "tsc --noEmit",
+    "start": "electron .",
+    "package": "vite build && node scripts/build-host.mjs --packaged && node scripts/package.mjs",
+    "pack:verify": "node scripts/verify-package.mjs",
+    "test:e2e": "node --import tsx --test --test-concurrency=1 tests/*.e2e.ts"
+  },
+  "dependencies": {
+    "@tomverse/ui-tokens": "*",
+    "lucide-react": "^1.75.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.0",
+    "electron": "45.4.1"
+  }
+}

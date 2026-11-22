@@ -1,0 +1,43 @@
+import type { Change, Entry, RunStatus, Verification } from "../contract";
+import { safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
+
+export function cleanText(text: string, key?: string) {
+  const withoutKey = key ? text.replaceAll(key, "[credential removed]") : text;
+  return safeText(withoutKey.replace(/tvk_[A-Za-z0-9_-]{12,}/g, "[credential removed]"));
+}
+
+export function journalEntries(state: SessionState, key?: string): Entry[] {
+  return state.messages.slice(-80).flatMap((message) => {
+    if (message.role !== "user" && message.role !== "assistant") return [];
+    const text = typeof message.content === "string"
+      ? message.content
+      : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
+    if (!text) return [];
+    return [{ role: message.role, text: cleanText(text.slice(0, 24_000), key) }];
+  });
+}
+
+export function journalStatus(status: string): RunStatus {
+  switch (status) {
+    case "completed": return "completed";
+    case "cancelled": return "stopped";
+    case "unknown_outcome": return "unknown";
+    case "error": return "failed";
+    case "idle":
+    case "running": return "unknown";
+    default: return "blocked";
+  }
+}
+
+export function journalChanges(state: SessionState): Change[] {
+  return state.changes.slice(-80).map((change) => ({ path: cleanText(change.path), kind: change.kind, current: change.state }));
+}
+
+export function journalChecks(state: SessionState): Verification[] {
+  return state.tools.filter((tool) => tool.toolName === "run_command").slice(-80).map((tool) => {
+    const output = tool.output;
+    const exitCode = output && typeof output === "object" && "exitCode" in output ? output.exitCode : undefined;
+    const status = output && typeof output === "object" && "status" in output ? output.status : undefined;
+    return { tool: tool.toolName, state: typeof status === "string" ? status : tool.state, ...(typeof exitCode === "number" ? { exitCode } : {}) };
+  });
+}

@@ -1,0 +1,330 @@
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowUp, ChevronDown, Ellipsis, ExternalLink, Folder, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
+  Search, ShieldCheck, SlidersHorizontal, Sparkles, Square, SquareTerminal, Sun,
+} from "lucide-react";
+import "@tomverse/ui-tokens/tokens.css";
+import logo from "../../../../public/tomverse-logo.png";
+import type { ApprovalRequest, DesktopApi, Snapshot, StartInput, Task, WebDestination } from "../contract";
+import "./styles.css";
+
+declare global {
+  interface Window {
+    desktop: Omit<DesktopApi, "approval" | "decide">;
+    approvalHost: Pick<DesktopApi, "approval" | "decide">;
+  }
+}
+
+type Surface = "code" | WebDestination;
+type Theme = "dark" | "light";
+const nav = [
+  { id: "chat", label: "Chat", icon: MessageCircle },
+  { id: "review", label: "Review", icon: Sparkles },
+  { id: "code", label: "Code", icon: SquareTerminal },
+  { id: "plugins", label: "Plugins", icon: Puzzle },
+] as const;
+const names: Record<Surface, string> = { chat: "Chat", review: "Review", code: "Tomverse Code", plugins: "Plugins", settings: "Settings" };
+const statusCopy: Record<Task["status"], string> = {
+  starting: "Starting", running: "Running", approval: "Waiting for approval", stopping: "Stopping",
+  completed: "Completed", blocked: "Waiting", stopped: "Stopped", unknown: "Outcome unconfirmed", failed: "Failed",
+};
+const effortCopy = { default: "Default", low: "Low", high: "High" } as const;
+
+function applyTheme(theme: Theme) {
+  document.documentElement.classList.toggle("dark", theme === "dark");
+  localStorage.setItem("tomverse.theme", theme);
+}
+
+function TaskConversation({ task }: { task: Task }) {
+  return <>
+    <ol className="thread" aria-label="Task conversation">
+      {task.entries.map((entry, index) => <li className={`entry entry--${entry.role}`} key={index}>
+        {entry.role === "event"
+          ? <details><summary>{entry.text.split("\n")[0]?.slice(0, 100)}</summary><pre>{entry.text}</pre></details>
+          : <div>{entry.text}</div>}
+      </li>)}
+    </ol>
+    {(task.changes.length > 0 || task.checks.length > 0) && <div className="evidence">
+      {task.changes.length > 0 && <details><summary>Changes · {task.changes.length}</summary>
+        <ul>{task.changes.map((file, index) => <li key={index}><code>{file.path}</code> · {file.kind} · {file.current}</li>)}</ul>
+      </details>}
+      {task.checks.length > 0 && <details><summary>Command results · {task.checks.length}</summary>
+        <ul>{task.checks.map((check, index) => <li key={index}>{check.tool} · {check.state}{check.exitCode === undefined ? "" : ` · exit ${check.exitCode}`}</li>)}</ul>
+      </details>}
+    </div>}
+    <footer className="task-status" aria-live="polite">
+      <span>{statusCopy[task.status]}</span>
+      {task.effort && task.effort !== "default" && <span>Requested effort · {effortCopy[task.effort]}</span>}
+      {task.actual && <span>Applied effort · {effortCopy[task.actual]}</span>}
+    </footer>
+  </>;
+}
+
+function Desktop() {
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [surface, setSurface] = useState<Surface>("code");
+  const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const [historyWidth, setHistoryWidth] = useState(252);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [mode, setMode] = useState<StartInput["mode"]>("agent");
+  const [effort, setEffort] = useState<StartInput["effort"]>("default");
+  const [modelId, setModelId] = useState("");
+  const [notice, setNotice] = useState("");
+  const [requesting, setRequesting] = useState(false);
+  const [historyDraft, setHistoryDraft] = useState(false);
+  const scroll = useRef<HTMLDivElement>(null);
+  const nearBottom = useRef(true);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const previousRoot = useRef<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    let gotEvent = false;
+    const unsubscribe = window.desktop.subscribe((state) => { gotEvent = true; setSnapshot(state); });
+    void window.desktop.state().then((state) => { if (alive && !gotEvent) setSnapshot(state); })
+      .catch(() => { if (alive) setNotice("The desktop host could not connect."); });
+    return () => { alive = false; unsubscribe(); };
+  }, []);
+  useEffect(() => applyTheme(theme), [theme]);
+  useLayoutEffect(() => {
+    if (composer.current) {
+      composer.current.style.height = "auto";
+      composer.current.style.height = `${Math.min(148, Math.max(42, composer.current.scrollHeight))}px`;
+    }
+  }, [prompt, surface]);
+  useLayoutEffect(() => {
+    if (scroll.current && nearBottom.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  }, [snapshot?.task, surface]);
+  useEffect(() => {
+    const root = snapshot?.root ?? null;
+    if (root !== previousRoot.current) {
+      previousRoot.current = root;
+      setPrompt(root && snapshot?.localFixture ? localStorage.getItem(`tomverse.draft:${root}`) ?? "" : "");
+      setHistoryDraft(false);
+    }
+  }, [snapshot?.root, snapshot?.localFixture]);
+
+  const select = (next: Surface) => { setSurface(next); setNotice(""); };
+  const task = snapshot?.task;
+  const busy = snapshot?.busy || requesting;
+  const models = snapshot?.models ?? [];
+  const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
+  const update = snapshot?.update;
+
+  async function act(action: () => Promise<unknown>) {
+    setNotice("");
+    try { await action(); } catch { setNotice("The desktop host could not complete that action."); }
+  }
+
+  function changeDraft(value: string) {
+    setPrompt(value);
+    if (snapshot?.localFixture && snapshot.root) localStorage.setItem(`tomverse.draft:${snapshot.root}`, value);
+  }
+
+  async function send(event: FormEvent) {
+    event.preventDefault();
+    if (!prompt.trim() || !snapshot?.root || !selectedModel || busy) return;
+    setRequesting(true);
+    nearBottom.current = true;
+    await act(async () => {
+      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort });
+      changeDraft("");
+      setHistoryDraft(false);
+    });
+    setRequesting(false);
+  }
+
+  function resizeHistory(event: PointerEvent<HTMLDivElement>) {
+    const target = event.currentTarget;
+    target.setPointerCapture(event.pointerId);
+    const start = event.clientX;
+    const initial = historyWidth;
+    const move = (pointer: globalThis.PointerEvent) => setHistoryWidth(Math.max(168, Math.min(360, initial + pointer.clientX - start)));
+    const clear = () => {
+      target.removeEventListener("pointermove", move);
+      target.removeEventListener("lostpointercapture", clear);
+    };
+    target.addEventListener("pointermove", move);
+    target.addEventListener("lostpointercapture", clear);
+  }
+
+  return <div className="desktop" style={{ "--history-width": `${historyWidth}px` } as React.CSSProperties}>
+    <nav className="rail" aria-label="Workspaces">
+      <img className="logo" src={logo} width="36" height="36" alt="Tomverse" />
+      <div className="rail-tools">
+        {nav.map(({ id, label, icon: Icon }) => <button key={id} className="rail-tool" type="button" aria-pressed={surface === id} title={names[id]}
+          onClick={() => select(id)}><Icon size={21} aria-hidden="true" /><span>{label}</span></button>)}
+      </div>
+      <button type="button" className="rail-tool rail-settings" aria-pressed={surface === "settings"} onClick={() => select("settings")}>
+        <SlidersHorizontal size={19} aria-hidden="true" /><span>Settings</span>
+      </button>
+    </nav>
+    {historyOpen && <aside className="history" aria-label="History">
+      <div className="history-header">
+        <h1>{names[surface]}</h1>
+        {surface === "code" && <button className="icon" type="button" aria-label="Search history" aria-expanded={searchOpen} onClick={() => setSearchOpen(!searchOpen)}><Search size={18} /></button>}
+      </div>
+      {surface === "code" && <>
+        <button className="soft new-task" type="button" disabled={busy} onClick={() => {
+          setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
+        }}><Plus size={14} /> New task</button>
+        {searchOpen && <input className="history-search" aria-label="Filter task history" autoFocus value={search} onChange={(event) => setSearch(event.currentTarget.value)} />}
+        <div className="projects">
+          {snapshot?.project && <details open>
+            <summary><Folder size={16} /> <span>{snapshot.project}</span></summary>
+            <ul>
+              {snapshot.history.filter((entry) => entry.title.toLowerCase().includes(search.toLowerCase())).map((entry) => <li key={entry.id}>
+                <button type="button" disabled={busy} aria-current={task?.id === entry.id ? "page" : undefined} title={entry.title}
+                  onClick={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}>
+                  <span>{entry.title || "Code task"}</span>
+                </button>
+              </li>)}
+            </ul>
+          </details>}
+        </div>
+        <button type="button" className="soft open-folder" disabled={busy} onClick={() => void act(() => window.desktop.chooseRoot())}>Open local folder</button>
+      </>}
+      <div className="resize" role="separator" tabIndex={0} aria-label="Resize history" aria-orientation="vertical"
+        onPointerDown={resizeHistory} onKeyDown={(event) => {
+          if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+            event.preventDefault();
+            setHistoryWidth((width) => Math.min(360, Math.max(168, width + (event.key === "ArrowRight" ? 12 : -12))));
+          }
+        }} />
+    </aside>}
+    <main className="work">
+      <header className="header">
+        <strong>{surface === "code" ? task?.title || "New Code task" : names[surface]}</strong>
+        <div className="header-tools">
+          {surface === "code" && snapshot?.project && <span className="project-label"><Folder size={16} />{snapshot.project}</span>}
+          <button className="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} type="button"
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Moon size={17} /> : <Sun size={17} />}</button>
+          <button className="icon" type="button" aria-label={historyOpen ? "Hide history" : "Show history"} onClick={() => setHistoryOpen(!historyOpen)}><PanelLeft size={18} /></button>
+          <button className="icon" type="button" aria-label="Desktop settings" onClick={() => select("settings")}><Ellipsis size={18} /></button>
+        </div>
+      </header>
+      {surface === "code" ? <>
+        <div className="scroll" ref={scroll} onScroll={(event) => {
+          const pane = event.currentTarget;
+          nearBottom.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 48;
+        }}>
+          <div className="content">
+            {task ? <TaskConversation task={task} /> : <section className="welcome">
+              <h2>What shall we build?</h2>
+              <div className="project-picker"><button type="button" className="soft" disabled={busy} onClick={() => void act(() => window.desktop.chooseRoot())}>
+                <Folder size={19} /> {snapshot?.project ?? "Open a folder"} <ChevronDown size={14} /></button>
+                {snapshot?.project && <span>Local project</span>}
+              </div>
+              {!snapshot?.localFixture && <p>Desktop Code account connection is unavailable in this build.</p>}
+            </section>}
+          </div>
+        </div>
+        <div className="composer-slot">
+          {notice && <p className="notice" role="alert">{notice}</p>}
+          {historyDraft && !busy && <p className="notice">A new request starts a separate task.</p>}
+          <form className="composer" onSubmit={send} aria-label="Code composer">
+            <textarea ref={composer} aria-label="Code request" placeholder={task ? "Add a request…" : "What do you want to build or fix?"} value={prompt}
+              onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={24_000}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                  event.preventDefault(); event.currentTarget.form?.requestSubmit();
+                }
+              }} />
+            <div className="composer-actions">
+              <select aria-label="Code mode" value={mode} disabled={busy} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
+                <option value="agent">Agent</option><option value="ask">Ask</option><option value="plan">Plan only</option>
+              </select>
+              <span className="permission"><ShieldCheck size={15} /> Manual</span>
+              <div className="spacer" />
+              <details className="model-menu">
+                <summary aria-label="Model and reasoning effort"><Sparkles size={15} />
+                  <span>{selectedModel?.name ?? "Models unavailable"}{effort === "default" ? "" : ` · ${effortCopy[effort]}`}</span><ChevronDown size={14} />
+                </summary>
+                <div className="model-popover">
+                  <label>Model<select aria-label="Model" value={selectedModel?.id ?? ""} disabled={busy || !models.length}
+                    onChange={(event) => setModelId(event.currentTarget.value)}>
+                    {!models.length && <option value="">No connected models</option>}
+                    {models.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
+                  </select></label>
+                  <label>Task reasoning effort<select aria-label="Task reasoning effort" value={effort} disabled={busy}
+                    onChange={(event) => setEffort(event.currentTarget.value as StartInput["effort"])}>
+                    {Object.entries(effortCopy).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+                  </select></label>
+                </div>
+              </details>
+              <button className="send" type="submit" aria-label="Send Code request" disabled={!prompt.trim() || !snapshot?.root || !selectedModel || busy}><ArrowUp size={19} /></button>
+              {snapshot?.busy && <button className="icon stop" type="button" aria-label="Stop Code task" onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
+            </div>
+          </form>
+        </div>
+      </> : <div className="scroll"><div className="content">
+        {surface === "settings" ? <section className="settings">
+          <h2>Desktop updates</h2><p>Tomverse Desktop {snapshot?.version}</p>
+          <p role="status">{update?.detail ?? (update?.stage === "ready" ? "An update is ready to install." : update?.stage === "downloading" ? "Downloading update…" : update?.stage === "checking" ? "Checking for updates…" : "")}</p>
+          {update?.stage === "ready"
+            ? <button className="soft" disabled={busy} onClick={() => void act(() => window.desktop.installUpdate())}>Restart and update</button>
+            : <button className="soft" disabled={update?.stage !== "idle" && update?.stage !== "failed"} onClick={() => void act(() => window.desktop.checkUpdate())}>Check for updates</button>}
+          {busy && update?.stage === "ready" && <p>Restart is available when the current Code task ends.</p>}
+          <p><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open Tomverse account</button></p>
+        </section> : <section className="welcome">
+          <h2>{names[surface]}</h2><p>Continue in Tomverse on the web.</p>
+          <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open {names[surface]}</button>
+        </section>}
+        {notice && <p className="notice" role="alert">{notice}</p>}
+      </div></div>}
+    </main>
+  </div>;
+}
+
+function Approval() {
+  const [request, setRequest] = useState<ApprovalRequest | null>(null);
+  const [answering, setAnswering] = useState(false);
+  useEffect(() => {
+    applyTheme(localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
+    void window.approvalHost.approval().then(setRequest, () => setRequest(null));
+  }, []);
+  if (!request) return <main className="approval"><h1>Review Code action</h1><p>Waiting for the approval request.</p></main>;
+  const current = request;
+  async function decide(action: "once" | "run" | "deny") {
+    setAnswering(true);
+    try {
+      if (!await window.approvalHost.decide({ id: current.id, action })) setAnswering(false);
+    } catch { setAnswering(false); }
+  }
+  return <main className="approval">
+    <header><ShieldCheck size={24} /><h1>Review Code action</h1></header>
+    <div className="approval-content">
+      <p><strong>{request.tool}</strong></p><p><code>{request.root}</code></p>
+      {request.explanation && <p>{request.explanation}</p>}
+      {request.command && <section aria-label="Command details">
+        <h2>Exact command</h2>
+        <pre>{request.command.display}</pre>
+        <dl>
+          <dt>Executable</dt><dd><code>{request.command.file}</code></dd>
+          <dt>Arguments</dt><dd><pre>{JSON.stringify(request.command.args, null, 2)}</pre></dd>
+          <dt>Working directory</dt><dd><code>{request.command.cwd}</code></dd>
+          <dt>Environment names</dt><dd><code>{request.command.env.join(", ") || "None"}</code></dd>
+          <dt>Timeout</dt><dd>{request.command.timeoutMs} ms</dd>
+        </dl>
+      </section>}
+      {request.files?.map((file) => <section key={file.path} className="diff" aria-label={file.path}>
+        <h2>{file.path} · {file.action}</h2><p>{file.eol} · BOM {file.bom ? "present" : "absent"}</p>
+        <div className="diff-columns">
+          <div><h3>Before</h3><pre>{file.before ?? "File absent"}</pre></div>
+          <div><h3>After</h3><pre>{file.after ?? "File removed"}</pre></div>
+        </div>
+      </section>)}
+    </div>
+    <footer>
+      <button className="soft" autoFocus disabled={answering} onClick={() => void decide("deny")}>Deny</button>
+      {request.canRemember && <button className="soft" disabled={answering} onClick={() => void decide("run")}>Allow for this run</button>}
+      <button className="primary" disabled={answering} onClick={() => void decide("once")}>Allow once</button>
+    </footer>
+  </main>;
+}
+
+createRoot(document.getElementById("root")!).render(location.pathname === "/approval" ? <Approval /> : <Desktop />);

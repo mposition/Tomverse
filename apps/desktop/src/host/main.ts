@@ -1,0 +1,328 @@
+import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell, utilityProcess } from "electron";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, realpath } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { z } from "zod";
+import { Journal, listSessions, normalizeRoot } from "../../../tomverse-cli/src/runtime.js";
+import { decisions, sessionId, startInput, webDestination, type ApprovalRequest, type Decision, type Snapshot } from "../contract";
+import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus } from "./journal-view";
+import type { WorkerCommand, WorkerEvent } from "./messages";
+import { configureUpdates } from "./updates";
+
+const origin = "tomverse://desktop";
+const shellUrl = origin + "/";
+const approvalUrl = origin + "/approval";
+const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat" } as const;
+declare const DESKTOP_FIXTURE_ALLOWED: boolean;
+const assetTypes: Record<string, string> = { ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
+const fixtureSchema = z.object({
+  root: z.string().min(1), profile: z.string().min(1),
+  endpoint: z.url().regex(/^http:\/\/127\.0\.0\.1:[0-9]+\/api\/code\/v1$/),
+  key: z.literal("tvk_abcdefgh_" + "A".repeat(43)),
+}).strict();
+
+protocol.registerSchemesAsPrivileged([{ scheme: "tomverse", privileges: { standard: true, secure: true } }]);
+if (!app.isPackaged) app.setName("Tomverse Desktop");
+
+const fixture = DESKTOP_FIXTURE_ALLOWED && !app.isPackaged ? readFixture() : null;
+
+function readFixture() {
+  const index = process.argv.indexOf("--desktop-fixture");
+  if (index < 0) return null;
+  return fixtureSchema.parse(JSON.parse(readFileSync(process.argv[index + 1] ?? "", "utf8")));
+}
+if (fixture) {
+  for (const path of [fixture.root, fixture.profile]) {
+    const child = relative(resolve(tmpdir()), resolve(path));
+    if (!child || child.startsWith("..") || isAbsolute(child)) throw new Error("Desktop fixtures require temporary folders.");
+  }
+  app.setPath("userData", fixture.profile);
+}
+
+let mainWindow: BrowserWindow | null = null;
+let approvalWindow: BrowserWindow | null = null;
+let worker: Electron.UtilityProcess | null = null;
+let runId: string | null = null;
+let pending: ApprovalRequest | null = null;
+let closing = false;
+let choosing = false;
+const state: Snapshot = {
+  root: null, project: null, models: [], task: null, history: [], busy: false,
+  localFixture: fixture !== null, version: app.getVersion(), update: { stage: "unavailable" },
+};
+const updates = () => configureUpdates(() => state.busy || closing, (update) => { state.update = update; broadcast(); });
+
+function getHistoryHome() {
+  if (!state.root || !fixture) return null;
+  const namespace = createHash("sha256").update(JSON.stringify(["fixture", state.root, fixture.endpoint, fixture.key])).digest("hex");
+  return join(app.getPath("userData"), "code", namespace);
+}
+
+function refreshHistory() {
+  const home = getHistoryHome();
+  state.history = home ? listSessions(home).filter(({ readable, id, root }) => readable && root === state.root && sessionId.safeParse(id).success)
+    .slice(0, 50).map(({ id, firstTask, status }) => ({ id, title: cleanText(firstTask), status })) : [];
+}
+
+function broadcast() {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send("desktop:changed", state);
+  }
+}
+
+function trusted(event: Electron.IpcMainInvokeEvent, window: BrowserWindow | null, url: string) {
+  const frame = event.senderFrame;
+  if (!window || window.isDestroyed() || event.sender !== window.webContents ||
+    !frame || frame.parent || frame.url !== url || frame.origin !== origin) {
+    throw new Error("Untrusted desktop request.");
+  }
+}
+
+function harden(window: BrowserWindow) {
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", (event) => event.preventDefault());
+  window.webContents.on("will-frame-navigate", (event) => event.preventDefault());
+  window.webContents.on("will-attach-webview", (event) => event.preventDefault());
+}
+
+function newWindow(options: Electron.BrowserWindowConstructorOptions) {
+  const window = new BrowserWindow({
+    show: false,
+    title: "Tomverse Desktop",
+    icon: join(__dirname, "tomverse-icon.png"),
+    autoHideMenuBar: true,
+    backgroundColor: "#111725",
+    ...options,
+    webPreferences: {
+      preload: join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true,
+      nodeIntegration: false, webviewTag: false, devTools: fixture !== null,
+    },
+  });
+  harden(window);
+  window.once("ready-to-show", () => window.show());
+  return window;
+}
+
+function send(command: WorkerCommand) {
+  if (!worker) throw new Error("The Code runtime is unavailable.");
+  worker.postMessage(command);
+}
+
+function dismissApproval() {
+  const window = approvalWindow;
+  approvalWindow = null;
+  if (window && !window.isDestroyed()) window.close();
+}
+
+function answer(decision: Decision) {
+  if (!pending || !runId || pending.id !== decision.id || (decision.action === "run" && !pending.canRemember)) return false;
+  pending = null;
+  const window = approvalWindow;
+  approvalWindow = null;
+  send({ type: "answer", runId, decision });
+  setImmediate(() => { if (window && !window.isDestroyed()) window.close(); });
+  return true;
+}
+
+function stop() {
+  if (!runId || !worker || state.task?.status === "stopping") return;
+  if (state.task) state.task.status = "stopping";
+  pending = null;
+  send({ type: "stop", runId });
+  dismissApproval();
+  broadcast();
+}
+
+function showApproval(request: ApprovalRequest) {
+  pending = request;
+  const window = newWindow({ parent: mainWindow ?? undefined, modal: true, width: 840, height: 680, minWidth: 520, minHeight: 420, title: "Tomverse Code Approval" });
+  approvalWindow = window;
+  window.once("closed", () => {
+    if (approvalWindow !== window) return;
+    approvalWindow = null;
+    if (pending?.id === request.id) answer({ id: request.id, action: "deny" });
+  });
+  void window.loadURL(approvalUrl).catch(() => { if (!window.isDestroyed()) window.close(); });
+}
+
+function onWorkerMessage(event: WorkerEvent) {
+  if (event.type === "catalog") {
+    state.models = event.models;
+  } else if (event.type === "catalog-failed") {
+    state.models = [];
+  } else if (event.runId === runId) {
+    if (event.type === "approval") {
+      if (state.task?.status === "stopping") return;
+      showApproval(event.request);
+    } else if (event.type === "finished") {
+      state.task = event.task;
+      state.busy = false;
+      runId = null;
+      pending = null;
+      dismissApproval();
+      refreshHistory();
+      if (closing) app.quit();
+    } else {
+      state.task = state.task?.status === "stopping" ? { ...event.task, status: "stopping" } : event.task;
+    }
+  }
+  broadcast();
+}
+
+function bootWorker() {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name, value]) =>
+    value !== undefined && /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(name),
+  )) as Record<string, string>;
+  const child = utilityProcess.fork(join(__dirname, "runner-process.cjs"), [], {
+    env, stdio: "ignore", serviceName: "Tomverse Code Runtime",
+  });
+  worker = child;
+  child.on("message", onWorkerMessage);
+  child.once("exit", () => {
+    if (worker !== child) return;
+    worker = null;
+    pending = null;
+    dismissApproval();
+    state.models = [];
+    if (runId && state.task) {
+      state.task.status = "unknown";
+      state.task.entries.push({ role: "event", text: "The Code process exited. Check the workspace before starting another task." });
+    }
+    runId = null;
+    state.busy = false;
+    if (closing) app.quit();
+    broadcast();
+  });
+  if (fixture) send({ type: "catalog", connection: fixture });
+}
+
+async function chooseRoot() {
+  if (state.busy || choosing) return;
+  choosing = true;
+  try {
+    const chosen = fixture
+      ? fixture.root
+      : (await dialog.showOpenDialog(mainWindow!, { properties: ["openDirectory"] })).filePaths[0];
+    if (!chosen || state.busy) return;
+    const root = normalizeRoot(chosen);
+    const protectedRoot = await realpath(app.getPath("userData"));
+    const folder = relative(root, protectedRoot);
+    if (!folder || (!folder.startsWith("..") && !isAbsolute(folder))) throw new Error("Choose a project outside the app data directory.");
+    const reverse = relative(protectedRoot, root);
+    if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
+    state.root = root;
+    state.project = basename(root);
+    state.task = null;
+    refreshHistory();
+    broadcast();
+  } finally {
+    choosing = false;
+  }
+}
+
+function loadHistory(id: string) {
+  const home = getHistoryHome();
+  if (state.busy || !home || !state.history.some((row) => row.id === id)) return;
+  const saved = Journal.read(join(home, "sessions", id));
+  if (saved.workspace.root !== state.root) return;
+  const entries = journalEntries(saved, fixture?.key);
+  const actual = saved.generations.at(-1)?.appliedEffort ?? undefined;
+  state.task = {
+    id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task"),
+    status: journalStatus(saved.status), entries, model: saved.model.pinned ?? saved.model.requested,
+    effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
+  };
+  broadcast();
+}
+
+function registerIpc() {
+  const update = updates();
+  const main = (name: string, action: (input: unknown) => unknown) => ipcMain.handle(name, (event, input: unknown) => {
+    trusted(event, mainWindow, shellUrl);
+    return action(input);
+  });
+  main("desktop:state", () => state);
+  main("desktop:choose-root", chooseRoot);
+  main("desktop:new-task", () => { if (!state.busy) { state.task = null; broadcast(); } });
+  main("desktop:start", (value) => {
+    const input = startInput.parse(value);
+    const root = state.root;
+    const storage = getHistoryHome();
+    if (!worker || !fixture || !root || !storage || state.busy || choosing || !state.models.some((model) => model.id === input.model)) {
+      throw new Error("Choose an available project and Code connection first.");
+    }
+    const id = randomUUID();
+    runId = id;
+    state.busy = true;
+    const prompt = cleanText(input.prompt, fixture.key);
+    state.task = { id: null, root, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }], changes: [], checks: [] };
+    send({ type: "start", runId: id, root, storage, protectedRoot: app.getPath("userData"), connection: fixture, input });
+    broadcast();
+  });
+  main("desktop:stop", stop);
+  main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
+  main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));
+  main("desktop:check-update", update.check);
+  main("desktop:install-update", update.install);
+  ipcMain.handle("approval:read", (event) => {
+    trusted(event, approvalWindow, approvalUrl);
+    return pending;
+  });
+  ipcMain.handle("approval:decide", (event, value: unknown) => {
+    trusted(event, approvalWindow, approvalUrl);
+    return answer(decisions.parse(value));
+  });
+}
+
+function createMainWindow() {
+  mainWindow = newWindow({ width: 1440, height: 960, minWidth: 630, minHeight: 450 });
+  mainWindow.on("close", (event) => {
+    if (state.busy) {
+      event.preventDefault();
+      closing = true;
+      stop();
+    }
+  });
+  mainWindow.once("closed", () => { mainWindow = null; });
+  void mainWindow.loadURL(shellUrl);
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", () => { mainWindow?.restore(); mainWindow?.focus(); });
+  app.on("before-quit", (event) => {
+    if (state.busy) {
+      event.preventDefault();
+      closing = true;
+      stop();
+    }
+  });
+  app.on("will-quit", () => { const child = worker; worker = null; child?.kill(); });
+  app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+  app.on("activate", () => { if (!mainWindow && app.isReady()) createMainWindow(); });
+  void app.whenReady().then(async () => {
+    protocol.handle("tomverse", async (request) => {
+      const address = new URL(request.url);
+      if (request.method !== "GET" || address.host !== "desktop" || address.search) return new Response(null, { status: 404 });
+      const route = address.pathname;
+      const isPage = route === "/" || route === "/approval";
+      if (!isPage && !/^\/assets\/[A-Za-z0-9_.-]+$/.test(route)) return new Response(null, { status: 404 });
+      const mime = isPage ? "text/html; charset=utf-8" : assetTypes[extname(route)];
+      if (!mime) return new Response(null, { status: 404 });
+      try {
+        const bytes = await readFile(join(__dirname, "..", "renderer", isPage ? "index.html" : route.slice(1)));
+        return new Response(new Uint8Array(bytes), { headers: { "Content-Type": mime, "X-Content-Type-Options": "nosniff" } });
+      } catch {
+        return new Response(null, { status: 404 });
+      }
+    });
+    session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
+    session.defaultSession.on("will-download", (event) => event.preventDefault());
+    registerIpc();
+    bootWorker();
+    createMainWindow();
+  });
+}

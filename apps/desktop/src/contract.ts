@@ -1,0 +1,77 @@
+import { z } from "zod";
+
+export const startInput = z.object({
+  prompt: z.string().trim().min(1).max(24_000),
+  mode: z.enum(["ask", "agent", "plan"]),
+  model: z.string().min(1).max(240),
+  effort: z.enum(["default", "low", "high"]),
+}).strict();
+
+export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
+export const decisions = z.object({
+  id: z.uuid(),
+  action: z.enum(["once", "run", "deny"]),
+}).strict();
+export const webDestination = z.enum(["chat", "review", "plugins", "settings"]);
+
+export type StartInput = z.infer<typeof startInput>;
+export type Decision = z.infer<typeof decisions>;
+export type WebDestination = z.infer<typeof webDestination>;
+export type Model = { id: string; name: string; efforts: Array<"low" | "high"> };
+export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
+export type Entry = { role: "user" | "assistant" | "event"; text: string };
+export type Change = { path: string; kind: string; current: string };
+export type Verification = { tool: string; state: string; exitCode?: number };
+export type Task = {
+  id: string | null;
+  root: string;
+  title: string;
+  status: RunStatus;
+  entries: Entry[];
+  effort?: StartInput["effort"];
+  actual?: StartInput["effort"];
+  model?: string;
+  changes: Change[];
+  checks: Verification[];
+};
+
+export type UpdateState = {
+  stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "failed";
+  detail?: string;
+};
+export type Snapshot = {
+  root: string | null;
+  project: string | null;
+  models: Model[];
+  task: Task | null;
+  history: Array<{ id: string; title: string; status: string }>;
+  busy: boolean;
+  localFixture: boolean;
+  version: string;
+  update: UpdateState;
+};
+
+export type ApprovalRequest = {
+  id: string;
+  root: string;
+  tool: string;
+  explanation?: string;
+  canRemember: boolean;
+  command?: { mode: string; file: string; args: string[]; cwd: string; display: string; env: string[]; timeoutMs: number };
+  files?: Array<{ path: string; action: string; eol: string; bom: boolean; preimage: string | null; postimage: string | null; before: string | null; after: string | null }>;
+};
+
+export type DesktopApi = {
+  state(): Promise<Snapshot>;
+  subscribe(listener: (snapshot: Snapshot) => void): () => void;
+  chooseRoot(): Promise<void>;
+  newTask(): Promise<void>;
+  start(input: StartInput): Promise<void>;
+  stop(): Promise<void>;
+  openHistory(id: string): Promise<void>;
+  openWeb(destination: WebDestination): Promise<void>;
+  checkUpdate(): Promise<void>;
+  installUpdate(): Promise<void>;
+  approval(): Promise<ApprovalRequest | null>;
+  decide(input: Decision): Promise<boolean>;
+};

@@ -1,0 +1,200 @@
+import { mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  ApprovalMemory, DEFAULTS, Gateway, Runner, Workspace, createSession, normalizeRoot, readInstructions, resolveEndpoint,
+  type ApprovalView, type Output,
+} from "../../../tomverse-cli/src/runtime.js";
+import type { ApprovalRequest, Decision, StartInput, Task } from "../contract";
+import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus } from "./journal-view";
+import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
+
+const parent = process.parentPort;
+type ActiveRun = { runId: string; cancelled: boolean; abort: AbortController; runner?: Runner; answer?: (decision: Decision) => void };
+let active: ActiveRun | undefined;
+const send = (event: WorkerEvent) => parent.postMessage(event);
+const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway(
+  resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: true }, {}),
+  connection.key,
+  (input, init) => fetch(input, { ...init, signal: AbortSignal.any([...(signal ? [signal] : []), ...(init?.signal ? [init.signal] : []), AbortSignal.timeout(90_000)]) }),
+  "tomverse-desktop",
+);
+
+function describeApproval(view: ApprovalView, key: string, memory: ApprovalMemory): ApprovalRequest {
+  const clean = (text: string) => cleanText(text, key);
+  const command = view.command;
+  return {
+    id: randomUUID(),
+    root: clean(view.root ?? ""),
+    tool: view.toolName,
+    explanation: view.explanation && clean(view.explanation),
+    canRemember: memory.canRemember(view),
+    command: command && {
+      mode: command.mode, file: clean(command.file), args: command.args.map(clean), cwd: clean(command.cwd),
+      display: clean(command.display), env: command.envNames.map(clean), timeoutMs: command.timeoutMs,
+    },
+    files: view.patch?.map((edit) => ({
+      path: clean(edit.path), action: edit.action, eol: edit.eol, bom: edit.bom, preimage: edit.preimage,
+      postimage: edit.postimage, before: edit.beforeText === null ? null : clean(edit.beforeText),
+      after: edit.afterText === null ? null : clean(edit.afterText),
+    })),
+  };
+}
+
+async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
+  if (active) return;
+  const control: ActiveRun = { runId: command.runId, cancelled: false, abort: new AbortController() };
+  active = control;
+  const clean = (text: string) => cleanText(text, command.connection.key);
+  const task: Task = {
+    id: null, root: command.root, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
+    entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [],
+  };
+  const publish = () => send({ type: "task", runId: command.runId, task });
+  const addEvent = (text: string) => {
+    task.entries.push({ role: "event", text: clean(text).slice(0, 1_200) });
+    if (task.entries.length > 96) task.entries.splice(1, 1);
+  };
+  let journal: ReturnType<typeof createSession> | undefined;
+  let partial = "";
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
+  const updateStream = () => {
+    clearTimeout(streamTimer);
+    streamTimer = undefined;
+    publish();
+  };
+  const assertAllowed = () => {
+    if (control.cancelled) throw new Error("Task stopped.");
+    if (normalizeRoot(command.root) !== command.root) throw new Error("The workspace root changed.");
+  };
+  try {
+    const gateway = gatewayFor(command.connection, control.abort.signal);
+    const catalog = await gateway.models();
+    assertAllowed();
+    const model = catalog.find((item) => item.id === command.input.model && item.tools);
+    if (!model) throw new Error("The selected model is unavailable.");
+    const workspace = new Workspace(command.root, [command.protectedRoot]);
+    mkdirSync(command.storage, { mode: 0o700, recursive: true });
+    journal = createSession(command.storage, {
+      root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, model,
+      readOnly: command.input.mode !== "agent",
+      limits: { maxRequests: DEFAULTS.maxRequests, timeoutMs: DEFAULTS.timeoutMinutes * 60_000, commandTimeoutMs: DEFAULTS.commandTimeoutSeconds * 1000 },
+    });
+    task.id = journal.state.id;
+    task.model = model.name;
+    task.status = "running";
+    publish();
+    const memory = new ApprovalMemory();
+    const output: Output = {
+      json: false,
+      info: (text) => { addEvent(text); publish(); },
+      stream: (text) => {
+        const last = task.entries.at(-1);
+        if (!partial || last?.role !== "assistant") {
+          if (partial && last?.role !== "assistant") partial = "";
+          task.entries.push({ role: "assistant", text: "" });
+          if (task.entries.length > 96) task.entries.splice(1, 1);
+        }
+        partial = (partial + text).slice(0, 24_000);
+        const response = task.entries.at(-1);
+        if (response) response.text = clean(partial);
+        streamTimer ??= setTimeout(updateStream, 48);
+      },
+      event: (event) => {
+        if (event.type === "response" && isEffort(event.applied_effort)) {
+          task.actual = event.applied_effort;
+          publish();
+        }
+        if (event.type === "tool_result" && typeof event.tool === "string") {
+          const state = journal?.state;
+          addEvent(`${event.tool} · ${typeof event.status === "string" ? event.status : "returned"}`);
+          if (state) {
+            task.changes = journalChanges(state);
+            task.checks = journalChecks(state);
+          }
+          publish();
+        }
+      },
+    };
+    control.runner = new Runner({
+      gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [],
+      instructions: readInstructions(workspace), assertAllowed, redactText: clean,
+      prompter: {
+        confirm: async () => false,
+        approve: async (view) => {
+          if (control.cancelled) return false;
+          const remembered = memory.match(view);
+          if (remembered) return { approved: true, remembered };
+          const request = describeApproval(view, command.connection.key, memory);
+          task.status = "approval";
+          publish();
+          const decision = await new Promise<Decision>((resolve) => {
+            control.answer = (answer) => {
+              if (answer.id !== request.id && answer.action !== "deny") return;
+              resolve(answer);
+            };
+            send({ type: "approval", runId: command.runId, request });
+          });
+          control.answer = undefined;
+          task.status = control.cancelled ? "stopping" : "running";
+          publish();
+          if (control.cancelled || decision.action === "deny") return false;
+          assertAllowed();
+          const remember = decision.action === "run" ? memory.remember(view) : null;
+          return { approved: true, ...(remember ? { remember } : {}) };
+        },
+      },
+    });
+    const prompt = command.input.mode === "plan"
+      ? `Review this request using read-only tools. Return the objective, evidence, assumptions, intended changes, verification and completion criteria as a public plan. Do not make changes.\n\n${command.input.prompt}`
+      : command.input.prompt;
+    // Persist and display the user's original plan prompt, not the appended mode instructions.
+    await control.runner.runTask(prompt, command.input.effort);
+    if (command.input.mode === "plan") {
+      const first = journal.state.messages.find((message) => message.role === "user");
+      if (first && first.content === prompt) first.content = command.input.prompt;
+      const record = journal.state.tasks[0];
+      if (record) record.prompt = command.input.prompt;
+      journal.commit();
+    }
+    task.status = journalStatus(journal.state.status);
+    task.changes = journalChanges(journal.state);
+    task.checks = journalChecks(journal.state);
+    const finalEntries = journalEntries(journal.state, command.connection.key);
+    if (!task.entries.some((entry) => entry.role === "assistant")) {
+      task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
+    }
+  } catch {
+    task.status = control.cancelled && !journal ? "stopped" : journal ? "unknown" : "failed";
+    addEvent(task.status === "unknown"
+      ? "The run ended before its final state could be confirmed. Inspect the saved journal and the workspace before retrying."
+      : control.cancelled ? "Stopped before tool execution." : "The Code runtime could not start the task.");
+  } finally {
+    clearTimeout(streamTimer);
+    journal?.release();
+    active = undefined;
+    send({ type: "finished", runId: command.runId, task });
+  }
+}
+
+function isEffort(value: unknown): value is StartInput["effort"] {
+  return value === "default" || value === "low" || value === "high";
+}
+
+parent.on("message", ({ data }: { data: WorkerCommand }) => {
+  if (data.type === "catalog") {
+    void gatewayFor(data.connection).models().then((catalog) => {
+      send({ type: "catalog", models: catalog.filter((model) => model.tools).map(({ id, name, reasoningEfforts }) => ({
+        id, name, efforts: reasoningEfforts ?? [],
+      })) });
+    }).catch(() => send({ type: "catalog-failed" }));
+  } else if (data.type === "start") {
+    void execute(data);
+  } else if (active?.runId === data.runId && data.type === "stop") {
+    active.cancelled = true;
+    active.abort.abort();
+    active.runner?.cancel();
+    active.answer?.({ id: "", action: "deny" });
+  } else if (active?.runId === data.runId && data.type === "answer") {
+    active.answer?.(data.decision);
+  }
+});
