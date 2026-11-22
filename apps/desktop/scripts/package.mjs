@@ -38,7 +38,8 @@ try {
     win32metadata: { CompanyName: "Tomverse", ProductName: "Tomverse Desktop" },
     ignore: [/tomverse-icon\.icns$/],
   });
-  for (const bundle of bundles) console.log(bundle);
+  if (bundles.length !== 1) throw new Error(`No fresh package was produced for ${platform}-${arch}. Use a supported host and a fresh output folder.`);
+  console.log(bundles[0]);
 } finally {
   await rm(stage, { recursive: true, force: true });
 }
