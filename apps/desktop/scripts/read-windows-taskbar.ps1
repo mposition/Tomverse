@@ -1,4 +1,8 @@
-param([Parameter(Mandatory = $true)][int]$ProcessId)
+[CmdletBinding(DefaultParameterSetName = "Process")]
+param(
+    [Parameter(Mandatory = $true, ParameterSetName = "Process")][int]$ProcessId,
+    [Parameter(Mandatory = $true, ParameterSetName = "Window")][string]$WindowHandle
+)
 
 $ErrorActionPreference = "Stop"
 Add-Type -TypeDefinition @'
@@ -47,8 +51,12 @@ public static class TaskbarProperties {
 }
 '@
 
-$window = (Get-Process -Id $ProcessId).MainWindowHandle
-if ($window -eq [IntPtr]::Zero) { throw "The test process does not have a visible window." }
+$window = if ($PSCmdlet.ParameterSetName -eq "Window") {
+    [IntPtr]([Convert]::ToInt64($WindowHandle, 16))
+} else {
+    (Get-Process -Id $ProcessId).MainWindowHandle
+}
+if ($window -eq [IntPtr]::Zero) { throw "The test window is unavailable." }
 @{
     appId = [TaskbarProperties]::Read($window, 5)
     icon = [TaskbarProperties]::Read($window, 3)

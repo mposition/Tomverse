@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { _electron as electron, expect } from "@playwright/test";
 
 const require = createRequire(import.meta.url);
@@ -22,6 +24,20 @@ test("Desktop isolates its shell and restores its preferences after a renderer c
     await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible();
     assert.equal(await page.title(), "Tomverse Desktop");
     assert.equal((await page.evaluate(() => window.desktop.state())).localFixture, false);
+    if (process.platform === "win32") {
+      const windowHandle = await application.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]!.getNativeWindowHandle().reverse().toString("hex"));
+      const { stdout } = await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive",
+        "-File", join(desktopDir, "scripts", "read-windows-taskbar.ps1"), "-WindowHandle", windowHandle],
+      { timeout: 12_000 });
+      const taskbar = JSON.parse(stdout);
+      const icon = join(desktopDir, "dist", "host", "tomverse-icon.ico");
+      assert.equal(taskbar.appId, "app.tomverse.desktop.dev");
+      assert.equal(taskbar.icon.replace(/,0$/, ""), icon);
+      assert.equal(taskbar.name, "Tomverse Desktop");
+      assert.equal(taskbar.command, `"${executablePath}" "${desktopDir}"`);
+      assert.deepEqual(await readFile(icon), await readFile(join(desktopDir, "..", "..", "app", "favicon.ico")));
+    }
     await page.getByRole("button", { name: "Desktop settings" }).click();
     await expect(page.getByRole("button", { name: "Check for updates" })).toBeDisabled();
 
