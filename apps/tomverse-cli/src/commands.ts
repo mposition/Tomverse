@@ -55,10 +55,11 @@ const MAX_TIMEOUT_MS = 30 * 60_000;
 /** As for patches: what the approval cannot show as it is never reaches a command. Tab is allowed. */
 const UNSHOWABLE_IN_COMMAND = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/;
 
+const windowsSystemRoot = (env: NodeJS.ProcessEnv = process.env) => env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows";
+
 export const userShell = (env: NodeJS.ProcessEnv = process.env) => {
     if (process.platform === "win32") {
-        const root = env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows";
-        return join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        return join(windowsSystemRoot(env), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     }
     const preferred = env.SHELL;
     if (preferred && isAbsolute(preferred) && ["bash", "zsh", "sh", "dash"].includes(basename(preferred)) && existsSync(preferred)) return preferred;
@@ -215,14 +216,15 @@ export const killTree = async (child: ChildProcess): Promise<{ residual: number[
     const pid = child.pid;
     if (!pid) return { residual: [], treeChecked: true };
     if (process.platform === "win32") {
+        const taskkill = join(windowsSystemRoot(), "System32", "taskkill.exe");
         // End the tree at once; listing it first can take seconds, and the
         // tree keeps running meanwhile.
-        await controlProcess("taskkill", ["/PID", String(pid), "/T", "/F"], 15_000);
+        await controlProcess(taskkill, ["/PID", String(pid), "/T", "/F"], 15_000);
         // Then look for anything below it that survived (an orphan keeps its
         // recorded parent id) and end that too.
         const listed = await windowsDescendants(pid);
         const descendants = (listed ?? []).filter(alive);
-        await Promise.all(descendants.map((d) => controlProcess("taskkill", ["/PID", String(d), "/T", "/F"], 15_000)));
+        await Promise.all(descendants.map((d) => controlProcess(taskkill, ["/PID", String(d), "/T", "/F"], 15_000)));
         await new Promise((r) => setTimeout(r, 300));
         return { residual: [pid, ...descendants].filter(alive), treeChecked: listed !== null };
     }
@@ -258,7 +260,8 @@ export const killTree = async (child: ChildProcess): Promise<{ residual: number[
 
 /** Processes below `pid` by parent links (`ps`), including ones in other sessions. */
 const posixDescendants = async (pid: number): Promise<number[] | null> => {
-    const result = await controlProcess("ps", ["-A", "-o", "pid=,ppid="], 10_000);
+    const ps = ["/bin/ps", "/usr/bin/ps"].find(existsSync) ?? "ps";
+    const result = await controlProcess(ps, ["-A", "-o", "pid=,ppid="], 10_000);
     if (result.code !== 0 || typeof result.stdout !== "string") return null;
     const children = new Map<number, number[]>();
     for (const line of result.stdout.split("\n")) {

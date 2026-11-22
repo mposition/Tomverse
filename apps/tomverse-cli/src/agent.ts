@@ -65,6 +65,7 @@ export type RunnerOptions = {
     commandEnv: string[];
     instructions: string | null;
     instructionsTruncated?: boolean;
+    echoCommandOutput?: boolean;
     productName?: string;
     assertAllowed?: () => void;
     redactText?: (text: string) => string;
@@ -187,7 +188,9 @@ export class Runner {
             },
             onCommandOutput: (_stream, text) => {
                 options.output.event({ type: "command_output", stream: _stream, text });
-                if (!options.output.json) options.output.info(`    ${safeLine(text.replace(/\r?\n$/, "")).slice(0, 2000)}`);
+                if (!options.output.json && options.echoCommandOutput !== false) {
+                    options.output.info(`    ${safeLine(text.replace(/\r?\n$/, "")).slice(0, 2000)}`);
+                }
             },
         };
         this.tools = createTools(this.toolContext, options.journal.state.readOnly);

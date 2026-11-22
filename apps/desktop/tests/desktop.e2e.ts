@@ -46,6 +46,22 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
   await writeFile(outsidePath, "Outside the project.");
   await writeFile(join(root, "check.mjs"), 'import assert from "node:assert/strict";\nimport { sum } from "./sum.mjs";\nassert.equal(sum(2, 3), 5);\nconsole.log("sum passed");\n');
   await writeFile(join(root, "check-failure.mjs"), 'console.error("fixture assertion failed");\nprocess.exitCode = 7;\n');
+  await writeFile(join(root, "noisy-tree.mjs"), `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const mode = process.argv[2];
+const child = (kind) => spawn(process.execPath, [process.argv[1], kind], { stdio: "ignore", windowsHide: true });
+if (mode === "child") {
+  const leaf = child("leaf");
+  writeFileSync("command-tree.json", JSON.stringify([process.ppid, process.pid, leaf.pid]));
+} else if (mode !== "leaf") {
+  child("child");
+}
+setInterval(() => {
+  if (!mode && process.stdout.writableLength === 0) process.stdout.write("Output pulse ".repeat(5000) + "\\n");
+}, 8);
+setTimeout(() => process.exit(0), 35000).unref();
+`);
   await writeFile(join(root, "AGENTS.md"), "Follow the fixture instructions.\n");
   const gateway = await new FakeGateway({
     script(body) {
@@ -80,8 +96,13 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
       if (conversation.includes("Inspect the project")) {
         if (!toolMessages.length) return { toolCalls: [{ name: "list_files", args: { path: "fixtures" } }] };
         if (toolMessages.length === 1) return { toolCalls: [{ name: "search_text", args: { pattern: "Read this only", path: "fixtures" } }] };
-        if (toolMessages.length === 2) return { toolCalls: [{ name: "read_file", args: { path: "sum.mjs" } }] };
+        if (toolMessages.length === 2) return { toolCalls: [{ name: "search_text", args: { pattern: "^(a+)+b$", path: "fixtures", regex: true } }] };
+        if (toolMessages.length === 3) return { toolCalls: [{ name: "read_file", args: { path: "sum.mjs" } }] };
         return { text: htmlAnswer };
+      }
+      if (conversation.includes("Stop the noisy command tree")) {
+        return toolMessages.length ? { text: "The stop returned." } :
+          { toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "noisy-tree.mjs"] } }] };
       }
       if (conversation.includes("Refuse hidden credential")) {
         return toolMessages.length ? { text: "The protected edit was declined." } : {
@@ -106,7 +127,9 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
   context.after(() => gateway.stop());
   const descriptor = join(tmp, "fixture.json");
   await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY }));
-  const application = await electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 30_000 });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "path"));
+  const application = await electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", descriptor],
+    env: { ...env, PATH: root }, timeout: 30_000 });
   let closed = false;
   try {
     const page = await application.firstWindow();
@@ -231,8 +254,11 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     assert.ok(gateway.completions.slice(requestsBeforeAttach).some((request) =>
       request.body.messages.some((message: { role: string; content: string }) =>
         message.role === "tool" && message.content.includes("Read this only when needed."))));
+    const searchEvidence = JSON.stringify(gateway.completions.slice(requestsBeforeAttach).at(-1)?.body.messages);
+    assert.match(searchEvidence, /engine\\":\\"builtin/);
+    assert.match(searchEvidence, /Regex search requires ripgrep/);
     await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
-    await page.getByText("API requests · 4", { exact: true }).click();
+    await page.getByText("API requests · 5", { exact: true }).click();
     await expect(page.getByText("File read · sum.mjs", { exact: true })).toBeVisible();
     await expect(page.getByText("Included project instructions", { exact: true }).first()).toBeVisible();
     const diagnosticsPath = join(tmp, "diagnostics.json");
@@ -352,6 +378,23 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     await assert.rejects(readFile(join(root, "never-secret.txt")), { code: "ENOENT" });
     assert.ok(!(await page.locator("main").innerText()).includes(TEST_KEY));
     await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
+
+    await composer.fill("Stop the noisy command tree");
+    const [noisyCommand] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send.click()]);
+    await expect(noisyCommand.getByRole("heading", { name: "Exact command" })).toBeVisible();
+    await answer(noisyCommand, "Allow once");
+    const treePath = join(root, "command-tree.json");
+    await expect.poll(async () => (await readFile(treePath, "utf8").catch(() => "")).length).toBeGreaterThan(0);
+    const tree: number[] = JSON.parse(await readFile(treePath, "utf8"));
+    assert.equal(tree.length, 3);
+    assert.ok(tree.every((pid) => Number.isInteger(pid) && pid > 0));
+    await expect(page.getByText(/stdout · .*Output pulse/).first()).toBeVisible();
+    await page.getByRole("button", { name: "Stop Code task" }).click();
+    await expect(page.getByText("Stopped", { exact: true })).toBeVisible({ timeout: 25_000 });
+    for (const pid of tree) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    await page.getByText("Command results · 1", { exact: true }).click();
+    await page.getByText(/run_command · cancelled/).click();
+    await expect(page.getByText(/standard output bytes omitted/)).toBeVisible();
 
     await composer.fill("Wait while the worker exits");
     await send.click();

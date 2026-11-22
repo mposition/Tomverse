@@ -65,9 +65,12 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   let journal: ReturnType<typeof createSession> | undefined;
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
+  let outputPreview = "";
   const updateStream = () => {
     clearTimeout(streamTimer);
     streamTimer = undefined;
+    if (outputPreview && !control.cancelled) addEvent(outputPreview);
+    outputPreview = "";
     publish();
   };
   const assertAllowed = () => {
@@ -120,6 +123,13 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
         streamTimer ??= setTimeout(updateStream, 48);
       },
       event: (event) => {
+        if (event.type === "command_output") {
+          if (!control.cancelled && typeof event.text === "string") {
+            outputPreview = `${event.stream === "stderr" ? "stderr" : "stdout"} · ${event.text.slice(-320).trimEnd()}`;
+            streamTimer ??= setTimeout(updateStream, 125);
+          }
+          return;
+        }
         if (event.type === "response" && isEffort(event.applied_effort)) {
           task.actual = event.applied_effort;
           publish();
@@ -138,7 +148,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     control.runner = new Runner({
       gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [],
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
-      assertAllowed, redactText: clean, captureTransmission: true,
+      assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
       prompter: {
         confirm: async () => false,
         approve: async (view) => {
