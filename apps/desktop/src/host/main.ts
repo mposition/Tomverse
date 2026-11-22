@@ -209,10 +209,10 @@ function dismissApproval() {
 
 function answer(decision: Decision) {
   if (!pending || !runId || pending.id !== decision.id || (decision.action === "run" && !pending.canRemember)) return false;
+  send({ type: "answer", runId, decision });
   pending = null;
   const window = approvalWindow;
   approvalWindow = null;
-  send({ type: "answer", runId, decision });
   setImmediate(() => { if (window && !window.isDestroyed()) window.close(); });
   return true;
 }

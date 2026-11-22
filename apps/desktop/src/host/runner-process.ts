@@ -10,7 +10,13 @@ import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 
 const parent = process.parentPort;
-type ActiveRun = { runId: string; cancelled: boolean; abort: AbortController; runner?: Runner; answer?: (decision: Decision) => void };
+type ActiveRun = {
+  runId: string;
+  cancelled: boolean;
+  abort: AbortController;
+  runner?: Runner;
+  approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"]) => void };
+};
 let active: ActiveRun | undefined;
 const send = (event: WorkerEvent) => parent.postMessage(event);
 const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway(
@@ -150,19 +156,16 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
           const request = describeApproval(view, memory);
           task.status = "approval";
           publish();
-          const decision = await new Promise<Decision>((resolve) => {
-            control.answer = (answer) => {
-              if (answer.id !== request.id && answer.action !== "deny") return;
-              resolve(answer);
-            };
+          const action = await new Promise<Decision["action"]>((settle) => {
+            control.approval = { id: request.id, canRemember: request.canRemember, settle };
             send({ type: "approval", runId: command.runId, request });
           });
-          control.answer = undefined;
+          control.approval = undefined;
           task.status = control.cancelled ? "stopping" : "running";
           publish();
-          if (control.cancelled || decision.action === "deny") return false;
+          if (control.cancelled || action === "deny") return false;
           assertAllowed();
-          const remember = decision.action === "run" ? memory.remember(view) : null;
+          const remember = action === "run" ? memory.remember(view) : null;
           return { approved: true, ...(remember ? { remember } : {}) };
         },
       },
@@ -237,8 +240,10 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     active.cancelled = true;
     active.abort.abort();
     active.runner?.cancel();
-    active.answer?.({ id: "", action: "deny" });
+    active.approval?.settle("deny");
   } else if (active?.runId === data.runId && data.type === "answer") {
-    active.answer?.(data.decision);
+    const approval = active.approval;
+    if (!approval || approval.id !== data.decision.id || (data.decision.action === "run" && !approval.canRemember)) return;
+    approval.settle(data.decision.action);
   }
 });

@@ -35,6 +35,8 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
   await writeFile(join(root, "sum.mjs"), original);
   await writeFile(join(root, "fixtures", "marker.txt"), "Read this only when needed.");
   await writeFile(join(root, ".env"), "PRIVATE_FIXTURE=guarded");
+  await writeFile(join(root, "delete-one.txt"), "Keep this file.");
+  await writeFile(join(root, "delete-two.txt"), "Disposable test file.");
   const outsidePath = join(tmp, "outside.txt");
   await writeFile(outsidePath, "Outside the project.");
   await writeFile(join(root, "check.mjs"), 'import assert from "node:assert/strict";\nimport { sum } from "./sum.mjs";\nassert.equal(sum(2, 3), 5);\n');
@@ -45,6 +47,19 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
       if (conversation.includes("Cancel this request") || conversation.includes("Wait while the worker exits")) return { fault: "hang" };
       if (conversation.includes("Close while approval is pending")) return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-created.txt", action: "create", content: "Approval required." }] } }] };
       const toolMessages = body.messages.filter((message: { role: string }) => message.role === "tool");
+      if (conversation.includes("Remember edits within this run")) {
+        const edit = [
+          { path: "memo-one.txt", action: "create", content: "First approval." },
+          { path: "memo-two.txt", action: "create", content: "Remembered approval." },
+          { path: "delete-one.txt", action: "delete" },
+          { path: "delete-two.txt", action: "delete" },
+        ][toolMessages.length];
+        return edit ? { toolCalls: [{ name: "apply_patch", args: { edits: [edit] } }] } : { text: "The approvals were recorded." };
+      }
+      if (conversation.includes("Keep the user change during approval")) {
+        return toolMessages.length ? { text: "The changed file was preserved." } :
+          { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "raced.txt", action: "create", content: "Proposed change." }] } }] };
+      }
       if (conversation.includes("Inspect the project")) {
         if (!toolMessages.length) return { toolCalls: [{ name: "list_files", args: { path: "fixtures" } }] };
         if (toolMessages.length === 1) return { toolCalls: [{ name: "search_text", args: { pattern: "Read this only", path: "fixtures" } }] };
@@ -251,6 +266,40 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     });
     await expect(page.getByText("Outcome unconfirmed", { exact: true })).toBeVisible();
     assert.equal(countCrashRequests(), 1);
+    await composer.fill("Remember edits within this run");
+    await expect(send).toBeEnabled();
+    const [initialApproval] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send.click()]);
+    await expect(initialApproval.getByRole("heading", { name: "memo-one.txt · create" })).toBeVisible();
+    const previousId = await initialApproval.evaluate(async () => (await window.approvalHost.approval())?.id);
+    assert.ok(previousId);
+    const [firstDelete] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), answer(initialApproval, "Allow for this run")]);
+    await expect(firstDelete.getByRole("heading", { name: "delete-one.txt · delete" })).toBeVisible();
+    await expect(firstDelete.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
+    assert.equal(await readFile(join(root, "memo-two.txt"), "utf8"), "Remembered approval.");
+    const stale = await firstDelete.evaluate((id) => window.approvalHost.decide({ id, action: "once" }), previousId);
+    assert.equal(stale, false);
+    const rememberDelete = await firstDelete.evaluate(async () => {
+      const current = await window.approvalHost.approval();
+      return current && window.approvalHost.decide({ id: current.id, action: "run" });
+    });
+    assert.equal(rememberDelete, false);
+    const [secondDelete] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), answer(firstDelete, "Deny")]);
+    await expect(secondDelete.getByRole("heading", { name: "delete-two.txt · delete" })).toBeVisible();
+    await expect(secondDelete.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
+    await answer(secondDelete, "Allow once");
+    await expect(page.getByText("The approvals were recorded.", { exact: true })).toBeVisible();
+    assert.equal(await readFile(join(root, "delete-one.txt"), "utf8"), "Keep this file.");
+    await assert.rejects(readFile(join(root, "delete-two.txt")), { code: "ENOENT" });
+
+    await composer.fill("Keep the user change during approval");
+    await expect(send).toBeEnabled();
+    const [changedFile] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send.click()]);
+    await expect(changedFile.getByRole("heading", { name: "raced.txt · create" })).toBeVisible();
+    await writeFile(join(root, "raced.txt"), "User change.");
+    await answer(changedFile, "Allow once");
+    await expect(page.getByText("The changed file was preserved.", { exact: true })).toBeVisible();
+    assert.equal(await readFile(join(root, "raced.txt"), "utf8"), "User change.");
+
     await composer.fill("Close while approval is pending");
     await expect(send).toBeEnabled();
     const [pending] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send.click()]);
