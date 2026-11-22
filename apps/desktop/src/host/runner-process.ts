@@ -1,12 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import {
-  ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, Workspace, createSession, normalizeRoot, readInstructions, renderChange, resolveEndpoint, viewChanges,
+  ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, Workspace, createSession, readProjectInstructions, renderChange, resolveEndpoint, viewChanges,
   type ApprovalView, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
 import type { ApprovalRequest, Decision, StartInput, Task } from "../contract";
 import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
+import { assertProjectRoot } from "./project-root";
 
 const parent = process.parentPort;
 type ActiveRun = { runId: string; cancelled: boolean; abort: AbortController; runner?: Runner; answer?: (decision: Decision) => void };
@@ -46,7 +47,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   active = control;
   const clean = (text: string) => cleanText(text, command.connection.key);
   const task: Task = {
-    id: null, root: command.root, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
+    id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
     entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [], transmission: [], readOnly: command.input.mode !== "agent",
   };
   const publish = () => send({ type: "task", runId: command.runId, task });
@@ -64,15 +65,16 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   };
   const assertAllowed = () => {
     if (control.cancelled) throw new Error("Task stopped.");
-    if (normalizeRoot(command.root) !== command.root) throw new Error("The workspace root changed.");
+    assertProjectRoot(command.project);
   };
   try {
+    assertAllowed();
     const gateway = gatewayFor(command.connection, control.abort.signal);
     const catalog = await gateway.models();
     assertAllowed();
     const model = catalog.find((item) => item.id === command.input.model && item.tools);
     if (!model) throw new Error("The selected model is unavailable.");
-    const workspace = new Workspace(command.root, [command.protectedRoot]);
+    const workspace = new Workspace(command.project.path, [command.protectedRoot]);
     const references = command.references.map((reference) => {
       const current = workspace.reference(reference.path);
       if (current.kind !== reference.kind || current.path !== reference.path || hasCredential(current.path, command.connection.key)) {
@@ -90,6 +92,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     task.id = journal.state.id;
     task.model = model.name;
     task.status = "running";
+    assertAllowed();
+    const instructions = readProjectInstructions(workspace);
+    if (instructions?.truncated) addEvent("Project instructions exceed the context limit. Only the first 32,000 characters were included.");
     publish();
     const memory = new ApprovalMemory();
     const output: Output = {
@@ -125,7 +130,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     };
     control.runner = new Runner({
       gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [],
-      instructions: readInstructions(workspace), assertAllowed, redactText: clean, captureTransmission: true,
+      instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
+      assertAllowed, redactText: clean, captureTransmission: true,
       prompter: {
         confirm: async () => false,
         approve: async (view) => {
@@ -203,7 +209,8 @@ function readRecordedChange(command: Extract<WorkerCommand, { type: "read-change
   let journal: Journal | undefined;
   try {
     journal = Journal.open(command.storage, command.sessionId);
-    if (journal.state.workspace.root !== command.root || normalizeRoot(command.root) !== command.root) return null;
+    if (journal.state.workspace.root !== command.project.path) return null;
+    assertProjectRoot(command.project);
     const change = viewChanges(journal).find((item) => item.changeId === command.changeId);
     if (!change || change.current !== "as_written") return null;
     const text = cleanText(renderChange(journal, change));

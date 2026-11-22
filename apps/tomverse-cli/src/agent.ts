@@ -64,6 +64,7 @@ export type RunnerOptions = {
     catalog: CatalogModel[];
     commandEnv: string[];
     instructions: string | null;
+    instructionsTruncated?: boolean;
     productName?: string;
     assertAllowed?: () => void;
     redactText?: (text: string) => string;
@@ -263,7 +264,9 @@ export class Runner {
             },
             ...(redactTransmission ? {
                 transmission: (intent, body) => {
-                    journal.generation(intent.idempotencyKey).transmission = requestTransmission(body, redactTransmission);
+                    const transmission = requestTransmission(body, redactTransmission);
+                    if (transmission?.projectInstructions && this.options.instructionsTruncated) transmission.projectInstructionsTruncated = true;
+                    journal.generation(intent.idempotencyKey).transmission = transmission;
                 },
             } satisfies Pick<GenerationHooks, "transmission"> : {}),
             headers: async (intent, info) => {

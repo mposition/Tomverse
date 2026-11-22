@@ -1,5 +1,5 @@
 /** Headless entry: no CLI main, terminal input, config or environment reads on import. */
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { viewChanges } from "./changes.js";
 import { Journal, type JournalIo, type SessionState } from "./session.js";
 import { Gateway, type Receipt, type CatalogModel } from "./gateway.js";
@@ -126,20 +126,37 @@ export const sessionCost = async (gateway: Gateway, journal: Journal) => {
     return { requests: generations.length, charged, held, unknown };
 };
 
-export const readInstructions = (workspace: Workspace) => {
+const MAX_INSTRUCTIONS_LENGTH = 32_000;
+
+export const readProjectInstructions = (workspace: Workspace): { text: string; truncated: boolean } | null => {
     // Through the same real-path check as every read: an AGENTS.md that is a
     // link out of the folder is not sent.
-    let path: string;
     try {
         const resolved = workspace.resolve("AGENTS.md", "read");
         if (!resolved.exists || !statSync(resolved.absolute).isFile()) return null;
-        path = resolved.absolute;
+        const file = openSync(resolved.absolute, "r");
+        try {
+            if (!fstatSync(file).isFile()) return null;
+            const buffer = Buffer.alloc(MAX_INSTRUCTIONS_LENGTH * 4 + 4);
+            let offset = 0;
+            while (offset < buffer.length) {
+                const count = readSync(file, buffer, offset, buffer.length - offset, offset);
+                if (!count) break;
+                offset += count;
+            }
+            const text = buffer.toString("utf8", 0, offset);
+            const truncated = text.length > MAX_INSTRUCTIONS_LENGTH;
+            return { text: truncated ? `${text.slice(0, MAX_INSTRUCTIONS_LENGTH)}\n[AGENTS.md continues; read the file for the rest]` : text,
+                truncated };
+        } finally {
+            closeSync(file);
+        }
     } catch {
         return null;
     }
-    const text = readFileSync(path, "utf8");
-    return text.length > 32_000 ? `${text.slice(0, 32_000)}\n[AGENTS.md continues; read the file for the rest]` : text;
 };
+
+export const readInstructions = (workspace: Workspace) => readProjectInstructions(workspace)?.text ?? null;
 
 /**
  * After a crash: what the journal says was under way. A write whose end was

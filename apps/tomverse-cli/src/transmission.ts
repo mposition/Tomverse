@@ -1,6 +1,7 @@
 export type RequestTransmission = {
     model?: string;
     projectInstructions: boolean;
+    projectInstructionsTruncated?: boolean;
     messageCount: number;
     toolResultCount: number;
     listedPathCount: number;

@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
-import { Journal, listSessions, normalizeRoot, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
+import { Journal, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type Decision, type Snapshot } from "../contract";
 import {
@@ -15,6 +15,7 @@ import {
 } from "../chat-contract";
 import { cleanText, journalChanges, journalChecks, journalEntries, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
+import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
 import { configureUpdates } from "./updates";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
 import {
@@ -94,6 +95,7 @@ let closing = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
+let projectRoot: ProjectRoot | null = null;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
 let loginAttempt: AbortController | null = null;
@@ -337,27 +339,30 @@ function requestCodeCatalog() {
 }
 
 async function chooseRoot() {
-  if (state.busy || choosing) return;
+  if (state.busy || choosing) return false;
   choosing = true;
   const owner = browserSession?.accountId;
   try {
     const chosen = fixture
       ? fixture.root
       : (await dialog.showOpenDialog(mainWindow!, { properties: ["openDirectory"] })).filePaths[0];
-    if (!chosen || state.busy || browserSession?.accountId !== owner) return;
-    const root = normalizeRoot(chosen);
+    if (!chosen || state.busy || browserSession?.accountId !== owner) return false;
+    const project = bindProjectRoot(chosen);
+    const root = project.path;
     const protectedRoot = await realpath(app.getPath("userData"));
     const folder = relative(root, protectedRoot);
     if (!folder || (!folder.startsWith("..") && !isAbsolute(folder))) throw new Error("Choose a project outside the app data directory.");
     const reverse = relative(protectedRoot, root);
     if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
-    if (browserSession?.accountId !== owner) return;
-    if (state.root !== root) codeReferences.clear();
+    if (browserSession?.accountId !== owner) return false;
+    codeReferences.clear();
+    projectRoot = project;
     state.root = root;
     state.project = basename(root);
     state.task = null;
     refreshHistory();
     broadcast();
+    return true;
   } finally {
     choosing = false;
   }
@@ -365,15 +370,17 @@ async function chooseRoot() {
 
 async function chooseCodeReferences(kind: CodeReference["kind"]) {
   const root = state.root;
+  const project = projectRoot;
   const namespace = workspaceNamespace();
   const window = mainWindow;
   const session = chatSession.signal;
   const connection = codeConnection();
-  if (!root || !namespace || !connection || !window || window.isDestroyed() || state.busy || choosing || signingOut || closing) {
+  if (!root || !project || !namespace || !connection || !window || window.isDestroyed() || state.busy || choosing || signingOut || closing) {
     throw new Error("Open a connected Code project to attach files or folders.");
   }
   choosing = true;
   try {
+    assertProjectRoot(project);
     const { filePaths, canceled } = await dialog.showOpenDialog(window, {
       defaultPath: root,
       title: kind === "file" ? "Attach project files" : "Attach project folders",
@@ -384,6 +391,7 @@ async function chooseCodeReferences(kind: CodeReference["kind"]) {
     }
     let rejected = 0;
     if (!canceled) {
+      assertProjectRoot(project);
       const workspace = new Workspace(root, [app.getPath("userData")]);
       for (const path of filePaths) {
         if (codeReferences.size >= MAX_CODE_REFERENCES) {
@@ -430,8 +438,8 @@ function loadHistory(id: string) {
 function readSelectedChange(changeId: string): Promise<string | null> {
   const task = state.task;
   const storage = getHistoryHome();
-  if (state.busy || !worker || !storage || !task?.id || !state.root || !task.changes.some((change) => change.id === changeId)) return Promise.resolve(null);
-  const { root } = state;
+  const project = projectRoot;
+  if (state.busy || !worker || !storage || !task?.id || !project || !task.changes.some((change) => change.id === changeId)) return Promise.resolve(null);
   const taskId = task.id;
   const id = randomUUID();
   pendingDiff?.settle(null);
@@ -440,9 +448,9 @@ function readSelectedChange(changeId: string): Promise<string | null> {
     pendingDiff = { id, settle: (text) => {
       clearTimeout(timer);
       pendingDiff = null;
-      resolve(state.root === root && state.task?.id === taskId ? text : null);
+      resolve(projectRoot === project && state.task?.id === taskId ? text : null);
     } };
-    try { send({ type: "read-change", requestId: id, storage, root, sessionId: taskId, changeId }); }
+    try { send({ type: "read-change", requestId: id, storage, project, sessionId: taskId, changeId }); }
     catch { pendingDiff?.settle(null); }
   });
 }
@@ -502,6 +510,7 @@ function clearAccountWorkspace() {
   state.moreHistory = false;
   historyCursor = null;
   state.root = null;
+  projectRoot = null;
   state.project = null;
   state.capabilities = null;
   linkAttempt?.abort();
@@ -1042,12 +1051,13 @@ function registerIpc() {
   main("desktop:start", (value) => {
     const input = startInput.parse(value);
     const connection = codeConnection();
-    const root = state.root;
+    const project = projectRoot;
     const storage = getHistoryHome();
-    if (!worker || !connection || !root || !storage || state.busy || signingOut || linkAttempt ||
+    if (!worker || !connection || !project || !storage || state.busy || signingOut || linkAttempt ||
         state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
       throw new Error("Choose an available project and Code connection first.");
     }
+    assertProjectRoot(project);
     const references = (input.referenceIds ?? []).map((referenceId) => {
       const reference = codeReferences.get(referenceId);
       if (!reference) throw new Error("Select the project references again.");
@@ -1057,9 +1067,9 @@ function registerIpc() {
     runId = id;
     state.busy = true;
     const prompt = cleanText(input.prompt, connection.key);
-    state.task = { id: null, root, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
+    state.task = { id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
       changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", references };
-    send({ type: "start", runId: id, root, storage, protectedRoot: app.getPath("userData"), connection, input, references });
+    send({ type: "start", runId: id, project, storage, protectedRoot: app.getPath("userData"), connection, input, references });
     codeReferences.clear();
     broadcast();
   });

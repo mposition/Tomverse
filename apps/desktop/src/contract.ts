@@ -37,7 +37,7 @@ export type Change = { id: string; path: string; kind: string; current: string }
 export type Verification = { tool: string; state: string; exitCode?: number };
 export type Transmission = {
   seq: number; purpose: string; state: string; model?: string; httpStatus?: number; receipt?: string;
-  contents?: { model?: string; projectInstructions: boolean; messageCount: number; toolResultCount: number;
+  contents?: { model?: string; projectInstructions: boolean; projectInstructionsTruncated?: boolean; messageCount: number; toolResultCount: number;
     listedPathCount?: number; truncatedListingCount?: number;
     fileReads: Array<{ path: string; truncated: boolean }>; moreFileReads: number };
 };
@@ -100,7 +100,7 @@ export type ApprovalRequest = {
 export type DesktopApi = {
   state(): Promise<Snapshot>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
-  chooseRoot(): Promise<void>;
+  chooseRoot(): Promise<boolean>;
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;
   removeCodeReference(id: string): Promise<void>;
   newTask(): Promise<void>;

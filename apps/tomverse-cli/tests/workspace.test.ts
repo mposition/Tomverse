@@ -9,6 +9,7 @@ import { planPatch, PatchError } from "../src/patch.js";
 import { renderFileDiff, safeLine, safeText } from "../src/display.js";
 import { tempDir } from "./helpers.js";
 import { readInstructions } from "../src/main.js";
+import { readProjectInstructions } from "../src/runtime.js";
 
 const link = (target: string, path: string) => {
     // A junction needs no privilege on Windows; elsewhere a directory symlink.
@@ -79,6 +80,21 @@ test("project references accept files and folders while respecting workspace exc
     for (const path of ["missing", "node_modules", "node_modules/index.js", ".env", "private-data", "escape", outside]) {
         assert.throws(() => workspace.reference(path), PathError, path);
     }
+});
+
+test("large project instructions expose a bounded excerpt and a truncation flag", () => {
+    const root = tempDir("instructions");
+    const prefix = "Project guidance.\n";
+    const path = join(root, "AGENTS.md");
+    const workspace = new Workspace(normalizeRoot(root));
+    writeFileSync(path, prefix);
+    assert.deepEqual(readProjectInstructions(workspace), { text: prefix, truncated: false });
+    writeFileSync(path, prefix + "가".repeat(90_000) + "Outside the excerpt.");
+    const result = readProjectInstructions(workspace);
+    assert.equal(result?.truncated, true);
+    assert.ok(result?.text.startsWith(prefix));
+    assert.match(result?.text ?? "", /\[AGENTS\.md continues/);
+    assert.doesNotMatch(result?.text ?? "", /Outside the excerpt/);
 });
 
 test("the workspace cannot be the home folder or a filesystem root", () => {

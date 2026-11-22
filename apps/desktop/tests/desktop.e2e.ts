@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -81,6 +81,20 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     await page.getByRole("button", { name: "Open local folder" }).click();
     await expect(page.getByText("sample-project", { exact: true }).first()).toBeVisible();
     assert.deepEqual(await page.evaluate(() => [typeof window.require, typeof window.approvalHost]), ["undefined", "undefined"]);
+    const originalRoot = join(tmp, "original-project");
+    await rename(root, originalRoot);
+    await mkdir(root);
+    try {
+      await composer.fill("Read the replaced project");
+      await expect(send).toBeEnabled({ timeout: 15_000 });
+      await send.click();
+      await expect(page.getByRole("alert")).toContainText("The desktop host could not complete that action.");
+      await expect(composer).toHaveValue("Read the replaced project");
+      assert.equal(gateway.completions.length, 0);
+    } finally {
+      await rmdir(root);
+      await rename(originalRoot, root);
+    }
     await composer.fill("Propose a rejected edit");
     await expect(send).toBeEnabled({ timeout: 15_000 });
     const deniedWindow = application.waitForEvent("window");

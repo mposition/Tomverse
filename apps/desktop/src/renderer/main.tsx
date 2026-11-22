@@ -197,6 +197,12 @@ function Desktop() {
     if (snapshot?.draftNamespace) writeDesktopDraft(codeDraft, `code:${snapshot.draftNamespace}`, value);
   }
 
+  function openCodeProject() {
+    return act(async () => {
+      if (await window.desktop.chooseRoot()) setCodeReferences([]);
+    });
+  }
+
   async function attachCodeReferences(kind: CodeReference["kind"]) {
     const namespace = previousNamespace.current;
     setRequesting(true);
@@ -279,7 +285,7 @@ function Desktop() {
             {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>Load more tasks</button>}
           </details>}
         </div>
-        <button type="button" className="soft open-folder" disabled={busy} onClick={() => void act(() => window.desktop.chooseRoot())}>Open local folder</button>
+        <button type="button" className="soft open-folder" disabled={busy} onClick={() => void openCodeProject()}>Open local folder</button>
       </>}
       <div className="resize" role="separator" tabIndex={0} aria-label="Resize history" aria-orientation="vertical"
         onPointerDown={resizeHistory} onKeyDown={(event) => {
@@ -304,7 +310,7 @@ function Desktop() {
           : nativeReview ? (review.selected ? chatTitle(review.selected) : "New review")
             : surface === "code" ? task?.title || "New Code task" : names[surface]}</strong>
         <div className="header-tools">
-          {surface === "code" && snapshot?.project && <span className="project-label"><Folder size={16} />{snapshot.project}</span>}
+          {surface === "code" && snapshot?.project && <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{snapshot.project}</span>}
           <button className="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} type="button"
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Moon size={17} /> : <Sun size={17} />}</button>
           <button className="icon" type="button" aria-label={historyOpen ? "Hide history" : "Show history"} onClick={() => setHistoryOpen(!historyOpen)}><PanelLeft size={18} /></button>
@@ -324,7 +330,7 @@ function Desktop() {
           <div className="content">
             {task ? <TaskConversation task={task} /> : <section className="welcome">
               <h2>What shall we build?</h2>
-              <div className="project-picker"><button type="button" className="soft" disabled={busy} onClick={() => void act(() => window.desktop.chooseRoot())}>
+              <div className="project-picker"><button type="button" className="soft" title={snapshot?.root ?? undefined} disabled={busy} onClick={() => void openCodeProject()}>
                 <Folder size={19} /> {snapshot?.project ?? "Open a folder"} <ChevronDown size={14} /></button>
                 {snapshot?.project && <span>Local project</span>}
               </div>
