@@ -53,6 +53,7 @@ export type GenerationRecord = {
     httpStatus?: number;
     requestId?: string | null;
     routedModel?: string | null;
+    catalogProvider?: string;
     appliedEffort?: import("./effort.js").Effort;
     transmission?: import("./transmission.js").RequestTransmission;
     error?: { kind: string; code?: string; message: string };

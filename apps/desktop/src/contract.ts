@@ -62,10 +62,12 @@ export type CommandInspection = {
 };
 export type Transmission = {
   seq: number; purpose: string; state: string; model?: string; httpStatus?: number; appliedEffort?: StartInput["effort"];
+  catalogProvider?: string;
   receipt: { status: "held" | "settled" | "released"; credits: number } | { status: "unknown" };
   receiptNotFound?: boolean;
   contents?: { model?: string; effort?: Exclude<StartInput["effort"], "default">;
     projectInstructions: boolean; projectInstructionsTruncated?: boolean; messageCount: number; toolResultCount: number;
+    commandOutput?: { results: number; truncated: number };
     listedPathCount?: number; truncatedListingCount?: number;
     fileReads: Array<{ path: string; truncated: boolean }>; moreFileReads: number };
 };
@@ -110,6 +112,7 @@ export type Snapshot = {
   localFixture: boolean;
   version: string;
   update: UpdateState;
+  codeNotifications: { available: boolean; enabled: boolean };
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];
@@ -147,10 +150,12 @@ export type DesktopApi = {
   readCommand(id: string): Promise<CommandInspection | null>;
   checkRecovery(id: string): Promise<RecoveryResult>;
   exportDiagnostics(): Promise<boolean>;
+  copyDiagnostics(): Promise<boolean>;
   openWeb(destination: WebDestination): Promise<void>;
   openAccountWeb(destination: AccountWebDestination): Promise<boolean>;
   checkUpdate(): Promise<void>;
   installUpdate(): Promise<void>;
+  setCodeNotifications(enabled: boolean): Promise<void>;
   signIn(): Promise<void>;
   signOut(): Promise<void>;
   connectCopiedCodeKey(): Promise<void>;

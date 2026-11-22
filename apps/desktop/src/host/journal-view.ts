@@ -2,6 +2,7 @@ import { codeReferenceKind, codeReferencePath, MAX_CODE_REFERENCES, type Change,
   type Transmission, type Verification } from "../contract";
 import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { isEffort } from "../../../tomverse-cli/src/effort.js";
+import { reportedGenerationModel } from "../../../tomverse-cli/src/transmission.js";
 
 const credentialPattern = /tvk_[A-Za-z0-9_-]{12,}/;
 
@@ -70,7 +71,8 @@ export function journalChanges(state: SessionState): Change[] {
 export function journalTransmission(state: SessionState, key?: string): Transmission[] {
   return state.generations.slice(-80).map((generation) => ({
     seq: generation.seq, purpose: generation.purpose, state: generation.state,
-    model: cleanText(generation.routedModel ?? generation.receipt?.modelId ?? "", key) || undefined,
+    model: cleanText(reportedGenerationModel(generation) ?? "", key).slice(0, 160) || undefined,
+    catalogProvider: typeof generation.catalogProvider === "string" ? cleanText(generation.catalogProvider, key).slice(0, 40) : undefined,
     httpStatus: generation.httpStatus, appliedEffort: isEffort(generation.appliedEffort) ? generation.appliedEffort : undefined,
     receipt: transmissionReceipt(generation), receiptNotFound: generation.lookup === "not_found" || undefined, contents: generation.transmission,
   }));

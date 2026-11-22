@@ -55,6 +55,20 @@ test("Code shows only its task receipts and preserves Smart Adaptive pin and app
   try {
     const page = await application.firstWindow();
     page.setDefaultTimeout(10_000);
+    const setNotificationFocus = (focused: boolean) => application.evaluate(({ BrowserWindow }, value) => {
+      const window = BrowserWindow.getAllWindows()[0]!;
+      window.isFocused = () => value;
+    }, focused);
+    await application.evaluate(({ Notification }) => {
+      const fixture = globalThis as typeof globalThis & { notificationBodies: Array<{ title: string; body: string }> };
+      fixture.notificationBodies = [];
+      Notification.prototype.show = function (this: Electron.Notification) {
+        fixture.notificationBodies.push({ title: this.title, body: this.body });
+      };
+    });
+    const notifications = () => application.evaluate(() =>
+      (globalThis as typeof globalThis & { notificationBodies: Array<{ title: string; body: string }> }).notificationBodies);
+    await setNotificationFocus(false);
     await page.getByRole("button", { name: "Open local folder" }).click();
     await page.getByLabel("Code mode").selectOption("ask");
     const select = async (model: string, effort: string) => {
@@ -84,11 +98,33 @@ test("Code shows only its task receipts and preserves Smart Adaptive pin and app
     await expect(page.getByText("Applied effort · Default", { exact: true })).toBeVisible();
     await page.getByText("API requests · 2", { exact: true }).click();
     await expect(page.getByText("2 credits charged · 0 credits held · 0 receipts unconfirmed", { exact: true })).toBeVisible();
+    await expect(page.getByText(/reported fake-small · catalog provider deepseek/)).toHaveCount(2);
+    assert.deepEqual(await notifications(), []);
+
+    const setNotifications = async (enabled: boolean) => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const checkbox = page.getByRole("checkbox", { name: "Notify me when Code tasks finish" });
+      if (enabled) await expect(checkbox).not.toBeChecked();
+      await checkbox.setChecked(enabled);
+      await expect(checkbox).toBeChecked({ checked: enabled });
+      assert.equal(await readFile(join(profile, "code-notifications.txt"), "utf8"), enabled ? "enabled" : "disabled");
+      await page.getByRole("button", { name: "Code", exact: true }).click();
+    };
+    await setNotifications(true);
 
     await select("fake-coder", "low");
-    assert.equal((await run("Low effort")).task?.actual, "low");
+    const fixed = await run("Low effort");
+    assert.equal(fixed.task?.actual, "low");
+    assert.equal(fixed.task?.transmission[0]?.catalogProvider, "openai");
+    const backgroundNotification = { title: "Tomverse Desktop", body: "A Code task finished." };
+    assert.deepEqual(await notifications(), [backgroundNotification]);
+    await setNotificationFocus(true);
     assert.equal((await run("Malformed effort")).task?.actual, undefined);
+    assert.deepEqual(await notifications(), [backgroundNotification]);
+    await setNotifications(false);
+    await setNotificationFocus(false);
     assert.equal((await run("Missing effort")).task?.actual, undefined);
+    assert.deepEqual(await notifications(), [backgroundNotification]);
     await select("legacy-coder", "high");
     const legacy = await run("Legacy effort");
     assert.equal(legacy.task?.actual, "default");
@@ -293,6 +329,8 @@ setTimeout(() => process.exit(0), 35000).unref();
     assert.match(await readFile(join(root, "sum.mjs"), "utf8"), /a \+ b/);
     await expect(page.getByText("Applied effort · High", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Apply the patch and run its check" })).toBeVisible();
+    await page.getByText("API requests · 4", { exact: true }).click();
+    await expect(page.getByText("Command output · 2 results", { exact: true })).toBeVisible();
     const commandResults = page.getByText("Command results · 2", { exact: true });
     await commandResults.click();
     await expect(page.getByText("1 exited successfully · 1 failed · 0 unconfirmed")).toBeVisible();
@@ -358,15 +396,26 @@ setTimeout(() => process.exit(0), 35000).unref();
     assert.match(searchEvidence, /Regex search requires ripgrep/);
     await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
     await page.getByText("API requests · 5", { exact: true }).click();
+    await expect(page.getByText("Via Tomverse Code API", { exact: true })).toBeVisible();
     await expect(page.getByText("File read · sum.mjs", { exact: true })).toBeVisible();
     await expect(page.getByText("Included project instructions", { exact: true }).first()).toBeVisible();
     const diagnosticsPath = join(tmp, "diagnostics.json");
-    await application.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }); }, diagnosticsPath);
+    await application.evaluate(({ clipboard, dialog }, filePath) => {
+      const fixture = globalThis as typeof globalThis & { copiedDiagnostics: string[] };
+      fixture.copiedDiagnostics = [];
+      clipboard.writeText = async (value) => { fixture.copiedDiagnostics.push(value); };
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, diagnosticsPath);
     await page.getByRole("button", { name: "Export diagnostics" }).click();
     await expect(page.getByText("Diagnostics saved.", { exact: true })).toBeVisible();
     const diagnostics = await readFile(diagnosticsPath, "utf8");
     assert.match(diagnostics, /"requests"/);
     assert.doesNotMatch(diagnostics, /Inspect the project|sum\.mjs|Follow the fixture instructions/);
+    const copied = () => application.evaluate(() => (globalThis as typeof globalThis & { copiedDiagnostics: string[] }).copiedDiagnostics);
+    assert.deepEqual(await copied(), []);
+    await page.getByRole("button", { name: "Copy diagnostics" }).click();
+    await expect(page.getByText("Diagnostics copied.", { exact: true })).toBeVisible();
+    assert.deepEqual(await copied(), [diagnostics]);
     await page.getByLabel("Model and reasoning effort").click();
     await page.getByLabel("Model", { exact: true }).selectOption("fake-coder");
     await page.getByLabel("Model and reasoning effort").click();

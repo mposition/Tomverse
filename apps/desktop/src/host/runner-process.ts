@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import {
   ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, readProjectInstructions,
   reconcile, renderChange, resolveEndpoint, same, sessionCost, sha256, undoChange, viewChange,
-  type ApprovalView, type Output,
+  type ApprovalView, type CatalogModel, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
 import { SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
@@ -77,6 +77,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     if (task.entries.length > 96) task.entries.splice(1, 1);
   };
   let journal: ReturnType<typeof createSession> | undefined;
+  let catalog: CatalogModel[] | undefined;
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let outputPreview = "";
@@ -94,7 +95,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   try {
     assertAllowed();
     const gateway = gatewayFor(command.connection, control.abort.signal);
-    const catalog = await gateway.models();
+    catalog = await gateway.models();
     assertAllowed();
     const model = catalog.find((item) => item.id === command.input.model && item.tools);
     if (!model) throw new Error("The selected model is unavailable.");
@@ -226,7 +227,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       if (!control.cancelled && journal.state.generations.length) {
         // Receipt reads may fail or lag while the server settles. Finish with the evidence available.
         const receiptSignal = AbortSignal.any([control.abort.signal, AbortSignal.timeout(3_000)]);
-        await sessionCost(gatewayFor(command.connection, receiptSignal), journal).catch(() => undefined);
+        await sessionCost(gatewayFor(command.connection, receiptSignal), journal, catalog).catch(() => undefined);
       }
       task.changes = journalChanges(journal.state);
       task.checks = journalChecks(journal.state);

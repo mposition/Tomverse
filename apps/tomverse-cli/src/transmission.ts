@@ -1,4 +1,17 @@
 import { isExplicitEffort, type Effort } from "./effort.js";
+import type { CatalogModel } from "./gateway.js";
+import type { GenerationRecord } from "./session.js";
+
+export function reportedGenerationModel(generation: GenerationRecord) {
+    const receipt = generation.receipt;
+    return generation.routedModel || (receipt && generation.requestId && receipt.requestId === generation.requestId ? receipt.modelId : undefined);
+}
+
+export function catalogProviderFor(generation: GenerationRecord, catalog: CatalogModel[]) {
+    const id = reportedGenerationModel(generation);
+    const provider = id && catalog.find((model) => model.id === id)?.provider;
+    return provider && provider !== "unknown" && /^[a-z0-9-]{1,40}$/i.test(provider) ? provider : undefined;
+}
 
 export type RequestTransmission = {
     model?: string;
@@ -7,6 +20,7 @@ export type RequestTransmission = {
     projectInstructionsTruncated?: boolean;
     messageCount: number;
     toolResultCount: number;
+    commandOutput?: { results: number; truncated: number };
     listedPathCount: number;
     truncatedListingCount: number;
     fileReads: Array<{ path: string; truncated: boolean }>;
@@ -55,8 +69,19 @@ export function requestTransmission(body: unknown, redact: (text: string) => str
         evidence.toolResultCount += 1;
         if (typeof message.tool_call_id !== "string") continue;
         const name = tools.get(message.tool_call_id);
-        if (name !== "read_file" && name !== "list_files") continue;
+        if (name !== "read_file" && name !== "list_files" && name !== "run_command") continue;
         const output = record(parseJson(message.content));
+        if (name === "run_command") {
+            const omitted = record(output?.omittedBytes);
+            const truncated = [omitted?.stdout, omitted?.stderr].some((bytes) => typeof bytes === "number" && bytes > 0);
+            const includesText = [output?.stdout, output?.stderr].some((value) => typeof value === "string" && value.length > 0);
+            if (includesText || truncated) {
+                const counts = evidence.commandOutput ??= { results: 0, truncated: 0 };
+                counts.results += 1;
+                if (truncated) counts.truncated += 1;
+            }
+            continue;
+        }
         if (output?.status !== "ok") continue;
         if (name === "list_files") {
             evidence.listedPathCount += Array.isArray(output.files) ? output.files.filter((file) => typeof file === "string").length : 0;

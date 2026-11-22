@@ -2,7 +2,7 @@ import { isEffort, type Effort } from "./effort.js";
 import { generateText, isStepCount, streamText, type ModelMessage, type ToolSet } from "ai";
 import { GatewayError, type CatalogModel, type Gateway, type GenerationHooks } from "./gateway.js";
 import { safeLine, type Output } from "./display.js";
-import { requestTransmission } from "./transmission.js";
+import { catalogProviderFor, requestTransmission } from "./transmission.js";
 import { JournalError, canonicalDigest, type GenerationRecord, type Journal, type PendingApproval } from "./session.js";
 import { createTools, planCommandCall, planPatchCall, type ToolContext } from "./tools.js";
 import type { RememberedRule } from "./approvals.js";
@@ -278,6 +278,7 @@ export class Runner {
                 record.httpStatus = info.status;
                 record.requestId = info.requestId;
                 record.routedModel = info.routedModel;
+                if (record.transmission && info.status < 400) record.catalogProvider = catalogProviderFor(record, this.options.catalog);
                 const requestedEffort = this.currentTask().effort;
                 const appliedEffort = info.appliedEffort ?? (
                     info.status < 400 && requestedEffort && this.model().reasoningEfforts === undefined

@@ -10,11 +10,13 @@ export function TransmissionPanel({ records }: { records: Transmission[] }) {
     else settled += receipt.credits;
   }
   return <details><summary>API requests · {records.length}</summary>
+    <p>Via Tomverse Code API</p>
     <p>{settled} credits charged · {held} credits held · {unknown} receipts unconfirmed</p>
     <ul>{records.map((record) => <li key={record.seq}>
       Request {record.seq} · {record.purpose === "compact" ? "Context compaction" : "Code turn"} · {record.state}
       {record.contents?.model && ` · requested ${record.contents.model}`}
       {record.model && ` · reported ${record.model}`}
+      {record.catalogProvider && ` · catalog provider ${record.catalogProvider}`}
       {record.contents?.effort && ` · sent effort ${record.contents.effort}`}
       {record.appliedEffort && ` · applied effort ${record.appliedEffort}`}
       {record.httpStatus !== undefined && ` · HTTP ${record.httpStatus}`}
@@ -22,6 +24,8 @@ export function TransmissionPanel({ records }: { records: Transmission[] }) {
       {record.receiptNotFound && " · no matching receipt found"}
       {record.contents && <ul>
         <li>Request payload · {record.contents.messageCount} messages · {record.contents.toolResultCount} tool results</li>
+        {record.contents.commandOutput && <li>Command output · {record.contents.commandOutput.results} results
+          {record.contents.commandOutput.truncated > 0 && ` · ${record.contents.commandOutput.truncated} truncated`}</li>}
         {record.contents.projectInstructions && <li>Included project instructions{record.contents.projectInstructionsTruncated && " · truncated"}</li>}
         {(record.contents.listedPathCount ?? 0) > 0 && <li>Name-only listings · {record.contents.listedPathCount} paths</li>}
         {(record.contents.truncatedListingCount ?? 0) > 0 && <li>Truncated listings · {record.contents.truncatedListingCount}</li>}

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, powerMonitor, protocol, safeStorage, session, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, powerMonitor, protocol, safeStorage, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { link, open, readFile, realpath, unlink } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -17,6 +17,7 @@ import {
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
 import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalReferences, journalStatus, journalTransmission } from "./journal-view";
+import { codeDiagnostics } from "./code-diagnostics";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
@@ -139,11 +140,13 @@ let catalogRequest: string | null = null;
 const state: Snapshot = {
   root: null, project: null, draftNamespace: null, handoff: null, models: [], task: null, history: [], moreHistory: false, busy: false,
   localFixture: fixture !== null, version: app.getVersion(), update: { stage: "unavailable" },
+  codeNotifications: { available: false, enabled: false },
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
 };
 const updates = () => configureUpdates(() => state.busy || !!pendingMutation || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
+const codeNotificationsPath = () => join(app.getPath("userData"), "code-notifications.txt");
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
 const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
 const codeKeyVault = (accountId: string) => createCodeKeyVault(join(app.getPath("userData"),
@@ -195,6 +198,27 @@ function broadcast() {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send("desktop:changed", state);
   }
+}
+
+function loadCodeNotifications() {
+  state.codeNotifications.available = Notification.isSupported();
+  try { state.codeNotifications.enabled = readFileSync(codeNotificationsPath(), "utf8") === "enabled"; }
+  catch { state.codeNotifications.enabled = false; }
+}
+
+function setCodeNotifications(enabled: boolean) {
+  if (closing || !Notification.isSupported()) return;
+  writeFileAtomic(codeNotificationsPath(), enabled ? "enabled" : "disabled");
+  state.codeNotifications = { available: true, enabled };
+  broadcast();
+}
+
+function notifyCodeResult(status: Task["status"]) {
+  const window = mainWindow;
+  if (!state.codeNotifications.enabled || !Notification.isSupported() || !window || window.isDestroyed() || window.isFocused() || closing || suspended) return;
+  const body = status === "completed" ? "A Code task finished." : status === "stopped" ? "A Code task stopped." : "A Code task needs attention.";
+  try { new Notification({ title: "Tomverse Desktop", body }).show(); }
+  catch { /* Desktop notifications may be unavailable in this OS session. */ }
 }
 
 function currentHandoff(): WorkspaceHandoff | null {
@@ -417,6 +441,7 @@ function onWorkerMessage(event: WorkerEvent) {
       pending = null;
       dismissApproval();
       refreshHistory();
+      if (!discarded) notifyCodeResult(event.task.status);
       if (discarded && browserSession && !linkedCode && !fixture) void restoreCodeKey(browserSession);
       if (closing) app.quit();
     } else {
@@ -759,18 +784,22 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
 async function exportDiagnostics() {
   const task = state.task;
   const owner = mainWindow;
-  if (state.busy || !task?.id || !owner || owner.isDestroyed()) return false;
+  const session = chatSession.signal;
+  if (state.busy || pendingMutation || signingOut || closing || !task?.id || !owner || owner.isDestroyed()) return false;
   const result = await dialog.showSaveDialog(owner, {
     title: "Save Code diagnostics", defaultPath: "tomverse-code-diagnostics.json",
     filters: [{ name: "JSON", extensions: ["json"] }],
   });
-  if (result.canceled || !result.filePath || owner.isDestroyed() || state.task !== task || state.busy) return false;
-  writeFileAtomic(result.filePath, JSON.stringify({
-    version: app.getVersion(), taskId: task.id, status: task.status,
-    commands: task.checks.map(({ state, exitCode }) => ({ state, exitCode })),
-    requests: task.transmission.map(({ seq, purpose, state, httpStatus, receipt }) => ({ seq, purpose, state, httpStatus, receipt })),
-    appliedChanges: task.changes.map(({ kind, current }) => ({ kind, current })),
-  }, null, 2));
+  if (result.canceled || !result.filePath || owner !== mainWindow || owner.isDestroyed() || session.aborted ||
+      state.task !== task || state.busy || pendingMutation || signingOut || closing) return false;
+  writeFileAtomic(result.filePath, codeDiagnostics(task, app.getVersion()));
+  return true;
+}
+
+async function copyDiagnostics() {
+  const task = state.task;
+  if (!task?.id || state.busy || pendingMutation || signingOut || closing) return false;
+  await clipboard.writeText(codeDiagnostics(task, app.getVersion()));
   return true;
 }
 
@@ -1415,6 +1444,8 @@ function registerIpc() {
   main("desktop:check-recovery", (id) => checkSelectedRecovery(sessionId.parse(id)));
   main("desktop:undo-change", (id) => undoSelectedChange(z.string().min(1).max(128).parse(id)));
   main("desktop:export-diagnostics", exportDiagnostics);
+  main("desktop:copy-diagnostics", copyDiagnostics);
+  main("desktop:code-notifications", (value) => setCodeNotifications(z.boolean().parse(value)));
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));
   main("desktop:account-web", (destination) => openAccountWeb(accountWebDestination.parse(destination)));
   main("desktop:check-update", update.check);
@@ -1590,6 +1621,7 @@ else {
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     session.defaultSession.on("will-download", (event) => event.preventDefault());
+    loadCodeNotifications();
     powerMonitor.on("suspend", () => {
       suspended = true;
       stop();

@@ -537,6 +537,13 @@ function Desktop() {
                   <ExternalLink size={16} /> Sign in with your browser
                 </button>}
             </>}
+          {snapshot?.codeNotifications.available && <label className="code-retention">
+            <input type="checkbox" checked={snapshot.codeNotifications.enabled} onChange={(event) => {
+              const enabled = event.currentTarget.checked;
+              void act(() => window.desktop.setCodeNotifications(enabled));
+            }} />
+            Notify me when Code tasks finish
+          </label>}
           <h2>Desktop updates</h2><p>Tomverse Desktop {snapshot?.version}</p>
           <p role="status">{update?.detail ?? (update?.stage === "ready" ? "An update is ready to install." : update?.stage === "downloading" ? "Downloading update…" : update?.stage === "checking" ? "Checking for updates…" : "")}</p>
           {update?.stage === "ready"

@@ -4,6 +4,7 @@ import { viewChanges } from "./changes.js";
 import { Journal, type JournalIo, type SessionState } from "./session.js";
 import { Gateway, type Receipt, type CatalogModel } from "./gateway.js";
 import { Workspace, normalizeRoot, same } from "./workspace.js";
+import { catalogProviderFor } from "./transmission.js";
 import type { Endpoint } from "./config.js";
 export { Runner, SMART_ADAPTIVE, EXIT_CODES } from "./agent.js";
 export type { ApprovalView, ApprovalDecision, Prompter, RunnerOptions, Outcome } from "./agent.js";
@@ -69,7 +70,7 @@ export const validateSession = (journal: Journal, endpoint: Endpoint, keyPrefix:
     return root;
 };
 /** This session's own receipts, summed. Never the key's total before and after. */
-export const sessionCost = async (gateway: Gateway, journal: Journal) => {
+export const sessionCost = async (gateway: Gateway, journal: Journal, catalog?: CatalogModel[]) => {
     const generations = journal.state.generations;
     const byId = new Map<string, Receipt>();
     try {
@@ -114,6 +115,9 @@ export const sessionCost = async (gateway: Gateway, journal: Journal) => {
         g.lookupAt = new Date().toISOString();
     }
     try {
+        if (catalog) for (const generation of generations) {
+            if (generation.state === "complete") generation.catalogProvider = catalogProviderFor(generation, catalog);
+        }
         journal.commit();
     } catch {
         // the totals below are still right for this process
