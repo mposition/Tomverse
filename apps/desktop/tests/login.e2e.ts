@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -13,6 +14,7 @@ const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const origin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
 const email = process.env.DESKTOP_E2E_AUTH_EMAIL;
 const emailCode = process.env.DESKTOP_E2E_AUTH_CODE;
+const intent = process.env.DESKTOP_E2E_AUTH_INTENT === "signup" ? "signup" : "signin";
 
 test("Desktop connects the selected web account through Chromium and the local callback", {
   timeout: 90_000, skip: !origin || !email || !emailCode ? "Requires an isolated local Next.js authentication fixture" : false,
@@ -69,13 +71,15 @@ test("Desktop connects the selected web account through Chromium and the local c
     const csrf = await context.request.get(new URL("/api/auth/csrf", origin).href);
     assert.equal(csrf.status(), 200);
     const { csrfToken } = await csrf.json();
+    const returnUrl = new URL(login);
+    if (intent === "signup") returnUrl.searchParams.set("signupConsent", randomUUID());
     const authenticated = await context.request.post(new URL("/api/auth/callback/email-code", origin).href, {
-      form: { csrfToken, email, code: emailCode, intent: "signin", callbackUrl: login, json: "true" },
+      form: { csrfToken, email, code: emailCode, intent, callbackUrl: returnUrl.href, json: "true" },
       headers: { origin },
     });
     assert.equal(authenticated.status(), 200);
     const destination = (await authenticated.json()).url;
-    assert.equal(destination, login);
+    assert.equal(destination, returnUrl.href);
     await web.goto(destination);
     await expect(web.getByRole("heading", { name: "Connect Tomverse Desktop" })).toBeVisible();
     await expect(web.getByText(email, { exact: true })).toBeVisible();

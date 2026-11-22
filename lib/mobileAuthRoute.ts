@@ -61,11 +61,11 @@ import { authorizeMobileSession } from "@/lib/mobileSessionAuthorization";
  * Throws `ApiSecurityError`, which every one of these routes already turns into
  * a 429 with a `Retry-After`.
  */
-export const enforceMobileAuthAdmission = (request: Request) =>
+export const enforceMobileAuthAdmission = (request: Request, client?: "desktop") =>
   consumeApiRateLimit(
     request,
     getAnonymousClientKey(request),
-    "mobile-preauth",
+    client === "desktop" ? "desktop-preauth" : "mobile-preauth",
     MOBILE_AUTH_PRE_AUTH_RATE_LIMIT
   );
 

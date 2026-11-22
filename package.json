@@ -26,6 +26,7 @@
     "desktop:pack:verify": "npm --workspace @tomverse/desktop run pack:verify",
     "desktop:package": "npm --workspace @tomverse/desktop run package --",
     "desktop:start": "npm --workspace @tomverse/desktop run start",
+    "desktop:test": "npm --workspace @tomverse/desktop test",
     "desktop:test:e2e": "npm run desktop:build && npm --workspace @tomverse/desktop run test:e2e",
     "cli:typecheck": "npm --workspace @tomverse/cli run typecheck",
     "cli:build": "npm --workspace @tomverse/cli run build",

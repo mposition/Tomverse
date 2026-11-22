@@ -2,7 +2,7 @@ import { getServerSession } from "next-auth/next";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { consumeApiRateLimit, readLimitedJson } from "@/lib/apiSecurity";
-import { desktopAuthEnabled, desktopAuthResponse, desktopAuthUnavailable, desktopLoginContext } from "@/lib/desktopAuthServer";
+import { desktopAuthEnabled, desktopAuthNoStore, desktopAuthResponse, desktopAuthUnavailable, desktopLoginContext } from "@/lib/desktopAuthServer";
 import { mobileApiSecurityResponse } from "@/lib/mobileAuthRoute";
 import { isPkceChallenge, issueMobileLoginGrant } from "@/lib/mobileLoginGrant";
 
@@ -22,6 +22,6 @@ export async function POST(request: Request) {
     const result = await issueMobileLoginGrant({ userId, codeChallenge: body.codeChallenge, desktop: body });
     return desktopAuthResponse({ ok: true, ...result });
   } catch (error) {
-    return mobileApiSecurityResponse(error) ?? desktopAuthResponse({ ok: false, code: "GRANT_FAILED" }, 500);
+    return desktopAuthNoStore(mobileApiSecurityResponse(error) ?? desktopAuthResponse({ ok: false, code: "GRANT_FAILED" }, 500));
   }
 }

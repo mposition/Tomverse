@@ -10,6 +10,7 @@
     "start": "electron .",
     "package": "vite build && node scripts/build-host.mjs --packaged && node scripts/package.mjs",
     "pack:verify": "node scripts/verify-package.mjs",
+    "test": "node --import tsx --test tests/*.test.ts",
     "test:e2e": "node --import tsx --test --test-concurrency=1 tests/*.e2e.ts"
   },
   "dependencies": {

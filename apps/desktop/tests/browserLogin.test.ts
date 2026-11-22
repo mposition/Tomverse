@@ -20,7 +20,7 @@ test("browser sign-in binds a loopback request and exchanges only a matching cal
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       exchange = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      response.end(JSON.stringify({ ok: true, accessToken: "test-access", refreshToken: "test-refresh", expiresIn: 120 }));
+      response.end(JSON.stringify({ ok: true, accessToken: "test-access", expiresIn: 120 }));
     } else if (path === "/api/auth/desktop/session" && request.headers.authorization === "Bearer test-access") {
       confirmCount++;
       response.end(JSON.stringify({ ok: true, account }));

@@ -58,7 +58,7 @@ const reset = async () => {
   // test throttled -- which is how a 429 gets mistaken for the behaviour under
   // test.
   await prisma.chatUsageBucket.deleteMany({
-    where: { period: { startsWith: "api-mobile-" } },
+    where: { OR: [{ period: { startsWith: "api-mobile-" } }, { period: { startsWith: "api-desktop-" } }] },
   });
   const { resetMobileSessionSnapshotsForTesting } = await authorization();
   resetMobileSessionSnapshotsForTesting();
@@ -115,7 +115,7 @@ test("Desktop exchanges only the bound browser grant and keeps its credentials o
   const { issueMobileLoginGrant, pkceChallengeFor, consumeMobileLoginGrant } = await import("@/lib/mobileLoginGrant");
   const exchange = await import("@/app/api/auth/desktop/exchange/route");
   const desktopSession = await import("@/app/api/auth/desktop/session/route");
-  const { rotateMobileSession, logoutMobileSession, revokeMobileDevice } = await service();
+  const { revokeMobileDevice } = await service();
   const { verifyMobileAccessTokenString } = await accessToken();
   const user = await createUser();
   const codeVerifier = randomBytes(32).toString("base64url");
@@ -152,7 +152,11 @@ test("Desktop exchanges only the bound browser grant and keeps its credentials o
     assert.equal((await consumeMobileLoginGrant({ grant, codeVerifier })).ok, false);
     const exchanges = await Promise.all([send(), send()]);
     assert.deepEqual(exchanges.map((response) => response.status).sort(), [200, 401]);
-    const { accessToken: access, refreshToken, deviceId } = await exchanges.find((response) => response.ok)!.json();
+    const success = await exchanges.find((response) => response.ok)!.json();
+    const { accessToken: access, deviceId } = success;
+    assert.equal(success.expiresIn, 600);
+    assert.equal("refreshToken" in success, false);
+    assert.equal(exchanges.find((response) => !response.ok)!.headers.get("cache-control"), "no-store");
     assert.equal((await send()).status, 401);
     assert.equal(verifyMobileAccessTokenString(access).ok, false);
     assert.equal(verifyMobileAccessTokenString(access, { client: "desktop" }).ok, true);
@@ -160,12 +164,19 @@ test("Desktop exchanges only the bound browser grant and keeps its credentials o
     const account = await session(access);
     assert.equal(account.status, 200);
     assert.deepEqual((await account.json()).account, { id: user.id, name: user.name, email: user.email });
-    assert.equal((await rotateMobileSession({ request: request(), refreshToken })).ok, false);
-    await logoutMobileSession({ request: request(), refreshToken });
-    assert.equal((await session(access)).status, 200);
     assert.equal((await prisma.mobileDevice.findUniqueOrThrow({ where: { id: deviceId } })).platform, "desktop");
+    const family = await prisma.mobileTokenFamily.findFirstOrThrow({ where: { deviceId } });
+    assert.equal(family.absoluteExpiresAt.getTime() - family.createdAt.getTime(), 600_000);
+    assert.equal(await prisma.mobileRefreshRotation.count({ where: { familyId: family.id } }), 0);
+    assert.equal(await prisma.mobileAuthEvent.count({ where: { deviceId, event: "mobile_auth.exchanged" } }), 1);
+    assert.ok(await prisma.chatUsageBucket.count({ where: { period: { startsWith: "api-desktop-exchange" } } }));
     await revokeMobileDevice({ userId: user.id, deviceId });
     assert.equal((await session(access)).status, 401);
+    const inactive = await createUser();
+    await prisma.user.update({ where: { id: inactive.id }, data: { accountStatus: "suspended" } });
+    const inactiveGrant = await issueMobileLoginGrant({ userId: inactive.id, codeChallenge, desktop });
+    assert.equal((await send({ grant: inactiveGrant.grant })).status, 401);
+    assert.equal(await prisma.mobileDevice.count({ where: { userId: inactive.id } }), 0);
   } finally {
     if (previous === undefined) delete process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
     else process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = previous;

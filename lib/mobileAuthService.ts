@@ -32,9 +32,10 @@ import "server-only";
 
 import type { Prisma } from "@prisma/client";
 
-import { consumeApiRateLimit } from "@/lib/apiSecurity";
+import { ApiSecurityError, consumeApiRateLimit } from "@/lib/apiSecurity";
 import { mintMobileAccessToken } from "@/lib/mobileAccessToken";
 import {
+  MOBILE_ACCESS_TOKEN_TTL_SECONDS,
   MOBILE_AUTH_RATE_LIMITS,
   MOBILE_REFRESH_ABSOLUTE_SECONDS,
   MOBILE_REFRESH_IDLE_SECONDS,
@@ -65,6 +66,7 @@ export type MobileSessionTokens = {
   refreshToken: string;
   deviceId: string;
 };
+type DesktopSessionTokens = Omit<MobileSessionTokens, "refreshToken">;
 
 export type MobileRefusal = { ok: false; reason: string };
 
@@ -120,25 +122,34 @@ const record = async (
  * a design that reattached to the wrong account the day two people share a
  * restored backup.
  */
-export const issueMobileSession = async (input: {
+type NativeSessionInput = {
   request: Request;
   userId: string;
   deviceLabel: string;
-  platform: MobileDevicePlatform | "desktop";
   appVersion?: string | null;
   now?: Date;
-}): Promise<{ ok: true; tokens: MobileSessionTokens }> => {
+};
+
+export function issueMobileSession(input: NativeSessionInput & { platform: MobileDevicePlatform }): Promise<{ ok: true; tokens: MobileSessionTokens }>;
+export function issueMobileSession(input: NativeSessionInput & { platform: "desktop" }): Promise<{ ok: true; tokens: DesktopSessionTokens }>;
+export async function issueMobileSession(input: NativeSessionInput & { platform: MobileDevicePlatform | "desktop" }) {
+  const desktop = input.platform === "desktop";
   await consumeApiRateLimit(
     input.request,
     input.userId,
-    "mobile-exchange",
+    desktop ? "desktop-exchange" : "mobile-exchange",
     MOBILE_AUTH_RATE_LIMITS.exchange
   );
 
   const now = input.now ?? new Date();
-  const minted = mintMobileRefreshToken();
+  const minted = desktop ? null : mintMobileRefreshToken();
 
   const { deviceId, familyId } = await prisma.$transaction(async (tx) => {
+    if (desktop) {
+      const active = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "User" WHERE id = ${input.userId} AND "accountStatus" = 'active' FOR SHARE`;
+      if (!active.length) throw new ApiSecurityError(401, "UNAUTHORIZED", "The Desktop account is unavailable.");
+    }
     const device = await tx.mobileDevice.create({
       data: {
         userId: input.userId,
@@ -156,11 +167,11 @@ export const issueMobileSession = async (input: {
         deviceId: device.id,
         createdAt: now,
         lastRotatedAt: now,
-        absoluteExpiresAt: new Date(now.getTime() + ABSOLUTE_WINDOW_MS),
+        absoluteExpiresAt: new Date(now.getTime() + (desktop ? MOBILE_ACCESS_TOKEN_TTL_SECONDS * 1000 : ABSOLUTE_WINDOW_MS)),
       },
       select: { id: true },
     });
-    await tx.mobileRefreshRotation.create({
+    if (minted) await tx.mobileRefreshRotation.create({
       data: {
         id: minted.recordId,
         familyId: family.id,
@@ -184,20 +195,20 @@ export const issueMobileSession = async (input: {
     userId: input.userId,
     deviceId,
     familyId,
-    client: input.platform === "desktop" ? "desktop" : undefined,
+    client: desktop ? "desktop" : undefined,
     now,
   });
 
   return {
-    ok: true,
+    ok: true as const,
     tokens: {
       accessToken: access.token,
       expiresIn: access.expiresIn,
-      refreshToken: minted.token,
+      ...(minted ? { refreshToken: minted.token } : {}),
       deviceId,
     },
   };
-};
+}
 
 type LoadedRotation = {
   record: MobileRefreshRecord;
@@ -211,7 +222,6 @@ type LoadedRotation = {
     absoluteExpiresAtMs: number;
     revokedAtMs: number | null;
     deviceRevokedAtMs: number | null;
-    devicePlatform: string;
     accountStatus: string;
     reviewUser: { id: string; email: string | null; plan: string; subscriptionStatus: string | null; periodEndMs: number | null };
   } | null;
@@ -237,7 +247,7 @@ const loadRotation = async (recordId: string): Promise<LoadedRotation | null> =>
           lastRotatedAt: true,
           absoluteExpiresAt: true,
           revokedAt: true,
-          device: { select: { revokedAt: true, platform: true } },
+          device: { select: { revokedAt: true } },
           user: { select: { accountStatus: true, email: true, plan: true, subscriptionStatus: true, subscriptionCurrentPeriodEnd: true } },
         },
       },
@@ -265,7 +275,6 @@ const loadRotation = async (recordId: string): Promise<LoadedRotation | null> =>
           absoluteExpiresAtMs: row.family.absoluteExpiresAt.getTime(),
           revokedAtMs: row.family.revokedAt?.getTime() ?? null,
           deviceRevokedAtMs: row.family.device.revokedAt?.getTime() ?? null,
-          devicePlatform: row.family.device.platform,
           accountStatus: row.family.user.accountStatus,
           reviewUser: { id: row.family.userId, email: row.family.user.email, plan: row.family.user.plan,
             subscriptionStatus: row.family.user.subscriptionStatus, periodEndMs: row.family.user.subscriptionCurrentPeriodEnd?.getTime() ?? null },
@@ -349,7 +358,6 @@ export const rotateMobileSession = async (input: {
   }
 
   const loaded = await loadRotation(presented.recordId);
-  if (loaded?.family?.devicePlatform === "desktop") return refuse("client_mismatch");
   const decision = decideMobileRefresh({
     record: loaded?.record ?? null,
     // A thunk, called by the decision at step 2 -- before any state is judged.
@@ -556,7 +564,6 @@ export const logoutMobileSession = async (input: {
   if (!presented) return;
 
   const loaded = await loadRotation(presented.recordId);
-  if (loaded?.family?.devicePlatform === "desktop") return;
   const decision = decideMobileRefresh({
     record: loaded?.record ?? null,
     secretMatches: (row) =>

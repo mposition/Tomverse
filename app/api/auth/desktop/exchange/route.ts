@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { readLimitedJson } from "@/lib/apiSecurity";
 import { DESKTOP_AUTH_VALUE } from "@/lib/desktopAuthContract";
-import { desktopAuthEnabled, desktopAuthResponse, desktopAuthUnavailable, desktopLoginContext } from "@/lib/desktopAuthServer";
+import { desktopAuthEnabled, desktopAuthNoStore, desktopAuthResponse, desktopAuthUnavailable, desktopLoginContext } from "@/lib/desktopAuthServer";
 import { MOBILE_AUTH_ERROR_CODES } from "@/lib/mobileAuthContract";
 import { enforceMobileAuthAdmission, mobileApiSecurityResponse, mobileAuthRefusal } from "@/lib/mobileAuthRoute";
 import { issueMobileSession } from "@/lib/mobileAuthService";
@@ -18,10 +18,10 @@ export async function POST(request: Request) {
   if (!desktopAuthEnabled()) return desktopAuthUnavailable();
   if (request.headers.has("origin")) return desktopAuthResponse({ ok: false, code: "INVALID_ORIGIN" }, 403);
   try {
-    await enforceMobileAuthAdmission(request);
+    await enforceMobileAuthAdmission(request, "desktop");
     const body = await readLimitedJson(request, 2048, schema);
     const grant = await consumeMobileLoginGrant({ grant: body.grant, codeVerifier: body.codeVerifier, desktop: body });
-    if (!grant.ok) return mobileAuthRefusal(MOBILE_AUTH_ERROR_CODES.refreshRejected);
+    if (!grant.ok) return desktopAuthNoStore(mobileAuthRefusal(MOBILE_AUTH_ERROR_CODES.refreshRejected));
 
     const issued = await issueMobileSession({
       request,
@@ -32,6 +32,6 @@ export async function POST(request: Request) {
     });
     return desktopAuthResponse({ ok: true, ...issued.tokens });
   } catch (error) {
-    return mobileApiSecurityResponse(error) ?? desktopAuthResponse({ ok: false, code: "EXCHANGE_FAILED" }, 500);
+    return desktopAuthNoStore(mobileApiSecurityResponse(error) ?? desktopAuthResponse({ ok: false, code: "EXCHANGE_FAILED" }, 500));
   }
 }

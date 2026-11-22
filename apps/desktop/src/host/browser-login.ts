@@ -7,7 +7,7 @@ import {
 } from "../../../../lib/desktopAuthContract";
 
 const sessionResponse = z.object({
-  ok: z.literal(true), accessToken: z.string().min(1).max(8_192), refreshToken: z.string().min(1).max(1_024),
+  ok: z.literal(true), accessToken: z.string().min(1).max(8_192),
   expiresIn: z.number().int().min(1).max(600),
 });
 const accountResponse = z.object({
@@ -74,7 +74,7 @@ export async function signInThroughBrowser(options: {
           state, grant, codeVerifier: verifier, appVersion: options.version }),
       });
       if (!exchange.ok) throw new Error("The Desktop grant was rejected.");
-      const { accessToken, refreshToken, expiresIn } = sessionResponse.parse(await exchange.json());
+      const { accessToken, expiresIn } = sessionResponse.parse(await exchange.json());
       const account = await fetch(new URL("/api/auth/desktop/session", origin), {
         headers: { Authorization: "Bearer " + accessToken }, redirect: "error", cache: "no-store", signal,
       });
@@ -82,7 +82,7 @@ export async function signInThroughBrowser(options: {
       const payload = accountResponse.parse(await account.json());
       signal.throwIfAborted();
       showBrowserResult(response, 200, "Tomverse Desktop is connected. You can return to the app.");
-      accept({ account: payload.account, tokens: { accessToken, refreshToken, expiresIn } });
+      accept({ account: payload.account, tokens: { accessToken, expiresIn } });
     } catch (error) {
       showBrowserResult(response, 400, "Desktop sign-in could not be completed. Restart sign-in in the app.");
       reject(error);

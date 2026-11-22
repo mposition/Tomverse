@@ -18,7 +18,14 @@ export const desktopAuthResponse = (body: object, status = 200) =>
 
 export const desktopAuthUnavailable = () => desktopAuthResponse({ ok: false, code: "NOT_AVAILABLE" }, 503);
 
+export function desktopAuthNoStore(response: Response): Response {
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
 export async function requireDesktopBearer(request: Request) {
   if (!desktopAuthEnabled()) return { ok: false as const, response: desktopAuthUnavailable() };
-  return requireMobileBearer(request, "desktop");
+  const result = await requireMobileBearer(request, "desktop");
+  if (!result.ok) desktopAuthNoStore(result.response);
+  return result;
 }
