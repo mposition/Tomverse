@@ -19,6 +19,8 @@ npm run desktop:typecheck
 npm run desktop:test:e2e
 ```
 
+For the Desktop and mobile device-auth database regression suite, set `TEST_DATABASE_URL` to a dedicated, disposable loopback PostgreSQL database with a test marker in its name. Run `npm run desktop:test:db` to apply migrations, check for schema drift, and run the integration tests. The tests reset fixture tables in that database.
+
 The packaged smoke test is read-only against the package. It starts the packaged executable with a temporary profile and checks the renderer, title, brand asset, default update state, and fixture exclusion.
 
 ```sh
