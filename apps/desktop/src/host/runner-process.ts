@@ -10,7 +10,7 @@ import { SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
 import { codeRouteFor, tomverseApiExecution } from "../code-execution";
-import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPlan, journalStatus, journalTransmission } from "./journal-view";
+import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
@@ -22,6 +22,7 @@ type ActiveRun = {
   cancelled: boolean;
   abort: AbortController;
   runner?: Runner;
+  queueFollowUp?: (text: string) => boolean;
   approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"]) => void };
 };
 let active: ActiveRun | undefined;
@@ -146,6 +147,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     task.model = model.name;
     task.status = "running";
     task.canResume = false;
+    task.pendingFollowUp = journalPendingFollowUp(journal.state, command.connection.key);
     assertAllowed();
     const instructions = readProjectInstructions(workspace);
     if (instructions?.truncated) addEvent(desktopCodeNotice("instructionClipped"));
@@ -168,6 +170,12 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         streamTimer ??= setTimeout(updateStream, 48);
       },
       event: (event) => {
+        if (event.type === "follow_up_included" && typeof event.text === "string") {
+          task.pendingFollowUp = undefined;
+          task.entries.push({ role: "user", text: clean(event.text) });
+          if (task.entries.length > 96) task.entries.splice(1, 1);
+          publish();
+        }
         if (event.type === "command_output") {
           if (!control.cancelled && typeof event.text === "string") {
             outputPreview = `${event.stream === "stderr" ? "stderr" : "stdout"} · ${event.text.slice(-320).trimEnd()}`;
@@ -234,6 +242,13 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         },
       },
     });
+    const runner = control.runner;
+    control.queueFollowUp = (text) => {
+      if (control.cancelled || control.approval || hasCredential(text, command.connection.key) || !runner.queueFollowUp(text)) return false;
+      task.pendingFollowUp = clean(text);
+      publish();
+      return true;
+    };
     if (resuming) {
       await control.runner.loop();
     } else {
@@ -259,6 +274,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     task.status = !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
     addEvent(desktopCodeNotice(task.status === "unknown" ? "runUnknown" : control.cancelled ? "runStoppedEarly" : "runtimeFailed"));
   } finally {
+    control.queueFollowUp = undefined;
     clearTimeout(streamTimer);
     if (journal) {
       if (!control.cancelled && journal.state.generations.length) {
@@ -271,6 +287,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.transmission = journalTransmission(journal.state, command.connection.key);
       task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
       task.plan = journalPlan(journal.state, command.connection.key);
+      task.pendingFollowUp = journalPendingFollowUp(journal.state, command.connection.key);
       task.canCheckRecovery = task.status === "unknown" || undefined;
       task.canResume = (!journal.broken && canResumeJournal(journal.state)) || undefined;
       if (!journal.persisted) transient = { journal, scopeHome: command.scope.home };
@@ -433,6 +450,11 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     }).catch(() => send({ type: "catalog-failed", requestId: data.requestId }));
   } else if (data.type === "start" || data.type === "resume") {
     void execute(data);
+  } else if (data.type === "follow-up") {
+    let queued = false;
+    try { queued = active?.runId === data.runId && active.queueFollowUp?.(data.text) === true; }
+    catch { /* A changed root or unwritable checkpoint cannot accept the instruction. */ }
+    send({ type: "follow-up-queued", runId: data.runId, requestId: data.requestId, queued });
   } else if (active?.runId === data.runId && data.type === "stop") {
     active.cancelled = true;
     active.abort.abort();

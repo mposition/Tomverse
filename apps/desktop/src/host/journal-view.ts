@@ -18,17 +18,26 @@ export function cleanText(text: string, key?: string) {
 
 export function journalEntries(state: SessionState, key?: string): Entry[] {
   const plan = taskPlanSchema.safeParse(state.tasks.at(-1)?.plan);
-  const entries = state.messages.slice(-80).flatMap((message): Entry[] => {
+  const start = Math.max(0, state.messages.length - 80);
+  const compacted = state.compactions.length > 0;
+  const original = state.tasks[0];
+  const userEntry = (text: string): Entry => ({ role: "user", text: cleanText(text.slice(0, 24_000), key) });
+  const earlier = state.tasks.flatMap((task) => (task.followUps ?? [])
+    .filter(({ messageIndex }) => messageIndex === null || (messageIndex !== undefined && messageIndex < start))
+    .map(({ text }) => userEntry(text)));
+  if ((compacted || start > 0) && original) earlier.unshift(userEntry(original.prompt));
+  const entries = [...earlier, ...state.messages.slice(start).flatMap((message, index): Entry[] => {
+    if (compacted && start + index === 0) return [];
     if (message.role !== "user" && message.role !== "assistant") return [];
-    const text = message.role === "user" && state.tasks.length === 1 && Array.isArray(state.tasks[0]?.references) && state.tasks[0].references.length
-      ? state.tasks[0].prompt : typeof message.content === "string"
+    const text = message.role === "user" && start + index === 0 && original?.references?.length
+      ? original.prompt : typeof message.content === "string"
       ? message.content
       : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
     const visible: Entry[] = text ? [{ role: message.role, text: cleanText(text.slice(0, 24_000), key) }] : [];
     if (plan.success && message.role === "assistant" && Array.isArray(message.content) && message.content.some((part) =>
       part.type === "tool-call" && part.toolName === "update_task_plan" && part.toolCallId === plan.data.firstCallId)) visible.push({ role: "plan" });
     return visible;
-  });
+  })];
   if (plan.success && !entries.some((entry) => entry.role === "plan")) {
     const introduction = entries.findIndex((entry) => entry.role === "assistant");
     entries.splice(introduction < 0 ? entries.length : introduction + 1, 0, { role: "plan" });
@@ -36,12 +45,18 @@ export function journalEntries(state: SessionState, key?: string): Entry[] {
   return entries;
 }
 
+export function journalPendingFollowUp(state: SessionState, key?: string): string | undefined {
+  const latest = state.tasks.at(-1)?.followUps?.at(-1);
+  return latest && latest.messageIndex === undefined ? cleanText(latest.text, key) : undefined;
+}
+
 export function journalPlan(state: SessionState, key?: string): CodeTaskPlan | undefined {
   const plan = taskPlanSchema.safeParse(state.tasks.at(-1)?.plan);
   if (!plan.success) return undefined;
   const generations = new Map(state.generations.map((generation) => [generation.seq, generation]));
   return { activeId: plan.data.activeId, items: plan.data.items.map((item) => ({
-    id: item.id, title: cleanText(item.title, key), complete: item.complete && !item.cancelled && canComplete(item.evidence),
+    id: item.id, title: cleanText(item.title, key), complete: item.complete && !item.cancelled && canComplete(item.evidence, item.evidenceStart),
+    evidenceStart: item.evidenceStart,
     cancelled: item.cancelled, evidence: item.evidence.map(({ tool, state, assignment }) => {
       const generation = assignment && generations.get(assignment.requestSeq);
       const actual = generation && reportedGenerationModel(generation);

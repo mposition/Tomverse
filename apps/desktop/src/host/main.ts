@@ -8,7 +8,7 @@ import { z } from "zod";
 import { Journal, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
-  MAX_HANDOFF_EXCERPT_CHARACTERS, sessionId, startInput, webDestination, workspaceHandoffInput,
+  MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
@@ -22,7 +22,7 @@ import {
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPlan, journalReferences, journalStatus, journalTransmission } from "./journal-view";
+import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
@@ -115,6 +115,7 @@ let approvalWindow: BrowserWindow | null = null;
 let worker: Electron.UtilityProcess | null = null;
 let runId: string | null = null;
 let discardedRunId: string | null = null;
+let pendingFollowUp: { requestId: string; resolve: (queued: boolean) => void } | null = null;
 type InspectionEvent = Extract<WorkerEvent, { type: "change-diff" | "command-detail" | "recovery-detail" }>;
 type InspectionRequest = { type: "read-change" | "read-command"; recordId: string } | { type: "check-recovery" };
 type MutationEvent = Extract<WorkerEvent, { type: "change-undone" | "history-deleted" }>;
@@ -588,6 +589,13 @@ function showApproval(request: ApprovalRequest) {
 }
 
 function onWorkerMessage(event: WorkerEvent) {
+  if (event.type === "follow-up-queued") {
+    if (pendingFollowUp?.requestId === event.requestId) {
+      pendingFollowUp.resolve(event.queued && event.runId === runId && event.runId !== discardedRunId);
+      pendingFollowUp = null;
+    }
+    return;
+  }
   if (event.type === "change-diff" || event.type === "command-detail" || event.type === "recovery-detail") {
     if (pendingInspection?.id === event.requestId) pendingInspection.settle(event);
     return;
@@ -612,6 +620,8 @@ function onWorkerMessage(event: WorkerEvent) {
       if (state.task?.status === "stopping") return;
       showApproval(event.request);
     } else if (event.type === "finished") {
+      pendingFollowUp?.resolve(false);
+      pendingFollowUp = null;
       if (discarded) discardTransientTask(event.task);
       state.task = discarded ? null : event.task;
       state.busy = false;
@@ -642,6 +652,8 @@ function bootWorker() {
   child.once("exit", () => {
     if (worker !== child) return;
     worker = null;
+    pendingFollowUp?.resolve(false);
+    pendingFollowUp = null;
     pendingInspection?.settle(null);
     pendingMutation?.settle(null);
     pending = null;
@@ -814,6 +826,7 @@ function loadHistory(id: string) {
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
     transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),
     canResume: record.storage === record.scope.home && canResumeJournal(saved),
+    pendingFollowUp: journalPendingFollowUp(saved, key),
   };
   broadcast();
 }
@@ -1634,6 +1647,25 @@ function registerIpc() {
     broadcast();
   });
   main("desktop:stop", stop);
+  main("desktop:follow-up", (value) => {
+    const { id, text } = followUpInput.parse(value);
+    const task = state.task;
+    const connection = codeConnection();
+    const activeRunId = runId;
+    if (!worker || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
+        task?.id !== id || task.status !== "running" || task.pendingFollowUp || pendingFollowUp || suspended || closing || signingOut ||
+        hasCredential(text, connection.key)) return false;
+    assertProjectRoot(projectRoot);
+    return new Promise<boolean>((resolve) => {
+      const requestId = randomUUID();
+      pendingFollowUp = { requestId, resolve };
+      try { send({ type: "follow-up", runId: activeRunId, requestId, text }); }
+      catch {
+        pendingFollowUp = null;
+        resolve(false);
+      }
+    });
+  });
   main("desktop:resume", (value) => {
     const session = sessionId.parse(value);
     const task = state.task;

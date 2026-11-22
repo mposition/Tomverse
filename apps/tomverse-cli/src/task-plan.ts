@@ -20,7 +20,8 @@ const itemState = item.extend({
     complete: z.boolean(),
     cancelled: z.boolean(),
     evidence: z.array(evidenceSchema).max(32),
-});
+    evidenceStart: z.number().int().nonnegative().max(32).optional(),
+}).refine((row) => (row.evidenceStart ?? 0) <= row.evidence.length);
 export const taskPlanSchema = z.object({
     revision, firstCallId: callId, activeId: itemId.nullable(), items: z.array(itemState).min(1).max(12),
 }).strict().refine((plan) => {
@@ -40,7 +41,7 @@ export function updateTaskPlan(current: TaskPlan | undefined, update: z.infer<ty
 
     const previous = new Map(current?.items.map((row) => [row.id, row]));
     const complete = update.completeId && previous.get(update.completeId);
-    if (update.completeId && (!complete || current?.activeId !== complete.id || complete.complete || !canComplete(complete.evidence))) {
+    if (update.completeId && (!complete || current?.activeId !== complete.id || complete.complete || !canComplete(complete.evidence, complete.evidenceStart))) {
         return { error: "Completion requires successful recorded work for the active item.", revision };
     }
     if (update.activeId && (previous.get(update.activeId)?.complete || previous.get(update.activeId)?.cancelled ||
@@ -52,8 +53,9 @@ export function updateTaskPlan(current: TaskPlan | undefined, update: z.infer<ty
         if (existing && (existing.complete || existing.cancelled || complete && existing.id === complete.id) && existing.title !== proposal.title) {
             return { error: "Keep the title of a finished item.", revision };
         }
+        const evidenceStart = existing && existing.title !== proposal.title ? existing.evidence.length : existing?.evidenceStart;
         items.push({ ...proposal, complete: existing?.complete === true || !!complete && proposal.id === complete.id,
-            cancelled: existing?.cancelled === true, evidence: existing?.evidence ?? [] });
+            cancelled: existing?.cancelled === true, evidence: existing?.evidence ?? [], ...(evidenceStart ? { evidenceStart } : {}) });
     }
     // Preserve evidence and terminal rows when a plan is shortened.
     for (const row of previous.values()) {
@@ -66,9 +68,16 @@ export function updateTaskPlan(current: TaskPlan | undefined, update: z.infer<ty
     return { plan: { revision: revision + 1, firstCallId: current?.firstCallId ?? toolCallId, activeId: update.activeId, items } };
 }
 
-export function canComplete(evidence: TaskPlanEvidence[]) {
+export function resetActivePlanEvidence(plan: TaskPlan) {
+    plan.activeId = null;
+    for (const row of plan.items) {
+        if (!row.complete && !row.cancelled) row.evidenceStart = row.evidence.length;
+    }
+}
+
+export function canComplete(evidence: TaskPlanEvidence[], evidenceStart = 0) {
     if (evidence.some(({ state }) => state === "running" || state === "approval" || state === "unconfirmed")) return false;
-    const latestByTool = new Map(evidence.map((entry) => [entry.tool, entry.state]));
+    const latestByTool = new Map(evidence.slice(evidenceStart).map((entry) => [entry.tool, entry.state]));
     return latestByTool.size > 0 && [...latestByTool.values()].every((state) => state === "succeeded");
 }
 

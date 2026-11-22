@@ -172,6 +172,8 @@ export type SessionState = {
         prompt: string;
         references?: import("./workspace.js").WorkspaceReference[];
         plan?: import("./task-plan.js").TaskPlan;
+        /** A missing index is queued. A null index was included before compaction. */
+        followUps?: Array<{ text: string; messageIndex?: number | null }>;
         startedAt: string;
         endedAt?: string;
         status?: SessionStatus;

@@ -31,6 +31,7 @@ export const startInput = z.object({
 }).strict().refine((input) => input.prompt.length > 0 || Boolean(input.handoffId));
 
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
+export const followUpInput = z.object({ id: sessionId, text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS) }).strict();
 const handoffExcerpt = z.string().trim().min(1).max(MAX_HANDOFF_EXCERPT_CHARACTERS);
 export const workspaceHandoffInput = z.discriminatedUnion("target", [
   z.object({ target: z.literal("code"), excerpt: handoffExcerpt }).strict(),
@@ -99,6 +100,7 @@ export type Task = {
   transmission: Transmission[];
   canCheckRecovery?: boolean;
   canResume?: boolean;
+  pendingFollowUp?: string;
   unreadable?: true;
   savedLocally?: boolean;
   readOnly?: boolean;
@@ -173,6 +175,7 @@ export type DesktopApi = {
   removeHandoff(id: string): Promise<void>;
   start(input: StartInput): Promise<void>;
   resume(id: string): Promise<boolean>;
+  followUp(id: string, text: string): Promise<boolean>;
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
   deleteHistory(id: string): Promise<DeleteHistoryResult>;

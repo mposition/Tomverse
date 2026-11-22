@@ -104,6 +104,10 @@ function TaskConversation({ task, models, language }: { task: Task; models: Mode
             </ul>}
           </div>}
       </li>)}
+      {task.pendingFollowUp && <li className="entry entry--user">
+        <div>{task.pendingFollowUp}</div>
+        <small className="pending-follow-up" role="status">{copy.queuedFollowUp}</small>
+      </li>}
     </ol>
     {(task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0) && <div className="evidence">
       {task.changes.length > 0 && <DiffPanel key={`changes-${task.id}`} changes={task.changes} language={language} />}
@@ -269,6 +273,10 @@ function Desktop() {
   const images = useImageWorkspace(nativeImages, language);
   const handoff = snapshot?.handoff;
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
+  const canFollowUp = snapshot?.busy && task?.id && task.status === "running" && !task.pendingFollowUp && !codeHandoff && !codeReferences.length;
+  const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy
+    ? canFollowUp && prompt.trim()
+    : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api");
   const handoffSource = account?.stage === "connected" && !nativeImages && (snapshot?.localFixture || snapshot?.codeKey.stage === "connected")
     ? nativeChat && chat.conversation ? "chat" : surface === "code" && snapshot?.capabilities?.chatWrite && task?.id ? "code" : null : null;
   const selectedExcerpt = useHandoffSelection(handoffSource, handoffSource === "chat" ? chat.conversation?.id : task?.id);
@@ -310,7 +318,9 @@ function Desktop() {
 
   function changeDraft(value: string) {
     setPrompt(value);
-    if (saveHistory && snapshot?.draftNamespace) writeDesktopDraft(codeDraft, `code:${snapshot.draftNamespace}`, value);
+    if (saveHistory && snapshot?.draftNamespace && !(snapshot.busy && task?.savedLocally === false)) {
+      writeDesktopDraft(codeDraft, `code:${snapshot.draftNamespace}`, value);
+    }
   }
 
   function changeSaveHistory(value: boolean) {
@@ -355,8 +365,21 @@ function Desktop() {
 
   async function send(event: FormEvent) {
     event.preventDefault();
+    if (!canSendCode) return;
+    if (snapshot?.busy && task?.id) {
+      const id = task.id;
+      const namespace = previousNamespace.current;
+      setRequesting(true);
+      nearBottom.current = true;
+      await act(async () => {
+        if (!await window.desktop.followUp(id, prompt)) throw new Error("The instruction was not queued.");
+        if (previousNamespace.current === namespace) changeDraft("");
+      });
+      setRequesting(false);
+      return;
+    }
     const { executionMode } = codeRoute;
-    if (!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || !selectedModel || busy || executionMode !== "tomverse_api") return;
+    if (!selectedModel || executionMode !== "tomverse_api") return;
     setRequesting(true);
     nearBottom.current = true;
     await act(async () => {
@@ -582,8 +605,8 @@ function Desktop() {
                     <small>{copy.effortFallback}</small>}
                 </div>
               </details>
-              <button className="send" type="submit" aria-label={copy.sendCode}
-                disabled={!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || busy || codeRoute.executionMode !== "tomverse_api"}><ArrowUp size={19} /></button>
+              <button className="send" type="submit" aria-label={snapshot?.busy ? copy.sendFollowUp : copy.sendCode}
+                disabled={!canSendCode}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
             </div>
           </form>

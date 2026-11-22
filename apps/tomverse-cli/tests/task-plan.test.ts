@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { settlePlanEvidence, startPlanEvidence, taskPlanInput, taskPlanSchema, toolPlanOutcome, updateTaskPlan } from "../src/task-plan";
+import { resetActivePlanEvidence, settlePlanEvidence, startPlanEvidence, taskPlanInput, taskPlanSchema, toolPlanOutcome, updateTaskPlan } from "../src/task-plan";
 
 const inspect = { id: "inspect", title: "Inspect the implementation" };
 const check = { id: "verify", title: "Verify the change" };
@@ -38,4 +38,26 @@ test("Command errors and an unconfirmed process tree cannot complete a task", ()
     assert.equal(updateTaskPlan(plan, completion, "call_incomplete").plan, undefined);
     assert.equal(toolPlanOutcome("run_command", { status: "ok", exitCode: 0, residualProcesses: [123] }), "unconfirmed");
     assert.equal(toolPlanOutcome("run_command", { status: "ok", exitCode: 0, processTreeChecked: false }), "unconfirmed");
+});
+
+test("A follow-up and a renamed item require fresh evidence while preserving recorded results", () => {
+    const plan = updateTaskPlan(undefined, { revision: 0, items: [check], activeId: check.id }, "call_plan").plan!;
+    assert.ok(startPlanEvidence(plan, "call_read", "read_file", "running"));
+    assert.ok(settlePlanEvidence(plan, "call_read", "succeeded"));
+    resetActivePlanEvidence(plan);
+    const active = updateTaskPlan(plan, { revision: 1, items: [check], activeId: check.id }, "call_activate").plan!;
+    const done = { revision: 2, items: [check], activeId: null, completeId: check.id };
+    assert.equal(updateTaskPlan(active, done, "call_stale").plan, undefined);
+    assert.ok(startPlanEvidence(active, "call_read_again", "read_file", "running"));
+    assert.ok(settlePlanEvidence(active, "call_read_again", "succeeded"));
+    const renamed = { ...check, title: "Verify the keyboard flow" };
+    const changed = updateTaskPlan(active, { revision: 2, items: [renamed], activeId: check.id }, "call_rename").plan!;
+    const revised = { ...done, revision: 3, items: [renamed] };
+    assert.equal(updateTaskPlan(changed, revised, "call_stale_again").plan, undefined);
+    assert.ok(startPlanEvidence(changed, "call_new_read", "read_file", "running"));
+    assert.ok(settlePlanEvidence(changed, "call_new_read", "succeeded"));
+    const finished = updateTaskPlan(changed, revised, "call_finish").plan!;
+    assert.equal(finished.items[0]!.evidence.length, 3);
+    assert.equal(finished.items[0]!.complete, true);
+    assert.equal(taskPlanSchema.safeParse(finished).success, true);
 });

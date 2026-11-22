@@ -204,6 +204,7 @@ pre, code { font-family: var(--font-code); }
 .thread { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; align-items: flex-start; gap: 16px; }
 .entry { width: 100%; line-height: 21px; overflow-wrap: anywhere; }
 .entry--user { width: fit-content; max-width: min(75%, 740px); align-self: flex-end; padding: 13px 16px; border-radius: 14px; background: var(--raised); white-space: pre-wrap; }
+.pending-follow-up { color: var(--muted); display: block; }
 .entry--assistant { padding-block: 4px; white-space: pre-wrap; }
 
 .code-task-list { container: code-task-list / inline-size; font-size: 13px; line-height: 20px; }

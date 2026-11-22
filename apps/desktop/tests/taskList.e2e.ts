@@ -35,6 +35,7 @@ if (first) setInterval(() => {}, 1000);
   });
   let runStep = 0;
   let resumeStep = 0;
+  const resumeInstruction = "Confirm the command result after resuming";
   const gateway = await new FakeGateway({
     routedModel: "fake-small",
     models: DEFAULT_MODELS.map((model) => ({ ...model, tomverse: { ...model.tomverse, context_window_tokens: 200_000,
@@ -51,8 +52,9 @@ if (first) setInterval(() => {}, 1000);
           case 1: return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
           case 2: return update(1, items, "verify", "inspect");
           case 3:
-          case 4: return { toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "resume.mjs"] } }] };
-          case 5: return update(2, items, null, "verify");
+          case 5: return { toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "resume.mjs"] } }] };
+          case 4: return update(2, items, "verify");
+          case 6: return update(3, items, null, "verify");
           default: return { text: "The resumed work is verified." };
         }
       }
@@ -155,6 +157,9 @@ if (first) setInterval(() => {}, 1000);
     await answer(beforeStop, "Allow for this run");
     const starts = join(root, "resume-starts.txt");
     await expect.poll(() => readFile(starts, "utf8").catch(() => "")).toBe("started\n");
+    await page.getByRole("textbox", { name: "Code request" }).fill(resumeInstruction);
+    await page.getByRole("button", { name: "Send follow-up instruction" }).click();
+    await expect(page.getByText("Queued for the next model request.")).toBeVisible();
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
     const resume = page.getByRole("button", { name: "Resume task", exact: true });
     await expect(resume).toBeVisible({ timeout: 15_000 });
@@ -165,9 +170,11 @@ if (first) setInterval(() => {}, 1000);
     const [historyScope] = await readdir(codeHistory);
     const journalDirectory = join(codeHistory, historyScope!, "sessions", stopped.id!);
     const stoppedJournal = Journal.read(journalDirectory);
+    assert.deepEqual(stoppedJournal.tasks[0]?.followUps, [{ text: resumeInstruction }]);
     await page.getByRole("button", { name: "New task", exact: true }).click();
     await page.getByRole("button", { name: "Resume the recorded work", exact: true }).click();
     await expect(resume).toBeVisible();
+    await expect(page.getByText("Queued for the next model request.")).toBeVisible();
     const [afterStop] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), resume.click()]);
     assert.equal(await readFile(starts, "utf8"), "started\n");
     await answer(afterStop, "Allow once");
@@ -178,18 +185,20 @@ if (first) setInterval(() => {}, 1000);
     assert.equal(resumed.id, stopped.id);
     assert.equal(resumed.effort, "high");
     assert.deepEqual(stopped.transmission.map(({ seq }) => seq), [1, 2, 3, 4]);
-    assert.deepEqual(resumed.transmission.map(({ seq }) => seq), [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(resumed.transmission.map(({ seq }) => seq), [1, 2, 3, 4, 5, 6, 7, 8]);
     const resumedJournal = Journal.read(journalDirectory);
     assert.equal(resumedJournal.tasks.length, 1);
     assert.equal(resumedJournal.tasks[0]?.startedAt, stoppedJournal.tasks[0]?.startedAt);
     assert.equal(resumedJournal.tasks[0]?.allowance, stoppedJournal.tasks[0]?.allowance);
     assert.equal(resumedJournal.tasks[0]?.timeAllowanceMs, stoppedJournal.tasks[0]?.timeAllowanceMs);
     assert.ok(resumedJournal.tasks[0]!.activeMs >= stoppedJournal.tasks[0]!.activeMs);
-    assert.equal(resumedJournal.tasks[0]?.requests, 7);
+    assert.equal(resumedJournal.tasks[0]?.requests, 8);
     assert.equal(await readFile(starts, "utf8"), "started\nstarted\n");
     const resumeRequests = gateway.completions.filter(({ body }) => JSON.stringify(body.messages).includes("Resume the recorded work"));
     assert.equal(resumeRequests[0]?.body.model, "smart-adaptive");
     assert.ok(resumeRequests.slice(1).every(({ body }) => body.model === "fake-small" && body.tomverse_effort === "high"));
+    assert.ok(resumeRequests.slice(0, 4).every(({ body }) => !JSON.stringify(body.messages).includes(resumeInstruction)));
+    assert.ok(JSON.stringify(resumeRequests[4]?.body.messages).includes(resumeInstruction));
 
     await page.getByRole("button", { name: "New task", exact: true }).click();
     await send("Stop planned work");

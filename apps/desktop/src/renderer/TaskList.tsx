@@ -10,10 +10,9 @@ import darkCircle from "./task-list-icons/dark-circle.svg?no-inline";
 type Row = CodeTaskPlan["items"][number];
 type RowStatus = "completed" | "cancelled" | "approval" | "unconfirmed" | "running" | "blocked" | "pending";
 
-function rowStatus(row: Row, activeId: CodeTaskPlan["activeId"], run: RunStatus): RowStatus {
+function rowStatus(row: Row, activeId: CodeTaskPlan["activeId"], run: RunStatus, last: Row["evidence"][number] | undefined): RowStatus {
   if (row.complete) return "completed";
   if (row.cancelled || run === "stopped") return "cancelled";
-  const last = row.evidence.at(-1);
   if (row.evidence.some((entry) => entry.state === "unconfirmed") ||
       run === "unknown" && (last?.state === "approval" || last?.state === "running" || row.id === activeId)) return "unconfirmed";
   if (last?.state === "approval") return "approval";
@@ -40,8 +39,8 @@ export function TaskList({ plan, run, models, language }: { plan: CodeTaskPlan; 
     <summary><span>{copy.title}</span><small aria-live="polite">{progress}</small></summary>
     <ol>
       {plan.items.map((row) => {
-        const status = rowStatus(row, plan.activeId, run);
-        const latest = row.evidence.at(-1);
+        const latest = row.evidence.length > (row.evidenceStart ?? 0) ? row.evidence.at(-1) : undefined;
+        const status = rowStatus(row, plan.activeId, run, latest);
         const model = latest?.assignment ? modelName(latest.assignment.model) : latest ? copy.unknownModel : copy.assigning;
         const contents = <>
           <span className="code-task-list-icon" role="img" aria-label={labels[status]}>

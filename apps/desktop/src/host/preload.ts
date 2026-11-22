@@ -42,6 +42,7 @@ if (trustedWindow) {
     readCommand: (id: string) => ipcRenderer.invoke("desktop:read-command", id),
     checkRecovery: (id: string) => ipcRenderer.invoke("desktop:check-recovery", id),
     resume: (id: string) => ipcRenderer.invoke("desktop:resume", id),
+    followUp: (id: string, text: string) => ipcRenderer.invoke("desktop:follow-up", { id, text }),
     exportDiagnostics: () => ipcRenderer.invoke("desktop:export-diagnostics"),
     copyDiagnostics: () => ipcRenderer.invoke("desktop:copy-diagnostics"),
     openWeb: (destination: Parameters<DesktopApi["openWeb"]>[0]) => ipcRenderer.invoke("desktop:web", destination),

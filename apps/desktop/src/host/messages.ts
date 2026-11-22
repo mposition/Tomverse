@@ -13,6 +13,7 @@ export type WorkerCommand =
     references: WorkspaceReference[]; preference: CodeExecutionMode }
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task })
   | { type: "answer"; runId: string; decision: Decision }
+  | { type: "follow-up"; runId: string; requestId: string; text: string }
   | { type: "stop"; runId: string }
   | (RecordedItem & { type: "read-change" })
   | (RecordedItem & { type: "read-command" })
@@ -27,6 +28,7 @@ export type WorkerEvent =
   | { type: "catalog-failed"; requestId: string }
   | { type: "task"; runId: string; task: Task }
   | { type: "approval"; runId: string; request: ApprovalRequest }
+  | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }
   | { type: "finished"; runId: string; task: Task }
   | { type: "change-diff"; requestId: string; inspection: ChangeInspection | null }
   | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "actual"> }

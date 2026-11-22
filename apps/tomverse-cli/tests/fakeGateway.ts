@@ -22,7 +22,7 @@ export type Recorded = { method: string; url: string; headers: Record<string, st
 
 export type FakeGatewayOptions = {
     models?: Array<Record<string, unknown>>;
-    script: (body: any, index: number) => ScriptedReply;
+    script: (body: any, index: number) => ScriptedReply | Promise<ScriptedReply>;
     routedModel?: string;
 };
 
@@ -142,7 +142,7 @@ export class FakeGateway {
     private async completion(req: IncomingMessage, res: ServerResponse, recorded: Recorded) {
         const index = this.completions.length;
         this.completions.push(recorded);
-        const reply = this.options.script(recorded.body, index);
+        const reply = await this.options.script(recorded.body, index);
         const idempotencyKey = (req.headers["idempotency-key"] as string | undefined) ?? null;
         const requestId = `req_${randomBytes(16).toString("hex")}`;
         const modelId = recorded.body.model === "smart-adaptive" ? (this.options.routedModel ?? "fake-coder") : recorded.body.model;
