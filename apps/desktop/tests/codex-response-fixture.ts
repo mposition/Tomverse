@@ -23,15 +23,31 @@ export function codexFixtureAnswer(index: number, text: string): OutputItem {
     content: [{ type: "output_text", text, annotations: [] }] };
 }
 
-export function writeCodexResponse(response: ServerResponse, model: string, index: number, output: OutputItem) {
+export function writeCodexResponse(response: ServerResponse, model: string, index: number, output: OutputItem,
+  stream?: { firstDelta: string; rest: Promise<void> }) {
   const metadata = { id: `resp_fixture_${index}`, object: "response", created_at: 1_800_000_000, model, output: [] };
   const event = (type: string, data: Record<string, unknown>) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   response.writeHead(200, { "content-type": "text/event-stream" });
   event("response.created", { response: { ...metadata, status: "in_progress" } });
-  event("response.output_item.added", { output_index: 0, item: { ...output, status: "in_progress" } });
-  event("response.output_item.done", { output_index: 0, item: output });
-  event("response.completed", { response: { ...metadata, output: [output], status: "completed", usage: {
-    input_tokens: 32, output_tokens: 16, total_tokens: 48, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 },
-  } } });
-  response.end();
+  const initial = stream && output.type === "message" ? { ...output, content: [] } : output;
+  event("response.output_item.added", { output_index: 0, item: { ...initial, status: "in_progress" } });
+  const finish = () => {
+    event("response.output_item.done", { output_index: 0, item: output });
+    event("response.completed", { response: { ...metadata, output: [output], status: "completed", usage: {
+      input_tokens: 32, output_tokens: 16, total_tokens: 48, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 },
+    } } });
+    response.end();
+  };
+  if (stream && output.type === "message") {
+    const text = output.content[0]?.text;
+    assert.ok(text?.startsWith(stream.firstDelta));
+    const delta = (text: string) => event("response.output_text.delta", { item_id: output.id, output_index: 0, content_index: 0, delta: text });
+    delta(stream.firstDelta);
+    return stream.rest.then(() => {
+      if (response.destroyed) return;
+      delta(text.slice(stream.firstDelta.length));
+      finish();
+    });
+  }
+  finish();
 }

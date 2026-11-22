@@ -16,6 +16,7 @@ const plan = (rows: Array<[string, string]>) => ({ method: "turn/plan/updated", 
   plan: rows.map(([step, status]) => ({ step, status })) } });
 const item = (method: "item/started" | "item/completed", item: Frame, scope = target) => ({ method, params: { ...scope, item } });
 const terminal = (status: string) => ({ method: "turn/completed", params: { threadId, turn: { id: turnId, status } } });
+const delta = (itemId: string, delta: unknown, scope = target) => ({ method: "item/agentMessage/delta", params: { ...scope, itemId, delta } });
 
 function fixture(onTurn: (send: (frame: Frame) => void) => void, onOther?: (request: Frame, send: (response: Frame) => void) => void,
     settings: Partial<{ cwd: string; modelProvider: string; sandbox: { type: string } }> = {}) {
@@ -87,6 +88,71 @@ test("Codex does not receive a prompt before confirming the read-only fixture se
       signal: new AbortController().signal }, () => assert.fail("Unexpected native task")));
     assert.ok(child.requests.every(({ method }) => method !== "turn/start"));
   }
+});
+
+test("Codex previews only the active public answer and replaces it with the bounded final item", { timeout: 3_000 }, async (context) => {
+  const message = { id: "answer-1", type: "agentMessage" };
+  const answer = "응답\n" + "a".repeat(25_000);
+  let finish!: () => void;
+  const child = fixture((send) => {
+    send(delta(message.id, "NOT_STARTED"));
+    send(item("item/started", message));
+    send(delta("foreign-item", "FOREIGN_ITEM"));
+    send(delta(message.id, "FOREIGN_TURN", { ...target, turnId: "old-turn" }));
+    send(delta(message.id, { unexpected: true }));
+    send({ method: "item/reasoning/textDelta", params: { ...target, itemId: message.id, delta: "PRIVATE_REASONING" } });
+    send(delta(message.id, "Preview\u202e"));
+    send(delta(message.id, "x".repeat(26_000)));
+    finish = () => {
+      send(item("item/completed", { ...message, text: answer }));
+      send(item("item/completed", { ...message, text: "DUPLICATE" }));
+      send(delta(message.id, "LATE_DELTA"));
+      send(terminal("completed"));
+    };
+  });
+  context.after(child.close);
+  const recorded: CodexTurnObservation[] = [];
+  const result = await observeCodexFixtureTurn(child, { profile, root, version: "0.1.0", model, prompt: "Inspect only",
+    signal: new AbortController().signal }, (observation) => {
+    recorded.push(observation);
+    if (observation.streamingAnswer) finish();
+  });
+  const previews = recorded.filter(({ streamingAnswer }) => streamingAnswer);
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0]?.streamingAnswer?.length, 24_000);
+  assert.ok(previews[0]?.streamingAnswer?.startsWith("Preview\\u{202e}"));
+  assert.deepEqual(previews[0]?.messages, []);
+  assert.equal(result.streamingAnswer, undefined);
+  assert.deepEqual(result.messages, [{ role: "assistant", text: answer.slice(0, 24_000) }]);
+  assert.doesNotMatch(JSON.stringify(recorded), /NOT_STARTED|FOREIGN_ITEM|FOREIGN_TURN|PRIVATE_REASONING|DUPLICATE|LATE_DELTA/);
+});
+
+test("An incomplete native text response remains a preview when the process output closes", { timeout: 3_000 }, async (context) => {
+  const child = fixture((send) => {
+    send(item("item/started", { type: "agentMessage", id: "partial-answer" }));
+    send(delta("partial-answer", "Partial output"));
+  });
+  context.after(child.close);
+  const recorded: CodexTurnObservation[] = [];
+  await assert.rejects(observeCodexFixtureTurn(child, { profile, root, version: "0.1.0", model, prompt: "Inspect only",
+    signal: new AbortController().signal }, (observation) => {
+    recorded.push(observation);
+    if (observation.streamingAnswer) child.stdout.end('{"method":"item/complet');
+  }), /incomplete message/);
+  assert.equal(recorded.at(-1)?.streamingAnswer, "Partial output");
+  assert.ok(recorded.every(({ messages }) => messages.length === 0));
+});
+
+test("Codex rejects protocol output beyond the turn byte limit", { timeout: 3_000 }, async (context) => {
+  const child = fixture((send) => {
+    send(item("item/started", { type: "agentMessage", id: "oversized-answer" }));
+    send(delta("oversized-answer", "x".repeat(1024 * 1024)));
+  });
+  context.after(child.close);
+  const recorded: CodexTurnObservation[] = [];
+  await assert.rejects(observeCodexFixtureTurn(child, { profile, root, version: "0.1.0", model, prompt: "Inspect only",
+    signal: new AbortController().signal }, (observation) => recorded.push(observation)), /exceeded its output limit/);
+  assert.ok(recorded.every(({ messages, streamingAnswer }) => messages.length === 0 && !streamingAnswer));
 });
 
 test("Codex cancellation is bound to a native turn and confirmed by its terminal event", async (context) => {

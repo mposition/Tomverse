@@ -27,7 +27,8 @@ const commandItem = z.object({
   status: z.enum(["inProgress", "completed", "failed", "declined"]), exitCode: z.number().int().nullable().optional(),
   commandActions: z.array(z.object({ type: z.enum(["read", "listFiles", "search", "unknown"]) })).max(16),
 });
-const publicMessage = z.object({ text: z.string().max(24_000) });
+const publicMessage = z.object({ text: z.string() });
+const publicDelta = binding.extend({ itemId: id, delta: z.string().min(1) });
 const rerouted = binding.extend({ fromModel: modelId, toModel: modelId });
 const steerReceipt = z.object({ turnId: id });
 const followUpInput = z.object({ clientId: z.uuid(), text: z.string().trim().min(1).max(24_000) });
@@ -52,6 +53,7 @@ export type CodexTurnObservation = {
   hasUnconfirmedCommand?: true;
   rows: CodexPlanRow[];
   messages: Array<{ role: "user" | "assistant"; text: string }>;
+  streamingAnswer?: string;
   pendingFollowUp?: string;
 };
 type Row = { title: string; phase: z.infer<typeof nativeStep>["status"] | "cancelled";
@@ -60,6 +62,8 @@ type StartedRead = { command: string; cwd: string; evidence: ReadEvidence };
 type PendingSteer = { rpcId: number; clientId: string; text: string; accepted: boolean; delivered: boolean; resolve: (sent: boolean) => void };
 
 const phaseOrder = { pending: 0, inProgress: 1, completed: 2, cancelled: 3 };
+const maxAnswerLength = 24_000;
+const answerText = (text: string) => safeText(text.slice(0, maxAnswerLength)).slice(0, maxAnswerLength);
 const rowId = (text: string) => `codex-${createHash("sha256").update(text).digest("hex").slice(0, 24)}`;
 const samePath = (a: string, b: string) => process.platform === "win32" ? normalize(a).toLowerCase() === normalize(b).toLowerCase() : normalize(a) === normalize(b);
 const verified = (row: Row) => {
@@ -120,6 +124,8 @@ export async function observeCodexFixtureTurn(
   const reads = new Map<string, StartedRead>();
   const messages: CodexTurnObservation["messages"] = [];
   const assistantIds = new Set<string>();
+  let preview: { id: string; text: string } | undefined;
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingSteer: PendingSteer | undefined;
   let stopBeforeDelivery = false;
   let nextSteerId = 5;
@@ -129,6 +135,7 @@ export async function observeCodexFixtureTurn(
   const observation = (): CodexTurnObservation => ({
     status, session, threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, hasUnconfirmedCommand,
     messages: [...messages],
+    streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? answerText(preview.text) : undefined,
     pendingFollowUp: pendingSteer?.accepted ? safeText(pendingSteer.text) : undefined,
     rows: rows.map((row) => ({
       id: rowId(row.title), title: row.title, assignment: row.assignment, evidenceStart: row.evidenceStart,
@@ -138,6 +145,11 @@ export async function observeCodexFixtureTurn(
         : verified(row) ? "completed" : "unverified",
     })),
   });
+  const publishState = () => {
+    clearTimeout(streamTimer);
+    streamTimer = undefined;
+    publish(observation());
+  };
   const steer: CodexSteer = (clientId, text) => {
     const parsed = followUpInput.safeParse({ clientId, text });
     if (!parsed.success || status !== "running" || input.signal.aborted || pendingSteer) return Promise.resolve(false);
@@ -168,7 +180,7 @@ export async function observeCodexFixtureTurn(
       }
       followUp.resolve(true);
     }
-    publish(observation());
+    publishState();
   };
   const interrupt = () => {
     if (pendingSteer) {
@@ -183,7 +195,7 @@ export async function observeCodexFixtureTurn(
   if (input.signal.aborted) interrupt();
   try {
     steeringReady?.(steer);
-    publish(observation());
+    publishState();
     while (status === "running") {
       const frame = early.shift() ?? await next();
       if (stopBeforeDelivery) throw new Error("Codex was stopped before confirming the instruction.");
@@ -238,16 +250,26 @@ export async function observeCodexFixtureTurn(
         const parsed = rerouted.safeParse(frame.params);
         if (!parsed.success || !matchesTurn(parsed.data) || parsed.data.fromModel !== currentModel) continue;
         currentModel = parsed.data.toModel;
+      } else if (frame.method === "item/agentMessage/delta") {
+        const parsed = publicDelta.safeParse(frame.params);
+        if (!parsed.success || !matchesTurn(parsed.data) || input.signal.aborted || preview?.id !== parsed.data.itemId ||
+            preview.text.length === maxAnswerLength) continue;
+        preview.text += parsed.data.delta.slice(0, maxAnswerLength - preview.text.length);
+        streamTimer ??= setTimeout(publishState, 48);
+        continue;
       } else if (frame.method === "item/started" || frame.method === "item/completed") {
         const parsed = itemUpdate.safeParse(frame.params);
         if (!parsed.success || !matchesTurn(parsed.data)) continue;
         const item = parsed.data.item;
         if (item.type === "fileChange") throw new Error("Codex reported a file edit during a read-only turn.");
-        if (item.type === "agentMessage" && frame.method === "item/completed") {
+        if (item.type === "agentMessage" && frame.method === "item/started" && !preview && !assistantIds.has(item.id) && assistantIds.size < 16) {
+          preview = { id: item.id, text: "" };
+        } else if (item.type === "agentMessage" && frame.method === "item/completed") {
+          if (preview?.id === item.id) preview = undefined;
           const message = publicMessage.safeParse(item);
           if (message.success && assistantIds.size < 16 && !assistantIds.has(item.id)) {
             assistantIds.add(item.id);
-            messages.push({ role: "assistant", text: safeText(message.data.text) });
+            messages.push({ role: "assistant", text: answerText(message.data.text) });
           }
         }
         if (item.type === "userMessage" && frame.method === "item/completed" && pendingSteer && item.clientId === pendingSteer.clientId) {
@@ -293,10 +315,11 @@ export async function observeCodexFixtureTurn(
       } else {
         continue;
       }
-      publish(observation());
+      publishState();
     }
     return observation();
   } finally {
+    clearTimeout(streamTimer);
     input.signal.removeEventListener("abort", interrupt);
     if (status === "running") status = "failed";
     pendingSteer?.resolve(false);

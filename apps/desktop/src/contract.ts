@@ -102,6 +102,7 @@ export type Task = {
   title: string;
   status: RunStatus;
   entries: Entry[];
+  streamingAnswer?: string;
   plan?: CodeTaskPlan;
   effort?: StartInput["effort"];
   actual?: StartInput["effort"];

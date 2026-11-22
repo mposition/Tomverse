@@ -15,7 +15,7 @@ const executablePath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 
-test("Code revises the native Codex plan after steering and confirms Stop through app-server", {
+test("Code streams the native Codex answer, steers the plan and confirms Stop through app-server", {
   timeout: 120_000,
   skip: binary ? false : "Requires the pinned Codex executable and a development fixture",
 }, async () => {
@@ -27,12 +27,19 @@ test("Code revises the native Codex plan after steering and confirms Stop throug
   const followUp = "Check keyboard navigation before concluding";
   const stopFollowUp = "Consider another scenario before concluding";
   const revisedTitle = "Verify keyboard navigation";
+  const firstDelta = "The revised Codex plan";
+  const finalAnswer = `${firstDelta} is ready.`;
+  const stopDelta = "An unfinished answer";
   const requests: CodexRequest[] = [];
   let requestError: unknown;
   const held = new Set<number>();
   const heldClosed = new Set<number>();
   let resumeCurrentResponse!: () => void;
   const currentResponse = new Promise<void>((resolve) => { resumeCurrentResponse = resolve; });
+  let finishAnswer!: () => void;
+  const remainingAnswer = new Promise<void>((resolve) => { finishAnswer = resolve; });
+  let finishStopAnswer!: () => void;
+  const remainingStopAnswer = new Promise<void>((resolve) => { finishStopAnswer = resolve; });
   const endpoint = createServer(async (request, response) => {
     if (request.method !== "POST" || request.url !== "/v1/responses") {
       response.writeHead(404).end();
@@ -64,16 +71,17 @@ test("Code revises the native Codex plan after steering and confirms Stop throug
       } else if (index === 3) {
         assert.ok(JSON.stringify(body.input).includes(followUp));
         writeCodexResponse(response, model, index, plan("completed", revisedTitle, "in_progress"));
-      } else if (index === 4) writeCodexResponse(response, model, index, codexFixtureAnswer(index, "The revised Codex plan is ready."));
-      else if (index === 5 || index === 7) writeCodexResponse(response, model, index, plan("in_progress"));
+      } else if (index === 4) {
+        await writeCodexResponse(response, model, index, codexFixtureAnswer(index, finalAnswer), { firstDelta, rest: remainingAnswer });
+      } else if (index === 5 || index === 7) writeCodexResponse(response, model, index, plan("in_progress"));
       else {
         assert.ok(index === 6 || index === 8);
         response.once("close", () => { heldClosed.add(index); });
-        if (index === 8) {
-          response.writeHead(200, { "content-type": "text/event-stream" });
-          response.write(": waiting for the native interrupt\n\n");
-        }
         held.add(index);
+        if (index === 8) {
+          await writeCodexResponse(response, model, index, codexFixtureAnswer(index, `${stopDelta} would end here.`),
+            { firstDelta: stopDelta, rest: remainingStopAnswer });
+        }
       }
     } catch (error) {
       requestError = error;
@@ -127,8 +135,16 @@ test("Code revises the native Codex plan after steering and confirms Stop throug
     await expect(request).toHaveValue(followUp);
     assert.ok(requests.every(({ input }) => !JSON.stringify(input).includes(followUp)));
     resumeCurrentResponse();
+    await expect(page.getByText(firstDelta, { exact: true })).toBeVisible();
+    const streaming = (await state()).task;
+    assert.equal(streaming?.status, "running");
+    assert.equal(streaming.streamingAnswer, firstDelta);
+    assert.ok(streaming.entries.every(({ role }) => role !== "assistant"));
+    await expect(page.locator('[data-handoff-content="code"]').getByText(firstDelta, { exact: true })).toHaveCount(0);
+    finishAnswer();
     await expect.poll(async () => (await state()).task?.status, { timeout: 30_000 }).toBe("completed");
-    await expect(page.getByText("The revised Codex plan is ready.", { exact: true })).toBeVisible();
+    await expect(page.getByText(finalAnswer, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(firstDelta, { exact: true })).toHaveCount(0);
     await expect(request).toBeEmpty();
     await expect(page.getByText(followUp, { exact: true })).toHaveCount(1);
     await expect(page.getByText("Queued for the next model request.")).toHaveCount(0);
@@ -177,11 +193,15 @@ test("Code revises the native Codex plan after steering and confirms Stop throug
     await request.fill("Stop Codex without a queued instruction");
     await send.click();
     await expect.poll(() => held.has(8), { timeout: 30_000 }).toBe(true);
+    await expect(page.getByText(stopDelta, { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
     await expect.poll(async () => (await state()).task?.status, { timeout: 20_000 }).toBe("stopped");
     await expect.poll(() => heldClosed.has(8)).toBe(true);
     await expect(list.locator('[data-status="cancelled"]')).toHaveCount(2);
     const stopped = await state();
+    assert.equal(stopped.task?.streamingAnswer, undefined);
+    assert.ok(stopped.task?.entries.every(({ role }) => role !== "assistant"));
+    await expect(page.getByText(stopDelta, { exact: true })).toHaveCount(0);
     assert.deepEqual(stopped.history, []);
     assert.equal(vendor.completions.length, 0);
     assert.equal(requestError, undefined);
@@ -199,6 +219,8 @@ test("Code revises the native Codex plan after steering and confirms Stop throug
     throw error;
   } finally {
     resumeCurrentResponse();
+    finishAnswer();
+    finishStopAnswer();
     if (app) await app.close();
     endpoint.closeAllConnections();
     await new Promise<void>((resolve) => endpoint.close(() => resolve()));

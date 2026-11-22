@@ -64,6 +64,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       task.nativeSession = observation.session;
       task.model = observation.session.model;
       task.entries = [user, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
+      task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
       task.pendingFollowUp = observation.pendingFollowUp && cleanText(observation.pendingFollowUp);
       if (observation.rows.length) {
         planPosition ??= task.entries.length;
@@ -89,6 +90,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   } catch {
     task.status = task.nativeSession ? "unknown" : "failed";
   } finally {
+    task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !task.nativeSession) task.entries.push(desktopCodeNotice("runtimeFailed"));

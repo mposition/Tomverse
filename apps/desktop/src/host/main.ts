@@ -550,7 +550,10 @@ function answer(decision: Decision) {
 
 function stop() {
   if (!runId || !worker || state.task?.status === "stopping") return;
-  if (state.task) state.task.status = "stopping";
+  if (state.task) {
+    state.task.status = "stopping";
+    state.task.streamingAnswer = undefined;
+  }
   pending = null;
   send({ type: "stop", runId });
   dismissApproval();
@@ -638,7 +641,7 @@ function onWorkerMessage(event: WorkerEvent) {
       if (discarded && browserSession && !linkedCode && !fixture) void restoreCodeKey(browserSession);
       if (closing) app.quit();
     } else {
-      state.task = state.task?.status === "stopping" ? { ...event.task, status: "stopping" } : event.task;
+      state.task = state.task?.status === "stopping" ? { ...event.task, status: "stopping", streamingAnswer: undefined } : event.task;
     }
   }
   broadcast();
@@ -665,6 +668,7 @@ function bootWorker() {
     state.models = [];
     if (runId && state.task) {
       state.task.status = "unknown";
+      state.task.streamingAnswer = undefined;
       state.task.entries.push(desktopCodeNotice("processExited"));
     }
     runId = null;

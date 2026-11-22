@@ -104,6 +104,9 @@ function TaskConversation({ task, models, language }: { task: Task; models: Mode
             </ul>}
           </div>}
       </li>)}
+      {task.status === "running" && task.streamingAnswer && <li className="entry entry--assistant">
+        <AnswerMessage text={task.streamingAnswer} language={language} />
+      </li>}
       {task.pendingFollowUp && <li className="entry entry--user">
         <div>{task.pendingFollowUp}</div>
         <small className="pending-follow-up" role="status">{copy.queuedFollowUp}</small>
