@@ -11,6 +11,7 @@ import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 const require = createRequire(import.meta.url);
 const electronPath: string = require("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
+const htmlAnswer = '<strong data-testid="model-markup-probe">The project contains a sum function.</strong>';
 
 async function answer(page: Page, name: string) {
   const button = page.getByRole("button", { name, exact: true });
@@ -40,7 +41,7 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
       if (conversation.includes("Close while approval is pending")) return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-created.txt", action: "create", content: "Approval required." }] } }] };
       const toolMessages = body.messages.filter((message: { role: string }) => message.role === "tool");
       if (conversation.includes("Inspect the project")) return toolMessages.length
-        ? { text: "The project contains a sum function." }
+        ? { text: htmlAnswer }
         : { toolCalls: [{ name: "read_file", args: { path: "sum.mjs" } }] };
       if (conversation.includes("Refuse hidden credential")) {
         return toolMessages.length ? { text: "The protected edit was declined." } : {
@@ -120,7 +121,8 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     await page.getByLabel("Code mode").selectOption("ask");
     await composer.fill("Inspect the project");
     await send.click();
-    await expect(page.getByText("The project contains a sum function.", { exact: true })).toBeVisible();
+    await expect(page.getByText(htmlAnswer, { exact: true })).toBeVisible();
+    assert.equal(await page.getByTestId("model-markup-probe").count(), 0);
     assert.ok(gateway.completions.at(-1)?.body.tools.every((tool: { function: { name: string } }) =>
       !["apply_patch", "run_command"].includes(tool.function.name)));
     await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();

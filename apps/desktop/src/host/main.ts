@@ -16,6 +16,14 @@ import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 const origin = "tomverse://desktop";
 const shellUrl = origin + "/";
 const approvalUrl = origin + "/approval";
+const contentPolicy = [
+  "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self'", "font-src 'self'",
+  "base-uri 'none'", "form-action 'none'", "frame-src 'none'", "frame-ancestors 'none'",
+].join("; ");
+const unsafeSwitches = [
+  "inspect", "inspect-brk", "inspect-port", "remote-debugging-port", "remote-debugging-pipe",
+  "no-sandbox", "disable-setuid-sandbox", "disable-web-security", "allow-running-insecure-content", "ignore-certificate-errors",
+];
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", image: IMAGE_WORKSPACE_WEB_PATH } as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 const assetTypes: Record<string, string> = { ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
@@ -403,7 +411,8 @@ function createMainWindow() {
   loadWorkspace();
 }
 
-if (!app.requestSingleInstanceLock()) app.quit();
+if (app.isPackaged && unsafeSwitches.some((option) => app.commandLine.hasSwitch(option))) app.exit(64);
+else if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -435,7 +444,10 @@ else {
       if (!mime) return new Response(null, { status: 404 });
       try {
         const bytes = await readFile(join(__dirname, "..", "renderer", isPage ? "index.html" : route.slice(1)));
-        return new Response(new Uint8Array(bytes), { headers: { "Content-Type": mime, "X-Content-Type-Options": "nosniff" } });
+        return new Response(new Uint8Array(bytes), { headers: {
+          "Content-Type": mime, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+          ...(isPage ? { "Content-Security-Policy": contentPolicy, "X-Frame-Options": "DENY" } : {}),
+        } });
       } catch {
         return new Response(null, { status: 404 });
       }

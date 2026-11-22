@@ -1,88 +1,78 @@
 import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { _electron as electron, expect } from "@playwright/test";
+import { join, normalize, resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { promisify } from "node:util";
+import { extractFile } from "@electron/asar";
+import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 
 const name = "Tomverse Desktop";
 const bundle = resolve("dist/package", `${name}-${process.platform}-${process.arch}`);
-const binary = process.platform === "darwin" ? join(name + ".app", "Contents", "MacOS", name)
-  : process.platform === "win32" ? name + ".exe" : name;
-const profile = await mkdtemp(join(tmpdir(), "tomverse-package-smoke-"));
-let app;
-try {
-  app = await electron.launch({
-    executablePath: join(bundle, binary),
-    args: [`--user-data-dir=${profile}`, "--desktop-fixture", join(profile, "must-not-be-opened.json")],
-    timeout: 20_000,
-  });
-  let page = await app.firstWindow();
-  await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible();
-  assert.equal(await page.title(), name);
-  const evidence = await app.evaluate(({ app: desktop, nativeImage }) => {
-    const asar = desktop.getAppPath();
-    const { readFileSync } = process.getBuiltinModule("node:fs");
-    const { join } = process.getBuiltinModule("node:path");
-    const asset = join(asar, "dist", "host", "tomverse-icon.png");
-    return {
-      packaged: desktop.isPackaged,
-      name: desktop.getName(),
-      profile: desktop.getPath("userData"),
-      icon: { dimensions: nativeImage.createFromPath(asset).getSize(), bytes: readFileSync(asset).toString("base64") },
-      fixture: readFileSync(join(asar, "dist", "host", "main.cjs"), "utf8").includes("--desktop-fixture"),
-    };
-  });
-  assert.equal(evidence.packaged, true);
-  assert.equal(evidence.name, name);
-  assert.equal(evidence.fixture, false);
-  assert.deepEqual(evidence.icon.dimensions, { width: 192, height: 192 });
-  assert.deepEqual(Buffer.from(evidence.icon.bytes, "base64"), await readFile("../../public/tomverse-logo.png"));
-  const snapshot = await page.evaluate(() => globalThis.desktop.state());
-  assert.equal(snapshot.localFixture, false);
-  await page.getByRole("button", { name: "Desktop settings" }).click();
-  await expect(page.getByRole("button", { name: "Check for updates" })).toBeDisabled();
-  await app.evaluate(({ shell, dialog }) => {
-    globalThis.desktopDestinations = [];
-    shell.openExternal = async (url) => { globalThis.desktopDestinations.push(url); };
-    dialog.showMessageBox = async (options) => {
-      globalThis.desktopLoadFailure = options.message;
-      return { response: 0, checkboxChecked: false };
-    };
-  });
-  const tools = page.getByRole("navigation", { name: "Workspaces" });
-  await tools.getByRole("button", { name: "Chat", exact: true }).click();
-  await page.getByRole("button", { name: "Open Chat", exact: true }).click();
-  await page.getByLabel("More Chat actions").click();
-  await page.getByRole("button", { name: "Open image workspace on the web" }).click();
-  await tools.getByRole("button", { name: "Review", exact: true }).click();
-  await page.getByRole("button", { name: "Open Review", exact: true }).click();
-  await tools.getByRole("button", { name: "Plugins", exact: true }).click();
-  await page.getByRole("button", { name: "Open Plugins", exact: true }).click();
-  assert.deepEqual(await app.evaluate(() => globalThis.desktopDestinations), [
-    "https://tomverse.app/chat", "https://tomverse.app/chat?new=image",
-    "https://tomverse.app/review", "https://tomverse.app/plugins",
-  ]);
-  assert.equal(await tools.getByRole("button", { name: "Image", exact: true }).count(), 0);
-  [page] = await Promise.all([
-    app.waitForEvent("window", { timeout: 10_000 }),
-    app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer()),
-  ]);
-  assert.equal(await app.evaluate(() => globalThis.desktopLoadFailure), "The Desktop workspace could not open.");
-  await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible();
-  await page.getByRole("button", { name: "Use light theme" }).click();
-  await app.close();
-  app = undefined;
-  app = await electron.launch({ executablePath: join(bundle, binary), args: [`--user-data-dir=${profile}`], timeout: 20_000 });
-  page = await app.firstWindow();
-  await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Use dark theme" })).toBeVisible();
-  console.log(JSON.stringify({
-    platform: process.platform, arch: process.arch, fixtureExcluded: true, title: evidence.name, webHandoffs: true, recoveredRenderer: true, restarted: true,
-    iconSha256: createHash("sha256").update(Buffer.from(evidence.icon.bytes, "base64")).digest("hex"),
-    isolatedProfile: resolve(evidence.profile).toLowerCase() === resolve(profile).toLowerCase(),
-  }));
-} finally {
-  if (app) await app.close();
-  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+const appBundle = join(bundle, name + ".app");
+const binary = process.platform === "win32" ? join(bundle, name + ".exe") : join(bundle, name);
+const archive = process.platform === "darwin" ? join(appBundle, "Contents", "Resources", "app.asar")
+  : join(bundle, "resources", "app.asar");
+const fuses = await getCurrentFuseWire(process.platform === "darwin" ? appBundle : binary);
+assert.equal(fuses[FuseV1Options.RunAsNode], FuseState.DISABLE);
+assert.equal(fuses[FuseV1Options.EnableNodeOptionsEnvironmentVariable], FuseState.DISABLE);
+assert.equal(fuses[FuseV1Options.EnableNodeCliInspectArguments], FuseState.DISABLE);
+assert.equal(fuses[FuseV1Options.OnlyLoadAppFromAsar], FuseState.ENABLE);
+assert.equal(fuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation],
+  process.platform === "linux" ? FuseState.DISABLE : FuseState.ENABLE);
+const manifest = JSON.parse(extractFile(archive, "package.json").toString("utf8"));
+assert.equal(manifest.productName, name);
+const main = extractFile(archive, normalize(manifest.main));
+assert.equal(main.includes("--desktop-fixture"), false);
+const icon = extractFile(archive, join("dist", "host", "tomverse-icon.png"));
+assert.deepEqual(icon, await readFile("../../public/tomverse-logo.png"));
+assert.match(extractFile(archive, join("dist", "renderer", "index.html")).toString("utf8"), /<title>Tomverse Desktop<\/title>/);
+
+async function verifyWindows() {
+  const profile = await mkdtemp(join(tmpdir(), "tomverse-package-smoke-"));
+  const run = promisify(execFile);
+  let child;
+  let exited;
+  try {
+    child = spawn(binary, [
+      `--user-data-dir=${profile}`, "--desktop-fixture", join(profile, "must-not-be-opened.json"),
+    ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, stdio: "ignore", windowsHide: true });
+    exited = once(child, "exit");
+    // Handle spawn errors immediately while polling for the window.
+    void exited.catch(() => {});
+    let title = "";
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline && child.exitCode === null && child.pid) {
+      const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        `(Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue).MainWindowTitle`], { timeout: 3_000 });
+      title = stdout.trim();
+      if (title === name) break;
+      await setTimeout(150);
+    }
+    assert.equal(title, name, `Packaged application exited early or never showed its window (exit code ${child.exitCode}).`);
+    await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      `(Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue).CloseMainWindow() | Out-Null`], { timeout: 3_000 });
+    assert.equal(await Promise.race([exited.then(([code]) => code), setTimeout(6_000, "timeout", { ref: false })]), 0);
+    const rejected = spawn(binary, [`--user-data-dir=${profile}`, "--remote-debugging-port=0"], {
+      stdio: "ignore", windowsHide: true,
+    });
+    child = rejected;
+    exited = once(rejected, "exit");
+    assert.equal(await Promise.race([exited.then(([code]) => code), setTimeout(6_000, "timeout", { ref: false })]), 64);
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await exited?.catch(() => {});
+    }
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 }
+
+if (process.platform === "win32") await verifyWindows();
+console.log(JSON.stringify({
+  platform: process.platform, arch: process.arch, fixtureExcluded: true, title: name, verifiedFuses: true,
+  nativeWindowSmoke: process.platform === "win32", iconSha256: createHash("sha256").update(icon).digest("hex"),
+}));

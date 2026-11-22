@@ -2,6 +2,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { flipFuses, FuseVersion, FuseV1Options } from "@electron/fuses";
 import { packager } from "@electron/packager";
 
 const { values } = parseArgs({ options: { platform: { type: "string" }, arch: { type: "string" } } });
@@ -37,6 +38,18 @@ try {
     icon: platform === "win32" ? resolve("../../app/favicon.ico") : platform === "darwin" ? targetIcon : undefined,
     win32metadata: { CompanyName: "Tomverse", ProductName: "Tomverse Desktop" },
     ignore: [/tomverse-icon\.icns$/],
+    afterExtract: [async ({ buildPath, platform: target }) => {
+      const executable = target === "darwin" ? "Electron.app" : target === "win32" ? "electron.exe" : "electron";
+      // Packager writes the archive integrity metadata and restores the macOS signature after extraction.
+      await flipFuses(join(buildPath, executable), {
+        version: FuseVersion.V1,
+        [FuseV1Options.RunAsNode]: false,
+        [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
+        [FuseV1Options.EnableNodeCliInspectArguments]: false,
+        [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: target !== "linux",
+        [FuseV1Options.OnlyLoadAppFromAsar]: true,
+      });
+    }],
   });
   if (bundles.length !== 1) throw new Error(`No fresh package was produced for ${platform}-${arch}. Use a supported host and a fresh output folder.`);
   console.log(bundles[0]);
