@@ -15,9 +15,11 @@ import {
   DesktopSessionRefused, readBrowserAccount, refreshBrowserSession, revokeBrowserSession, signInThroughBrowser, type BrowserAccount,
 } from "./browser-login";
 import { createSessionVault, type StorageMode, type StoredDesktopSession } from "./session-vault";
+import { readDesktopCapabilities } from "./desktop-capabilities";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
+import { DESKTOP_APP_ORIGIN } from "../../../../lib/desktopReadApiContract";
 
-const origin = "tomverse://desktop";
+const origin = DESKTOP_APP_ORIGIN;
 const shellUrl = origin + "/";
 const approvalUrl = origin + "/approval";
 const contentPolicy = [
@@ -79,6 +81,7 @@ const state: Snapshot = {
   root: null, project: null, draftNamespace: null, models: [], task: null, history: [], moreHistory: false, busy: false,
   localFixture: fixture !== null, version: app.getVersion(), update: { stage: "unavailable" },
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
+  capabilities: null,
 };
 const updates = () => configureUpdates(() => state.busy || closing, (update) => { state.update = update; broadcast(); });
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
@@ -364,6 +367,11 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
   browserSession = saved;
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage };
+  void readDesktopCapabilities(saved.accessToken, AbortSignal.timeout(5_000), accountOrigin).catch(() => null).then((result) => {
+    if (browserSession !== saved || signingOut) return;
+    state.capabilities = result;
+    broadcast();
+  });
   scheduleSessionCheck(Math.max(0, Math.min(15_000, saved.expiresAt - Date.now() - 30_000)));
 }
 
@@ -379,6 +387,7 @@ function clearAccountWorkspace() {
   historyCursor = null;
   state.root = null;
   state.project = null;
+  state.capabilities = null;
 }
 
 async function expireAccount() {

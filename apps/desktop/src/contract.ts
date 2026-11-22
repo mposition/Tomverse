@@ -64,6 +64,7 @@ export type Snapshot = {
   version: string;
   update: UpdateState;
   account: AccountState;
+  capabilities: { autoSelection: boolean } | null;
 };
 
 export type ApprovalRequest = {

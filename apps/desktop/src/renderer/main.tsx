@@ -299,6 +299,7 @@ function Desktop() {
           <p><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open Tomverse account</button></p>
         </section> : <section className="welcome">
           <h2>{names[surface]}</h2><p>Continue in Tomverse on the web.</p>
+          {surface === "chat" && snapshot?.capabilities?.autoSelection && <p>Automatic model selection is available for your account.</p>}
           <div className="web-launcher"><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open {names[surface]}</button>
             {surface === "chat" && <details className="web-launcher-menu">
               <summary className="soft" aria-label="More Chat actions"><ChevronDown size={16} /></summary>

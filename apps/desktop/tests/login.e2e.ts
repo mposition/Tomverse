@@ -94,6 +94,8 @@ test("Desktop connects the selected web account through Chromium and the local c
     await web.getByRole("button", { name: "Continue in Desktop" }).click();
     await expect(web.getByText("Tomverse Desktop is connected. You can return to the app.")).toBeVisible();
     await expect(desktop.getByText(`Connected as ${email}`)).toBeVisible();
+    await expect.poll(() => desktop.evaluate(async () =>
+      typeof (await window.desktop.state()).capabilities?.autoSelection)).toBe("boolean");
     const account = await desktop.evaluate(async () => (await window.desktop.state()).account);
     assert.equal(account.stage, "connected");
     assert.equal(account.label, email);
