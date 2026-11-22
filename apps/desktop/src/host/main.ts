@@ -357,6 +357,7 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
       nodeIntegration: false, webviewTag: false, devTools: fixture !== null,
     },
   });
+  window.on("page-title-updated", (event) => event.preventDefault());
   if (windowsTaskbarId && !options.parent) {
     const executable = `"${process.execPath}"`;
     window.setAppDetails({

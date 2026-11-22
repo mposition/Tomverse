@@ -330,6 +330,9 @@ setTimeout(() => process.exit(0), 35000).unref();
     const patch = await patchWindow;
     await expect(patch.getByRole("heading", { name: "sum.mjs · update" })).toBeVisible();
     await expect(patch.getByText(/a \+ b/)).toBeVisible();
+    assert.equal(await application.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find((window) => window.webContents.getURL() === "tomverse://desktop/approval")?.getTitle()),
+    "Tomverse Code Approval");
     const requestReplay = await patch.evaluate(async () => {
       const pending = await window.approvalHost.approval();
       if (!pending) return "missing";
