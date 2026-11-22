@@ -5,6 +5,7 @@ import { basename, extname, isAbsolute } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { CliPathCheck, CliProvider } from "../code-execution";
 import { miniMaxVersion, verifyMiniMaxRuntime } from "./minimax-runtime";
+import { zCodeVersion, verifyZCodeRuntime } from "./zcode-runtime";
 
 const executableNames = {
   openai: "codex", anthropic: "claude", google: "agy", xai: "grok", qwen: "qwen", moonshot: "kimi",
@@ -70,14 +71,16 @@ async function matchesFileFormat(file: FileHandle, size: number, nodeBundle: boo
 export async function inspectCliPath(provider: CliProvider, selectedPath: string, signal?: AbortSignal): Promise<CliPathInspection> {
   if (!isLocalPath(selectedPath)) return { status: "invalidPath" };
   if (windows && windowsShim.test(selectedPath)) return { status: "windowsShim" };
-  if (provider === "minimax") {
+  const zcodeBundle = provider === "zhipu" && basename(selectedPath).toLowerCase() === "zcode.cjs";
+  if (provider === "minimax" || (provider === "zhipu" && !zcodeBundle)) {
     try {
       const root = await realpath(selectedPath);
       if (!isLocalPath(root)) return { status: "invalidPath" };
       if (!(await lstat(root)).isDirectory()) return { status: "wrongFile" };
       try {
-        await verifyMiniMaxRuntime(root, { signal });
-        return { status: "pathVerified", version: miniMaxVersion, file: root };
+        if (provider === "minimax") await verifyMiniMaxRuntime(root, { signal });
+        else await verifyZCodeRuntime(root, { signal });
+        return { status: "pathVerified", version: provider === "minimax" ? miniMaxVersion : zCodeVersion, file: root };
       } catch {
         return { status: "versionUnverified" };
       }
@@ -88,7 +91,6 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
   }
   const filename = basename(selectedPath);
   const name = windows ? basename(filename, extname(filename)).toLowerCase() : filename;
-  const zcodeBundle = provider === "zhipu" && filename.toLowerCase() === "zcode.cjs";
   const release = releases?.[provider];
   const archive = filename.toLowerCase() === release?.archive ? release.archive : undefined;
   const codexReleaseName = provider === "openai" && /^codex-(?:x86_64|aarch64)-(?:pc-windows-msvc|apple-darwin|unknown-linux-(?:gnu|musl))$/.test(name);

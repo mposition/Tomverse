@@ -11,7 +11,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesReleaseArchive, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
+import { cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath, releaseArchiveName } from "./provider-cli-path";
@@ -288,7 +288,7 @@ async function chooseCliPath(provider?: CliProvider) {
   try {
     const copy = desktopProviderCliCopy[state.language ?? "en"];
     const archive = provider !== undefined && cliUsesReleaseArchive(provider);
-    const installation = provider === "minimax";
+    const installation = cliUsesInstallationFolder(provider);
     const archiveFile = provider ? releaseArchiveName(provider) : undefined;
     const result = await dialog.showOpenDialog(window, {
       title: installation ? copy.installationFolder : archive ? copy.releaseArchive : copy.path,

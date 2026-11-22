@@ -37,15 +37,16 @@ export type CliAccount =
   | { status: "signedIn"; billingSource: CliBillingSource }
   | { status: "signInRequired" | "signInExpired" | "accountUnknown"; billingSource: "unknown" };
 
-const cliProtocolProviders = ["openai", "anthropic", "google", "xai", "qwen", "moonshot", "mistral", "minimax", "deepseek"] as const satisfies readonly CliProvider[];
+const cliProtocolProviders = ["openai", "anthropic", "google", "xai", "qwen", "moonshot", "mistral", "minimax", "deepseek", "zhipu"] as const satisfies readonly CliProvider[];
 export const cliUsesReleaseArchive = (provider: CliProvider) => provider === "qwen" || provider === "mistral" || provider === "deepseek";
+export const cliUsesInstallationFolder = (provider?: CliProvider) => provider === "minimax" || provider === "zhipu";
 export type CliProtocolProvider = (typeof cliProtocolProviders)[number];
 export const isCliProtocolProvider = (provider: CliProvider): provider is CliProtocolProvider =>
   cliProtocolProviders.some((candidate) => candidate === provider);
 export type CliProtocolModel = { id: string; name: string; efforts: string[] };
 export type CliProtocolCheck =
   | { status: "verified"; protocol: "codex_app_server" | "claude_control"; models: CliProtocolModel[]; catalogComplete: boolean }
-  | { status: "verified"; protocol: "acp"; protocolVersion: 1; models: null }
+  | { status: "verified"; protocol: "acp" | "zcode_protocol"; protocolVersion: 1; models: null }
   | { status: "unavailable" | "failed" | "cancelled" };
 
 export const codeProviders = {

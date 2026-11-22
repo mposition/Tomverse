@@ -11,13 +11,14 @@ import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type { CliProtocolCheck, CliProtocolModel, CliProtocolProvider } from "../code-execution";
 import { releaseArchiveName, stageCliArchive } from "./provider-cli-path";
 import { stageMiniMaxRuntime } from "./minimax-runtime";
+import { stageZCodeRuntime } from "./zcode-runtime";
 
 const maxOutputBytes = 256 * 1024;
 type Frame = Record<string, unknown>;
 type ProtocolIo = { send: (frame: Frame) => void; read: (match: (frame: Frame) => boolean) => Promise<Frame> };
 type VerifiedProtocol = Extract<CliProtocolCheck, { status: "verified" }>;
 type Versions = { client: string; executable: string };
-type AcpProvider = Exclude<CliProtocolProvider, "openai" | "anthropic">;
+type AcpProvider = Exclude<CliProtocolProvider, "openai" | "anthropic" | "zhipu">;
 
 const frameSchema = z.record(z.string(), z.unknown());
 const id = z.string().min(1).max(160).regex(/^[\w.:/[\]-]+$/);
@@ -42,6 +43,11 @@ const grokMcpUpdate = z.object({
   jsonrpc: z.literal("2.0"), method: z.literal("_x.ai/mcp/servers_updated"),
   params: z.object({ mcpServers: z.tuple([]) }),
 }).strict();
+const zCodeStorageUpdate = z.object({ method: z.literal("startup/storageState"), params: z.object({
+  schemaVersion: z.literal(1), databaseKind: z.literal("session"),
+  phase: z.enum(["checking", "waiting_for_lock", "migrating", "committing", "ready"]),
+}) }).strict();
+const zCodeSessionList = z.object({ id: z.string(), result: z.object({ sessions: z.tuple([]) }).strict() }).strict();
 const acpAgentNames = {
   google: "Antigravity ACP Server", qwen: "qwen-code", moonshot: "Kimi Code CLI", mistral: "@mistralai/mistral-vibe",
   minimax: "minimax-code", deepseek: "deepseek-harness-acp",
@@ -105,6 +111,13 @@ async function inspectAcp(io: ProtocolIo, provider: AcpProvider, versions: Versi
   return { status: "verified", protocol: "acp", protocolVersion: result.protocolVersion, models: null };
 }
 
+async function inspectZCode(io: ProtocolIo): Promise<VerifiedProtocol> {
+  const requestId = randomUUID();
+  io.send({ method: "session/list", id: requestId, params: { limit: 1 } });
+  zCodeSessionList.parse(await io.read((message) => message.id === requestId));
+  return { status: "verified", protocol: "zcode_protocol", protocolVersion: 1, models: null };
+}
+
 function uniqueModels(models: CliProtocolModel[]) {
   if (new Set(models.map(({ id }) => id)).size !== models.length) throw new Error("The CLI advertised a duplicate model ID.");
   return models;
@@ -117,11 +130,20 @@ export async function inspectCliProcess(child: ChildProcessByStdio<Writable, Rea
   const fail = () => { streamFailed = true; };
   child.on("error", fail);
   child.stdin.on("error", fail);
-  const acp = provider !== "openai" && provider !== "anthropic";
+  const restrictedNotifications = provider !== "openai" && provider !== "anthropic";
   let sawGrokMcpUpdate = false;
+  let sawZCodeReady = false;
   function isGrokStartupUpdate(message: Frame) {
     if (provider !== "xai" || sawGrokMcpUpdate || !grokMcpUpdate.safeParse(message).success) return false;
     sawGrokMcpUpdate = true;
+    return true;
+  }
+  function isStartupUpdate(message: Frame) {
+    if (isGrokStartupUpdate(message)) return true;
+    if (provider !== "zhipu" || sawZCodeReady) return false;
+    const storage = zCodeStorageUpdate.safeParse(message);
+    if (!storage.success) return false;
+    sawZCodeReady = storage.data.params.phase === "ready";
     return true;
   }
   const incoming = frames(child.stdout);
@@ -140,17 +162,19 @@ export async function inspectCliProcess(child: ChildProcessByStdio<Writable, Rea
           return message;
         }
         if (Object.hasOwn(message, "id") || message.type === "control_response") throw new Error("The CLI returned an unexpected response.");
-        if (acp && !isGrokStartupUpdate(message)) throw new Error("The ACP agent returned an unexpected message during initialization.");
+        if (restrictedNotifications && !isStartupUpdate(message)) throw new Error("The CLI returned an unexpected message during initialization.");
       }
     },
   };
   try {
     const result = await (provider === "openai" ? inspectCodex(io, profile, versions.client)
-      : provider === "anthropic" ? inspectClaude(io) : inspectAcp(io, provider, versions));
+      : provider === "anthropic" ? inspectClaude(io)
+      : provider === "zhipu" ? inspectZCode(io) : inspectAcp(io, provider, versions));
+    if (provider === "zhipu" && !sawZCodeReady) throw new Error("ZCode did not confirm isolated storage initialization.");
     child.stdin.end();
     for await (const message of incoming) {
       if (isGrokStartupUpdate(message)) continue;
-      if (acp || message.type === "control_request" || message.type === "control_response" || Object.hasOwn(message, "id")) {
+      if (restrictedNotifications || message.type === "control_request" || message.type === "control_response" || Object.hasOwn(message, "id")) {
         throw new Error("Unexpected response while closing the CLI.");
       }
     }
@@ -258,6 +282,15 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
         DSH_HOME: profile, DSH_TELEMETRY_DISABLED: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
       } };
     }
+    case "zhipu": {
+      const { executable, entry, config } = await stageZCodeRuntime(file, join(profile, "distribution"), signal);
+      return { executable, args: ["--no-global-search-paths", entry, "app-server", "--stdio"], env: {
+        ...acpEnvironment(env, profile), ELECTRON_RUN_AS_NODE: "1", ZCODE_RUNTIME_ENV: "production",
+        ZCODE_MODEL_TELEMETRY_ENABLED: "false", ZCODE_HOME: profile, ZCODE_STORAGE_DIR: join(profile, "storage"),
+        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: config, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(profile, "provider_config.json"),
+        ZCODE_HTTP_PROXY: base, HTTP_PROXY: base, HTTPS_PROXY: base, ALL_PROXY: base, NODE_USE_ENV_PROXY: "1",
+      } };
+    }
   }
 }
 
@@ -271,7 +304,11 @@ export async function probeIsolatedCliProtocol(provider: CliProtocolProvider, fi
     if (provider !== "anthropic" || request.method !== "HEAD" || request.url !== "/api/hello") unexpectedRequest = true;
     response.writeHead(404).end();
   });
-  const timeoutMs = releaseArchiveName(provider) || provider === "minimax" ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
+  endpoint.on("connect", (_request, socket) => {
+    unexpectedRequest = true;
+    socket.destroy();
+  });
+  const timeoutMs = releaseArchiveName(provider) || provider === "minimax" || provider === "zhipu" ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]);
   try {
     endpoint.listen(0, "127.0.0.1");

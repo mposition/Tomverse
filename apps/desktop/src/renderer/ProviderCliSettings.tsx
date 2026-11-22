@@ -3,7 +3,7 @@ import type { Language } from "../../../../lib/language";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopCliAccountCopy } from "../../../../locales/desktopCliAccount";
 import { desktopCliProtocolCopy } from "../../../../locales/desktopCliProtocol";
-import { cliProviders, cliUsesReleaseArchive, isCliProtocolProvider, providerClis, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck,
+import { cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, isCliProtocolProvider, providerClis, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck,
   type CliProvider, type SavedCliPath } from "../code-execution";
 
 type Copy = (typeof desktopProviderCliCopy)[Language];
@@ -59,9 +59,10 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
   const protocolAvailable = protocolFixture && isCliProtocolProvider(provider);
   const verifiedPath = saved?.status === "pathVerified" && saved.path === path;
   const archive = cliUsesReleaseArchive(provider);
-  const installation = provider === "minimax";
+  const installation = cliUsesInstallationFolder(provider);
   const pathLabel = installation ? copy.installationFolder : archive ? copy.releaseArchive : copy.path;
-  const pathDetails = installation ? copy.miniMaxInstallationDetails : archive ? copy.releaseArchiveDetails : copy.details;
+  const pathDetails = provider === "zhipu" ? copy.zCodeInstallationDetails
+    : installation ? copy.miniMaxInstallationDetails : archive ? copy.releaseArchiveDetails : copy.details;
   let resultText = result ? copy[result.status] : "";
   if (installation && result?.status === "pathVerified") resultText = copy.installationVerified;
   if ((archive || installation) && (result?.status === "wrongFile" || result?.status === "windowsShim")) resultText = pathDetails;
