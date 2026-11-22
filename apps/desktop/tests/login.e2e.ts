@@ -126,7 +126,7 @@ test("Desktop connects the selected web account through Chromium and the local c
     if (reviewFixture) await reviewFixture.verifyReviewAndImages(application, desktop, { origin, profile, email });
     if (process.env.DESKTOP_E2E_ATTACHMENT_PORT) {
       const { verifyAttachments } = await import("./attachment-fixture");
-      await verifyAttachments(application, desktop, origin, Number(process.env.DESKTOP_E2E_ATTACHMENT_PORT));
+      await verifyAttachments(application, desktop, origin, Number(process.env.DESKTOP_E2E_ATTACHMENT_PORT), profile);
     }
     if (process.env.DESKTOP_E2E_CHAT_HISTORY === "true") {
       const title = "Web chat " + randomUUID();

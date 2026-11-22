@@ -105,6 +105,12 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   background: var(--raised); border: 1px solid var(--line); padding: 4px 8px; border-radius: 8px; font-size: 12px; }
 .attachment-draft li span, .saved-attachments li span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .saved-attachments { margin-block: 6px; }
+.generated-files { display: grid; gap: 6px; padding: 0; margin: 8px 0 0; list-style: none; }
+.generated-file { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: 9px; }
+.generated-file-name { display: grid; min-width: 0; flex: 1; }
+.generated-file-name span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.generated-file small { color: var(--muted); }
 .attachment-progress { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 12px; }
 .chat-welcome { margin-top: 22px; }
 .chat-welcome p { margin-top: 8px; }

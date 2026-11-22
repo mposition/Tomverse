@@ -13,12 +13,13 @@ import { parseChatStreamTrailer } from "../../../../lib/webSearchStreamTrailer";
 import { askReviewRoute } from "../../../../lib/reviewRoutingClient";
 import { detectImageMimeType } from "../../../../lib/imageDimensions";
 import { IMAGE_ORIGINAL_MAX_READ_BYTES } from "../../../../lib/imageGenerationStateCore";
+import { artifactContentDisposition, artifactDownloadPath, requireArtifactFormat } from "../../../../lib/generatedArtifactCore";
 import { imageGroup, imageHistory, imageReceipt, type ImageRequest } from "../images-contract";
 import { formatByMediaType, resolveChatAttachmentFormat } from "../../../../lib/chatAttachmentFormats";
 import { attachmentUpload, type AttachmentBytesInput, type AttachmentUpload } from "../attachment-contract";
 import {
   chatConversation, chatHistoryHit, chatHistoryRow, chatId, chatImportedSource, isDesktopChat, isDesktopReview,
-  type ChatConversation, type ChatRenameInput, type ChatPageInput, type ChatSourceInput, type ChatTurnInput, type DesktopTextProduct, type ReviewTurnInput,
+  type ChatConversation, type ChatRenameInput, type ChatPageInput, type ChatSourceInput, type ChatTurnInput, type DesktopTextProduct, type ReviewTurnInput, type SaveArtifactInput,
 } from "../chat-contract";
 import { DesktopSessionRefused } from "./browser-login";
 
@@ -43,6 +44,28 @@ type StreamSelection = Pick<ChatTurnInput, "modelId" | "selectionMode" | "effort
 };
 class DesktopApiError extends Error {
   constructor(readonly status: number) { super("Tomverse refused the Desktop request."); }
+}
+
+async function readBinaryBody(response: Response, size: number) {
+  const reader = response.body!.getReader();
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (offset + value.byteLength > size) {
+        void reader.cancel().catch(() => {});
+        throw new Error("The downloaded size did not match the response.");
+      }
+      bytes.set(value, offset);
+      offset += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (offset !== size) throw new Error("Tomverse did not return a complete file.");
+  return bytes;
 }
 
 export function desktopChatApi(token: string, signal: AbortSignal, origin = DESKTOP_LIVE_ORIGIN) {
@@ -113,28 +136,28 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
         if (response.status === 401) throw new DesktopSessionRefused();
         throw new Error("The generated image is unavailable.");
       }
-      const reader = response.body.getReader();
-      const bytes = new Uint8Array(size);
-      let offset = 0;
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (offset + value.byteLength > size) {
-            void reader.cancel().catch(() => {});
-            throw new Error("The image size did not match the response.");
-          }
-          bytes.set(value, offset);
-          offset += value.byteLength;
-        }
-      } finally {
-        reader.releaseLock();
-      }
+      const bytes = await readBinaryBody(response, size);
       const mimeType = detectImageMimeType(Buffer.from(bytes.buffer));
-      if (offset !== size || !mimeType || mimeType !== response.headers.get("content-type")) {
+      if (!mimeType || mimeType !== response.headers.get("content-type")) {
         throw new Error("Tomverse did not return a complete image.");
       }
       return { mimeType, bytes };
+    },
+    async artifactBytes(input: SaveArtifactInput) {
+      const operation = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
+      const response = await send(artifactDownloadPath(input.id), "GET", undefined, { signal: operation });
+      const format = requireArtifactFormat(input.format);
+      const length = response.headers.get("content-length");
+      const encoded = response.headers.get("content-encoding");
+      if (!response.ok || !response.body ||
+          (length !== null && (!encoded || encoded === "identity") && Number(length) !== input.byteSize) ||
+          response.headers.get("content-type") !== format.mediaType ||
+          response.headers.get("content-disposition") !== artifactContentDisposition(input.filename, input.format)) {
+        await response.body?.cancel().catch(() => {});
+        if (response.status === 401) throw new DesktopSessionRefused();
+        throw new Error("Tomverse did not confirm the generated file.");
+      }
+      return readBinaryBody(response, input.byteSize);
     },
     async search(query: string, product: DesktopTextProduct = "chat") {
       const { results } = await request(DESKTOP_CHAT_SEARCH + "?q=" + encodeURIComponent(query), z.object({

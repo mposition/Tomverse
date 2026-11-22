@@ -8,6 +8,7 @@ import { starterSeedMayWrite, type StarterSeedMemory } from "../../../../lib/cha
 import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
 import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
 import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
+import { GeneratedFiles } from "./GeneratedFiles";
 import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress, DesktopTextProduct,
 } from "../chat-contract";
@@ -473,6 +474,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
               ? reviewSeedFromChat(currentMessages, message.id, "Earlier questions") : null;
             return <li className={`entry entry--${message.role}`} key={message.id}>
               {message.role === "user" ? <>{message.content}<SavedAttachments message={message} /></> : <ChatMarkdown content={message.content} />}
+              <GeneratedFiles artifacts={message.artifacts} />
               {message.searchMetadata?.reasoningEffort && <small className="chat-effort">
                 {message.searchMetadata.reasoningEffort.applied && `Reasoning effort · ${effortLabels[message.searchMetadata.reasoningEffort.applied]}`}
                 {message.searchMetadata.reasoningEffort.requested !== message.searchMetadata.reasoningEffort.applied &&

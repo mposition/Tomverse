@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatPageInput, ChatRenameInput, ChatSourceInput, ChatStarter,
-  ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult,
+  ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult, SaveArtifactInput,
 } from "./chat-contract";
 import type { ImageBytes, ImageCapability, ImageGroup, ImageHistory, ImageReceipt, ImageRequest } from "./images-contract";
 import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contract";
@@ -135,6 +135,7 @@ export type DesktopApi = {
   generateImages(input: ImageRequest): Promise<ImageReceipt>;
   previewImage(id: string): Promise<ImageBytes>;
   saveImage(input: { id: string; modelId: string }): Promise<boolean>;
+  saveArtifact(input: SaveArtifactInput): Promise<boolean>;
   uploadAttachment(input: AttachmentBytesInput): Promise<AttachmentUpload>;
   cancelAttachmentUpload(requestId: string): Promise<void>;
   discardAttachment(uploadId: string): Promise<void>;

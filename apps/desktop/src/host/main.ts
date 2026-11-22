@@ -9,9 +9,9 @@ import { Journal, listSessions, normalizeRoot, Workspace, writeFileAtomic } from
 import { codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
   type ApprovalRequest, type CodeReference, type Decision, type Snapshot } from "../contract";
 import {
-  chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput,
+  chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
-  type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult,
+  type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
 import { cleanText, journalChanges, journalChecks, journalEntries, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
@@ -34,6 +34,7 @@ import { imageDownloadExtension, imageDownloadFilename } from "../../../../lib/i
 import { IMAGE_QUALITY_BY_PRESET } from "../../../../lib/imageGenerationPricing";
 import { attachmentBytesInput, type AttachmentBytesInput, type AttachmentUpload } from "../attachment-contract";
 import { CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentLimits";
+import { requireArtifactFormat, sanitizeArtifactFilename } from "../../../../lib/generatedArtifactCore";
 
 const origin = DESKTOP_APP_ORIGIN;
 const shellUrl = origin + "/";
@@ -97,6 +98,7 @@ let signingOut = false;
 let invalidatingSession = false;
 let chatSession = new AbortController();
 let chatWriting = false;
+let savingGenerated = false;
 let chatTurn: AbortController | null = null;
 let attachmentTransfer: { requestId: string; controller: AbortController } | null = null;
 const attachmentReceipts = new Map<string, AttachmentUpload>();
@@ -110,7 +112,7 @@ const state: Snapshot = {
   capabilities: null,
   codeKey: { stage: "missing" },
 };
-const updates = () => configureUpdates(() => state.busy || chatWriting || closing, (update) => { state.update = update; broadcast(); });
+const updates = () => configureUpdates(() => state.busy || chatWriting || savingGenerated || closing, (update) => { state.update = update; broadcast(); });
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
 const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
 const codeKeyVault = (accountId: string) => createCodeKeyVault(join(app.getPath("userData"),
@@ -862,35 +864,58 @@ async function sendReview(input: ReviewTurnInput): Promise<ReviewTurnResult> {
   }, "review");
 }
 
-async function saveImage(id: string, modelId: string) {
+async function saveGeneratedFile(load: () => Promise<{ bytes: Uint8Array; suggestedName: string; extension: string }>,
+  title: string, filterName: string) {
   const window = mainWindow;
   const accountSignal = chatSession.signal;
   const owner = browserSession?.accountId;
-  if (!window || window.isDestroyed() || !owner || signingOut || closing) return false;
-  const image = await withChatAccount((api) => api.imageBytes(id, false));
-  const extension = imageDownloadExtension(image.mimeType);
-  if (window.isDestroyed() || accountSignal.aborted || signingOut || closing) return false;
-  const target = await dialog.showSaveDialog(window, {
-    title: "Save generated image", defaultPath: imageDownloadFilename({ generationId: id, modelId, mimeType: image.mimeType }),
-    filters: [{ name: "Image", extensions: [extension] }],
-  });
-  if (target.canceled || !target.filePath || window.isDestroyed() || accountSignal.aborted || signingOut || closing ||
-      browserSession?.accountId !== owner) return false;
-  const staging = join(dirname(target.filePath), `.tomverse-image-${randomUUID()}.tmp`);
-  const file = await open(staging, "wx", 0o600);
+  if (!window || !owner) return false;
+  const current = () => window === mainWindow && !window.isDestroyed() && !accountSignal.aborted &&
+    !signingOut && !closing && browserSession?.accountId === owner;
+  if (!current() || savingGenerated || state.update.stage === "installing") return false;
+  savingGenerated = true;
   try {
+    const { bytes, suggestedName, extension } = await load();
+    if (!current()) return false;
+    const target = await dialog.showSaveDialog(window, {
+      title, defaultPath: suggestedName, filters: [{ name: filterName, extensions: [extension] }],
+    });
+    if (target.canceled || !target.filePath || !isAbsolute(target.filePath) || !current()) return false;
+    const staging = join(dirname(target.filePath), `.tomverse-save-${randomUUID()}.tmp`);
+    const file = await open(staging, "wx", 0o600);
     try {
-      await file.writeFile(image.bytes);
-      await file.sync();
+      try {
+        await file.writeFile(bytes);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      if (!current()) return false;
+      await link(staging, target.filePath);
+      return true;
     } finally {
-      await file.close();
+      await unlink(staging).catch(() => {});
     }
-    if (accountSignal.aborted || signingOut || closing || browserSession?.accountId !== owner) return false;
-    await link(staging, target.filePath);
-    return true;
   } finally {
-    await unlink(staging).catch(() => {});
+    savingGenerated = false;
   }
+}
+
+function saveImage(id: string, modelId: string) {
+  return saveGeneratedFile(async () => {
+    const image = await withChatAccount((api) => api.imageBytes(id, false));
+    return { bytes: image.bytes, suggestedName: imageDownloadFilename({ generationId: id, modelId, mimeType: image.mimeType }),
+      extension: imageDownloadExtension(image.mimeType) };
+  }, "Save generated image", "Image");
+}
+
+function saveArtifact(input: SaveArtifactInput) {
+  const format = requireArtifactFormat(input.format);
+  return saveGeneratedFile(async () => ({
+    bytes: await withChatAccount((api) => api.artifactBytes(input)),
+    suggestedName: sanitizeArtifactFilename(input.filename, input.format),
+    extension: format.extension.slice(1),
+  }), "Save generated file", format.label);
 }
 
 async function restoreBrowserSession() {
@@ -1086,6 +1111,7 @@ function registerIpc() {
     const input = z.object({ id: chatId, modelId: z.string().min(1).max(120) }).strict().parse(value);
     return saveImage(input.id, input.modelId);
   });
+  main("artifact:save", (value) => saveArtifact(saveArtifactInput.parse(value)));
   ipcMain.handle("approval:read", (event) => {
     trusted(event, approvalWindow, approvalUrl);
     return pending;

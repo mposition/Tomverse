@@ -4,6 +4,7 @@ import { canUseModelWithPlan } from "../../../../lib/models";
 import type { ChatConversation, ChatModel, ReviewCapability, ReviewImageOffer, ReviewTurnInput, ReviewTurnResult } from "../chat-contract";
 import { ChatMarkdown, type useChatHistory } from "./ChatWorkspace";
 import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
+import { GeneratedFiles } from "./GeneratedFiles";
 
 type Message = ChatConversation["messages"][number];
 type ReviewTurn = { question: Message; answers: Message[] };
@@ -144,6 +145,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
           {answers.map((answer) => <li className="review-answer" key={answer.id}>
             <h3>{answer.modelId ? byId.get(answer.modelId) ?? answer.modelId : "Model unavailable"}</h3>
             <ChatMarkdown content={answer.content} />
+            <GeneratedFiles artifacts={answer.artifacts} />
             {answer.searchMetadata?.reasoningEffort?.applied &&
               <small className="chat-effort">Reasoning effort · {effortNames[answer.searchMetadata.reasoningEffort.applied]}
                 {answer.searchMetadata.reasoningEffort.requested !== answer.searchMetadata.reasoningEffort.applied &&

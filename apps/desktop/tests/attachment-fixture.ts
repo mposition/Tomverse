@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { join } from "node:path";
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { prisma } from "../../../lib/prisma";
 
@@ -8,10 +11,77 @@ const note = Buffer.from("A local Desktop attachment.\n");
 const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAGUlEQVQokWNQj9tFEmIY1RA3GkrqwzVpAAAEqD8QpAelQwAAAABJRU5ErkJggg==", "base64");
 type AttachmentReference = { attachmentId: string; name: string; mediaType: string; size: number };
 type Turn = { conversationId: string; sourceUserMessageId: string; messages: Array<{ content: string; attachments?: AttachmentReference[] }> };
+type FixtureObject = { bytes: Buffer; contentType: string };
 
-export async function verifyAttachments(application: ElectronApplication, page: Page, origin: string, port: number) {
+async function verifyGeneratedSave(application: ElectronApplication, page: Page, turn: Turn, profile: string,
+  objects: Map<string, FixtureObject>) {
+  const selected = page.getByRole("complementary", { name: "History" }).locator('button[aria-current="page"]');
+  const conversation = await prisma.conversation.findUniqueOrThrow({ where: { id: turn.conversationId } });
+  const answer = await prisma.message.create({ data: {
+    conversationId: conversation.id, role: "assistant", status: "normal", content: "A generated file.",
+  } });
+  const filename = "결과.txt";
+  const contentType = "text/plain; charset=utf-8";
+  const bytes = Buffer.from("Exact generated file bytes.\n");
+  const objectKey = "generated/desktop-fixture/" + randomUUID() + ".txt";
+  const artifact = await prisma.messageArtifact.create({ data: {
+    conversationId: conversation.id, userId: conversation.userId, messageId: answer.id, format: "txt",
+    filename: "../" + filename, mediaType: contentType, byteSize: bytes.length, objectKey,
+  } });
+  const filePath = join(profile, filename);
+  objects.set(objectKey, { bytes, contentType });
+  const selector = page.getByRole("list", { name: "Generated files" });
+  await selected.click();
+  const save = selector.getByRole("button", { name: "Save " + filename, exact: true });
+  await expect(save).toBeVisible();
+  const dialogHistory = () => application.evaluate(() =>
+    (globalThis as typeof globalThis & { artifactDialogs: Array<string | undefined> }).artifactDialogs);
+  await application.evaluate(({ dialog }, destination) => {
+    const host = globalThis as typeof globalThis & { artifactDialogs: Array<string | undefined> };
+    host.artifactDialogs = [];
+    dialog.showSaveDialog = async (_window: unknown, options?: Electron.SaveDialogOptions) => {
+      host.artifactDialogs.push(options?.defaultPath);
+      return host.artifactDialogs.length === 1 ? { canceled: true, filePath: "" } : { canceled: false, filePath: destination };
+    };
+  }, filePath);
+  await save.click();
+  await expect.poll(dialogHistory).toEqual([filename]);
+  await expect(save).toBeEnabled();
+  await assert.rejects(readFile(filePath), { code: "ENOENT" });
+  await expect(selector.getByText("File saved.", { exact: true })).toHaveCount(0);
+  await save.click();
+  await expect(selector.getByText("File saved.", { exact: true })).toBeVisible();
+  assert.deepEqual(await readFile(filePath), bytes);
+
+  await writeFile(filePath, "Keep the existing file");
+  await save.click();
+  await expect(selector.getByText("The file could not be saved.", { exact: true })).toBeVisible();
+  assert.equal(await readFile(filePath, "utf8"), "Keep the existing file");
+  assert.deepEqual(await dialogHistory(), [filename, filename, filename]);
+  assert.ok((await readdir(profile)).every((entry) => !entry.startsWith(".tomverse-save-")));
+
+  objects.set(objectKey, { bytes: bytes.subarray(0, -2), contentType });
+  await save.click();
+  await expect(selector.getByText("The file could not be saved.", { exact: true })).toBeVisible();
+  assert.deepEqual(await dialogHistory(), [filename, filename, filename]);
+  objects.set(objectKey, { bytes, contentType });
+  await prisma.conversation.update({ where: { id: conversation.id }, data: { password: "fixture-locked" } });
+  try {
+    await save.click();
+    await expect(selector.getByText("The file could not be saved.", { exact: true })).toBeVisible();
+    assert.deepEqual(await dialogHistory(), [filename, filename, filename]);
+  } finally {
+    await prisma.conversation.update({ where: { id: conversation.id }, data: { password: null } });
+  }
+  await prisma.messageArtifact.delete({ where: { id: artifact.id } });
+  await save.click();
+  await expect(selector.getByText("The file could not be saved.", { exact: true })).toBeVisible();
+  assert.deepEqual(await dialogHistory(), [filename, filename, filename]);
+}
+
+export async function verifyAttachments(application: ElectronApplication, page: Page, origin: string, port: number, profile: string) {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
-  const objects = new Map<string, { bytes: Buffer; contentType: string }>();
+  const objects = new Map<string, FixtureObject>();
   const uploads: Array<{ authorization: string | undefined; path: string }> = [];
   const server = createServer(async (request, response) => {
     const url = new URL(request.url!, "http://127.0.0.1");
@@ -110,6 +180,7 @@ export async function verifyAttachments(application: ElectronApplication, page: 
     await expect(staged.getByText("cancel.txt")).toBeVisible();
     assert.equal((await turns()).length, 1);
     await staged.getByRole("button", { name: "Remove cancel.txt" }).click();
+    await verifyGeneratedSave(application, page, question, profile, objects);
 
     await page.getByRole("button", { name: "Review", exact: true }).click();
     const review = page.getByRole("form", { name: "Review composer" });

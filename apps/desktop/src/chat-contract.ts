@@ -3,6 +3,7 @@ import { CONVERSATION_TITLE_MAX_LENGTH } from "../../../lib/conversationRename";
 import { CHAT_MAX_MESSAGE_CHARACTERS } from "../../../lib/chatRequestLimits";
 import type { ModelMinimumPlan } from "../../../lib/models";
 import { attachmentRead, attachmentUploadIds } from "./attachment-contract";
+import { ARTIFACT_LIMITS, isSupportedArtifactFormat, parseChatStreamArtifacts } from "../../../lib/generatedArtifactCore";
 
 export const chatId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
 export const desktopTextProduct = z.enum(["chat", "review"]);
@@ -52,12 +53,21 @@ export const chatHistoryHit = z.object({
   surface: chatHistoryRow.shape.surface,
 });
 
+export const saveArtifactInput = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  format: z.string().refine(isSupportedArtifactFormat),
+  filename: z.string().min(1).max(ARTIFACT_LIMITS.maxFilenameLength),
+  byteSize: z.number().int().min(1).max(ARTIFACT_LIMITS.maxConvertedOutputBytes),
+}).strict();
+export type SaveArtifactInput = z.infer<typeof saveArtifactInput>;
+
 export const chatMessage = z.object({
   id: chatId, role: z.string(), content: z.string(), status: z.string().optional(), modelId: z.string().nullish(), createdAt: z.string().optional(),
   searchMetadata: z.object({
     reasoningEffort: z.object({ requested: chatEffort, applied: chatEffort.optional() }).optional(),
   }).nullish(),
   attachments: z.array(attachmentRead).optional(),
+  artifacts: z.unknown().optional().transform((value) => parseChatStreamArtifacts(value) ?? []),
 });
 export const chatConversation = chatHistoryRow.extend({
   messages: z.array(chatMessage),
