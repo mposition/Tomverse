@@ -9,18 +9,16 @@ import { _electron as electron, chromium, expect } from "@playwright/test";
 
 const require = createRequire(import.meta.url);
 const executablePath: string = require("electron");
-const encode: (options: { secret: string; maxAge: number; token: Record<string, string | number> }) => Promise<string> =
-  require("next-auth/jwt").encode;
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const origin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
-const secret = process.env.DESKTOP_E2E_AUTH_SECRET;
-const userId = process.env.DESKTOP_E2E_AUTH_USER_ID;
-const email = "desktop-signin@example.test";
+const email = process.env.DESKTOP_E2E_AUTH_EMAIL;
+const emailCode = process.env.DESKTOP_E2E_AUTH_CODE;
 
 test("Desktop connects the selected web account through Chromium and the local callback", {
-  timeout: 90_000, skip: !origin || !secret || !userId ? "Requires an isolated local Next.js authentication fixture" : false,
+  timeout: 90_000, skip: !origin || !email || !emailCode ? "Requires an isolated local Next.js authentication fixture" : false,
 }, async () => {
-  assert.match(origin!, /^http:\/\/127\.0\.0\.1:\d{4,5}$/);
+  assert.ok(origin && email && emailCode);
+  assert.match(origin, /^http:\/\/127\.0\.0\.1:\d{4,5}$/);
   const profile = await mkdtemp(resolve(tmpdir(), "tomverse-login-e2e-"));
   let application;
   let browser;
@@ -49,7 +47,7 @@ test("Desktop connects the selected web account through Chromium and the local c
         }
         return realFetch(localOrigin + url.pathname, init);
       };
-    }, origin!);
+    }, origin);
     await desktop.getByRole("button", { name: "Desktop settings" }).click();
     await desktop.getByRole("button", { name: "Sign in with your browser" }).click();
     await expect(desktop.getByText("Continue sign-in in your browser.")).toBeVisible();
@@ -68,13 +66,17 @@ test("Desktop connects the selected web account through Chromium and the local c
     await expect(signupConsent.locator('a[href="/terms"]')).toBeVisible();
     await expect(signupConsent.locator('a[href="/privacy"]')).toBeVisible();
 
-    const now = Date.now();
-    const value = await encode({ secret: secret!, maxAge: 600, token: {
-      id: userId!, sub: userId!, email, name: "Desktop test", plan: "Free", sessionIssuedAt: now,
-      authenticatedAt: new Date(now).toISOString(),
-    } });
-    await context.addCookies([{ name: "next-auth.session-token", value, url: origin!, httpOnly: true, sameSite: "Lax" }]);
-    await web.goto(login);
+    const csrf = await context.request.get(new URL("/api/auth/csrf", origin).href);
+    assert.equal(csrf.status(), 200);
+    const { csrfToken } = await csrf.json();
+    const authenticated = await context.request.post(new URL("/api/auth/callback/email-code", origin).href, {
+      form: { csrfToken, email, code: emailCode, intent: "signin", callbackUrl: login, json: "true" },
+      headers: { origin },
+    });
+    assert.equal(authenticated.status(), 200);
+    const destination = (await authenticated.json()).url;
+    assert.equal(destination, login);
+    await web.goto(destination);
     await expect(web.getByRole("heading", { name: "Connect Tomverse Desktop" })).toBeVisible();
     await expect(web.getByText(email, { exact: true })).toBeVisible();
     await web.getByRole("button", { name: "Continue in Desktop" }).click();
