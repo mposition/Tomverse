@@ -30,8 +30,13 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
   const profile = join(tmp, "profile");
   await mkdir(root);
   await mkdir(profile);
+  await mkdir(join(root, "fixtures"));
   const original = "export function sum(a, b) { return a - b; }\n";
   await writeFile(join(root, "sum.mjs"), original);
+  await writeFile(join(root, "fixtures", "marker.txt"), "Read this only when needed.");
+  await writeFile(join(root, ".env"), "PRIVATE_FIXTURE=guarded");
+  const outsidePath = join(tmp, "outside.txt");
+  await writeFile(outsidePath, "Outside the project.");
   await writeFile(join(root, "check.mjs"), 'import assert from "node:assert/strict";\nimport { sum } from "./sum.mjs";\nassert.equal(sum(2, 3), 5);\n');
   await writeFile(join(root, "AGENTS.md"), "Follow the fixture instructions.\n");
   const gateway = await new FakeGateway({
@@ -40,9 +45,11 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
       if (conversation.includes("Cancel this request") || conversation.includes("Wait while the worker exits")) return { fault: "hang" };
       if (conversation.includes("Close while approval is pending")) return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-created.txt", action: "create", content: "Approval required." }] } }] };
       const toolMessages = body.messages.filter((message: { role: string }) => message.role === "tool");
-      if (conversation.includes("Inspect the project")) return toolMessages.length
-        ? { text: htmlAnswer }
-        : { toolCalls: [{ name: "read_file", args: { path: "sum.mjs" } }] };
+      if (conversation.includes("Inspect the project")) {
+        if (!toolMessages.length) return { toolCalls: [{ name: "list_files", args: { path: "fixtures" } }] };
+        if (toolMessages.length === 1) return { toolCalls: [{ name: "read_file", args: { path: "sum.mjs" } }] };
+        return { text: htmlAnswer };
+      }
       if (conversation.includes("Refuse hidden credential")) {
         return toolMessages.length ? { text: "The protected edit was declined." } : {
           toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-secret.txt", action: "create", content: TEST_KEY }] } }],
@@ -119,14 +126,45 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     await expect(page.getByLabel("Recorded file diff")).toContainText("a + b");
 
     await page.getByLabel("Code mode").selectOption("ask");
+    await application.evaluate(({ dialog }, { root, outsidePath, file, hidden, duplicate, folder }) => {
+      dialog.showOpenDialog = async (_window: unknown, options?: Electron.OpenDialogOptions) => {
+        if (options?.defaultPath !== root) throw new Error("Unexpected project picker root.");
+        return { canceled: false, filePaths: options.properties?.includes("openDirectory")
+          ? [folder]
+          : [file, hidden, duplicate, outsidePath, file] };
+      };
+    }, { root, outsidePath, file: join(root, "sum.mjs"), hidden: join(root, ".env"), duplicate: join(root, "check.mjs"), folder: join(root, "fixtures") });
+    const attach = page.getByLabel("Attach project files or folders");
+    const draftReferences = page.getByRole("list", { name: "Project references", exact: true });
+    const savedReferences = page.getByRole("list", { name: "Attached project references" });
+    const requestsBeforeAttach = gateway.completions.length;
+    await attach.click();
+    await page.getByRole("button", { name: "Attach files", exact: true }).click();
+    await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
+    await expect(page.getByRole("alert")).toContainText("Some items could not be attached");
+    await draftReferences.getByRole("button", { name: "Remove check.mjs" }).click();
+    await expect(draftReferences.getByRole("listitem")).toHaveCount(1);
+    await attach.click();
+    await page.getByRole("button", { name: "Attach folders", exact: true }).click();
+    await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
+    await expect(draftReferences).toContainText("fixtures");
+    assert.equal(gateway.completions.length, requestsBeforeAttach);
+
     await composer.fill("Inspect the project");
     await send.click();
     await expect(page.getByText(htmlAnswer, { exact: true })).toBeVisible();
+    await expect(draftReferences).toHaveCount(0);
+    await expect(savedReferences.getByRole("listitem")).toHaveCount(2);
+    const firstReferenceRequest = gateway.completions[requestsBeforeAttach]?.body.messages.find((message: { role: string }) => message.role === "user");
+    assert.match(firstReferenceRequest.content, /"path":"sum\.mjs","kind":"file"/);
+    assert.match(firstReferenceRequest.content, /"path":"fixtures","kind":"folder"/);
+    assert.doesNotMatch(firstReferenceRequest.content, /marker\.txt|check\.mjs|outside\.txt|sample-project|\.env/);
+    assert.ok(gateway.completions.slice(requestsBeforeAttach).some((request) => JSON.stringify(request.body.messages).includes("fixtures/marker.txt")));
     assert.equal(await page.getByTestId("model-markup-probe").count(), 0);
     assert.ok(gateway.completions.at(-1)?.body.tools.every((tool: { function: { name: string } }) =>
       !["apply_patch", "run_command"].includes(tool.function.name)));
     await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
-    await page.getByText("API requests · 2", { exact: true }).click();
+    await page.getByText("API requests · 3", { exact: true }).click();
     await expect(page.getByText("File read · sum.mjs", { exact: true })).toBeVisible();
     await expect(page.getByText("Included project instructions", { exact: true }).first()).toBeVisible();
     const diagnosticsPath = join(tmp, "diagnostics.json");
@@ -154,7 +192,12 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     assert.ok(journals.some((journal) => journal.tools.some((entry: { output?: { exitCode?: number } }) => entry.output?.exitCode === 0)));
     assert.ok(journals.some((journal) => journal.status === "unknown_outcome" || journal.status === "cancelled"));
     assert.ok(gateway.completions.some((request) => request.body.tomverse_effort === "high"));
+    assert.deepEqual(journals.find((journal) => journal.tasks[0].prompt === "Inspect the project")?.tasks[0].references,
+      [{ path: "sum.mjs", kind: "file" }, { path: "fixtures", kind: "folder" }]);
 
+    await page.getByRole("button", { name: "Inspect the project", exact: true }).click();
+    await expect(savedReferences.getByRole("listitem")).toHaveCount(2);
+    await expect(page.getByRole("list", { name: "Task conversation" })).not.toContainText("workspace-relative path identifiers");
     await page.getByRole("button", { name: "Apply the patch and run its check" }).click();
     await expect(page.getByText("The command returned.", { exact: true })).toBeVisible();
     await writeFile(join(root, "sum.mjs"), "export const userEdit = true;\n");

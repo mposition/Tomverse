@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowUp, ChevronDown, Ellipsis, ExternalLink, Folder, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
-  Search, ShieldCheck, SlidersHorizontal, Sparkles, Square, SquareTerminal, Sun,
+  ArrowUp, ChevronDown, Ellipsis, ExternalLink, File, Folder, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
+  Search, ShieldCheck, SlidersHorizontal, Sparkles, Square, SquareTerminal, Sun, X,
 } from "lucide-react";
 import "@tomverse/ui-tokens/tokens.css";
 import logo from "../../../../public/tomverse-logo.png";
-import type { ApprovalRequest, DesktopApi, Snapshot, StartInput, Task, WebDestination } from "../contract";
+import { MAX_CODE_REFERENCES, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
+  type StartInput, type Task, type WebDestination } from "../contract";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
 import { EventEntry, EventLogExport } from "./EventLog";
@@ -16,6 +17,7 @@ import { VerificationPanel } from "./VerificationPanel";
 import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
 import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
 import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
+import { useAttachmentDraft } from "./AttachmentDraft";
 import "./styles.css";
 
 declare global {
@@ -45,13 +47,23 @@ function applyTheme(theme: Theme) {
   localStorage.setItem("tomverse.theme", theme);
 }
 
+function CodeReferenceLabel({ reference }: { reference: NonNullable<Task["references"]>[number] }) {
+  const Icon = reference.kind === "folder" ? Folder : File;
+  const path = reference.path === "." ? "Project folder" : reference.path;
+  return <><Icon size={14} aria-hidden="true" /><span title={reference.path}>{path}</span></>;
+}
+
 function TaskConversation({ task }: { task: Task }) {
   return <>
     <ol className="thread" aria-label="Task conversation">
       {task.entries.map((entry, index) => <li className={`entry entry--${entry.role}`} key={index}>
         {entry.role === "event"
           ? <EventEntry text={entry.text} />
-          : entry.role === "assistant" ? <AnswerMessage text={entry.text} /> : <div>{entry.text}</div>}
+          : entry.role === "assistant" ? <AnswerMessage text={entry.text} /> : <div>{entry.text}
+            {index === 0 && !!task.references?.length && <ul className="saved-attachments" aria-label="Attached project references">
+              {task.references.map((reference) => <li key={reference.path}><CodeReferenceLabel reference={reference} /></li>)}
+            </ul>}
+          </div>}
       </li>)}
     </ol>
     {(task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0) && <div className="evidence">
@@ -81,6 +93,7 @@ function Desktop() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [codeReferences, setCodeReferences] = useState<CodeReference[]>([]);
   const [mode, setMode] = useState<StartInput["mode"]>("agent");
   const [effort, setEffort] = useState<StartInput["effort"]>("default");
   const [modelId, setModelId] = useState("");
@@ -119,6 +132,7 @@ function Desktop() {
     if (namespace !== previousNamespace.current) {
       previousNamespace.current = namespace;
       setPrompt(namespace ? localStorage.getItem(`tomverse.draft:${namespace}`) ?? "" : "");
+      setCodeReferences([]);
       setHistoryDraft(false);
     }
   }, [snapshot?.draftNamespace]);
@@ -135,12 +149,16 @@ function Desktop() {
   const nativeReview = surface === "review" && account?.stage === "connected";
   const review = useChatHistory(nativeReview, "review");
   const reviewRun = useReviewRun(review);
+  const chatAttachments = useAttachmentDraft(chat.selected?.id ?? "new",
+    snapshot?.capabilities?.attachments === true && snapshot.capabilities.chatWrite);
+  const reviewAttachments = useAttachmentDraft(review.selected?.id ?? "new",
+    snapshot?.capabilities?.attachments === true && Boolean(snapshot.capabilities.review));
   const imageCapability = snapshot?.capabilities?.images ?? null;
   const nativeImages = imagesOpen && !!imageCapability && (nativeChat || nativeReview);
   const images = useImageWorkspace(nativeImages);
   function openReviewReference(reference: string) {
     select("chat");
-    if (chat.draft.trim()) setReviewReference(reference);
+    if (chat.draft.trim() || chatAttachments.files.length) setReviewReference(reference);
     else void chat.open(null).then(() => chat.setDraft(reference));
   }
   const codeKey = snapshot?.codeKey;
@@ -155,14 +173,27 @@ function Desktop() {
     if (snapshot?.draftNamespace) localStorage.setItem(`tomverse.draft:${snapshot.draftNamespace}`, value);
   }
 
+  async function attachCodeReferences(kind: CodeReference["kind"]) {
+    const namespace = previousNamespace.current;
+    setRequesting(true);
+    await act(async () => {
+      const result = await window.desktop.chooseCodeReferences(kind);
+      if (previousNamespace.current !== namespace) return;
+      setCodeReferences(result.references);
+      if (result.rejected) setNotice(`Some items could not be attached. Choose up to ${MAX_CODE_REFERENCES} accessible files or folders in this project.`);
+    });
+    setRequesting(false);
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault();
     if (!prompt.trim() || !snapshot?.root || !selectedModel || busy) return;
     setRequesting(true);
     nearBottom.current = true;
     await act(async () => {
-      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort });
+      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort, referenceIds: codeReferences.map(({ id }) => id) });
       changeDraft("");
+      setCodeReferences([]);
       setHistoryDraft(false);
     });
     setRequesting(false);
@@ -201,8 +232,9 @@ function Desktop() {
         {nativeReview && !nativeImages && <ChatHistorySearch chat={review} />}
       </div>
       {nativeImages && <ImageHistoryList workspace={images} onClose={() => setImagesOpen(false)} />}
-      {nativeChat && !nativeImages && <ChatHistory chat={chat} onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
-      {nativeReview && !nativeImages && <ChatHistory chat={review} product="review" busy={reviewRun.running}
+      {nativeChat && !nativeImages && <ChatHistory chat={chat} busy={chatAttachments.uploading}
+        onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
+      {nativeReview && !nativeImages && <ChatHistory chat={review} product="review" busy={reviewRun.running || reviewAttachments.uploading}
         onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
@@ -233,7 +265,15 @@ function Desktop() {
           }
         }} />
     </aside>}
-    <main className="work">
+    <main className="work" onDragOver={(event) => {
+      if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+    }} onDrop={(event) => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      if (nativeImages) return;
+      if (nativeChat && !chat.sending) chatAttachments.onDrop(event);
+      if (nativeReview && !reviewRun.running) reviewAttachments.onDrop(event);
+    }}>
       <header className="header">
         <strong>{nativeImages ? (images.rows.find((row) => row.id === images.selected)?.title ?? "Image workspace")
           : nativeChat ? (chat.selected ? chatTitle(chat.selected) : "New chat")
@@ -279,7 +319,32 @@ function Desktop() {
                   event.preventDefault(); event.currentTarget.form?.requestSubmit();
                 }
               }} />
+            {!!codeReferences.length && <ul className="attachment-draft" aria-label="Project references">
+              {codeReferences.map((reference) => <li key={reference.id}>
+                <CodeReferenceLabel reference={reference} />
+                <button className="icon" type="button" disabled={busy} aria-label={`Remove ${reference.path}`}
+                  onClick={() => void act(async () => {
+                    await window.desktop.removeCodeReference(reference.id);
+                    setCodeReferences((current) => current.filter(({ id }) => id !== reference.id));
+                  })}><X size={13} /></button>
+              </li>)}
+            </ul>}
             <div className="composer-actions">
+              {snapshot?.draftNamespace && <details className="model-menu code-attach-menu">
+                <summary className="icon" aria-label="Attach project files or folders"><Plus size={18} /></summary>
+                <div className="model-popover">
+                  <button className="soft" type="button" disabled={busy || codeReferences.length >= MAX_CODE_REFERENCES}
+                    onClick={(event) => {
+                      event.currentTarget.closest("details")?.removeAttribute("open");
+                      void attachCodeReferences("file");
+                    }}><File size={15} /> Attach files</button>
+                  <button className="soft" type="button" disabled={busy || codeReferences.length >= MAX_CODE_REFERENCES}
+                    onClick={(event) => {
+                      event.currentTarget.closest("details")?.removeAttribute("open");
+                      void attachCodeReferences("folder");
+                    }}><Folder size={15} /> Attach folders</button>
+                </div>
+              </details>}
               <select aria-label="Code mode" value={mode} disabled={busy} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
                 <option value="agent">Agent</option><option value="ask">Ask</option><option value="plan">Plan only</option>
               </select>
@@ -317,9 +382,10 @@ function Desktop() {
           <button className="soft" type="button" onClick={() => setReviewReference("")}>Cancel</button>
         </div>}<ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
         autoOffered={snapshot?.capabilities?.autoSelection === true} chatImport={snapshot?.capabilities?.chatImport === true}
-        starters={snapshot?.capabilities?.chatStarters} /></> : nativeReview ? <ReviewWorkspace history={review}
+        starters={snapshot?.capabilities?.chatStarters} attachments={chatAttachments} /></> : nativeReview ? <ReviewWorkspace history={review}
           capability={snapshot?.capabilities?.review ?? null} run={reviewRun}
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
+          attachments={reviewAttachments}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
           <h2>Tomverse account</h2>

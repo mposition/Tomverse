@@ -4,8 +4,10 @@ import { NextResponse } from "next/server";
 import { voiceConversationConfig } from "@tomverse/chat-core";
 import { randomUUID } from "node:crypto";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
-import { DESKTOP_APP_ORIGIN, desktopChatWriteEnabled, desktopReviewWriteEnabled } from "@/lib/desktopReadApiContract";
-import { isChatStarterEnabled, isExternalContinuationEnabledCached, isExternalImportEnabled, isImageGenerationEnabledCached } from "@/lib/appSettings";
+import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled, desktopChatWriteEnabled, desktopReviewWriteEnabled } from "@/lib/desktopReadApiContract";
+import {
+  getOperationalFeatureFlags, isChatStarterEnabled, isExternalContinuationEnabledCached, isExternalImportEnabled, isImageGenerationEnabledCached,
+} from "@/lib/appSettings";
 import { CHAT_STARTER_MAX_VISIBLE, selectVisibleStarterCards } from "@/lib/chatStarterAvailability";
 import { chatStarterCatalogFor } from "@/lib/chatStarterCatalog";
 import { workspaceWelcomeCopy } from "@/locales/workspaceWelcome";
@@ -34,12 +36,16 @@ const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
 async function desktopChatCapabilities(userId: string) {
   const desktopWrite = desktopChatWriteEnabled();
-  const [startersEnabled, importEnabled, continuationEnabled, reviewPlan] = await Promise.all([
+  const desktopReview = desktopReviewWriteEnabled();
+  const attachmentAccess = desktopAttachmentEnabled();
+  const [startersEnabled, importEnabled, continuationEnabled, plan, attachments] = await Promise.all([
     desktopWrite ? isChatStarterEnabled().catch(() => false) : false,
     isExternalImportEnabled().catch(() => false),
     isExternalContinuationEnabledCached().catch(() => false),
-    desktopReviewWriteEnabled() ? getUserBillingPlan(userId).catch(() => null) : null,
+    desktopReview || attachmentAccess ? getUserBillingPlan(userId).catch(() => null) : null,
+    attachmentAccess ? getOperationalFeatureFlags().then((flags) => flags.attachmentsEnabled).catch(() => false) : false,
   ]);
+  const reviewPlan = desktopReview ? plan : null;
   const starters = startersEnabled ? selectVisibleStarterCards({
     signedIn: true, plan: null, enabledFlags: new Set(), knownFlags: new Set(), modelCapabilities: new Set(),
   }, chatStarterCatalogFor("chat"), CHAT_STARTER_MAX_VISIBLE).flatMap(({ entry, availability }) => {
@@ -55,6 +61,7 @@ async function desktopChatCapabilities(userId: string) {
     prices: model.prices.map(({ quality, size, credits }) => ({ quality, size, credits })),
   }));
   return { desktopWrite, desktopImport: importEnabled && continuationEnabled, desktopStarters: starters,
+    desktopAttachments: attachments && plan?.allowAttachments === true,
     ...(reviewPlan ? { desktopReview: { easy: reviewEasyEnabled(), modelLimit: effectivePlanModelLimit(reviewPlan), plan: reviewPlan.tier } } : {}),
     ...(images.length ? { desktopImages: { maxModels: imageGroupMaxModels(), models: images } } : {}),
   };

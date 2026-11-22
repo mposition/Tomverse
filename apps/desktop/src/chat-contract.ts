@@ -2,6 +2,7 @@ import { z } from "zod";
 import { CONVERSATION_TITLE_MAX_LENGTH } from "../../../lib/conversationRename";
 import { CHAT_MAX_MESSAGE_CHARACTERS } from "../../../lib/chatRequestLimits";
 import type { ModelMinimumPlan } from "../../../lib/models";
+import { attachmentRead, attachmentUploadIds } from "./attachment-contract";
 
 export const chatId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
 export const desktopTextProduct = z.enum(["chat", "review"]);
@@ -14,11 +15,12 @@ export const chatEffort = z.enum(["low", "default", "high"]);
 export const chatTurnInput = z.object({
   requestId: z.uuid(),
   conversationId: chatId.optional(),
-  prompt: z.string().trim().min(1).max(CHAT_MAX_MESSAGE_CHARACTERS),
+  prompt: z.string().trim().max(CHAT_MAX_MESSAGE_CHARACTERS),
   modelId: z.string().min(1).max(120),
   selectionMode: z.enum(["auto", "manual"]),
   effort: chatEffort,
-}).strict();
+  attachmentUploadIds,
+}).strict().refine((input) => input.prompt.length > 0 || Boolean(input.attachmentUploadIds?.length));
 export const reviewCapability = z.object({
   easy: z.boolean(), modelLimit: z.number().int().positive(), plan: z.enum(["Free", "Pro", "Max"]),
 });
@@ -29,7 +31,8 @@ export const reviewTurnInput = z.object({
   mode: z.enum(["easy", "professional"]),
   choices: z.array(z.string().min(1).max(100)).min(1).max(3).refine((items) => new Set(items).size === items.length),
   effort: chatEffort,
-}).strict();
+  attachmentUploadIds,
+}).strict().refine((input) => input.prompt.length > 0 || Boolean(input.attachmentUploadIds?.length));
 export const chatHistoryRow = z.object({
   id: chatId,
   title: z.string(),
@@ -54,6 +57,7 @@ export const chatMessage = z.object({
   searchMetadata: z.object({
     reasoningEffort: z.object({ requested: chatEffort, applied: chatEffort.optional() }).optional(),
   }).nullish(),
+  attachments: z.array(attachmentRead).optional(),
 });
 export const chatConversation = chatHistoryRow.extend({
   messages: z.array(chatMessage),

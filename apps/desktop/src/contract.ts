@@ -4,12 +4,18 @@ import type {
   ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult,
 } from "./chat-contract";
 import type { ImageBytes, ImageCapability, ImageGroup, ImageHistory, ImageReceipt, ImageRequest } from "./images-contract";
+import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contract";
+import type { WorkspaceReference } from "../../tomverse-cli/src/runtime";
 
+export const MAX_CODE_REFERENCES = 10;
+export const codeReferenceKind = z.enum(["file", "folder"]);
+export const codeReferencePath = z.string().min(1).max(2048);
 export const startInput = z.object({
   prompt: z.string().trim().min(1).max(24_000),
   mode: z.enum(["ask", "agent", "plan"]),
   model: z.string().min(1).max(240),
   effort: z.enum(["default", "low", "high"]),
+  referenceIds: z.array(z.uuid()).max(MAX_CODE_REFERENCES).refine((items) => new Set(items).size === items.length).optional(),
 }).strict();
 
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
@@ -46,7 +52,9 @@ export type Task = {
   checks: Verification[];
   transmission: Transmission[];
   readOnly?: boolean;
+  references?: WorkspaceReference[];
 };
+export type CodeReference = WorkspaceReference & { id: string };
 
 export type UpdateState = {
   stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
@@ -72,7 +80,7 @@ export type Snapshot = {
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];
-    review: ReviewCapability | null; images: ImageCapability | null;
+    review: ReviewCapability | null; images: ImageCapability | null; attachments: boolean;
   } | null;
   codeKey: CodeKeyState;
 };
@@ -91,6 +99,8 @@ export type DesktopApi = {
   state(): Promise<Snapshot>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   chooseRoot(): Promise<void>;
+  chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;
+  removeCodeReference(id: string): Promise<void>;
   newTask(): Promise<void>;
   start(input: StartInput): Promise<void>;
   stop(): Promise<void>;
@@ -125,6 +135,9 @@ export type DesktopApi = {
   generateImages(input: ImageRequest): Promise<ImageReceipt>;
   previewImage(id: string): Promise<ImageBytes>;
   saveImage(input: { id: string; modelId: string }): Promise<boolean>;
+  uploadAttachment(input: AttachmentBytesInput): Promise<AttachmentUpload>;
+  cancelAttachmentUpload(requestId: string): Promise<void>;
+  discardAttachment(uploadId: string): Promise<void>;
   approval(): Promise<ApprovalRequest | null>;
   decide(input: Decision): Promise<boolean>;
 };

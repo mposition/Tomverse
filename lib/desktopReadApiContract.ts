@@ -39,7 +39,12 @@ export function desktopTextWriteEnabled(product: unknown) {
   return product === "chat" ? desktopChatWriteEnabled() : product === "review" && desktopReviewWriteEnabled();
 }
 
+export function desktopAttachmentEnabled() {
+  return (desktopChatWriteEnabled() || desktopReviewWriteEnabled()) && process.env.TOMVERSE_DESKTOP_ATTACHMENTS_ENABLED === "true";
+}
+
 export function desktopWriteApiRoute(path: string, method: string): boolean {
+  if (path === DESKTOP_CHAT_TURN && ["PUT", "PATCH", "DELETE"].includes(method) && desktopAttachmentEnabled()) return true;
   if (desktopChatWriteEnabled() && desktopChatWriteRoute(path, method)) return true;
   if (!desktopReviewWriteEnabled()) return false;
   if (path === DESKTOP_CHAT_CREATE || method === "DELETE") return false;

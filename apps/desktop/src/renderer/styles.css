@@ -100,6 +100,12 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 .review-picker fieldset input { margin: 2px 2px 0 0; }
 .review-reference { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 20px; background: var(--surface); }
 .review-reference p { flex: 1; }
+.attachment-draft, .saved-attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.attachment-draft li, .saved-attachments li { display: flex; gap: 6px; align-items: center; min-width: 0; max-width: 100%;
+  background: var(--raised); border: 1px solid var(--line); padding: 4px 8px; border-radius: 8px; font-size: 12px; }
+.attachment-draft li span, .saved-attachments li span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.saved-attachments { margin-block: 6px; }
+.attachment-progress { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 12px; }
 .chat-welcome { margin-top: 22px; }
 .chat-welcome p { margin-top: 8px; }
 .chat-import { display: grid; width: 100%; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px;
@@ -163,6 +169,9 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 .model-menu summary { list-style: none; display: flex; align-items: center; gap: 7px; border-radius: 7px; padding: 6px; }
 .model-popover { position: absolute; z-index: 2; right: 0; bottom: calc(100% + 8px); min-width: 200px; display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .model-popover label { display: grid; gap: 5px; }
+.code-attach-menu .model-popover { left: 0; right: auto; gap: 6px; padding: 6px; min-width: max-content; }
+.code-attach-menu .soft { justify-content: flex-start; }
+.attachment-draft svg, .saved-attachments svg { flex-shrink: 0; }
 .model-popover select { border: 1px solid var(--line); min-height: 30px; border-radius: 6px; }
 .send { width: 36px; height: 36px; display: grid; place-items: center; color: #fff; background: var(--action); border-radius: 11px; }
 .stop { background: var(--raised); }

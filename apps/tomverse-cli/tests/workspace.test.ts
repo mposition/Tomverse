@@ -62,6 +62,25 @@ test("Windows device, UNC and alternate-stream paths are refused", { skip: proce
     assert.equal(ws.resolve(join(root.toUpperCase(), "Case.txt"), "read").relative.toLowerCase(), "case.txt");
 });
 
+test("project references accept files and folders while respecting workspace exclusions", () => {
+    const root = tempDir("references");
+    const outside = tempDir("outside");
+    mkdirSync(join(root, "src"));
+    mkdirSync(join(root, "node_modules"));
+    mkdirSync(join(root, "private-data"));
+    writeFileSync(join(root, "src", "main.ts"), "");
+    writeFileSync(join(root, "node_modules", "index.js"), "");
+    writeFileSync(join(root, ".env"), "");
+    link(outside, join(root, "escape"));
+    const workspace = new Workspace(normalizeRoot(root), [join(root, "private-data")]);
+    assert.deepEqual(workspace.reference("."), { path: ".", kind: "folder" });
+    assert.deepEqual(workspace.reference(join(root, "src")), { path: "src", kind: "folder" });
+    assert.deepEqual(workspace.reference(join(root, "src", "main.ts")), { path: "src/main.ts", kind: "file" });
+    for (const path of ["missing", "node_modules", "node_modules/index.js", ".env", "private-data", "escape", outside]) {
+        assert.throws(() => workspace.reference(path), PathError, path);
+    }
+});
+
 test("the workspace cannot be the home folder or a filesystem root", () => {
     assert.throws(() => normalizeRoot(homedir()), /home folder/);
     assert.throws(() => normalizeRoot(parse(process.cwd()).root), /root/);

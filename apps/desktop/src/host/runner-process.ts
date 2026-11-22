@@ -73,6 +73,14 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     const model = catalog.find((item) => item.id === command.input.model && item.tools);
     if (!model) throw new Error("The selected model is unavailable.");
     const workspace = new Workspace(command.root, [command.protectedRoot]);
+    const references = command.references.map((reference) => {
+      const current = workspace.reference(reference.path);
+      if (current.kind !== reference.kind || current.path !== reference.path || hasCredential(current.path, command.connection.key)) {
+        throw new Error("A selected project reference changed.");
+      }
+      return current;
+    });
+    task.references = references;
     mkdirSync(command.storage, { mode: 0o700, recursive: true });
     journal = createSession(command.storage, {
       root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, model,
@@ -156,9 +164,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     const prompt = command.input.mode === "plan"
       ? `Review this request using read-only tools. Return the objective, evidence, assumptions, intended changes, verification and completion criteria as a public plan. Do not make changes.\n\n${command.input.prompt}`
       : command.input.prompt;
-    // Persist and display the user's original plan prompt, not the appended mode instructions.
-    await control.runner.runTask(prompt, command.input.effort);
-    if (command.input.mode === "plan") {
+    await control.runner.runTask(prompt, command.input.effort, references.length
+      ? { visiblePrompt: command.input.prompt, references } : undefined);
+    if (command.input.mode === "plan" && !references.length) {
       const first = journal.state.messages.find((message) => message.role === "user");
       if (first && first.content === prompt) first.content = command.input.prompt;
       const record = journal.state.tasks[0];

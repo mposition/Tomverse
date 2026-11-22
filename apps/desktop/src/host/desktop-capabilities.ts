@@ -11,6 +11,7 @@ const capabilities = z.object({
   desktopStarters: z.array(z.object({ id: z.string(), label: z.string(), outcome: z.string(), seed: z.string() })).max(6).optional(),
   desktopReview: reviewCapability.optional(),
   desktopImages: imageCapability.optional(),
+  desktopAttachments: z.boolean().optional(),
 });
 
 export async function readDesktopCapabilities(accessToken: string, signal: AbortSignal, origin = DESKTOP_LIVE_ORIGIN) {
@@ -25,5 +26,5 @@ export async function readDesktopCapabilities(accessToken: string, signal: Abort
   const data = capabilities.parse(await response.json());
   return { autoSelection: data.autoSelection.offered, chatWrite: data.desktopWrite === true,
     chatImport: data.desktopImport === true, chatStarters: data.desktopStarters ?? [],
-    review: data.desktopReview ?? null, images: data.desktopImages ?? null };
+    review: data.desktopReview ?? null, images: data.desktopImages ?? null, attachments: data.desktopAttachments === true };
 }

@@ -3,6 +3,7 @@ import { ArrowUp, ChevronDown, Square } from "lucide-react";
 import { canUseModelWithPlan } from "../../../../lib/models";
 import type { ChatConversation, ChatModel, ReviewCapability, ReviewImageOffer, ReviewTurnInput, ReviewTurnResult } from "../chat-contract";
 import { ChatMarkdown, type useChatHistory } from "./ChatWorkspace";
+import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
 
 type Message = ChatConversation["messages"][number];
 type ReviewTurn = { question: Message; answers: Message[] };
@@ -52,8 +53,8 @@ export function useReviewRun(history: History) {
     setImageOffer(undefined);
   }), []);
 
-  async function send(mode: ReviewMode, choices: string[], effort: Effort) {
-    if (request.current || !history.draft.trim() || (history.selected && !history.conversation)) return;
+  async function send(mode: ReviewMode, choices: string[], effort: Effort, attachmentUploadIds: string[]) {
+    if (request.current || (!history.draft.trim() && !attachmentUploadIds.length) || (history.selected && !history.conversation)) return false;
     const requestId = crypto.randomUUID();
     request.current = requestId;
     hasReviewRun.current = true;
@@ -64,9 +65,9 @@ export function useReviewRun(history: History) {
     setOutcomeId(undefined);
     setImageOffer(undefined);
     try {
-      const result = await window.desktop.sendReview({ mode, choices, effort, requestId, prompt: history.draft,
+      const result = await window.desktop.sendReview({ mode, choices, effort, requestId, prompt: history.draft, attachmentUploadIds,
         conversationId: history.conversation?.id });
-      if (request.current !== requestId) return;
+      if (request.current !== requestId) return false;
       if (result.savedQuestion) history.setDraft("");
       if (result.conversation) history.applyConversation(result.conversation);
       setQuestion("");
@@ -74,8 +75,10 @@ export function useReviewRun(history: History) {
       setNotice(reviewNotices[result.status]);
       setOutcomeId(result.conversation?.id ?? history.selected?.id);
       setImageOffer(result.imageOffer);
+      return result.savedQuestion;
     } catch {
       if (request.current === requestId) setNotice(reviewNotices.failed);
+      return false;
     } finally {
       if (request.current === requestId) {
         request.current = null;
@@ -86,10 +89,11 @@ export function useReviewRun(history: History) {
   return { running, question, answers, notice, outcomeId, imageOffer, clearImageOffer: () => setImageOffer(undefined), send };
 }
 
-export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages }: {
+export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, attachments }: {
   history: History; capability: ReviewCapability | null; run: ReturnType<typeof useReviewRun>;
   onFollowUp?: (draft: string) => void;
   onImages: (offer: ReviewImageOffer) => void;
+  attachments: DesktopAttachmentDraft;
 }) {
   const [models, setModels] = useState<ChatModel[]>([]);
   const [modeChoice, setModeChoice] = useState<ReviewMode | null>(null);
@@ -135,6 +139,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
       {history.conversation && !turns.length && !run.running && <p className="notice">No questions have been sent in this review.</p>}
       {turns.map(({ question, answers }) => <section className="review-turn" aria-label="Review question and answers" key={question.id}>
         <h2>{question.content}</h2>
+        <SavedAttachments message={question} />
         {answers.length > 0 && <ul className="review-answers" aria-label="Model answers">
           {answers.map((answer) => <li className="review-answer" key={answer.id}>
             <h3>{answer.modelId ? byId.get(answer.modelId) ?? answer.modelId : "Model unavailable"}</h3>
@@ -174,11 +179,16 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
     </div>
   </div>
   {showComposer && <div className="composer-slot chat-composer-slot">
-    <form className="composer chat-composer" aria-label="Review composer" onSubmit={(event) => {
+    <form className="composer chat-composer" aria-label="Review composer" onSubmit={async (event) => {
       event.preventDefault();
-      if (choices.length) void run.send(mode, choices, actualEffort);
+      if (!choices.length || (!history.draft.trim() && !attachments.files.length) || run.running) return;
+      const attachmentUploadIds = await attachments.prepare();
+      if (!attachmentUploadIds) return;
+      if (await run.send(mode, choices, actualEffort, attachmentUploadIds)) attachments.clear();
     }}>
-      <textarea aria-label="Review question" placeholder="Ask models the same question…" value={history.draft} disabled={run.running}
+      <AttachmentDraftStatus draft={attachments} busy={run.running} />
+      <textarea aria-label="Review question" placeholder="Ask models the same question…" value={history.draft}
+        disabled={run.running || attachments.uploading} onPaste={attachments.onPaste}
         onChange={(event) => history.setDraft(event.currentTarget.value)} onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
             event.preventDefault();
@@ -186,6 +196,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
           }
         }} />
       <div className="composer-actions">
+        <AttachmentPicker draft={attachments} busy={run.running} />
         <span className="spacer"/>
         <details className="model-menu">
           <summary aria-label="Review mode and models">
@@ -216,7 +227,8 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
         </details>
         {run.running
           ? <button className="send stop" type="button" aria-label="Stop Review" onClick={() => void window.desktop.stopChat()}><Square size={16} /></button>
-          : <button className="send" type="submit" aria-label="Send Review question" disabled={!choices.length || !history.draft.trim()}><ArrowUp size={18} /></button>}
+          : <button className="send" type="submit" aria-label="Send Review question"
+            disabled={!choices.length || (!history.draft.trim() && !attachments.files.length) || attachments.uploading}><ArrowUp size={18} /></button>}
       </div>
     </form>
   </div>}

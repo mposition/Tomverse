@@ -3,7 +3,7 @@ import { appendRouterSearchEvidence, prepareRouterSearch, withGroundedSourceGuid
 import { createGroundedCitationStream } from "@/lib/groundedCitationLinks";
 import { createChatSearchObservation, type ChatSearchObservation } from "@/lib/chatSearchObservation";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
-import { DESKTOP_APP_ORIGIN, desktopTextWriteEnabled } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled, desktopTextWriteEnabled } from "@/lib/desktopReadApiContract";
 import { copyGeneratedArtifactForRevision, generatedArtifactCopySchema, GeneratedArtifactRevisionError } from "@/lib/generatedArtifactRevision";
 import {
     stepCountIs,
@@ -863,6 +863,9 @@ export async function PUT(req: Request) {
             16 * 1024,
             uploadPreparationSchema
         );
+        if (req.headers.get("origin") === DESKTOP_APP_ORIGIN && body.action !== undefined) {
+            return Response.json({ error: "Desktop attachments are prepared from local files." }, { status: 400 });
+        }
         if (body.action === "generated-artifact-copy") {
             const registered = await copyGeneratedArtifactForRevision({
                 ...body,
@@ -1564,11 +1567,16 @@ async function handleChatPost(
             guestClientTurnId,
             researchMode,
         } = validateChatPayload(body);
-        if (desktop && (!conversationId || !assistantMessageId || !sourceUserMessageId ||
-            requestMessages.some((message) => message.attachments?.length))) {
-            return tracedJsonError("Desktop Chat requires a saved text question.", "INVALID_REQUEST", 400, traceId);
-        }
         if (desktop) {
+            const attachmentsAllowed = desktopAttachmentEnabled();
+            const invalidAttachments = requestMessages.some((message) => message.attachments?.some((attachment) => {
+                const reference = messageAttachmentReferenceSchema.safeParse(attachment);
+                return !attachmentsAllowed || message.role !== "user" || !reference.success ||
+                    !reference.data.attachmentId || Boolean(reference.data.uploadId);
+            }));
+            if (!conversationId || !assistantMessageId || !sourceUserMessageId || invalidAttachments) {
+                return tracedJsonError("Desktop Chat requires a saved question and saved attachments.", "INVALID_REQUEST", 400, traceId);
+            }
             const desktopConversation = conversationId && session?.user?.id
                 ? await prisma.conversation.findFirst({ where: { id: conversationId, userId: session.user.id, password: null },
                     select: { productKey: true, kind: true } }) : null;

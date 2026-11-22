@@ -1,4 +1,5 @@
-import type { Change, Entry, RunStatus, Transmission, Verification } from "../contract";
+import { codeReferenceKind, codeReferencePath, MAX_CODE_REFERENCES, type Change, type Entry, type RunStatus,
+  type Transmission, type Verification } from "../contract";
 import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 
 const credentialPattern = /tvk_[A-Za-z0-9_-]{12,}/;
@@ -15,11 +16,22 @@ export function cleanText(text: string, key?: string) {
 export function journalEntries(state: SessionState, key?: string): Entry[] {
   return state.messages.slice(-80).flatMap((message) => {
     if (message.role !== "user" && message.role !== "assistant") return [];
-    const text = typeof message.content === "string"
+    const text = message.role === "user" && state.tasks.length === 1 && Array.isArray(state.tasks[0]?.references) && state.tasks[0].references.length
+      ? state.tasks[0].prompt : typeof message.content === "string"
       ? message.content
       : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
     if (!text) return [];
     return [{ role: message.role, text: cleanText(text.slice(0, 24_000), key) }];
+  });
+}
+
+export function journalReferences(state: SessionState, key?: string) {
+  const references = state.tasks[0]?.references;
+  if (!Array.isArray(references)) return [];
+  return references.slice(0, MAX_CODE_REFERENCES).flatMap((reference) => {
+    const kind = codeReferenceKind.safeParse(reference?.kind);
+    const path = codeReferencePath.safeParse(reference?.path);
+    return kind.success && path.success ? [{ kind: kind.data, path: cleanText(path.data, key) }] : [];
   });
 }
 

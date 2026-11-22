@@ -6,7 +6,7 @@ import {
 import { prepareMemoryHistoryContext } from "@/lib/memoryHistorySnapshot";
 import { randomUUID } from "node:crypto";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
-import { DESKTOP_APP_ORIGIN } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled } from "@/lib/desktopReadApiContract";
 import { z } from "zod";
 import {
     databaseErrorMetadata,
@@ -170,8 +170,8 @@ export async function POST(request: Request) {
             const review = payload.conversationId && session?.user?.id
                 ? await prisma.conversation.findFirst({ where: { id: payload.conversationId, userId: session.user.id,
                     productKey: "review", kind: "chat", password: null }, select: { id: true } }) : null;
-            if (!review || payload.attachments?.length) {
-                throw new ChatAccessError(403, "CONVERSATION_ACCESS_DENIED", "A Desktop Review conversation and a text question are required.");
+            if (!review || (!desktopAttachmentEnabled() && payload.attachments?.length)) {
+                throw new ChatAccessError(403, "CONVERSATION_ACCESS_DENIED", "A Desktop Review conversation and supported attachments are required.");
             }
         }
         const uniqueModelIds = Array.from(new Set(payload.modelIds));

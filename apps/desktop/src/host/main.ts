@@ -5,14 +5,15 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
-import { Journal, listSessions, normalizeRoot, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
-import { decisions, sessionId, startInput, webDestination, type ApprovalRequest, type Decision, type Snapshot } from "../contract";
+import { Journal, listSessions, normalizeRoot, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
+import { codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
+  type ApprovalRequest, type CodeReference, type Decision, type Snapshot } from "../contract";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult,
 } from "../chat-contract";
-import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus, journalTransmission } from "./journal-view";
+import { cleanText, journalChanges, journalChecks, journalEntries, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { configureUpdates } from "./updates";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
@@ -31,6 +32,8 @@ import { continuationPath } from "../../../../lib/continuationRoutes";
 import { imageRequest } from "../images-contract";
 import { imageDownloadExtension, imageDownloadFilename } from "../../../../lib/imageAssetDownload";
 import { IMAGE_QUALITY_BY_PRESET } from "../../../../lib/imageGenerationPricing";
+import { attachmentBytesInput, type AttachmentBytesInput, type AttachmentUpload } from "../attachment-contract";
+import { CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentLimits";
 
 const origin = DESKTOP_APP_ORIGIN;
 const shellUrl = origin + "/";
@@ -84,6 +87,7 @@ let closing = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
+const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
 let loginAttempt: AbortController | null = null;
 let browserSession: StoredDesktopSession | null = null;
@@ -94,6 +98,8 @@ let invalidatingSession = false;
 let chatSession = new AbortController();
 let chatWriting = false;
 let chatTurn: AbortController | null = null;
+let attachmentTransfer: { requestId: string; controller: AbortController } | null = null;
+const attachmentReceipts = new Map<string, AttachmentUpload>();
 let linkedCode: { accountId: string; connection: Connection } | null = null;
 let linkAttempt: AbortController | null = null;
 let catalogRequest: string | null = null;
@@ -338,11 +344,60 @@ async function chooseRoot() {
     const reverse = relative(protectedRoot, root);
     if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
     if (browserSession?.accountId !== owner) return;
+    if (state.root !== root) codeReferences.clear();
     state.root = root;
     state.project = basename(root);
     state.task = null;
     refreshHistory();
     broadcast();
+  } finally {
+    choosing = false;
+  }
+}
+
+async function chooseCodeReferences(kind: CodeReference["kind"]) {
+  const root = state.root;
+  const namespace = workspaceNamespace();
+  const window = mainWindow;
+  const session = chatSession.signal;
+  const connection = codeConnection();
+  if (!root || !namespace || !connection || !window || window.isDestroyed() || state.busy || choosing || signingOut || closing) {
+    throw new Error("Open a connected Code project to attach files or folders.");
+  }
+  choosing = true;
+  try {
+    const { filePaths, canceled } = await dialog.showOpenDialog(window, {
+      defaultPath: root,
+      title: kind === "file" ? "Attach project files" : "Attach project folders",
+      properties: [kind === "file" ? "openFile" : "openDirectory", "multiSelections"],
+    });
+    if (window !== mainWindow || window.isDestroyed() || session.aborted || namespace !== workspaceNamespace() || signingOut || closing) {
+      throw new Error("The Code project changed.");
+    }
+    let rejected = 0;
+    if (!canceled) {
+      const workspace = new Workspace(root, [app.getPath("userData")]);
+      for (const path of filePaths) {
+        if (codeReferences.size >= MAX_CODE_REFERENCES) {
+          rejected++;
+          continue;
+        }
+        try {
+          const reference = workspace.reference(path);
+          if (reference.kind !== kind || !codeReferencePath.safeParse(reference.path).success ||
+              cleanText(reference.path, connection.key) !== reference.path) {
+            rejected++;
+            continue;
+          }
+          if ([...codeReferences.values()].some((item) => item.path === reference.path)) continue;
+          const id = randomUUID();
+          codeReferences.set(id, { id, ...reference });
+        } catch {
+          rejected++;
+        }
+      }
+    }
+    return { references: [...codeReferences.values()], rejected };
   } finally {
     choosing = false;
   }
@@ -359,7 +414,7 @@ function loadHistory(id: string) {
     id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task"),
     status: journalStatus(saved), entries, model: saved.model.pinned ?? saved.model.requested,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
-    transmission: journalTransmission(saved), readOnly: saved.readOnly,
+    transmission: journalTransmission(saved), readOnly: saved.readOnly, references: journalReferences(saved, codeConnection()?.key),
   };
   broadcast();
 }
@@ -423,6 +478,9 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
 
 function clearAccountWorkspace() {
   chatTurn?.abort();
+  attachmentTransfer?.controller.abort();
+  attachmentReceipts.clear();
+  codeReferences.clear();
   chatSession.abort();
   chatSession = new AbortController();
   if (runId) {
@@ -573,11 +631,13 @@ async function checkBrowserSession() {
   if (browserSession === active && !signingOut) scheduleSessionCheck(Math.max(0, Math.min(15_000, active.expiresAt - Date.now() - 30_000)));
 }
 
-async function withChatAccount<T>(action: (api: ReturnType<typeof desktopChatApi>) => Promise<T>, writing?: DesktopTextProduct | "images") {
+async function withChatAccount<T>(action: (api: ReturnType<typeof desktopChatApi>) => Promise<T>,
+  writing?: DesktopTextProduct | "images" | "attachments") {
   const active = browserSession;
   if (!active || signingOut || closing) throw new Error("Connect your Tomverse account first.");
   const writeAvailable = writing === "review" ? state.capabilities?.review
-    : writing === "images" ? state.capabilities?.images : state.capabilities?.chatWrite;
+    : writing === "images" ? state.capabilities?.images
+      : writing === "attachments" ? state.capabilities?.attachments : state.capabilities?.chatWrite;
   if (writing && (!writeAvailable || chatWriting)) throw new Error("Desktop conversation changes are unavailable.");
   const signal = chatSession.signal;
   const isCurrent = () => !signingOut && !closing && !signal.aborted && browserSession?.accountId === active.accountId;
@@ -599,6 +659,33 @@ async function withChatAccount<T>(action: (api: ReturnType<typeof desktopChatApi
   throw new Error("The Tomverse account changed.");
 }
 
+function resolveStagedAttachments(ids: readonly string[] | undefined) {
+  if (!ids?.length) return [];
+  if (!state.capabilities?.attachments) throw new Error("Desktop attachments are unavailable.");
+  const attachments = ids.map((id) => {
+    const receipt = attachmentReceipts.get(id);
+    if (!receipt) throw new Error("A prepared attachment could not be confirmed.");
+    return receipt;
+  });
+  if (attachments.reduce((total, attachment) => total + attachment.size, 0) > CHAT_MAX_TOTAL_ATTACHMENT_BYTES) {
+    throw new Error("The selected attachments exceed the size limit.");
+  }
+  return attachments;
+}
+
+async function uploadAttachment(input: AttachmentBytesInput) {
+  if (attachmentTransfer) throw new Error("One attachment transfer is already active.");
+  const transfer = { requestId: input.requestId, controller: new AbortController() };
+  attachmentTransfer = transfer;
+  try {
+    const receipt = await withChatAccount((api) => api.uploadAttachment(input, transfer.controller.signal), "attachments");
+    attachmentReceipts.set(receipt.uploadId, receipt);
+    return receipt;
+  } finally {
+    if (attachmentTransfer === transfer) attachmentTransfer = null;
+  }
+}
+
 async function removeChat(id: string) {
   return withChatAccount(async (api) => {
     const owner = browserSession?.accountId;
@@ -617,6 +704,7 @@ async function removeChat(id: string) {
 }
 
 async function sendChat(input: ChatTurnInput): Promise<ChatTurnResult> {
+  const attachments = resolveStagedAttachments(input.attachmentUploadIds);
   return withChatAccount(async (api) => {
     const window = mainWindow;
     const turn = new AbortController();
@@ -642,6 +730,7 @@ async function sendChat(input: ChatTurnInput): Promise<ChatTurnResult> {
         else id = await api.create(input, signal);
         publish({});
         sourceId = await api.saveQuestion(id, input, signal);
+        for (const attachment of attachments) attachmentReceipts.delete(attachment.uploadId);
         publish({ savedPrompt: input.prompt });
         const saved = await api.conversation({ id }, true, signal);
         streamStarted = true;
@@ -676,6 +765,7 @@ async function sendChat(input: ChatTurnInput): Promise<ChatTurnResult> {
 }
 
 async function sendReview(input: ReviewTurnInput): Promise<ReviewTurnResult> {
+  const attachments = resolveStagedAttachments(input.attachmentUploadIds);
   const capability = state.capabilities?.review;
   if (!capability || input.choices.length > capability.modelLimit || (input.mode === "easy" && !capability.easy)) {
     throw new Error("The selected Review options are unavailable.");
@@ -702,8 +792,8 @@ async function sendReview(input: ReviewTurnInput): Promise<ReviewTurnResult> {
         if (input.mode === "easy") {
           const context = current?.messages.filter((message) => message.role === "user").slice(-2)
             .map((message) => message.content).join("\n") ?? "";
-          const decision = await api.routeReview(input, context, signal);
-          if (decision?.kind === "image" && state.capabilities?.images) {
+          const decision = await api.routeReview(input, context, signal, attachments);
+          if (decision?.kind === "image" && state.capabilities?.images && !attachments.length) {
             const models = decision.choices.flatMap(({ modelId }) => modelId ? [modelId] : []);
             if (models.length) return { conversation: null, status: "saved", savedQuestion: false, partial: [],
               imageOffer: { prompt: input.prompt, models, quality: IMAGE_QUALITY_BY_PRESET[decision.preset],
@@ -731,9 +821,10 @@ async function sendReview(input: ReviewTurnInput): Promise<ReviewTurnResult> {
         if (current.selectedModels.length !== modelIds.length || !modelIds.every((modelId) => current!.selectedModels.includes(modelId))) {
           throw new Error("Tomverse did not confirm the selected Review models.");
         }
-        const admission = modelIds.length > 1 ? await api.admitReview(current, input, modelIds, signal) : undefined;
+        const admission = modelIds.length > 1 ? await api.admitReview(current, input, modelIds, signal, attachments) : undefined;
         const sourceId = await api.saveQuestion(id, input, signal);
         savedQuestion = true;
+        for (const attachment of attachments) attachmentReceipts.delete(attachment.uploadId);
         publish({ savedPrompt: input.prompt });
         const saved = await api.conversation({ id, product: "review" }, true, signal);
         dispatching = true;
@@ -863,6 +954,7 @@ async function signOut() {
   const connected = state.account;
   signingOut = true;
   chatTurn?.abort();
+  attachmentTransfer?.controller.abort();
   renewal?.controller.abort();
   state.account = { stage: "signing-out" };
   broadcast();
@@ -896,6 +988,8 @@ function registerIpc() {
   });
   main("desktop:state", () => state);
   main("desktop:choose-root", chooseRoot);
+  main("desktop:choose-code-references", (value) => chooseCodeReferences(codeReferenceKind.parse(value)));
+  main("desktop:remove-code-reference", (value) => { codeReferences.delete(z.uuid().parse(value)); });
   main("desktop:new-task", () => { if (!state.busy) { state.task = null; broadcast(); } });
   main("desktop:start", (value) => {
     const input = startInput.parse(value);
@@ -906,12 +1000,19 @@ function registerIpc() {
         state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
       throw new Error("Choose an available project and Code connection first.");
     }
+    const references = (input.referenceIds ?? []).map((referenceId) => {
+      const reference = codeReferences.get(referenceId);
+      if (!reference) throw new Error("Select the project references again.");
+      return { kind: reference.kind, path: reference.path };
+    });
     const id = randomUUID();
     runId = id;
     state.busy = true;
     const prompt = cleanText(input.prompt, connection.key);
-    state.task = { id: null, root, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }], changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent" };
-    send({ type: "start", runId: id, root, storage, protectedRoot: app.getPath("userData"), connection, input });
+    state.task = { id: null, root, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
+      changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", references };
+    send({ type: "start", runId: id, root, storage, protectedRoot: app.getPath("userData"), connection, input, references });
+    codeReferences.clear();
     broadcast();
   });
   main("desktop:stop", stop);
@@ -955,6 +1056,18 @@ function registerIpc() {
   main("chat:send", (value) => sendChat(chatTurnInput.parse(value)));
   main("chat:stop", () => chatTurn?.abort());
   main("review:send", (value) => sendReview(reviewTurnInput.parse(value)));
+  main("attachment:upload", (value) => uploadAttachment(attachmentBytesInput.parse(value)));
+  main("attachment:cancel", (value) => {
+    if (attachmentTransfer?.requestId === z.uuid().parse(value)) attachmentTransfer.controller.abort();
+  });
+  main("attachment:discard", (value) => {
+    const id = chatId.parse(value);
+    if (!attachmentReceipts.has(id)) return;
+    return withChatAccount(async (api) => {
+      await api.discardAttachment(id);
+      attachmentReceipts.delete(id);
+    }, "attachments");
+  });
   main("image:conversations", () => withChatAccount((api) => api.imageConversations()));
   main("image:history", (value) => withChatAccount((api) => api.imageHistory(chatId.parse(value))));
   main("image:group", (value) => withChatAccount((api) => api.imageGroup(chatId.parse(value))));

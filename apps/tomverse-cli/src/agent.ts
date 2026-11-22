@@ -317,12 +317,19 @@ export class Runner {
         if (!isEffort(effort)) throw new GatewayError("protocol", "Effort must be low, default, or high.");
     }
 
-    async runTask(prompt: string, effort: Effort = "default"): Promise<Outcome> {
+    async runTask(prompt: string, effort: Effort = "default", context?: {
+        visiblePrompt: string; references: import("./workspace.js").WorkspaceReference[];
+    }): Promise<Outcome> {
         this.assertEffort(effort);
         const { journal } = this;
-        journal.state.messages.push({ role: "user", content: prompt });
+        const references = context?.references ?? [];
+        const message = references.length
+            ? `${prompt}\n\nUser-selected project references (workspace-relative path identifiers):\n${JSON.stringify(references)}\nUse normal workspace tools to inspect relevant references.`
+            : prompt;
+        journal.state.messages.push({ role: "user", content: message });
         journal.state.tasks.push({
-            prompt,
+            prompt: context?.visiblePrompt ?? prompt,
+            ...(references.length ? { references } : {}),
             ...(effort !== "default" ? { effort } : {}),
             startedAt: new Date().toISOString(),
             requests: 0,

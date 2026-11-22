@@ -14,6 +14,8 @@ import { askReviewRoute } from "../../../../lib/reviewRoutingClient";
 import { detectImageMimeType } from "../../../../lib/imageDimensions";
 import { IMAGE_ORIGINAL_MAX_READ_BYTES } from "../../../../lib/imageGenerationStateCore";
 import { imageGroup, imageHistory, imageReceipt, type ImageRequest } from "../images-contract";
+import { formatByMediaType, resolveChatAttachmentFormat } from "../../../../lib/chatAttachmentFormats";
+import { attachmentUpload, type AttachmentBytesInput, type AttachmentUpload } from "../attachment-contract";
 import {
   chatConversation, chatHistoryHit, chatHistoryRow, chatId, chatImportedSource, isDesktopChat, isDesktopReview,
   type ChatConversation, type ChatRenameInput, type ChatPageInput, type ChatSourceInput, type ChatTurnInput, type DesktopTextProduct, type ReviewTurnInput,
@@ -30,6 +32,10 @@ const catalog = z.object({
 });
 const questionReceipt = z.object({ messageMappings: z.array(z.object({ requestId: z.uuid(), messageId: chatId })) });
 const reviewAdmission = z.object({ ok: z.literal(true), admissionToken: z.string().min(1), contextBundle: z.string().nullish() });
+const uploadPreparation = z.object({
+  key: z.string().min(1).max(512), uploadUrl: z.url(),
+  uploadHeaders: z.object({ "Content-Type": z.string() }).strict(),
+});
 const matchesProduct = (product: DesktopTextProduct) => product === "review" ? isDesktopReview : isDesktopChat;
 type StreamSelection = Pick<ChatTurnInput, "modelId" | "selectionMode" | "effort"> & {
   review?: true;
@@ -137,6 +143,33 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
       return results.filter((row) => row.surface !== (product === "review" ? "chat" : "workspace"));
     },
     conversation,
+    async uploadAttachment(input: AttachmentBytesInput, turn: AbortSignal) {
+      const format = resolveChatAttachmentFormat({ filename: input.name, declaredMediaType: input.mediaType });
+      if (!format) throw new Error("Tomverse cannot use this attachment format.");
+      const metadata = { name: input.name, size: input.bytes.byteLength, mediaType: format.mediaType };
+      const preparation = await request(DESKTOP_CHAT_TURN, uploadPreparation, "PUT", metadata, { turn });
+      const url = new URL(preparation.uploadUrl);
+      const devLoopback = new URL(origin).hostname === "127.0.0.1" && url.hostname === "127.0.0.1" && url.protocol === "http:";
+      const trustedStorage = url.protocol === "https:" && !url.port && /^[a-z0-9-]+\.r2\.cloudflarestorage\.com$/.test(url.hostname) &&
+        url.searchParams.get("X-Amz-Algorithm") === "AWS4-HMAC-SHA256" &&
+        Boolean(url.searchParams.get("X-Amz-Signature"));
+      if ((!devLoopback && !trustedStorage) || url.username || url.password ||
+          preparation.uploadHeaders["Content-Type"] !== format.mediaType) {
+        throw new Error("Tomverse did not confirm the upload destination.");
+      }
+      const uploaded = await fetch(url, { method: "PUT", body: new Uint8Array(input.bytes), headers: preparation.uploadHeaders,
+        credentials: "omit", redirect: "error", signal: AbortSignal.any([turnSignal(turn), AbortSignal.timeout(90_000)]) });
+      await uploaded.body?.cancel().catch(() => {});
+      if (!uploaded.ok) throw new Error("The attachment could not be uploaded.");
+      // Once storage confirms the bytes, finish registration so a cancelled draft can discard its receipt.
+      return request(DESKTOP_CHAT_TURN, attachmentUpload, "PATCH", { key: preparation.key, ...metadata });
+    },
+    async discardAttachment(uploadId: string) {
+      const response = await send(DESKTOP_CHAT_TURN, "DELETE", { uploadId },
+        { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      await response.body?.cancel().catch(() => {});
+      if (!response.ok) throw new DesktopApiError(response.status);
+    },
     async importedSource({ id, offset }: ChatSourceInput) {
       return request(pathFor(id) + "/continuation?offset=" + (offset ?? "end") + "&limit=50", chatImportedSource);
     },
@@ -164,8 +197,9 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
         }, { turn });
       }
     },
-    async routeReview(input: ReviewTurnInput, context: string, turn: AbortSignal) {
-      return askReviewRoute({ text: input.prompt, providers: input.choices, hasImages: false, context }, (path, init) => {
+    async routeReview(input: ReviewTurnInput, context: string, turn: AbortSignal, attachments: readonly AttachmentUpload[]) {
+      return askReviewRoute({ text: input.prompt || "Review the attached files.", providers: input.choices,
+        hasImages: attachments.some((attachment) => formatByMediaType(attachment.mediaType)?.category === "image"), context }, (path, init) => {
         if (path !== DESKTOP_REVIEW_ROUTING || init?.method !== "POST" || typeof init.body !== "string") {
           throw new Error("Invalid Review routing request.");
         }
@@ -176,7 +210,7 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
     },
     async createReview(models: string[], prompt: string, turn: AbortSignal) {
       const { id } = await request(DESKTOP_REVIEW_CREATE, z.object({ id: chatId }), "POST",
-        { title: Array.from(prompt.replace(/\s+/g, " ").trim()).slice(0, 80).join(""), selectedModels: models }, { turn });
+        { title: Array.from(prompt.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "New review", selectedModels: models }, { turn });
       return id;
     },
     async configureReview(current: ChatConversation, models: string[], turn: AbortSignal) {
@@ -184,15 +218,16 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
       await request(pathFor(current.id), z.object({ id: chatId }), "PATCH",
         { selectedModels: models, selectionMode: "manual" }, { turn });
     },
-    async admitReview(current: ChatConversation, input: ReviewTurnInput, modelIds: string[], turn: AbortSignal) {
+    async admitReview(current: ChatConversation, input: ReviewTurnInput, modelIds: string[], turn: AbortSignal, attachments: readonly AttachmentUpload[]) {
       return request(DESKTOP_REVIEW_PREFLIGHT, reviewAdmission, "POST", {
         comparisonId: Date.now().toString(), conversationId: current.id, modelIds,
-        prompt: input.prompt, attachments: [], webSearchMode: current.webSearchMode,
+        prompt: input.prompt, attachments: attachments.map(({ mediaType, size }) => ({ mediaType, size })), webSearchMode: current.webSearchMode,
       }, { turn });
     },
-    async saveQuestion(id: string, input: Pick<ChatTurnInput, "requestId" | "prompt">, turn: AbortSignal) {
+    async saveQuestion(id: string, input: Pick<ChatTurnInput, "requestId" | "prompt" | "attachmentUploadIds">, turn: AbortSignal) {
       const receipt = await request(pathFor(id) + "/messages", questionReceipt, "POST", {
-        messages: [{ clientRequestId: input.requestId, role: "user", content: input.prompt }],
+        messages: [{ clientRequestId: input.requestId, role: "user", content: input.prompt,
+          ...(input.attachmentUploadIds?.length ? { attachmentUploadIds: input.attachmentUploadIds } : {}) }],
       }, { turn });
       const sourceId = receipt.messageMappings.find((mapping) => mapping.requestId === input.requestId)?.messageId;
       if (!sourceId) throw new Error("Tomverse did not confirm the saved question.");
@@ -210,7 +245,10 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
       const messages = fitChatRequestTranscript(current.messages.slice(0, at + 1).filter((message) =>
         message.role === "user" || (message.role === "assistant" && (!input.review || message.modelId === modelId) &&
           (!message.status || ["normal", "incomplete"].includes(message.status))))
-        .map(({ id, role, content }) => ({ id, role, content })));
+        .map(({ id, role, content, attachments }) => {
+          const references = attachments?.map(({ id, attachmentId, name, mediaType, size, kind }) => ({ id, attachmentId, name, mediaType, size, kind }));
+          return { id, role, content, ...(references?.length ? { attachments: references } : {}) };
+        }));
       const timeout = new AbortController();
       const watchdog = createChatLivenessWatchdog({ onExpire: () => timeout.abort() });
       try {

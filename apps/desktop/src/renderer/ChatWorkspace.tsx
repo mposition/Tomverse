@@ -7,6 +7,7 @@ import { seededStarterOrder, STARTER_ORDER_SEED_LIMIT } from "../../../../lib/ch
 import { starterSeedMayWrite, type StarterSeedMemory } from "../../../../lib/chatStarterSeed";
 import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
 import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
+import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
 import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress, DesktopTextProduct,
 } from "../chat-contract";
@@ -197,7 +198,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
   }
 
   async function send(input: Omit<ChatTurnInput, "requestId" | "conversationId" | "prompt">) {
-    if (writing || sendingId.current || !draft.trim() || (selected && !conversation)) return;
+    if (writing || sendingId.current || (!draft.trim() && !input.attachmentUploadIds?.length) || (selected && !conversation)) return false;
     const requestId = crypto.randomUUID();
     const previous = conversation;
     sendingId.current = requestId;
@@ -206,7 +207,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
     setNotice("");
     try {
       const result = await window.desktop.sendChat({ ...input, prompt: draft, requestId, conversationId: previous?.id });
-      if (sendingId.current !== requestId) return;
+      if (sendingId.current !== requestId) return false;
       if (result.conversation) applyConversation(result.conversation);
       if (result.savedQuestion) setDraft("");
       setLive(result.partial && result.conversation ? {
@@ -214,8 +215,10 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct = "c
       } : null);
       setNotice(statusNotice[result.status]);
       if (!result.conversation) setRefresh((value) => value + 1);
+      return result.savedQuestion;
     } catch {
       if (sendingId.current === requestId) setNotice(statusNotice.failed);
+      return false;
     } finally {
       if (sendingId.current === requestId) {
         sendingId.current = null;
@@ -385,8 +388,9 @@ function ImportedSource({ id }: { id: string }) {
   </section>;
 }
 
-export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters }: {
+export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments }: {
   chat: History; chatWrite: boolean; autoOffered: boolean; chatImport: boolean; starters?: ChatStarter[];
+  attachments: DesktopAttachmentDraft;
 }) {
   const [models, setModels] = useState<ChatModel[]>([]);
   const [modelError, setModelError] = useState(false);
@@ -416,9 +420,13 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
     if (scroll.current && nearBottom.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [chat.live, chat.conversation]);
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (selectedModel) void chat.send({ modelId: selectedModel.id, selectionMode: mode, effort: effortEnabled ? effort : "default" });
+    if (!selectedModel || (!chat.draft.trim() && !attachments.files.length) || chat.sending) return;
+    const attachmentUploadIds = await attachments.prepare();
+    if (!attachmentUploadIds) return;
+    const saved = await chat.send({ modelId: selectedModel.id, selectionMode: mode, effort: effortEnabled ? effort : "default", attachmentUploadIds });
+    if (saved) attachments.clear();
   }
 
   const live = chat.live;
@@ -464,7 +472,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
             const review = message.role === "assistant" && message.status === "normal"
               ? reviewSeedFromChat(currentMessages, message.id, "Earlier questions") : null;
             return <li className={`entry entry--${message.role}`} key={message.id}>
-              {message.role === "user" ? message.content : <ChatMarkdown content={message.content} />}
+              {message.role === "user" ? <>{message.content}<SavedAttachments message={message} /></> : <ChatMarkdown content={message.content} />}
               {message.searchMetadata?.reasoningEffort && <small className="chat-effort">
                 {message.searchMetadata.reasoningEffort.applied && `Reasoning effort · ${effortLabels[message.searchMetadata.reasoningEffort.applied]}`}
                 {message.searchMetadata.reasoningEffort.requested !== message.searchMetadata.reasoningEffort.applied &&
@@ -490,7 +498,9 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
     {showComposer && <div className="composer-slot chat-composer-slot">
       {modelError && <p className="notice" role="alert">The Chat model catalog is unavailable.</p>}
       <form className="composer chat-composer" onSubmit={submit} aria-label="Chat composer">
-        <textarea ref={composer} aria-label="Chat message" value={chat.draft} disabled={chat.sending}
+        <AttachmentDraftStatus draft={attachments} busy={chat.sending} />
+        <textarea ref={composer} aria-label="Chat message" value={chat.draft} disabled={chat.sending || attachments.uploading}
+          onPaste={attachments.onPaste}
           placeholder={activeId ? "Ask a follow-up…" : "What can I help you with?"}
           onChange={(event) => {
             lastSeed.current = null;
@@ -502,6 +512,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
             }
           }} />
         <div className="composer-actions">
+          <AttachmentPicker draft={attachments} busy={chat.sending} />
           <span className="spacer" />
           <details className="model-menu">
             <summary aria-label="Chat model and reasoning effort">
@@ -526,7 +537,8 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
           </details>
           {chat.sending
             ? <button className="send stop" type="button" aria-label="Stop Chat response" onClick={() => void window.desktop.stopChat()}><Square size={17} /></button>
-            : <button className="send" type="submit" aria-label="Send Chat message" disabled={!selectedModel || !chat.draft.trim() || chat.writing}><ArrowUp size={18} /></button>}
+            : <button className="send" type="submit" aria-label="Send Chat message"
+              disabled={!selectedModel || (!chat.draft.trim() && !attachments.files.length) || chat.writing || attachments.uploading}><ArrowUp size={18} /></button>}
         </div>
       </form>
     </div>}
