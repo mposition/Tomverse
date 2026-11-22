@@ -46,6 +46,13 @@ Run the installed lifecycle test from the repository root in a disposable Window
 powershell.exe -NoProfile -File apps/desktop/scripts/verify-msix-lifecycle.ps1 -Previous "<signed older MSIX>" -Update "<signed newer MSIX>"
 ```
 
+On each supported Mac architecture, build two ascending local `.pkg` versions in separate output directories. Run the lifecycle verifier from the repository root in a graphical login on a disposable Mac with an empty Tomverse Desktop profile and a current sudo session. It validates both packages, installs them through macOS Installer, and checks that the installed window and its profile survive update and reinstallation. It keeps the test bundles and its JSON report in the printed temporary directory.
+
+```sh
+sudo -v
+node apps/desktop/scripts/verify-mac-pkg-lifecycle.mjs --disposable --previous "<older pkg>" --update "<newer pkg>"
+```
+
 ## Update channel
 
 Release builds can embed a deployment-controlled HTTPS origin through `TOMVERSE_DESKTOP_UPDATE_ORIGIN` at build time. The feed endpoint is `/desktop/updates/{platform}/{arch}/{currentVersion}`. The packaged Windows path requires a signed, directly installed MSIX. Windows App Installer manages updates for packages installed through an App Installer manifest. The macOS path uses Electron’s native updater with a signed app and JSON feed. Linux updates follow the supported distribution package path.
