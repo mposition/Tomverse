@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { runCodexFixture } from "../src/host/codex-fixture-run";
 import { codexFixtureProvider, observeCodexFixtureTurn, type CodexTurnObservation } from "../src/host/codex-turn";
+import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
 
 const model = "gpt-5.4";
@@ -14,6 +17,7 @@ const readTitle = "Read the fixture marker";
 const safeguardTitle = "Check the read-only boundary";
 const reportTitle = "Describe keyboard behavior";
 const answer = "Read-only fixture complete.";
+const sleepDuration = "79";
 assert.equal(process.platform, "linux");
 assert.equal(process.getuid?.(), 65534);
 const interfaces = (await readFile("/proc/net/dev", "utf8")).trim().split("\n").slice(2).map((line) => line.split(":")[0]?.trim());
@@ -26,6 +30,14 @@ await Promise.all([mkdir(root), mkdir(home), mkdir(toolTemp)]);
 await writeFile(join(root, "marker.txt"), marker);
 
 const latestToolOutput = ({ input }: CodexRequest) => String(input?.findLast(({ type }) => type === "function_call_output")?.output ?? "");
+async function runningFixtureCommand() {
+  for (const entry of await readdir("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const argv = await readFile(join("/proc", entry, "cmdline"), "utf8").catch(() => "");
+    if (/^(?:\/[^\0]+\/)?sleep\0/.test(argv) && argv.endsWith(`\0${sleepDuration}\0`)) return Number(entry);
+  }
+}
+
 const requests: Array<{ model?: string; tools: string[] }> = [];
 let fixtureError: unknown;
 const endpoint = createServer(async (request, response) => {
@@ -61,10 +73,10 @@ const endpoint = createServer(async (request, response) => {
         `The file operation did not report a read-only failure: ${observed.slice(-700)}`);
       reply(plan("completed", "completed", "completed"));
     }
-    else {
-      assert.equal(index, 6);
-      reply(codexFixtureAnswer(index, answer));
-    }
+    else if (index === 6) reply(codexFixtureAnswer(index, answer));
+    else if (index === 7) reply(call("update_plan", { plan: [{ step: "Observe the active fixture command", status: "in_progress" }] }));
+    else if (index === 8) reply(call("exec_command", { cmd: `sleep ${sleepDuration}`, workdir: root, yield_time_ms: 60_000 }));
+    else assert.fail("The stopped turn must not request another response");
   } catch (error) {
     fixtureError = error;
     response.writeHead(400).end("Unexpected local fixture protocol");
@@ -116,6 +128,39 @@ try {
     child.kill("SIGKILL");
     await closed;
     throw error;
+  }
+
+  const stop = new AbortController();
+  const stopEvents: CodexTurnObservation[] = [];
+  const stopped = runCodexFixture({ executable: binary, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}` },
+    { project: bindProjectRoot(root), prompt: "Observe and stop the temporary fixture command.", mode: "ask",
+      clientVersion: "0.1.0", signal: stop.signal }, (observation) => stopEvents.push(observation), () => undefined);
+  try {
+    let activePid: number | undefined;
+    const deadline = Date.now() + 45_000;
+    while (!fixtureError && Date.now() < deadline) {
+      activePid = await runningFixtureCommand();
+      if (activePid && stopEvents.some(({ rows }) => rows.some(({ evidence }) => evidence.some(({ result }) => result === "running")))) break;
+      await delay(50);
+    }
+    if (fixtureError) throw fixtureError;
+    assert.ok(activePid && Date.now() < deadline, "The native Codex fixture command never started");
+    stop.abort();
+    const status = await stopped;
+    assert.equal(await runningFixtureCommand(), undefined, `The fixture command ${activePid} survived Stop`);
+    assert.equal(requests.length, 8);
+    assert.equal(fixtureError, undefined);
+    const terminal = stopEvents.at(-1);
+    assert.equal(terminal?.status, "interrupted");
+    assert.equal(terminal.rows[0]?.state, "cancelled");
+    assert.equal(status, terminal.hasUnconfirmedCommand ? "unknown" : "stopped");
+    process.stdout.write(`TOMVERSE_CODEX_STOP_PASS ${JSON.stringify({ activePid, status, terminal, requests: requests.length })}\n`);
+  } catch (error) {
+    process.stderr.write(`TOMVERSE_CODEX_STOP_FAILURE ${JSON.stringify({ last: stopEvents.at(-1), observations: stopEvents.length, requests, fixtureError: String(fixtureError ?? "") })}\n`);
+    throw error;
+  } finally {
+    stop.abort();
+    await stopped;
   }
 } finally {
   endpoint.closeAllConnections();

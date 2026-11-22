@@ -15,7 +15,7 @@ const executablePath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 
-test("Code streams the native Codex answer, steers the plan and confirms Stop through app-server", {
+test("Code streams and steers Codex work through Stop, suspend, close and restart", {
   timeout: 120_000,
   skip: binary ? false : "Requires the pinned Codex executable and a development fixture",
 }, async () => {
@@ -73,14 +73,17 @@ test("Code streams the native Codex answer, steers the plan and confirms Stop th
         writeCodexResponse(response, model, index, plan("completed", revisedTitle, "in_progress"));
       } else if (index === 4) {
         await writeCodexResponse(response, model, index, codexFixtureAnswer(index, finalAnswer), { firstDelta, rest: remainingAnswer });
-      } else if (index === 5 || index === 7) writeCodexResponse(response, model, index, plan("in_progress"));
+      } else if (index === 5 || index === 7 || index === 9 || index === 11) writeCodexResponse(response, model, index, plan("in_progress"));
       else {
-        assert.ok(index === 6 || index === 8);
+        assert.ok(index === 6 || index === 8 || index === 10 || index === 12);
         response.once("close", () => { heldClosed.add(index); });
         held.add(index);
         if (index === 8) {
           await writeCodexResponse(response, model, index, codexFixtureAnswer(index, `${stopDelta} would end here.`),
             { firstDelta: stopDelta, rest: remainingStopAnswer });
+        } else if (index !== 6) {
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write(": waiting for the lifecycle stop\n\n");
         }
       }
     } catch (error) {
@@ -203,6 +206,32 @@ test("Code streams the native Codex answer, steers the plan and confirms Stop th
     assert.ok(stopped.task?.entries.every(({ role }) => role !== "assistant"));
     await expect(page.getByText(stopDelta, { exact: true })).toHaveCount(0);
     assert.deepEqual(stopped.history, []);
+
+    await request.fill("Stop Codex when the desktop suspends");
+    await send.click();
+    await expect.poll(() => held.has(10), { timeout: 30_000 }).toBe(true);
+    await app.evaluate(({ powerMonitor }) => { powerMonitor.emit("suspend"); });
+    await expect.poll(async () => (await state()).task?.status, { timeout: 20_000 }).toBe("stopped");
+    await expect.poll(() => heldClosed.has(10)).toBe(true);
+    assert.deepEqual((await state()).history, []);
+    await app.evaluate(({ powerMonitor }) => { powerMonitor.emit("resume"); });
+
+    await request.fill("Stop Codex before closing Desktop");
+    await send.click();
+    await expect.poll(() => held.has(12), { timeout: 30_000 }).toBe(true);
+    const appClosed = new Promise<void>((resolve) => { app!.once("close", resolve); });
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]?.close(); });
+    await expect.poll(() => heldClosed.has(12), { timeout: 20_000 }).toBe(true);
+    await appClosed;
+    app = undefined;
+    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    const reopened = await app.firstWindow();
+    await expect(reopened.getByText("Codex · Local test", { exact: true })).toBeVisible();
+    const restored = await reopened.evaluate(() => window.desktop.state());
+    assert.equal(restored.busy, false);
+    assert.equal(restored.task, null);
+    assert.deepEqual(restored.history, []);
+    assert.equal(requests.length, 12);
     assert.equal(vendor.completions.length, 0);
     assert.equal(requestError, undefined);
   } catch (error) {
