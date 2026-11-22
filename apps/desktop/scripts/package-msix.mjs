@@ -7,14 +7,15 @@ import { extractFile } from "@electron/asar";
 import sharp from "sharp";
 
 const { values } = parseArgs({
-  options: { publisher: { type: "string" }, makeappx: { type: "string" } },
+  options: { publisher: { type: "string" }, makeappx: { type: "string" }, out: { type: "string" } },
 });
 if (process.platform !== "win32" || !values.publisher?.trim()) {
   throw new Error("Use Windows and specify the matching signing certificate subject with --publisher.");
 }
 
 const name = "Tomverse Desktop";
-const bundle = resolve("dist/package", `${name}-win32-x64`);
+const out = resolve(values.out ?? "dist/package");
+const bundle = join(out, `${name}-win32-x64`);
 const archive = join(bundle, "resources", "app.asar");
 const manifest = JSON.parse(extractFile(archive, "package.json").toString("utf8"));
 const versionParts = /^\d+\.\d+\.\d+$/.test(manifest.version) ? manifest.version.split(".").map(Number) : [];
@@ -23,7 +24,7 @@ if (manifest.productName !== name || versionParts.length !== 3 || versionParts.s
 }
 const version = [...versionParts, 0].join(".");
 const publisher = values.publisher.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
-const destination = resolve("dist/package", `Tomverse-Desktop-${version}-x64.msix`);
+const destination = join(out, `Tomverse-Desktop-${version}-x64.msix`);
 const stage = await mkdtemp(join(tmpdir(), "tomverse-msix-"));
 const logos = [["StoreLogo.png", 50], ["Square44x44.png", 44], ["Square150x150.png", 150]];
 try {

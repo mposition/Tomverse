@@ -3,29 +3,43 @@ import { execFile, spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, normalize, resolve } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { promisify } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { extractFile, listPackage } from "@electron/asar";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 
 const name = "Tomverse Desktop";
-const bundle = resolve("dist/package", `${name}-${process.platform}-${process.arch}`);
+const { values } = parseArgs({ options: { out: { type: "string" }, previous: { type: "string" }, target: { type: "string" } } });
+const host = `${process.platform}-${process.arch}`;
+const target = values.target ?? host;
+if (!["win32-x64", "darwin-x64", "darwin-arm64", "linux-x64"].includes(target)) throw new Error("Unsupported package target.");
+const [platform, arch] = target.split("-");
+const bundle = resolve(values.out ?? "dist/package", `${name}-${target}`);
 const appBundle = join(bundle, name + ".app");
-const binary = process.platform === "win32" ? join(bundle, name + ".exe") : join(bundle, name);
-const archive = process.platform === "darwin" ? join(appBundle, "Contents", "Resources", "app.asar")
+const binary = platform === "win32" ? join(bundle, name + ".exe") : join(bundle, name);
+const archive = platform === "darwin" ? join(appBundle, "Contents", "Resources", "app.asar")
   : join(bundle, "resources", "app.asar");
-const fuses = await getCurrentFuseWire(process.platform === "darwin" ? appBundle : binary);
+const fuses = await getCurrentFuseWire(platform === "darwin" ? appBundle : binary);
 assert.equal(fuses[FuseV1Options.RunAsNode], FuseState.DISABLE);
 assert.equal(fuses[FuseV1Options.EnableNodeOptionsEnvironmentVariable], FuseState.DISABLE);
 assert.equal(fuses[FuseV1Options.EnableNodeCliInspectArguments], FuseState.DISABLE);
 assert.equal(fuses[FuseV1Options.OnlyLoadAppFromAsar], FuseState.ENABLE);
 assert.equal(fuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation],
-  process.platform === "linux" ? FuseState.DISABLE : FuseState.ENABLE);
+  platform === "linux" ? FuseState.DISABLE : FuseState.ENABLE);
 const manifest = JSON.parse(extractFile(archive, "package.json").toString("utf8"));
 assert.equal(manifest.productName, name);
+if (platform === "linux") assert.equal(manifest.desktopName, "app.tomverse.desktop.desktop");
+if (platform !== "darwin") {
+  assert.match(await readFile(join(bundle, "LICENSE"), "utf8"), /Copyright.*Electron/i);
+  assert.match(await readFile(join(bundle, "LICENSES.chromium.html"), "utf8"), /Chromium/);
+}
+const notices = await readFile(join(dirname(archive), "THIRD_PARTY_NOTICES.txt"), "utf8");
+assert.match(notices, /\bzod@[^\n]+\(MIT\)/);
+assert.match(notices, /^## react - .+\(MIT\)$/m);
+assert.match(notices, /^## lucide-react - .+\(ISC\)$/m);
 const archivePaths = listPackage(archive).map((entry) => entry.replaceAll("\\", "/").slice(1));
 const expectedArchivePaths = [
   "package.json", "dist", "dist/host", "dist/host/main.cjs", "dist/host/preload.cjs",
@@ -45,30 +59,57 @@ assert.deepEqual(icon, await readFile("../../public/tomverse-logo.png"));
 assert.match(extractFile(archive, join("dist", "renderer", "index.html")).toString("utf8"), /<title>Tomverse Desktop<\/title>/);
 
 async function verifyWindows() {
-  assert.match(await readFile(join(bundle, "LICENSE"), "utf8"), /Copyright.*Electron/i);
-  assert.match(await readFile(join(bundle, "LICENSES.chromium.html"), "utf8"), /Chromium/);
   const profile = await mkdtemp(join(tmpdir(), "tomverse-package-smoke-"));
   const run = promisify(execFile);
   let child;
   let exited;
-  try {
-    const standaloneEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "path"));
-    child = spawn(binary, [
-      `--user-data-dir=${profile}`, "--desktop-fixture", join(profile, "must-not-be-opened.json"),
-    ], { env: { ...standaloneEnv, PATH: profile, ELECTRON_RUN_AS_NODE: "1" }, stdio: "ignore", windowsHide: true });
+  const standaloneEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "path"));
+  const powershell = (command) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { timeout: 3_000 });
+
+  function launch(executable, args) {
+    child = spawn(executable, [`--user-data-dir=${profile}`, ...args], {
+      env: { ...standaloneEnv, PATH: profile, ELECTRON_RUN_AS_NODE: "1" }, stdio: "ignore", windowsHide: true,
+    });
     exited = once(child, "exit");
-    // Handle spawn errors immediately while polling for the window.
     void exited.catch(() => {});
-    let title = "";
+  }
+
+  async function windowHandle() {
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline && child.exitCode === null && child.pid) {
-      const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        `(Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue).MainWindowTitle`], { timeout: 3_000 });
-      title = stdout.trim();
-      if (title === name) break;
+      const { stdout } = await powershell(
+        `$window = Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue; if ($window.MainWindowTitle -eq '${name}') { $window.MainWindowHandle.ToString('x') }`);
+      const handle = stdout.trim();
+      if (/^[0-9a-f]+$/i.test(handle) && handle !== "0") return handle;
       await setTimeout(150);
     }
-    assert.equal(title, name, `Packaged application exited early or never showed its window (exit code ${child.exitCode}).`);
+    assert.fail(`Packaged application exited early or never showed its window (exit code ${child.exitCode}).`);
+  }
+
+  async function expectExit(code) {
+    assert.equal(await Promise.race([exited.then(([status]) => status), setTimeout(6_000, "timeout", { ref: false })]), code);
+  }
+
+  async function close() {
+    await powershell(`(Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue).CloseMainWindow() | Out-Null`);
+    await expectExit(0);
+  }
+
+  async function verifySavedLanguage(executable) {
+    launch(executable, ["--force-renderer-accessibility"]);
+    const handle = await windowHandle();
+    const labels = ["Arbeitsbereiche"];
+    const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-File",
+      resolve("tests", "windows-accessibility.ps1"), "-WindowHandle", handle], {
+      env: { ...process.env, TOMVERSE_UIA_TEST_LABELS: JSON.stringify(labels) }, timeout: 9_000,
+    });
+    assert.ok(JSON.parse(stdout)[labels[0]], "The saved German profile must reach the actual Windows accessibility tree.");
+    await close();
+  }
+
+  try {
+    launch(binary, ["--desktop-fixture", join(profile, "must-not-be-opened.json")]);
+    await windowHandle();
     const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive",
       "-File", resolve("scripts", "read-windows-taskbar.ps1"), "-ProcessId", String(child.pid),
       "-ReferenceIcon", resolve("../../app/favicon.ico")], { timeout: 12_000 });
@@ -82,15 +123,27 @@ async function verifyWindows() {
       `(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Where-Object { $_.CommandLine -match 'utility-sub-type=node\\.mojom\\.NodeService' }).Name`],
     { timeout: 8_000 });
     assert.match(runtime.stdout, /Tomverse Desktop\.exe/i, "The packaged executable must start its bundled Code worker with an empty PATH.");
-    await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      `(Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue).CloseMainWindow() | Out-Null`], { timeout: 3_000 });
-    assert.equal(await Promise.race([exited.then(([code]) => code), setTimeout(6_000, "timeout", { ref: false })]), 0);
-    const rejected = spawn(binary, [`--user-data-dir=${profile}`, "--remote-debugging-port=0"], {
-      stdio: "ignore", windowsHide: true,
-    });
-    child = rejected;
-    exited = once(rejected, "exit");
-    assert.equal(await Promise.race([exited.then(([code]) => code), setTimeout(6_000, "timeout", { ref: false })]), 64);
+    await close();
+    launch(binary, ["--remote-debugging-port=0"]);
+    await expectExit(64);
+
+    if (values.previous) {
+      const previous = resolve(values.previous);
+      const previousArchive = join(previous, "resources", "app.asar");
+      const prior = JSON.parse(extractFile(previousArchive, "package.json").toString("utf8"));
+      assert.equal(prior.productName, manifest.productName);
+      assert.equal(prior.name, manifest.name);
+      assert.ok(manifest.version.localeCompare(prior.version, "en", { numeric: true }) > 0);
+      const priorBinary = join(previous, name + ".exe");
+      await writeFile(join(profile, "language.txt"), "de");
+      await verifySavedLanguage(priorBinary);
+      const before = await readFile(join(profile, "window-bounds.json"), "utf8");
+      await verifySavedLanguage(binary);
+      assert.equal(await readFile(join(profile, "language.txt"), "utf8"), "de");
+      assert.equal(await readFile(join(profile, "window-bounds.json"), "utf8"), before);
+      await verifySavedLanguage(priorBinary);
+      return { from: prior.version, to: manifest.version, languageAndWindowRestored: true, rollbackRelaunched: true };
+    }
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill();
@@ -100,7 +153,9 @@ async function verifyWindows() {
   }
 }
 
-if (process.platform === "win32") await verifyWindows();
+const nativeWindowSmoke = target === host && platform === "win32";
+if (values.previous && !nativeWindowSmoke) throw new Error("The portable upgrade smoke test requires Windows.");
+const portableUpgrade = nativeWindowSmoke ? await verifyWindows() : undefined;
 async function sha256(path) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
@@ -108,11 +163,13 @@ async function sha256(path) {
 }
 
 console.log(JSON.stringify({
-  platform: process.platform, arch: process.arch, fixtureExcluded: true, title: name, verifiedFuses: true,
-  nativeWindowSmoke: process.platform === "win32", iconSha256: createHash("sha256").update(icon).digest("hex"),
-  nativeTaskbarIcon: process.platform === "win32",
-  standaloneCodeWorker: process.platform === "win32",
+  platform, arch, fixtureExcluded: true, title: name, verifiedFuses: true,
+  nativeWindowSmoke, iconSha256: createHash("sha256").update(icon).digest("hex"),
+  nativeTaskbarIcon: nativeWindowSmoke,
+  standaloneCodeWorker: nativeWindowSmoke,
   archiveEntries: archivePaths.length,
   archiveSha256: await sha256(archive),
-  executableSha256: process.platform === "darwin" ? undefined : await sha256(binary),
+  thirdPartyNotices: true,
+  portableUpgrade,
+  executableSha256: platform === "darwin" ? undefined : await sha256(binary),
 }));

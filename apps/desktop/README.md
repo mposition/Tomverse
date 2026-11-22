@@ -28,13 +28,17 @@ npm run desktop:package -- --platform=win32 --arch=x64
 npm run desktop:pack:verify
 ```
 
-The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles go to `dist/package` under this workspace. Packaging on macOS is required for Apple signing. macOS notarization and an installed Linux distribution remain release work.
+The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles go to `dist/package` under this workspace. After building the matching portable bundle, run `npm run desktop:package:native` on macOS to create a local `.pkg` or on Debian x64 with `dpkg-deb` to create a local `.deb`. Debian desktop testing requires a graphical session and Chromium user namespaces. macOS signing and notarization require an Apple signing environment.
+
+The packaged resources include `THIRD_PARTY_NOTICES.txt` with the bundled JavaScript dependency notices. Electron and Chromium include their runtime license files in the bundle.
 
 After building the Windows x64 bundle, use a Windows SDK Developer PowerShell to make an unsigned MSIX. Set the publisher to the exact subject of the certificate used to sign the package. Pass `--makeappx` with the SDK executable path if it is unavailable on PATH. The MSIX must be signed with a trusted certificate before installation.
 
 ```powershell
 npm run desktop:package:msix -- --publisher "CN=Your signing certificate subject"
 ```
+
+To smoke-test profile compatibility on Windows, build a second version into a separate output directory with `desktop:package -- --out=dist/package/qa --version=0.1.1`. Run `npm --workspace @tomverse/desktop run pack:verify -- --out=dist/package/qa --previous "dist/package/Tomverse Desktop-win32-x64"` to launch both executables against a temporary profile and confirm that the older build can still open it. This exercises portable binaries. Test installer updates with signed packages.
 
 ## Update channel
 

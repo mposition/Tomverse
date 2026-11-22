@@ -13,10 +13,11 @@
 // gets an ad-hoc signature, which Apple silicon needs to run it at all.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundledDependencyNotices } from "../../../scripts/bundled-dependency-notices.mjs";
 
 const app = join(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -64,35 +65,8 @@ const notBuiltin = [...new Set(required)].filter((id) => !isBuiltin(id));
 if (notBuiltin.length) fail(`the bundle still requires non-built-in modules at run time: ${notBuiltin.join(", ")}`);
 
 // 2. Notices for every bundled package (their licenses ask for it) and Node.js.
-const packages = new Map();
-for (const input of Object.keys(built.metafile.inputs)) {
-    const parts = input.split(/[\\/]/);
-    const at = parts.lastIndexOf("node_modules");
-    if (at < 0) continue;
-    const nameParts = parts[at + 1]?.startsWith("@") ? parts.slice(at + 1, at + 3) : parts.slice(at + 1, at + 2);
-    const dir = join(process.cwd(), ...parts.slice(0, at + 1), ...nameParts);
-    if (!packages.has(dir)) packages.set(dir, nameParts.join("/"));
-}
-const noticeFiles = (dir) => readdirSync(dir).filter((f) => /^(licen[cs]e|notice|copying)(\.|$)/i.test(f)).sort();
-const notices = [];
-const described = [...packages]
-    .sort((a, b) => a[1].localeCompare(b[1]))
-    .map(([dir]) => {
-        const p = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-        return { id: `${p.name}@${p.version}`, license: typeof p.license === "string" ? p.license : JSON.stringify(p.license), dir, files: noticeFiles(dir) };
-    });
-for (const pkgInfo of described) {
-    const title = `${"=".repeat(78)}\n${pkgInfo.id} (${pkgInfo.license})\n${"=".repeat(78)}\n`;
-    if (pkgInfo.files.length) {
-        notices.push(`${title}${pkgInfo.files.map((f) => readFileSync(join(pkgInfo.dir, f), "utf8").trim()).join("\n\n")}\n`);
-        continue;
-    }
-    // A package that ships no license file: its license text is the one another
-    // bundled package under the same (permissive, notice-free) license ships.
-    const same = described.find((o) => o.license === pkgInfo.license && o.files.length);
-    if (!same || !/^(Apache-2\.0)$/.test(pkgInfo.license)) fail(`${pkgInfo.id} (${pkgInfo.license}) has no license file to reproduce`);
-    notices.push(`${title}This package ships no license file. It is licensed under ${pkgInfo.license}; the full license text is reproduced above or below under ${same.id}.\n`);
-}
+const notices = bundledDependencyNotices(Object.keys(built.metafile.inputs));
+const bundledPackages = notices.length;
 const nodeLicense = [join(dirname(process.execPath), "LICENSE"), join(dirname(process.execPath), "..", "LICENSE")].find(existsSync);
 if (!nodeLicense) fail(`no LICENSE next to ${process.execPath}; build with an official Node.js distribution`);
 notices.unshift(`${"=".repeat(78)}\nNode.js ${process.version} runtime (MIT and others)\n${"=".repeat(78)}\n${readFileSync(nodeLicense, "utf8").trim()}\n`);
@@ -142,5 +116,5 @@ const archiveName = relative(out, archive).split(sep).join("/");
 writeFileSync(`${archive}.sha256`, `${sha256}  ${archiveName}\n`);
 rmSync(work, { recursive: true, force: true });
 
-console.log(JSON.stringify({ target, node: process.version, executable: exe, archive, sha256, bundledPackages: packages.size, published: false }, null, 2));
+console.log(JSON.stringify({ target, node: process.version, executable: exe, archive, sha256, bundledPackages, published: false }, null, 2));
 console.log(`build-binary OK: ${archive}`);

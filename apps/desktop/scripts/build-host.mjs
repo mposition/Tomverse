@@ -1,5 +1,6 @@
-import { copyFile } from "node:fs/promises";
+import { copyFile, writeFile } from "node:fs/promises";
 import { build } from "esbuild";
+import { bundledDependencyNotices } from "../../../scripts/bundled-dependency-notices.mjs";
 
 const updateOrigin = process.env.TOMVERSE_DESKTOP_UPDATE_ORIGIN ?? "";
 const packaged = process.argv.includes("--packaged");
@@ -11,7 +12,7 @@ if (updateOrigin && !/^https:\/\/[A-Za-z0-9.-]+$/.test(updateOrigin)) {
   throw new Error("Set TOMVERSE_DESKTOP_UPDATE_ORIGIN to the HTTPS release origin without a port or path.");
 }
 
-await build({
+const host = await build({
   entryPoints: ["main", "preload", "runner-process"].map((name) => ({
     in: `src/host/${name}.ts`,
     out: name,
@@ -30,7 +31,18 @@ await build({
     DESKTOP_AUTH_FIXTURE_ORIGIN: JSON.stringify(testAuthOrigin),
   },
   minifySyntax: packaged,
+  metafile: packaged,
 });
+
+if (host.metafile) {
+  const inputs = new Set();
+  for (const output of Object.values(host.metafile.outputs)) {
+    for (const [input, contribution] of Object.entries(output.inputs)) {
+      if (contribution.bytesInOutput > 0) inputs.add(input);
+    }
+  }
+  await writeFile("dist/host-notices.txt", bundledDependencyNotices(inputs).join("\n"));
+}
 
 await copyFile("../../public/tomverse-logo.png", "dist/host/tomverse-icon.png");
 await copyFile("../../app/favicon.ico", "dist/host/tomverse-icon.ico");
