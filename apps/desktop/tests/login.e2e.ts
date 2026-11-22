@@ -20,10 +20,11 @@ const sessionEnd = process.env.DESKTOP_E2E_SESSION_END;
 const secondEmail = process.env.DESKTOP_E2E_SECOND_EMAIL;
 const secondCode = process.env.DESKTOP_E2E_SECOND_CODE;
 const copiedCodeKey = process.env.DESKTOP_E2E_CODE_KEY;
+const handoffMode = process.env.DESKTOP_E2E_HANDOFF === "true";
 
 test("Desktop connects the selected web account through Chromium and the local callback", {
   timeout: 90_000, skip: !origin || !email || !emailCode ? "Requires an isolated local Next.js authentication fixture" : false,
-}, async () => {
+}, async (testContext) => {
   assert.ok(origin && email && emailCode);
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d{4,5}$/);
   const temporary = await mkdtemp(resolve(tmpdir(), "tomverse-login-e2e-"));
@@ -36,10 +37,11 @@ test("Desktop connects the selected web account through Chromium and the local c
   let application: Awaited<ReturnType<typeof launch>> | undefined;
   let browser;
   try {
-    if (sessionEnd === "native-revoke") {
+    if (sessionEnd === "native-revoke" || handoffMode) {
       await mkdir(project);
       await mkdir(profile);
-      gateway = await new FakeGateway({ script: () => ({ fault: "hang" }) }).start();
+      const answer = handoffMode ? (await import("./handoff-fixture")).codeAnswer : undefined;
+      gateway = await new FakeGateway({ script: () => answer ? { text: answer } : { fault: "hang" } }).start();
       await writeFile(descriptor, JSON.stringify({ profile, root: project, endpoint: gateway.base, key: TEST_KEY }));
     }
     application = await launch();
@@ -123,6 +125,14 @@ test("Desktop connects the selected web account through Chromium and the local c
     assert.equal(account.stage, "connected");
     assert.equal(account.label, email);
     assert.equal(await desktop.evaluate(() => Object.keys(localStorage).some((key) => /auth|token/i.test(key))), false);
+    if (handoffMode && gateway) {
+      const { verifyHandoff } = await import("./handoff-fixture");
+      const handoffApplication = application;
+      const handoffGateway = gateway;
+      await testContext.test("Selected Chat and Code excerpts are confirmed and sent only from their drafts", () =>
+        verifyHandoff(handoffApplication, desktop, context, origin, project, handoffGateway));
+      return;
+    }
     if (reviewFixture) await reviewFixture.verifyReviewAndImages(application, desktop, { origin, profile, email });
     if (process.env.DESKTOP_E2E_ATTACHMENT_PORT) {
       const { verifyAttachments } = await import("./attachment-fixture");

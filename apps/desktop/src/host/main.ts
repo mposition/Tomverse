@@ -7,15 +7,16 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
-import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
+import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
+  MAX_HANDOFF_EXCERPT_CHARACTERS, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
-  type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult } from "../contract";
+  type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { cleanText, journalChanges, journalChecks, journalEntries, journalReferences, journalStatus, journalTransmission } from "./journal-view";
+import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
@@ -33,6 +34,7 @@ import { DESKTOP_APP_ORIGIN } from "../../../../lib/desktopReadApiContract";
 import { desktopChatApi } from "./chat-api";
 import { REVIEW_PREFILL_MAX_CHARS, reviewPrefillHref } from "../../../../lib/chatReviewHandoff";
 import { continuationPath } from "../../../../lib/continuationRoutes";
+import { CHAT_MAX_MESSAGE_CHARACTERS } from "../../../../lib/chatRequestLimits";
 import { imageRequest } from "../images-contract";
 import { imageDownloadExtension, imageDownloadFilename } from "../../../../lib/imageAssetDownload";
 import { IMAGE_QUALITY_BY_PRESET } from "../../../../lib/imageGenerationPricing";
@@ -99,6 +101,8 @@ type MutationRequest = Extract<WorkerCommand, { type: "undo-change" | "delete-hi
 let pendingInspection: { id: string; type: InspectionRequest["type"]; settle: (event: InspectionEvent | null) => void } | null = null;
 let pendingMutation: { id: string; settle: (event: MutationEvent | null) => void } | null = null;
 let confirmingMutation = false;
+let confirmingHandoff = false;
+let workspaceHandoff: { draft: WorkspaceHandoff; accountId: string; session: AbortSignal; storage: string } | null = null;
 let pending: ApprovalRequest | null = null;
 let closing = false;
 let suspended = false;
@@ -125,7 +129,7 @@ let linkedCode: { accountId: string; connection: Connection } | null = null;
 let linkAttempt: AbortController | null = null;
 let catalogRequest: string | null = null;
 const state: Snapshot = {
-  root: null, project: null, draftNamespace: null, models: [], task: null, history: [], moreHistory: false, busy: false,
+  root: null, project: null, draftNamespace: null, handoff: null, models: [], task: null, history: [], moreHistory: false, busy: false,
   localFixture: fixture !== null, version: app.getVersion(), update: { stage: "unavailable" },
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
@@ -179,9 +183,85 @@ function refreshHistory(more = false) {
 
 function broadcast() {
   state.draftNamespace = workspaceNamespace();
+  state.handoff = currentHandoff();
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send("desktop:changed", state);
   }
+}
+
+function currentHandoff(): WorkspaceHandoff | null {
+  const pending = workspaceHandoff;
+  if (pending && (pending.session.aborted || browserSession?.accountId !== pending.accountId || currentHistoryScope()?.home !== pending.storage)) {
+    workspaceHandoff = null;
+  }
+  return workspaceHandoff?.draft ?? null;
+}
+
+async function confirmWorkspaceHandoff(input: WorkspaceHandoffInput): Promise<WorkspaceHandoff | null> {
+  const account = browserSession;
+  const owner = mainWindow;
+  const connection = codeConnection();
+  const session = chatSession.signal;
+  const task = state.task;
+  if (!account || state.account.stage !== "connected" || !connection || !owner || owner.isDestroyed() ||
+      signingOut || closing || suspended || state.busy || pendingMutation || chatWriting || confirmingHandoff) return null;
+  if (input.target === "chat" && (!state.capabilities?.chatWrite || task?.id !== input.sourceTaskId ||
+      !task.entries.some((entry) => entry.role !== "event" && entry.text.replaceAll("\r\n", "\n").includes(input.excerpt.replaceAll("\r\n", "\n"))))) return null;
+
+  const text = input.excerpt.replaceAll("\r\n", "\n");
+  if (hasCredential(text, connection.key) || text.includes(account.accessToken) || (account.refreshToken && text.includes(account.refreshToken))) {
+    throw new Error("The excerpt contains a Tomverse credential.");
+  }
+  const excerpt = cleanText(text);
+  if (excerpt.length > MAX_HANDOFF_EXCERPT_CHARACTERS) throw new Error("Choose a shorter excerpt.");
+
+  confirmingHandoff = true;
+  try {
+    if (!projectRoot && input.target === "code") await chooseRoot();
+    const project = projectRoot;
+    const scope = currentHistoryScope();
+    if (!project || !scope || session.aborted || connection !== codeConnection() || owner !== mainWindow || owner.isDestroyed()) return null;
+    assertProjectRoot(project);
+    const target = input.target === "code" ? "Code" : "Chat";
+    const detail = [
+      `${input.target === "code" ? "Target project folder" : "Source project folder"} ${project.path}`,
+      excerpt,
+      `The selected text will be added to a ${target} draft. Sending the draft starts a new request and may use credits.`,
+      currentHandoff() ? "This replaces the previous draft excerpt." : "",
+    ].filter(Boolean).join("\n\n");
+    const { response } = await dialog.showMessageBox(owner, {
+      type: "question", title: `${target} draft`, message: `Add the selected text to a ${target} draft?`, detail,
+      buttons: ["Cancel", "Add to draft"], cancelId: 0, defaultId: 0, noLink: true,
+    });
+    if (response !== 1 || session.aborted || browserSession?.accountId !== account.accountId || owner !== mainWindow || owner.isDestroyed() ||
+        signingOut || closing || suspended || state.busy || pendingMutation || chatWriting ||
+        projectRoot !== project || codeConnection() !== connection || currentHistoryScope()?.home !== scope.home ||
+        (input.target === "chat" && (state.task !== task || !state.capabilities?.chatWrite))) return null;
+    assertProjectRoot(project);
+    const draft = { id: randomUUID(), target: input.target, excerpt, project: project.path };
+    workspaceHandoff = { draft, accountId: account.accountId, session, storage: scope.home };
+    broadcast();
+    return draft;
+  } finally { confirmingHandoff = false; }
+}
+
+function removeWorkspaceHandoff(id: string) {
+  if (workspaceHandoff?.draft.id !== id) return;
+  workspaceHandoff = null;
+  broadcast();
+}
+
+function withHandoffExcerpt(target: WorkspaceHandoff["target"], prompt: string, id?: string) {
+  if (!id) return prompt;
+  const handoff = currentHandoff();
+  if (handoff?.id !== id || handoff.target !== target || !projectRoot) throw new Error("Choose the excerpt again for this workspace.");
+  assertProjectRoot(projectRoot);
+  const source = target === "code" ? "Chat" : "Code";
+  const composed = [prompt, `Excerpt from ${source}\n${handoff.excerpt}`].filter(Boolean).join("\n\n");
+  if (composed.length > (target === "code" ? MAX_CODE_PROMPT_CHARACTERS : CHAT_MAX_MESSAGE_CHARACTERS)) {
+    throw new Error("Shorten the draft before including the excerpt.");
+  }
+  return composed;
 }
 
 function trusted(event: Electron.IpcMainInvokeEvent, window: BrowserWindow | null, url: string) {
@@ -695,6 +775,7 @@ function clearAccountWorkspace() {
   attachmentReceipts.clear();
   codeReferences.clear();
   chatSession.abort();
+  workspaceHandoff = null;
   chatSession = new AbortController();
   if (runId) {
     discardedRunId = runId;
@@ -938,9 +1019,12 @@ async function openAccountWeb(destination: AccountWebDestination) {
   return true;
 }
 
-async function sendChat(input: ChatTurnInput): Promise<ChatTurnResult> {
-  const attachments = resolveStagedAttachments(input.attachmentUploadIds);
+async function sendChat(request: ChatTurnInput): Promise<ChatTurnResult> {
+  const { handoffId, ...draft } = request;
+  if (handoffId && draft.conversationId) throw new Error("Use the excerpt in a new Chat draft.");
+  const attachments = resolveStagedAttachments(draft.attachmentUploadIds);
   return withChatAccount(async (api) => {
+    const input = { ...draft, prompt: withHandoffExcerpt("chat", draft.prompt, handoffId) };
     const window = mainWindow;
     const turn = new AbortController();
     chatTurn = turn;
@@ -965,6 +1049,7 @@ async function sendChat(input: ChatTurnInput): Promise<ChatTurnResult> {
         else id = await api.create(input, signal);
         publish({});
         sourceId = await api.saveQuestion(id, input, signal);
+        if (handoffId) removeWorkspaceHandoff(handoffId);
         for (const attachment of attachments) attachmentReceipts.delete(attachment.uploadId);
         publish({ savedPrompt: input.prompt });
         const saved = await api.conversation({ id }, true, signal);
@@ -1244,8 +1329,10 @@ function registerIpc() {
     trusted(event, mainWindow, shellUrl);
     return action(input);
   });
-  main("desktop:state", () => state);
+  main("desktop:state", () => ({ ...state, handoff: currentHandoff() }));
   main("desktop:choose-root", chooseRoot);
+  main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));
+  main("desktop:remove-handoff", (value) => removeWorkspaceHandoff(z.uuid().parse(value)));
   main("desktop:choose-code-references", (value) => chooseCodeReferences(codeReferenceKind.parse(value)));
   main("desktop:remove-code-reference", (value) => { codeReferences.delete(z.uuid().parse(value)); });
   main("desktop:new-task", () => {
@@ -1255,16 +1342,17 @@ function registerIpc() {
     broadcast();
   });
   main("desktop:start", (value) => {
-    const input = startInput.parse(value);
+    const { handoffId, ...draft } = startInput.parse(value);
     if (recoveryCheckPending()) throw new Error("Wait for the recovery check to finish.");
     const connection = codeConnection();
     const project = projectRoot;
     const scope = currentHistoryScope();
     if (!worker || !connection || !project || !scope || state.busy || pendingMutation || signingOut || linkAttempt || suspended || closing ||
-        state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
+        state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === draft.model)) {
       throw new Error("Choose an available project and Code connection first.");
     }
     assertProjectRoot(project);
+    const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
     const references = (input.referenceIds ?? []).map((referenceId) => {
       const reference = codeReferences.get(referenceId);
       if (!reference) throw new Error("Select the project references again.");
@@ -1278,6 +1366,7 @@ function registerIpc() {
     state.task = { id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
       changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
     send({ type: "start", runId: id, project, scope, protectedRoot: app.getPath("userData"), connection, input, references });
+    if (handoffId) removeWorkspaceHandoff(handoffId);
     codeReferences.clear();
     broadcast();
   });

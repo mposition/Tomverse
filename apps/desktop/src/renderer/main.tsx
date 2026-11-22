@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import "@tomverse/ui-tokens/tokens.css";
 import logo from "../../../../public/tomverse-logo.png";
-import { MAX_CODE_REFERENCES, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
+import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type StartInput, type Task, type WebDestination } from "../contract";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
@@ -18,6 +18,7 @@ import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace,
 import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
 import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
 import { useAttachmentDraft } from "./AttachmentDraft";
+import { HandoffDraft, useHandoffSelection } from "./WorkspaceHandoff";
 import { clearDesktopDrafts, readCodeDraft, writeDesktopDraft } from "./draft-store";
 import "./styles.css";
 
@@ -60,7 +61,8 @@ function TaskConversation({ task }: { task: Task }) {
       {task.entries.map((entry, index) => <li className={`entry entry--${entry.role}`} key={index}>
         {entry.role === "event"
           ? <EventEntry text={entry.text} />
-          : entry.role === "assistant" ? <AnswerMessage text={entry.text} /> : <div>{entry.text}
+          : entry.role === "assistant" ? <div data-handoff-content="code"><AnswerMessage text={entry.text} /></div> : <div>
+            <div data-handoff-content="code">{entry.text}</div>
             {index === 0 && !!task.references?.length && <ul className="saved-attachments" aria-label="Attached project references">
               {task.references.map((reference) => <li key={reference.path}><CodeReferenceLabel reference={reference} /></li>)}
             </ul>}
@@ -101,6 +103,7 @@ function Desktop() {
   const [effort, setEffort] = useState<StartInput["effort"]>("default");
   const [modelId, setModelId] = useState("");
   const [notice, setNotice] = useState("");
+  const [handoffNotice, setHandoffNotice] = useState("");
   const [requesting, setRequesting] = useState(false);
   const [historyDraft, setHistoryDraft] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
@@ -129,7 +132,10 @@ function Desktop() {
         setCodeReferences([]);
       }
       setSnapshot(state);
-      if (state.account.stage !== "connected") setReviewReference("");
+      if (state.account.stage !== "connected") {
+        setReviewReference("");
+        setHandoffNotice("");
+      }
     }
     const unsubscribe = window.desktop.subscribe((state) => {
       gotEvent = true;
@@ -169,7 +175,7 @@ function Desktop() {
     }
   }, [codeDraft, snapshot?.draftNamespace]);
 
-  const select = (next: Surface) => { setSurface(next); setImagesOpen(false); setNotice(""); };
+  const select = (next: Surface) => { setSurface(next); setImagesOpen(false); setNotice(""); setHandoffNotice(""); };
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
   const models = snapshot?.models ?? [];
@@ -188,6 +194,11 @@ function Desktop() {
   const imageCapability = snapshot?.capabilities?.images ?? null;
   const nativeImages = imagesOpen && !!imageCapability && (nativeChat || nativeReview);
   const images = useImageWorkspace(nativeImages);
+  const handoff = snapshot?.handoff;
+  const codeHandoff = handoff?.target === "code" ? handoff : undefined;
+  const handoffSource = account?.stage === "connected" && !nativeImages && (snapshot?.localFixture || snapshot?.codeKey.stage === "connected")
+    ? nativeChat && chat.conversation ? "chat" : surface === "code" && snapshot?.capabilities?.chatWrite && task?.id ? "code" : null : null;
+  const selectedExcerpt = useHandoffSelection(handoffSource, handoffSource === "chat" ? chat.conversation?.id : task?.id);
   function openReviewReference(reference: string) {
     select("chat");
     if (chat.draft.trim() || chat.newDraft().trim() || chatAttachments.files.length) setReviewReference(reference);
@@ -198,6 +209,30 @@ function Desktop() {
   async function act(action: () => Promise<unknown>) {
     setNotice("");
     try { await action(); } catch { setNotice("The desktop host could not complete that action."); }
+  }
+
+  async function handoffSelection() {
+    if (!selectedExcerpt || !handoffSource || busy || chat.sending || chat.writing) return;
+    if (selectedExcerpt.length > MAX_HANDOFF_EXCERPT_CHARACTERS) {
+      setHandoffNotice(`Select up to ${MAX_HANDOFF_EXCERPT_CHARACTERS.toLocaleString("en-US")} characters.`);
+      return;
+    }
+    setRequesting(true);
+    setHandoffNotice("");
+    try {
+      const result = handoffSource === "chat"
+        ? await window.desktop.confirmHandoff({ target: "code", excerpt: selectedExcerpt })
+        : task?.id ? await window.desktop.confirmHandoff({ target: "chat", excerpt: selectedExcerpt, sourceTaskId: task.id }) : null;
+      if (!result) return;
+      if (result.target === "chat") await chat.open(null);
+      else {
+        await window.desktop.newTask();
+        setHistoryDraft(false);
+      }
+      select(result.target);
+    } catch {
+      setHandoffNotice("The selection could not be added to this draft.");
+    } finally { setRequesting(false); }
   }
 
   function changeDraft(value: string) {
@@ -242,11 +277,12 @@ function Desktop() {
 
   async function send(event: FormEvent) {
     event.preventDefault();
-    if (!online || !prompt.trim() || !snapshot?.root || !selectedModel || busy) return;
+    if (!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || !selectedModel || busy) return;
     setRequesting(true);
     nearBottom.current = true;
     await act(async () => {
-      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort, saveHistory, referenceIds: codeReferences.map(({ id }) => id) });
+      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort, saveHistory, handoffId: codeHandoff?.id,
+        referenceIds: codeReferences.map(({ id }) => id) });
       changeDraft("");
       setSaveHistory(true);
       setCodeReferences([]);
@@ -336,6 +372,10 @@ function Desktop() {
           : nativeReview ? (review.selected ? chatTitle(review.selected) : "New review")
             : surface === "code" ? task?.title || "New Code task" : names[surface]}</strong>
         <div className="header-tools">
+          {selectedExcerpt && handoffSource && <button className="soft" type="button" disabled={busy || chat.sending || chat.writing}
+            onMouseDown={(event) => event.preventDefault()} onClick={() => void handoffSelection()}>
+            {handoffSource === "chat" ? "Use selection in Code" : "Use selection in Chat"}
+          </button>}
           {surface === "code" && snapshot?.project && <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{snapshot.project}</span>}
           {surface === "code" && task?.id && task.savedLocally && snapshot?.history.some((row) => row.id === task.id) &&
             <details className="chat-conversation-actions">
@@ -355,6 +395,7 @@ function Desktop() {
             : <button className="icon" type="button" aria-label="Desktop settings" onClick={() => select("settings")}><Ellipsis size={18} /></button>}
         </div>
       </header>
+      {handoffNotice && <p className="offline-notice" role="alert">{handoffNotice}</p>}
       {!online && (surface === "code" || nativeChat || nativeReview) && <p className="offline-notice" role="status">
         You’re offline. You can keep editing this draft.
       </p>}
@@ -381,8 +422,9 @@ function Desktop() {
           {notice && <p className="notice" role="alert">{notice}</p>}
           {historyDraft && !busy && <p className="notice">A new request starts a separate task.</p>}
           <form className="composer" onSubmit={send} aria-label="Code composer">
+            {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} />}
             <textarea ref={composer} aria-label="Code request" placeholder={task ? "Add a request…" : "What do you want to build or fix?"} value={prompt}
-              onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={24_000}
+              onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                   event.preventDefault(); event.currentTarget.form?.requestSubmit();
@@ -441,7 +483,7 @@ function Desktop() {
                     <small>This model uses its default effort for this selection.</small>}
                 </div>
               </details>
-              <button className="send" type="submit" aria-label="Send Code request" disabled={!online || !prompt.trim() || !snapshot?.root || !selectedModel || busy}><ArrowUp size={19} /></button>
+              <button className="send" type="submit" aria-label="Send Code request" disabled={!online || (!prompt.trim() && !codeHandoff) || !snapshot?.root || !selectedModel || busy}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label="Stop Code task" onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
             </div>
           </form>
@@ -458,7 +500,8 @@ function Desktop() {
           <button className="soft" type="button" onClick={() => setReviewReference("")}>Cancel</button>
         </div>}<ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
         autoOffered={snapshot?.capabilities?.autoSelection === true} chatImport={snapshot?.capabilities?.chatImport === true}
-        starters={snapshot?.capabilities?.chatStarters} attachments={chatAttachments} online={online} /></> : nativeReview ? <ReviewWorkspace history={review}
+        starters={snapshot?.capabilities?.chatStarters} attachments={chatAttachments} online={online}
+        handoff={handoff?.target === "chat" ? handoff : undefined} /></> : nativeReview ? <ReviewWorkspace history={review}
           capability={snapshot?.capabilities?.review ?? null} run={reviewRun}
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
           attachments={reviewAttachments} online={online}

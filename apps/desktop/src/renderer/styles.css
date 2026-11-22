@@ -100,6 +100,10 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 .review-picker fieldset input { margin: 2px 2px 0 0; }
 .review-reference { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 20px; background: var(--surface); }
 .review-reference p { flex: 1; }
+.handoff-draft { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 12px; }
+.handoff-draft details { flex: 1; min-width: 190px; }
+.handoff-draft summary, .handoff-draft small { padding-block: 6px; }
+.handoff-draft pre { max-height: 112px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 3px 0 0; }
 .attachment-draft, .saved-attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0; list-style: none; }
 .attachment-draft li, .saved-attachments li { display: flex; gap: 6px; align-items: center; min-width: 0; max-width: 100%;
   background: var(--raised); border: 1px solid var(--line); padding: 4px 8px; border-radius: 8px; font-size: 12px; }

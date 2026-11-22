@@ -21,7 +21,8 @@ export const chatTurnInput = z.object({
   selectionMode: z.enum(["auto", "manual"]),
   effort: chatEffort,
   attachmentUploadIds,
-}).strict().refine((input) => input.prompt.length > 0 || Boolean(input.attachmentUploadIds?.length));
+  handoffId: z.uuid().optional(),
+}).strict().refine((input) => input.prompt.length > 0 || Boolean(input.attachmentUploadIds?.length || input.handoffId));
 export const reviewCapability = z.object({
   easy: z.boolean(), modelLimit: z.number().int().positive(), plan: z.enum(["Free", "Pro", "Max"]),
 });

@@ -9,7 +9,9 @@ import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
 import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
 import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
 import { GeneratedFiles } from "./GeneratedFiles";
+import { HandoffDraft } from "./WorkspaceHandoff";
 import { readDesktopDraft, writeDesktopDraft } from "./draft-store";
+import type { WorkspaceHandoff } from "../contract";
 import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress, DesktopTextProduct,
 } from "../chat-contract";
@@ -231,7 +233,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
   }
 
   async function send(input: Omit<ChatTurnInput, "requestId" | "conversationId" | "prompt">) {
-    if (writing || sendingId.current || (!draft.trim() && !input.attachmentUploadIds?.length) || (selected && !conversation)) return false;
+    if (writing || sendingId.current || (!draft.trim() && !input.attachmentUploadIds?.length && !input.handoffId) || (selected && !conversation)) return false;
     const requestId = crypto.randomUUID();
     const previous = conversation;
     sendingId.current = requestId;
@@ -422,16 +424,18 @@ function ImportedSource({ id }: { id: string }) {
   </section>;
 }
 
-export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments, online }: {
+export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments, online, handoff }: {
   chat: History; chatWrite: boolean; autoOffered: boolean; chatImport: boolean; starters?: ChatStarter[];
   attachments: DesktopAttachmentDraft;
   online: boolean;
+  handoff?: WorkspaceHandoff;
 }) {
   const [models, setModels] = useState<ChatModel[]>([]);
   const [modelError, setModelError] = useState(false);
   const [picker, setPicker] = useState<{ id: string; mode: "auto" | "manual"; conversation?: string }>();
   const [effort, setEffort] = useState<ChatTurnInput["effort"]>("default");
   const activeId = chat.selected?.id;
+  const draftExcerpt = activeId ? undefined : handoff;
   const availableAuto = chat.conversation?.autoSelection.offered ?? (!activeId && autoOffered);
   const currentPicker = picker?.conversation === activeId ? picker : undefined;
   const selectedModel = models.find(({ id }) => id === (currentPicker?.id ?? chat.conversation?.selectedModels[0]))
@@ -457,10 +461,11 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!online || !selectedModel || (!chat.draft.trim() && !attachments.files.length) || chat.sending) return;
+    if (!online || !selectedModel || (!chat.draft.trim() && !attachments.files.length && !draftExcerpt) || chat.sending) return;
     const attachmentUploadIds = await attachments.prepare();
     if (!attachmentUploadIds) return;
-    const saved = await chat.send({ modelId: selectedModel.id, selectionMode: mode, effort: effortEnabled ? effort : "default", attachmentUploadIds });
+    const saved = await chat.send({ modelId: selectedModel.id, selectionMode: mode, effort: effortEnabled ? effort : "default", attachmentUploadIds,
+      handoffId: draftExcerpt?.id });
     if (saved) attachments.clear();
   }
 
@@ -507,7 +512,8 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
             const review = message.role === "assistant" && message.status === "normal"
               ? reviewSeedFromChat(currentMessages, message.id, "Earlier questions") : null;
             return <li className={`entry entry--${message.role}`} key={message.id}>
-              {message.role === "user" ? <>{message.content}<SavedAttachments message={message} /></> : <ChatMarkdown content={message.content} />}
+              <div data-handoff-content="chat">{message.role === "user" ? message.content : <ChatMarkdown content={message.content} />}</div>
+              {message.role === "user" && <SavedAttachments message={message} />}
               <GeneratedFiles artifacts={message.artifacts} />
               {message.searchMetadata?.reasoningEffort && <small className="chat-effort">
                 {message.searchMetadata.reasoningEffort.applied && `Reasoning effort · ${effortLabels[message.searchMetadata.reasoningEffort.applied]}`}
@@ -534,6 +540,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
     {showComposer && <div className="composer-slot chat-composer-slot">
       {modelError && <p className="notice" role="alert">The Chat model catalog is unavailable.</p>}
       <form className="composer chat-composer" onSubmit={submit} aria-label="Chat composer">
+        {draftExcerpt && <HandoffDraft handoff={draftExcerpt} busy={chat.sending} />}
         <AttachmentDraftStatus draft={attachments} busy={chat.sending} />
         <textarea ref={composer} aria-label="Chat message" value={chat.draft} disabled={chat.sending || attachments.uploading}
           onPaste={attachments.onPaste}
@@ -574,7 +581,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
           {chat.sending
             ? <button className="send stop" type="button" aria-label="Stop Chat response" onClick={() => void window.desktop.stopChat()}><Square size={17} /></button>
             : <button className="send" type="submit" aria-label="Send Chat message"
-              disabled={!online || !selectedModel || (!chat.draft.trim() && !attachments.files.length) || chat.writing || attachments.uploading}><ArrowUp size={18} /></button>}
+              disabled={!online || !selectedModel || (!chat.draft.trim() && !attachments.files.length && !draftExcerpt) || chat.writing || attachments.uploading}><ArrowUp size={18} /></button>}
         </div>
       </form>
     </div>}

@@ -8,18 +8,26 @@ import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contra
 import type { WorkspaceReference } from "../../tomverse-cli/src/runtime";
 
 export const MAX_CODE_REFERENCES = 10;
+export const MAX_CODE_PROMPT_CHARACTERS = 24_000;
+export const MAX_HANDOFF_EXCERPT_CHARACTERS = 2_400;
 export const codeReferenceKind = z.enum(["file", "folder"]);
 export const codeReferencePath = z.string().min(1).max(2048);
 export const startInput = z.object({
-  prompt: z.string().trim().min(1).max(24_000),
+  prompt: z.string().trim().max(MAX_CODE_PROMPT_CHARACTERS),
   mode: z.enum(["ask", "agent", "plan"]),
   model: z.string().min(1).max(240),
   effort: z.enum(["default", "low", "high"]),
   saveHistory: z.boolean().optional(),
+  handoffId: z.uuid().optional(),
   referenceIds: z.array(z.uuid()).max(MAX_CODE_REFERENCES).refine((items) => new Set(items).size === items.length).optional(),
-}).strict();
+}).strict().refine((input) => input.prompt.length > 0 || Boolean(input.handoffId));
 
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
+const handoffExcerpt = z.string().trim().min(1).max(MAX_HANDOFF_EXCERPT_CHARACTERS);
+export const workspaceHandoffInput = z.discriminatedUnion("target", [
+  z.object({ target: z.literal("code"), excerpt: handoffExcerpt }).strict(),
+  z.object({ target: z.literal("chat"), excerpt: handoffExcerpt, sourceTaskId: sessionId }).strict(),
+]);
 export const decisions = z.object({
   id: z.uuid(),
   action: z.enum(["once", "run", "deny"]),
@@ -28,6 +36,8 @@ export const webDestination = z.enum(["chat", "review", "plugins", "settings", "
 export const accountWebDestination = z.enum(["billing", "export", "delete"]);
 
 export type StartInput = z.infer<typeof startInput>;
+export type WorkspaceHandoffInput = z.infer<typeof workspaceHandoffInput>;
+export type WorkspaceHandoff = { id: string; target: WorkspaceHandoffInput["target"]; excerpt: string; project: string };
 export type Decision = z.infer<typeof decisions>;
 export type WebDestination = z.infer<typeof webDestination>;
 export type AccountWebDestination = z.infer<typeof accountWebDestination>;
@@ -91,6 +101,7 @@ export type Snapshot = {
   root: string | null;
   project: string | null;
   draftNamespace: string | null;
+  handoff: WorkspaceHandoff | null;
   models: Model[];
   task: Task | null;
   history: TaskSummary[];
@@ -124,6 +135,8 @@ export type DesktopApi = {
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;
   removeCodeReference(id: string): Promise<void>;
   newTask(): Promise<void>;
+  confirmHandoff(input: WorkspaceHandoffInput): Promise<WorkspaceHandoff | null>;
+  removeHandoff(id: string): Promise<void>;
   start(input: StartInput): Promise<void>;
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;

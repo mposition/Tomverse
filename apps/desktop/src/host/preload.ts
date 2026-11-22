@@ -20,6 +20,8 @@ if (trustedWindow) {
     chooseCodeReferences: (kind: Parameters<DesktopApi["chooseCodeReferences"]>[0]) => ipcRenderer.invoke("desktop:choose-code-references", kind),
     removeCodeReference: (id: string) => ipcRenderer.invoke("desktop:remove-code-reference", id),
     newTask: () => ipcRenderer.invoke("desktop:new-task"),
+    confirmHandoff: (input: Parameters<DesktopApi["confirmHandoff"]>[0]) => ipcRenderer.invoke("desktop:confirm-handoff", input),
+    removeHandoff: (id: string) => ipcRenderer.invoke("desktop:remove-handoff", id),
     start: (input: Parameters<DesktopApi["start"]>[0]) => ipcRenderer.invoke("desktop:start", input),
     stop: () => ipcRenderer.invoke("desktop:stop"),
     openHistory: (id: string) => ipcRenderer.invoke("desktop:history", id),
