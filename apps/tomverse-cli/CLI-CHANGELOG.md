@@ -2,6 +2,8 @@
 
 ## Desktop host integration
 
+- The Desktop host can enable the public `update_task_plan` tool in the existing request loop. Optional per-task journal metadata saves ordered items and tool evidence, with the execution model taken from the existing generation record. Older journals and hosts without this tool remain supported.
+
 - The headless runtime exports the existing `renderChange` formatter for the Desktop's explicit recorded-diff viewer.
 - The Desktop host opts into request transmission metadata: message and tool counts, presence of project instructions, and bounded redacted file paths from actual file-read payloads. Optional generation metadata preserves compatibility with previous journal records. The terminal CLI, VS Code host, and existing runtime events keep their current contracts. Electron is a Desktop workspace dependency.
 - Desktop and VS Code share the existing unconfirmed process-tree check to preserve the meaning of a recorded exit.

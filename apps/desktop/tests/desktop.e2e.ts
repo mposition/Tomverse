@@ -446,7 +446,7 @@ setTimeout(() => process.exit(0), 35000).unref();
     await send.click();
     await expect.poll(() => gateway.completions.some((request) => JSON.stringify(request.body).includes("Cancel this request"))).toBe(true);
     const running = await page.evaluate(() => window.desktop.state());
-    assert.equal(running.busy, true, JSON.stringify({ status: running.task?.status, entries: running.task?.entries.map(({ role, text }) => ({ role, text })) }));
+    assert.equal(running.busy, true, JSON.stringify({ status: running.task?.status, entries: running.task?.entries }));
     await page.getByRole("button", { name: "Stop Code task" }).click();
     await expect(page.getByRole("button", { name: "Stop Code task" })).toHaveCount(0);
     const namespace = (await readdir(join(profile, "code")))[0]!;

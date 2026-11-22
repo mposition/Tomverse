@@ -171,6 +171,7 @@ export type SessionState = {
         effort?: import("./effort.js").Effort;
         prompt: string;
         references?: import("./workspace.js").WorkspaceReference[];
+        plan?: import("./task-plan.js").TaskPlan;
         startedAt: string;
         endedAt?: string;
         status?: SessionStatus;

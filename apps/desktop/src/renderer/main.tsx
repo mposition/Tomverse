@@ -19,7 +19,7 @@ import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
-  type StartInput, type Task, type WebDestination } from "../contract";
+  type Model, type StartInput, type Task, type WebDestination } from "../contract";
 import { codeExecutionMode, codeRouteFor, type CliProvider } from "../code-execution";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
@@ -27,6 +27,7 @@ import { EventEntry, EventLogExport } from "./EventLog";
 import { BlockedPanel } from "./BlockedPanel";
 import { TransmissionPanel } from "./TransmissionPanel";
 import { VerificationPanel } from "./VerificationPanel";
+import { TaskList } from "./TaskList";
 import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
 import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
 import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
@@ -87,13 +88,14 @@ function CodeReferenceLabel({ reference, copy }: { reference: NonNullable<Task["
   return <><Icon size={14} aria-hidden="true" /><span title={reference.path}>{path}</span></>;
 }
 
-function TaskConversation({ task, language }: { task: Task; language: Language }) {
+function TaskConversation({ task, models, language }: { task: Task; models: Model[]; language: Language }) {
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
   return <>
     <ol className="thread" aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => <li className={`entry entry--${entry.role}`} key={index}>
-        {entry.role === "event"
+        {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} models={models} language={language} />
+          : entry.role === "event"
           ? <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
           : entry.role === "assistant" ? <div data-handoff-content="code"><AnswerMessage text={entry.text} language={language} /></div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
@@ -502,7 +504,7 @@ function Desktop() {
           nearBottom.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 48;
         }}>
           <div className="content">
-            {task ? <TaskConversation task={task} language={language} /> : <section className="welcome">
+            {task ? <TaskConversation task={task} models={models} language={language} /> : <section className="welcome">
               <h2>{copy.build}</h2>
               <div className="project-picker"><button type="button" className="soft" title={snapshot?.root ?? undefined} disabled={busy}
                 onClick={(event) => void openCodeProject(event.currentTarget)}>

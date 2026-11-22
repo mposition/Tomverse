@@ -22,7 +22,7 @@ import {
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalReferences, journalStatus, journalTransmission } from "./journal-view";
+import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPlan, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
@@ -420,7 +420,7 @@ async function confirmWorkspaceHandoff(input: WorkspaceHandoffInput): Promise<Wo
   if (!account || state.account.stage !== "connected" || !connection || !owner || owner.isDestroyed() ||
       signingOut || closing || suspended || state.busy || pendingMutation || chatWriting || confirmingHandoff) return null;
   if (input.target === "chat" && (!state.capabilities?.chatWrite || task?.id !== input.sourceTaskId ||
-      !task.entries.some((entry) => entry.role !== "event" && entry.text.replaceAll("\r\n", "\n").includes(input.excerpt.replaceAll("\r\n", "\n"))))) return null;
+      !task.entries.some((entry) => (entry.role === "user" || entry.role === "assistant") && entry.text.replaceAll("\r\n", "\n").includes(input.excerpt.replaceAll("\r\n", "\n"))))) return null;
 
   const text = input.excerpt.replaceAll("\r\n", "\n");
   if (hasCredential(text, connection.key) || text.includes(account.accessToken) || (account.refreshToken && text.includes(account.refreshToken))) {
@@ -809,7 +809,7 @@ function loadHistory(id: string) {
   discardTransientTask(state.task);
   state.task = {
     id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task", key),
-    status, entries, model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: status === "unknown", savedLocally: true,
+    status, entries, plan: journalPlan(saved, key), model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: status === "unknown", savedLocally: true,
     execution: tomverseApiExecution,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
     transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),

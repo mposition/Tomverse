@@ -10,7 +10,7 @@ import { SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
 import { codeRouteFor } from "../code-execution";
-import { cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalStatus, journalTransmission } from "./journal-view";
+import { cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPlan, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
@@ -135,6 +135,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       info: (text) => { addEvent(text); publish(); },
       stream: (text) => {
         const last = task.entries.at(-1);
+        if (text === "\n" && last?.role !== "assistant") return;
         if (!partial || last?.role !== "assistant") {
           if (partial && last?.role !== "assistant") partial = "";
           task.entries.push({ role: "assistant", text: "" });
@@ -142,7 +143,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
         }
         partial = (partial + text).slice(0, 24_000);
         const response = task.entries.at(-1);
-        if (response) response.text = clean(partial);
+        if (response?.role === "assistant") response.text = clean(partial);
         streamTimer ??= setTimeout(updateStream, 48);
       },
       event: (event) => {
@@ -158,7 +159,12 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
           task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
           publish();
         }
-        if (event.type === "tool_result" && typeof event.tool === "string") {
+        if (event.type === "task_plan" && journal) {
+          task.plan = journalPlan(journal.state, command.connection.key);
+          if (task.plan && !task.entries.some((entry) => entry.role === "plan")) task.entries.push({ role: "plan" });
+          publish();
+        }
+        if (event.type === "tool_result" && typeof event.tool === "string" && event.tool !== "update_task_plan") {
           const state = journal?.state;
           addEvent(`${event.tool} · ${typeof event.status === "string" ? event.status : "returned"}`);
           if (state) {
@@ -173,6 +179,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [],
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
       assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
+      taskPlan: command.input.mode === "ask" ? undefined : command.input.mode,
       prompter: {
         confirm: async () => false,
         approve: async (view) => {
@@ -238,6 +245,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       task.checks = journalChecks(journal.state);
       task.transmission = journalTransmission(journal.state, command.connection.key);
       task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
+      task.plan = journalPlan(journal.state, command.connection.key);
       task.canCheckRecovery = task.status === "unknown" || undefined;
       if (!journal.persisted) transient = { journal, scopeHome: command.scope.home };
       journal.release();

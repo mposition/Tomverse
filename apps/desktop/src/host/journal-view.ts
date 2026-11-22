@@ -1,8 +1,9 @@
 import { codeReferenceKind, codeReferencePath, MAX_CODE_REFERENCES, type Change, type CommandInspection, type Entry, type RunStatus,
-  type Transmission, type Verification } from "../contract";
+  type CodeTaskPlan, type Transmission, type Verification } from "../contract";
 import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { isEffort } from "../../../tomverse-cli/src/effort.js";
 import { reportedGenerationModel } from "../../../tomverse-cli/src/transmission.js";
+import { canComplete, taskPlanSchema } from "../../../tomverse-cli/src/task-plan.js";
 
 const credentialPattern = /tvk_[A-Za-z0-9_-]{12,}/;
 
@@ -16,15 +17,40 @@ export function cleanText(text: string, key?: string) {
 }
 
 export function journalEntries(state: SessionState, key?: string): Entry[] {
-  return state.messages.slice(-80).flatMap((message) => {
+  const plan = taskPlanSchema.safeParse(state.tasks.at(-1)?.plan);
+  const entries = state.messages.slice(-80).flatMap((message): Entry[] => {
     if (message.role !== "user" && message.role !== "assistant") return [];
     const text = message.role === "user" && state.tasks.length === 1 && Array.isArray(state.tasks[0]?.references) && state.tasks[0].references.length
       ? state.tasks[0].prompt : typeof message.content === "string"
       ? message.content
       : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
-    if (!text) return [];
-    return [{ role: message.role, text: cleanText(text.slice(0, 24_000), key) }];
+    const visible: Entry[] = text ? [{ role: message.role, text: cleanText(text.slice(0, 24_000), key) }] : [];
+    if (plan.success && message.role === "assistant" && Array.isArray(message.content) && message.content.some((part) =>
+      part.type === "tool-call" && part.toolName === "update_task_plan" && part.toolCallId === plan.data.firstCallId)) visible.push({ role: "plan" });
+    return visible;
   });
+  if (plan.success && !entries.some((entry) => entry.role === "plan")) {
+    const introduction = entries.findIndex((entry) => entry.role === "assistant");
+    entries.splice(introduction < 0 ? entries.length : introduction + 1, 0, { role: "plan" });
+  }
+  return entries;
+}
+
+export function journalPlan(state: SessionState, key?: string): CodeTaskPlan | undefined {
+  const plan = taskPlanSchema.safeParse(state.tasks.at(-1)?.plan);
+  if (!plan.success) return undefined;
+  const generations = new Map(state.generations.map((generation) => [generation.seq, generation]));
+  return { activeId: plan.data.activeId, items: plan.data.items.map((item) => ({
+    id: item.id, title: cleanText(item.title, key), complete: item.complete && !item.cancelled && canComplete(item.evidence),
+    cancelled: item.cancelled, evidence: item.evidence.map(({ tool, state, assignment }) => {
+      const generation = assignment && generations.get(assignment.requestSeq);
+      const actual = generation && reportedGenerationModel(generation);
+      return { tool, state,
+        ...(assignment ? { assignment: { ...assignment, model: cleanText(assignment.model, key) } } : {}),
+        ...(actual && actual !== "smart-adaptive" && actual !== assignment?.model ? { actualModel: cleanText(actual.slice(0, 160), key) } : {}),
+      };
+    }),
+  })) };
 }
 
 export function journalReferences(state: SessionState, key?: string) {

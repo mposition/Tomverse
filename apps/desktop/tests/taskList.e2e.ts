@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { _electron as electron, expect } from "@playwright/test";
+import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+
+const electronPath: string = createRequire(import.meta.url)("electron");
+const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
+
+test("Code adds a live task list with confirmed models, verified completion and history", { timeout: 60_000 }, async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), "tomverse-desktop-task-list-"));
+  const root = join(tmp, "project");
+  const profile = join(tmp, "profile");
+  await Promise.all([mkdir(root), mkdir(profile)]);
+  await writeFile(join(profile, "language.txt"), "en");
+  await writeFile(join(root, "marker.txt"), "Search behavior fixture");
+  await writeFile(join(root, "fail.mjs"), "process.exitCode = 7;\n");
+  const rows = [
+    { id: "inspect", title: "Inspect search requests" },
+    { id: "verify", title: "Run the regression check" },
+    { id: "follow-up", title: "Review keyboard behavior" },
+  ];
+  const update = (revision: number, items: typeof rows, activeId: string | null, completeId?: string) => ({
+    toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId } }],
+  });
+  let runStep = 0;
+  const gateway = await new FakeGateway({
+    routedModel: "fake-small",
+    models: DEFAULT_MODELS.map((model) => ({ ...model, tomverse: { ...model.tomverse, context_window_tokens: 200_000 } })),
+    script(body) {
+      const prompt = body.messages.find((item: { role: string }) => item.role === "user")?.content ?? "";
+      const tools = body.messages.filter((item: { role: string }) => item.role === "tool");
+      if (JSON.stringify(prompt).includes("Stop planned work")) return tools.length ? { fault: "hang" } : update(0, rows, "inspect");
+      if (JSON.stringify(prompt).includes("Plan a read-only change")) {
+        assert.ok(!body.tools?.some((entry: { function?: { name?: string } }) => ["apply_patch", "run_command"].includes(entry.function?.name ?? "")));
+        return tools.length ? { text: "Here is the proposed work." } : update(0, rows, null);
+      }
+      switch (runStep++) {
+        case 0: return { text: "I will confirm search behavior first.", ...update(0, rows.slice(0, 2), "inspect") };
+        case 1: return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
+        case 2: return update(1, rows, "verify", "inspect");
+        case 3: return { toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "fail.mjs"] } }] };
+        case 4: return update(2, rows, null, "verify");
+        case 5: return update(1, [{ ...rows[0]!, title: "Stale replacement" }, ...rows.slice(1)], null);
+        default: return { text: "The regression check needs attention." };
+      }
+    },
+  }).start();
+  context.after(() => gateway.stop());
+  const descriptor = join(tmp, "fixture.json");
+  await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY }));
+  const application = await electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+  const page = await application.firstWindow();
+  try {
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    const send = async (prompt: string) => {
+      await page.getByRole("textbox", { name: "Code request" }).fill(prompt);
+      await page.getByRole("button", { name: "Send Code request" }).click();
+    };
+    await page.getByLabel("Model and reasoning effort").click();
+    await page.getByLabel("Model", { exact: true }).selectOption("smart-adaptive");
+    await page.getByLabel("Model and reasoning effort").click();
+    const approvalWindow = application.waitForEvent("window", { predicate: (candidate) => candidate !== page, timeout: 10000 });
+    void approvalWindow.catch(() => undefined);
+    await send("Verify the search task list");
+    const list = page.locator(".code-task-list");
+    await expect(list.getByText("Task List", { exact: true })).toBeVisible();
+    await expect(list.getByText("1/3 complete")).toBeVisible();
+    await expect(list.getByText("Waiting for approval", { exact: true })).toBeVisible();
+    const approval = await approvalWindow;
+    try {
+      await approval.getByRole("button", { name: "Allow once", exact: true }).click();
+    } catch (error) {
+      if (!approval.isClosed()) throw error;
+    }
+    await expect(page.getByText("The regression check needs attention.")).toBeVisible();
+    await expect(list.getByText("1/3 complete")).toBeVisible();
+    await expect(list.getByText("Completion unverified", { exact: true })).toBeVisible();
+    await expect(list.getByText("Awaiting assignment", { exact: true })).toBeVisible();
+    await expect(list.getByText("Stale replacement")).toHaveCount(0);
+    const state = await page.evaluate(() => window.desktop.state());
+    const transcript = JSON.stringify(gateway.completions.at(-1)?.body.messages);
+    assert.match(transcript, /plan revision changed/i);
+    assert.match(transcript, /completion requires successful recorded work/i);
+    assert.deepEqual(state.task?.plan?.items.map((row) => [row.id, row.complete, row.evidence.at(-1)?.assignment?.model]), [
+      ["inspect", true, "fake-small"], ["verify", false, "fake-small"], ["follow-up", false, undefined],
+    ]);
+    assert.equal(state.task?.plan?.items[1]?.evidence.at(-1)?.state, "failed");
+    assert.equal(gateway.completions[0]?.body.model, "smart-adaptive");
+    assert.ok(gateway.completions.slice(1).every((record) => record.body.model === "fake-small"));
+    await list.getByText("Task List", { exact: true }).click();
+    await expect(list.getByText("Inspect search requests", { exact: true })).toBeHidden();
+    await list.getByText("Task List", { exact: true }).click();
+    await expect(list.getByText("Inspect search requests", { exact: true })).toBeVisible();
+    const hasIcons = (theme: "dark" | "light", naturalSize: number) =>
+      list.locator(`img.${theme}-icon`).evaluateAll((icons, expected) =>
+        icons.length === 3 && icons.every((icon) => icon instanceof HTMLImageElement && icon.naturalWidth === expected &&
+          Math.round(icon.getBoundingClientRect().width) === 14 && Math.round(icon.getBoundingClientRect().height) === 14), naturalSize);
+    await expect.poll(() => hasIcons("dark", 24)).toBe(true);
+    const artifact = process.env.TOMVERSE_CODE_TASK_LIST_QA;
+    if (artifact) await list.screenshot({ path: join(artifact, "task-list-dark.png") });
+    await page.getByRole("button", { name: "Use light theme" }).click();
+    await expect.poll(() => hasIcons("light", 14)).toBe(true);
+    if (artifact) await list.screenshot({ path: join(artifact, "task-list-light.png") });
+    const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    await page.setViewportSize({ width: 420, height: 760 });
+    await expect.poll(() => list.locator(".code-task-list-row").first().evaluate((row) =>
+      row.querySelector(".code-task-list-model")!.getBoundingClientRect().top >= row.querySelector(".code-task-list-title")!.getBoundingClientRect().bottom - 1,
+    )).toBe(true);
+    if (artifact) await list.screenshot({ path: join(artifact, "task-list-compact.png") });
+    await page.setViewportSize(viewport);
+    await page.getByRole("button", { name: "Show history", exact: true }).click();
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await page.getByRole("button", { name: "Verify the search task list", exact: true }).click();
+    await expect(list.getByText("1/3 complete")).toBeVisible();
+    await expect(list.getByText("Completion unverified", { exact: true })).toBeVisible();
+    assert.deepEqual((await page.evaluate(() => window.desktop.state())).task?.plan, state.task?.plan);
+
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await page.getByLabel("Code mode").selectOption("plan");
+    await send("Plan a read-only change");
+    await expect(page.getByText("Here is the proposed work.")).toBeVisible();
+    await expect(list.getByText("0/3 complete")).toBeVisible();
+
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await page.getByLabel("Code mode").selectOption("agent");
+    await send("Stop planned work");
+    await expect(list.getByText("0/3 complete")).toBeVisible();
+    await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
+    await expect(list.locator('[data-status="cancelled"]')).toHaveCount(3);
+  } catch (error) {
+    const artifact = process.env.TOMVERSE_CODE_TASK_LIST_QA;
+    if (artifact) {
+      const state = await page.evaluate(() => window.desktop.state());
+      await writeFile(join(artifact, "task-list-failure.json"), JSON.stringify({ task: state.task,
+        messages: gateway.completions.map(({ body }) => body.messages) }, null, 2));
+    }
+    throw error;
+  } finally {
+    await application.close();
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});

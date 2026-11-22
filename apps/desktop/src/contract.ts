@@ -6,6 +6,7 @@ import type {
 import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, ImageHistory, ImageRequest } from "./images-contract";
 import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contract";
 import type { WorkspaceReference } from "../../tomverse-cli/src/runtime";
+import type { TaskPlan, TaskPlanEvidence } from "../../tomverse-cli/src/task-plan";
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
 import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
@@ -51,7 +52,10 @@ export type AccountWebDestination = z.infer<typeof accountWebDestination>;
 export type Model = { id: string; name: string; provider: string; efforts: Array<"low" | "high"> };
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
-export type Entry = { role: "user" | "assistant"; text: string } | CodeEventEntry;
+export type Entry = { role: "user" | "assistant"; text: string } | { role: "plan" } | CodeEventEntry;
+export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
+  items: Array<Omit<TaskPlan["items"][number], "evidence"> & { evidence: Array<Omit<TaskPlanEvidence, "callId"> & { actualModel?: string }> }>;
+};
 export type Change = { id: string; path: string; kind: string; current: string };
 export type ChangeInspection = { text: string | null; current: string; canUndo: boolean };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
@@ -85,6 +89,7 @@ export type Task = {
   title: string;
   status: RunStatus;
   entries: Entry[];
+  plan?: CodeTaskPlan;
   effort?: StartInput["effort"];
   actual?: StartInput["effort"];
   model?: string;
