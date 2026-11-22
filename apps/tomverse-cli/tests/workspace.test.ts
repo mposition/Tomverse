@@ -95,6 +95,9 @@ test("large project instructions expose a bounded excerpt and a truncation flag"
     assert.ok(result?.text.startsWith(prefix));
     assert.match(result?.text ?? "", /\[AGENTS\.md continues/);
     assert.doesNotMatch(result?.text ?? "", /Outside the excerpt/);
+    writeFileSync(path, "a".repeat(31_999) + "😀 outside the excerpt.");
+    const unicode = readProjectInstructions(workspace);
+    assert.equal(unicode?.text.split("\n")[0], "a".repeat(31_999));
 });
 
 test("the workspace cannot be the home folder or a filesystem root", () => {

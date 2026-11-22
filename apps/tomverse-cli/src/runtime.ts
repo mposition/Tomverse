@@ -146,8 +146,10 @@ export const readProjectInstructions = (workspace: Workspace): { text: string; t
             }
             const text = buffer.toString("utf8", 0, offset);
             const truncated = text.length > MAX_INSTRUCTIONS_LENGTH;
-            return { text: truncated ? `${text.slice(0, MAX_INSTRUCTIONS_LENGTH)}\n[AGENTS.md continues; read the file for the rest]` : text,
-                truncated };
+            if (!truncated) return { text, truncated };
+            const lastIncludedUnit = text.charCodeAt(MAX_INSTRUCTIONS_LENGTH - 1);
+            const end = lastIncludedUnit >= 0xd800 && lastIncludedUnit <= 0xdbff ? MAX_INSTRUCTIONS_LENGTH - 1 : MAX_INSTRUCTIONS_LENGTH;
+            return { text: `${text.slice(0, end)}\n[AGENTS.md continues; read the file for the rest]`, truncated };
         } finally {
             closeSync(file);
         }

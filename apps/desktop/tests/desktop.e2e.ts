@@ -60,6 +60,9 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
         return toolMessages.length ? { text: "The changed file was preserved." } :
           { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "raced.txt", action: "create", content: "Proposed change." }] } }] };
       }
+      if (conversation.includes("Stop if the project changes during approval")) {
+        return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "swapped.txt", action: "create", content: "Unreachable change." }] } }] };
+      }
       if (conversation.includes("Inspect the project")) {
         if (!toolMessages.length) return { toolCalls: [{ name: "list_files", args: { path: "fixtures" } }] };
         if (toolMessages.length === 1) return { toolCalls: [{ name: "search_text", args: { pattern: "Read this only", path: "fixtures" } }] };
@@ -178,6 +181,8 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     await page.getByRole("button", { name: "Attach folders", exact: true }).click();
     await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
     await expect(draftReferences).toContainText("fixtures");
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
     assert.equal(gateway.completions.length, requestsBeforeAttach);
 
     await composer.fill("Inspect the project");
@@ -299,6 +304,24 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     await answer(changedFile, "Allow once");
     await expect(page.getByText("The changed file was preserved.", { exact: true })).toBeVisible();
     assert.equal(await readFile(join(root, "raced.txt"), "utf8"), "User change.");
+
+    await composer.fill("Stop if the project changes during approval");
+    await expect(send).toBeEnabled();
+    const [swappedProject] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send.click()]);
+    await expect(swappedProject.getByRole("heading", { name: "swapped.txt · create" })).toBeVisible();
+    await rename(root, originalRoot);
+    await mkdir(root);
+    try {
+      const calls = gateway.completions.length;
+      await answer(swappedProject, "Allow once");
+      await expect.poll(() => page.evaluate(async () => (await window.desktop.state()).busy)).toBe(false);
+      assert.equal(gateway.completions.length, calls);
+      await assert.rejects(readFile(join(root, "swapped.txt")), { code: "ENOENT" });
+      await assert.rejects(readFile(join(originalRoot, "swapped.txt")), { code: "ENOENT" });
+    } finally {
+      await rmdir(root);
+      await rename(originalRoot, root);
+    }
 
     await composer.fill("Close while approval is pending");
     await expect(send).toBeEnabled();

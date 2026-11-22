@@ -142,6 +142,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
         confirm: async () => false,
         approve: async (view) => {
           if (control.cancelled) return false;
+          assertAllowed();
           const details = [view.root, view.explanation, view.command?.display, view.command?.file, view.command?.cwd,
             ...(view.command?.args ?? []), ...(view.command?.envNames ?? []),
             ...(view.patch?.flatMap((file) => [file.path, file.beforeText, file.afterText]) ?? []),
@@ -192,6 +193,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     }
   } catch {
     task.status = control.cancelled && !journal ? "stopped" : journal ? "unknown" : "failed";
+    if (journal) {
+      task.changes = journalChanges(journal.state);
+      task.checks = journalChecks(journal.state);
+      task.transmission = journalTransmission(journal.state);
+    }
     addEvent(task.status === "unknown"
       ? "The run ended before its final state could be confirmed. Inspect the saved journal and the workspace before retrying."
       : control.cancelled ? "Stopped before tool execution." : "The Code runtime could not start the task.");

@@ -12,8 +12,9 @@ export function bindProjectRoot(path: string): ProjectRoot {
 }
 
 export function assertProjectRoot(project: ProjectRoot) {
-  const current = bindProjectRoot(project.path);
-  if (!same(current.path, project.path) || current.identity !== project.identity) {
-    throw new Error("The project folder changed. Open it again before running Code.");
-  }
+  try {
+    const current = bindProjectRoot(project.path);
+    if (same(current.path, project.path) && current.identity === project.identity) return;
+  } catch { /* Missing or inaccessible projects also require reselection. */ }
+  throw new Error("The project folder changed. Open it again before running Code.");
 }

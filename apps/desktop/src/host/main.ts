@@ -355,14 +355,15 @@ async function chooseRoot() {
     const reverse = relative(protectedRoot, root);
     if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
     if (browserSession?.accountId !== owner) return false;
-    codeReferences.clear();
+    const projectChanged = state.root !== root || projectRoot?.identity !== project.identity;
+    if (projectChanged) codeReferences.clear();
     projectRoot = project;
     state.root = root;
     state.project = basename(root);
     state.task = null;
     refreshHistory();
     broadcast();
-    return true;
+    return projectChanged;
   } finally {
     choosing = false;
   }
