@@ -68,8 +68,8 @@ function TaskConversation({ task }: { task: Task }) {
       </li>)}
     </ol>
     {(task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0) && <div className="evidence">
-      {task.changes.length > 0 && <DiffPanel key={task.id} changes={task.changes} />}
-      <VerificationPanel checks={task.checks} />
+      {task.changes.length > 0 && <DiffPanel key={`changes-${task.id}`} changes={task.changes} />}
+      <VerificationPanel key={`commands-${task.id}`} checks={task.checks} />
       {task.transmission.length > 0 && <TransmissionPanel records={task.transmission} />}
       {task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport />}
     </div>}

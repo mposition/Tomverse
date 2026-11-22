@@ -75,7 +75,12 @@ export type ApprovalRecord = {
     toolName: string;
     inputDigest: string;
     /** What the decision was bound to, checked again right before execution. */
-    binding: { files?: Array<{ path: string; preimage: string | null; disk?: import("./patch.js").FileBinding }>; cwd?: string; program?: string };
+    binding: {
+        files?: Array<{ path: string; preimage: string | null; disk?: import("./patch.js").FileBinding }>;
+        cwd?: string;
+        program?: string;
+        envNames?: string[];
+    };
     decision: "approved" | "denied";
     /** Approved without asking, by an earlier "always" answer in the same process. */
     by?: "remembered_answer";
@@ -92,6 +97,8 @@ export type ToolRecord = {
     state: "started" | "completed" | "failed";
     startedAt: string;
     endedAt?: string;
+    /** Actual spawn plan with environment names and no environment values. */
+    command?: Omit<import("./commands.js").CommandPlan, "shell" | "display">;
     /** The bounded result the model received, so it can be given back without re-running. */
     output?: unknown;
 };

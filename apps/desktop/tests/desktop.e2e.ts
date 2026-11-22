@@ -44,7 +44,8 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
   await writeFile(join(root, "undo-deleted.txt"), deletedSource);
   const outsidePath = join(tmp, "outside.txt");
   await writeFile(outsidePath, "Outside the project.");
-  await writeFile(join(root, "check.mjs"), 'import assert from "node:assert/strict";\nimport { sum } from "./sum.mjs";\nassert.equal(sum(2, 3), 5);\n');
+  await writeFile(join(root, "check.mjs"), 'import assert from "node:assert/strict";\nimport { sum } from "./sum.mjs";\nassert.equal(sum(2, 3), 5);\nconsole.log("sum passed");\n');
+  await writeFile(join(root, "check-failure.mjs"), 'console.error("fixture assertion failed");\nprocess.exitCode = 7;\n');
   await writeFile(join(root, "AGENTS.md"), "Follow the fixture instructions.\n");
   const gateway = await new FakeGateway({
     script(body) {
@@ -95,6 +96,9 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
       };
       if (conversation.includes("Apply the patch") && toolMessages.length === 1) return {
         toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "check.mjs"] } }],
+      };
+      if (conversation.includes("Apply the patch") && toolMessages.length === 2) return {
+        toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "check-failure.mjs"], timeoutSeconds: 8 } }],
       };
       return { text: conversation.includes("Apply the patch") ? "The command returned." : "The patch was declined." };
     },
@@ -160,13 +164,26 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     const [command] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), answer(patch, "Allow once")]);
     await expect(command.getByRole("heading", { name: "Exact command" })).toBeVisible();
     await expect(command.getByText("check.mjs", { exact: false }).first()).toBeVisible();
-    await answer(command, "Allow once");
+    const [failingCommand] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), answer(command, "Allow once")]);
+    await expect(failingCommand.getByText("check-failure.mjs", { exact: false }).first()).toBeVisible();
+    await answer(failingCommand, "Allow once");
     await expect(page.getByText("The command returned.", { exact: true })).toBeVisible();
     assert.match(await readFile(join(root, "sum.mjs"), "utf8"), /a \+ b/);
     await expect(page.getByText("Applied effort · High", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Apply the patch and run its check" })).toBeVisible();
-    await page.getByText("Command results · 1", { exact: true }).click();
-    await expect(page.getByText(/exit 0/)).toBeVisible();
+    const commandResults = page.getByText("Command results · 2", { exact: true });
+    await commandResults.click();
+    await expect(page.getByText("1 exited successfully · 1 failed · 0 unconfirmed")).toBeVisible();
+    await page.getByText("run_command · exited · exit 0", { exact: true }).click();
+    await expect(page.getByLabel("Standard output")).toContainText("sum passed");
+    await page.getByText("run_command · exited · exit 7", { exact: true }).click();
+    await expect(page.getByLabel("Standard error")).toContainText("fixture assertion failed");
+    const lastCommand = page.locator("details[open]").filter({ has: page.getByText("run_command · exited · exit 7", { exact: true }) }).last();
+    await expect(lastCommand).toContainText("check-failure.mjs");
+    await expect(lastCommand).toContainText("8000 ms");
+    await expect(lastCommand).toContainText(root);
+    await expect(lastCommand).toContainText("Environment names");
+    await expect(lastCommand).toContainText(process.execPath);
     await page.getByText("Changes · 1", { exact: true }).click();
     await page.getByRole("button", { name: "sum.mjs", exact: true }).click();
     await expect(page.getByLabel("Recorded file diff")).toContainText("a + b");
@@ -251,6 +268,9 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     await expect(page.getByRole("list", { name: "Task conversation" })).not.toContainText("workspace-relative path identifiers");
     await page.getByRole("button", { name: "Apply the patch and run its check" }).click();
     await expect(page.getByText("The command returned.", { exact: true })).toBeVisible();
+    await commandResults.click();
+    await page.getByText("run_command · exited · exit 7", { exact: true }).click();
+    await expect(page.getByLabel("Standard error")).toContainText("fixture assertion failed");
     await writeFile(join(root, "sum.mjs"), "export const userEdit = true;\n");
     await page.getByText("Changes · 1", { exact: true }).click();
     await page.getByRole("button", { name: "sum.mjs", exact: true }).click();

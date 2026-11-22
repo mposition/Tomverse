@@ -36,7 +36,17 @@ export type Entry = { role: "user" | "assistant" | "event"; text: string };
 export type Change = { id: string; path: string; kind: string; current: string };
 export type ChangeInspection = { text: string | null; current: string; canUndo: boolean };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
-export type Verification = { tool: string; state: string; exitCode?: number };
+export type Verification = { id: string; tool: string; state: string; exitCode?: number };
+export type CommandInspection = {
+  command?: { file: string; args: string[]; cwd: string; envNames: string[]; timeoutMs: number; mode: "argv" | "shell" };
+  stdout: string;
+  stderr: string;
+  error?: string;
+  signal?: string;
+  elapsedMs?: number;
+  stdoutOmitted: number;
+  stderrOmitted: number;
+};
 export type Transmission = {
   seq: number; purpose: string; state: string; model?: string; httpStatus?: number; receipt?: string;
   contents?: { model?: string; projectInstructions: boolean; projectInstructionsTruncated?: boolean; messageCount: number; toolResultCount: number;
@@ -112,6 +122,7 @@ export type DesktopApi = {
   moreHistory(): Promise<void>;
   readChange(id: string): Promise<ChangeInspection | null>;
   undoChange(id: string): Promise<UndoChangeResult>;
+  readCommand(id: string): Promise<CommandInspection | null>;
   exportDiagnostics(): Promise<boolean>;
   openWeb(destination: WebDestination): Promise<void>;
   openAccountWeb(destination: AccountWebDestination): Promise<boolean>;

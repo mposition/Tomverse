@@ -112,8 +112,11 @@ const gate = (ctx: ToolContext, toolName: string, toolCallId: string, input: unk
     return { ok: true as const, digest, approval };
 };
 
-const startTool = (ctx: ToolContext, toolName: string, toolCallId: string, digest: string) => {
-    ctx.journal.state.tools.push({ toolCallId, toolName, inputDigest: digest, state: "started", startedAt: new Date().toISOString() });
+const startTool = (ctx: ToolContext, toolName: string, toolCallId: string, digest: string, plan?: CommandPlan) => {
+    const redact = (text: string) => ctx.redactText?.(text) ?? text;
+    const command = plan ? { mode: plan.mode, file: redact(plan.file), args: plan.args.map(redact), cwd: redact(plan.cwd),
+        envNames: plan.envNames, timeoutMs: plan.timeoutMs } : undefined;
+    ctx.journal.state.tools.push({ toolCallId, toolName, inputDigest: digest, state: "started", startedAt: new Date().toISOString(), command });
     ctx.journal.commit();
 };
 
@@ -432,7 +435,13 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                 return { status: "error", error: `The program now resolves to ${plan.file}, not the ${decision.approval.binding.program} that was approved; not run.` };
             }
             try { ctx.assertAllowed?.(); ctx.signal().throwIfAborted(); ctx.beforeCommand?.(plan, toolCallId); } catch (error) { return toolError(error); }
-            startTool(ctx, "run_command", toolCallId, decision.digest);
+            const envNames = Object.keys(commandEnv(ctx.commandEnv)).sort();
+            const approvedNames = decision.approval.binding.envNames ?? plan.envNames;
+            if (envNames.length !== approvedNames.length || envNames.some((name, index) => name !== approvedNames[index])) {
+                return { status: "error", error: "The command environment changed after approval. Review the command again." };
+            }
+            plan.envNames = envNames;
+            startTool(ctx, "run_command", toolCallId, decision.digest, plan);
             ctx.onActivity(`run ${plan.display}`);
             const execution = runCommand(plan, ctx.signal(), ctx.onCommandOutput, ctx.commandEnv).then((result) => {
                 const output = {

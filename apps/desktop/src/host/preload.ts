@@ -26,6 +26,7 @@ if (trustedWindow) {
     moreHistory: () => ipcRenderer.invoke("desktop:more-history"),
     readChange: (id: string) => ipcRenderer.invoke("desktop:read-change", id),
     undoChange: (id: string) => ipcRenderer.invoke("desktop:undo-change", id),
+    readCommand: (id: string) => ipcRenderer.invoke("desktop:read-command", id),
     exportDiagnostics: () => ipcRenderer.invoke("desktop:export-diagnostics"),
     openWeb: (destination: Parameters<DesktopApi["openWeb"]>[0]) => ipcRenderer.invoke("desktop:web", destination),
     openAccountWeb: (destination: Parameters<DesktopApi["openAccountWeb"]>[0]) => ipcRenderer.invoke("desktop:account-web", destination),

@@ -711,7 +711,7 @@ export class Runner {
                 binding: view.patch
                     ? { files: view.patch.map((p) => ({ path: p.path, preimage: p.preimage, disk: p.binding })) }
                     : view.command
-                      ? { cwd: view.command.cwd, program: view.command.file }
+                      ? { cwd: view.command.cwd, program: view.command.file, envNames: view.command.envNames }
                       : {},
                 decision: approved ? "approved" : "denied",
                 ...(approved && decision.remembered ? { by: "remembered_answer" as const, rule: decision.remembered } : {}),

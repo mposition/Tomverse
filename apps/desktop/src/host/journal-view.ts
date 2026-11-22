@@ -1,4 +1,4 @@
-import { codeReferenceKind, codeReferencePath, MAX_CODE_REFERENCES, type Change, type Entry, type RunStatus,
+import { codeReferenceKind, codeReferencePath, MAX_CODE_REFERENCES, type Change, type CommandInspection, type Entry, type RunStatus,
   type Transmission, type Verification } from "../contract";
 import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 
@@ -52,6 +52,7 @@ export function journalChanges(state: SessionState): Change[] {
   const rows: Change[] = state.changes.map((change) => ({
     id: change.changeId, path: cleanText(change.path), kind: change.kind, current: change.state,
   }));
+  const outcomes: Change[] = [];
   state.tools.forEach((tool, toolIndex) => {
     if (tool.toolName !== "apply_patch" || !tool.output || typeof tool.output !== "object" ||
         !("files" in tool.output) || !Array.isArray(tool.output.files)) return;
@@ -59,10 +60,10 @@ export function journalChanges(state: SessionState): Change[] {
       if (typeof file?.path !== "string" || typeof file?.action !== "string" ||
           !["failed", "not_attempted"].includes(file?.status)) return;
       if (state.changes.some((change) => change.toolCallId === tool.toolCallId && change.path === file.path)) return;
-      rows.push({ id: `result-${toolIndex}-${fileIndex}`, path: cleanText(file.path), kind: file.action, current: file.status });
+      outcomes.push({ id: `result-${toolIndex}-${fileIndex}`, path: cleanText(file.path), kind: file.action, current: file.status });
     });
   });
-  return rows.slice(-80);
+  return [...rows.slice(-80), ...outcomes.slice(-80)];
 }
 
 export function journalTransmission(state: SessionState): Transmission[] {
@@ -74,10 +75,31 @@ export function journalTransmission(state: SessionState): Transmission[] {
 }
 
 export function journalChecks(state: SessionState): Verification[] {
-  return state.tools.filter((tool) => tool.toolName === "run_command").slice(-80).map((tool) => {
+  return state.tools.flatMap((tool, index) => {
+    if (tool.toolName !== "run_command") return [];
     const output = tool.output;
     const exitCode = output && typeof output === "object" && "exitCode" in output ? output.exitCode : undefined;
     const status = hasUnconfirmedToolOutcome(tool) ? "unconfirmed" : output && typeof output === "object" && "status" in output ? output.status : undefined;
-    return { tool: tool.toolName, state: typeof status === "string" ? status : tool.state, ...(typeof exitCode === "number" ? { exitCode } : {}) };
-  });
+    return [{ id: `command-${index}`, tool: tool.toolName, state: typeof status === "string" ? status : tool.state,
+      ...(typeof exitCode === "number" ? { exitCode } : {}) }];
+  }).slice(-80);
+}
+
+export function journalCommand(state: SessionState, id: string): CommandInspection | null {
+  const index = /^command-(\d+)$/.exec(id)?.[1];
+  const tool = index === undefined ? undefined : state.tools[Number(index)];
+  if (tool?.toolName !== "run_command") return null;
+  const command = tool.command;
+  const output = tool.output && typeof tool.output === "object" ? tool.output as Record<string, unknown> : {};
+  const omitted = output.omittedBytes && typeof output.omittedBytes === "object" ? output.omittedBytes as Record<string, unknown> : {};
+  const text = (value: unknown) => typeof value === "string" ? cleanText(value.replaceAll("\r\n", "\n")) : "";
+  const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  return {
+    ...(command ? { command: { ...command, file: text(command.file), cwd: text(command.cwd),
+      args: command.args.map(text), envNames: command.envNames.map(text) } } : {}),
+    stdout: text(output.stdout), stderr: text(output.stderr),
+    error: text(output.error) || undefined, signal: text(output.signal) || undefined,
+    elapsedMs: count(output.durationMs),
+    stdoutOmitted: count(omitted.stdout) ?? 0, stderrOmitted: count(omitted.stderr) ?? 0,
+  };
 }

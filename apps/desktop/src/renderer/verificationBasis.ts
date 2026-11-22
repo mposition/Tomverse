@@ -1,6 +1,6 @@
 import type { Verification } from "../contract";
 
-export function verificationBasis(checks: readonly Verification[]) {
+export function verificationBasis(checks: ReadonlyArray<Pick<Verification, "state" | "exitCode">>) {
   let passed = 0;
   let failed = 0;
   let unconfirmed = 0;

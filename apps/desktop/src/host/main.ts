@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
-  type AccountWebDestination, type ApprovalRequest, type Change, type ChangeInspection, type CodeReference,
+  type AccountWebDestination, type ApprovalRequest, type Change, type CodeReference,
   type Decision, type Snapshot, type UndoChangeResult } from "../contract";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
@@ -90,7 +90,8 @@ let approvalWindow: BrowserWindow | null = null;
 let worker: Electron.UtilityProcess | null = null;
 let runId: string | null = null;
 let discardedRunId: string | null = null;
-let pendingDiff: { id: string; settle: (inspection: ChangeInspection | null) => void } | null = null;
+type InspectionEvent = Extract<WorkerEvent, { type: "change-diff" | "command-detail" }>;
+let pendingInspection: { id: string; settle: (event: InspectionEvent | null) => void } | null = null;
 let pendingUndo: { id: string; settle: (result: UndoChangeResult, changes?: Change[]) => void } | null = null;
 let confirmingUndo = false;
 let pending: ApprovalRequest | null = null;
@@ -265,8 +266,8 @@ function showApproval(request: ApprovalRequest) {
 }
 
 function onWorkerMessage(event: WorkerEvent) {
-  if (event.type === "change-diff") {
-    if (pendingDiff?.id === event.requestId) pendingDiff.settle(event.inspection);
+  if (event.type === "change-diff" || event.type === "command-detail") {
+    if (pendingInspection?.id === event.requestId) pendingInspection.settle(event);
     return;
   }
   if (event.type === "change-undone") {
@@ -317,7 +318,7 @@ function bootWorker() {
   child.once("exit", () => {
     if (worker !== child) return;
     worker = null;
-    pendingDiff?.settle(null);
+    pendingInspection?.settle(null);
     pendingUndo?.settle("unconfirmed");
     pending = null;
     dismissApproval();
@@ -445,23 +446,23 @@ function loadHistory(id: string) {
   broadcast();
 }
 
-function readSelectedChange(changeId: string): Promise<ChangeInspection | null> {
+function readSelectedRecord<T>(type: "read-change" | "read-command", recordId: string, read: (event: InspectionEvent) => T | null): Promise<T | null> {
   const task = state.task;
   const storage = getHistoryHome();
   const project = projectRoot;
-  if (state.busy || pendingUndo || !worker || !storage || !task?.id || !project || !task.changes.some((change) => change.id === changeId)) return Promise.resolve(null);
+  if (state.busy || pendingUndo || !worker || !storage || !task?.id || !project) return Promise.resolve(null);
   const taskId = task.id;
   const id = randomUUID();
-  pendingDiff?.settle(null);
+  pendingInspection?.settle(null);
   return new Promise((resolve) => {
-    const timer = setTimeout(() => pendingDiff?.id === id && pendingDiff.settle(null), 10_000);
-    pendingDiff = { id, settle: (inspection) => {
+    const timer = setTimeout(() => pendingInspection?.id === id && pendingInspection.settle(null), 10_000);
+    pendingInspection = { id, settle: (event) => {
       clearTimeout(timer);
-      pendingDiff = null;
-      resolve(projectRoot === project && state.task?.id === taskId ? inspection : null);
+      pendingInspection = null;
+      resolve(event && projectRoot === project && state.task?.id === taskId ? read(event) : null);
     } };
-    try { send({ type: "read-change", requestId: id, storage, project, sessionId: taskId, changeId }); }
-    catch { pendingDiff?.settle(null); }
+    try { send({ type, requestId: id, storage, project, sessionId: taskId, recordId }); }
+    catch { pendingInspection?.settle(null); }
   });
 }
 
@@ -489,7 +490,15 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
         state.task?.id !== taskId || projectRoot !== project || getHistoryHome() !== storage) return "unavailable";
     const id = randomUUID();
     return await new Promise<UndoChangeResult>((resolve) => {
+      const timer = setTimeout(() => {
+        resolve("unconfirmed");
+        // An unresponsive worker may still be writing. Wait for its exit before accepting another Code operation.
+        if (pendingUndo?.id === id && worker === runtime) {
+          try { runtime.kill(); } catch { /* Keep the operation reserved until the runtime exits. */ }
+        }
+      }, 15_000);
       pendingUndo = { id, settle: (result, changes) => {
+        clearTimeout(timer);
         pendingUndo = null;
         if (!session.aborted && projectRoot === project && state.task?.id === taskId && changes) {
           state.task.changes = changes;
@@ -498,7 +507,7 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
         resolve(result);
         if (closing) app.quit();
       } };
-      try { send({ type: "undo-change", requestId: id, storage, project, sessionId: taskId, changeId }); }
+      try { send({ type: "undo-change", requestId: id, storage, project, sessionId: taskId, recordId: changeId }); }
       catch { pendingUndo?.settle("unavailable"); }
     });
   } finally {
@@ -555,7 +564,7 @@ function clearAccountWorkspace() {
     discardedRunId = runId;
     stop();
   }
-  pendingDiff?.settle(null);
+  pendingInspection?.settle(null);
   state.task = null;
   state.history = [];
   state.moreHistory = false;
@@ -1127,7 +1136,16 @@ function registerIpc() {
   main("desktop:stop", stop);
   main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
   main("desktop:more-history", () => { refreshHistory(true); broadcast(); });
-  main("desktop:read-change", (id) => readSelectedChange(z.string().min(1).max(128).parse(id)));
+  main("desktop:read-change", (value) => {
+    const id = z.string().min(1).max(128).parse(value);
+    return state.task?.changes.some((change) => change.id === id)
+      ? readSelectedRecord("read-change", id, (event) => event.type === "change-diff" ? event.inspection : null) : null;
+  });
+  main("desktop:read-command", (value) => {
+    const id = z.string().regex(/^command-\d{1,8}$/).parse(value);
+    return state.task?.checks.some((check) => check.id === id)
+      ? readSelectedRecord("read-command", id, (event) => event.type === "command-detail" ? event.inspection : null) : null;
+  });
   main("desktop:undo-change", (id) => undoSelectedChange(z.string().min(1).max(128).parse(id)));
   main("desktop:export-diagnostics", exportDiagnostics);
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));

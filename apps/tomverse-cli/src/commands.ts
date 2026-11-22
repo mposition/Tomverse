@@ -3,7 +3,7 @@ import { commandEnv } from "./env.js";
 export { commandEnv } from "./env.js";
 import { readProcess } from "./readprocess.js";
 import { accessSync, constants as fsConstants, existsSync, statSync } from "node:fs";
-import { basename, delimiter, extname, isAbsolute, join } from "node:path";
+import { basename, delimiter, extname, isAbsolute, join, resolve } from "node:path";
 
 /**
  * Runs one approved command. It runs with the user's own operating-system
@@ -69,7 +69,7 @@ const shellArgs = (shell: string, command: string) =>
     process.platform === "win32" ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command];
 
 /** Finds a program on PATH the way Windows would, to tell an .exe from a .cmd. */
-const resolveWindowsProgram = (program: string, env: Record<string, string>) => {
+const resolveWindowsProgram = (program: string, cwd: string, env: Record<string, string>) => {
     const exts = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase());
     const candidates = (dir: string) => (extname(program) ? [join(dir, program)] : exts.map((ext) => join(dir, `${program}${ext}`)));
     if (isAbsolute(program) || program.includes("\\") || program.includes("/")) {
@@ -77,7 +77,7 @@ const resolveWindowsProgram = (program: string, env: Record<string, string>) => 
     }
     const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter(Boolean);
     for (const dir of dirs) {
-        const hit = candidates(dir).find((p) => existsSync(p));
+        const hit = candidates(resolve(cwd, dir)).find((p) => existsSync(p));
         if (hit) return hit;
     }
     return null;
@@ -101,8 +101,9 @@ export const planCommand = (input: CommandInput, cwd: string, defaultTimeoutMs: 
             throw new CommandError("argv must be strings without control, invisible or bidi characters, so the approval shows exactly what runs.");
         }
         let file = argv[0]!;
+        if (file.includes("/") || (process.platform === "win32" && file.includes("\\"))) file = resolve(cwd, file);
         if (process.platform === "win32") {
-            const resolved = resolveWindowsProgram(file, env);
+            const resolved = resolveWindowsProgram(file, cwd, env);
             if (resolved && /\.(cmd|bat)$/i.test(resolved)) {
                 throw new CommandError(
                     `${basename(resolved)} is a batch script; Windows runs it through cmd.exe, which re-reads the arguments. Use the command form instead (it runs in PowerShell and the approval shows it as a shell line).`
@@ -112,7 +113,7 @@ export const planCommand = (input: CommandInput, cwd: string, defaultTimeoutMs: 
         } else if (!file.includes("/")) {
             // Resolved here too, so the approval shows (and binds) the exact program.
             const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
-            const hit = dirs.map((dir) => join(dir, file)).find((candidate) => {
+            const hit = dirs.map((dir) => resolve(cwd, dir, file)).find((candidate) => {
                 try {
                     accessSync(candidate, fsConstants.X_OK);
                     return statSync(candidate).isFile();

@@ -6,7 +6,7 @@ import {
   type ApprovalView, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
 import type { ApprovalRequest, ChangeInspection, Decision, StartInput, Task } from "../contract";
-import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalStatus, journalTransmission } from "./journal-view";
+import { cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 
@@ -214,27 +214,31 @@ function isEffort(value: unknown): value is StartInput["effort"] {
   return value === "default" || value === "low" || value === "high";
 }
 
-function readRecordedChange(command: Extract<WorkerCommand, { type: "read-change" }>): ChangeInspection | null {
+function readRecorded<T>(command: Extract<WorkerCommand, { type: "read-change" | "read-command" }>, read: (journal: Journal) => T): T | null {
   if (active) return null;
   let journal: Journal | undefined;
   try {
     journal = Journal.open(command.storage, command.sessionId);
     if (journal.state.workspace.root !== command.project.path) return null;
     assertProjectRoot(command.project);
-    const change = journal.state.changes.find((item) => item.changeId === command.changeId);
-    if (!change) return null;
-    const { current } = viewChange(journal, change);
-    let text: string | null = null;
-    if (change.state === "applied" || change.state === "undone") {
-      try { text = cleanText(renderChange(journal, change)); }
-      catch { /* The saved diff may be unavailable on an older record. */ }
-    }
-    return { current, text, canUndo: journalStatus(journal.state) !== "unknown" && canUndoChange(journal, change) };
+    return read(journal);
   } catch {
     return null;
   } finally {
     journal?.release();
   }
+}
+
+function readRecordedChange(journal: Journal, id: string): ChangeInspection | null {
+  const change = journal.state.changes.find((item) => item.changeId === id);
+  if (!change) return null;
+  const { current } = viewChange(journal, change);
+  let text: string | null = null;
+  if (change.state === "applied" || change.state === "undone") {
+    try { text = cleanText(renderChange(journal, change)); }
+    catch { /* The saved diff may be unavailable on an older record. */ }
+  }
+  return { current, text, canUndo: journalStatus(journal.state) !== "unknown" && canUndoChange(journal, change) };
 }
 
 function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change" }>): WorkerEvent {
@@ -247,7 +251,7 @@ function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change
       return { ...reply, result: "unavailable" };
     }
     assertProjectRoot(command.project);
-    undoChange(journal, command.changeId, () => assertProjectRoot(command.project), true);
+    undoChange(journal, command.recordId, () => assertProjectRoot(command.project), true);
     return { ...reply, result: "undone", changes: journalChanges(journal.state) };
   } catch (error) {
     return { ...reply, result: error instanceof UndoError ? "conflict" : "unconfirmed" };
@@ -258,7 +262,9 @@ function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change
 
 parent.on("message", ({ data }: { data: WorkerCommand }) => {
   if (data.type === "read-change") {
-    send({ type: "change-diff", requestId: data.requestId, inspection: readRecordedChange(data) });
+    send({ type: "change-diff", requestId: data.requestId, inspection: readRecorded(data, (journal) => readRecordedChange(journal, data.recordId)) });
+  } else if (data.type === "read-command") {
+    send({ type: "command-detail", requestId: data.requestId, inspection: readRecorded(data, (journal) => journalCommand(journal.state, data.recordId)) });
   } else if (data.type === "undo-change") {
     send(undoRecordedChange(data));
   } else if (data.type === "catalog") {
