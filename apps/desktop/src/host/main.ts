@@ -1677,8 +1677,11 @@ function registerIpc() {
     const task = state.task;
     const connection = codeConnection();
     const activeRunId = runId;
+    const matchesTask = typeof id === "string" ? task?.id === id && task.execution?.executionMode === "tomverse_api"
+      : DESKTOP_FIXTURE_ALLOWED && codexRunFixture && task?.execution?.executionMode === "provider_cli" &&
+        task.nativeSession?.threadId === id.threadId && task.nativeSession.turnId === id.turnId;
     if (!worker || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
-        task?.id !== id || task.status !== "running" || task.pendingFollowUp || pendingFollowUp || suspended || closing || signingOut ||
+        !matchesTask || task?.status !== "running" || task.pendingFollowUp || pendingFollowUp || suspended || closing || signingOut ||
         hasCredential(text, connection.key)) return false;
     assertProjectRoot(projectRoot);
     return new Promise<boolean>((resolve) => {

@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { killTree } from "../../../tomverse-cli/src/commands.js";
 import type { RunStatus } from "../contract";
 import { codexFixtureInput, type CodexFixtureInput } from "./codex-fixture-input";
-import { codexFixtureProvider, observeCodexFixtureTurn, type CodexTurnObservation } from "./codex-turn";
+import { codexFixtureProvider, observeCodexFixtureTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
 
@@ -19,6 +19,7 @@ export async function runCodexFixture(
   fixtureInput: CodexFixtureInput,
   input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; clientVersion: string; signal: AbortSignal },
   publish: (observation: CodexTurnObservation) => void,
+  steeringReady: (steer: CodexSteer) => void,
 ): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown">> {
   let directory: string | undefined;
   let child: Process | undefined;
@@ -67,7 +68,7 @@ export async function runCodexFixture(
     const observation = await observeCodexFixtureTurn(child, {
       profile: home, root: input.project.path, model: fixture.model, version: input.clientVersion, prompt: input.prompt, signal: abort,
       planOnly: input.mode === "plan",
-    }, publish);
+    }, publish, steeringReady);
     child.stdout.resume();
     child.stdin.end();
     const exit = await Promise.race([closed, delay(5_000, closingDeadline, { ref: false })]);

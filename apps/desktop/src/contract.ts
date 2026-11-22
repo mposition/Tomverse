@@ -31,7 +31,11 @@ export const startInput = z.object({
 }).strict().refine((input) => input.prompt.length > 0 || Boolean(input.handoffId));
 
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
-export const followUpInput = z.object({ id: sessionId, text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS) }).strict();
+const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
+const nativeTurn = z.object({ threadId: nativeId, turnId: nativeId }).strict();
+const followUpTarget = z.union([sessionId, nativeTurn]);
+export const followUpInput = z.object({ id: followUpTarget, text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS) }).strict();
+export type FollowUpTarget = z.infer<typeof followUpTarget>;
 const handoffExcerpt = z.string().trim().min(1).max(MAX_HANDOFF_EXCERPT_CHARACTERS);
 export const workspaceHandoffInput = z.discriminatedUnion("target", [
   z.object({ target: z.literal("code"), excerpt: handoffExcerpt }).strict(),
@@ -54,7 +58,7 @@ export type Model = { id: string; name: string; provider: string; efforts: Array
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 export type Entry = { role: "user" | "assistant"; text: string } | { role: "plan" } | CodeEventEntry;
-export type CodeNativeAssignment = { model: string; threadId: string; turnId: string };
+export type CodeNativeAssignment = z.infer<typeof nativeTurn> & { model: string };
 export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
   items: Array<Omit<TaskPlan["items"][number], "evidence"> & {
     nativeAssignment?: CodeNativeAssignment;
@@ -185,7 +189,7 @@ export type DesktopApi = {
   removeHandoff(id: string): Promise<void>;
   start(input: StartInput): Promise<void>;
   resume(id: string): Promise<boolean>;
-  followUp(id: string, text: string): Promise<boolean>;
+  followUp(id: FollowUpTarget, text: string): Promise<boolean>;
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
   deleteHistory(id: string): Promise<DeleteHistoryResult>;

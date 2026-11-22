@@ -23,7 +23,7 @@ type ActiveRun = {
   cancelled: boolean;
   abort: AbortController;
   runner?: Runner;
-  queueFollowUp?: (text: string) => boolean;
+  queueFollowUp?: (text: string, requestId: string) => boolean | Promise<boolean>;
   approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"]) => void };
 };
 let active: ActiveRun | undefined;
@@ -63,7 +63,8 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       task.status = control.cancelled ? "stopping" : "running";
       task.nativeSession = observation.session;
       task.model = observation.session.model;
-      task.entries = [user, ...observation.messages.map((text) => ({ role: "assistant" as const, text: cleanText(text) }))];
+      task.entries = [user, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
+      task.pendingFollowUp = observation.pendingFollowUp && cleanText(observation.pendingFollowUp);
       if (observation.rows.length) {
         planPosition ??= task.entries.length;
         task.entries.splice(planPosition, 0, { role: "plan" });
@@ -72,20 +73,37 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
           items: observation.rows.map((row) => ({
             id: row.id, title: cleanText(row.title), complete: row.state === "completed", cancelled: row.state === "cancelled",
             completionUnverified: row.state === "unverified", nativeAssignment: row.assignment,
+            evidenceStart: row.evidenceStart,
             evidence: row.evidence.map((entry) => ({ tool: "run_command", state: entry.result, assignment: entry.model })),
           })),
         };
       }
       send({ type: "task", runId: command.runId, task });
+    }, (steer) => {
+      control.queueFollowUp = (text, requestId) => {
+        if (control.cancelled) return false;
+        assertProjectRoot(command.project);
+        return steer(requestId, text);
+      };
     });
   } catch {
     task.status = task.nativeSession ? "unknown" : "failed";
   } finally {
+    task.pendingFollowUp = undefined;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !task.nativeSession) task.entries.push(desktopCodeNotice("runtimeFailed"));
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
   }
+}
+
+async function followUp(data: Extract<WorkerCommand, { type: "follow-up" }>) {
+  const run = active;
+  let queued = false;
+  try {
+    if (run?.runId === data.runId) queued = await run.queueFollowUp?.(data.text, data.requestId) === true;
+  } catch { /* A changed root or unwritable checkpoint cannot accept the instruction. */ }
+  send({ type: "follow-up-queued", runId: data.runId, requestId: data.requestId, queued });
 }
 
 function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalRequest {
@@ -504,10 +522,7 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
   } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "start-codex-fixture") {
     void executeCodexFixture(data);
   } else if (data.type === "follow-up") {
-    let queued = false;
-    try { queued = active?.runId === data.runId && active.queueFollowUp?.(data.text) === true; }
-    catch { /* A changed root or unwritable checkpoint cannot accept the instruction. */ }
-    send({ type: "follow-up-queued", runId: data.runId, requestId: data.requestId, queued });
+    void followUp(data);
   } else if (active?.runId === data.runId && data.type === "stop") {
     active.cancelled = true;
     active.abort.abort();

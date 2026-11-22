@@ -29,6 +29,9 @@ const commandItem = z.object({
 });
 const publicMessage = z.object({ text: z.string().max(24_000) });
 const rerouted = binding.extend({ fromModel: modelId, toModel: modelId });
+const steerReceipt = z.object({ turnId: id });
+const followUpInput = z.object({ clientId: z.uuid(), text: z.string().trim().min(1).max(24_000) });
+const deliveredInput = z.object({ content: z.tuple([z.object({ type: z.literal("text"), text: z.string() })]) });
 
 type Assignment = CodeNativeAssignment;
 type ReadEvidence = { id: string; result: "running" | "succeeded" | "failed" | "unconfirmed"; model: Assignment };
@@ -37,8 +40,10 @@ export type CodexPlanRow = {
   title: string;
   state: "pending" | "running" | "unverified" | "completed" | "cancelled";
   assignment?: Assignment;
+  evidenceStart?: number;
   evidence: ReadEvidence[];
 };
+export type CodexSteer = (clientId: string, text: string) => Promise<boolean>;
 export type CodexTurnObservation = {
   status: "running" | "completed" | "interrupted" | "failed";
   session: Assignment;
@@ -46,19 +51,28 @@ export type CodexTurnObservation = {
   requestedEffort?: "low" | "high";
   hasUnconfirmedCommand?: true;
   rows: CodexPlanRow[];
-  messages: string[];
+  messages: Array<{ role: "user" | "assistant"; text: string }>;
+  pendingFollowUp?: string;
 };
-type Row = { title: string; phase: z.infer<typeof nativeStep>["status"] | "cancelled"; assignment?: Assignment; evidence: ReadEvidence[] };
+type Row = { title: string; phase: z.infer<typeof nativeStep>["status"] | "cancelled";
+  assignment?: Assignment; evidence: ReadEvidence[]; evidenceStart?: number };
 type StartedRead = { command: string; cwd: string; evidence: ReadEvidence };
+type PendingSteer = { rpcId: number; clientId: string; text: string; accepted: boolean; delivered: boolean; resolve: (sent: boolean) => void };
 
 const phaseOrder = { pending: 0, inProgress: 1, completed: 2, cancelled: 3 };
 const rowId = (text: string) => `codex-${createHash("sha256").update(text).digest("hex").slice(0, 24)}`;
 const samePath = (a: string, b: string) => process.platform === "win32" ? normalize(a).toLowerCase() === normalize(b).toLowerCase() : normalize(a) === normalize(b);
+const verified = (row: Row) => {
+  const current = row.evidence.slice(row.evidenceStart ?? 0);
+  return row.phase === "completed" && current.length > 0 && current.every(({ result }) => result === "succeeded") &&
+    !row.evidence.some(({ result }) => result === "running" || result === "unconfirmed");
+};
 
 export async function observeCodexFixtureTurn(
   child: { stdout: Readable; stdin: Writable },
   input: { profile: string; root: string; version: string; model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high"; signal: AbortSignal },
   publish: (observation: CodexTurnObservation) => void,
+  steeringReady?: (steer: CodexSteer) => void,
 ): Promise<CodexTurnObservation> {
   const incoming = readCliFrames(child.stdout, 1024 * 1024);
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
@@ -104,29 +118,91 @@ export async function observeCodexFixtureTurn(
   let hasUnconfirmedCommand: true | undefined;
   let rows: Row[] = [];
   const reads = new Map<string, StartedRead>();
-  const messages = new Map<string, string>();
+  const messages: CodexTurnObservation["messages"] = [];
+  const assistantIds = new Set<string>();
+  let pendingSteer: PendingSteer | undefined;
+  let stopBeforeDelivery = false;
+  let nextSteerId = 5;
   const declined = new Set<string | number>();
   const matchesTurn = (value: z.infer<typeof binding>) => value.threadId === session.threadId && value.turnId === session.turnId;
   const assignment = () => ({ ...session, model: currentModel });
   const observation = (): CodexTurnObservation => ({
     status, session, threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, hasUnconfirmedCommand,
-    messages: [...messages.values()],
+    messages: [...messages],
+    pendingFollowUp: pendingSteer?.accepted ? safeText(pendingSteer.text) : undefined,
     rows: rows.map((row) => ({
-      id: rowId(row.title), title: row.title, assignment: row.assignment, evidence: row.evidence.map((item) => ({ ...item })),
+      id: rowId(row.title), title: row.title, assignment: row.assignment, evidenceStart: row.evidenceStart,
+      evidence: row.evidence.map((item) => ({ ...item })),
       state: row.phase === "cancelled" ? "cancelled" : row.phase === "pending" ? "pending"
         : row.phase === "inProgress" && status === "running" ? "running"
-        : row.phase === "completed" && row.evidence.length > 0 && row.evidence.every(({ result }) => result === "succeeded") ? "completed" : "unverified",
+        : verified(row) ? "completed" : "unverified",
     })),
   });
-  const interrupt = () => send({ id: 4, method: "turn/interrupt", params: { threadId: session.threadId, turnId: session.turnId } });
+  const steer: CodexSteer = (clientId, text) => {
+    const parsed = followUpInput.safeParse({ clientId, text });
+    if (!parsed.success || status !== "running" || input.signal.aborted || pendingSteer) return Promise.resolve(false);
+    const rpcId = nextSteerId++;
+    return new Promise((resolve) => {
+      pendingSteer = { ...parsed.data, rpcId, accepted: false, delivered: false, resolve };
+      try {
+        send({ id: rpcId, method: "turn/steer", params: {
+          threadId: session.threadId, expectedTurnId: session.turnId, clientUserMessageId: clientId,
+          input: [{ type: "text", text: parsed.data.text, textElements: [] }],
+        } });
+      } catch {
+        pendingSteer = undefined;
+        resolve(false);
+      }
+    });
+  };
+  const confirmDelivery = () => {
+    const followUp = pendingSteer;
+    if (followUp?.accepted && followUp.delivered) {
+      pendingSteer = undefined;
+      messages.push({ role: "user", text: safeText(followUp.text) });
+      for (const row of rows) {
+        if (row.phase === "cancelled" || verified(row)) continue;
+        row.phase = "pending";
+        row.assignment = undefined;
+        row.evidenceStart = row.evidence.length;
+      }
+      followUp.resolve(true);
+    }
+    publish(observation());
+  };
+  const interrupt = () => {
+    if (pendingSteer) {
+      // Codex can deliver queued input while handling interrupt. Return control to the process owner for termination.
+      stopBeforeDelivery = true;
+      child.stdout.destroy();
+      return;
+    }
+    send({ id: 4, method: "turn/interrupt", params: { threadId: session.threadId, turnId: session.turnId } });
+  };
   input.signal.addEventListener("abort", interrupt, { once: true });
   if (input.signal.aborted) interrupt();
   try {
+    steeringReady?.(steer);
     publish(observation());
     while (status === "running") {
       const frame = early.shift() ?? await next();
+      if (stopBeforeDelivery) throw new Error("Codex was stopped before confirming the instruction.");
       if (Object.hasOwn(frame, "id")) {
         if (frame.id === 4 && input.signal.aborted && !frame.method && !Object.hasOwn(frame, "error")) continue;
+        if (!frame.method && typeof frame.id === "number" && frame.id >= 5 && frame.id < nextSteerId) {
+          if (!pendingSteer || pendingSteer.rpcId !== frame.id || pendingSteer.accepted) continue;
+          if (Object.hasOwn(frame, "error")) {
+            if (pendingSteer.delivered) throw new Error("Codex returned conflicting instruction receipts.");
+            pendingSteer.resolve(false);
+            pendingSteer = undefined;
+            continue;
+          }
+          const receipt = steerReceipt.safeParse(frame.result);
+          if (!receipt.success || receipt.data.turnId !== session.turnId) throw new Error("Codex did not acknowledge the expected turn.");
+          pendingSteer.accepted = true;
+          confirmDelivery();
+          continue;
+        }
         const target = binding.safeParse(frame.params);
         if ((frame.method === "item/commandExecution/requestApproval" || frame.method === "item/fileChange/requestApproval") &&
             target.success && matchesTurn(target.data) && (typeof frame.id === "number" || typeof frame.id === "string") && !declined.has(frame.id)) {
@@ -169,7 +245,17 @@ export async function observeCodexFixtureTurn(
         if (item.type === "fileChange") throw new Error("Codex reported a file edit during a read-only turn.");
         if (item.type === "agentMessage" && frame.method === "item/completed") {
           const message = publicMessage.safeParse(item);
-          if (message.success && messages.size < 16 && !messages.has(item.id)) messages.set(item.id, safeText(message.data.text));
+          if (message.success && assistantIds.size < 16 && !assistantIds.has(item.id)) {
+            assistantIds.add(item.id);
+            messages.push({ role: "assistant", text: safeText(message.data.text) });
+          }
+        }
+        if (item.type === "userMessage" && frame.method === "item/completed" && pendingSteer && item.clientId === pendingSteer.clientId) {
+          const message = deliveredInput.safeParse(item);
+          if (!message.success || message.data.content[0].text !== pendingSteer.text) throw new Error("Codex delivered a different instruction.");
+          pendingSteer.delivered = true;
+          confirmDelivery();
+          continue;
         }
         if (item.type === "commandExecution") {
           const command = commandItem.safeParse(item);
@@ -195,6 +281,8 @@ export async function observeCodexFixtureTurn(
         const result = turnEnd.safeParse(frame.params);
         if (!result.success || result.data.threadId !== session.threadId || result.data.turn.id !== session.turnId) continue;
         status = result.data.turn.status;
+        pendingSteer?.resolve(false);
+        pendingSteer = undefined;
         for (const { evidence } of reads.values()) {
           if (evidence.result === "running") {
             hasUnconfirmedCommand = true;
@@ -210,5 +298,8 @@ export async function observeCodexFixtureTurn(
     return observation();
   } finally {
     input.signal.removeEventListener("abort", interrupt);
+    if (status === "running") status = "failed";
+    pendingSteer?.resolve(false);
+    pendingSteer = undefined;
   }
 }

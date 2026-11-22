@@ -276,7 +276,9 @@ function Desktop() {
   const images = useImageWorkspace(nativeImages, language);
   const handoff = snapshot?.handoff;
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
-  const canFollowUp = snapshot?.busy && task?.id && task.status === "running" && !task.pendingFollowUp && !codeHandoff && !codeReferences.length;
+  const nativeTask = task?.nativeSession;
+  const followUpTarget = task?.id ?? (nativeTask && { threadId: nativeTask.threadId, turnId: nativeTask.turnId });
+  const canFollowUp = snapshot?.busy && followUpTarget && task?.status === "running" && !task.pendingFollowUp && !codeHandoff && !codeReferences.length;
   const canStartCode = codexFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
   const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy ? canFollowUp && prompt.trim() : canStartCode);
@@ -369,14 +371,14 @@ function Desktop() {
   async function send(event: FormEvent) {
     event.preventDefault();
     if (!canSendCode) return;
-    if (snapshot?.busy && task?.id) {
-      const id = task.id;
+    if (snapshot?.busy && followUpTarget) {
+      const submitted = prompt;
       const namespace = previousNamespace.current;
       setRequesting(true);
       nearBottom.current = true;
       await act(async () => {
-        if (!await window.desktop.followUp(id, prompt)) throw new Error("The instruction was not queued.");
-        if (previousNamespace.current === namespace) changeDraft("");
+        if (!await window.desktop.followUp(followUpTarget, submitted)) throw new Error("The instruction was not confirmed.");
+        if (previousNamespace.current === namespace && composer.current?.value === submitted) changeDraft("");
       });
       setRequesting(false);
       return;

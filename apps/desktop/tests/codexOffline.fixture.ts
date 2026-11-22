@@ -104,7 +104,7 @@ try {
     ]);
     assert.deepEqual(result.rows[0]?.assignment, result.session);
     assert.equal(result.rows[1]?.evidence.at(-1)?.result, "failed");
-    assert.deepEqual(result.messages, [answer]);
+    assert.deepEqual(result.messages, [{ role: "assistant", text: answer }]);
     assert.equal(requests.length, 6);
     assert.equal(await readFile(join(root, "marker.txt"), "utf8"), marker);
     await assert.rejects(readFile(join(root, "blocked.txt")), { code: "ENOENT" });
