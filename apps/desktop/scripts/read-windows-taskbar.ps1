@@ -1,7 +1,8 @@
 [CmdletBinding(DefaultParameterSetName = "Process")]
 param(
     [Parameter(Mandatory = $true, ParameterSetName = "Process")][int]$ProcessId,
-    [Parameter(Mandatory = $true, ParameterSetName = "Window")][string]$WindowHandle
+    [Parameter(Mandatory = $true, ParameterSetName = "Window")][string]$WindowHandle,
+    [string]$ReferenceIcon
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,6 +38,12 @@ public static class TaskbarProperties {
     [DllImport("ole32.dll")]
     private static extern int PropVariantClear(ref PropertyValue value);
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint ExtractIconEx(string path, int index, out IntPtr large, out IntPtr small, uint count);
+
+    [DllImport("user32.dll")]
+    public static extern bool DestroyIcon(IntPtr icon);
+
     public static string Read(IntPtr window, uint id) {
         var iid = typeof(IPropertyStore).GUID;
         var store = SHGetPropertyStoreForWindow(window, ref iid);
@@ -57,9 +64,45 @@ $window = if ($PSCmdlet.ParameterSetName -eq "Window") {
     (Get-Process -Id $ProcessId).MainWindowHandle
 }
 if ($window -eq [IntPtr]::Zero) { throw "The test window is unavailable." }
-@{
+$details = @{
     appId = [TaskbarProperties]::Read($window, 5)
     icon = [TaskbarProperties]::Read($window, 3)
     command = [TaskbarProperties]::Read($window, 2)
     name = [TaskbarProperties]::Read($window, 4)
-} | ConvertTo-Json -Compress
+}
+if ($ReferenceIcon) {
+    Add-Type -AssemblyName System.Drawing
+
+    function Read-IconImages([string]$Path) {
+        $large = [IntPtr]::Zero
+        $small = [IntPtr]::Zero
+        try {
+            $count = [TaskbarProperties]::ExtractIconEx($Path, 0, [ref]$large, [ref]$small, 1)
+            if ($count -eq 0 -or $count -eq [uint32]::MaxValue -or $large -eq [IntPtr]::Zero -or $small -eq [IntPtr]::Zero) {
+                throw "Windows could not extract both icon sizes from $Path."
+            }
+            foreach ($handle in @($large, $small)) {
+                $icon = [System.Drawing.Icon]::FromHandle($handle)
+                $bitmap = $icon.ToBitmap()
+                $stream = [System.IO.MemoryStream]::new()
+                try {
+                    $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
+                    [Convert]::ToBase64String($stream.ToArray())
+                } finally {
+                    $stream.Dispose()
+                    $bitmap.Dispose()
+                    $icon.Dispose()
+                }
+            }
+        } finally {
+            foreach ($handle in @($large, $small)) {
+                if ($handle -ne [IntPtr]::Zero) { [void][TaskbarProperties]::DestroyIcon($handle) }
+            }
+        }
+    }
+
+    $expected = @(Read-IconImages (Resolve-Path -LiteralPath $ReferenceIcon).Path)
+    $actual = @(Read-IconImages ($details.icon -replace ',0$', ''))
+    $details.iconMatches = ($expected[0] -ceq $actual[0]) -and ($expected[1] -ceq $actual[1])
+}
+$details | ConvertTo-Json -Compress

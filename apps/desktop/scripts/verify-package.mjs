@@ -56,12 +56,14 @@ async function verifyWindows() {
     }
     assert.equal(title, name, `Packaged application exited early or never showed its window (exit code ${child.exitCode}).`);
     const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive",
-      "-File", resolve("scripts", "read-windows-taskbar.ps1"), "-ProcessId", String(child.pid)], { timeout: 12_000 });
+      "-File", resolve("scripts", "read-windows-taskbar.ps1"), "-ProcessId", String(child.pid),
+      "-ReferenceIcon", resolve("../../app/favicon.ico")], { timeout: 12_000 });
     const taskbar = JSON.parse(stdout);
     assert.equal(taskbar.appId, "app.tomverse.desktop");
     assert.equal(taskbar.name, name);
     assert.equal(taskbar.command, `"${binary}"`);
     assert.equal(taskbar.icon.replace(/,0$/, ""), binary);
+    assert.equal(taskbar.iconMatches, true, "Both Windows shell icon sizes must match the Tomverse icon.");
     const runtime = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
       `(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Where-Object { $_.CommandLine -match 'utility-sub-type=node\\.mojom\\.NodeService' }).Name`],
     { timeout: 8_000 });
