@@ -58,6 +58,7 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
   const fixtureAvailable = authFixture && provider === "anthropic";
   const protocolAvailable = protocolFixture && isCliProtocolProvider(provider);
   const verifiedPath = saved?.status === "pathVerified" && saved.path === path;
+  const archive = provider === "qwen";
 
   function resetChecks() {
     setAccount(null);
@@ -85,9 +86,9 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
 
   return <section className="settings provider-cli-settings">
     <h2>{providerClis[provider]}{provider === "deepseek" && ` · ${copy.preview}`}</h2>
-    <p>{copy.details}</p>
+    <p>{archive ? copy.qwenArchiveDetails : copy.details}</p>
     <form className="provider-cli-connection" onSubmit={check}>
-      <label htmlFor="provider-cli-path">{copy.path}</label>
+      <label htmlFor="provider-cli-path">{archive ? copy.releaseArchive : copy.path}</label>
       <input id="provider-cli-path" aria-describedby="provider-cli-result" value={path} maxLength={4096} disabled={busy} spellCheck={false} onChange={(event) => {
         setPath(event.currentTarget.value);
         setFeedback(null);
@@ -95,7 +96,7 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
       }} />
       <div className="provider-cli-actions">
         <button className="soft" type="button" disabled={busy} onClick={() => void act("browse", async () => {
-          const chosen = await window.desktop.chooseCliPath();
+          const chosen = await window.desktop.chooseCliPath(provider);
           if (chosen === null) return;
           setPath(chosen);
           setFeedback(null);
@@ -110,7 +111,8 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
         })}>{copy.remove}</button>}
       </div>
       <div className="provider-cli-result" id="provider-cli-result" role="status">
-        {result && <>{copy[result.status]}{result.status === "pathVerified" && ` · ${result.version}`}</>}
+        {result && <>{archive && (result.status === "wrongFile" || result.status === "windowsShim") ? copy.qwenArchiveDetails : copy[result.status]}
+          {result.status === "pathVerified" && ` · ${result.version}`}</>}
       </div>
     </form>
     <dl className="provider-cli-account" aria-live="polite">

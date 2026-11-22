@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, createWriteStream } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import { basename, extname, isAbsolute } from "node:path";
+import { pipeline } from "node:stream/promises";
 import type { CliPathCheck, CliProvider } from "../code-execution";
 
 const executableNames = {
@@ -10,32 +11,40 @@ const executableNames = {
 } satisfies Record<CliProvider, string>;
 
 type CliRelease = { version: string; bytes: number; sha256: string };
-// Upstream x64 release binaries verified on the Desktop test hosts.
+// Upstream x64 release files verified on the Desktop test hosts.
 const x64Releases: Partial<Record<NodeJS.Platform, Partial<Record<CliProvider, CliRelease>>>> = {
   win32: {
     openai: { version: "0.171.0-alpha.13", bytes: 407428400, sha256: "180cc98d8be7b3edc1d881875692444d8462cdc00a8209c6093bc499f0918d30" },
     anthropic: { version: "2.1.278", bytes: 237232800, sha256: "006ea5c8638f67f10a5ae66bb232fd267c9f6af294e3f03f4cfcf1fd3f2cced8" },
     google: { version: "1.5.14", bytes: 238615704, sha256: "34352ef15084b2d6c71bcc6e95a232425203223245e5cae82343d69495c3bd42" },
     xai: { version: "1.0.92", bytes: 187417232, sha256: "060e51f93743b540e59c5cf9c81c0ce7b48b61c263f09235d981a6ababb1c9d7" },
+    qwen: { version: "0.28.4", bytes: 75594158, sha256: "81234b13006160d5bd6b9ab2d5a072964d38796c83e23ee3395c626cb141458a" },
+    moonshot: { version: "2.7.2", bytes: 162408736, sha256: "d976d17f1ef722fb7cc04532a4ec32dd26eabce1cc27cc77900d783312ed8a04" },
   },
   linux: {
     google: { version: "1.5.14", bytes: 273240776, sha256: "37873b8062391b6202a3d3199ec012abc9e53aab720d26cd65699441497d8c94" },
+    qwen: { version: "0.28.4", bytes: 94092856, sha256: "15d471ca7f08eed7898ec9c3dcf2e66dc8c29b61a943d0daece6cb19f48da3e7" },
+    moonshot: { version: "2.7.2", bytes: 193596608, sha256: "7f82148d26467874400d19ee8d23ead13cece9cd0c17648a5622cae480a5a596" },
   },
 };
 
-type CliPathInspection = Exclude<CliPathCheck, { status: "pathVerified" }> | { status: "pathVerified"; version: string; executable: string };
+type CliPathInspection = Exclude<CliPathCheck, { status: "pathVerified" }> | { status: "pathVerified"; version: string; file: string };
 
 const windows = process.platform === "win32";
 const windowsShim = /\.(?:cmd|bat|com|ps1|js|vbs|lnk)$/i;
+const localReadFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+const releases = process.arch === "x64" ? x64Releases[process.platform] : undefined;
+export const qwenArchiveName = releases?.qwen ? windows ? "qwen-code-win-x64.zip" : "qwen-code-linux-x64.tar.gz" : undefined;
 
 function isLocalPath(path: string) {
   if (!isAbsolute(path) || /[\u0000-\u001f\u007f]/u.test(path)) return false;
   return !windows || (/^[a-z]:[\\/]/i.test(path) && !path.slice(2).includes(":"));
 }
 
-async function looksExecutable(file: FileHandle, size: number, nodeBundle: boolean) {
+async function matchesFileFormat(file: FileHandle, size: number, nodeBundle: boolean, archive: boolean) {
   const header = Buffer.alloc(64);
   const { bytesRead } = await file.read(header, 0, header.length, 0);
+  if (archive) return windows ? header.toString("hex", 0, 4) === "504b0304" : header.toString("hex", 0, 2) === "1f8b";
   if (nodeBundle) return /^#![^\r\n]*\bnode\b/.test(header.toString("utf8"));
   if (windows) {
     if (bytesRead < header.length || header.toString("ascii", 0, 2) !== "MZ") return false;
@@ -57,23 +66,24 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
   const filename = basename(selectedPath);
   const name = windows ? basename(filename, extname(filename)).toLowerCase() : filename;
   const zcodeBundle = provider === "zhipu" && filename.toLowerCase() === "zcode.cjs";
+  const qwenArchive = provider === "qwen" && filename.toLowerCase() === qwenArchiveName;
   const codexReleaseName = provider === "openai" && /^codex-(?:x86_64|aarch64)-(?:pc-windows-msvc|apple-darwin|unknown-linux-(?:gnu|musl))$/.test(name);
-  if (!zcodeBundle && ((windows && extname(filename).toLowerCase() !== ".exe") || (name !== executableNames[provider] && !codexReleaseName))) {
+  if (!zcodeBundle && !qwenArchive && ((windows && extname(filename).toLowerCase() !== ".exe") || (name !== executableNames[provider] && !codexReleaseName))) {
     return { status: "wrongFile" };
   }
   try {
     const target = await realpath(selectedPath);
     if (!isLocalPath(target)) return { status: "invalidPath" };
-    if (windows && extname(target).toLowerCase() !== (zcodeBundle ? ".cjs" : ".exe")) return { status: "windowsShim" };
+    if (windows && extname(target).toLowerCase() !== extname(filename).toLowerCase()) return { status: "windowsShim" };
     const before = await lstat(target);
-    if (!before.isFile() || (!windows && !zcodeBundle && !(before.mode & 0o111))) return { status: "wrongFile" };
-    const file = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    if (!before.isFile() || (!windows && !zcodeBundle && !qwenArchive && !(before.mode & 0o111))) return { status: "wrongFile" };
+    const file = await open(target, localReadFlags);
     try {
       const opened = await file.stat();
-      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || !await looksExecutable(file, opened.size, zcodeBundle)) {
+      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || !await matchesFileFormat(file, opened.size, zcodeBundle, qwenArchive)) {
         return { status: "wrongFile" };
       }
-      const release = process.arch === "x64" ? x64Releases[process.platform]?.[provider] : undefined;
+      const release = provider !== "qwen" || qwenArchive ? releases?.[provider] : undefined;
       if (!release || opened.size !== release.bytes) return { status: "versionUnverified" };
       const hash = createHash("sha256");
       // Read only the selected build's declared length, even if the file grows during inspection.
@@ -82,7 +92,7 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
       if (current.dev !== opened.dev || current.ino !== opened.ino || current.size !== opened.size || current.mtimeMs !== opened.mtimeMs ||
           await realpath(selectedPath) !== target) return { status: "checkFailed" };
       return hash.digest("hex") === release.sha256
-        ? { status: "pathVerified", version: release.version, executable: target } : { status: "versionUnverified" };
+        ? { status: "pathVerified", version: release.version, file: target } : { status: "versionUnverified" };
     } finally {
       await file.close();
     }
@@ -90,4 +100,20 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
     const code = (error as NodeJS.ErrnoException).code;
     return { status: code === "ENOENT" || code === "ENOTDIR" ? "fileMissing" : "checkFailed" };
   }
+}
+
+export async function stageQwenArchive(source: string, destination: string, version: string, signal: AbortSignal) {
+  const release = releases?.qwen;
+  if (!release || release.version !== version) throw new Error("The Qwen Code release could not be verified.");
+  const file = await open(source, localReadFlags);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size !== release.bytes) throw new Error("The Qwen Code archive changed before staging.");
+    await pipeline(file.createReadStream({ start: 0, end: release.bytes - 1, autoClose: false }),
+      createWriteStream(destination, { flags: "wx", mode: 0o600 }), { signal });
+  } finally {
+    await file.close();
+  }
+  const staged = await inspectCliPath("qwen", destination);
+  if (staged.status !== "pathVerified" || staged.version !== version) throw new Error("The staged Qwen Code archive did not match its release.");
 }

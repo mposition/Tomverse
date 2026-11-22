@@ -14,7 +14,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
 import { cliFilePath, cliPathInput, cliProvider, cliProviders, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
-import { inspectCliPath } from "./provider-cli-path";
+import { inspectCliPath, qwenArchiveName } from "./provider-cli-path";
 import { probeIsolatedClaudeAccount, unknownCliAccount } from "./claude-account";
 import { probeIsolatedCliProtocol } from "./cli-protocol";
 import {
@@ -281,14 +281,17 @@ function writeCliPaths(paths: CliPaths) {
   broadcast();
 }
 
-async function chooseCliPath() {
+async function chooseCliPath(provider?: CliProvider) {
   const window = mainWindow;
   if (!window || window.isDestroyed() || closing || configuringCli) return null;
   configuringCli = true;
   try {
+    const copy = desktopProviderCliCopy[state.language ?? "en"];
+    const archive = provider === "qwen";
     const result = await dialog.showOpenDialog(window, {
-      title: desktopProviderCliCopy[state.language ?? "en"].path,
+      title: archive ? copy.releaseArchive : copy.path,
       properties: ["openFile", "showHiddenFiles", "dontAddToRecent"],
+      ...(archive && qwenArchiveName ? { filters: [{ name: copy.releaseArchive, extensions: [process.platform === "win32" ? "zip" : "gz"] }] } : {}),
     });
     return result.canceled || closing ? null : result.filePaths[0] ?? null;
   } finally {
@@ -339,7 +342,7 @@ async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "pro
       broadcast();
       return blocked("unavailable");
     }
-    return await run(inspection.executable, controller.signal, inspection.version);
+    return await run(inspection.file, controller.signal, inspection.version);
   } finally {
     configuringCli = false;
     cliInspection = undefined;
@@ -1573,7 +1576,7 @@ function registerIpc() {
   main("desktop:state", () => ({ ...state, handoff: currentHandoff() }));
   main("desktop:language", (value) => setLanguage(z.enum(SUPPORTED_LANGUAGES).parse(value)));
   main("desktop:code-execution-preference", (value) => setCodeExecutionPreference(codeExecutionMode.parse(value)));
-  main("desktop:choose-cli-path", chooseCliPath);
+  main("desktop:choose-cli-path", (value) => chooseCliPath(cliProvider.optional().parse(value)));
   main("desktop:save-cli-path", (value) => saveCliPath(cliPathInput.parse(value)));
   main("desktop:remove-cli-path", (value) => removeCliPath(cliProvider.parse(value)));
   const readCliAccount = DESKTOP_CLI_AUTH_FIXTURE_ALLOWED ? checkCliAccount : () => unknownCliAccount;

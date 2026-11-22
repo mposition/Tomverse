@@ -3,7 +3,7 @@ import { access, chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { inspectCliPath } from "../src/host/provider-cli-path";
+import { inspectCliPath, qwenArchiveName, stageQwenArchive } from "../src/host/provider-cli-path";
 
 const windows = process.platform === "win32";
 const codex = windows ? "codex.exe" : "codex";
@@ -26,6 +26,18 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
     const bundle = join(directory, "zcode.cjs");
     await writeFile(bundle, "#!/usr/bin/env node\n");
     assert.deepEqual(await inspectCliPath("zhipu", bundle), { status: "versionUnverified" });
+
+    if (qwenArchiveName) {
+      const archive = join(directory, qwenArchiveName);
+      await writeFile(archive, "not an archive");
+      assert.deepEqual(await inspectCliPath("qwen", archive), { status: "wrongFile" });
+      await writeFile(archive, Buffer.from(windows ? "504b0304" : "1f8b", "hex"));
+      assert.deepEqual(await inspectCliPath("qwen", archive), { status: "versionUnverified" });
+      assert.deepEqual(await inspectCliPath("openai", archive), { status: "wrongFile" });
+      const staged = join(root, qwenArchiveName);
+      await assert.rejects(stageQwenArchive(archive, staged, "0.28.4", new AbortController().signal), /archive changed/);
+      await assert.rejects(access(staged), { code: "ENOENT" });
+    }
 
     if (windows) {
       const shim = join(directory, "codex.cmd");

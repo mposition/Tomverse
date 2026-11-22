@@ -1,21 +1,22 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, normalize } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type { CliProtocolCheck, CliProtocolModel, CliProtocolProvider } from "../code-execution";
+import { qwenArchiveName, stageQwenArchive } from "./provider-cli-path";
 
 const maxOutputBytes = 256 * 1024;
 type Frame = Record<string, unknown>;
 type ProtocolIo = { send: (frame: Frame) => void; read: (match: (frame: Frame) => boolean) => Promise<Frame> };
 type VerifiedProtocol = Extract<CliProtocolCheck, { status: "verified" }>;
 type Versions = { client: string; executable: string };
-type AcpProvider = Extract<CliProtocolProvider, "google" | "xai">;
+type AcpProvider = Exclude<CliProtocolProvider, "openai" | "anthropic">;
 
 const frameSchema = z.record(z.string(), z.unknown());
 const id = z.string().min(1).max(160).regex(/^[\w.:/[\]-]+$/);
@@ -40,6 +41,7 @@ const grokMcpUpdate = z.object({
   jsonrpc: z.literal("2.0"), method: z.literal("_x.ai/mcp/servers_updated"),
   params: z.object({ mcpServers: z.tuple([]) }),
 }).strict();
+const acpAgentNames = { google: "Antigravity ACP Server", qwen: "qwen-code", moonshot: "Kimi Code CLI" } as const;
 
 async function* frames(stream: Readable) {
   let buffer = "";
@@ -86,10 +88,10 @@ async function inspectAcp(io: ProtocolIo, provider: AcpProvider, versions: Versi
     protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "tomverse-desktop", title: "Tomverse Desktop", version: versions.client },
   } });
   const { result } = acpInit.parse(await io.read((message) => message.id === 1));
-  const expectedAgent = provider === "google"
-    ? result.agentInfo?.name === "Antigravity ACP Server" && result.agentInfo.version === versions.executable
-    : result.authMethods?.some((method) => method.id === "grok.com") &&
-      (!result.agentInfo || result.agentInfo.version === versions.executable);
+  const expectedAgent = provider === "xai"
+    ? result.authMethods?.some((method) => method.id === "grok.com") &&
+      (!result.agentInfo || result.agentInfo.version === versions.executable)
+    : result.agentInfo?.name === acpAgentNames[provider] && result.agentInfo.version === versions.executable;
   if (!expectedAgent) {
     throw new Error("The ACP agent identity did not match the verified CLI.");
   }
@@ -109,7 +111,7 @@ export async function inspectCliProcess(child: ChildProcessByStdio<Writable, Rea
   const fail = () => { streamFailed = true; };
   child.on("error", fail);
   child.stdin.on("error", fail);
-  const acp = provider === "google" || provider === "xai";
+  const acp = provider !== "openai" && provider !== "anthropic";
   let sawGrokMcpUpdate = false;
   function isGrokStartupUpdate(message: Frame) {
     if (provider !== "xai" || sawGrokMcpUpdate || !grokMcpUpdate.safeParse(message).success) return false;
@@ -165,29 +167,67 @@ function acpEnvironment(env: NodeJS.ProcessEnv, profile: string) {
     APPDATA: profile, LOCALAPPDATA: profile, TEMP: profile, TMP: profile, TMPDIR: profile });
 }
 
-async function protocolLaunch(provider: CliProtocolProvider, profile: string, base: string) {
+async function unpackQwenArchive(file: string, profile: string, version: string, signal: AbortSignal) {
+  if (!qwenArchiveName) throw new Error("No verified Qwen Code release for this platform.");
+  const archive = join(profile, qwenArchiveName);
+  await stageQwenArchive(file, archive, version, signal);
+  signal.throwIfAborted();
+  const windows = process.platform === "win32";
+  const systemRoot = process.env.SystemRoot ?? "";
+  if (windows && !isAbsolute(systemRoot)) throw new Error("Windows system tools are unavailable.");
+  const tar = windows ? join(systemRoot, "System32", "tar.exe") : "/usr/bin/tar";
+  const env = acpEnvironment(commandEnv(), profile);
+  const child = spawn(tar, ["-xf", archive, "-C", profile], {
+    cwd: profile, env: { ...env, PATH: windows ? profile : "/usr/bin:/bin" },
+    signal, killSignal: "SIGKILL", windowsHide: true, shell: false, stdio: "ignore",
+  });
+  child.on("error", () => {});
+  const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
+  if (code !== 0 || signal.aborted) throw new Error("Qwen Code archive extraction did not complete.");
+  return join(profile, "qwen-code");
+}
+
+async function protocolLaunch(provider: CliProtocolProvider, file: string, profile: string, base: string,
+    version: string, signal: AbortSignal) {
   const env = commandEnv();
   switch (provider) {
     case "openai":
-      return { args: ["app-server", "--listen", "stdio://", "--disable", "remote_control", "-c", `openai_base_url=${JSON.stringify(`${base}/v1`)}`],
+      return { executable: file, args: ["app-server", "--listen", "stdio://", "--disable", "remote_control", "-c", `openai_base_url=${JSON.stringify(`${base}/v1`)}`],
         env: { ...env, CODEX_HOME: profile, OPENAI_BASE_URL: `${base}/v1` } };
     case "anthropic":
-      return { args: ["--print", "--bare", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan",
+      return { executable: file, args: ["--print", "--bare", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan",
         "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence"],
         env: { ...env, CLAUDE_CONFIG_DIR: profile, ANTHROPIC_BASE_URL: base, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" } };
     case "google":
-      return { args: ["acp", "--disable-telemetry", "--include-default-customizations=false", "--gemini-dir", join(profile, "gemini"),
+      return { executable: file, args: ["acp", "--disable-telemetry", "--include-default-customizations=false", "--gemini-dir", join(profile, "gemini"),
         "--app-data-dir", join(profile, "app"), "--log-file", join(profile, "acp.log"), "--cloud_code_endpoint", base],
         env: { ...acpEnvironment(env, profile), AGY_CLI_DISABLE_AUTO_UPDATE: "true" } };
     case "xai":
       await writeFile(join(profile, "config.toml"), "[features]\nremote_fetch = false\nmanaged_config = false\ntelemetry = false\n");
-      return { args: ["--no-auto-update", "agent", "stdio"], env: {
+      return { executable: file, args: ["--no-auto-update", "agent", "stdio"], env: {
         ...acpEnvironment(env, profile), GROK_HOME: profile, GROK_TELEMETRY_ENABLED: "false",
+      } };
+    case "qwen": {
+      const root = await unpackQwenArchive(file, profile, version, signal);
+      const config = join(profile, "config");
+      await mkdir(config);
+      await writeFile(join(config, "settings.json"), JSON.stringify({
+        general: { enableAutoUpdate: false, batchAutoCollect: false },
+        telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false },
+      }));
+      const executable = process.platform === "win32" ? join(root, "node", "node.exe") : join(root, "node", "bin", "node");
+      return { executable, args: [join(root, "lib", "cli-entry.js"), "--acp", "--bare", "--approval-mode", "plan"],
+        env: { ...acpEnvironment(env, profile), QWEN_HOME: config, QWEN_USAGE_STATISTICS_ENABLED: "false" } };
+    }
+    case "moonshot":
+      return { executable: file, args: ["acp"], env: {
+        ...acpEnvironment(env, profile), KIMI_CODE_HOME: profile, KIMI_DISABLE_TELEMETRY: "1",
+        KIMI_CODE_BASE_URL: `${base}/v1`, KIMI_CODE_OAUTH_HOST: base,
       } };
   }
 }
 
-export async function probeIsolatedCliProtocol(provider: CliProtocolProvider, executable: string, versions: Versions,
+export async function probeIsolatedCliProtocol(provider: CliProtocolProvider, file: string, versions: Versions,
     cancel: AbortSignal): Promise<CliProtocolCheck> {
   if (cancel.aborted) return { status: "cancelled" };
   const profile = await mkdtemp(join(tmpdir(), "tomverse-cli-protocol-"));
@@ -197,13 +237,15 @@ export async function probeIsolatedCliProtocol(provider: CliProtocolProvider, ex
     if (provider !== "anthropic" || request.method !== "HEAD" || request.url !== "/api/hello") unexpectedRequest = true;
     response.writeHead(404).end();
   });
-  const signal = AbortSignal.any([cancel, AbortSignal.timeout(8000)]);
+  const timeoutMs = provider === "qwen" ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]);
   try {
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening", { signal });
     const address = endpoint.address();
     if (!address || typeof address === "string") return { status: "failed" };
-    const { args, env } = await protocolLaunch(provider, profile, `http://127.0.0.1:${address.port}`);
+    const { executable, args, env } = await protocolLaunch(provider, file, profile,
+      `http://127.0.0.1:${address.port}`, versions.executable, signal);
     const child = spawn(executable, args, { cwd: profile, env, signal, killSignal: "SIGKILL", windowsHide: true, shell: false, stdio: ["pipe", "pipe", "ignore"] });
     const result = await inspectCliProcess(child, provider, profile, versions, signal);
     return unexpectedRequest ? { status: "failed" } : result;

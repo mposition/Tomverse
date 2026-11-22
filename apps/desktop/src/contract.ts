@@ -151,7 +151,7 @@ export type DesktopApi = {
   state(): Promise<Snapshot>;
   setLanguage(language: Language): Promise<void>;
   setCodeExecutionPreference(mode: CodeExecutionMode): Promise<void>;
-  chooseCliPath(): Promise<string | null>;
+  chooseCliPath(provider?: CliProvider): Promise<string | null>;
   saveCliPath(input: { provider: CliProvider; path: string }): Promise<CliPathCheck>;
   removeCliPath(provider: CliProvider): Promise<void>;
   checkCliAccount(provider: CliProvider): Promise<CliAccount>;

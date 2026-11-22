@@ -48,10 +48,17 @@ const fixture = String.raw`
       if (scenario === "permission") { reply({ jsonrpc: "2.0", id: 42, method: "session/request_permission" }); continue; }
       if (scenario === "notification") { reply({ jsonrpc: "2.0", method: "session/update", params: {} }); continue; }
       const grok = provider === "xai";
+      const providers = {
+        google: { agent: { name: "Antigravity ACP Server", version: "1.5.14" }, auth: "oauth-personal" },
+        xai: { auth: scenario === "unknownAuth" ? "oauth-personal" : "grok.com" },
+        qwen: { agent: { name: "qwen-code", version: "0.28.4" }, auth: "openai" },
+        moonshot: { agent: { name: "Kimi Code CLI", version: "2.7.2" }, auth: "login" },
+      };
+      const { agent, auth } = providers[provider];
       reply({ jsonrpc: scenario === "wrongEnvelope" ? undefined : "2.0", id: 1, result: {
         protocolVersion: scenario === "wrongVersion" ? 3 : 1,
-        agentInfo: grok ? undefined : { name: scenario === "wrongAgent" ? "Other ACP Agent" : "Antigravity ACP Server", version: "1.5.14" },
-        authMethods: [{ id: grok && scenario !== "unknownAuth" ? "grok.com" : "oauth-personal", name: "Sign in" }],
+        agentInfo: agent && { ...agent, name: scenario === "wrongAgent" ? "Other ACP Agent" : agent.name },
+        authMethods: [{ id: auth, name: "Sign in" }],
         models: [{ id: "never-return-a-catalog-from-initialize" }],
       } });
       if (grok) {
@@ -70,14 +77,15 @@ function start(provider: CliProtocolProvider, scenario: string, abort?: AbortSig
   const child = spawn(process.execPath, ["--input-type=module", "--eval", fixture, provider, scenario, profile], {
     signal, killSignal: "SIGKILL", shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
   });
+  const versions = { openai: "0.171.0-alpha.13", anthropic: "2.1.278", google: "1.5.14", xai: "1.0.92", qwen: "0.28.4", moonshot: "2.7.2" };
   return { child, result: inspectCliProcess(child, provider, profile,
-    { client: "0.1.15", executable: provider === "xai" ? "1.0.92" : scenario === "wrongBinaryVersion" ? "1.5.13" : "1.5.14" }, signal) };
+    { client: "0.1.15", executable: scenario === "wrongBinaryVersion" ? "0.0.0" : versions[provider] }, signal) };
 }
 
 test("CLI transport performs each official initialization and returns model metadata only", async () => {
-  const [codex, claude, antigravity, grok] = await Promise.all([
+  const [codex, claude, antigravity, grok, qwen, kimi] = await Promise.all([
     start("openai", "success").result, start("anthropic", "success").result,
-    start("google", "success").result, start("xai", "success").result,
+    start("google", "success").result, start("xai", "success").result, start("qwen", "success").result, start("moonshot", "success").result,
   ]);
   assert.deepEqual(codex, { status: "verified", protocol: "codex_app_server", catalogComplete: true,
     models: [{ id: "demo-codex", name: "Demo Codex", efforts: ["high"] }] });
@@ -85,6 +93,8 @@ test("CLI transport performs each official initialization and returns model meta
     models: [{ id: "opus[1m]", name: "Opus (1M)", efforts: ["max"] }] });
   assert.deepEqual(antigravity, { status: "verified", protocol: "acp", protocolVersion: 1, models: null });
   assert.deepEqual(grok, antigravity);
+  assert.deepEqual(qwen, antigravity);
+  assert.deepEqual(kimi, antigravity);
 });
 
 test("CLI transport rejects out-of-order, duplicate, unsolicited and invalid replies", async () => {
@@ -102,6 +112,9 @@ test("CLI transport rejects out-of-order, duplicate, unsolicited and invalid rep
     assert.rejects(start("xai", "unknownAuth").result, /identity did not match/),
     assert.rejects(start("xai", "hasMcpServer").result, /Unexpected response while closing/),
     assert.rejects(start("xai", "duplicateUpdate").result, /Unexpected response while closing/),
+    assert.rejects(start("qwen", "wrongAgent").result, /identity did not match/),
+    assert.rejects(start("qwen", "wrongBinaryVersion").result, /identity did not match/),
+    assert.rejects(start("moonshot", "wrongAgent").result, /identity did not match/),
     assert.rejects(start("openai", "oversize").result, /output limit/),
     assert.rejects(start("openai", "truncated").result, /incomplete message/),
   ]);

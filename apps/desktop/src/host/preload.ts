@@ -14,7 +14,7 @@ if (trustedWindow) {
     setLanguage: (language: Parameters<DesktopApi["setLanguage"]>[0]) => ipcRenderer.invoke("desktop:language", language),
     setCodeExecutionPreference: (mode: Parameters<DesktopApi["setCodeExecutionPreference"]>[0]) =>
       ipcRenderer.invoke("desktop:code-execution-preference", mode),
-    chooseCliPath: () => ipcRenderer.invoke("desktop:choose-cli-path"),
+    chooseCliPath: (provider?: Parameters<DesktopApi["chooseCliPath"]>[0]) => ipcRenderer.invoke("desktop:choose-cli-path", provider),
     saveCliPath: (input: Parameters<DesktopApi["saveCliPath"]>[0]) => ipcRenderer.invoke("desktop:save-cli-path", input),
     removeCliPath: (provider: Parameters<DesktopApi["removeCliPath"]>[0]) => ipcRenderer.invoke("desktop:remove-cli-path", provider),
     checkCliAccount: (provider: Parameters<DesktopApi["checkCliAccount"]>[0]) => ipcRenderer.invoke("desktop:check-cli-account", provider),

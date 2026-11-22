@@ -1,6 +1,7 @@
 import type { Language } from "../lib/language";
 
 type Copy = {
+  releaseArchive: string; qwenArchiveDetails: string;
   heading: string; intro: string; connection: string; details: string; path: string; browse: string; check: string; checking: string;
   configure: string; change: string; remove: string; unconfigured: string; credentials: string; preview: string;
   checkRequired: string; pathVerified: string; versionUnverified: string; invalidPath: string; fileMissing: string;
@@ -9,6 +10,7 @@ type Copy = {
 
 export const desktopProviderCliCopy = {
   en: {
+    releaseArchive: "Release archive location", qwenArchiveDetails: "Choose the official standalone Qwen Code release archive.",
     heading: "Development CLIs", intro: "Connect provider tools installed on this computer.",
     connection: "CLI connection", details: "Check and save the official CLI executable path.", path: "Executable file location",
     browse: "Browse", check: "Check and save", checking: "Checking…", configure: "Set path", change: "Change path", remove: "Disconnect",
@@ -19,6 +21,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "The file or its settings could not be checked. Try again.",
   },
   ko: {
+    releaseArchive: "릴리스 압축 파일 위치", qwenArchiveDetails: "Qwen Code 공식 독립 배포 압축 파일을 선택하세요.",
     heading: "개발 CLI", intro: "이 컴퓨터에 설치된 공급자 도구를 연결합니다.",
     connection: "CLI 연결", details: "공식 CLI의 실행 파일 경로를 확인하고 저장합니다.", path: "실행 파일 위치",
     browse: "찾아보기", check: "검사 후 저장", checking: "검사 중…", configure: "경로 설정", change: "경로 변경", remove: "연결 해제",
@@ -29,6 +32,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "파일 또는 설정을 확인하지 못했습니다. 다시 시도하세요.",
   },
   zh: {
+    releaseArchive: "发布压缩包位置", qwenArchiveDetails: "请选择 Qwen Code 官方独立发行压缩包。",
     heading: "开发 CLI", intro: "连接安装在此计算机上的供应商工具。",
     connection: "CLI 连接", details: "检查并保存官方 CLI 的可执行文件路径。", path: "可执行文件位置",
     browse: "浏览", check: "检查并保存", checking: "正在检查…", configure: "设置路径", change: "更改路径", remove: "断开连接",
@@ -39,6 +43,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "无法检查文件或相关设置。请重试。",
   },
   "zh-Hant": {
+    releaseArchive: "發行壓縮檔位置", qwenArchiveDetails: "請選擇 Qwen Code 官方獨立發行壓縮檔。",
     heading: "開發 CLI", intro: "連接安裝於此電腦的供應商工具。",
     connection: "CLI 連線", details: "檢查並儲存官方 CLI 的執行檔路徑。", path: "執行檔位置",
     browse: "瀏覽", check: "檢查並儲存", checking: "正在檢查…", configure: "設定路徑", change: "變更路徑", remove: "中斷連線",
@@ -49,6 +54,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "無法檢查檔案或相關設定。請再試一次。",
   },
   fr: {
+    releaseArchive: "Emplacement de l’archive de la version", qwenArchiveDetails: "Sélectionnez l’archive de distribution autonome officielle de Qwen Code.",
     heading: "CLI de développement", intro: "Connectez les outils des fournisseurs installés sur cet ordinateur.",
     connection: "Connexion CLI", details: "Vérifiez et enregistrez le chemin du CLI officiel.", path: "Emplacement de l’exécutable",
     browse: "Parcourir", check: "Vérifier et enregistrer", checking: "Vérification…", configure: "Définir le chemin", change: "Modifier le chemin", remove: "Déconnecter",
@@ -59,6 +65,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "Impossible de vérifier le fichier ou ses paramètres. Réessayez.",
   },
   de: {
+    releaseArchive: "Speicherort des Release-Archivs", qwenArchiveDetails: "Wählen Sie das offizielle eigenständige Release-Archiv von Qwen Code aus.",
     heading: "Entwicklungs-CLIs", intro: "Verbinden Sie Anbietertools, die auf diesem Computer installiert sind.",
     connection: "CLI-Verbindung", details: "Prüfen und speichern Sie den Pfad zur offiziellen CLI.", path: "Speicherort der ausführbaren Datei",
     browse: "Durchsuchen", check: "Prüfen und speichern", checking: "Wird geprüft…", configure: "Pfad festlegen", change: "Pfad ändern", remove: "Verbindung trennen",
@@ -69,6 +76,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "Die Datei oder ihre Einstellungen konnten nicht geprüft werden. Versuchen Sie es erneut.",
   },
   es: {
+    releaseArchive: "Ubicación del archivo de la versión", qwenArchiveDetails: "Selecciona el archivo de distribución independiente oficial de Qwen Code.",
     heading: "CLI de desarrollo", intro: "Conecta las herramientas de proveedor instaladas en este equipo.",
     connection: "Conexión de CLI", details: "Comprueba y guarda la ruta de la CLI oficial.", path: "Ubicación del ejecutable",
     browse: "Examinar", check: "Comprobar y guardar", checking: "Comprobando…", configure: "Configurar ruta", change: "Cambiar ruta", remove: "Desconectar",
@@ -79,6 +87,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "No se pudo comprobar el archivo o su configuración. Inténtalo de nuevo.",
   },
   pt: {
+    releaseArchive: "Localização do arquivo da versão", qwenArchiveDetails: "Selecione o arquivo de distribuição autónoma oficial do Qwen Code.",
     heading: "CLI de desenvolvimento", intro: "Ligue as ferramentas de fornecedor instaladas neste computador.",
     connection: "Ligação à CLI", details: "Verifique e guarde o caminho da CLI oficial.", path: "Localização do executável",
     browse: "Procurar", check: "Verificar e guardar", checking: "A verificar…", configure: "Definir caminho", change: "Alterar caminho", remove: "Desligar",
