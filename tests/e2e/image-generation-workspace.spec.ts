@@ -4,6 +4,7 @@ import { mockUserUsage } from "./support/chat-state-fixtures";
 import { listImageModels } from "../../lib/imageModelRegistry";
 import { imageDownloadFilename } from "../../lib/imageAssetDownload";
 import { IMAGE_ASSET_URL_TTL_MINUTES } from "../../lib/imageAssetPayload";
+import { IMAGE_WORKSPACE_WEB_PATH } from "../../lib/imageWorkspaceEntry";
 
 // Image generation workspace regression coverage (PR 5 UI + PR 3 API shape).
 //
@@ -383,6 +384,27 @@ test("the entry point does not exist while the flag is off", { tag: "@ui-risk" }
   // no image entry anywhere.
   await expect(page.getByTestId("sidebar-new-launcher-more")).toHaveCount(0);
   await expect(page.getByTestId("new-conversation-menu-image")).toHaveCount(0);
+});
+
+test("the Desktop image handoff opens an empty draft without generating", { tag: "@ui-risk" }, async ({ page }) => {
+  await enableImageGenerationFlag(page);
+  await mockAuthenticatedApi(page);
+  await mockUserUsage(page, { plan: "Pro" });
+  const api = await installImageGenerationApi(page);
+  await page.goto(IMAGE_WORKSPACE_WEB_PATH);
+  await expect(page.getByTestId("image-generation-prompt")).toBeVisible();
+  await expect(page.getByTestId("image-generation-prompt")).toHaveValue("");
+  await expect(page).not.toHaveURL(/new=image/);
+  expect(api.createBodies).toHaveLength(0);
+});
+
+test("the Desktop image handoff respects the default-off flag", { tag: "@ui-risk" }, async ({ page }) => {
+  await mockAuthenticatedApi(page);
+  const api = await installImageGenerationApi(page);
+  await page.goto(IMAGE_WORKSPACE_WEB_PATH);
+  await expect(page).not.toHaveURL(/new=image/);
+  await expect(page.getByTestId("image-generation-prompt")).toHaveCount(0);
+  expect(api.createBodies).toHaveLength(0);
 });
 
 test("a Free plan enters the image composer without a subscription", { tag: "@ui-risk" }, async ({

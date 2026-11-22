@@ -16,7 +16,7 @@ declare global {
   }
 }
 
-type Surface = "code" | WebDestination;
+type Surface = "code" | Exclude<WebDestination, "image">;
 type Theme = "dark" | "light";
 const nav = [
   { id: "chat", label: "Chat", icon: MessageCircle },
@@ -272,7 +272,12 @@ function Desktop() {
           <p><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open Tomverse account</button></p>
         </section> : <section className="welcome">
           <h2>{names[surface]}</h2><p>Continue in Tomverse on the web.</p>
-          <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open {names[surface]}</button>
+          <div className="web-launcher"><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> Open {names[surface]}</button>
+            {surface === "chat" && <details className="web-launcher-menu">
+              <summary className="soft" aria-label="More Chat actions"><ChevronDown size={16} /></summary>
+              <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("image"))}>Open image workspace on the web</button>
+            </details>}
+          </div>
         </section>}
         {notice && <p className="notice" role="alert">{notice}</p>}
       </div></div>}

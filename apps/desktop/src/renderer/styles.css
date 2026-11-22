@@ -73,6 +73,10 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 .welcome { margin-top: clamp(18px, 7vh, 72px); }
 .welcome h2 { font-size: clamp(23px, 2.2vw, 32px); letter-spacing: -.035em; }
 .welcome p, .settings p { margin-block: 20px; color: var(--muted); }
+.web-launcher { display: flex; align-items: start; gap: 4px; }
+.web-launcher-menu { position: relative; }
+.web-launcher-menu summary { list-style: none; }
+.web-launcher-menu button { position: absolute; top: calc(100% + 5px); left: 0; white-space: nowrap; border: 1px solid var(--line); }
 .project-picker { margin-top: 16px; display: flex; align-items: center; gap: 16px; color: var(--muted); }
 .thread { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; align-items: flex-start; gap: 16px; }
 .entry { width: 100%; line-height: 21px; overflow-wrap: anywhere; }

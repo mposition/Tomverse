@@ -10,11 +10,12 @@ import { decisions, sessionId, startInput, webDestination, type ApprovalRequest,
 import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus } from "./journal-view";
 import type { WorkerCommand, WorkerEvent } from "./messages";
 import { configureUpdates } from "./updates";
+import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 
 const origin = "tomverse://desktop";
 const shellUrl = origin + "/";
 const approvalUrl = origin + "/approval";
-const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat" } as const;
+const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", image: IMAGE_WORKSPACE_WEB_PATH } as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 const assetTypes: Record<string, string> = { ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const fixtureSchema = z.object({
@@ -103,7 +104,7 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
     },
   });
   harden(window);
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => { if (!window.isDestroyed()) window.show(); });
   return window;
 }
 
@@ -307,20 +308,53 @@ function registerIpc() {
 }
 
 function createMainWindow() {
-  mainWindow = newWindow({ width: 1440, height: 960, minWidth: 630, minHeight: 450 });
-  mainWindow.on("close", (event) => {
+  const window = newWindow({ width: 1440, height: 960, minWidth: 630, minHeight: 450 });
+  mainWindow = window;
+  let recovering = false;
+  async function recoverWorkspace(replaceWindow: boolean) {
+    if (window.isDestroyed() || recovering || closing) return;
+    recovering = true;
+    const { response } = await dialog.showMessageBox({
+      type: "error", title: "Tomverse Desktop", message: "The Desktop workspace could not open.",
+      buttons: ["Retry", "Quit"], defaultId: 0, cancelId: 1,
+    });
+    recovering = false;
+    if (window.isDestroyed() || closing) return;
+    if (response !== 0) {
+      app.quit();
+      return;
+    }
+    if (replaceWindow) {
+      createMainWindow();
+      window.destroy();
+    } else loadWorkspace();
+  }
+  function loadWorkspace() {
+    void window.loadURL(shellUrl).then(() => {
+      if (!window.isDestroyed()) window.show();
+    }, () => recoverWorkspace(false));
+  }
+  window.webContents.on("render-process-gone", () => {
+    stop();
+    void recoverWorkspace(true);
+  });
+  window.on("close", (event) => {
     if (state.busy) {
       event.preventDefault();
       requestQuit();
     }
   });
-  mainWindow.once("closed", () => { mainWindow = null; });
-  void mainWindow.loadURL(shellUrl);
+  window.once("closed", () => { if (mainWindow === window) mainWindow = null; });
+  loadWorkspace();
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => { mainWindow?.restore(); mainWindow?.focus(); });
+  app.on("second-instance", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.restore();
+    mainWindow.focus();
+  });
   app.on("before-quit", (event) => {
     if (state.busy) {
       event.preventDefault();

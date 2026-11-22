@@ -12,7 +12,7 @@ export const decisions = z.object({
   id: z.uuid(),
   action: z.enum(["once", "run", "deny"]),
 }).strict();
-export const webDestination = z.enum(["chat", "review", "plugins", "settings"]);
+export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image"]);
 
 export type StartInput = z.infer<typeof startInput>;
 export type Decision = z.infer<typeof decisions>;

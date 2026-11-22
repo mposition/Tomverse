@@ -173,6 +173,7 @@ import { guestAutoClientExecutionState } from "@/lib/guestAutoClientExecution";
 import { chatRuntimeKey, getChatRuntimeSnapshot, isChatRuntimeStreaming } from "@/lib/chatStreamRuntime";
 import { CHAT_INITIAL_SELECTION_MODE_HEADER, chatCreateRefusalCopyKey, chatDraftMatchesSubmission, chatPreparedSendIsCurrent, newWorkspaceDraftModels } from "@/lib/chatWorkspaceEntry";
 import { ImageGenerationWorkspace } from "@/components/images/ImageGenerationWorkspace";
+import { IMAGE_WORKSPACE_QUERY, requestsImageWorkspace } from "@/lib/imageWorkspaceEntry";
 import { IMAGE_GROUP_MAX_MODELS_BOUNDS } from "@/lib/imageGroupLimits";
 import { planAllowsImageGeneration } from "@/lib/imageGenerationAccess";
 import { askChatImageTurn } from "@/lib/chatImageIntentClient";
@@ -997,7 +998,9 @@ export function ChatPageClient({
   // right one does not push it again (a repeated push of the current path is
   // a history entry that goes nowhere, and Back then appears broken).
   const pathname = usePathname();
-  const reviewChatMarker = useSearchParams().get(REVIEW_CHAT_PARAM);
+  const workspaceSearch = useSearchParams();
+  const reviewChatMarker = workspaceSearch.get(REVIEW_CHAT_PARAM);
+  const imageWorkspaceRequested = requestsImageWorkspace(workspaceSearch);
   const reviewChatFreshIntentRef = useRef(false);
   useLayoutEffect(() => { if (reviewChatMarker && mountedSurface === "chat") reviewChatFreshIntentRef.current = true; }, [reviewChatMarker, mountedSurface]);
     const { t, setLang, lang } = useLanguage();
@@ -4803,6 +4806,7 @@ export function ChatPageClient({
     };
 
     const handleNewImage = () => {
+        setImageDraftAutoGenerate(false);
         resetPromptRefinerState();
         conversationSelectionTicketRef.current = allocateConversationSelectionTicket();
         localComparisonResponsesRef.current.clear();
@@ -10147,6 +10151,21 @@ export function ChatPageClient({
     // Same destination the locked model rows use.
     router.push("/pricing");
   };
+  const applyImageWorkspaceEntry = useEffectEvent(() => {
+    const url = new URL(window.location.href);
+    if (!requestsImageWorkspace(url.searchParams)) return;
+    url.searchParams.delete(IMAGE_WORKSPACE_QUERY);
+    window.history.replaceState(window.history.state, "", url);
+    if (canOfferNewImage) handleNewImage();
+    else if (imageLock) handleLockedImageClick(imageLock);
+  });
+  useEffect(() => {
+    if (!imageWorkspaceRequested || routeSurface !== "chat" || initialConversationId || promptRefinerMode === "e2e_fixture" ||
+        status === "loading" || !isInitialConversationResolved || (imageGenerationEnabled && !isGuestMode && !accountUsage)) return;
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) applyImageWorkspaceEntry(); });
+    return () => { cancelled = true; };
+  }, [accountUsage, imageGenerationEnabled, imageWorkspaceRequested, initialConversationId, isGuestMode, isInitialConversationResolved, promptRefinerMode, routeSurface, status]);
   /*
     The starter catalogue, resolved for this viewer
     (docs/ui-contracts/chat-starter-catalog.md).
