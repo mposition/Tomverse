@@ -163,6 +163,7 @@ test("Desktop connects the selected web account through Chromium and the local c
       const { prisma } = await import("../../../lib/prisma.ts");
       const prompt = "Desktop streamed question " + randomUUID();
       const stoppedPrompt = "Desktop stopped question " + randomUUID();
+      const uncertainPrompt = "Desktop unconfirmed question " + randomUUID();
       type Turn = { conversationId: string; assistantMessageId: string; sourceUserMessageId: string; reasoningEffort: string };
       await application.evaluate(({ dialog, shell }, probe) => {
         const host = globalThis as typeof globalThis & {
@@ -182,6 +183,7 @@ test("Desktop connects the selected web account through Chromium and the local c
           if (String(target) !== probe.origin + "/api/chat" || init?.method !== "POST") return fetchReal(target, init);
           const body = JSON.parse(String(init.body));
           host.turns.push(body);
+          if (body.messages.at(-1).content === probe.uncertainPrompt) throw new TypeError("Fixture response lost");
           const partial = body.messages.at(-1).content === probe.prompt ? "Opening fixture words." : "Answer before Stop.";
           const encoder = new TextEncoder();
           return new Response(new ReadableStream({
@@ -195,12 +197,18 @@ test("Desktop connects the selected web account through Chromium and the local c
             },
           }), { headers: { "Content-Type": "text/plain; charset=utf-8" } });
         };
-      }, { origin, prompt });
+      }, { origin, prompt, uncertainPrompt });
       let chatId: string | undefined;
       try {
         await desktop.getByRole("button", { name: "Chat", exact: true }).click();
         await desktop.getByRole("button", { name: "New chat", exact: true }).click();
         const draft = desktop.getByRole("textbox", { name: "Chat message" });
+        const options = desktop.getByLabel("New chat options");
+        await options.press("Enter");
+        const imageEntry = desktop.getByRole("menuitem", { name: "Open image workspace on the web" });
+        await expect(imageEntry).toBeFocused();
+        await imageEntry.press("Escape");
+        await expect(options).toBeFocused();
         if (process.env.DESKTOP_E2E_CHAT_STARTERS === "true") {
           const suggestions = desktop.getByRole("region", { name: "Starter suggestions" }).getByRole("button");
           await expect(suggestions).toHaveCount(6);
@@ -245,9 +253,14 @@ test("Desktop connects the selected web account through Chromium and the local c
         await desktop.getByRole("button", { name: "Stop Chat response" }).click();
         await expect(desktop.getByText("Response stopped.")).toBeVisible();
         await expect(desktop.getByText("Answer before Stop.")).toBeVisible();
+        await draft.fill(uncertainPrompt);
+        await desktop.getByRole("button", { name: "Send Chat message" }).click();
+        await expect(desktop.getByText("Tomverse could not confirm the response. Reload the conversation before trying again.")).toBeVisible();
+        await expect(desktop.getByRole("list", { name: "Chat conversation" }).getByText(uncertainPrompt)).toBeVisible();
+        await expect(draft).toHaveValue("");
         const requestCount = await application.evaluate(() =>
           (globalThis as typeof globalThis & { turns: Turn[] }).turns.length);
-        assert.equal(requestCount, 2);
+        assert.equal(requestCount, 3);
         await desktop.getByLabel("Conversation actions").click();
         await desktop.getByRole("button", { name: "Delete conversation" }).click();
         await expect.poll(() => chatApplication.evaluate(() =>

@@ -328,6 +328,22 @@ test("Desktop reads its own resources through the exact origin and route allowli
     assert.equal((await importedRead.json()).source.messages[0].content, sourceMessage.content);
     await prisma.externalConversation.update({ where: { id: source.id }, data: { password: "fixture-locked" } });
     assert.deepEqual((await (await sourcePage(own.id)).json()).source, { status: "locked" });
+    const orderBase = Date.now() + 1_000;
+    const longHistory = Array.from({ length: 53 }, (_, index) => ({
+      id: randomUUID(), conversationId: own.id, role: "user", content: "Desktop page " + index,
+      createdAt: new Date(orderBase + index),
+    }));
+    await prisma.message.createMany({ data: longHistory });
+    const pageContext = { params: Promise.resolve({ conversationId: own.id }) };
+    const firstPage = await (await conversation(own.id)).json();
+    assert.equal(firstPage.messages.length, 50);
+    assert.ok(firstPage.messagePage.nextCursor);
+    const lastPage = await (await conversations.GET(read(`/api/conversations/${own.id}?tail=1`), pageContext)).json();
+    assert.deepEqual(lastPage.messages.map((message: { id: string }) => message.id), longHistory.slice(-50).map(({ id }) => id));
+    assert.equal(lastPage.messagePage.nextCursor, null);
+    const nextPage = await (await conversations.GET(
+      read(`/api/conversations/${own.id}?cursor=${firstPage.messagePage.nextCursor}`), pageContext)).json();
+    assert.equal(nextPage.messages.at(-1).id, longHistory.at(-1)!.id);
     assert.equal((await resolveChatRouteSession(read(`/api/conversations/${own.id}`, undefined, {}, "PATCH"))).response?.status, 401);
     assert.equal((await resolveChatRouteSession(read(`/api/conversations/${own.id}/messages`))).response?.status, 401);
     assert.equal((await keys.GET(read("/api/user/api-keys"))).status, 401);

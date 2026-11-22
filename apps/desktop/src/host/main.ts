@@ -726,6 +726,7 @@ async function signOut() {
   if (!active || signingOut) return;
   const connected = state.account;
   signingOut = true;
+  chatTurn?.abort();
   renewal?.controller.abort();
   state.account = { stage: "signing-out" };
   broadcast();

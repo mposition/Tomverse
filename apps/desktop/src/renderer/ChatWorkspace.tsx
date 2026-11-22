@@ -20,6 +20,13 @@ const statusNotice = {
   unconfirmed: "Tomverse could not confirm the response. Reload the conversation before trying again.",
 };
 
+function mergeChatMessages(previous: ChatConversation["messages"], incoming: ChatConversation["messages"]) {
+  const messages = new Map(previous.map((message) => [message.id, message]));
+  for (const message of incoming) messages.set(message.id, message);
+  return [...messages.values()].sort((first, second) =>
+    (first.createdAt ?? "").localeCompare(second.createdAt ?? "") || first.id.localeCompare(second.id));
+}
+
 export function useChatHistory(active: boolean) {
   const [rows, setRows] = useState<ChatHistoryRow[]>([]);
   const [searchResult, setSearchResult] = useState<{ query: string; hits: ChatHistoryHit[]; failed: boolean } | null>(null);
@@ -130,8 +137,7 @@ export function useChatHistory(active: boolean) {
     try {
       const page = await window.desktop.chatConversation({ id: conversation.id, cursor });
       if (openVersion.current === request) {
-        const shown = new Set(conversation.messages.map((item) => item.id));
-        setConversation({ ...page, messages: [...conversation.messages, ...page.messages.filter((item) => !shown.has(item.id))] });
+        setConversation({ ...page, messages: mergeChatMessages(conversation.messages, page.messages) });
       }
     } catch {
       if (openVersion.current === request) setNotice("Could not load more messages.");
@@ -197,11 +203,7 @@ export function useChatHistory(active: boolean) {
         const saved = result.conversation;
         setSelected(saved);
         if (previous?.id === saved.id) {
-          const messages = new Map(previous.messages.map((message) => [message.id, message]));
-          for (const message of saved.messages) messages.set(message.id, message);
-          const items = [...messages.values()].sort((a, b) =>
-            (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
-          setConversation({ ...saved, messages: items, messagePage: previous.messagePage });
+          setConversation({ ...saved, messages: mergeChatMessages(previous.messages, saved.messages), messagePage: previous.messagePage });
         } else setConversation(saved);
       }
       if (result.savedQuestion) setDraft("");
@@ -233,6 +235,7 @@ export function ChatHistorySearch({ chat }: { chat: History }) {
 }
 
 export function ChatHistory({ chat }: { chat: History }) {
+  const launcher = useRef<HTMLDetailsElement>(null);
   const matching = chat.rows.filter((row) => !chat.listQuery ||
     chatTitle(row).toLocaleLowerCase().includes(chat.listQuery.toLocaleLowerCase()));
   const byId = new Map(chat.rows.map((row) => [row.id, row]));
@@ -254,7 +257,27 @@ export function ChatHistory({ chat }: { chat: History }) {
   }
   const hits = chat.hits.filter((hit) => byId.has(hit.conversationId));
   return <>
-    <button className="soft new-task" type="button" disabled={chat.sending || chat.writing} onClick={() => void chat.open(null)}><Plus size={14} /> New chat</button>
+    <div className="chat-new-launcher">
+      <button className="soft new-task" type="button" disabled={chat.sending || chat.writing}
+        onClick={() => void chat.open(null)}><Plus size={14} /> New chat</button>
+      <details className="chat-new-menu" ref={launcher} onToggle={(event) => {
+        const menu = event.currentTarget;
+        if (menu.open) menu.querySelector("button")?.focus();
+      }} onKeyDown={(event) => {
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
+        event.preventDefault();
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector("summary")?.focus();
+      }}>
+        <summary className="soft" aria-label="New chat options"><ChevronDown size={14} /></summary>
+        <div className="chat-action-menu" role="menu">
+          <button type="button" role="menuitem" onClick={() => {
+            if (launcher.current) launcher.current.open = false;
+            void window.desktop.openWeb("image");
+          }}>Open image workspace on the web</button>
+        </div>
+      </details>
+    </div>
     {chat.searching && <input autoFocus className="history-search" aria-label="Search conversation history"
       value={chat.query} maxLength={80} onChange={(event) => chat.setQuery(event.currentTarget.value)} />}
     <div className="projects chat-history">
@@ -474,12 +497,6 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
             }
           }} />
         <div className="composer-actions">
-          <details className="model-menu">
-            <summary aria-label="More Chat actions"><Plus size={17} /></summary>
-            <div className="model-popover chat-add">
-              <button className="soft" type="button" onClick={() => void window.desktop.openWeb("image")}>Open image workspace on the web</button>
-            </div>
-          </details>
           <span className="spacer" />
           <details className="model-menu">
             <summary aria-label="Chat model and reasoning effort">

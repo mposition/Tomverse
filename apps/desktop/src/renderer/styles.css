@@ -76,7 +76,6 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 .chat-content { width: min(100%, 896px); padding-top: 68px; }
 .chat-composer-slot { width: min(100%, 896px); padding-bottom: clamp(14px, 5vh, 52px); }
 .chat-composer { min-height: 154px; }
-.chat-add { right: auto; left: 0; width: max-content; }
 .chat-effort { display: block; margin-top: 12px; color: var(--muted); font-size: 12px; }
 .chat-review-link { margin-top: 12px; padding: 4px 0; color: var(--muted); font-size: 12px; }
 .chat-review-link:hover { color: var(--text); }
@@ -109,6 +108,10 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 .chat-history-group li small { flex-basis: 100%; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-conversation-actions { position: relative; }
 .chat-conversation-actions summary { list-style: none; }
+.chat-new-launcher { display: flex; align-items: start; gap: 3px; }
+.chat-new-menu { position: relative; }
+.chat-new-menu summary { list-style: none; }
+.chat-new-menu .chat-action-menu { left: 0; right: auto; width: max-content; }
 .chat-action-menu { position: absolute; right: 0; top: calc(100% + 5px); z-index: 3; min-width: 190px; padding: 8px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
 .chat-action-menu > button { display: block; width: 100%; padding: 8px; text-align: left; border-radius: 6px; }
