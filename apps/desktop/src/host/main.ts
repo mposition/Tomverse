@@ -47,6 +47,8 @@ let worker: Electron.UtilityProcess | null = null;
 let runId: string | null = null;
 let pending: ApprovalRequest | null = null;
 let closing = false;
+let quitTimer: ReturnType<typeof setTimeout> | undefined;
+let canRestartWorker = true;
 let choosing = false;
 const state: Snapshot = {
   root: null, project: null, models: [], task: null, history: [], busy: false,
@@ -135,6 +137,28 @@ function stop() {
   broadcast();
 }
 
+function requestQuit() {
+  if (closing) return;
+  closing = true;
+  stop();
+  quitTimer = setTimeout(async () => {
+    if (!state.busy || !closing) return;
+    const { response } = await dialog.showMessageBox({
+      type: "warning", message: "Code has not confirmed it stopped.",
+      detail: "A command or external request may still be running. Check its outcome before retrying.",
+      buttons: ["Keep waiting", "Quit without confirmation"], defaultId: 0, cancelId: 0,
+    });
+    if (!state.busy || !closing) return;
+    if (response === 1) {
+      // The saved journal remains the source of evidence for the interrupted run.
+      state.busy = false;
+      app.quit();
+    } else {
+      closing = false;
+    }
+  }, 12_000);
+}
+
 function showApproval(request: ApprovalRequest) {
   pending = request;
   const window = newWindow({ parent: mainWindow ?? undefined, modal: true, width: 840, height: 680, minWidth: 520, minHeight: 420, title: "Tomverse Code Approval" });
@@ -149,8 +173,10 @@ function showApproval(request: ApprovalRequest) {
 
 function onWorkerMessage(event: WorkerEvent) {
   if (event.type === "catalog") {
+    canRestartWorker = true;
     state.models = event.models;
   } else if (event.type === "catalog-failed") {
+    canRestartWorker = true;
     state.models = [];
   } else if (event.runId === runId) {
     if (event.type === "approval") {
@@ -193,6 +219,10 @@ function bootWorker() {
     runId = null;
     state.busy = false;
     if (closing) app.quit();
+    else if (canRestartWorker) {
+      canRestartWorker = false;
+      bootWorker();
+    }
     broadcast();
   });
   if (fixture) send({ type: "catalog", connection: fixture });
@@ -250,7 +280,7 @@ function registerIpc() {
     const input = startInput.parse(value);
     const root = state.root;
     const storage = getHistoryHome();
-    if (!worker || !fixture || !root || !storage || state.busy || choosing || !state.models.some((model) => model.id === input.model)) {
+    if (!worker || !fixture || !root || !storage || state.busy || state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
       throw new Error("Choose an available project and Code connection first.");
     }
     const id = randomUUID();
@@ -281,8 +311,7 @@ function createMainWindow() {
   mainWindow.on("close", (event) => {
     if (state.busy) {
       event.preventDefault();
-      closing = true;
-      stop();
+      requestQuit();
     }
   });
   mainWindow.once("closed", () => { mainWindow = null; });
@@ -295,11 +324,15 @@ else {
   app.on("before-quit", (event) => {
     if (state.busy) {
       event.preventDefault();
-      closing = true;
-      stop();
+      requestQuit();
     }
   });
-  app.on("will-quit", () => { const child = worker; worker = null; child?.kill(); });
+  app.on("will-quit", () => {
+    clearTimeout(quitTimer);
+    const child = worker;
+    worker = null;
+    child?.kill();
+  });
   app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
   app.on("activate", () => { if (!mainWindow && app.isReady()) createMainWindow(); });
   void app.whenReady().then(async () => {

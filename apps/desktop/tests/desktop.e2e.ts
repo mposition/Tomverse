@@ -35,10 +35,15 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
   const gateway = await new FakeGateway({
     script(body) {
       const conversation = JSON.stringify(body.messages);
-      if (conversation.includes("Cancel this request")) return { fault: "hang" };
+      if (conversation.includes("Cancel this request") || conversation.includes("Wait while the worker exits")) return { fault: "hang" };
       if (conversation.includes("Close while approval is pending")) return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-created.txt", action: "create", content: "Approval required." }] } }] };
       if (conversation.includes("Inspect the project")) return { text: "The project contains a sum function." };
       const toolMessages = body.messages.filter((message: { role: string }) => message.role === "tool");
+      if (conversation.includes("Refuse hidden credential")) {
+        return toolMessages.length ? { text: "The protected edit was declined." } : {
+          toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-secret.txt", action: "create", content: TEST_KEY }] } }],
+        };
+      }
       if (!toolMessages.length) return {
         toolCalls: [{ name: "apply_patch", args: {
           edits: [{ path: "sum.mjs", action: "update", replacements: [{ old: "a - b", new: "a + b" }] }],
@@ -145,7 +150,26 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
 
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await page.getByLabel("Code mode").selectOption("agent");
+    await composer.fill("Refuse hidden credential");
+    await send.click();
+    await expect(page.getByText("The protected edit was declined.", { exact: true })).toBeVisible();
+    await assert.rejects(readFile(join(root, "never-secret.txt")), { code: "ENOENT" });
+    assert.ok(!(await page.locator("main").innerText()).includes(TEST_KEY));
+    await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
+
+    await composer.fill("Wait while the worker exits");
+    await send.click();
+    const countCrashRequests = () => gateway.completions.filter((request) => JSON.stringify(request.body).includes("Wait while the worker exits")).length;
+    await expect.poll(countCrashRequests).toBe(1);
+    await application.evaluate(({ app }) => {
+      const runtime = app.getAppMetrics().find((item) => item.type === "Utility" && (item.name === "Tomverse Code Runtime" || item.serviceName === "Tomverse Code Runtime"));
+      if (!runtime) throw Error("No test Code worker was found.");
+      process.kill(runtime.pid);
+    });
+    await expect(page.getByText("Outcome unconfirmed", { exact: true })).toBeVisible();
+    assert.equal(countCrashRequests(), 1);
     await composer.fill("Close while approval is pending");
+    await expect(send).toBeEnabled();
     const [pending] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send.click()]);
     await expect(pending.getByRole("heading", { name: "never-created.txt · create" })).toBeVisible();
     await application.close();

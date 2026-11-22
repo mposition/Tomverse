@@ -26,6 +26,6 @@ The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles 
 
 ## Update channel
 
-Release builds can embed a deployment-controlled HTTPS origin through `TOMVERSE_DESKTOP_UPDATE_ORIGIN` at build time. The feed endpoint is `/desktop/updates/{platform}/{arch}/{currentVersion}`. The packaged Windows path requires signed MSIX package identity. The macOS path uses Electron’s native updater with a signed app and JSON feed. Linux updates follow the supported distribution package path.
+Release builds can embed a deployment-controlled HTTPS origin through `TOMVERSE_DESKTOP_UPDATE_ORIGIN` at build time. The feed endpoint is `/desktop/updates/{platform}/{arch}/{currentVersion}`. The packaged Windows path requires a signed, directly installed MSIX. Windows App Installer manages updates for packages installed through an App Installer manifest. The macOS path uses Electron’s native updater with a signed app and JSON feed. Linux updates follow the supported distribution package path.
 
 The app checks periodically when an update channel is configured. Settings shows download readiness and prompts for a restart. Restart remains disabled while a Code task is active. Signed updates, feed responses and cross-version installation require release artifacts and separate verification.

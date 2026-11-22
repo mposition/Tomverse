@@ -5,7 +5,7 @@ import {
   type ApprovalView, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
 import type { ApprovalRequest, Decision, StartInput, Task } from "../contract";
-import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus } from "./journal-view";
+import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalStatus } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 
 const parent = process.parentPort;
@@ -19,8 +19,8 @@ const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway
   "tomverse-desktop",
 );
 
-function describeApproval(view: ApprovalView, key: string, memory: ApprovalMemory): ApprovalRequest {
-  const clean = (text: string) => cleanText(text, key);
+function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalRequest {
+  const clean = (text: string) => cleanText(text);
   const command = view.command;
   return {
     id: randomUUID(),
@@ -122,9 +122,18 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
         confirm: async () => false,
         approve: async (view) => {
           if (control.cancelled) return false;
+          const details = [view.root, view.explanation, view.command?.display, view.command?.file, view.command?.cwd,
+            ...(view.command?.args ?? []), ...(view.command?.envNames ?? []),
+            ...(view.patch?.flatMap((file) => [file.path, file.beforeText, file.afterText]) ?? []),
+          ];
+          if (details.some((text) => typeof text === "string" && hasCredential(text, command.connection.key))) {
+            addEvent("The action was blocked because its exact approval details contain a credential.");
+            publish();
+            return { approved: false, reason: "Credential present in the proposed operation." };
+          }
           const remembered = memory.match(view);
           if (remembered) return { approved: true, remembered };
-          const request = describeApproval(view, command.connection.key, memory);
+          const request = describeApproval(view, memory);
           task.status = "approval";
           publish();
           const decision = await new Promise<Decision>((resolve) => {

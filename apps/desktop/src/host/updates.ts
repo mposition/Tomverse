@@ -12,7 +12,7 @@ export function configureUpdates(isBusy: () => boolean, publish: (state: UpdateS
     publish({ stage: next, detail });
   };
   const check = () => {
-    if (!available || stage === "ready" || stage === "checking" || stage === "downloading") return;
+    if (!available || stage === "ready" || stage === "installing" || stage === "checking" || stage === "downloading") return;
     set("checking");
     try {
       autoUpdater.checkForUpdates();
@@ -22,7 +22,12 @@ export function configureUpdates(isBusy: () => boolean, publish: (state: UpdateS
   };
   const install = () => {
     if (!available || stage !== "ready" || isBusy()) return;
-    autoUpdater.quitAndInstall();
+    set("installing", "Restarting to install the update.");
+    try {
+      void Promise.resolve(autoUpdater.quitAndInstall()).catch(() => set("failed", "The update could not be installed."));
+    } catch {
+      set("failed", "The update could not be installed.");
+    }
   };
   if (!app.isPackaged || !DESKTOP_UPDATE_ORIGIN || process.platform === "linux") {
     set("unavailable", process.platform === "linux"
@@ -31,14 +36,14 @@ export function configureUpdates(isBusy: () => boolean, publish: (state: UpdateS
     return { check, install };
   }
 
-  // MSIX is serviced by Windows package identity and publisher signing.
+  // Electron selects its native MSIX updater for Windows packaged apps.
   if (process.platform === "win32" && !process.windowsStore) {
     set("unavailable", "Automatic updates require the signed Windows MSIX package.");
     return { check, install };
   }
   try {
     const feed = new URL(`/desktop/updates/${process.platform}/${process.arch}/${app.getVersion()}`, DESKTOP_UPDATE_ORIGIN);
-    autoUpdater.setFeedURL({ url: feed.href, ...(process.platform === "darwin" ? { serverType: "json" as const } : {}) });
+    autoUpdater.setFeedURL({ url: feed.href, ...(process.platform === "darwin" ? { serverType: "json" as const } : { allowAnyVersion: false }) });
     available = true;
     set("idle");
   } catch {

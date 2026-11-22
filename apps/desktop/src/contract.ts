@@ -36,7 +36,7 @@ export type Task = {
 };
 
 export type UpdateState = {
-  stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "failed";
+  stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
   detail?: string;
 };
 export type Snapshot = {

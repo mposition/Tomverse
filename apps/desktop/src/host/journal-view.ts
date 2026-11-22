@@ -1,6 +1,12 @@
 import type { Change, Entry, RunStatus, Verification } from "../contract";
 import { safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 
+const credentialPattern = /tvk_[A-Za-z0-9_-]{12,}/;
+
+export function hasCredential(text: string, key: string): boolean {
+  return text.includes(key) || credentialPattern.test(text);
+}
+
 export function cleanText(text: string, key?: string) {
   const withoutKey = key ? text.replaceAll(key, "[credential removed]") : text;
   return safeText(withoutKey.replace(/tvk_[A-Za-z0-9_-]{12,}/g, "[credential removed]"));
