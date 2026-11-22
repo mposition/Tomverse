@@ -1,20 +1,22 @@
-import type { ApprovalRequest, Change, ChangeInspection, CommandInspection, Decision, Model, RecoveryResult, StartInput, Task, UndoChangeResult } from "../contract";
+import type { ApprovalRequest, Change, ChangeInspection, CommandInspection, Decision, DeleteHistoryResult, Model, RecoveryResult, StartInput, Task, UndoChangeResult } from "../contract";
 import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
 
 export type Connection = { endpoint: string; key: string };
-type RecordedSession = { requestId: string; storage: string; sessionId: string; project: ProjectRoot; scope: HistoryScope };
+export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot; scope: HistoryScope };
 type RecordedItem = RecordedSession & { recordId: string };
 export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
-  | { type: "start"; runId: string; project: ProjectRoot; storage: string; protectedRoot: string; connection: Connection; input: StartInput; references: WorkspaceReference[] }
+  | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput; references: WorkspaceReference[] }
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "stop"; runId: string }
   | (RecordedItem & { type: "read-change" })
   | (RecordedItem & { type: "read-command" })
   | (RecordedSession & { type: "check-recovery"; connection: Connection })
   | { type: "cancel-recovery"; requestId: string }
+  | { type: "discard-transient"; sessionId: string }
+  | (RecordedSession & { type: "delete-history"; storage: string; protectedRoot: string; directoryIdentity: string })
   | (RecordedItem & { type: "undo-change" });
 
 export type WorkerEvent =
@@ -26,4 +28,5 @@ export type WorkerEvent =
   | { type: "change-diff"; requestId: string; inspection: ChangeInspection | null }
   | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "actual"> }
   | { type: "command-detail"; requestId: string; inspection: CommandInspection | null }
+  | { type: "history-deleted"; requestId: string; result: DeleteHistoryResult }
   | { type: "change-undone"; requestId: string; result: UndoChangeResult; changes?: Change[] };

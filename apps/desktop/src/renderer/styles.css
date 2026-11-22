@@ -167,6 +167,7 @@ pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 .composer textarea::placeholder { color: var(--muted); }
 .composer textarea:focus-visible { outline-offset: 4px; }
 .composer-actions { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.code-retention { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .composer select { border: 0; background: var(--surface); }
 .composer-actions select, .model-menu summary, .permission { color: var(--muted); font-size: 12px; }
 .permission { display: inline-flex; align-items: center; gap: 6px; }

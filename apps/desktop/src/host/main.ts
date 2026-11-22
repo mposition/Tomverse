@@ -6,9 +6,10 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
+import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_REFERENCES, sessionId, startInput, webDestination,
-  type AccountWebDestination, type ApprovalRequest, type Change, type CodeReference,
-  type Decision, type RecoveryResult, type Snapshot, type UndoChangeResult } from "../contract";
+  type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
+  type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult } from "../contract";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
@@ -93,9 +94,11 @@ let runId: string | null = null;
 let discardedRunId: string | null = null;
 type InspectionEvent = Extract<WorkerEvent, { type: "change-diff" | "command-detail" | "recovery-detail" }>;
 type InspectionRequest = { type: "read-change" | "read-command"; recordId: string } | { type: "check-recovery" };
+type MutationEvent = Extract<WorkerEvent, { type: "change-undone" | "history-deleted" }>;
+type MutationRequest = Extract<WorkerCommand, { type: "undo-change" | "delete-history" }>;
 let pendingInspection: { id: string; type: InspectionRequest["type"]; settle: (event: InspectionEvent | null) => void } | null = null;
-let pendingUndo: { id: string; settle: (result: UndoChangeResult, changes?: Change[]) => void } | null = null;
-let confirmingUndo = false;
+let pendingMutation: { id: string; settle: (event: MutationEvent | null) => void } | null = null;
+let confirmingMutation = false;
 let pending: ApprovalRequest | null = null;
 let closing = false;
 let suspended = false;
@@ -128,7 +131,7 @@ const state: Snapshot = {
   capabilities: null,
   codeKey: { stage: "missing" },
 };
-const updates = () => configureUpdates(() => state.busy || !!pendingUndo || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
+const updates = () => configureUpdates(() => state.busy || !!pendingMutation || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
 const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
 const codeKeyVault = (accountId: string) => createCodeKeyVault(join(app.getPath("userData"),
@@ -249,17 +252,17 @@ function requestQuit() {
   closing = true;
   stop();
   quitTimer = setTimeout(async () => {
-    if ((!state.busy && !pendingUndo) || !closing) return;
+    if ((!state.busy && !pendingMutation) || !closing) return;
     const { response } = await dialog.showMessageBox({
       type: "warning", message: "Code has not confirmed it stopped.",
       detail: "A file operation, command, or external request may still be running. Check its outcome before retrying.",
       buttons: ["Keep waiting", "Quit without confirmation"], defaultId: 0, cancelId: 0,
     });
-    if ((!state.busy && !pendingUndo) || !closing) return;
+    if ((!state.busy && !pendingMutation) || !closing) return;
     if (response === 1) {
       // The saved journal remains the source of evidence for the interrupted run.
       state.busy = false;
-      pendingUndo?.settle("unconfirmed");
+      pendingMutation?.settle(null);
       app.quit();
     } else {
       closing = false;
@@ -284,8 +287,8 @@ function onWorkerMessage(event: WorkerEvent) {
     if (pendingInspection?.id === event.requestId) pendingInspection.settle(event);
     return;
   }
-  if (event.type === "change-undone") {
-    if (pendingUndo?.id === event.requestId) pendingUndo.settle(event.result, event.changes);
+  if (event.type === "change-undone" || event.type === "history-deleted") {
+    if (pendingMutation?.id === event.requestId) pendingMutation.settle(event);
     return;
   }
   if (event.type === "catalog") {
@@ -304,6 +307,7 @@ function onWorkerMessage(event: WorkerEvent) {
       if (state.task?.status === "stopping") return;
       showApproval(event.request);
     } else if (event.type === "finished") {
+      if (discarded) discardTransientTask(event.task);
       state.task = discarded ? null : event.task;
       state.busy = false;
       runId = null;
@@ -333,7 +337,7 @@ function bootWorker() {
     if (worker !== child) return;
     worker = null;
     pendingInspection?.settle(null);
-    pendingUndo?.settle("unconfirmed");
+    pendingMutation?.settle(null);
     pending = null;
     dismissApproval();
     state.models = [];
@@ -365,14 +369,14 @@ function requestCodeCatalog() {
 }
 
 async function chooseRoot() {
-  if (state.busy || pendingUndo || choosing) return false;
+  if (state.busy || pendingMutation || choosing) return false;
   choosing = true;
   const owner = browserSession?.accountId;
   try {
     const chosen = fixture
       ? fixture.root
       : (await dialog.showOpenDialog(mainWindow!, { properties: ["openDirectory"] })).filePaths[0];
-    if (!chosen || state.busy || pendingUndo || browserSession?.accountId !== owner) return false;
+    if (!chosen || state.busy || pendingMutation || browserSession?.accountId !== owner) return false;
     const project = bindProjectRoot(chosen);
     const root = project.path;
     const protectedRoot = await realpath(app.getPath("userData"));
@@ -386,6 +390,7 @@ async function chooseRoot() {
     projectRoot = project;
     state.root = root;
     state.project = basename(root);
+    discardTransientTask(state.task);
     state.task = null;
     refreshHistory();
     broadcast();
@@ -454,17 +459,31 @@ function historyRecord(id: string | null | undefined) {
   return { storage, scope, project: projectRoot, sessionId: id };
 }
 
+function selectedRecord() {
+  const task = state.task;
+  if (task?.savedLocally !== false) return historyRecord(task?.id);
+  const scope = currentHistoryScope();
+  if (!task.id || !scope || !projectRoot || task.root !== projectRoot.path) return null;
+  return { storage: null, scope, project: projectRoot, sessionId: task.id };
+}
+
+function discardTransientTask(task: Task | null) {
+  if (task?.savedLocally !== false || !task.id || !worker) return;
+  try { send({ type: "discard-transient", sessionId: task.id }); } catch { /* The worker may have exited. */ }
+}
+
 function loadHistory(id: string) {
   const record = historyRecord(id);
-  if (state.busy || pendingUndo || !record || !state.history.some((row) => row.id === id)) return;
+  if (state.busy || pendingMutation || !record || !state.history.some((row) => row.id === id)) return;
   assertProjectRoot(record.project);
   let saved: ReturnType<typeof Journal.read>;
   try {
     saved = Journal.read(join(record.storage, "sessions", id));
   } catch {
     if (record.storage !== record.scope.home) return;
+    discardTransientTask(state.task);
     state.task = {
-      id, root: record.project.path, title: "Unreadable Code task", status: "unknown", entries: [
+      id, root: record.project.path, title: "Unreadable Code task", status: "unknown", savedLocally: true, entries: [
         { role: "event", text: "The saved checkpoint is unreadable. Check the session folder before retrying." },
       ], changes: [], checks: [], transmission: [],
     };
@@ -477,9 +496,10 @@ function loadHistory(id: string) {
   const transmission = journalTransmission(saved, key);
   const actual = transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
   const status = journalStatus(saved);
+  discardTransientTask(state.task);
   state.task = {
     id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task", key),
-    status, entries, model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: status === "unknown",
+    status, entries, model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: status === "unknown", savedLocally: true,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
     transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),
   };
@@ -491,10 +511,10 @@ function recoveryCheckPending() {
 }
 
 function readSelectedRecord<T>(request: InspectionRequest, read: (event: InspectionEvent) => T | null): Promise<T | null> {
-  const record = historyRecord(state.task?.id);
+  const record = selectedRecord();
   const runtime = worker;
   const connection = codeConnection();
-  if (state.busy || pendingUndo || recoveryCheckPending() || !runtime || !connection || !record || signingOut || closing) {
+  if (state.busy || pendingMutation || recoveryCheckPending() || !runtime || !connection || !record || signingOut || closing) {
     return Promise.resolve(null);
   }
   const { project, sessionId: taskId, scope } = record;
@@ -533,17 +553,42 @@ async function checkSelectedRecovery(taskId: string): Promise<RecoveryResult> {
   return recovery ?? { status: "unavailable" };
 }
 
+function runRecordedMutation<T>(runtime: Electron.UtilityProcess, command: MutationRequest, receive: (event: MutationEvent | null) => T) {
+  const id = command.requestId;
+  return new Promise<T | "unconfirmed" | "unavailable">((resolve) => {
+    const timer = setTimeout(() => {
+      resolve("unconfirmed");
+      // Keep the operation reserved until the worker exits or reports the result.
+      if (pendingMutation?.id === id && worker === runtime) {
+        try { runtime.kill(); } catch { /* The operation may still be running. */ }
+      }
+    }, 15_000);
+    pendingMutation = { id, settle: (event) => {
+      clearTimeout(timer);
+      pendingMutation = null;
+      resolve(receive(event));
+      if (closing) app.quit();
+    } };
+    try { send(command); }
+    catch {
+      clearTimeout(timer);
+      pendingMutation = null;
+      resolve("unavailable");
+    }
+  });
+}
+
 async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
   const task = state.task;
-  const record = historyRecord(task?.id);
+  const record = selectedRecord();
   const owner = mainWindow;
   const session = chatSession.signal;
   const runtime = worker;
   const change = task?.changes.find((entry) => entry.id === changeId);
   if (!record || !owner || !runtime || !change || change.current !== "applied" ||
-      state.busy || pendingUndo || recoveryCheckPending() || confirmingUndo || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
+      state.busy || pendingMutation || recoveryCheckPending() || confirmingMutation || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
   const { project, sessionId: taskId, scope } = record;
-  confirmingUndo = true;
+  confirmingMutation = true;
   try {
     const { response } = await dialog.showMessageBox(owner, {
       type: "warning", title: "Undo Code edit", message: "Undo this Code file edit?",
@@ -552,32 +597,57 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
     });
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
-        state.busy || pendingUndo || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
+        state.busy || pendingMutation || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
         state.task?.id !== taskId || projectRoot !== project || currentHistoryScope()?.home !== scope.home) return "unavailable";
-    const id = randomUUID();
-    return await new Promise<UndoChangeResult>((resolve) => {
-      const timer = setTimeout(() => {
-        resolve("unconfirmed");
-        // An unresponsive worker may still be writing. Wait for its exit before accepting another Code operation.
-        if (pendingUndo?.id === id && worker === runtime) {
-          try { runtime.kill(); } catch { /* Keep the operation reserved until the runtime exits. */ }
-        }
-      }, 15_000);
-      pendingUndo = { id, settle: (result, changes) => {
-        clearTimeout(timer);
-        pendingUndo = null;
-        if (!session.aborted && projectRoot === project && state.task?.id === taskId && currentHistoryScope()?.home === scope.home && changes) {
-          state.task.changes = changes;
-          broadcast();
-        }
-        resolve(result);
-        if (closing) app.quit();
-      } };
-      try { send({ type: "undo-change", requestId: id, ...record, recordId: changeId }); }
-      catch { pendingUndo?.settle("unavailable"); }
+    return await runRecordedMutation(runtime, { type: "undo-change", requestId: randomUUID(), ...record, recordId: changeId }, (event) => {
+      if (event?.type !== "change-undone") return "unconfirmed";
+      if (!session.aborted && projectRoot === project && state.task?.id === taskId && currentHistoryScope()?.home === scope.home && event.changes) {
+        state.task.changes = event.changes;
+        broadcast();
+      }
+      return event.result;
     });
   } finally {
-    confirmingUndo = false;
+    confirmingMutation = false;
+  }
+}
+
+async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResult> {
+  const record = historyRecord(taskId);
+  const owner = mainWindow;
+  const runtime = worker;
+  const session = chatSession.signal;
+  const task = state.task;
+  if (!record || !owner || !runtime || task?.id !== taskId || task.savedLocally === false ||
+      state.busy || pendingMutation || recoveryCheckPending() || confirmingMutation || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
+  const { project, scope, storage } = record;
+  confirmingMutation = true;
+  try {
+    const directoryIdentity = pathIdentity(join(storage, "sessions", taskId), "directory");
+    if (!directoryIdentity) return "unavailable";
+    const { response } = await dialog.showMessageBox(owner, {
+      type: "warning", title: "Delete local Code history", message: "Delete this local Code task?",
+      detail: `${task.title}\nThis removes the task record and its local backups. Project files stay in the project.`,
+      buttons: ["Cancel", "Delete local task"], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (response !== 1) return "cancelled";
+    if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
+        state.busy || pendingMutation || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
+        state.task !== task || projectRoot !== project || currentHistoryScope()?.home !== scope.home || historyRecord(taskId)?.storage !== storage) return "unavailable";
+    return await runRecordedMutation(runtime, {
+      type: "delete-history", requestId: randomUUID(), ...record, directoryIdentity, protectedRoot: app.getPath("userData"),
+    }, (event) => {
+      const result = event?.type === "history-deleted" ? event.result : "unconfirmed";
+      if (!session.aborted && projectRoot === project && currentHistoryScope()?.home === scope.home) {
+        if (result === "deleted" && state.task === task) state.task = null;
+        if (result === "deleted" || result === "unconfirmed") { refreshHistory(); broadcast(); }
+      }
+      return result;
+    });
+  } catch {
+    return "unavailable";
+  } finally {
+    confirmingMutation = false;
   }
 }
 
@@ -631,6 +701,7 @@ function clearAccountWorkspace() {
     stop();
   }
   pendingInspection?.settle(null);
+  discardTransientTask(state.task);
   state.task = null;
   state.history = [];
   historyStorage.clear();
@@ -678,6 +749,7 @@ async function linkCodeKey(key: string, owner: StoredDesktopSession, persist: bo
     linkedCode = { accountId: owner.accountId, connection: { key,
       endpoint: (accountOrigin ?? DESKTOP_LIVE_ORIGIN) + "/api/code/v1" } };
     state.codeKey = { stage: "connected", prefix, storage };
+    discardTransientTask(state.task);
     state.task = null;
     refreshHistory();
     requestCodeCatalog();
@@ -1176,14 +1248,19 @@ function registerIpc() {
   main("desktop:choose-root", chooseRoot);
   main("desktop:choose-code-references", (value) => chooseCodeReferences(codeReferenceKind.parse(value)));
   main("desktop:remove-code-reference", (value) => { codeReferences.delete(z.uuid().parse(value)); });
-  main("desktop:new-task", () => { if (!state.busy && !pendingUndo) { state.task = null; broadcast(); } });
+  main("desktop:new-task", () => {
+    if (state.busy || pendingMutation) return;
+    discardTransientTask(state.task);
+    state.task = null;
+    broadcast();
+  });
   main("desktop:start", (value) => {
     const input = startInput.parse(value);
     if (recoveryCheckPending()) throw new Error("Wait for the recovery check to finish.");
     const connection = codeConnection();
     const project = projectRoot;
-    const storage = currentHistoryScope()?.home;
-    if (!worker || !connection || !project || !storage || state.busy || pendingUndo || signingOut || linkAttempt || suspended || closing ||
+    const scope = currentHistoryScope();
+    if (!worker || !connection || !project || !scope || state.busy || pendingMutation || signingOut || linkAttempt || suspended || closing ||
         state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
       throw new Error("Choose an available project and Code connection first.");
     }
@@ -1197,14 +1274,16 @@ function registerIpc() {
     runId = id;
     state.busy = true;
     const prompt = cleanText(input.prompt, connection.key);
+    discardTransientTask(state.task);
     state.task = { id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
-      changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", references };
-    send({ type: "start", runId: id, project, storage, protectedRoot: app.getPath("userData"), connection, input, references });
+      changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
+    send({ type: "start", runId: id, project, scope, protectedRoot: app.getPath("userData"), connection, input, references });
     codeReferences.clear();
     broadcast();
   });
   main("desktop:stop", stop);
   main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
+  main("desktop:delete-history", (id) => deleteSelectedHistory(sessionId.parse(id)));
   main("desktop:more-history", () => { refreshHistory(true); broadcast(); });
   main("desktop:read-change", (value) => {
     const id = z.string().min(1).max(128).parse(value);
@@ -1330,7 +1409,7 @@ function createMainWindow() {
     void recoverWorkspace(true);
   });
   window.on("close", (event) => {
-    if (state.busy || pendingUndo) {
+    if (state.busy || pendingMutation) {
       event.preventDefault();
       requestQuit();
     }
@@ -1353,7 +1432,7 @@ else {
     mainWindow.focus();
   });
   app.on("before-quit", (event) => {
-    if (state.busy || pendingUndo) {
+    if (state.busy || pendingMutation) {
       event.preventDefault();
       requestQuit();
     }

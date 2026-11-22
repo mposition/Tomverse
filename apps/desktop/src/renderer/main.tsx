@@ -75,6 +75,7 @@ function TaskConversation({ task }: { task: Task }) {
     </div>}
     <footer className="task-status" aria-live="polite">
       <span>{statusCopy[task.status]}</span>
+      {task.savedLocally === false && <span>Session only</span>}
       {task.effort && task.effort !== "default" && <span>Requested effort · {effortCopy[task.effort]}</span>}
       {task.actual && <span>Applied effort · {effortCopy[task.actual]}</span>}
     </footer>
@@ -94,6 +95,7 @@ function Desktop() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [saveHistory, setSaveHistory] = useState(true);
   const [codeReferences, setCodeReferences] = useState<CodeReference[]>([]);
   const [mode, setMode] = useState<StartInput["mode"]>("agent");
   const [effort, setEffort] = useState<StartInput["effort"]>("default");
@@ -161,6 +163,7 @@ function Desktop() {
     if (namespace !== previousNamespace.current) {
       previousNamespace.current = namespace;
       setPrompt(namespace ? readCodeDraft(codeDraft, namespace) : "");
+      setSaveHistory(true);
       setCodeReferences([]);
       setHistoryDraft(false);
     }
@@ -199,7 +202,24 @@ function Desktop() {
 
   function changeDraft(value: string) {
     setPrompt(value);
-    if (snapshot?.draftNamespace) writeDesktopDraft(codeDraft, `code:${snapshot.draftNamespace}`, value);
+    if (saveHistory && snapshot?.draftNamespace) writeDesktopDraft(codeDraft, `code:${snapshot.draftNamespace}`, value);
+  }
+
+  function changeSaveHistory(value: boolean) {
+    setSaveHistory(value);
+    if (snapshot?.draftNamespace) writeDesktopDraft(codeDraft, `code:${snapshot.draftNamespace}`, value ? prompt : "");
+  }
+
+  async function deleteLocalTask(id: string) {
+    setRequesting(true);
+    await act(async () => {
+      const result = await window.desktop.deleteHistory(id);
+      if (result === "deleted") setHistoryDraft(false);
+      if (result === "locked") setNotice("This task is open in another Code process.");
+      if (result === "unconfirmed") setNotice("The deletion outcome is unconfirmed. Check local Code history before retrying.");
+      if (result === "unavailable") setNotice("This local task is unavailable for deletion.");
+    });
+    setRequesting(false);
   }
 
   function openCodeProject() {
@@ -226,8 +246,9 @@ function Desktop() {
     setRequesting(true);
     nearBottom.current = true;
     await act(async () => {
-      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort, referenceIds: codeReferences.map(({ id }) => id) });
+      await window.desktop.start({ prompt, model: selectedModel.id, mode, effort, saveHistory, referenceIds: codeReferences.map(({ id }) => id) });
       changeDraft("");
+      setSaveHistory(true);
       setCodeReferences([]);
       setHistoryDraft(false);
     });
@@ -316,6 +337,16 @@ function Desktop() {
             : surface === "code" ? task?.title || "New Code task" : names[surface]}</strong>
         <div className="header-tools">
           {surface === "code" && snapshot?.project && <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{snapshot.project}</span>}
+          {surface === "code" && task?.id && task.savedLocally && snapshot?.history.some((row) => row.id === task.id) &&
+            <details className="chat-conversation-actions">
+              <summary className="icon" aria-label="Code task actions"><Ellipsis size={18} /></summary>
+              <div className="chat-action-menu">
+                <button type="button" disabled={busy} onClick={(event) => {
+                  event.currentTarget.closest("details")?.removeAttribute("open");
+                  if (task.id) void deleteLocalTask(task.id);
+                }}>Delete local task</button>
+              </div>
+            </details>}
           <button className="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} type="button"
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Moon size={17} /> : <Sun size={17} />}</button>
           <button className="icon" type="button" aria-label={historyOpen ? "Hide history" : "Show history"} onClick={() => setHistoryOpen(!historyOpen)}><PanelLeft size={18} /></button>
@@ -387,6 +418,10 @@ function Desktop() {
                 <option value="agent">Agent</option><option value="ask">Ask</option><option value="plan">Plan only</option>
               </select>
               <span className="permission"><ShieldCheck size={15} /> Manual</span>
+              <label className="code-retention">
+                <input type="checkbox" checked={saveHistory} disabled={busy} onChange={(event) => changeSaveHistory(event.currentTarget.checked)} />
+                Save to local history
+              </label>
               <div className="spacer" />
               <details className="model-menu">
                 <summary aria-label="Model and reasoning effort"><Sparkles size={15} />

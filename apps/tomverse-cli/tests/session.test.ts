@@ -64,13 +64,11 @@ test("checkpoints are atomic files; a corrupt one is reported, never silently re
     assert.equal(listSessions(home)[0]!.status, "unreadable");
 });
 
-test("a failed first checkpoint leaves its journal available for inspection without a live lock", () => {
+test("a failed first checkpoint leaves no empty task in the session list", () => {
     const home = tempDir("home");
     assert.throws(() => Journal.create(home, init(), { writeFileAtomic: () => { throw new Error("No space left"); } }), JournalError);
-    const [id] = readdirSync(sessionsDir(home));
-    assert.ok(id);
-    assert.equal(existsSync(join(sessionsDir(home), id, "lock")), false);
-    assert.throws(() => Journal.open(home, id), /No session/);
+    assert.deepEqual(readdirSync(sessionsDir(home)), []);
+    assert.deepEqual(listSessions(home), []);
 });
 
 test("session files are private to their owner on POSIX", { skip: process.platform === "win32" }, () => {

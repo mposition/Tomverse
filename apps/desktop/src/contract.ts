@@ -15,6 +15,7 @@ export const startInput = z.object({
   mode: z.enum(["ask", "agent", "plan"]),
   model: z.string().min(1).max(240),
   effort: z.enum(["default", "low", "high"]),
+  saveHistory: z.boolean().optional(),
   referenceIds: z.array(z.uuid()).max(MAX_CODE_REFERENCES).refine((items) => new Set(items).size === items.length).optional(),
 }).strict();
 
@@ -36,6 +37,7 @@ export type Entry = { role: "user" | "assistant" | "event"; text: string };
 export type Change = { id: string; path: string; kind: string; current: string };
 export type ChangeInspection = { text: string | null; current: string; canUndo: boolean };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
+export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavailable" | "unconfirmed";
 export type RecoveryResult = { status: "checked"; notes: string[] } | { status: "locked" | "unavailable" };
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
 export type CommandInspection = {
@@ -70,6 +72,7 @@ export type Task = {
   checks: Verification[];
   transmission: Transmission[];
   canCheckRecovery?: boolean;
+  savedLocally?: boolean;
   readOnly?: boolean;
   references?: WorkspaceReference[];
 };
@@ -124,6 +127,7 @@ export type DesktopApi = {
   start(input: StartInput): Promise<void>;
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
+  deleteHistory(id: string): Promise<DeleteHistoryResult>;
   moreHistory(): Promise<void>;
   readChange(id: string): Promise<ChangeInspection | null>;
   undoChange(id: string): Promise<UndoChangeResult>;

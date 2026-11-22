@@ -23,6 +23,7 @@ if (trustedWindow) {
     start: (input: Parameters<DesktopApi["start"]>[0]) => ipcRenderer.invoke("desktop:start", input),
     stop: () => ipcRenderer.invoke("desktop:stop"),
     openHistory: (id: string) => ipcRenderer.invoke("desktop:history", id),
+    deleteHistory: (id: string) => ipcRenderer.invoke("desktop:delete-history", id),
     moreHistory: () => ipcRenderer.invoke("desktop:more-history"),
     readChange: (id: string) => ipcRenderer.invoke("desktop:read-change", id),
     undoChange: (id: string) => ipcRenderer.invoke("desktop:undo-change", id),

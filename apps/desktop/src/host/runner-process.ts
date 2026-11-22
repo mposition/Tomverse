@@ -1,14 +1,16 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { basename, join } from "node:path";
 import {
-  ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, UndoError, Workspace, canUndoChange, createSession, readProjectInstructions,
-  reconcile, renderChange, resolveEndpoint, sessionCost, sha256, undoChange, viewChange,
+  ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, readProjectInstructions,
+  reconcile, renderChange, resolveEndpoint, same, sessionCost, sha256, undoChange, viewChange,
   type ApprovalView, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
 import { SessionLockedError } from "../../../tomverse-cli/src/session.js";
+import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
 import { cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalStatus, journalTransmission } from "./journal-view";
-import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
+import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 import { matchesHistory } from "./history-scope";
 
@@ -22,6 +24,7 @@ type ActiveRun = {
 };
 let active: ActiveRun | undefined;
 let recovery: { requestId: string; abort: AbortController } | undefined;
+let transient: { journal: Journal; scopeHome: string } | undefined;
 const send = (event: WorkerEvent) => parent.postMessage(event);
 const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway(
   resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: true }, {}),
@@ -56,7 +59,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   const clean = (text: string) => cleanText(text, command.connection.key);
   const task: Task = {
     id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
-    entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [], transmission: [], readOnly: command.input.mode !== "agent",
+    entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [], transmission: [],
+    readOnly: command.input.mode !== "agent", savedLocally: command.input.saveHistory !== false,
   };
   if (recovery) {
     task.status = "failed";
@@ -66,6 +70,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   }
   const control: ActiveRun = { runId: command.runId, cancelled: false, abort: new AbortController() };
   active = control;
+  transient = undefined;
   const publish = () => send({ type: "task", runId: command.runId, task });
   const addEvent = (text: string) => {
     task.entries.push({ role: "event", text: clean(text).slice(0, 1_200) });
@@ -102,8 +107,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       return current;
     });
     task.references = references;
-    mkdirSync(command.storage, { mode: 0o700, recursive: true });
-    journal = createSession(command.storage, {
+    const storage = task.savedLocally ? command.scope.home : null;
+    if (storage) mkdirSync(storage, { mode: 0o700, recursive: true });
+    journal = createSession(storage, {
       root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, keyIdentity: sha256(command.connection.key), model,
       readOnly: command.input.mode !== "agent",
       limits: { maxRequests: DEFAULTS.maxRequests, timeoutMs: DEFAULTS.timeoutMinutes * 60_000, commandTimeoutMs: DEFAULTS.commandTimeoutSeconds * 1000 },
@@ -212,7 +218,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   } catch {
     task.status = control.cancelled && !journal ? "stopped" : journal ? "unknown" : "failed";
     addEvent(task.status === "unknown"
-      ? "The run ended before its final state could be confirmed. Inspect the saved journal and the workspace before retrying."
+      ? "The run ended before its final state could be confirmed. Review the task evidence and the workspace before retrying."
       : control.cancelled ? "Stopped before tool execution." : "The Code runtime could not start the task.");
   } finally {
     clearTimeout(streamTimer);
@@ -227,11 +233,26 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       task.transmission = journalTransmission(journal.state, command.connection.key);
       task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
       task.canCheckRecovery = task.status === "unknown" || undefined;
+      if (!journal.persisted) transient = { journal, scopeHome: command.scope.home };
       journal.release();
     }
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
   }
+}
+
+function openRecordedSession(command: RecordedSession): Journal | undefined {
+  assertProjectRoot(command.project);
+  const { scope, sessionId, storage } = command;
+  if (storage === null) {
+    if (transient?.journal.state.id === sessionId && transient.scopeHome === scope.home &&
+        matchesHistory(transient.journal.state, scope, scope.home)) return transient.journal;
+    return undefined;
+  }
+  const journal = Journal.open(storage, sessionId);
+  if (matchesHistory(journal.state, scope, storage)) return journal;
+  journal.release();
+  return undefined;
 }
 
 async function checkRecovery(command: Extract<WorkerCommand, { type: "check-recovery" }>): Promise<WorkerEvent> {
@@ -247,8 +268,8 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
     if (endpoint.base !== command.scope.base || sha256(key) !== command.scope.keyIdentity) {
       return { ...reply, recovery: { status: "unavailable" } };
     }
-    journal = Journal.open(command.storage, command.sessionId);
-    if (!matchesHistory(journal.state, command.scope, command.storage) || journalStatus(journal.state) !== "unknown") {
+    journal = openRecordedSession(command);
+    if (!journal || journalStatus(journal.state) !== "unknown") {
       return { ...reply, recovery: { status: "unavailable" } };
     }
     const notes = reconcile(journal).map((note) => cleanText(note, key));
@@ -276,10 +297,8 @@ function readRecorded<T>(command: Extract<WorkerCommand, { type: "read-change" |
   if (active) return null;
   let journal: Journal | undefined;
   try {
-    journal = Journal.open(command.storage, command.sessionId);
-    if (!matchesHistory(journal.state, command.scope, command.storage)) return null;
-    assertProjectRoot(command.project);
-    return read(journal);
+    journal = openRecordedSession(command);
+    return journal ? read(journal) : null;
   } catch {
     return null;
   } finally {
@@ -305,8 +324,8 @@ function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change
   let journal: Journal | undefined;
   let undoStarted = false;
   try {
-    journal = Journal.open(command.storage, command.sessionId);
-    if (!matchesHistory(journal.state, command.scope, command.storage) || journalStatus(journal.state) === "unknown") {
+    journal = openRecordedSession(command);
+    if (!journal || journalStatus(journal.state) === "unknown") {
       return { ...reply, result: "unavailable" };
     }
     assertProjectRoot(command.project);
@@ -321,6 +340,35 @@ function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change
   }
 }
 
+function deleteRecordedHistory(command: Extract<WorkerCommand, { type: "delete-history" }>): WorkerEvent {
+  const reply = { type: "history-deleted", requestId: command.requestId } as const;
+  if (active || recovery) return { ...reply, result: "unavailable" };
+  let verified = false;
+  try {
+    assertProjectRoot(command.project);
+    const { storage, scope, sessionId, protectedRoot } = command;
+    const namespace = basename(storage);
+    if ((storage !== scope.home && storage !== scope.legacyHome) || !/^[0-9a-f]{64}$/.test(namespace) ||
+        !same(storage, join(protectedRoot, "code", namespace))) return { ...reply, result: "unavailable" };
+    const home = join(realpathSync(protectedRoot), "code", namespace);
+    const expectedDirectory = join(home, "sessions", sessionId);
+    if (!same(realpathSync(expectedDirectory), expectedDirectory)) return { ...reply, result: "unavailable" };
+
+    deleteSession(home, sessionId, (directory) => {
+      if (!same(directory, expectedDirectory) || pathIdentity(directory, "directory") !== command.directoryIdentity) return false;
+      assertProjectRoot(command.project);
+      let saved: Journal["state"] | undefined;
+      try { saved = Journal.read(directory); } catch { /* The scoped primary folder can contain a damaged checkpoint. */ }
+      verified = saved ? saved.id === sessionId && matchesHistory(saved, scope, storage)
+        : storage === scope.home && (existsSync(join(directory, "session.json")) || existsSync(join(directory, "session.prev.json")));
+      return verified;
+    });
+    return { ...reply, result: "deleted" };
+  } catch (error) {
+    return { ...reply, result: error instanceof SessionLockedError ? "locked" : verified ? "unconfirmed" : "unavailable" };
+  }
+}
+
 parent.on("message", ({ data }: { data: WorkerCommand }) => {
   if (data.type === "read-change") {
     send({ type: "change-diff", requestId: data.requestId, inspection: readRecorded(data, (journal) => readRecordedChange(journal, data.recordId)) });
@@ -332,6 +380,10 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     if (recovery?.requestId === data.requestId) recovery.abort.abort();
   } else if (data.type === "undo-change") {
     send(undoRecordedChange(data));
+  } else if (data.type === "delete-history") {
+    send(deleteRecordedHistory(data));
+  } else if (data.type === "discard-transient") {
+    if (transient?.journal.state.id === data.sessionId) transient = undefined;
   } else if (data.type === "catalog") {
     void gatewayFor(data.connection).models().then((catalog) => {
       send({ type: "catalog", requestId: data.requestId, models: catalog.filter((model) => model.tools).map(({ id, name, reasoningEfforts }) => ({
