@@ -1,5 +1,8 @@
+import { isExplicitEffort, type Effort } from "./effort.js";
+
 export type RequestTransmission = {
     model?: string;
+    effort?: Exclude<Effort, "default">;
     projectInstructions: boolean;
     projectInstructionsTruncated?: boolean;
     messageCount: number;
@@ -26,6 +29,7 @@ export function requestTransmission(body: unknown, redact: (text: string) => str
     const tools = new Map<string, string>();
     const evidence: RequestTransmission = {
         model: typeof request.model === "string" ? redact(request.model).slice(0, 160) : undefined,
+        ...(isExplicitEffort(request.tomverse_effort) ? { effort: request.tomverse_effort } : {}),
         projectInstructions: false,
         messageCount: request.messages.length,
         toolResultCount: 0,

@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type Page } from "@playwright/test";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 
 const require = createRequire(import.meta.url);
 const electronPath: string = require("electron");
@@ -22,6 +22,105 @@ async function answer(page: Page, name: string) {
     if (!page.isClosed()) throw error;
   }
 }
+
+test("Code shows only its task receipts and preserves Smart Adaptive pin and applied effort", { timeout: 60_000 }, async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), "tomverse-desktop-receipts-"));
+  context.after(() => rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const root = join(tmp, "project");
+  const profile = join(tmp, "profile");
+  await Promise.all([mkdir(root), mkdir(profile)]);
+  await writeFile(join(root, "marker.txt"), "This file was read after model pinning.");
+  const gateway = await new FakeGateway({
+    models: [...DEFAULT_MODELS, { ...DEFAULT_MODELS[0], id: "legacy-coder", tomverse: { ...DEFAULT_MODELS[0]!.tomverse, reasoning_efforts: undefined } }],
+    routedModel: "fake-small",
+    script(body) {
+      const conversation = JSON.stringify(body.messages);
+      if (conversation.includes("Held receipt")) return { fault: "http", status: 429, code: "limit", heldReceipt: true };
+      if (conversation.includes("Released receipt")) return { fault: "http", status: 400, code: "released", releasedReceipt: true };
+      if (conversation.includes("No receipt")) return { fault: "http", status: 429, code: "limit" };
+      if (conversation.includes("Malformed effort")) return { text: "Malformed header received.", appliedEffortHeader: "extra" };
+      if (conversation.includes("Missing effort")) return { text: "Missing header received.", appliedEffortHeader: null };
+      if (conversation.includes("Pin before reading") && !body.messages.some((message: { role: string }) => message.role === "tool")) {
+        return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
+      }
+      if (conversation.includes("Pin before reading")) assert.match(conversation, /This file was read after model pinning/);
+      return { text: "The request finished." };
+    },
+  }).start();
+  context.after(() => gateway.stop());
+  gateway.receipts.set("unrelated", { requestId: "unrelated", idempotencyKey: null, status: "settled", chargedCredits: 999, heldCredits: 0, modelId: "fake-coder" });
+  const descriptor = join(tmp, "fixture.json");
+  await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY }));
+  const application = await electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 30_000 });
+  try {
+    const page = await application.firstWindow();
+    page.setDefaultTimeout(10_000);
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await page.getByLabel("Code mode").selectOption("ask");
+    const select = async (model: string, effort: string) => {
+      const menu = page.getByLabel("Model and reasoning effort");
+      await menu.click();
+      await page.getByLabel("Model", { exact: true }).selectOption(model);
+      await page.getByLabel("Task reasoning effort").selectOption(effort);
+      await menu.click();
+    };
+    const run = async (prompt: string) => {
+      const view = () => page.evaluate(() => window.desktop.state());
+      const previous = gateway.completions.length;
+      await page.getByRole("textbox", { name: "Code request" }).fill(prompt);
+      await page.getByRole("button", { name: "Send Code request" }).click();
+      await expect.poll(async () => {
+        const state = await view();
+        return !state.busy && state.task?.title;
+      }).toBe(prompt);
+      return { requests: gateway.completions.slice(previous), task: (await view()).task };
+    };
+    await select("smart-adaptive", "high");
+    const pinned = await run("Pin before reading");
+    assert.deepEqual(pinned.requests.map(({ body }) => [body.model, body.tomverse_effort]), [["smart-adaptive", "high"], ["fake-small", "high"]]);
+    assert.deepEqual(pinned.task?.transmission.map(({ appliedEffort, model, receipt }) => [appliedEffort, model, receipt]),
+      Array.from({ length: 2 }, () => ["default", "fake-small", { status: "settled", credits: 1 }]));
+    await expect(page.getByText("Requested effort · High", { exact: true })).toBeVisible();
+    await expect(page.getByText("Applied effort · Default", { exact: true })).toBeVisible();
+    await page.getByText("API requests · 2", { exact: true }).click();
+    await expect(page.getByText("2 credits charged · 0 credits held · 0 receipts unconfirmed", { exact: true })).toBeVisible();
+
+    await select("fake-coder", "low");
+    assert.equal((await run("Low effort")).task?.actual, "low");
+    assert.equal((await run("Malformed effort")).task?.actual, undefined);
+    assert.equal((await run("Missing effort")).task?.actual, undefined);
+    await select("legacy-coder", "high");
+    const legacy = await run("Legacy effort");
+    assert.equal(legacy.task?.actual, "default");
+    assert.equal(legacy.requests[0]?.body.tomverse_effort, undefined);
+    await select("fake-small", "high");
+    const unsupported = await run("Fixed unsupported effort");
+    assert.equal(unsupported.requests[0]?.body.model, "fake-small");
+    assert.equal(unsupported.task?.actual, "default");
+    await select("fake-coder", "default");
+    const defaulted = await run("Return to default");
+    assert.equal(defaulted.requests[0]?.body.tomverse_effort, undefined);
+    assert.equal(defaulted.task?.actual, undefined);
+
+    for (const [prompt, receipt] of [
+      ["Held receipt", { status: "held", credits: 3 }],
+      ["Released receipt", { status: "released", credits: 0 }],
+      ["No receipt", { status: "unknown" }],
+    ] as const) {
+      const outcome = await run(prompt);
+      assert.equal(outcome.requests.length, 1);
+      assert.deepEqual(outcome.task?.transmission[0]?.receipt, receipt);
+    }
+    const count = gateway.requests.length;
+    await page.getByRole("button", { name: "Pin before reading", exact: true }).click();
+    await expect(page.getByText("Applied effort · Default", { exact: true })).toBeVisible();
+    const reopened = await page.evaluate(() => window.desktop.state());
+    assert.deepEqual(reopened.task?.transmission, pinned.task?.transmission);
+    assert.equal(gateway.requests.length, count);
+  } finally {
+    await application.close();
+  }
+});
 
 test("Electron uses real approval, patch, command, history, effort and Stop over a loopback fixture", { timeout: 90_000 }, async (context) => {
   const tmp = await mkdtemp(join(tmpdir(), "tomverse-desktop-test-"));

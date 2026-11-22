@@ -48,8 +48,10 @@ export type CommandInspection = {
   stderrOmitted: number;
 };
 export type Transmission = {
-  seq: number; purpose: string; state: string; model?: string; httpStatus?: number; receipt?: string;
-  contents?: { model?: string; projectInstructions: boolean; projectInstructionsTruncated?: boolean; messageCount: number; toolResultCount: number;
+  seq: number; purpose: string; state: string; model?: string; httpStatus?: number; appliedEffort?: StartInput["effort"];
+  receipt: { status: "held" | "settled" | "released"; credits: number } | { status: "unknown" };
+  contents?: { model?: string; effort?: Exclude<StartInput["effort"], "default">;
+    projectInstructions: boolean; projectInstructionsTruncated?: boolean; messageCount: number; toolResultCount: number;
     listedPathCount?: number; truncatedListingCount?: number;
     fileReads: Array<{ path: string; truncated: boolean }>; moreFileReads: number };
 };

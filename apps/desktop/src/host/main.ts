@@ -435,13 +435,15 @@ function loadHistory(id: string) {
   if (state.busy || pendingUndo || !home || !state.history.some((row) => row.id === id)) return;
   const saved = Journal.read(join(home, "sessions", id));
   if (saved.workspace.root !== state.root) return;
-  const entries = journalEntries(saved, codeConnection()?.key);
-  const actual = saved.generations.at(-1)?.appliedEffort ?? undefined;
+  const key = codeConnection()?.key;
+  const entries = journalEntries(saved, key);
+  const transmission = journalTransmission(saved, key);
+  const actual = transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
   state.task = {
     id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task"),
     status: journalStatus(saved), entries, model: saved.model.pinned ?? saved.model.requested,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
-    transmission: journalTransmission(saved), readOnly: saved.readOnly, references: journalReferences(saved, codeConnection()?.key),
+    transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),
   };
   broadcast();
 }

@@ -2,10 +2,10 @@ import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import {
   ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, UndoError, Workspace, canUndoChange, createSession, readProjectInstructions,
-  renderChange, resolveEndpoint, undoChange, viewChange,
+  renderChange, resolveEndpoint, sessionCost, undoChange, viewChange,
   type ApprovalView, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
-import type { ApprovalRequest, ChangeInspection, Decision, StartInput, Task } from "../contract";
+import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
 import { cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
@@ -130,8 +130,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
           }
           return;
         }
-        if (event.type === "response" && isEffort(event.applied_effort)) {
-          task.actual = event.applied_effort;
+        if (event.type === "response" && journal) {
+          task.transmission = journalTransmission(journal.state, command.connection.key);
+          task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
           publish();
         }
         if (event.type === "tool_result" && typeof event.tool === "string") {
@@ -195,33 +196,32 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       journal.commit();
     }
     task.status = journalStatus(journal.state);
-    task.changes = journalChanges(journal.state);
-    task.checks = journalChecks(journal.state);
-    task.transmission = journalTransmission(journal.state);
     const finalEntries = journalEntries(journal.state, command.connection.key);
     if (!task.entries.some((entry) => entry.role === "assistant")) {
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
     }
   } catch {
     task.status = control.cancelled && !journal ? "stopped" : journal ? "unknown" : "failed";
-    if (journal) {
-      task.changes = journalChanges(journal.state);
-      task.checks = journalChecks(journal.state);
-      task.transmission = journalTransmission(journal.state);
-    }
     addEvent(task.status === "unknown"
       ? "The run ended before its final state could be confirmed. Inspect the saved journal and the workspace before retrying."
       : control.cancelled ? "Stopped before tool execution." : "The Code runtime could not start the task.");
   } finally {
     clearTimeout(streamTimer);
-    journal?.release();
+    if (journal) {
+      if (!control.cancelled && journal.state.generations.length) {
+        // Receipt reads may fail or lag while the server settles. Finish with the evidence available.
+        const receiptSignal = AbortSignal.any([control.abort.signal, AbortSignal.timeout(3_000)]);
+        await sessionCost(gatewayFor(command.connection, receiptSignal), journal).catch(() => undefined);
+      }
+      task.changes = journalChanges(journal.state);
+      task.checks = journalChecks(journal.state);
+      task.transmission = journalTransmission(journal.state, command.connection.key);
+      task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
+      journal.release();
+    }
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
   }
-}
-
-function isEffort(value: unknown): value is StartInput["effort"] {
-  return value === "default" || value === "low" || value === "high";
 }
 
 function readRecorded<T>(command: Extract<WorkerCommand, { type: "read-change" | "read-command" }>, read: (journal: Journal) => T): T | null {

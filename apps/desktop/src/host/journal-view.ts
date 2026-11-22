@@ -1,6 +1,7 @@
 import { codeReferenceKind, codeReferencePath, MAX_CODE_REFERENCES, type Change, type CommandInspection, type Entry, type RunStatus,
   type Transmission, type Verification } from "../contract";
 import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
+import { isEffort } from "../../../tomverse-cli/src/effort.js";
 
 const credentialPattern = /tvk_[A-Za-z0-9_-]{12,}/;
 
@@ -66,12 +67,22 @@ export function journalChanges(state: SessionState): Change[] {
   return [...rows.slice(-80), ...outcomes.slice(-80)];
 }
 
-export function journalTransmission(state: SessionState): Transmission[] {
+export function journalTransmission(state: SessionState, key?: string): Transmission[] {
   return state.generations.slice(-80).map((generation) => ({
     seq: generation.seq, purpose: generation.purpose, state: generation.state,
-    model: generation.routedModel ?? generation.receipt?.modelId,
-    httpStatus: generation.httpStatus, receipt: generation.receipt?.status, contents: generation.transmission,
+    model: cleanText(generation.routedModel ?? generation.receipt?.modelId ?? "", key) || undefined,
+    httpStatus: generation.httpStatus, appliedEffort: isEffort(generation.appliedEffort) ? generation.appliedEffort : undefined,
+    receipt: transmissionReceipt(generation), contents: generation.transmission,
   }));
+}
+
+function transmissionReceipt(generation: SessionState["generations"][number]): Transmission["receipt"] {
+  const receipt = generation.receipt;
+  if (!receipt || !generation.requestId || receipt.requestId !== generation.requestId) return { status: "unknown" };
+  const { status } = receipt;
+  if (status !== "held" && status !== "settled" && status !== "released") return { status: "unknown" };
+  const credits = status === "held" ? receipt.heldCredits : receipt.chargedCredits;
+  return typeof credits === "number" && Number.isSafeInteger(credits) && credits >= 0 ? { status, credits } : { status: "unknown" };
 }
 
 export function journalChecks(state: SessionState): Verification[] {

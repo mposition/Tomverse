@@ -397,6 +397,8 @@ function Desktop() {
                     onChange={(event) => setEffort(event.currentTarget.value as StartInput["effort"])}>
                     {Object.entries(effortCopy).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
                   </select></label>
+                  {effort !== "default" && selectedModel && selectedModel.id !== "smart-adaptive" && !selectedModel.efforts.includes(effort) &&
+                    <small>This model uses its default effort for this selection.</small>}
                 </div>
               </details>
               <button className="send" type="submit" aria-label="Send Code request" disabled={!online || !prompt.trim() || !snapshot?.root || !selectedModel || busy}><ArrowUp size={19} /></button>

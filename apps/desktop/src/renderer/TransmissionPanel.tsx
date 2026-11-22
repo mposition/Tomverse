@@ -1,14 +1,24 @@
 import type { Transmission } from "../contract";
 
 export function TransmissionPanel({ records }: { records: Transmission[] }) {
+  let settled = 0;
+  let held = 0;
+  let unknown = 0;
+  for (const { receipt } of records) {
+    if (receipt.status === "held") held += receipt.credits;
+    else if (receipt.status === "unknown") unknown++;
+    else settled += receipt.credits;
+  }
   return <details><summary>API requests · {records.length}</summary>
-    <p>Tomverse Code API</p>
+    <p>{settled} credits charged · {held} credits held · {unknown} receipts unconfirmed</p>
     <ul>{records.map((record) => <li key={record.seq}>
       Request {record.seq} · {record.purpose === "compact" ? "Context compaction" : "Code turn"} · {record.state}
       {record.contents?.model && ` · requested ${record.contents.model}`}
       {record.model && ` · reported ${record.model}`}
+      {record.contents?.effort && ` · sent effort ${record.contents.effort}`}
+      {record.appliedEffort && ` · applied effort ${record.appliedEffort}`}
       {record.httpStatus !== undefined && ` · HTTP ${record.httpStatus}`}
-      {record.receipt && ` · ${record.receipt}`}
+      {record.receipt.status === "unknown" ? " · receipt unconfirmed" : ` · ${record.receipt.status} (${record.receipt.credits} credits)`}
       {record.contents && <ul>
         <li>Request payload · {record.contents.messageCount} messages · {record.contents.toolResultCount} tool results</li>
         {record.contents.projectInstructions && <li>Included project instructions{record.contents.projectInstructionsTruncated && " · truncated"}</li>}
