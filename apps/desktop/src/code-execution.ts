@@ -5,7 +5,7 @@ import type { RuntimeImageProvider } from "../../../lib/runtimeImageProviders";
 export const codeExecutionMode = z.enum(["tomverse_api", "provider_cli"]);
 export type CodeExecutionMode = z.infer<typeof codeExecutionMode>;
 
-export const codeProviders = {
+export const providerClis = {
   openai: "Codex",
   anthropic: "Claude Code",
   google: "Antigravity",
@@ -16,6 +16,24 @@ export const codeProviders = {
   minimax: "MiniMax Code",
   deepseek: "DeepSeek Harness",
   zhipu: "ZCode Agent",
+} as const;
+
+export type CliProvider = keyof typeof providerClis;
+export const cliProviders = Object.keys(providerClis) as CliProvider[];
+export const cliProvider = z.enum(cliProviders);
+export const cliFilePath = z.string().trim().min(1).max(4096);
+export const cliPathInput = z.object({ provider: cliProvider, path: cliFilePath }).strict();
+
+export type CliPathCheck =
+  | { status: "pathVerified"; version: string }
+  | { status: "versionUnverified" | "invalidPath" | "fileMissing" | "wrongFile" | "windowsShim" | "checkFailed" };
+export type SavedCliPath = { path: string } & (
+  { status: "pathVerified"; version: string } | { status: "checkRequired" | "versionUnverified" }
+);
+export type CliPaths = Partial<Record<CliProvider, SavedCliPath>>;
+
+export const codeProviders = {
+  ...providerClis,
   cohere: null,
   groq: null,
   perplexity: null,

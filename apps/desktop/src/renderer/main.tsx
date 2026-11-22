@@ -12,13 +12,14 @@ import { desktopCodeExecutionCopy } from "../../../../locales/desktopCodeExecuti
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
 import { desktopFilesCopy } from "../../../../locales/desktopFiles";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
+import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopReviewCopy } from "../../../../locales/desktopReview";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type StartInput, type Task, type WebDestination } from "../contract";
-import { codeExecutionMode, codeRouteFor } from "../code-execution";
+import { codeExecutionMode, codeRouteFor, type CliProvider } from "../code-execution";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
 import { EventEntry, EventLogExport } from "./EventLog";
@@ -30,6 +31,7 @@ import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
 import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
 import { useAttachmentDraft } from "./AttachmentDraft";
 import { HandoffDraft, useHandoffSelection } from "./WorkspaceHandoff";
+import { ProviderCliSettings } from "./ProviderCliSettings";
 import { clearDesktopDrafts, readCodeDraft, writeDesktopDraft } from "./draft-store";
 import "./styles.css";
 
@@ -121,12 +123,14 @@ function TaskConversation({ task, language }: { task: Task; language: Language }
 function Desktop() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [surface, setSurface] = useState<Surface>("code");
+  const [cliSettings, setCliSettings] = useState<"list" | CliProvider | null>(null);
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
   const [legacyLanguage] = useState(readLanguage);
   const language = snapshot?.language ?? legacyLanguage;
   const copy = desktopShellCopy[language];
   const controls = desktopControlsCopy[language];
   const executionCopy = desktopCodeExecutionCopy[language];
+  const cliCopy = desktopProviderCliCopy[language];
   const common = mobileCopy[language];
   const native = desktopNativeCopy[language];
   const chatCopy = desktopChatCopy[language];
@@ -240,7 +244,7 @@ function Desktop() {
     }
   }, [codeDraft, snapshot?.draftNamespace]);
 
-  const select = (next: Surface) => { setSurface(next); setImagesOpen(false); setNotice(null); setHandoffNotice(null); };
+  const select = (next: Surface) => { setSurface(next); setCliSettings(null); setImagesOpen(false); setNotice(null); setHandoffNotice(null); };
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
   const models = snapshot?.models ?? [];
@@ -408,6 +412,10 @@ function Desktop() {
         onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
       {nativeReview && !nativeImages && <ChatHistory chat={review} product="review" busy={reviewRun.running || reviewAttachments.uploading}
         onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
+      {surface === "settings" && <nav className="settings-navigation" aria-label="Tomverse Code">
+        <button type="button" aria-current={cliSettings === null ? "page" : undefined} onClick={() => setCliSettings(null)}>{executionCopy.heading}</button>
+        <button type="button" aria-current={cliSettings !== null ? "page" : undefined} disabled={!snapshot} onClick={() => setCliSettings("list")}>{cliCopy.heading}</button>
+      </nav>}
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
           setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
@@ -452,7 +460,8 @@ function Desktop() {
         <strong>{nativeImages ? (images.rows.find((row) => row.id === images.selected)?.title ?? chatCopy.imageWorkspace)
           : nativeChat ? (chat.selected ? chatTitle(chat.selected, language) : common.newChat)
           : nativeReview ? (review.selected ? chatTitle(review.selected, language) : chatCopy.newReview)
-            : surface === "code" ? (task?.unreadable ? native.unreadableTask : task?.title || copy.newCodeTask) : names[surface]}</strong>
+            : surface === "code" ? (task?.unreadable ? native.unreadableTask : task?.title || copy.newCodeTask)
+              : surface === "settings" && cliSettings && cliSettings !== "list" ? cliCopy.connection : names[surface]}</strong>
         <div className="header-tools">
           {selectedExcerpt && handoffSource && <button className="soft" type="button" disabled={busy || chat.sending || chat.writing}
             onMouseDown={(event) => event.preventDefault()} onClick={() => void handoffSelection()}>
@@ -593,7 +602,9 @@ function Desktop() {
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
           attachments={reviewAttachments} online={online}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
-        {surface === "settings" ? <section className="settings">
+        {surface === "settings" ? cliSettings && snapshot
+          ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} provider={cliSettings === "list" ? undefined : cliSettings} goTo={setCliSettings} />
+          : <section className="settings">
           <section className="execution-settings">
             <h2>{executionCopy.heading}</h2>
             <p>{executionCopy.nextTasks}</p>
@@ -613,6 +624,7 @@ function Desktop() {
             </div>
             {notice === "actionFailed" && <p role="alert">{copy.actionFailed}</p>}
           </section>
+          {!historyOpen && <button className="soft settings-cli-entry" type="button" disabled={!snapshot} onClick={() => setCliSettings("list")}>{cliCopy.heading}</button>}
           <label className="desktop-language">{common.language}
             <select value={language} disabled={!snapshot} onChange={(event) => {
               const next = event.currentTarget.value;

@@ -11,7 +11,10 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { codeExecutionMode, codeRouteFor, tomverseApiExecution, type CodeExecutionMode } from "../code-execution";
+import { cliFilePath, cliPathInput, cliProvider, cliProviders, codeExecutionMode, codeRouteFor, tomverseApiExecution,
+  type CliPaths, type CliProvider, type CodeExecutionMode } from "../code-execution";
+import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
+import { inspectCliPath } from "./provider-cli-path";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
@@ -123,6 +126,7 @@ let suspended = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
+let configuringCli = false;
 let projectRoot: ProjectRoot | null = null;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
@@ -147,6 +151,7 @@ const state: Snapshot = {
   localFixture: fixture !== null, version: app.getVersion(), language: null, update: { stage: "unavailable" },
   codeNotifications: { available: false, enabled: false },
   codeExecutionPreference: "tomverse_api",
+  cliPaths: {},
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
@@ -154,6 +159,8 @@ const state: Snapshot = {
 const updates = () => configureUpdates(() => state.busy || !!pendingMutation || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
 const codeNotificationsPath = () => join(app.getPath("userData"), "code-notifications.txt");
 const codeExecutionPreferencePath = () => join(app.getPath("userData"), "code-execution-preference.txt");
+const cliPathsFile = () => join(app.getPath("userData"), "provider-cli-paths.json");
+const storedCliPaths = z.partialRecord(cliProvider, cliFilePath);
 const languagePath = () => join(app.getPath("userData"), "language.txt");
 const nativeCopy = () => desktopNativeCopy[state.language ?? "en"];
 const windowBoundsPath = () => join(app.getPath("userData"), "window-bounds.json");
@@ -241,6 +248,68 @@ function setCodeExecutionPreference(mode: CodeExecutionMode) {
   writeFileAtomic(codeExecutionPreferencePath(), mode);
   state.codeExecutionPreference = mode;
   broadcast();
+}
+
+function loadCliPaths() {
+  try {
+    const paths = storedCliPaths.parse(JSON.parse(readFileSync(cliPathsFile(), "utf8")));
+    for (const provider of cliProviders) {
+      const path = paths[provider];
+      if (path) state.cliPaths[provider] = { path, status: "checkRequired" };
+    }
+  } catch { /* A missing or invalid settings file leaves the provider paths unset. */ }
+}
+
+function writeCliPaths(paths: CliPaths) {
+  const stored: Partial<Record<CliProvider, string>> = {};
+  for (const provider of cliProviders) {
+    const path = paths[provider]?.path;
+    if (path) stored[provider] = path;
+  }
+  writeFileAtomic(cliPathsFile(), JSON.stringify(stored));
+  state.cliPaths = paths;
+  broadcast();
+}
+
+async function chooseCliPath() {
+  const window = mainWindow;
+  if (!window || window.isDestroyed() || closing || configuringCli) return null;
+  configuringCli = true;
+  try {
+    const result = await dialog.showOpenDialog(window, {
+      title: desktopProviderCliCopy[state.language ?? "en"].path,
+      properties: ["openFile", "showHiddenFiles", "dontAddToRecent"],
+    });
+    return result.canceled || closing ? null : result.filePaths[0] ?? null;
+  } finally {
+    configuringCli = false;
+  }
+}
+
+async function saveCliPath({ provider, path }: z.infer<typeof cliPathInput>) {
+  if (configuringCli || closing) throw new Error("The CLI settings are busy.");
+  configuringCli = true;
+  try {
+    const result = await inspectCliPath(provider, path);
+    if (closing) return { status: "checkFailed" } as const;
+    if (result.status === "pathVerified" || result.status === "versionUnverified") {
+      writeCliPaths({ ...state.cliPaths, [provider]: { path, ...result } });
+    } else if (state.cliPaths[provider]?.path === path) {
+      state.cliPaths = { ...state.cliPaths, [provider]: { path, status: "checkRequired" } };
+      broadcast();
+    }
+    return result;
+  } finally {
+    configuringCli = false;
+  }
+}
+
+function removeCliPath(provider: CliProvider) {
+  if (configuringCli || closing) throw new Error("The CLI settings are busy.");
+  if (!state.cliPaths[provider]) return;
+  const paths = { ...state.cliPaths };
+  delete paths[provider];
+  writeCliPaths(paths);
 }
 
 function loadCodeNotifications() {
@@ -1453,6 +1522,9 @@ function registerIpc() {
   main("desktop:state", () => ({ ...state, handoff: currentHandoff() }));
   main("desktop:language", (value) => setLanguage(z.enum(SUPPORTED_LANGUAGES).parse(value)));
   main("desktop:code-execution-preference", (value) => setCodeExecutionPreference(codeExecutionMode.parse(value)));
+  main("desktop:choose-cli-path", chooseCliPath);
+  main("desktop:save-cli-path", (value) => saveCliPath(cliPathInput.parse(value)));
+  main("desktop:remove-cli-path", (value) => removeCliPath(cliProvider.parse(value)));
   main("desktop:choose-root", chooseRoot);
   main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));
   main("desktop:remove-handoff", (value) => removeWorkspaceHandoff(z.uuid().parse(value)));
@@ -1739,6 +1811,7 @@ else {
     session.defaultSession.on("will-download", (event) => event.preventDefault());
     loadLanguage();
     loadCodeExecutionPreference();
+    loadCliPaths();
     loadCodeNotifications();
     powerMonitor.on("suspend", () => {
       suspended = true;
