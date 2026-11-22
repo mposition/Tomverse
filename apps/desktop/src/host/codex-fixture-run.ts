@@ -6,9 +6,10 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { killTree } from "../../../tomverse-cli/src/commands.js";
 import { same } from "../../../tomverse-cli/src/workspace.js";
-import type { RunStatus } from "../contract";
+import type { CodeNativeAssignment, RunStatus } from "../contract";
 import { codexFixtureInput, type CodexFixtureInput } from "./codex-fixture-input";
-import { codexFixtureProvider, observeCodexFixtureTurn, type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
+import { codexFixtureProvider, inspectCodexSavedTurn, observeCodexFixtureTurn,
+  type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
 
@@ -16,24 +17,27 @@ type Process = ChildProcessByStdio<Writable, Readable, null>;
 const stillRunning = (child: Process) => child.exitCode === null && child.signalCode === null;
 const closingDeadline = Symbol("closing-deadline");
 
-export async function runCodexFixture(
+type FixtureResult<T> = { status: "confirmed"; value: T } | { status: "stopped" | "failed" | "unknown" };
+
+async function withCodexFixture<T>(
   fixtureInput: CodexFixtureInput,
-  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; clientVersion: string; signal: AbortSignal;
-    history?: { home: string; previous?: CodexPreviousTurn } },
-  publish: (observation: CodexTurnObservation) => void,
-  steeringReady: (steer: CodexSteer) => void,
-): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown">> {
+  input: { project: ProjectRoot; signal: AbortSignal; inspection?: true; history?: { home: string; existing: boolean } },
+  observe: (child: Process, home: string, signal: AbortSignal) => Promise<T>,
+): Promise<FixtureResult<T>> {
   let directory: string | undefined;
   let child: Process | undefined;
   let closed: Promise<number | null> | undefined;
   let force: Promise<unknown> | undefined;
   let cancelTimer: ReturnType<typeof setTimeout> | undefined;
-  const abort = AbortSignal.any([input.signal, AbortSignal.timeout(90_000)]);
+  const abort = AbortSignal.any([input.signal, AbortSignal.timeout(input.inspection ? 45_000 : 90_000)]);
   const forceClose = () => {
     if (child && stillRunning(child)) force ??= killTree(child).catch(() => child?.kill("SIGKILL"));
     return force;
   };
-  const onCancel = () => { cancelTimer ??= setTimeout(forceClose, 8_000); };
+  const onCancel = () => {
+    if (input.inspection) child?.stdout.destroy();
+    else cancelTimer ??= setTimeout(forceClose, 8_000);
+  };
   try {
     const fixture = codexFixtureInput.parse(fixtureInput);
     abort.throwIfAborted();
@@ -47,7 +51,7 @@ export async function runCodexFixture(
     if (!retained || retained.startsWith("..") || isAbsolute(retained) || !same(await realpath(dirname(home)), dirname(home))) {
       throw new Error("Invalid fixture profile path.");
     }
-    if (!input.history?.previous) await mkdir(home, { mode: 0o700 });
+    if (!input.history?.existing) await mkdir(home, { mode: 0o700 });
     if (!(await lstat(home)).isDirectory() || !same(await realpath(home), home)) throw new Error("The fixture profile changed.");
     const toolTemp = join(directory, "temp");
     await mkdir(toolTemp, { mode: 0o700 });
@@ -60,7 +64,7 @@ export async function runCodexFixture(
       "[tools.update_plan]", "enabled = true",
     ].join("\n");
     const configPath = join(home, "config.toml");
-    if (input.history?.previous) {
+    if (input.history?.existing) {
       if (!(await lstat(configPath)).isFile() || !same(await realpath(configPath), configPath) || await readFile(configPath, "utf8") !== config) {
         throw new Error("The saved Codex configuration changed.");
       }
@@ -81,18 +85,14 @@ export async function runCodexFixture(
     child.stdin.on("error", () => undefined);
     abort.addEventListener("abort", onCancel, { once: true });
     if (abort.aborted) onCancel();
-    const observation = await observeCodexFixtureTurn(child, {
-      profile: home, root: input.project.path, model: fixture.model, version: input.clientVersion, prompt: input.prompt, signal: abort,
-      planOnly: input.mode === "plan", history: input.history,
-    }, publish, steeringReady);
+    const value = await observe(child, home, abort);
     child.stdout.resume();
     child.stdin.end();
     const exit = await Promise.race([closed, delay(5_000, closingDeadline, { ref: false })]);
-    if (exit !== 0 || force || observation.hasUnconfirmedCommand) return "unknown";
-    if (observation.status === "interrupted") return "stopped";
-    return observation.status === "completed" ? "completed" : "failed";
+    if (exit !== 0 || force || (input.inspection && abort.aborted)) return { status: "unknown" };
+    return { status: "confirmed", value };
   } catch {
-    return child?.pid ? "unknown" : input.signal.aborted ? "stopped" : "failed";
+    return { status: child?.pid ? "unknown" : input.signal.aborted ? "stopped" : "failed" };
   } finally {
     clearTimeout(cancelTimer);
     abort.removeEventListener("abort", onCancel);
@@ -104,4 +104,34 @@ export async function runCodexFixture(
     }
     if (directory && exited) await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
   }
+}
+
+export async function runCodexFixture(
+  fixture: CodexFixtureInput,
+  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; clientVersion: string; signal: AbortSignal;
+    history?: { home: string; previous?: CodexPreviousTurn } },
+  publish: (observation: CodexTurnObservation) => void,
+  steeringReady: (steer: CodexSteer) => void,
+): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown">> {
+  const run = await withCodexFixture(fixture, {
+    project: input.project, signal: input.signal, history: input.history && { home: input.history.home, existing: !!input.history.previous },
+  }, (child, profile, signal) => observeCodexFixtureTurn(child, {
+    profile, root: input.project.path, model: fixture.model, version: input.clientVersion, prompt: input.prompt, signal,
+    planOnly: input.mode === "plan", history: input.history,
+  }, publish, steeringReady));
+  if (run.status !== "confirmed") return run.status;
+  if (run.value.hasUnconfirmedCommand) return "unknown";
+  if (run.value.status === "interrupted") return "stopped";
+  return run.value.status === "completed" ? "completed" : "failed";
+}
+
+export async function inspectCodexFixtureHistory(fixture: CodexFixtureInput,
+  input: { project: ProjectRoot; clientVersion: string; signal: AbortSignal; home: string; session: CodeNativeAssignment }) {
+  if (input.session.model !== fixture.model) return null;
+  const result = await withCodexFixture(fixture, {
+    project: input.project, signal: input.signal, inspection: true, history: { existing: true, home: input.home },
+  }, (child, profile, signal) => inspectCodexSavedTurn(child, {
+    profile, root: input.project.path, version: input.clientVersion, signal, session: input.session,
+  }));
+  return result.status === "confirmed" ? result.value : null;
 }

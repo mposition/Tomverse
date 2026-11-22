@@ -18,7 +18,14 @@ const threadIdentity = z.object({ id, ephemeral: z.boolean(), cwd: z.string() })
 const storedThread = z.object({ thread: threadIdentity.extend({
   ephemeral: z.literal(false), modelProvider: z.literal(codexFixtureProvider), status: z.object({ type: z.enum(["notLoaded", "idle"]) }),
 }) });
-const latestTurn = z.object({ data: z.tuple([z.object({ id, status: z.enum(["completed", "interrupted"]) })]) });
+const latestTurn = z.object({ data: z.tuple([z.object({ id, status: z.enum(["inProgress", "completed", "interrupted", "failed"]) })]) });
+const recordedItems = z.object({
+  nextCursor: z.null().optional(), data: z.array(z.object({
+    item: z.object({ id, type: z.string() }).passthrough(),
+    turnId: id,
+    completedAtMs: z.number().int().positive().nullable().optional(),
+  })).max(64),
+});
 const threadResponse = z.object({
   cwd: z.string(), model: modelId, modelProvider: z.literal(codexFixtureProvider), reasoningEffort: z.string().max(24).nullable().optional(),
   approvalPolicy: z.literal("never"), sandbox: z.object({ type: z.literal("readOnly"), networkAccess: z.literal(false).optional() }),
@@ -78,13 +85,10 @@ const verified = (row: Row) => {
     !row.evidence.some(({ result }) => result === "running" || result === "unconfirmed");
 };
 
-export async function observeCodexFixtureTurn(
-  child: { stdout: Readable; stdin: Writable },
-  input: { profile: string; root: string; version: string; model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high";
-    signal: AbortSignal; history?: { previous?: CodexPreviousTurn } },
-  publish: (observation: CodexTurnObservation) => void,
-  steeringReady?: (steer: CodexSteer) => void,
-): Promise<CodexTurnObservation> {
+type CodexStdio = { stdout: Readable; stdin: Writable };
+type CodexConnection = { profile: string; root: string; version: string; signal: AbortSignal };
+
+function codexMessages(child: CodexStdio) {
   const incoming = readCliFrames(child.stdout, 1024 * 1024);
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
   const next = async () => {
@@ -104,18 +108,64 @@ export async function observeCodexFixtureTurn(
       early.push(frame);
     }
   };
+  return { early, send, next, reply };
+}
 
+async function readLatestCodexTurn(io: ReturnType<typeof codexMessages>, root: string, session: Pick<Assignment, "threadId" | "turnId">) {
+  const threadId = id.parse(session.threadId);
+  io.send({ id: "saved-thread", method: "thread/read", params: { threadId, includeTurns: false } });
+  const saved = storedThread.parse((await io.reply(({ id }) => id === "saved-thread")).result).thread;
+  if (saved.id !== threadId || !samePath(root, saved.cwd)) throw new Error("Codex saved thread does not match the project.");
+  io.send({ id: "saved-turn", method: "thread/turns/list", params: { threadId, limit: 1, sortDirection: "desc", itemsView: "notLoaded" } });
+  const [last] = latestTurn.parse((await io.reply(({ id }) => id === "saved-turn")).result).data;
+  if (last.id !== session.turnId) throw new Error("Codex saved turn did not match the requested turn.");
+  return last.status;
+}
+
+export async function inspectCodexSavedTurn(child: CodexStdio, input: CodexConnection & { session: Assignment }) {
+  const io = codexMessages(child);
+  input.signal.throwIfAborted();
+  await initializeCodex({ send: io.send, read: io.reply }, input.profile, input.version);
+  const status = await readLatestCodexTurn(io, input.root, input.session);
+  input.signal.throwIfAborted();
+  io.send({ id: "saved-items", method: "thread/items/list", params: {
+    threadId: input.session.threadId, turnId: input.session.turnId, limit: 64,
+  } });
+  const { data } = recordedItems.parse((await io.reply(({ id }) => id === "saved-items")).result);
+  if (data.some(({ turnId }) => turnId !== input.session.turnId)) throw new Error("Codex saved items did not match the requested turn.");
+  if (new Set(data.map(({ item }) => item.id)).size !== data.length) throw new Error("Codex saved items contain duplicate identifiers.");
+  const commands = new Map<string, "succeeded" | "failed" | "unconfirmed">();
+  for (const { item, completedAtMs } of data) {
+    if (item.type !== "commandExecution") continue;
+    const command = commandItem.safeParse(item);
+    let result: "succeeded" | "failed" | "unconfirmed" = "unconfirmed";
+    if (status !== "inProgress" && completedAtMs && command.success && samePath(input.root, command.data.cwd)) {
+      const { status: commandStatus, exitCode, commandActions } = command.data;
+      if (commandStatus === "completed" && exitCode === 0 && commandActions.length && commandActions.every(({ type }) => type !== "unknown")) {
+        result = "succeeded";
+      } else if (commandStatus === "declined" || ((commandStatus === "completed" || commandStatus === "failed") && typeof exitCode === "number" && exitCode !== 0)) {
+        result = "failed";
+      }
+    }
+    commands.set(item.id, result);
+  }
+  return { status, commands };
+}
+
+export async function observeCodexFixtureTurn(
+  child: CodexStdio,
+  input: CodexConnection & { model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high"; history?: { previous?: CodexPreviousTurn } },
+  publish: (observation: CodexTurnObservation) => void,
+  steeringReady?: (steer: CodexSteer) => void,
+): Promise<CodexTurnObservation> {
+  const io = codexMessages(child);
+  const { early, send, next, reply } = io;
   input.signal.throwIfAborted();
   await initializeCodex({ send, read: reply }, input.profile, input.version);
   const previous = input.history?.previous;
   if (previous) {
-    const threadId = id.parse(previous.threadId);
-    send({ id: "saved-thread", method: "thread/read", params: { threadId, includeTurns: false } });
-    const saved = storedThread.parse((await reply(({ id }) => id === "saved-thread")).result).thread;
-    if (saved.id !== threadId || !samePath(input.root, saved.cwd)) throw new Error("Codex saved thread does not match the project.");
-    send({ id: "saved-turn", method: "thread/turns/list", params: { threadId, limit: 1, sortDirection: "desc", itemsView: "notLoaded" } });
-    const [last] = latestTurn.parse((await reply(({ id }) => id === "saved-turn")).result).data;
-    if (last.id !== previous.turnId || last.status !== previous.status) throw new Error("Codex saved turn did not match the last confirmed turn.");
+    const savedStatus = await readLatestCodexTurn(io, input.root, previous);
+    if (savedStatus !== previous.status) throw new Error("Codex saved turn did not match the last confirmed status.");
   }
   input.signal.throwIfAborted();
   send({ id: 2, method: previous ? "thread/resume" : "thread/start", params: {

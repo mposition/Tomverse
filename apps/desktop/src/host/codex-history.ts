@@ -13,7 +13,7 @@ const plan = z.object({ activeId: z.null(), items: z.array(z.object({
   id: nativeId, title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
   evidence: z.array(z.object({ tool: z.literal("run_command"), state: z.enum(["succeeded", "failed", "unconfirmed"]),
-    assignment })).max(64),
+    assignment, nativeItemId: nativeId.optional() })).max(64),
 }).refine((row) => {
   const start = row.evidenceStart ?? 0;
   if (start > row.evidence.length) return false;
@@ -97,6 +97,7 @@ export function restoredCodexTask(saved: z.infer<typeof checkpoint>): Task {
     id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan: saved.plan,
     readOnly: true, savedLocally: true, execution: codexFixtureExecution, nativeSession: saved.nativeSession,
     model: saved.nativeSession?.model, canResume: saved.status === "stopped" && !!saved.nativeSession,
+    canCheckRecovery: saved.status === "unknown" && !!saved.nativeSession,
     changes: [], checks: [], transmission: [],
   };
 }

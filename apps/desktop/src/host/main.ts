@@ -122,9 +122,10 @@ let discardedRunId: string | null = null;
 let pendingFollowUp: { requestId: string; resolve: (queued: boolean) => void } | null = null;
 type InspectionEvent = Extract<WorkerEvent, { type: "change-diff" | "command-detail" | "recovery-detail" }>;
 type InspectionRequest = { type: "read-change" | "read-command"; recordId: string } | { type: "check-recovery" };
+type InspectionCommand = Extract<WorkerCommand, { type: InspectionRequest["type"] | "check-codex-recovery" }>;
 type MutationEvent = Extract<WorkerEvent, { type: "change-undone" | "history-deleted" }>;
 type MutationRequest = Extract<WorkerCommand, { type: "undo-change" | "delete-history" }>;
-let pendingInspection: { id: string; type: InspectionRequest["type"]; settle: (event: InspectionEvent | null) => void } | null = null;
+let pendingInspection: { id: string; type: InspectionCommand["type"]; settle: (event: InspectionEvent | null) => void } | null = null;
 let pendingMutation: { id: string; settle: (event: MutationEvent | null) => void } | null = null;
 let confirmingMutation = false;
 let confirmingHandoff = false;
@@ -144,7 +145,7 @@ let projectRoot: ProjectRoot | null = null;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
 const historyStorage = new Map<string, string>();
-let pendingCodexHistory: { home: string; mode: "ask" | "plan" } | undefined;
+let pendingCodexHistory: { home: string; mode: "ask" | "plan"; previousTurn?: string; checkpointedTurn?: string } | undefined;
 let loginAttempt: AbortController | null = null;
 let browserSession: StoredDesktopSession | null = null;
 let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
@@ -582,14 +583,14 @@ function startCodexTask(fixture: NonNullable<typeof codexRunFixture>, project: P
     execution: codexFixtureExecution, changes: [], checks: [], transmission: [], readOnly: true, savedLocally: !!home,
   };
   const history = home && id ? { id, directory: codexSessionDirectory(home, id), previous } : undefined;
-  if (home) saveCodexHistory(home, task, mode, true);
+  if (home) saveCodexHistory(home, { ...task, nativeSession: undefined }, mode, true);
   const active = randomUUID();
   discardTransientTask(state.task);
   state.task = task;
   runId = active;
   state.busy = true;
   codeReferences.clear();
-  pendingCodexHistory = home ? { home, mode } : undefined;
+  pendingCodexHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId } : undefined;
   try {
     send({ type: "start-codex-fixture", runId: active, project, fixture, prompt, mode, clientVersion: app.getVersion(), history });
   } catch {
@@ -597,6 +598,7 @@ function startCodexTask(fixture: NonNullable<typeof codexRunFixture>, project: P
     state.busy = false;
     pendingCodexHistory = undefined;
     task.status = "unknown";
+    task.nativeSession = undefined;
     task.entries = [...task.entries, desktopCodeNotice("runUnknown")];
     refreshHistory();
   }
@@ -674,9 +676,14 @@ function onWorkerMessage(event: WorkerEvent) {
       pendingFollowUp = null;
       if (discarded) discardTransientTask(event.task);
       if (DESKTOP_FIXTURE_ALLOWED && !discarded && pendingCodexHistory && event.task.id) {
+        if (event.task.status === "unknown" && event.task.nativeSession?.turnId === pendingCodexHistory.previousTurn) {
+          event.task.nativeSession = undefined;
+          event.task.canCheckRecovery = false;
+        }
         try { saveCodexHistory(pendingCodexHistory.home, event.task, pendingCodexHistory.mode); }
         catch {
           event.task.canResume = false;
+          event.task.canCheckRecovery = false;
           event.task.entries.push(desktopCodeNotice("unreadableCheckpoint"));
         }
       }
@@ -693,9 +700,20 @@ function onWorkerMessage(event: WorkerEvent) {
       if (closing) app.quit();
     } else {
       state.task = state.task?.status === "stopping" ? { ...event.task, status: "stopping", streamingAnswer: undefined } : event.task;
+      if (DESKTOP_FIXTURE_ALLOWED) checkpointCodexTurn(state.task);
     }
   }
   broadcast();
+}
+
+function checkpointCodexTurn(task: Task, force = false) {
+  const record = pendingCodexHistory;
+  const turn = task.nativeSession?.turnId;
+  if (!record || !task.id || !turn || turn === record.previousTurn || (!force && turn === record.checkpointedTurn)) return;
+  try {
+    saveCodexHistory(record.home, task, record.mode, true);
+    record.checkpointedTurn = turn;
+  } catch { /* The startup checkpoint still blocks an implicit retry. */ }
 }
 
 function bootWorker() {
@@ -710,7 +728,6 @@ function bootWorker() {
   child.once("exit", () => {
     if (worker !== child) return;
     worker = null;
-    pendingCodexHistory = undefined;
     pendingFollowUp?.resolve(false);
     pendingFollowUp = null;
     pendingInspection?.settle(null);
@@ -722,12 +739,17 @@ function bootWorker() {
       state.task.status = "unknown";
       state.task.streamingAnswer = undefined;
       state.task.entries.push(desktopCodeNotice("processExited"));
+      if (DESKTOP_FIXTURE_ALLOWED) checkpointCodexTurn(state.task, true);
     }
+    pendingCodexHistory = undefined;
     runId = null;
     discardedRunId = null;
     state.busy = false;
     refreshHistory();
-    if (state.task?.status === "unknown") state.task.canCheckRecovery = Boolean(historyRecord(state.task.id));
+    if (state.task?.status === "unknown") {
+      const native = DESKTOP_FIXTURE_ALLOWED && state.task.id ? nativeHistoryRecord(state.task.id) : null;
+      state.task.canCheckRecovery = !!native?.saved.nativeSession || Boolean(historyRecord(state.task.id));
+    }
     if (closing) app.quit();
     else if (canRestartWorker) {
       canRestartWorker = false;
@@ -912,41 +934,70 @@ function loadHistory(id: string) {
 }
 
 function recoveryCheckPending() {
-  return pendingInspection?.type === "check-recovery";
+  return pendingInspection?.type === "check-recovery" || pendingInspection?.type === "check-codex-recovery";
+}
+
+function requestInspection<T>(command: InspectionCommand, read: (event: InspectionEvent) => T | null): Promise<T | null> {
+  const runtime = worker;
+  if (state.busy || pendingMutation || recoveryCheckPending() || !runtime || signingOut || closing) {
+    return Promise.resolve(null);
+  }
+  const { requestId: id, type } = command;
+  pendingInspection?.settle(null);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => pendingInspection?.id === id && pendingInspection.settle(null),
+      type === "check-codex-recovery" ? 55_000 : 10_000);
+    pendingInspection = { id, type, settle: (event) => {
+      clearTimeout(timer);
+      pendingInspection = null;
+      if (!event && (type === "check-recovery" || type === "check-codex-recovery") && worker === runtime) {
+        try { send({ type: "cancel-recovery", requestId: id }); } catch { /* The worker may have exited. */ }
+      }
+      try { resolve(event ? read(event) : null); }
+      catch { resolve(null); }
+    } };
+    try { send(command); }
+    catch { pendingInspection?.settle(null); }
+  });
 }
 
 function readSelectedRecord<T>(request: InspectionRequest, read: (event: InspectionEvent) => T | null): Promise<T | null> {
   const record = selectedRecord();
-  const runtime = worker;
   const connection = codeConnection();
-  if (state.busy || pendingMutation || recoveryCheckPending() || !runtime || !connection || !record || signingOut || closing) {
-    return Promise.resolve(null);
-  }
+  if (!record || !connection) return Promise.resolve(null);
   const { project, sessionId: taskId, scope } = record;
-  const id = randomUUID();
-  pendingInspection?.settle(null);
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => pendingInspection?.id === id && pendingInspection.settle(null), 10_000);
-    pendingInspection = { id, type: request.type, settle: (event) => {
-      clearTimeout(timer);
-      pendingInspection = null;
-      if (!event && request.type === "check-recovery" && worker === runtime) {
-        try { send({ type: "cancel-recovery", requestId: id }); } catch { /* The worker may have exited. */ }
-      }
-      resolve(event && projectRoot === project && state.task?.id === taskId && codeConnection() === connection &&
-        currentHistoryScope()?.home === scope.home ? read(event) : null);
-    } };
-    try {
-      if (request.type === "check-recovery") send({ ...request, requestId: id, ...record, connection });
-      else send({ ...request, requestId: id, ...record });
-    }
-    catch { pendingInspection?.settle(null); }
-  });
+  const requestId = randomUUID();
+  const command = request.type === "check-recovery" ? { ...request, requestId, ...record, connection } : { ...request, requestId, ...record };
+  return requestInspection(command, (event) => projectRoot === project && state.task?.id === taskId && codeConnection() === connection &&
+    currentHistoryScope()?.home === scope.home ? read(event) : null);
 }
 
 async function checkSelectedRecovery(taskId: string): Promise<RecoveryResult> {
   const task = state.task;
   if (task?.id !== taskId || !task.canCheckRecovery) return { status: "unavailable" };
+  if (DESKTOP_FIXTURE_ALLOWED && codexRunFixture?.allowSavedHistory && task.execution?.executionMode === "provider_cli") {
+    const native = nativeHistoryRecord(taskId);
+    const session = native?.saved.nativeSession;
+    if (!native || !session || native.saved.status !== "unknown" || suspended || confirmingMutation || choosing) return { status: "unavailable" };
+    const result = await requestInspection({
+      type: "check-codex-recovery", requestId: randomUUID(), storage: native.storage, sessionId: taskId,
+      project: native.project, fixture: codexRunFixture, clientVersion: app.getVersion(),
+    }, (event) => {
+      if (state.task !== task || projectRoot !== native.project || currentCodexHistoryHome() !== native.storage ||
+          suspended || closing || signingOut || event.type !== "recovery-detail") return null;
+      if (event.nativePlan) {
+        const latest = nativeHistoryRecord(taskId)?.saved;
+        if (latest?.status !== "unknown" || latest.nativeSession?.threadId !== session.threadId || latest.nativeSession.turnId !== session.turnId) return null;
+        const updated = { ...task, plan: event.nativePlan };
+        try { saveCodexHistory(native.storage, updated, latest.mode); }
+        catch { return null; }
+        state.task = updated;
+        broadcast();
+      }
+      return event.recovery;
+    });
+    return result ?? { status: "unavailable" };
+  }
   const recovery = await readSelectedRecord({ type: "check-recovery" }, (event) => {
     if (event.type !== "recovery-detail" || state.task !== task) return null;
     if (event.evidence) {

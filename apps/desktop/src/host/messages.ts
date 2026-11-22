@@ -21,6 +21,8 @@ export type WorkerCommand =
   | (RecordedItem & { type: "read-change" })
   | (RecordedItem & { type: "read-command" })
   | (RecordedSession & { type: "check-recovery"; connection: Connection })
+  | { type: "check-codex-recovery"; requestId: string; storage: string; sessionId: string; project: ProjectRoot;
+    fixture: CodexFixtureInput; clientVersion: string }
   | { type: "cancel-recovery"; requestId: string }
   | { type: "discard-transient"; sessionId: string }
   | (RecordedSession & { type: "delete-history"; storage: string; protectedRoot: string; directoryIdentity: string })
@@ -34,7 +36,8 @@ export type WorkerEvent =
   | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }
   | { type: "finished"; runId: string; task: Task }
   | { type: "change-diff"; requestId: string; inspection: ChangeInspection | null }
-  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "actual"> }
+  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "actual">;
+    nativePlan?: Task["plan"] }
   | { type: "command-detail"; requestId: string; inspection: CommandInspection | null }
   | { type: "history-deleted"; requestId: string; result: DeleteHistoryResult }
   | { type: "change-undone"; requestId: string; result: UndoChangeResult; changes?: Change[] };

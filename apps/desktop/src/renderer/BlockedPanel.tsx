@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Language } from "../../../../lib/language";
 import { desktopEvidenceCopy } from "../../../../locales/desktopEvidence";
+import { desktopShellCopy } from "../../../../locales/desktopShell";
 import type { RecoveryResult, RunStatus, Task } from "../contract";
 
 const guidance: Partial<Record<RunStatus, keyof typeof desktopEvidenceCopy.en>> = {
@@ -14,6 +15,8 @@ export function BlockedPanel({ task, language }: { task: Task; language: Languag
   const [resumeFailed, setResumeFailed] = useState(false);
   const message = guidance[task.status];
   const copy = desktopEvidenceCopy[language];
+  const native = task.execution?.executionMode === "provider_cli";
+  const recovery = result?.status === "checked" ? result.native : undefined;
   const id = task.id;
   if (id && task.status === "stopped" && task.canResume) {
     const resume = async () => {
@@ -24,7 +27,7 @@ export function BlockedPanel({ task, language }: { task: Task; language: Languag
       finally { setResuming(false); }
     };
     return <div className="notice">
-      {task.execution?.executionMode !== "provider_cli" && <p>{copy.resumeGuide}</p>}
+      {!native && <p>{copy.resumeGuide}</p>}
       <button type="button" disabled={resuming} onClick={() => void resume()}>{copy.resumeTask}</button>
       {resumeFailed && <p role="status">{copy.resumeUnavailable}</p>}
     </div>;
@@ -39,12 +42,18 @@ export function BlockedPanel({ task, language }: { task: Task; language: Languag
   }
 
   return <div className="notice">
-    <p>{copy[message]}</p>
+    {(!native || task.status !== "unknown") && <p>{copy[message]}</p>}
     {id && task.status === "unknown" && task.canCheckRecovery && <button type="button" disabled={checking}
       onClick={() => void check(id)}>{checking ? copy.checking : copy.checkRecovery}</button>}
     {result && <div role="status">
       {result.status === "checked" ? <>
-        <p>{copy.reviewEvidence}</p>
+        {recovery ? <>
+          <p>Codex · {desktopShellCopy[language][recovery.turn]}</p>
+          {(recovery.passed > 0 || recovery.failed > 0 || recovery.unconfirmed > 0) && <p>{copy.commandSummary
+            .replace("{passed}", recovery.passed.toLocaleString(language))
+            .replace("{failed}", recovery.failed.toLocaleString(language))
+            .replace("{unconfirmed}", recovery.unconfirmed.toLocaleString(language))}</p>}
+        </> : <p>{copy.reviewEvidence}</p>}
         {result.notes.length > 0 && <ul>{result.notes.map((note, index) => <li key={index}>{note}</li>)}</ul>}
       </> : <p>{result.status === "locked" ? copy.recoveryLocked : copy.recoveryUnavailable}</p>}
     </div>}

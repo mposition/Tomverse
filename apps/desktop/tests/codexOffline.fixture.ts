@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { runCodexFixture } from "../src/host/codex-fixture-run";
+import { inspectCodexFixtureHistory, runCodexFixture } from "../src/host/codex-fixture-run";
 import { codexFixtureProvider, observeCodexFixtureTurn, type CodexTurnObservation } from "../src/host/codex-turn";
 import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
@@ -149,9 +149,12 @@ try {
 
   const stop = new AbortController();
   const stopEvents: CodexTurnObservation[] = [];
-  const stopped = runCodexFixture({ executable: binary, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}` },
-    { project: bindProjectRoot(root), prompt: "Observe and stop the temporary fixture command.", mode: "ask",
-      clientVersion: "0.1.0", signal: stop.signal }, (observation) => stopEvents.push(observation), () => undefined);
+  const fixture = { executable: binary, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}` };
+  const stopHome = join(profileRoot, "stopped-codex-home");
+  const project = bindProjectRoot(root);
+  const stopped = runCodexFixture(fixture,
+    { project, prompt: "Observe and stop the temporary fixture command.", mode: "ask",
+      clientVersion: "0.1.0", signal: stop.signal, history: { home: stopHome } }, (observation) => stopEvents.push(observation), () => undefined);
   try {
     let activePid: number | undefined;
     const deadline = Date.now() + 45_000;
@@ -172,6 +175,16 @@ try {
     assert.equal(terminal.rows[0]?.state, "cancelled");
     assert.equal(status, terminal.hasUnconfirmedCommand ? "unknown" : "stopped");
     process.stdout.write(`TOMVERSE_CODEX_STOP_PASS ${JSON.stringify({ activePid, status, terminal, requests: requests.length })}\n`);
+    const recovery = await inspectCodexFixtureHistory(fixture, {
+      project, clientVersion: "0.1.0", home: stopHome, session: terminal.session, signal: AbortSignal.timeout(60_000),
+    });
+    assert.ok(recovery, "The recorded Codex turn could not be inspected");
+    assert.equal(recovery.status, "interrupted");
+    const command = terminal.rows[0]?.evidence[0];
+    assert.ok(command);
+    assert.equal(recovery.commands.get(command.id), "failed");
+    assert.equal(requests.length, 8);
+    process.stdout.write(`TOMVERSE_CODEX_RECOVERY_PASS ${JSON.stringify({ status: recovery.status, commands: [...recovery.commands], requests: requests.length })}\n`);
   } catch (error) {
     process.stderr.write(`TOMVERSE_CODEX_STOP_FAILURE ${JSON.stringify({ last: stopEvents.at(-1), observations: stopEvents.length, requests, fixtureError: String(fixtureError ?? "") })}\n`);
     throw error;
@@ -180,10 +193,9 @@ try {
     await stopped;
   }
 
-  const fixture = { executable: binary, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}` };
   const historyHome = join(profileRoot, "saved-codex-home");
   const saveStop = new AbortController();
-  const base = { project: bindProjectRoot(root), mode: "ask" as const, clientVersion: "0.1.0" };
+  const base = { project, mode: "ask" as const, clientVersion: "0.1.0" };
   let savedTurn: CodexTurnObservation | undefined;
   const saving = runCodexFixture(fixture, { ...base, prompt: savedPrompt, signal: saveStop.signal, history: { home: historyHome } },
     (observation) => { savedTurn = observation; }, () => undefined);

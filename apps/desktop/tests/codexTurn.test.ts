@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { codexFixtureProvider, observeCodexFixtureTurn, type CodexSteer, type CodexTurnObservation } from "../src/host/codex-turn";
+import { codexFixtureProvider, inspectCodexSavedTurn, observeCodexFixtureTurn, type CodexSteer, type CodexTurnObservation } from "../src/host/codex-turn";
 import type { Frame } from "../src/host/cli-protocol";
 
 const profile = "/local/fixture-profile";
@@ -109,6 +109,56 @@ test("Codex cannot resume a foreign thread, a stale turn or an active saved turn
       prompt: "Resume with a new instruction", history: { previous }, signal: new AbortController().signal },
     () => assert.fail("A mismatched checkpoint cannot publish running state")));
     assert.ok(child.requests.every(({ method }) => method !== "thread/resume" && method !== "turn/start"));
+  }
+});
+
+test("Codex recovery only inspects the bound turn and reports individually confirmed commands", async (context) => {
+  const baseline = { type: "commandExecution", cwd: root, command: "cat marker.txt",
+    commandActions: [{ type: "read" }], status: "completed", exitCode: 0 };
+  const record = (entry: Frame, completedAtMs: number | null = 1, scope = turnId) => ({ turnId: scope, completedAtMs, item: entry });
+  const good = record({ ...baseline, id: "read-ok" });
+  const items = [
+    good, record({ ...baseline, id: "read-failed", status: "failed", exitCode: 1 }),
+    record({ ...baseline, id: "no-evidence" }, null),
+    record({ ...baseline, id: "foreign-root", cwd: "/other-project" }),
+    record({ id: "private-output", type: "reasoning", content: ["Private output"] }),
+  ];
+  const cases = [
+    { status: "interrupted", items, nextCursor: null, matches: true },
+    { status: "inProgress", items, nextCursor: null, matches: true },
+    { status: "interrupted", items: [...items, good], nextCursor: null, matches: false },
+    { status: "interrupted", items: [record({ ...baseline, id: "foreign-turn" }, 1, "old-turn")], nextCursor: null, matches: false },
+    { status: "interrupted", items, nextCursor: "another-page", matches: false },
+  ] as const;
+  for (const trial of cases) {
+    const child = fixture(() => assert.fail("Recovery must not start a model turn"), (request, send) => {
+      if (request.method === "thread/read") {
+        assert.deepEqual(request.params, { threadId, includeTurns: false });
+        send({ id: request.id, result: { thread: { id: threadId, cwd: root, modelProvider: codexFixtureProvider,
+          status: { type: "notLoaded" }, ephemeral: false } } });
+      } else if (request.method === "thread/turns/list") {
+        send({ id: request.id, result: { data: [{ id: turnId, status: trial.status }] } });
+      } else if (request.method === "thread/items/list") {
+        assert.deepEqual(request.params, { threadId, turnId, limit: 64 });
+        send({ id: request.id, result: { data: trial.items, nextCursor: trial.nextCursor } });
+      } else if (request.method !== "initialized") assert.fail("Recovery attempted a modifying protocol call");
+    });
+    context.after(child.close);
+    const lookup = inspectCodexSavedTurn(child, { profile, root, version: "0.1.0", session: { ...target, model },
+      signal: new AbortController().signal });
+    if (trial.matches) {
+      const result = await lookup;
+      assert.deepEqual([...result.commands], [
+        ["read-ok", trial.status === "interrupted" ? "succeeded" : "unconfirmed"],
+        ["read-failed", trial.status === "interrupted" ? "failed" : "unconfirmed"],
+        ["no-evidence", "unconfirmed"], ["foreign-root", "unconfirmed"],
+      ]);
+    } else {
+      await assert.rejects(lookup);
+    }
+    assert.deepEqual(child.requests.map(({ method }) => method), [
+      "initialize", "initialized", "thread/read", "thread/turns/list", "thread/items/list",
+    ]);
   }
 });
 

@@ -18,7 +18,7 @@ const executablePath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 
-test("Code streams and steers Codex work and reopens a saved stopped turn without replay", {
+test("Code steers, resumes and checks saved Codex work without replaying uncertain requests", {
   timeout: 120_000,
   skip: binary ? false : "Requires the pinned Codex executable and a development fixture",
 }, async () => {
@@ -35,6 +35,7 @@ test("Code streams and steers Codex work and reopens a saved stopped turn withou
   const stopDelta = "An unfinished answer";
   const savedPrompt = "Inspect the project and save this task";
   const continuedAnswer = "The saved Codex task continued.";
+  const crashPrompt = "Inspect the project until the Code runtime exits";
   const requests: CodexRequest[] = [];
   let requestError: unknown;
   let savedDirectory: string | undefined;
@@ -79,7 +80,9 @@ test("Code streams and steers Codex work and reopens a saved stopped turn withou
         writeCodexResponse(response, model, index, plan("completed", revisedTitle, "in_progress"));
       } else if (index === 4) {
         await writeCodexResponse(response, model, index, codexFixtureAnswer(index, finalAnswer), { firstDelta, rest: remainingAnswer });
-      } else if (index === 5 || index === 7 || index === 9 || index === 11 || index === 13) writeCodexResponse(response, model, index, plan("in_progress"));
+      } else if (index === 5 || index === 7 || index === 9 || index === 11 || index === 13 || index === 17) {
+        writeCodexResponse(response, model, index, plan("in_progress"));
+      }
       else if (index === 15) {
         const input = JSON.stringify(body.input);
         assert.ok(savedDirectory);
@@ -90,7 +93,7 @@ test("Code streams and steers Codex work and reopens a saved stopped turn withou
         writeCodexResponse(response, model, index, plan("completed", "Confirm the restored project", "in_progress"));
       } else if (index === 16) writeCodexResponse(response, model, index, codexFixtureAnswer(index, continuedAnswer));
       else {
-        assert.ok(index === 6 || index === 8 || index === 10 || index === 12 || index === 14);
+        assert.ok(index === 6 || index === 8 || index === 10 || index === 12 || index === 14 || index === 18);
         response.once("close", () => { heldClosed.add(index); });
         held.add(index);
         if (index === 8) {
@@ -260,8 +263,8 @@ test("Code streams and steers Codex work and reopens a saved stopped turn withou
     const saved = (await reopened.evaluate(() => window.desktop.state())).task;
     assert.ok(saved?.id && saved.nativeSession && saved.canResume);
     const savedId = saved.id;
-    savedDirectory = codexSessionDirectory(codexHistoryHome(codeHistoryScope(profile, null, bindProjectRoot(root),
-      { endpoint: vendor.base, key: TEST_KEY }).home, codex), savedId);
+    const store = codexHistoryHome(codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: vendor.base, key: TEST_KEY }).home, codex);
+    savedDirectory = codexSessionDirectory(store, savedId);
     assert.ok((await stat(join(savedDirectory, "profile"))).isDirectory());
     await app.close();
     app = undefined;
@@ -298,6 +301,41 @@ test("Code streams and steers Codex work and reopens a saved stopped turn withou
     assert.equal(await restoredApp.evaluate((id) => window.desktop.deleteHistory(id), savedId), "deleted");
     await assert.rejects(stat(savedDirectory), { code: "ENOENT" });
     assert.deepEqual((await restoredState()).history, []);
+
+    await restoredApp.getByRole("checkbox", { name: "Save to local history" }).check();
+    await restoredApp.getByRole("textbox", { name: "Code request", exact: true }).fill(crashPrompt);
+    await restoredApp.getByRole("button", { name: "Send Code request", exact: true }).click();
+    await expect.poll(() => held.has(18), { timeout: 30_000 }).toBe(true);
+    const interrupted = (await restoredState()).task;
+    assert.ok(interrupted?.id && interrupted.nativeSession);
+    const crashId = interrupted.id;
+    const beforeCrash = JSON.parse(await readFile(join(codexSessionDirectory(store, crashId), "session.json"), "utf8"));
+    assert.equal(beforeCrash.status, "unknown");
+    assert.deepEqual(beforeCrash.nativeSession, interrupted.nativeSession);
+    await app.evaluate(({ app }) => {
+      const runtime = app.getAppMetrics().find((item) => item.type === "Utility" && (item.name === "Tomverse Code Runtime" || item.serviceName === "Tomverse Code Runtime"));
+      if (!runtime) throw new Error("The fixture Code worker was not found");
+      process.kill(runtime.pid);
+    });
+    await expect.poll(async () => (await restoredState()).task?.status).toBe("unknown");
+    await expect.poll(() => heldClosed.has(18), { timeout: 20_000 }).toBe(true);
+    await app.close();
+    app = undefined;
+    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    const recoveryApp = await app.firstWindow();
+    await recoveryApp.getByRole("button", { name: "Open local folder" }).click();
+    await recoveryApp.getByRole("complementary", { name: "History" }).getByRole("button", { name: crashPrompt, exact: true }).click();
+    const recoveredState = () => recoveryApp.evaluate(() => window.desktop.state());
+    const recovered = (await recoveredState()).task;
+    assert.equal(recovered?.id, crashId);
+    assert.equal(recovered?.status, "unknown");
+    assert.deepEqual(recovered?.nativeSession, interrupted.nativeSession);
+    assert.equal(requests.length, 18);
+    await expect(recoveryApp.getByRole("button", { name: "Resume task", exact: true })).toHaveCount(0);
+    await recoveryApp.getByRole("button", { name: "Check recovery", exact: true }).click();
+    await expect(recoveryApp.getByRole("status").filter({ hasText: /^Codex · / })).toBeVisible({ timeout: 35_000 });
+    assert.equal((await recoveredState()).task?.status, "unknown");
+    assert.equal(requests.length, 18);
     assert.equal(vendor.completions.length, 0);
     assert.equal(requestError, undefined);
   } catch (error) {

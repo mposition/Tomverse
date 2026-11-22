@@ -14,6 +14,7 @@ import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChec
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
+import { codexSessionDirectory, readCodexHistory } from "./codex-history";
 import { matchesHistory } from "./history-scope";
 
 const parent = process.parentPort;
@@ -88,7 +89,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
           id: row.id, title: cleanText(row.title), complete: row.state === "completed", cancelled: row.state === "cancelled",
           completionUnverified: row.state === "unverified", nativeAssignment: row.assignment,
           evidenceStart: row.evidenceStart,
-          evidence: row.evidence.map((entry) => ({ tool: "run_command", state: entry.result, assignment: entry.model })),
+          evidence: row.evidence.map((entry) => ({ tool: "run_command", state: entry.result, assignment: entry.model, nativeItemId: entry.id })),
         }));
         const updated = new Map(items.map((row) => [row.id, row]));
         const previousRows = previous?.plan?.items ?? [];
@@ -123,6 +124,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
+    task.canCheckRecovery = task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !task.nativeSession) task.entries.push(desktopCodeNotice("runtimeFailed"));
     active = undefined;
@@ -415,7 +417,51 @@ function openRecordedSession(command: Omit<RecordedSession, "requestId">): Journ
   return undefined;
 }
 
-async function checkRecovery(command: Extract<WorkerCommand, { type: "check-recovery" }>): Promise<WorkerEvent> {
+async function checkCodexRecovery(command: Extract<WorkerCommand, { type: "check-codex-recovery" }>, signal: AbortSignal): Promise<WorkerEvent> {
+  const reply = { type: "recovery-detail", requestId: command.requestId } as const;
+  const directory = codexSessionDirectory(command.storage, command.sessionId);
+  if (!same(realpathSync(directory), directory) || !command.fixture.allowSavedHistory) return { ...reply, recovery: { status: "unavailable" } };
+  const lock = join(directory, "lock");
+  claimLock(lock, command.sessionId);
+  try {
+    const saved = readCodexHistory(command.storage, command.sessionId, command.project.path);
+    if (saved?.status !== "unknown" || !saved.nativeSession) return { ...reply, recovery: { status: "unavailable" } };
+    const session = saved.nativeSession;
+    const { inspectCodexFixtureHistory } = await import("./codex-fixture-run");
+    const observed = await inspectCodexFixtureHistory(command.fixture, {
+      project: command.project, clientVersion: command.clientVersion, home: join(directory, "profile"), signal, session,
+    });
+    signal.throwIfAborted();
+    assertProjectRoot(command.project);
+    if (!observed) return { ...reply, recovery: { status: "unavailable" } };
+
+    const { commands, status } = observed;
+    let changed = false;
+    const rows = saved.plan?.items.map((row) => ({ ...row, evidence: row.evidence.map((entry) => {
+      const { nativeItemId, assignment } = entry;
+      if (!nativeItemId || assignment.threadId !== session.threadId || assignment.turnId !== session.turnId) return entry;
+      const state = commands.get(nativeItemId) ?? "unconfirmed";
+      if (!commands.has(nativeItemId)) commands.set(nativeItemId, state);
+      if (state === "unconfirmed" || entry.state !== "unconfirmed") return entry;
+      changed = true;
+      return { ...entry, state };
+    }) }));
+    const native = {
+      turn: status === "inProgress" ? "running" as const : status === "interrupted" ? "stopped" as const : status,
+      passed: 0, failed: 0, unconfirmed: 0,
+    };
+    for (const outcome of commands.values()) {
+      if (outcome === "succeeded") native.passed++;
+      else if (outcome === "failed") native.failed++;
+      else native.unconfirmed++;
+    }
+    return { ...reply, recovery: { status: "checked", notes: [], native }, nativePlan: changed && rows ? { activeId: null, items: rows } : undefined };
+  } finally {
+    unlinkSync(lock);
+  }
+}
+
+async function checkRecovery(command: Extract<WorkerCommand, { type: "check-recovery" | "check-codex-recovery" }>): Promise<WorkerEvent> {
   const reply = { type: "recovery-detail", requestId: command.requestId } as const;
   if (active || recovery) return { ...reply, recovery: { status: "locked" } };
   const abort = new AbortController();
@@ -423,6 +469,9 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
   let journal: Journal | undefined;
   try {
     assertProjectRoot(command.project);
+    if (command.type === "check-codex-recovery") {
+      return DESKTOP_FIXTURE_ALLOWED ? await checkCodexRecovery(command, abort.signal) : { ...reply, recovery: { status: "unavailable" } };
+    }
     const key = command.connection.key;
     const endpoint = resolveEndpoint({ endpoint: command.connection.endpoint, allowInsecureLocalhost: true }, {});
     if (endpoint.base !== command.scope.base || sha256(key) !== command.scope.keyIdentity) {
@@ -534,7 +583,7 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     send({ type: "change-diff", requestId: data.requestId, inspection: readRecorded(data, (journal) => readRecordedChange(journal, data.recordId)) });
   } else if (data.type === "read-command") {
     send({ type: "command-detail", requestId: data.requestId, inspection: readRecorded(data, (journal) => journalCommand(journal.state, data.recordId)) });
-  } else if (data.type === "check-recovery") {
+  } else if (data.type === "check-recovery" || (DESKTOP_FIXTURE_ALLOWED && data.type === "check-codex-recovery")) {
     void checkRecovery(data).then(send);
   } else if (data.type === "cancel-recovery") {
     if (recovery?.requestId === data.requestId) recovery.abort.abort();
@@ -556,12 +605,12 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     void executeCodexFixture(data);
   } else if (data.type === "follow-up") {
     void followUp(data);
-  } else if (active?.runId === data.runId && data.type === "stop") {
+  } else if (data.type === "stop" && active?.runId === data.runId) {
     active.cancelled = true;
     active.abort.abort();
     active.runner?.cancel();
     active.approval?.settle("deny");
-  } else if (active?.runId === data.runId && data.type === "answer") {
+  } else if (data.type === "answer" && active?.runId === data.runId) {
     const approval = active.approval;
     if (!approval || approval.id !== data.decision.id || (data.decision.action === "run" && !approval.canRemember)) return;
     approval.settle(data.decision.action);
