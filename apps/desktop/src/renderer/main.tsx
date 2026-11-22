@@ -159,6 +159,7 @@ function Desktop() {
   const [search, setSearch] = useState("");
   const [prompt, setPrompt] = useState("");
   const [saveHistory, setSaveHistory] = useState(true);
+  const [saveNativeHistory, setSaveNativeHistory] = useState(false);
   const [codeReferences, setCodeReferences] = useState<CodeReference[]>([]);
   const [mode, setMode] = useState<StartInput["mode"]>("agent");
   const [effort, setEffort] = useState<StartInput["effort"]>("default");
@@ -280,7 +281,7 @@ function Desktop() {
   const handoff = snapshot?.handoff;
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
   const nativeTask = task?.nativeSession;
-  const followUpTarget = task?.id ?? (nativeTask && { threadId: nativeTask.threadId, turnId: nativeTask.turnId });
+  const followUpTarget = nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
   const canFollowUp = snapshot?.busy && followUpTarget && task?.status === "running" && !task.pendingFollowUp && !codeHandoff && !codeReferences.length;
   const canStartCode = codexFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
@@ -392,7 +393,7 @@ function Desktop() {
     nearBottom.current = true;
     await act(async () => {
       await window.desktop.start({ prompt, model: selectedModel.id, mode: codeMode, effort: codexFixtureModel ? "default" : effort,
-        saveHistory: !codexFixtureModel && saveHistory, handoffId: codeHandoff?.id, executionMode,
+        saveHistory: codexFixtureModel ? saveNativeHistory : saveHistory, handoffId: codeHandoff?.id, executionMode,
         referenceIds: codeReferences.map(({ id }) => id) });
       changeDraft("");
       setSaveHistory(true);
@@ -592,7 +593,9 @@ function Desktop() {
               </select>
               <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>
               <label className="code-retention">
-                <input type="checkbox" checked={!codexFixtureModel && saveHistory} disabled={busy || !!codexFixtureModel} onChange={(event) => changeSaveHistory(event.currentTarget.checked)} />
+                <input type="checkbox" checked={codexFixtureModel ? saveNativeHistory : saveHistory}
+                  disabled={busy || (!!codexFixtureModel && !snapshot?.codexFixtureHistory)}
+                  onChange={(event) => (codexFixtureModel ? setSaveNativeHistory : changeSaveHistory)(event.currentTarget.checked)} />
                 {copy.saveHistory}
               </label>
               <div className="spacer" />

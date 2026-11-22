@@ -24,7 +24,7 @@ export function BlockedPanel({ task, language }: { task: Task; language: Languag
       finally { setResuming(false); }
     };
     return <div className="notice">
-      <p>{copy.resumeGuide}</p>
+      {task.execution?.executionMode !== "provider_cli" && <p>{copy.resumeGuide}</p>}
       <button type="button" disabled={resuming} onClick={() => void resume()}>{copy.resumeTask}</button>
       {resumeFailed && <p role="status">{copy.resumeUnavailable}</p>}
     </div>;

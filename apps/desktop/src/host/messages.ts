@@ -12,7 +12,8 @@ export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
   | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
     references: WorkspaceReference[]; preference: CodeExecutionMode }
-  | { type: "start-codex-fixture"; runId: string; project: ProjectRoot; fixture: CodexFixtureInput; prompt: string; mode: "ask" | "plan"; clientVersion: string }
+  | { type: "start-codex-fixture"; runId: string; project: ProjectRoot; fixture: CodexFixtureInput; prompt: string; mode: "ask" | "plan"; clientVersion: string;
+    history?: { id: string; directory: string; previous?: Task } }
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task })
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "follow-up"; runId: string; requestId: string; text: string }

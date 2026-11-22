@@ -14,10 +14,15 @@ const binding = z.object({ threadId: id, turnId: id });
 const nativeStep = z.object({ step: z.string().trim().min(1).max(160), status: z.enum(["pending", "inProgress", "completed"]) });
 const planUpdate = binding.extend({ plan: z.array(nativeStep).max(12) }).refine(({ plan }) =>
   new Set(plan.map(({ step }) => step)).size === plan.length && plan.filter(({ status }) => status === "inProgress").length <= 1);
+const threadIdentity = z.object({ id, ephemeral: z.boolean(), cwd: z.string() });
+const storedThread = z.object({ thread: threadIdentity.extend({
+  ephemeral: z.literal(false), modelProvider: z.literal(codexFixtureProvider), status: z.object({ type: z.enum(["notLoaded", "idle"]) }),
+}) });
+const latestTurn = z.object({ data: z.tuple([z.object({ id, status: z.enum(["completed", "interrupted"]) })]) });
 const threadResponse = z.object({
   cwd: z.string(), model: modelId, modelProvider: z.literal(codexFixtureProvider), reasoningEffort: z.string().max(24).nullable().optional(),
   approvalPolicy: z.literal("never"), sandbox: z.object({ type: z.literal("readOnly"), networkAccess: z.literal(false).optional() }),
-  thread: z.object({ id, ephemeral: z.literal(true), cwd: z.string() }),
+  thread: threadIdentity,
 });
 const turnResponse = z.object({ turn: z.object({ id, status: z.literal("inProgress") }) });
 const turnEnd = z.object({ threadId: id, turn: z.object({ id, status: z.enum(["completed", "interrupted", "failed"]) }) });
@@ -45,6 +50,7 @@ export type CodexPlanRow = {
   evidence: ReadEvidence[];
 };
 export type CodexSteer = (clientId: string, text: string) => Promise<boolean>;
+export type CodexPreviousTurn = { threadId: string; turnId: string; status: "completed" | "interrupted" };
 export type CodexTurnObservation = {
   status: "running" | "completed" | "interrupted" | "failed";
   session: Assignment;
@@ -74,7 +80,8 @@ const verified = (row: Row) => {
 
 export async function observeCodexFixtureTurn(
   child: { stdout: Readable; stdin: Writable },
-  input: { profile: string; root: string; version: string; model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high"; signal: AbortSignal },
+  input: { profile: string; root: string; version: string; model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high";
+    signal: AbortSignal; history?: { previous?: CodexPreviousTurn } },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady?: (steer: CodexSteer) => void,
 ): Promise<CodexTurnObservation> {
@@ -100,13 +107,26 @@ export async function observeCodexFixtureTurn(
 
   input.signal.throwIfAborted();
   await initializeCodex({ send, read: reply }, input.profile, input.version);
-  send({ id: 2, method: "thread/start", params: {
+  const previous = input.history?.previous;
+  if (previous) {
+    const threadId = id.parse(previous.threadId);
+    send({ id: "saved-thread", method: "thread/read", params: { threadId, includeTurns: false } });
+    const saved = storedThread.parse((await reply(({ id }) => id === "saved-thread")).result).thread;
+    if (saved.id !== threadId || !samePath(input.root, saved.cwd)) throw new Error("Codex saved thread does not match the project.");
+    send({ id: "saved-turn", method: "thread/turns/list", params: { threadId, limit: 1, sortDirection: "desc", itemsView: "notLoaded" } });
+    const [last] = latestTurn.parse((await reply(({ id }) => id === "saved-turn")).result).data;
+    if (last.id !== previous.turnId || last.status !== previous.status) throw new Error("Codex saved turn did not match the last confirmed turn.");
+  }
+  input.signal.throwIfAborted();
+  send({ id: 2, method: previous ? "thread/resume" : "thread/start", params: {
     cwd: input.root, model: modelId.parse(input.model), modelProvider: codexFixtureProvider,
-    ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
+    sandbox: "read-only", approvalPolicy: "never",
+    ...(previous ? { threadId: previous.threadId, excludeTurns: true } : { ephemeral: !input.history }),
     ...(input.planOnly ? { developerInstructions: "Inspect the workspace read-only. Publish an ordered plan and stop before implementation." } : {}),
   } });
   const thread = threadResponse.parse((await reply((frame) => frame.id === 2)).result);
-  if (!samePath(input.root, thread.cwd) || !samePath(input.root, thread.thread.cwd) || thread.model !== input.model) {
+  if (!samePath(input.root, thread.cwd) || !samePath(input.root, thread.thread.cwd) || thread.model !== input.model ||
+      thread.thread.ephemeral !== !input.history || (previous && thread.thread.id !== previous.threadId)) {
     throw new Error("Codex did not confirm the requested workspace and model.");
   }
   input.signal.throwIfAborted();
@@ -116,6 +136,7 @@ export async function observeCodexFixtureTurn(
     ...(input.effort ? { effort: input.effort } : {}),
   } });
   const started = turnResponse.parse((await reply((frame) => frame.id === 3)).result);
+  if (previous?.turnId === started.turn.id) throw new Error("Codex did not open a new turn in the saved thread.");
   const session = { model: thread.model, threadId: thread.thread.id, turnId: started.turn.id };
   let currentModel = session.model;
   let status: CodexTurnObservation["status"] = "running";

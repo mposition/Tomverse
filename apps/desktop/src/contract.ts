@@ -151,6 +151,7 @@ export type Snapshot = {
   cliAuthFixture: boolean;
   cliProtocolFixture: boolean;
   codexFixtureModel?: string;
+  codexFixtureHistory?: true;
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];

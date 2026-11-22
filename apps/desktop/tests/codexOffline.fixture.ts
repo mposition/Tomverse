@@ -18,6 +18,8 @@ const safeguardTitle = "Check the read-only boundary";
 const reportTitle = "Describe keyboard behavior";
 const answer = "Read-only fixture complete.";
 const sleepDuration = "79";
+const savedPrompt = "Inspect the saved fixture marker.";
+const resumePrompt = "Continue the saved fixture with a summary.";
 assert.equal(process.platform, "linux");
 assert.equal(process.getuid?.(), 65534);
 const interfaces = (await readFile("/proc/net/dev", "utf8")).trim().split("\n").slice(2).map((line) => line.split(":")[0]?.trim());
@@ -40,6 +42,8 @@ async function runningFixtureCommand() {
 
 const requests: Array<{ model?: string; tools: string[] }> = [];
 let fixtureError: unknown;
+let savedRequest: (() => void) | undefined;
+const savedRequestStarted = new Promise<void>((resolve) => { savedRequest = resolve; });
 const endpoint = createServer(async (request, response) => {
   try {
     assert.equal(request.method, "POST");
@@ -76,6 +80,19 @@ const endpoint = createServer(async (request, response) => {
     else if (index === 6) reply(codexFixtureAnswer(index, answer));
     else if (index === 7) reply(call("update_plan", { plan: [{ step: "Observe the active fixture command", status: "in_progress" }] }));
     else if (index === 8) reply(call("exec_command", { cmd: `sleep ${sleepDuration}`, workdir: root, yield_time_ms: 60_000 }));
+    else if (index === 9) {
+      assert.ok(JSON.stringify(body.input).includes(savedPrompt));
+      reply(call("update_plan", { plan: [{ step: "Inspect saved fixture marker", status: "in_progress" }] }));
+    } else if (index === 10) {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(": waiting for the saved turn to stop\n\n");
+      savedRequest?.();
+    } else if (index === 11) {
+      const prompts = JSON.stringify(body.input);
+      assert.equal(prompts.split(savedPrompt).length - 1, 1);
+      assert.equal(prompts.split(resumePrompt).length - 1, 1);
+      reply(codexFixtureAnswer(index, "The restored fixture turn completed."));
+    }
     else assert.fail("The stopped turn must not request another response");
   } catch (error) {
     fixtureError = error;
@@ -162,6 +179,30 @@ try {
     stop.abort();
     await stopped;
   }
+
+  const fixture = { executable: binary, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}` };
+  const historyHome = join(profileRoot, "saved-codex-home");
+  const saveStop = new AbortController();
+  const base = { project: bindProjectRoot(root), mode: "ask" as const, clientVersion: "0.1.0" };
+  let savedTurn: CodexTurnObservation | undefined;
+  const saving = runCodexFixture(fixture, { ...base, prompt: savedPrompt, signal: saveStop.signal, history: { home: historyHome } },
+    (observation) => { savedTurn = observation; }, () => undefined);
+  assert.equal(await Promise.race([savedRequestStarted.then(() => "active"), saving]), "active");
+  saveStop.abort();
+  assert.equal(await saving, "stopped");
+  assert.equal(savedTurn?.status, "interrupted");
+  assert.equal(requests.length, 10);
+  const previous = { ...savedTurn.session, status: "interrupted" as const };
+  let resumedTurn: CodexTurnObservation | undefined;
+  const resumed = await runCodexFixture(fixture, { ...base, prompt: resumePrompt, signal: AbortSignal.timeout(50_000),
+    history: { home: historyHome, previous } }, (observation) => { resumedTurn = observation; }, () => undefined);
+  if (fixtureError) throw fixtureError;
+  assert.equal(resumed, "completed");
+  assert.equal(resumedTurn?.session.threadId, previous.threadId);
+  assert.notEqual(resumedTurn.session.turnId, previous.turnId);
+  assert.deepEqual(resumedTurn.messages, [{ role: "assistant", text: "The restored fixture turn completed." }]);
+  assert.equal(requests.length, 11);
+  process.stdout.write(`TOMVERSE_CODEX_RESUME_PASS ${JSON.stringify({ requests: requests.length, previous, resumed: resumedTurn.session })}\n`);
 } finally {
   endpoint.closeAllConnections();
   await new Promise<void>((resolve) => endpoint.close(() => resolve()));

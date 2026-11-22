@@ -90,6 +90,28 @@ test("Codex does not receive a prompt before confirming the read-only fixture se
   }
 });
 
+test("Codex cannot resume a foreign thread, a stale turn or an active saved turn", async (context) => {
+  const previous = { threadId, turnId: "last-saved-turn", status: "interrupted" as const };
+  for (const [savedRoot, latestId, latestStatus] of [
+    ["/foreign-project", previous.turnId, "interrupted"],
+    [root, "newer-turn", "interrupted"],
+    [root, previous.turnId, "inProgress"],
+  ]) {
+    const child = fixture(() => assert.fail("A mismatched checkpoint cannot start a turn"), (request, send) => {
+      if (request.method === "thread/read") send({ id: request.id, result: { thread: {
+        id: threadId, modelProvider: codexFixtureProvider, cwd: savedRoot, status: { type: "notLoaded" }, ephemeral: false,
+      } } });
+      else if (request.method === "thread/turns/list") send({ id: request.id, result: { data: [{ id: latestId, status: latestStatus }] } });
+      else assert.fail("An unverified native thread cannot be resumed");
+    });
+    context.after(child.close);
+    await assert.rejects(observeCodexFixtureTurn(child, { profile, root, version: "0.1.0", model,
+      prompt: "Resume with a new instruction", history: { previous }, signal: new AbortController().signal },
+    () => assert.fail("A mismatched checkpoint cannot publish running state")));
+    assert.ok(child.requests.every(({ method }) => method !== "thread/resume" && method !== "turn/start"));
+  }
+});
+
 test("Codex previews only the active public answer and replaces it with the bounded final item", { timeout: 3_000 }, async (context) => {
   const message = { id: "answer-1", type: "agentMessage" };
   const answer = "응답\n" + "a".repeat(25_000);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -9,13 +9,16 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { codexHistoryHome, codexSessionDirectory } from "../src/host/codex-history";
+import { codeHistoryScope } from "../src/host/history-scope";
+import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
 
 const executablePath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 
-test("Code streams and steers Codex work through Stop, suspend, close and restart", {
+test("Code streams and steers Codex work and reopens a saved stopped turn without replay", {
   timeout: 120_000,
   skip: binary ? false : "Requires the pinned Codex executable and a development fixture",
 }, async () => {
@@ -30,8 +33,11 @@ test("Code streams and steers Codex work through Stop, suspend, close and restar
   const firstDelta = "The revised Codex plan";
   const finalAnswer = `${firstDelta} is ready.`;
   const stopDelta = "An unfinished answer";
+  const savedPrompt = "Inspect the project and save this task";
+  const continuedAnswer = "The saved Codex task continued.";
   const requests: CodexRequest[] = [];
   let requestError: unknown;
+  let savedDirectory: string | undefined;
   const held = new Set<number>();
   const heldClosed = new Set<number>();
   let resumeCurrentResponse!: () => void;
@@ -73,9 +79,18 @@ test("Code streams and steers Codex work through Stop, suspend, close and restar
         writeCodexResponse(response, model, index, plan("completed", revisedTitle, "in_progress"));
       } else if (index === 4) {
         await writeCodexResponse(response, model, index, codexFixtureAnswer(index, finalAnswer), { firstDelta, rest: remainingAnswer });
-      } else if (index === 5 || index === 7 || index === 9 || index === 11) writeCodexResponse(response, model, index, plan("in_progress"));
+      } else if (index === 5 || index === 7 || index === 9 || index === 11 || index === 13) writeCodexResponse(response, model, index, plan("in_progress"));
+      else if (index === 15) {
+        const input = JSON.stringify(body.input);
+        assert.ok(savedDirectory);
+        const checkpoint = JSON.parse(await readFile(join(savedDirectory, "session.json"), "utf8"));
+        assert.equal(checkpoint.status, "unknown");
+        assert.equal(input.split(savedPrompt).length - 1, 1);
+        assert.equal(input.split("Continue the stopped task from its saved context.").length - 1, 1);
+        writeCodexResponse(response, model, index, plan("completed", "Confirm the restored project", "in_progress"));
+      } else if (index === 16) writeCodexResponse(response, model, index, codexFixtureAnswer(index, continuedAnswer));
       else {
-        assert.ok(index === 6 || index === 8 || index === 10 || index === 12);
+        assert.ok(index === 6 || index === 8 || index === 10 || index === 12 || index === 14);
         response.once("close", () => { heldClosed.add(index); });
         held.add(index);
         if (index === 8) {
@@ -101,8 +116,9 @@ test("Code streams and steers Codex work through Stop, suspend, close and restar
     const address = endpoint.address();
     assert.ok(address && typeof address !== "string");
     const descriptor = join(temp, "fixture.json");
+    const codex = { executable: binary!, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true as const };
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: vendor.base, key: TEST_KEY,
-      codex: { executable: binary, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}` } }));
+      codex }));
     app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
     const page = await app.firstWindow();
     const state = () => page.evaluate(() => window.desktop.state());
@@ -116,10 +132,10 @@ test("Code streams and steers Codex work through Stop, suspend, close and restar
     await expect(mode).toHaveValue("ask");
     assert.equal(await mode.locator('option[value="agent"]').isDisabled(), true);
     const retention = page.getByRole("checkbox", { name: "Save to local history" });
-    await expect(retention).toBeDisabled();
+    await expect(retention).toBeEnabled();
     await expect(retention).not.toBeChecked();
     await assert.rejects(page.evaluate((model) => window.desktop.start({ model, prompt: "Rejected fixture mode", mode: "agent", effort: "default",
-      executionMode: "provider_cli", saveHistory: false }), model), /read-only, session-only/);
+      executionMode: "provider_cli", saveHistory: false }), model), /read-only request/);
     assert.equal(requests.length, 0);
 
     const send = page.getByRole("button", { name: "Send Code request", exact: true });
@@ -232,6 +248,56 @@ test("Code streams and steers Codex work through Stop, suspend, close and restar
     assert.equal(restored.task, null);
     assert.deepEqual(restored.history, []);
     assert.equal(requests.length, 12);
+
+    await reopened.getByRole("button", { name: "Open local folder" }).click();
+    const savedInput = reopened.getByRole("textbox", { name: "Code request", exact: true });
+    await reopened.getByRole("checkbox", { name: "Save to local history" }).check();
+    await savedInput.fill(savedPrompt);
+    await reopened.getByRole("button", { name: "Send Code request", exact: true }).click();
+    await expect.poll(() => held.has(14), { timeout: 30_000 }).toBe(true);
+    await reopened.getByRole("button", { name: "Stop Code task", exact: true }).click();
+    await expect.poll(async () => (await reopened.evaluate(() => window.desktop.state())).task?.status, { timeout: 20_000 }).toBe("stopped");
+    const saved = (await reopened.evaluate(() => window.desktop.state())).task;
+    assert.ok(saved?.id && saved.nativeSession && saved.canResume);
+    const savedId = saved.id;
+    savedDirectory = codexSessionDirectory(codexHistoryHome(codeHistoryScope(profile, null, bindProjectRoot(root),
+      { endpoint: vendor.base, key: TEST_KEY }).home, codex), savedId);
+    assert.ok((await stat(join(savedDirectory, "profile"))).isDirectory());
+    await app.close();
+    app = undefined;
+    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    const restoredApp = await app.firstWindow();
+    const restoredState = () => restoredApp.evaluate(() => window.desktop.state());
+    await restoredApp.getByRole("button", { name: "Open local folder" }).click();
+    await expect(restoredApp.getByRole("checkbox", { name: "Save to local history" })).not.toBeChecked();
+    assert.equal(await restoredApp.evaluate((id) => window.desktop.resume(id), savedId), false);
+    const history = restoredApp.getByRole("complementary", { name: "History" });
+    await history.getByRole("button", { name: savedPrompt, exact: true }).click();
+    const prior = (await restoredState()).task;
+    assert.equal(prior?.id, savedId);
+    assert.deepEqual(prior?.nativeSession, saved.nativeSession);
+    assert.deepEqual(prior?.plan, JSON.parse(JSON.stringify(saved.plan)));
+    assert.equal(requests.length, 14);
+    await restoredApp.getByRole("button", { name: "Resume task", exact: true }).click();
+    await expect(restoredApp.getByText(continuedAnswer, { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await restoredState()).task?.status).toBe("completed");
+    const continued = (await restoredState()).task;
+    assert.equal(continued?.id, savedId);
+    assert.equal(continued?.nativeSession?.threadId, saved.nativeSession.threadId);
+    assert.notEqual(continued?.nativeSession?.turnId, saved.nativeSession.turnId);
+    await expect(restoredApp.locator(".code-task-list").getByText("Confirm the restored project", { exact: true })).toBeVisible();
+    await expect(restoredApp.locator('[data-handoff-content="code"]').getByText(savedPrompt, { exact: true })).toHaveCount(1);
+    assert.equal(requests.length, 16);
+
+    await app.evaluate(({ dialog }) => {
+      let choices = 0;
+      dialog.showMessageBox = async () => ({ response: choices++ === 0 ? 0 : 1, checkboxChecked: false });
+    });
+    assert.equal(await restoredApp.evaluate((id) => window.desktop.deleteHistory(id), savedId), "cancelled");
+    assert.ok((await stat(savedDirectory)).isDirectory());
+    assert.equal(await restoredApp.evaluate((id) => window.desktop.deleteHistory(id), savedId), "deleted");
+    await assert.rejects(stat(savedDirectory), { code: "ENOENT" });
+    assert.deepEqual((await restoredState()).history, []);
     assert.equal(vendor.completions.length, 0);
     assert.equal(requestError, undefined);
   } catch (error) {

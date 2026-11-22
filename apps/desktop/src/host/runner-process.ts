@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import {
@@ -6,7 +6,7 @@ import {
   reconcile, renderChange, resolveEndpoint, same, sessionCost, sha256, undoChange, validateSession, viewChange,
   type ApprovalView, type CatalogModel, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
-import { SessionLockedError } from "../../../tomverse-cli/src/session.js";
+import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
 import { codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
@@ -41,10 +41,14 @@ const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway
 async function executeCodexFixture(command: Extract<WorkerCommand, { type: "start-codex-fixture" }>) {
   if (active) return;
   const prompt = cleanText(command.prompt);
-  const user = { role: "user" as const, text: prompt };
+  const previous = command.history?.previous;
+  const entries: Task["entries"] = previous
+    ? previous.entries.filter(({ role }) => role !== "plan" && role !== "event") : [{ role: "user", text: prompt }];
   const task: Task = {
-    id: null, root: command.project.path, title: prompt.slice(0, 80), status: "starting", entries: [user],
-    execution: codexFixtureExecution, readOnly: true, savedLocally: false, changes: [], checks: [], transmission: [],
+    id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
+    entries: previous?.entries ?? entries,
+    execution: codexFixtureExecution, readOnly: true, savedLocally: !!command.history, changes: [], checks: [], transmission: [],
+    nativeSession: previous?.nativeSession, plan: previous?.plan, model: previous?.model,
   };
   if (recovery) {
     task.status = "failed";
@@ -55,28 +59,53 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   const control: ActiveRun = { runId: command.runId, cancelled: false, abort: new AbortController() };
   active = control;
   transient = undefined;
-  let planPosition: number | undefined;
+  const previousPlanPosition = previous?.entries.findIndex(({ role }) => role === "plan") ?? -1;
+  let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
+  let lock: string | undefined;
   try {
+    if (command.history) {
+      const lockPath = join(command.history.directory, "lock");
+      if (!same(realpathSync(command.history.directory), command.history.directory)) throw new Error("The Codex history folder changed.");
+      claimLock(lockPath, command.history.id);
+      lock = lockPath;
+    }
     const { runCodexFixture } = await import("./codex-fixture-run");
+    const previousTurn = previous?.nativeSession && { ...previous.nativeSession, status: "interrupted" as const };
     task.status = await runCodexFixture(command.fixture, { project: command.project, prompt: command.prompt,
-      mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal }, (observation) => {
+      mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal,
+      history: command.history && { home: join(command.history.directory, "profile"), previous: previousTurn },
+    }, (observation) => {
       task.status = control.cancelled ? "stopping" : "running";
       task.nativeSession = observation.session;
       task.model = observation.session.model;
-      task.entries = [user, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
+      task.entries = [...entries, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
       task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
       task.pendingFollowUp = observation.pendingFollowUp && cleanText(observation.pendingFollowUp);
-      if (observation.rows.length) {
+      if (observation.rows.length || previous?.plan) {
         planPosition ??= task.entries.length;
         task.entries.splice(planPosition, 0, { role: "plan" });
+        const items: NonNullable<Task["plan"]>["items"] = observation.rows.map((row) => ({
+          id: row.id, title: cleanText(row.title), complete: row.state === "completed", cancelled: row.state === "cancelled",
+          completionUnverified: row.state === "unverified", nativeAssignment: row.assignment,
+          evidenceStart: row.evidenceStart,
+          evidence: row.evidence.map((entry) => ({ tool: "run_command", state: entry.result, assignment: entry.model })),
+        }));
+        const updated = new Map(items.map((row) => [row.id, row]));
+        const previousRows = previous?.plan?.items ?? [];
+        const known = new Set(previousRows.map(({ id }) => id));
+        let room = 24 - items.length;
+        const retained = previousRows.flatMap((old) => {
+          const row = updated.get(old.id);
+          if (!row) return room-- > 0 ? [old] : [];
+          const evidenceLimit = 64 - row.evidence.length;
+          const older = evidenceLimit > 0 ? old.evidence.slice(-evidenceLimit) : [];
+          const unresolved = older.some(({ state }) => state === "unconfirmed");
+          return [{ ...row, complete: row.complete && !unresolved, evidenceStart: older.length + (row.evidenceStart ?? 0),
+            evidence: [...older, ...row.evidence] }];
+        });
         task.plan = {
           activeId: observation.rows.find(({ state }) => state === "running")?.id ?? null,
-          items: observation.rows.map((row) => ({
-            id: row.id, title: cleanText(row.title), complete: row.state === "completed", cancelled: row.state === "cancelled",
-            completionUnverified: row.state === "unverified", nativeAssignment: row.assignment,
-            evidenceStart: row.evidenceStart,
-            evidence: row.evidence.map((entry) => ({ tool: "run_command", state: entry.result, assignment: entry.model })),
-          })),
+          items: [...retained, ...items.filter(({ id }) => !known.has(id))],
         };
       }
       send({ type: "task", runId: command.runId, task });
@@ -90,8 +119,10 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   } catch {
     task.status = task.nativeSession ? "unknown" : "failed";
   } finally {
+    try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
+    task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !task.nativeSession) task.entries.push(desktopCodeNotice("runtimeFailed"));
     active = undefined;

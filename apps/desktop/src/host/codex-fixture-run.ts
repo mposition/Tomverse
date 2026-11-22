@@ -1,13 +1,14 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { killTree } from "../../../tomverse-cli/src/commands.js";
+import { same } from "../../../tomverse-cli/src/workspace.js";
 import type { RunStatus } from "../contract";
 import { codexFixtureInput, type CodexFixtureInput } from "./codex-fixture-input";
-import { codexFixtureProvider, observeCodexFixtureTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
+import { codexFixtureProvider, observeCodexFixtureTurn, type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
 
@@ -17,7 +18,8 @@ const closingDeadline = Symbol("closing-deadline");
 
 export async function runCodexFixture(
   fixtureInput: CodexFixtureInput,
-  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; clientVersion: string; signal: AbortSignal },
+  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; clientVersion: string; signal: AbortSignal;
+    history?: { home: string; previous?: CodexPreviousTurn } },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady: (steer: CodexSteer) => void,
 ): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown">> {
@@ -40,24 +42,38 @@ export async function runCodexFixture(
     if (!project || project.startsWith("..") || isAbsolute(project) || !isAbsolute(fixture.executable)) throw new Error("Invalid fixture path.");
     assertProjectRoot(input.project);
     directory = await mkdtemp(join(temp, "tomverse-codex-fixture-"));
-    const home = join(directory, "home");
+    const home = input.history ? resolve(input.history.home) : join(directory, "home");
+    const retained = relative(temp, home);
+    if (!retained || retained.startsWith("..") || isAbsolute(retained) || !same(await realpath(dirname(home)), dirname(home))) {
+      throw new Error("Invalid fixture profile path.");
+    }
+    if (!input.history?.previous) await mkdir(home, { mode: 0o700 });
+    if (!(await lstat(home)).isDirectory() || !same(await realpath(home), home)) throw new Error("The fixture profile changed.");
     const toolTemp = join(directory, "temp");
-    await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(toolTemp, { mode: 0o700 })]);
+    await mkdir(toolTemp, { mode: 0o700 });
     const executable = await stageCliExecutable("openai", fixture.executable, directory, fixture.version, abort);
-    await writeFile(join(home, "config.toml"), [
+    const config = [
       `model = ${JSON.stringify(fixture.model)}`, `model_provider = "${codexFixtureProvider}"`, 'web_search = "disabled"',
       `[model_providers.${codexFixtureProvider}]`, 'name = "Tomverse loopback fixture"',
       `base_url = ${JSON.stringify(`${fixture.origin}/v1`)}`, 'wire_api = "responses"', "requires_openai_auth = false",
       "request_max_retries = 0", "stream_max_retries = 0", "supports_websockets = false",
       "[tools.update_plan]", "enabled = true",
-    ].join("\n"), { flag: "wx", mode: 0o600 });
+    ].join("\n");
+    const configPath = join(home, "config.toml");
+    if (input.history?.previous) {
+      if (!(await lstat(configPath)).isFile() || !same(await realpath(configPath), configPath) || await readFile(configPath, "utf8") !== config) {
+        throw new Error("The saved Codex configuration changed.");
+      }
+    } else {
+      await writeFile(configPath, config, { flag: "wx", mode: 0o600 });
+    }
     abort.throwIfAborted();
     assertProjectRoot(input.project);
     child = spawn(executable, ["app-server", "--listen", "stdio://", "--disable", "remote_control"], {
       cwd: input.project.path, detached: process.platform !== "win32", windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
-        PATH: process.platform === "win32" ? directory : "/usr/bin:/bin", HOME: home, CODEX_HOME: home, USERPROFILE: home,
-        APPDATA: home, LOCALAPPDATA: home, TEMP: toolTemp, TMP: toolTemp, TMPDIR: toolTemp,
+        PATH: process.platform === "win32" ? directory : "/usr/bin:/bin", HOME: directory, CODEX_HOME: home, USERPROFILE: directory,
+        APPDATA: directory, LOCALAPPDATA: directory, TEMP: toolTemp, TMP: toolTemp, TMPDIR: toolTemp,
         HTTP_PROXY: fixture.origin, HTTPS_PROXY: fixture.origin, ALL_PROXY: fixture.origin, NO_PROXY: "127.0.0.1" },
     });
     closed = new Promise((resolve) => child!.once("close", resolve));
@@ -67,7 +83,7 @@ export async function runCodexFixture(
     if (abort.aborted) onCancel();
     const observation = await observeCodexFixtureTurn(child, {
       profile: home, root: input.project.path, model: fixture.model, version: input.clientVersion, prompt: input.prompt, signal: abort,
-      planOnly: input.mode === "plan",
+      planOnly: input.mode === "plan", history: input.history,
     }, publish, steeringReady);
     child.stdout.resume();
     child.stdin.end();

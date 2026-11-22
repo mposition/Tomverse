@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
-import { Journal, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
+import { Journal, deleteSession, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
@@ -25,6 +25,7 @@ import {
 import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { codexFixtureInput } from "./codex-fixture-input";
+import { codexHistoryHome, codexSessionDirectory, listCodexHistory, readCodexHistory, restoredCodexTask, saveCodexHistory } from "./codex-history";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
@@ -143,6 +144,7 @@ let projectRoot: ProjectRoot | null = null;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
 const historyStorage = new Map<string, string>();
+let pendingCodexHistory: { home: string; mode: "ask" | "plan" } | undefined;
 let loginAttempt: AbortController | null = null;
 let browserSession: StoredDesktopSession | null = null;
 let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
@@ -167,6 +169,7 @@ const state: Snapshot = {
   cliAuthFixture: !app.isPackaged && DESKTOP_CLI_AUTH_FIXTURE_ALLOWED,
   cliProtocolFixture: !app.isPackaged && DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED,
   codexFixtureModel: codexRunFixture?.model,
+  codexFixtureHistory: codexRunFixture?.allowSavedHistory,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
@@ -208,6 +211,10 @@ function currentHistoryScope() {
   return codeHistoryScope(app.getPath("userData"), owner, projectRoot, connection);
 }
 
+function currentCodexHistoryHome(scope = currentHistoryScope()) {
+  return DESKTOP_FIXTURE_ALLOWED && codexRunFixture?.allowSavedHistory && scope ? codexHistoryHome(scope.home, codexRunFixture) : null;
+}
+
 function refreshHistory(more = false) {
   if (more && historyCursor === null) return;
   const scope = currentHistoryScope();
@@ -221,6 +228,12 @@ function refreshHistory(more = false) {
       rows.push(readable ? { id, title: cleanText(firstTask, key), status }
         : { id, title: desktopNativeCopy.en.unreadableTask, status, unreadable: true });
     }
+  }
+  const codexHome = DESKTOP_FIXTURE_ALLOWED ? currentCodexHistoryHome(scope) : null;
+  if (codexHome && scope) for (const saved of listCodexHistory(codexHome, scope.root)) {
+    if (historyStorage.has(saved.id)) continue;
+    historyStorage.set(saved.id, codexHome);
+    rows.push({ ...saved, title: cleanText(saved.title, key) });
   }
   const sorted = rows.sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
   const page = nextTaskPage(sorted, more ? historyCursor : null);
@@ -560,6 +573,36 @@ function stop() {
   broadcast();
 }
 
+function startCodexTask(fixture: NonNullable<typeof codexRunFixture>, project: ProjectRoot, mode: "ask" | "plan", prompt: string,
+  home: string | null, previous?: Task) {
+  const id = previous?.id ?? (home ? Journal.newId() : null);
+  const text = cleanText(prompt, codeConnection()?.key);
+  const task: Task = previous ? { ...previous, status: "starting", canResume: false } : {
+    id, root: project.path, title: text.slice(0, 80), status: "starting", entries: [{ role: "user", text }],
+    execution: codexFixtureExecution, changes: [], checks: [], transmission: [], readOnly: true, savedLocally: !!home,
+  };
+  const history = home && id ? { id, directory: codexSessionDirectory(home, id), previous } : undefined;
+  if (home) saveCodexHistory(home, task, mode, true);
+  const active = randomUUID();
+  discardTransientTask(state.task);
+  state.task = task;
+  runId = active;
+  state.busy = true;
+  codeReferences.clear();
+  pendingCodexHistory = home ? { home, mode } : undefined;
+  try {
+    send({ type: "start-codex-fixture", runId: active, project, fixture, prompt, mode, clientVersion: app.getVersion(), history });
+  } catch {
+    runId = null;
+    state.busy = false;
+    pendingCodexHistory = undefined;
+    task.status = "unknown";
+    task.entries = [...task.entries, desktopCodeNotice("runUnknown")];
+    refreshHistory();
+  }
+  broadcast();
+}
+
 function requestQuit() {
   if (closing) return;
   closing = true;
@@ -630,6 +673,14 @@ function onWorkerMessage(event: WorkerEvent) {
       pendingFollowUp?.resolve(false);
       pendingFollowUp = null;
       if (discarded) discardTransientTask(event.task);
+      if (DESKTOP_FIXTURE_ALLOWED && !discarded && pendingCodexHistory && event.task.id) {
+        try { saveCodexHistory(pendingCodexHistory.home, event.task, pendingCodexHistory.mode); }
+        catch {
+          event.task.canResume = false;
+          event.task.entries.push(desktopCodeNotice("unreadableCheckpoint"));
+        }
+      }
+      pendingCodexHistory = undefined;
       state.task = discarded ? null : event.task;
       state.busy = false;
       runId = null;
@@ -659,6 +710,7 @@ function bootWorker() {
   child.once("exit", () => {
     if (worker !== child) return;
     worker = null;
+    pendingCodexHistory = undefined;
     pendingFollowUp?.resolve(false);
     pendingFollowUp = null;
     pendingInspection?.settle(null);
@@ -789,6 +841,15 @@ function historyRecord(id: string | null | undefined) {
   return { storage, scope, project: projectRoot, sessionId: id };
 }
 
+function nativeHistoryRecord(id: string) {
+  const scope = currentHistoryScope();
+  const storage = currentCodexHistoryHome(scope);
+  const project = projectRoot;
+  if (!scope || !storage || !project || historyStorage.get(id) !== storage) return null;
+  const saved = readCodexHistory(storage, id, project.path);
+  return saved && { storage, scope, project, sessionId: id, saved };
+}
+
 function selectedRecord() {
   const task = state.task;
   if (task?.savedLocally !== false) return historyRecord(task?.id);
@@ -803,8 +864,19 @@ function discardTransientTask(task: Task | null) {
 }
 
 function loadHistory(id: string) {
+  if (state.busy || pendingMutation || !state.history.some((row) => row.id === id)) return;
+  if (DESKTOP_FIXTURE_ALLOWED) {
+    const native = nativeHistoryRecord(id);
+    if (native) {
+      assertProjectRoot(native.project);
+      discardTransientTask(state.task);
+      state.task = restoredCodexTask(native.saved);
+      broadcast();
+      return;
+    }
+  }
   const record = historyRecord(id);
-  if (state.busy || pendingMutation || !record || !state.history.some((row) => row.id === id)) return;
+  if (!record) return;
   assertProjectRoot(record.project);
   let saved: ReturnType<typeof Journal.read>;
   try {
@@ -947,7 +1019,8 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
 }
 
 async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResult> {
-  const record = historyRecord(taskId);
+  const native = DESKTOP_FIXTURE_ALLOWED ? nativeHistoryRecord(taskId) : null;
+  const record = native ?? historyRecord(taskId);
   const owner = mainWindow;
   const runtime = worker;
   const session = chatSession.signal;
@@ -968,7 +1041,28 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
         state.busy || pendingMutation || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
-        state.task !== task || projectRoot !== project || currentHistoryScope()?.home !== scope.home || historyRecord(taskId)?.storage !== storage) return "unavailable";
+        state.task !== task || projectRoot !== project || currentHistoryScope()?.home !== scope.home) return "unavailable";
+    if (DESKTOP_FIXTURE_ALLOWED && native) {
+      if (currentCodexHistoryHome() !== storage || !nativeHistoryRecord(taskId)) return "unavailable";
+      let verified = false;
+      try {
+        assertProjectRoot(project);
+        deleteSession(storage, taskId, (directory) => {
+          verified = directory === codexSessionDirectory(storage, taskId) && pathIdentity(directory, "directory") === directoryIdentity &&
+            !!readCodexHistory(storage, taskId, project.path);
+          return verified;
+        });
+        state.task = null;
+        refreshHistory();
+        broadcast();
+        return "deleted";
+      } catch {
+        refreshHistory();
+        broadcast();
+        return verified ? "unconfirmed" : "unavailable";
+      }
+    }
+    if (historyRecord(taskId)?.storage !== storage) return "unavailable";
     return await runRecordedMutation(runtime, {
       type: "delete-history", requestId: randomUUID(), ...record, directoryIdentity, protectedRoot: app.getPath("userData"),
     }, (event) => {
@@ -1632,21 +1726,14 @@ function registerIpc() {
       throw new Error("Choose an available project and Code connection first.");
     }
     if (DESKTOP_FIXTURE_ALLOWED && codexRunFixture && preference === "provider_cli") {
+      const home = draft.saveHistory === true ? currentCodexHistoryHome(scope) : null;
       if (executionMode !== "provider_cli" || draft.model !== codexRunFixture.model || draft.mode === "agent" || draft.effort !== "default" ||
-          handoffId || draft.referenceIds?.length || draft.saveHistory !== false || !draft.prompt) {
-        throw new Error("The Codex fixture accepts read-only, session-only requests.");
+          handoffId || draft.referenceIds?.length || (draft.saveHistory !== false && !home) || !draft.prompt ||
+          (connection && hasCredential(draft.prompt, connection.key))) {
+        throw new Error("The Codex fixture requires a read-only request and a supported history preference.");
       }
       assertProjectRoot(project);
-      const id = randomUUID();
-      const prompt = cleanText(draft.prompt, connection?.key);
-      discardTransientTask(state.task);
-      state.task = { id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
-        execution: codexFixtureExecution, changes: [], checks: [], transmission: [], readOnly: true, savedLocally: false };
-      runId = id;
-      state.busy = true;
-      codeReferences.clear();
-      send({ type: "start-codex-fixture", runId: id, project, fixture: codexRunFixture, prompt: draft.prompt, mode: draft.mode, clientVersion: app.getVersion() });
-      broadcast();
+      startCodexTask(codexRunFixture, project, draft.mode, draft.prompt, home);
       return;
     }
     const model = state.models.find((candidate) => candidate.id === draft.model);
@@ -1702,10 +1789,20 @@ function registerIpc() {
     const session = sessionId.parse(value);
     const task = state.task;
     const connection = codeConnection();
-    const record = selectedRecord();
-    if (!task?.canResume || task.status !== "stopped" || task.id !== session || !worker || !connection || !record ||
+    if (!task?.canResume || task.status !== "stopped" || task.id !== session || !worker || !connection ||
         state.busy || pendingMutation || recoveryCheckPending() || signingOut || linkAttempt || suspended || closing ||
-        state.update.stage === "installing" || choosing) return false;
+        state.update.stage === "installing" || choosing || confirmingMutation) return false;
+    if (DESKTOP_FIXTURE_ALLOWED && codexRunFixture?.allowSavedHistory && task.execution?.executionMode === "provider_cli") {
+      const native = nativeHistoryRecord(session);
+      if (!native?.saved.nativeSession || native.saved.status !== "stopped" || state.codeExecutionPreference !== "provider_cli" ||
+          native.saved.nativeSession.model !== codexRunFixture.model || native.saved.nativeSession.turnId !== task.nativeSession?.turnId ||
+          native.saved.nativeSession.threadId !== task.nativeSession.threadId) return false;
+      assertProjectRoot(native.project);
+      startCodexTask(codexRunFixture, native.project, native.saved.mode, "Continue the stopped task from its saved context.", native.storage, restoredCodexTask(native.saved));
+      return true;
+    }
+    const record = selectedRecord();
+    if (!record) return false;
     assertProjectRoot(record.project);
     runId = randomUUID();
     state.busy = true;
