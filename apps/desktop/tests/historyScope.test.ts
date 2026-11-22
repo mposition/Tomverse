@@ -23,6 +23,8 @@ test("Code journal storage distinguishes accounts, project identities, full API 
 test("old records require the original account folder, project, API base and verified key prefix", () => {
   const oldRecord = { workspace: { root: project.path }, endpointOrigin: scope.origin, endpointBase: scope.base, keyPrefix: scope.keyPrefix };
   assert.equal(matchesHistory(oldRecord, scope, scope.legacyHome), true);
+  assert.equal(matchesHistory({ ...oldRecord, endpointBase: undefined }, scope, scope.legacyHome), true);
+  assert.equal(matchesHistory({ ...oldRecord, endpointBase: undefined, keyIdentity: scope.keyIdentity }, scope, scope.home), false);
   assert.equal(matchesHistory(oldRecord, scope, scope.home), false);
   assert.equal(matchesHistory({ ...oldRecord, keyIdentity: scope.keyIdentity }, scope, scope.home), true);
   assert.equal(matchesHistory({ ...oldRecord, keyIdentity: "different-key" }, scope, scope.legacyHome), false);
@@ -30,4 +32,6 @@ test("old records require the original account folder, project, API base and ver
   assert.equal(matchesHistory({ ...oldRecord, endpointBase: "https://tomverse.app/other/api/code/v1" }, scope, scope.legacyHome), false);
   const otherAccount = codeHistoryScope("profile", "second-account", project, { key, endpoint });
   assert.equal(matchesHistory(oldRecord, otherAccount, scope.legacyHome), false);
+  const otherBase = codeHistoryScope("profile", "first-account", project, { key, endpoint: "https://tomverse.app/other/api/code/v1" });
+  assert.equal(matchesHistory({ ...oldRecord, endpointBase: undefined }, otherBase, scope.legacyHome), false);
 });

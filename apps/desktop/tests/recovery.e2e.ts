@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect } from "@playwright/test";
-import { Journal } from "../../tomverse-cli/src/session.js";
+import { Journal, sha256 } from "../../tomverse-cli/src/session.js";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { bindProjectRoot } from "../src/host/project-root";
@@ -41,7 +41,8 @@ setTimeout(() => {}, 2600);
   await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY }));
   const args = [desktopDir, "--desktop-fixture", descriptor];
   const application = await electron.launch({ executablePath: electronPath, args, timeout: 30_000 });
-  const { home } = codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: gateway.base, key: TEST_KEY });
+  const scope = codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: gateway.base, key: TEST_KEY });
+  const { home } = scope;
   try {
     const page = await application.firstWindow();
     page.setDefaultTimeout(10_000);
@@ -87,13 +88,55 @@ setTimeout(() => {}, 2600);
       otherProcess.release();
     }
     gateway.statusFails = false;
+    gateway.statusDelayMs = 700;
     await recovery.click();
+    await expect.poll(() => gateway.requests.filter(({ url }) => url.includes("/requests/status")).length).toBeGreaterThan(initialStatusReads);
+    await assert.rejects(page.evaluate(() => window.desktop.start({
+      prompt: "Start during recovery", model: "fake-coder", mode: "ask", effort: "default",
+    })), /Wait for the recovery check to finish/);
     await expect(page.getByText("Review the recorded API requests and any file or command evidence above.")).toBeVisible();
+    gateway.statusDelayMs = 0;
     await page.getByText("API requests · 1", { exact: true }).click();
     await expect(page.getByText(/receipt unconfirmed · no matching receipt found/)).toBeVisible();
     await expect(page.getByText("Outcome unconfirmed", { exact: true })).toBeVisible();
     assert.equal(gateway.completions.length, 2);
-    assert.ok(gateway.requests.filter(({ url }) => url.includes("/requests/status")).length > initialStatusReads);
+    assert.equal(Journal.read(join(home, "sessions", interrupted.id!)).generations[0]?.lookup, "not_found");
+
+    const saved = Journal.create(home, {
+      workspace: { root: scope.root }, endpointOrigin: scope.origin, endpointBase: scope.base,
+      keyPrefix: scope.keyPrefix, keyIdentity: scope.keyIdentity, readOnly: false,
+      model: { requested: "fake-coder", pinned: "fake-coder", pinnedFrom: "user", contextWindowTokens: 200_000, maxOutputTokens: 8_000 },
+      limits: { maxRequests: 20, timeoutMs: 900_000, commandTimeoutMs: 120_000 },
+    });
+    const persistedText = "bytes written before the process stopped";
+    try {
+      await writeFile(join(root, "interrupted.txt"), persistedText);
+      await writeFile(join(root, "already-completed.txt"), persistedText);
+      const change = {
+        toolCallId: "local-fixture", kind: "create" as const, preimage: { sha256: null, backup: null },
+        postimage: { sha256: sha256(persistedText) },
+      };
+      saved.state.status = "error";
+      saved.state.tasks.push({ prompt: "Interrupted patch checkpoint", startedAt: new Date().toISOString(),
+        requests: 0, activeMs: 0, allowance: 20, timeAllowanceMs: 900_000 });
+      saved.state.tools.push({ toolCallId: "local-fixture", toolName: "apply_patch", inputDigest: "test", state: "failed", startedAt: new Date().toISOString() });
+      saved.state.changes.push({ ...change, changeId: "interrupted-file", path: "interrupted.txt", state: "writing" },
+        { ...change, changeId: "completed-file", path: "already-completed.txt", state: "applied" });
+      saved.commit();
+    } finally {
+      saved.release();
+    }
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await page.getByRole("button", { name: "Interrupted patch checkpoint", exact: true }).click();
+    await expect(page.getByText("Outcome unconfirmed", { exact: true })).toBeVisible();
+    await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
+    assert.equal(await page.evaluate(() => window.desktop.undoChange("completed-file")), "unavailable");
+    assert.equal(await readFile(join(root, "already-completed.txt"), "utf8"), persistedText);
+    await recovery.click();
+    await expect(page.getByText(/A write of interrupted\.txt was under way: it is complete/)).toBeVisible();
+    assert.equal(Journal.read(join(home, "sessions", saved.state.id)).changes[0]?.state, "applied");
+    assert.equal(await readFile(join(root, "interrupted.txt"), "utf8"), persistedText);
+    assert.equal(gateway.completions.length, 2);
 
     await page.getByLabel("Code mode").selectOption("agent");
     await composer.fill("Interrupted command");
@@ -137,6 +180,10 @@ setTimeout(() => {}, 2600);
     await page.getByRole("button", { name: "Open local folder" }).click();
     await expect(page.getByRole("button", { name: "Status unavailable", exact: true })).toHaveCount(0);
     assert.equal((await view()).history.length, 0);
+    await page.evaluate((id) => window.desktop.openHistory(id), saved.state.id);
+    assert.equal((await view()).task, null);
+    assert.equal(await page.evaluate(() => window.desktop.readChange("completed-file")), null);
+    assert.equal(await page.evaluate(() => window.desktop.undoChange("completed-file")), "unavailable");
   } finally {
     await application.close();
   }

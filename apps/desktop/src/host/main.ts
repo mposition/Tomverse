@@ -93,7 +93,7 @@ let runId: string | null = null;
 let discardedRunId: string | null = null;
 type InspectionEvent = Extract<WorkerEvent, { type: "change-diff" | "command-detail" | "recovery-detail" }>;
 type InspectionRequest = { type: "read-change" | "read-command"; recordId: string } | { type: "check-recovery" };
-let pendingInspection: { id: string; settle: (event: InspectionEvent | null) => void } | null = null;
+let pendingInspection: { id: string; type: InspectionRequest["type"]; settle: (event: InspectionEvent | null) => void } | null = null;
 let pendingUndo: { id: string; settle: (result: UndoChangeResult, changes?: Change[]) => void } | null = null;
 let confirmingUndo = false;
 let pending: ApprovalRequest | null = null;
@@ -485,17 +485,23 @@ function loadHistory(id: string) {
   broadcast();
 }
 
+function recoveryCheckPending() {
+  return pendingInspection?.type === "check-recovery";
+}
+
 function readSelectedRecord<T>(request: InspectionRequest, read: (event: InspectionEvent) => T | null): Promise<T | null> {
   const record = historyRecord(state.task?.id);
   const runtime = worker;
   const connection = codeConnection();
-  if (state.busy || pendingUndo || !runtime || !connection || !record || signingOut || closing) return Promise.resolve(null);
+  if (state.busy || pendingUndo || recoveryCheckPending() || !runtime || !connection || !record || signingOut || closing) {
+    return Promise.resolve(null);
+  }
   const { project, sessionId: taskId, scope } = record;
   const id = randomUUID();
   pendingInspection?.settle(null);
   return new Promise((resolve) => {
     const timer = setTimeout(() => pendingInspection?.id === id && pendingInspection.settle(null), 10_000);
-    pendingInspection = { id, settle: (event) => {
+    pendingInspection = { id, type: request.type, settle: (event) => {
       clearTimeout(timer);
       pendingInspection = null;
       if (!event && request.type === "check-recovery" && worker === runtime) {
@@ -534,7 +540,7 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
   const runtime = worker;
   const change = task?.changes.find((entry) => entry.id === changeId);
   if (!record || !owner || !runtime || !change || change.current !== "applied" ||
-      state.busy || pendingUndo || confirmingUndo || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
+      state.busy || pendingUndo || recoveryCheckPending() || confirmingUndo || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
   const { project, sessionId: taskId, scope } = record;
   confirmingUndo = true;
   try {
@@ -545,7 +551,7 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
     });
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
-        state.busy || pendingUndo || choosing || state.update.stage === "installing" ||
+        state.busy || pendingUndo || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
         state.task?.id !== taskId || projectRoot !== project || currentHistoryScope()?.home !== scope.home) return "unavailable";
     const id = randomUUID();
     return await new Promise<UndoChangeResult>((resolve) => {
@@ -1172,6 +1178,7 @@ function registerIpc() {
   main("desktop:new-task", () => { if (!state.busy && !pendingUndo) { state.task = null; broadcast(); } });
   main("desktop:start", (value) => {
     const input = startInput.parse(value);
+    if (recoveryCheckPending()) throw new Error("Wait for the recovery check to finish.");
     const connection = codeConnection();
     const project = projectRoot;
     const storage = currentHistoryScope()?.home;

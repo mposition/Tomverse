@@ -51,6 +51,7 @@ export class FakeGateway {
     revoked = false;
     /** The status lookup answers 503, as when it cannot be reached. */
     statusFails = false;
+    statusDelayMs = 0;
     private server: Server | null = null;
     port = 0;
 
@@ -108,6 +109,7 @@ export class FakeGateway {
             });
         }
         if (url.pathname === "/api/code/v1/requests/status") {
+            if (this.statusDelayMs) await new Promise<void>((resolve) => setTimeout(resolve, this.statusDelayMs));
             if (this.statusFails) return this.json(res, 503, { error: { message: "unavailable", code: "feature_unavailable" } });
             const byId = url.searchParams.get("request_id");
             const idem = req.headers["idempotency-key"];

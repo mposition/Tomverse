@@ -53,13 +53,19 @@ function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalR
 
 async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   if (active) return;
-  const control: ActiveRun = { runId: command.runId, cancelled: false, abort: new AbortController() };
-  active = control;
   const clean = (text: string) => cleanText(text, command.connection.key);
   const task: Task = {
     id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
     entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [], transmission: [], readOnly: command.input.mode !== "agent",
   };
+  if (recovery) {
+    task.status = "failed";
+    task.entries.push({ role: "event", text: "The Code recovery check is still running. Try again once it finishes." });
+    send({ type: "finished", runId: command.runId, task });
+    return;
+  }
+  const control: ActiveRun = { runId: command.runId, cancelled: false, abort: new AbortController() };
+  active = control;
   const publish = () => send({ type: "task", runId: command.runId, task });
   const addEvent = (text: string) => {
     task.entries.push({ role: "event", text: clean(text).slice(0, 1_200) });
@@ -237,9 +243,8 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
   try {
     assertProjectRoot(command.project);
     const key = command.connection.key;
-    const receiptSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(3_000)]);
-    const gateway = gatewayFor(command.connection, receiptSignal);
-    if (gateway.endpoint.base !== command.scope.base || sha256(key) !== command.scope.keyIdentity) {
+    const endpoint = resolveEndpoint({ endpoint: command.connection.endpoint, allowInsecureLocalhost: true }, {});
+    if (endpoint.base !== command.scope.base || sha256(key) !== command.scope.keyIdentity) {
       return { ...reply, recovery: { status: "unavailable" } };
     }
     journal = Journal.open(command.storage, command.sessionId);
@@ -247,7 +252,11 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
       return { ...reply, recovery: { status: "unavailable" } };
     }
     const notes = reconcile(journal).map((note) => cleanText(note, key));
-    if (journal.state.generations.length) await sessionCost(gateway, journal);
+    if (journal.state.generations.length) {
+      const receiptSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(3_000)]);
+      await sessionCost(gatewayFor(command.connection, receiptSignal), journal);
+      if (journal.broken) throw journal.broken;
+    }
     abort.signal.throwIfAborted();
     assertProjectRoot(command.project);
     const transmission = journalTransmission(journal.state, key);
@@ -292,17 +301,20 @@ function readRecordedChange(journal: Journal, id: string): ChangeInspection | nu
 
 function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change" }>): WorkerEvent {
   const reply = { type: "change-undone", requestId: command.requestId } as const;
-  if (active) return { ...reply, result: "unavailable" };
+  if (active || recovery) return { ...reply, result: "unavailable" };
   let journal: Journal | undefined;
+  let undoStarted = false;
   try {
     journal = Journal.open(command.storage, command.sessionId);
     if (!matchesHistory(journal.state, command.scope, command.storage) || journalStatus(journal.state) === "unknown") {
       return { ...reply, result: "unavailable" };
     }
     assertProjectRoot(command.project);
+    undoStarted = true;
     undoChange(journal, command.recordId, () => assertProjectRoot(command.project), true);
     return { ...reply, result: "undone", changes: journalChanges(journal.state) };
   } catch (error) {
+    if (!undoStarted) return { ...reply, result: "unavailable" };
     return { ...reply, result: error instanceof UndoError ? "conflict" : "unconfirmed" };
   } finally {
     journal?.release();

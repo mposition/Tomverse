@@ -37,7 +37,7 @@ export function journalReferences(state: SessionState, key?: string) {
 }
 
 export function journalStatus(state: SessionState): RunStatus {
-  if (state.tools.some(hasUnconfirmedToolOutcome)) return "unknown";
+  if (state.changes.some((change) => change.state === "writing") || state.tools.some(hasUnconfirmedToolOutcome)) return "unknown";
   switch (state.status) {
     case "completed": return "completed";
     case "cancelled": return "stopped";

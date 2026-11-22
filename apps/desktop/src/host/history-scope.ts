@@ -29,9 +29,10 @@ export function codeHistoryScope(profile: string, accountId: string | null, proj
 
 export function matchesHistory(journal: Pick<SessionState, "workspace" | "endpointOrigin" | "endpointBase" | "keyPrefix" | "keyIdentity">,
   scope: HistoryScope, storage: string): boolean {
-  if (journal.workspace?.root !== scope.root || journal.endpointOrigin !== scope.origin || journal.endpointBase !== scope.base ||
-      journal.keyPrefix !== scope.keyPrefix) return false;
-  if (storage === scope.home) return journal.keyIdentity === scope.keyIdentity;
+  if (journal.workspace?.root !== scope.root || journal.endpointOrigin !== scope.origin || journal.keyPrefix !== scope.keyPrefix) return false;
+  if (storage === scope.home) return journal.endpointBase === scope.base && journal.keyIdentity === scope.keyIdentity;
   if (storage !== scope.legacyHome) return false;
-  return journal.keyIdentity === undefined || journal.keyIdentity === scope.keyIdentity;
+  // The original storage name already binds the full configured endpoint.
+  return (journal.endpointBase === undefined || journal.endpointBase === scope.base) &&
+    (journal.keyIdentity === undefined || journal.keyIdentity === scope.keyIdentity);
 }
