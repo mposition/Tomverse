@@ -102,7 +102,10 @@ let pendingInspection: { id: string; type: InspectionRequest["type"]; settle: (e
 let pendingMutation: { id: string; settle: (event: MutationEvent | null) => void } | null = null;
 let confirmingMutation = false;
 let confirmingHandoff = false;
-let workspaceHandoff: { draft: WorkspaceHandoff; accountId: string; session: AbortSignal; storage: string } | null = null;
+let workspaceHandoff: {
+  draft: WorkspaceHandoff; accountId: string; session: AbortSignal;
+  project: ProjectRoot; keyIdentity: string; endpointBase: string;
+} | null = null;
 let pending: ApprovalRequest | null = null;
 let closing = false;
 let suspended = false;
@@ -191,10 +194,15 @@ function broadcast() {
 
 function currentHandoff(): WorkspaceHandoff | null {
   const pending = workspaceHandoff;
-  if (pending && (pending.session.aborted || browserSession?.accountId !== pending.accountId || currentHistoryScope()?.home !== pending.storage)) {
+  if (!pending) return null;
+  const scope = currentHistoryScope();
+  if (pending.session.aborted || browserSession?.accountId !== pending.accountId || !scope ||
+      projectRoot?.path !== pending.project.path || projectRoot.identity !== pending.project.identity ||
+      scope.keyIdentity !== pending.keyIdentity || scope.base !== pending.endpointBase) {
     workspaceHandoff = null;
+    return null;
   }
-  return workspaceHandoff?.draft ?? null;
+  return pending.draft;
 }
 
 async function confirmWorkspaceHandoff(input: WorkspaceHandoffInput): Promise<WorkspaceHandoff | null> {
@@ -239,7 +247,7 @@ async function confirmWorkspaceHandoff(input: WorkspaceHandoffInput): Promise<Wo
         (input.target === "chat" && (state.task !== task || !state.capabilities?.chatWrite))) return null;
     assertProjectRoot(project);
     const draft = { id: randomUUID(), target: input.target, excerpt, project: project.path };
-    workspaceHandoff = { draft, accountId: account.accountId, session, storage: scope.home };
+    workspaceHandoff = { draft, accountId: account.accountId, session, project, keyIdentity: scope.keyIdentity, endpointBase: scope.base };
     broadcast();
     return draft;
   } finally { confirmingHandoff = false; }
@@ -466,7 +474,10 @@ async function chooseRoot() {
     if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
     if (browserSession?.accountId !== owner) return false;
     const projectChanged = state.root !== root || projectRoot?.identity !== project.identity;
-    if (projectChanged) codeReferences.clear();
+    if (projectChanged) {
+      codeReferences.clear();
+      workspaceHandoff = null;
+    }
     projectRoot = project;
     state.root = root;
     state.project = basename(root);
@@ -826,7 +837,10 @@ async function linkCodeKey(key: string, owner: StoredDesktopSession, persist: bo
     signal.throwIfAborted();
     if (browserSession?.accountId !== owner.accountId) return;
     pendingInspection?.settle(null);
-    if (linkedCode?.connection.key !== key) codeReferences.clear();
+    if (codeConnection()?.key !== key) {
+      codeReferences.clear();
+      workspaceHandoff = null;
+    }
     linkedCode = { accountId: owner.accountId, connection: { key,
       endpoint: (accountOrigin ?? DESKTOP_LIVE_ORIGIN) + "/api/code/v1" } };
     state.codeKey = { stage: "connected", prefix, storage };
