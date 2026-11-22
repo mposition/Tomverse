@@ -44,12 +44,15 @@ export async function verifyReviewAndImages(application: ElectronApplication, de
     await application.evaluate(({ dialog }, config) => {
       const host = globalThis as typeof globalThis & {
         reviewDispatches: ReviewDispatch[]; reviewFinish: Array<() => void>;
-        reviewPreflights: string[][]; generatedImage?: { modelIds: string[]; expectedPricingVersions: Record<string, string> };
+        reviewPreflights: string[][]; imagePosts: number; receiptReads: number;
+        generatedImage?: { idempotencyKey: string; modelIds: string[]; expectedPricingVersions: Record<string, string> };
       };
       const realFetch = globalThis.fetch;
       host.reviewDispatches = [];
       host.reviewFinish = [];
       host.reviewPreflights = [];
+      host.imagePosts = 0;
+      host.receiptReads = 0;
       dialog.showSaveDialog = async () => ({ canceled: false, filePath: config.imageFile });
       globalThis.fetch = async (target, init) => {
         const url = String(target);
@@ -75,7 +78,12 @@ export async function verifyReviewAndImages(application: ElectronApplication, de
         }
         if (url === config.origin + "/api/images/generations" && init?.method === "POST") {
           host.generatedImage = JSON.parse(String(init.body));
-          return Response.json({ conversationId: config.image.conversationId, groupId: config.image.groupId }, { status: 202 });
+          host.imagePosts++;
+          throw new TypeError("Fixture lost the image request response");
+        }
+        if (host.generatedImage && url === config.origin + "/api/images/generations?requestKey=" + host.generatedImage.idempotencyKey) {
+          host.receiptReads++;
+          return Response.json({ conversationId: config.image.conversationId, groupId: config.image.groupId });
         }
         if (url === config.origin + `/api/conversations/${config.image.conversationId}/generations`) {
           return Response.json({ conversationId: config.image.conversationId, generations: [config.image] });
@@ -153,6 +161,13 @@ export async function verifyReviewAndImages(application: ElectronApplication, de
     await expect(desktop.getByRole("img", { name: imagePrompt })).toBeVisible({ timeout: 15_000 });
     await desktop.getByRole("button", { name: "Save image" }).click();
     await expect(desktop.getByText("Image saved.")).toBeVisible();
+    assert.deepEqual(await readFile(imageFile), Buffer.from(pixel, "base64"));
+    assert.deepEqual(await application.evaluate(() => {
+      const host = globalThis as typeof globalThis & { imagePosts: number; receiptReads: number };
+      return [host.imagePosts, host.receiptReads];
+    }), [1, 1]);
+    await desktop.getByRole("button", { name: "Save image" }).click();
+    await expect(desktop.getByText("Could not save the image. Choose a new file name and try again.")).toBeVisible();
     assert.deepEqual(await readFile(imageFile), Buffer.from(pixel, "base64"));
   } finally {
     if (reviewId) await prisma.conversation.deleteMany({ where: { id: reviewId } });
