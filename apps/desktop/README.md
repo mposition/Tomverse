@@ -32,7 +32,7 @@ The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles 
 
 The packaged resources include `THIRD_PARTY_NOTICES.txt` with the bundled JavaScript dependency notices. Electron and Chromium include their runtime license files in the bundle.
 
-After building the Windows x64 bundle, use a Windows SDK Developer PowerShell to make an unsigned MSIX. Set the publisher to the exact subject of the certificate used to sign the package. Pass `--makeappx` with the SDK executable path if it is unavailable on PATH. The MSIX must be signed with a trusted certificate before installation.
+After building the Windows x64 bundle, use a Windows SDK Developer PowerShell to make an unsigned MSIX. The build checks the executable against its ASAR, verifies the files in the generated package, and prints its SHA-256 hash. Set the publisher to the exact subject of the certificate used to sign the package. Pass `--makeappx` with the SDK executable path if it is unavailable on PATH. The MSIX must be signed with a trusted certificate before installation.
 
 ```powershell
 npm run desktop:package:msix -- --publisher "CN=Your signing certificate subject"

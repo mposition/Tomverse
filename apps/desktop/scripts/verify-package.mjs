@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -9,8 +8,9 @@ import { dirname, join, normalize, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { extractFile } from "@electron/asar";
-import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
-import { inspectAppArchive, inspectMacPayload, inspectPortablePayload } from "./package-payload.mjs";
+import {
+  inspectAppArchive, inspectMacPayload, inspectPackagedFuses, inspectPortablePayload, inspectWindowsIntegrity, sha256File,
+} from "./package-payload.mjs";
 
 const name = "Tomverse Desktop";
 const { values } = parseArgs({ options: { out: { type: "string" }, previous: { type: "string" }, target: { type: "string" } } });
@@ -25,13 +25,8 @@ const binary = platform === "darwin" ? join(appBundle, "Contents", "MacOS", name
 const archive = platform === "darwin" ? join(appBundle, "Contents", "Resources", "app.asar")
   : join(bundle, "resources", "app.asar");
 const macPayload = platform === "darwin" ? await inspectMacPayload(appBundle, name, arch) : undefined;
-const fuses = await getCurrentFuseWire(platform === "darwin" ? appBundle : binary);
-assert.equal(fuses[FuseV1Options.RunAsNode], FuseState.DISABLE);
-assert.equal(fuses[FuseV1Options.EnableNodeOptionsEnvironmentVariable], FuseState.DISABLE);
-assert.equal(fuses[FuseV1Options.EnableNodeCliInspectArguments], FuseState.DISABLE);
-assert.equal(fuses[FuseV1Options.OnlyLoadAppFromAsar], FuseState.ENABLE);
-assert.equal(fuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation],
-  platform === "linux" ? FuseState.DISABLE : FuseState.ENABLE);
+await inspectPackagedFuses(platform === "darwin" ? appBundle : binary, platform);
+if (platform === "win32") await inspectWindowsIntegrity(binary, archive);
 const { manifest, entries: archiveEntries } = inspectAppArchive(archive);
 const portableFiles = platform === "darwin" ? undefined : await inspectPortablePayload(bundle, platform);
 if (platform === "linux") assert.equal(manifest.desktopName, "app.tomverse.desktop.desktop");
@@ -150,11 +145,6 @@ async function verifyWindows() {
 const nativeWindowSmoke = target === host && platform === "win32";
 if (values.previous && !nativeWindowSmoke) throw new Error("The portable upgrade smoke test requires Windows.");
 const portableUpgrade = nativeWindowSmoke ? await verifyWindows() : undefined;
-async function sha256(path) {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-}
 
 console.log(JSON.stringify({
   platform, arch, fixtureExcluded: true, title: name, verifiedFuses: true,
@@ -164,11 +154,11 @@ console.log(JSON.stringify({
   archiveEntries,
   macPayload,
   portablePayloadFiles: portableFiles?.length,
-  archiveSha256: await sha256(archive),
+  archiveSha256: await sha256File(archive),
   thirdPartyNotices: true,
   portableUpgrade,
-  executableSha256: await sha256(binary),
+  executableSha256: await sha256File(binary),
   frameworkSha256: platform === "darwin"
-    ? await sha256(join(appBundle, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework"))
+    ? await sha256File(join(appBundle, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework"))
     : undefined,
 }));

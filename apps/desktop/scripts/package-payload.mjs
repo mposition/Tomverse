@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
-import { lstat, open, readdir, readlink } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { lstat, open, readdir, readFile, readlink } from "node:fs/promises";
 import { join, posix } from "node:path";
-import { extractFile, listPackage } from "@electron/asar";
+import { extractFile, getRawHeader, listPackage } from "@electron/asar";
+import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
+import { NtExecutable, NtExecutableResource } from "resedit";
 
 const appEntries = new Set([
   "package.json", "dist", "dist/host", "dist/host/main.cjs", "dist/host/preload.cjs",
@@ -18,6 +22,36 @@ const runtimeByTarget = {
   linux: ["Tomverse Desktop", "chrome_crashpad_handler", "chrome-sandbox",
     "libffmpeg.so", "libvk_swiftshader.so", "libvulkan.so.1"],
 };
+
+export async function sha256File(path) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+export async function inspectPackagedFuses(executable, platform) {
+  const fuses = await getCurrentFuseWire(executable);
+  for (const option of [FuseV1Options.RunAsNode, FuseV1Options.EnableNodeOptionsEnvironmentVariable,
+    FuseV1Options.EnableNodeCliInspectArguments]) {
+    assert.equal(fuses[option], FuseState.DISABLE, `Unexpected Electron fuse: ${FuseV1Options[option]}.`);
+  }
+  assert.equal(fuses[FuseV1Options.OnlyLoadAppFromAsar], FuseState.ENABLE);
+  assert.equal(fuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation],
+    platform === "linux" ? FuseState.DISABLE : FuseState.ENABLE);
+}
+
+export async function inspectWindowsIntegrity(executable, archive) {
+  const pe = NtExecutable.from(await readFile(executable), { ignoreCert: true });
+  assert.equal(pe.newHeader.fileHeader.machine, 0x8664, "The Windows executable must target x64.");
+  const resources = NtExecutableResource.from(pe).entries;
+  const integrity = resources.filter(({ type, id }) => type === "INTEGRITY" && id === "ELECTRONASAR");
+  assert.equal(integrity.length, 1, "Missing or ambiguous Windows executable ASAR integrity resource.");
+  const { headerString } = getRawHeader(archive);
+  const value = createHash("sha256").update(headerString).digest("hex");
+  assert.deepEqual(JSON.parse(Buffer.from(integrity[0].bin).toString("utf8")),
+    [{ file: "resources\\app.asar", alg: "SHA256", value }],
+    "The Windows executable does not match the packaged app.asar.");
+}
 
 export function inspectAppArchive(archive) {
   const entries = listPackage(archive).map((entry) => entry.replaceAll("\\", "/").slice(1));

@@ -1,11 +1,13 @@
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { extractFile } from "@electron/asar";
 import sharp from "sharp";
-import { inspectAppArchive, inspectPortablePayload } from "./package-payload.mjs";
+import {
+  inspectAppArchive, inspectPackagedFuses, inspectPortablePayload, inspectWindowsIntegrity, sha256File,
+} from "./package-payload.mjs";
 
 const { values } = parseArgs({
   options: { publisher: { type: "string" }, makeappx: { type: "string" }, out: { type: "string" } },
@@ -18,8 +20,11 @@ const name = "Tomverse Desktop";
 const out = resolve(values.out ?? "dist/package");
 const bundle = join(out, `${name}-win32-x64`);
 const archive = join(bundle, "resources", "app.asar");
+const executable = join(bundle, `${name}.exe`);
 const { manifest } = inspectAppArchive(archive);
 const portableFiles = await inspectPortablePayload(bundle, "win32");
+await inspectPackagedFuses(executable, "win32");
+await inspectWindowsIntegrity(executable, archive);
 const versionParts = /^\d+\.\d+\.\d+$/.test(manifest.version) ? manifest.version.split(".").map(Number) : [];
 if (versionParts.length !== 3 || versionParts.some((part) => part > 65535)) {
   throw new Error("Build the Windows x64 Desktop bundle with a numeric x.y.z version before making the MSIX.");
@@ -27,8 +32,10 @@ if (versionParts.length !== 3 || versionParts.some((part) => part > 65535)) {
 const version = [...versionParts, 0].join(".");
 const publisher = values.publisher.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 const destination = join(out, `Tomverse-Desktop-${version}-x64.msix`);
-const stage = await mkdtemp(join(tmpdir(), "tomverse-msix-"));
+const stage = await mkdtemp(join(out, ".tomverse-msix-"));
 const logos = [["StoreLogo.png", 50], ["Square44x44.png", 44], ["Square150x150.png", 150]];
+const runMakeAppx = (args) => promisify(execFile)(values.makeappx ?? "makeappx.exe", args,
+  { windowsHide: true, timeout: 120_000 });
 try {
   const manifestPath = join(stage, "AppxManifest.xml");
   await writeFile(manifestPath, String.raw`<?xml version="1.0" encoding="utf-8"?>
@@ -66,9 +73,24 @@ try {
   mappings.push(...portableFiles.map((file) => [join(bundle, file), file]));
   const mapFile = join(stage, "mapping.txt");
   await writeFile(mapFile, `[Files]\r\n${mappings.map(([source, target]) => `"${source}" "${target}"`).join("\r\n")}\r\n`);
-  const { stdout } = await promisify(execFile)(values.makeappx ?? "makeappx.exe",
-    ["pack", "/o", "/h", "SHA256", "/f", mapFile, "/p", destination], { windowsHide: true, timeout: 120_000 });
+  const pending = join(stage, "build.msix");
+  const unpacked = join(stage, "unpacked");
+  const { stdout } = await runMakeAppx(["pack", "/no", "/h", "SHA256", "/f", mapFile, "/p", pending]);
+  await runMakeAppx(["unpack", "/no", "/p", pending, "/d", unpacked]);
+  const entries = await readdir(unpacked, { recursive: true, withFileTypes: true });
+  const files = entries.filter(entry => !entry.isDirectory()).map(entry => {
+    assert.ok(entry.isFile(), `Unexpected MSIX entry type: ${entry.name}.`);
+    return relative(unpacked, join(entry.parentPath, entry.name));
+  });
+  assert.deepEqual(files.sort(), ["AppxBlockMap.xml", ...mappings.map(([, path]) => path)].sort(),
+    "MSIX payload differs from the package manifest and runtime file list.");
+  for (const [source, target] of mappings) {
+    assert.equal(await sha256File(join(unpacked, target)), await sha256File(source), `MSIX payload changed: ${target}.`);
+  }
+  const hash = await sha256File(pending);
+  await rename(pending, destination);
   console.log(stdout.trim());
+  console.log(`MSIX SHA-256: ${hash}`);
   console.log(destination);
 } finally {
   await rm(stage, { recursive: true, force: true });
