@@ -54,6 +54,12 @@ async function verifyWindows() {
   const standaloneEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "path"));
   const powershell = (command) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { timeout: 3_000 });
 
+  async function startShortcutHash() {
+    const { stdout } = await powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetFolderPath('Programs')");
+    try { return await sha256File(join(stdout.trim(), `${name}.lnk`)); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+
   function launch(executable, args) {
     child = spawn(executable, [`--user-data-dir=${profile}`, ...args], {
       env: { ...standaloneEnv, PATH: profile, ELECTRON_RUN_AS_NODE: "1" }, stdio: "ignore", windowsHide: true,
@@ -96,6 +102,7 @@ async function verifyWindows() {
   }
 
   try {
+    const previousShortcutHash = await startShortcutHash();
     launch(binary, ["--desktop-fixture", join(profile, "must-not-be-opened.json")]);
     await windowHandle();
     const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive",
@@ -113,6 +120,8 @@ async function verifyWindows() {
     { timeout: 8_000 });
     assert.match(runtime.stdout, /Tomverse Desktop\.exe/i, "The packaged executable must start its bundled Code worker with an empty PATH.");
     await close();
+    assert.equal(await startShortcutHash(), previousShortcutHash,
+      "Starting the app with notifications off must leave the Start menu shortcut untouched.");
     launch(binary, ["--remote-debugging-port=0"]);
     await expectExit(64);
 
@@ -150,6 +159,7 @@ console.log(JSON.stringify({
   platform, arch, fixtureExcluded: true, title: name, verifiedFuses: true,
   nativeWindowSmoke, iconSha256: createHash("sha256").update(icon).digest("hex"),
   nativeTaskbarIcon: nativeWindowSmoke,
+  nativeStartShortcutPreserved: nativeWindowSmoke,
   standaloneCodeWorker: nativeWindowSmoke,
   archiveEntries,
   macPayload,

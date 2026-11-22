@@ -227,13 +227,21 @@ function setLanguage(language: Language) {
 }
 
 function loadCodeNotifications() {
-  state.codeNotifications.available = Notification.isSupported();
-  try { state.codeNotifications.enabled = readFileSync(codeNotificationsPath(), "utf8") === "enabled"; }
-  catch { state.codeNotifications.enabled = false; }
+  let enabled = false;
+  try { enabled = readFileSync(codeNotificationsPath(), "utf8") === "enabled"; }
+  catch { /* Notifications are off by default. */ }
+  // On Windows, probing Electron's notification backend can rewrite the Start menu shortcut.
+  const available = (process.platform === "win32" && !enabled) || Notification.isSupported();
+  state.codeNotifications = { available, enabled: enabled && available };
 }
 
 function setCodeNotifications(enabled: boolean) {
-  if (closing || !Notification.isSupported()) return;
+  if (closing) return;
+  if (enabled && !Notification.isSupported()) {
+    state.codeNotifications = { available: false, enabled: false };
+    broadcast();
+    return;
+  }
   writeFileAtomic(codeNotificationsPath(), enabled ? "enabled" : "disabled");
   state.codeNotifications = { available: true, enabled };
   broadcast();
