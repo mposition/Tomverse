@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, open, readdir, readlink } from "node:fs/promises";
+import { join, posix } from "node:path";
 import { extractFile, listPackage } from "@electron/asar";
 
 const appEntries = new Set([
@@ -67,4 +67,95 @@ export async function inspectPortablePayload(bundle, platform) {
     files.push(join("locales", entry.name));
   }
   return files.sort();
+}
+
+const machCpu = { x64: 0x01000007, arm64: 0x0100000c };
+const macLocale = /^[a-z]{2,3}(?:_(?:[A-Z]{2}|\d{3}))?(?:_(?:FEMININE|MASCULINE|NEUTER))?\.lproj$/;
+
+export async function inspectMacPayload(application, name, arch) {
+  assert.ok(Object.hasOwn(machCpu, arch), `Unsupported macOS architecture ${arch}.`);
+  assert.ok((await lstat(application)).isDirectory(), "The macOS app must be a directory.");
+
+  const frameworks = "Contents/Frameworks";
+  const version = framework => `${frameworks}/${framework}.framework/Versions/A`;
+  const electron = version("Electron Framework");
+  const resources = `${electron}/Resources`;
+  const codeBundles = ["Contents", ...["", " (GPU)", " (Plugin)", " (Renderer)"].map(suffix =>
+    `${frameworks}/${name} Helper${suffix}.app/Contents`)];
+  const frameworkNames = ["Electron Framework", "Mantle", "ReactiveObjC", "Squirrel"];
+  const snapshots = arch === "x64" ? "x86_64" : arch;
+  const requiredBinaries = [
+    `Contents/MacOS/${name}`,
+    ...codeBundles.slice(1).map(contents =>
+      `${contents}/MacOS/${posix.basename(posix.dirname(contents), ".app")}`),
+    ...frameworkNames.map(framework => `${version(framework)}/${framework}`),
+    `${electron}/Helpers/app_shim_loader`, `${electron}/Helpers/chrome_crashpad_handler`,
+    `${electron}/Libraries/libffmpeg.dylib`, `${electron}/Libraries/libvk_swiftshader.dylib`,
+    `${version("Squirrel")}/Resources/ShipIt`,
+  ];
+  const files = new Set([
+    ...requiredBinaries,
+    ...codeBundles.flatMap(contents => [`${contents}/Info.plist`, `${contents}/PkgInfo`]),
+    ...frameworkNames.map(framework => `${version(framework)}/Resources/Info.plist`),
+    ...["app.asar", "electron.icns", "LICENSE", "LICENSES.chromium.html", "THIRD_PARTY_NOTICES.txt"]
+      .map(file => `Contents/Resources/${file}`),
+    ...["chrome_100_percent.pak", "chrome_200_percent.pak", "icudtl.dat", "MainMenu.nib", "resources.pak",
+      `v8_context_snapshot.${snapshots}.bin`, "en.lproj/locale.pak"].map(file => `${resources}/${file}`),
+    `${electron}/Libraries/vk_swiftshader_icd.json`,
+  ]);
+  const signatures = new Set([...codeBundles, ...frameworkNames.map(version)]
+    .map(contents => `${contents}/_CodeSignature/CodeResources`));
+  const links = new Map();
+  for (const framework of frameworkNames) {
+    const path = `${frameworks}/${framework}.framework`;
+    links.set(`${path}/Versions/Current`, "A");
+    const items = framework === "Electron Framework" ? ["Resources", "Helpers", "Libraries"] : ["Resources"];
+    for (const item of [framework, ...items]) links.set(`${path}/${item}`, `Versions/Current/${item}`);
+  }
+  const directories = new Set();
+  for (const entry of [...files, ...links.keys(), ...signatures]) {
+    for (let parent = posix.dirname(entry); parent !== "."; parent = posix.dirname(parent)) directories.add(parent);
+  }
+
+  const linkCount = links.size;
+  let fileCount = 0;
+  async function visit(directory = "") {
+    for (const entry of await readdir(join(application, directory), { withFileTypes: true })) {
+      const relative = posix.join(directory, entry.name);
+      const destination = join(application, relative);
+      if (links.has(relative)) {
+        assert.ok(entry.isSymbolicLink() && await readlink(destination) === links.get(relative),
+          `Invalid macOS bundle link: ${relative}.`);
+        links.delete(relative);
+      } else if (entry.isDirectory()) {
+        const isLocale = macLocale.test(entry.name);
+        assert.ok(directories.has(relative) || (isLocale && [resources, "Contents/Resources"].includes(directory)),
+          `Unexpected macOS bundle directory: ${relative}.`);
+        if (isLocale && directory === resources) files.add(`${relative}/locale.pak`);
+        await visit(relative);
+      } else {
+        assert.ok(entry.isFile() && (files.delete(relative) || signatures.has(relative)),
+          `Unexpected macOS bundle entry: ${relative}.`);
+        fileCount++;
+      }
+    }
+  }
+  await visit();
+  assert.equal(files.size + links.size, 0, `Missing macOS bundle entries: ${[...files, ...links.keys()].join(", ")}.`);
+
+  await Promise.all(requiredBinaries.map(async relative => {
+    const binary = await open(join(application, relative), "r");
+    try {
+      const header = Buffer.alloc(8);
+      const { bytesRead } = await binary.read(header, 0, header.length, 0);
+      assert.ok(bytesRead === header.length && header.readUInt32LE(0) === 0xfeedfacf && header.readUInt32LE(4) === machCpu[arch],
+        `Invalid macOS ${arch} executable: ${relative}.`);
+      if (process.platform !== "win32") {
+        assert.ok((await binary.stat()).mode & 0o111, `Missing executable permissions: ${relative}.`);
+      }
+    } finally {
+      await binary.close();
+    }
+  }));
+  return { files: fileCount, symlinks: linkCount, binaries: requiredBinaries.length };
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { extractFile } from "@electron/asar";
-import { inspectAppArchive, inspectPortablePayload } from "./package-payload.mjs";
+import { inspectAppArchive, inspectMacPayload, inspectPortablePayload } from "./package-payload.mjs";
 
 const name = "Tomverse Desktop";
 const packageName = "tomverse-desktop";
@@ -21,6 +21,7 @@ const bundle = join(out, `${name}-${platform}`);
 const application = join(bundle, `${name}.app`);
 const archive = process.platform === "darwin" ? join(application, "Contents", "Resources", "app.asar")
   : join(bundle, "resources", "app.asar");
+if (process.platform === "darwin") await inspectMacPayload(application, name, process.arch);
 const { manifest } = inspectAppArchive(archive);
 if (!/^\d+\.\d+\.\d+$/.test(manifest.version)) {
   throw new Error("Build the matching Tomverse Desktop bundle before packaging an installer.");
