@@ -46,6 +46,8 @@ const EXEMPT_MUTATION_PATHS = [
   "/api/auth/mobile/exchange",
   "/api/auth/mobile/refresh",
   "/api/auth/mobile/logout",
+  // Desktop exchanges a single-use browser grant and its S256 proof without a cookie identity.
+  "/api/auth/desktop/exchange",
   // App-owned email proof; default-off, no ambient session, existing OTP limits.
   "/api/auth/mobile/email",
   // External inference API (docs/policy/external-api.md). Called by coding

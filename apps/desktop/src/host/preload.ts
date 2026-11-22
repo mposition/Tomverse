@@ -26,5 +26,7 @@ if (trustedWindow) {
     openWeb: (destination: Parameters<DesktopApi["openWeb"]>[0]) => ipcRenderer.invoke("desktop:web", destination),
     checkUpdate: () => ipcRenderer.invoke("desktop:check-update"),
     installUpdate: () => ipcRenderer.invoke("desktop:install-update"),
+    signIn: () => ipcRenderer.invoke("desktop:sign-in"),
+    cancelSignIn: () => ipcRenderer.invoke("desktop:cancel-sign-in"),
   } satisfies Omit<DesktopApi, "approval" | "decide">);
 }

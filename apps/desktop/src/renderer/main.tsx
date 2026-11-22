@@ -120,6 +120,7 @@ function Desktop() {
   const models = snapshot?.models ?? [];
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
   const update = snapshot?.update;
+  const account = snapshot?.account;
 
   async function act(action: () => Promise<unknown>) {
     setNotice("");
@@ -270,6 +271,19 @@ function Desktop() {
         </div>
       </> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
+          <h2>Tomverse account</h2>
+          {account?.stage === "connected" ? <p role="status">Connected as {account.label}</p>
+            : account?.stage === "waiting" ? <>
+              <p role="status">Continue sign-in in your browser.</p>
+              <button className="soft" type="button" onClick={() => void act(() => window.desktop.cancelSignIn())}>Cancel sign-in</button>
+            </> : <>
+              {account?.stage === "failed" && <p role="alert">Sign-in could not finish. Try again.</p>}
+              {account?.stage === "expired" && <p role="status">Your Desktop session expired.</p>}
+              {account?.stage === "unavailable" ? <p>Desktop sign-in is unavailable in this build.</p>
+                : <button className="soft" type="button" disabled={!account} onClick={() => void act(() => window.desktop.signIn())}>
+                  <ExternalLink size={16} /> Sign in with your browser
+                </button>}
+            </>}
           <h2>Desktop updates</h2><p>Tomverse Desktop {snapshot?.version}</p>
           <p role="status">{update?.detail ?? (update?.stage === "ready" ? "An update is ready to install." : update?.stage === "downloading" ? "Downloading update…" : update?.stage === "checking" ? "Checking for updates…" : "")}</p>
           {update?.stage === "ready"

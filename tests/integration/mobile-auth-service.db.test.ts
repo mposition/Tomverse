@@ -111,6 +111,67 @@ test("an exchange creates a device, a family and exactly one live rotation", asy
   assert.equal(verdict.ok, true);
 });
 
+test("Desktop exchanges only the bound browser grant and keeps its credentials out of mobile routes", async () => {
+  const { issueMobileLoginGrant, pkceChallengeFor, consumeMobileLoginGrant } = await import("@/lib/mobileLoginGrant");
+  const exchange = await import("@/app/api/auth/desktop/exchange/route");
+  const desktopSession = await import("@/app/api/auth/desktop/session/route");
+  const { rotateMobileSession, logoutMobileSession, revokeMobileDevice } = await service();
+  const { verifyMobileAccessTokenString } = await accessToken();
+  const user = await createUser();
+  const codeVerifier = randomBytes(32).toString("base64url");
+  const codeChallenge = pkceChallengeFor(codeVerifier);
+  const state = randomBytes(32).toString("base64url");
+  const redirectUri = "http://127.0.0.1:52134/desktop-login/callback";
+  const desktop = { state, redirectUri };
+  const { grant } = await issueMobileLoginGrant({ userId: user.id, codeChallenge, desktop });
+  const expired = await issueMobileLoginGrant({ userId: user.id, codeChallenge, desktop, now: new Date(Date.now() - 61_000) });
+  const phone = await issueMobileLoginGrant({ userId: user.id, codeChallenge });
+  const body = { clientId: "tomverse-desktop", state, redirectUri, codeVerifier, grant };
+  const send = (overrides: Record<string, string> = {}, origin?: string) => exchange.POST(new Request(
+    "https://tomverse.test/api/auth/desktop/exchange", {
+      method: "POST", headers: { "Content-Type": "application/json", ...(origin ? { origin } : {}) },
+      body: JSON.stringify({ ...body, ...overrides }),
+    },
+  ));
+  const session = (token: string) => desktopSession.GET(new Request("https://tomverse.test/api/auth/desktop/session", {
+    headers: { Authorization: `Bearer ${token}` },
+  }));
+  const previous = process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
+  try {
+    delete process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
+    assert.equal((await send()).status, 503);
+    process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
+    assert.equal((await send({}, "https://tomverse.test")).status, 403);
+    assert.equal((await send({ clientId: "other-client" })).status, 400);
+    assert.equal((await send({ redirectUri: "https://example.test" })).status, 400);
+    assert.equal((await send({ redirectUri: redirectUri.replace("52134", "52135") })).status, 401);
+    assert.equal((await send({ state: randomBytes(32).toString("base64url") })).status, 401);
+    assert.equal((await send({ codeVerifier: randomBytes(32).toString("base64url") })).status, 401);
+    assert.equal((await send({ grant: expired.grant })).status, 401);
+    assert.equal((await send({ grant: phone.grant })).status, 401);
+    assert.equal((await consumeMobileLoginGrant({ grant, codeVerifier })).ok, false);
+    const exchanges = await Promise.all([send(), send()]);
+    assert.deepEqual(exchanges.map((response) => response.status).sort(), [200, 401]);
+    const { accessToken: access, refreshToken, deviceId } = await exchanges.find((response) => response.ok)!.json();
+    assert.equal((await send()).status, 401);
+    assert.equal(verifyMobileAccessTokenString(access).ok, false);
+    assert.equal(verifyMobileAccessTokenString(access, { client: "desktop" }).ok, true);
+    assert.equal((await session((await issue(user.id)).accessToken)).status, 401);
+    const account = await session(access);
+    assert.equal(account.status, 200);
+    assert.deepEqual((await account.json()).account, { id: user.id, name: user.name, email: user.email });
+    assert.equal((await rotateMobileSession({ request: request(), refreshToken })).ok, false);
+    await logoutMobileSession({ request: request(), refreshToken });
+    assert.equal((await session(access)).status, 200);
+    assert.equal((await prisma.mobileDevice.findUniqueOrThrow({ where: { id: deviceId } })).platform, "desktop");
+    await revokeMobileDevice({ userId: user.id, deviceId });
+    assert.equal((await session(access)).status, 401);
+  } finally {
+    if (previous === undefined) delete process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
+    else process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = previous;
+  }
+});
+
 test("a refresh consumes its token, mints a successor, and links the chain", async () => {
   const { rotateMobileSession } = await service();
   const user = await createUser();

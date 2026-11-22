@@ -48,6 +48,8 @@ export type UpdateState = {
   detail?: string;
 };
 export type TaskSummary = { id: string; title: string; status: string };
+export type AccountState = { stage: "unavailable" | "idle" | "waiting" | "failed" | "expired" }
+  | { stage: "connected"; label: string };
 
 export type Snapshot = {
   root: string | null;
@@ -60,6 +62,7 @@ export type Snapshot = {
   localFixture: boolean;
   version: string;
   update: UpdateState;
+  account: AccountState;
 };
 
 export type ApprovalRequest = {
@@ -86,6 +89,8 @@ export type DesktopApi = {
   openWeb(destination: WebDestination): Promise<void>;
   checkUpdate(): Promise<void>;
   installUpdate(): Promise<void>;
+  signIn(): Promise<void>;
+  cancelSignIn(): Promise<void>;
   approval(): Promise<ApprovalRequest | null>;
   decide(input: Decision): Promise<boolean>;
 };

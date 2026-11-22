@@ -124,7 +124,7 @@ export const issueMobileSession = async (input: {
   request: Request;
   userId: string;
   deviceLabel: string;
-  platform: MobileDevicePlatform;
+  platform: MobileDevicePlatform | "desktop";
   appVersion?: string | null;
   now?: Date;
 }): Promise<{ ok: true; tokens: MobileSessionTokens }> => {
@@ -184,6 +184,7 @@ export const issueMobileSession = async (input: {
     userId: input.userId,
     deviceId,
     familyId,
+    client: input.platform === "desktop" ? "desktop" : undefined,
     now,
   });
 
@@ -210,6 +211,7 @@ type LoadedRotation = {
     absoluteExpiresAtMs: number;
     revokedAtMs: number | null;
     deviceRevokedAtMs: number | null;
+    devicePlatform: string;
     accountStatus: string;
     reviewUser: { id: string; email: string | null; plan: string; subscriptionStatus: string | null; periodEndMs: number | null };
   } | null;
@@ -235,7 +237,7 @@ const loadRotation = async (recordId: string): Promise<LoadedRotation | null> =>
           lastRotatedAt: true,
           absoluteExpiresAt: true,
           revokedAt: true,
-          device: { select: { revokedAt: true } },
+          device: { select: { revokedAt: true, platform: true } },
           user: { select: { accountStatus: true, email: true, plan: true, subscriptionStatus: true, subscriptionCurrentPeriodEnd: true } },
         },
       },
@@ -263,6 +265,7 @@ const loadRotation = async (recordId: string): Promise<LoadedRotation | null> =>
           absoluteExpiresAtMs: row.family.absoluteExpiresAt.getTime(),
           revokedAtMs: row.family.revokedAt?.getTime() ?? null,
           deviceRevokedAtMs: row.family.device.revokedAt?.getTime() ?? null,
+          devicePlatform: row.family.device.platform,
           accountStatus: row.family.user.accountStatus,
           reviewUser: { id: row.family.userId, email: row.family.user.email, plan: row.family.user.plan,
             subscriptionStatus: row.family.user.subscriptionStatus, periodEndMs: row.family.user.subscriptionCurrentPeriodEnd?.getTime() ?? null },
@@ -346,6 +349,7 @@ export const rotateMobileSession = async (input: {
   }
 
   const loaded = await loadRotation(presented.recordId);
+  if (loaded?.family?.devicePlatform === "desktop") return refuse("client_mismatch");
   const decision = decideMobileRefresh({
     record: loaded?.record ?? null,
     // A thunk, called by the decision at step 2 -- before any state is judged.
@@ -552,6 +556,7 @@ export const logoutMobileSession = async (input: {
   if (!presented) return;
 
   const loaded = await loadRotation(presented.recordId);
+  if (loaded?.family?.devicePlatform === "desktop") return;
   const decision = decideMobileRefresh({
     record: loaded?.record ?? null,
     secretMatches: (row) =>

@@ -11,6 +11,7 @@ import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus
 import type { WorkerCommand, WorkerEvent } from "./messages";
 import { configureUpdates } from "./updates";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
+import { signInThroughBrowser, type BrowserSession } from "./browser-login";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 
 const origin = "tomverse://desktop";
@@ -26,6 +27,7 @@ const unsafeSwitches = [
 ];
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", image: IMAGE_WORKSPACE_WEB_PATH } as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
+declare const DESKTOP_AUTH_ALLOWED: boolean;
 const assetTypes: Record<string, string> = { ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const fixtureSchema = z.object({
   root: z.string().min(1), profile: z.string().min(1),
@@ -62,9 +64,13 @@ let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
 let historyCursor: string | null = null;
+let loginAttempt: AbortController | null = null;
+let browserSession: BrowserSession | null = null;
+let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
 const state: Snapshot = {
   root: null, project: null, models: [], task: null, history: [], moreHistory: false, busy: false,
   localFixture: fixture !== null, version: app.getVersion(), update: { stage: "unavailable" },
+  account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
 };
 const updates = () => configureUpdates(() => state.busy || closing, (update) => { state.update = update; broadcast(); });
 
@@ -328,6 +334,31 @@ async function exportDiagnostics() {
   return true;
 }
 
+async function signIn() {
+  if (!DESKTOP_AUTH_ALLOWED || loginAttempt || browserSession || closing) return;
+  const attempt = new AbortController();
+  loginAttempt = attempt;
+  state.account = { stage: "waiting" };
+  broadcast();
+  try {
+    const result = await signInThroughBrowser({ openExternal: (url) => shell.openExternal(url),
+      version: app.getVersion(), signal: attempt.signal });
+    attempt.signal.throwIfAborted();
+    browserSession = result;
+    state.account = { stage: "connected", label: result.account.email ?? result.account.name ?? "Tomverse account" };
+    sessionExpiry = setTimeout(() => {
+      browserSession = null;
+      state.account = { stage: "expired" };
+      broadcast();
+    }, result.tokens.expiresIn * 1_000);
+  } catch {
+    state.account = { stage: attempt.signal.aborted ? "idle" : "failed" };
+  } finally {
+    loginAttempt = null;
+    broadcast();
+  }
+}
+
 function registerIpc() {
   const update = updates();
   const main = (name: string, action: (input: unknown) => unknown) => ipcMain.handle(name, (event, input: unknown) => {
@@ -360,6 +391,8 @@ function registerIpc() {
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));
   main("desktop:check-update", update.check);
   main("desktop:install-update", update.install);
+  main("desktop:sign-in", signIn);
+  main("desktop:cancel-sign-in", () => loginAttempt?.abort());
   ipcMain.handle("approval:read", (event) => {
     trusted(event, approvalWindow, approvalUrl);
     return pending;
@@ -426,6 +459,9 @@ else {
     }
   });
   app.on("will-quit", () => {
+    loginAttempt?.abort();
+    browserSession = null;
+    clearTimeout(sessionExpiry);
     clearTimeout(quitTimer);
     const child = worker;
     worker = null;

@@ -21,6 +21,7 @@ await build({
   define: {
     DESKTOP_UPDATE_ORIGIN: JSON.stringify(updateOrigin),
     DESKTOP_FIXTURE_ALLOWED: String(!process.argv.includes("--packaged")),
+    DESKTOP_AUTH_ALLOWED: String(process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true"),
   },
   minifySyntax: process.argv.includes("--packaged"),
 });
