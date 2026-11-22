@@ -52,6 +52,7 @@ export async function inspectPortablePayload(bundle, platform) {
   assert.equal(expected.size + directories.size, 0, `Missing portable bundle entries: ${[...expected, ...directories].join(", ")}.`);
 
   const resources = new Set(["app.asar", "THIRD_PARTY_NOTICES.txt"]);
+  if (platform === "win32") resources.add("tomverse-icon.ico");
   for (const entry of await readdir(join(bundle, "resources"), { withFileTypes: true })) {
     assert.ok(entry.isFile() && resources.delete(entry.name), `Unexpected portable bundle entry resources/${entry.name}.`);
     files.push(join("resources", entry.name));

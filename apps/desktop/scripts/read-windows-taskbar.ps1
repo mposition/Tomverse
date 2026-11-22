@@ -104,5 +104,9 @@ if ($ReferenceIcon) {
     $expected = @(Read-IconImages (Resolve-Path -LiteralPath $ReferenceIcon).Path)
     $actual = @(Read-IconImages ($details.icon -replace ',0$', ''))
     $details.iconMatches = ($expected[0] -ceq $actual[0]) -and ($expected[1] -ceq $actual[1])
+    if ($PSCmdlet.ParameterSetName -eq "Process") {
+        $executable = @(Read-IconImages (Get-Process -Id $ProcessId).Path)
+        $details.executableIconMatches = ($expected[0] -ceq $executable[0]) -and ($expected[1] -ceq $executable[1])
+    }
 }
 $details | ConvertTo-Json -Compress

@@ -41,6 +41,7 @@ try {
     await readFile("dist/renderer/renderer-notices.md", "utf8"),
   ].join("\n\n"));
   const targetIcon = join(stage, "tomverse-icon.icns");
+  const windowsIcon = resolve("dist/host/tomverse-icon.ico");
   if (platform === "darwin") {
     const image = await readFile("../../public/pwa/icon-512.png");
     const header = Buffer.alloc(16);
@@ -57,12 +58,12 @@ try {
     appBundleId: "app.tomverse.desktop", executableName: "Tomverse Desktop",
     electronVersion,
     download: { checksums },
-    icon: platform === "win32" ? resolve("../../app/favicon.ico") : platform === "darwin" ? targetIcon : undefined,
+    icon: platform === "win32" ? windowsIcon : platform === "darwin" ? targetIcon : undefined,
     win32metadata: { CompanyName: "Tomverse", ProductName: "Tomverse Desktop" },
     osxSign: platform === "darwin" && process.platform === "darwin"
       ? { identity: "-", identityValidation: false, preAutoEntitlements: false, continueOnError: false }
       : undefined,
-    extraResource: [notices],
+    extraResource: platform === "win32" ? [notices, windowsIcon] : [notices],
     afterExtract: [async ({ buildPath, platform: target }) => {
       const executable = target === "darwin" ? "Electron.app" : target === "win32" ? "electron.exe" : "electron";
       if (target === "darwin") {

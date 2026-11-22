@@ -44,6 +44,10 @@ assert.match(notices, /^## lucide-react - .+\(ISC\)$/m);
 assert.ok(extractFile(archive, normalize("dist/host/runner-process.cjs")).includes("Tomverse Code"));
 const icon = extractFile(archive, join("dist", "host", "tomverse-icon.png"));
 assert.deepEqual(icon, await readFile("../../public/tomverse-logo.png"));
+const windowsIcon = join(dirname(archive), "tomverse-icon.ico");
+if (platform === "win32") {
+  assert.deepEqual(await readFile(windowsIcon), await readFile("../../app/favicon.ico"));
+}
 assert.match(extractFile(archive, join("dist", "renderer", "index.html")).toString("utf8"), /<title>Tomverse Desktop<\/title>/);
 
 async function verifyWindows() {
@@ -105,8 +109,9 @@ async function verifyWindows() {
     assert.equal(taskbar.appId, "app.tomverse.desktop");
     assert.equal(taskbar.name, name);
     assert.equal(taskbar.command, `"${binary}"`);
-    assert.equal(taskbar.icon.replace(/,0$/, ""), binary);
+    assert.equal(taskbar.icon.replace(/,0$/, ""), windowsIcon);
     assert.equal(taskbar.iconMatches, true, "Both Windows shell icon sizes must match the Tomverse icon.");
+    assert.equal(taskbar.executableIconMatches, true, "The Windows executable must also embed the Tomverse icon.");
     const runtime = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
       `(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Where-Object { $_.CommandLine -match 'utility-sub-type=node\\.mojom\\.NodeService' }).Name`],
     { timeout: 8_000 });

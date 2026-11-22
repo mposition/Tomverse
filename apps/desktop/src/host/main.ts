@@ -361,7 +361,7 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
     const executable = `"${process.execPath}"`;
     window.setAppDetails({
       appId: windowsTaskbarId,
-      appIconPath: app.isPackaged ? process.execPath : join(__dirname, "tomverse-icon.ico"),
+      appIconPath: join(app.isPackaged ? process.resourcesPath : __dirname, "tomverse-icon.ico"),
       relaunchCommand: app.isPackaged ? executable : `${executable} "${app.getAppPath()}"`,
       relaunchDisplayName: desktopName,
     });
