@@ -30,6 +30,7 @@ const host = await build({
     DESKTOP_AUTH_ALLOWED: String(process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true"),
     DESKTOP_AUTH_FIXTURE_ORIGIN: JSON.stringify(testAuthOrigin),
     DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: String(!packaged && process.env.TOMVERSE_DESKTOP_CLI_AUTH_FIXTURE === "true"),
+    DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED: String(!packaged && process.env.TOMVERSE_DESKTOP_CLI_PROTOCOL_FIXTURE === "true"),
   },
   minifySyntax: packaged,
   metafile: packaged,

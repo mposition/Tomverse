@@ -115,6 +115,9 @@ pre, code { font-family: var(--font-code); }
 .provider-cli-result { min-height: 28px; margin-top: 26px; overflow-wrap: anywhere; }
 .provider-cli-account { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin: 10px 0 20px; }
 .provider-cli-account dd { margin: 0; color: var(--muted); }
+.provider-cli-models { margin-top: 12px; }
+.provider-cli-models ul { display: grid; gap: 8px; padding-inline-start: 20px; }
+.provider-cli-models small { display: block; color: var(--muted); }
 .chat-content { width: min(100%, 896px); padding-top: 68px; }
 .chat-composer-slot { width: min(100%, 896px); padding-bottom: clamp(14px, 5vh, 52px); }
 .chat-composer { min-height: 154px; }

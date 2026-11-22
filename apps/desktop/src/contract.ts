@@ -8,7 +8,8 @@ import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contra
 import type { WorkspaceReference } from "../../tomverse-cli/src/runtime";
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
-import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProvider, type CodeExecutionMode, type tomverseApiExecution } from "./code-execution";
+import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
+  type CodeExecutionMode, type tomverseApiExecution } from "./code-execution";
 
 type DesktopDetail = keyof typeof desktopNativeCopy.en;
 
@@ -126,6 +127,7 @@ export type Snapshot = {
   codeExecutionPreference: CodeExecutionMode;
   cliPaths: CliPaths;
   cliAuthFixture: boolean;
+  cliProtocolFixture: boolean;
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];
@@ -154,6 +156,8 @@ export type DesktopApi = {
   removeCliPath(provider: CliProvider): Promise<void>;
   checkCliAccount(provider: CliProvider): Promise<CliAccount>;
   openCliAuthGuide(provider: CliProvider): Promise<void>;
+  checkCliProtocol(provider: CliProvider): Promise<CliProtocolCheck>;
+  cancelCliProtocolCheck(): Promise<void>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   chooseRoot(): Promise<boolean>;
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;

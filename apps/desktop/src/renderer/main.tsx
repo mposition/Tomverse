@@ -606,7 +606,7 @@ function Desktop() {
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
         {surface === "settings" ? cliSettings && snapshot
           ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} provider={cliSettings === "list" ? undefined : cliSettings}
-            goTo={setCliSettings} authFixture={snapshot.cliAuthFixture} />
+            goTo={setCliSettings} authFixture={snapshot.cliAuthFixture} protocolFixture={snapshot.cliProtocolFixture} />
           : <section className="settings">
           <section className="execution-settings">
             <h2>{executionCopy.heading}</h2>

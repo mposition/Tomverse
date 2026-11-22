@@ -11,11 +11,12 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { cliFilePath, cliPathInput, cliProvider, cliProviders, codeExecutionMode, codeRouteFor, tomverseApiExecution,
-  type CliPaths, type CliProvider, type CodeExecutionMode } from "../code-execution";
+import { cliFilePath, cliPathInput, cliProvider, cliProviders, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
+  type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath } from "./provider-cli-path";
 import { probeIsolatedClaudeAccount, unknownCliAccount } from "./claude-account";
+import { probeIsolatedCliProtocol } from "./cli-protocol";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
@@ -82,6 +83,7 @@ declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
 declare const DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: boolean;
+declare const DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED: boolean;
 const assetTypes: Record<string, string> = { ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const fixtureSchema = z.object({
   root: z.string().min(1), profile: z.string().min(1),
@@ -132,7 +134,7 @@ let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
 let configuringCli = false;
-let cliAccountProbe: AbortController | undefined;
+let cliInspection: { kind: "account" | "protocol"; controller: AbortController } | undefined;
 let projectRoot: ProjectRoot | null = null;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
@@ -159,6 +161,7 @@ const state: Snapshot = {
   codeExecutionPreference: "tomverse_api",
   cliPaths: {},
   cliAuthFixture: !app.isPackaged && DESKTOP_CLI_AUTH_FIXTURE_ALLOWED,
+  cliProtocolFixture: !app.isPackaged && DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
@@ -320,26 +323,38 @@ function removeCliPath(provider: CliProvider) {
   writeCliPaths(paths);
 }
 
-async function checkCliAccount(provider: CliProvider) {
-  if (app.isPackaged || provider !== "anthropic" || configuringCli || closing) return unknownCliAccount;
+async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "protocol", blocked: (status: "unavailable" | "cancelled") => T,
+    run: (executable: string, signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (app.isPackaged || configuringCli || closing) return blocked("unavailable");
   const saved = state.cliPaths[provider];
-  if (!saved || saved.status !== "pathVerified") return unknownCliAccount;
+  if (!saved || saved.status !== "pathVerified") return blocked("unavailable");
   const controller = new AbortController();
-  cliAccountProbe = controller;
+  cliInspection = { kind, controller };
   configuringCli = true;
   try {
     const inspection = await inspectCliPath(provider, saved.path);
-    if (controller.signal.aborted || closing) return unknownCliAccount;
+    if (controller.signal.aborted || closing) return blocked("cancelled");
     if (inspection.status !== "pathVerified" || inspection.version !== saved.version) {
       state.cliPaths = { ...state.cliPaths, [provider]: { path: saved.path, status: "checkRequired" } };
       broadcast();
-      return unknownCliAccount;
+      return blocked("unavailable");
     }
-    return await probeIsolatedClaudeAccount(inspection.executable, controller.signal);
+    return await run(inspection.executable, controller.signal);
   } finally {
     configuringCli = false;
-    cliAccountProbe = undefined;
+    cliInspection = undefined;
   }
+}
+
+async function checkCliAccount(provider: CliProvider) {
+  if (provider !== "anthropic") return unknownCliAccount;
+  return checkVerifiedCli(provider, "account", () => unknownCliAccount, probeIsolatedClaudeAccount);
+}
+
+async function checkCliProtocol(provider: CliProvider): Promise<CliProtocolCheck> {
+  if (!isCliProtocolProvider(provider)) return { status: "unavailable" };
+  return checkVerifiedCli(provider, "protocol", (status): CliProtocolCheck => ({ status }),
+    (executable, signal) => probeIsolatedCliProtocol(provider, executable, app.getVersion(), signal));
 }
 
 async function openCliAuthGuide(provider: CliProvider) {
@@ -1562,6 +1577,9 @@ function registerIpc() {
   main("desktop:remove-cli-path", (value) => removeCliPath(cliProvider.parse(value)));
   const readCliAccount = DESKTOP_CLI_AUTH_FIXTURE_ALLOWED ? checkCliAccount : () => unknownCliAccount;
   main("desktop:check-cli-account", (value) => readCliAccount(cliProvider.parse(value)));
+  const readCliProtocol = DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED ? checkCliProtocol : () => ({ status: "unavailable" });
+  main("desktop:check-cli-protocol", (value) => readCliProtocol(cliProvider.parse(value)));
+  main("desktop:cancel-cli-protocol", () => { if (cliInspection?.kind === "protocol") cliInspection.controller.abort(); });
   main("desktop:open-cli-auth-guide", (value) => openCliAuthGuide(cliProvider.parse(value)));
   main("desktop:choose-root", chooseRoot);
   main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));
@@ -1812,7 +1830,7 @@ else {
     }
   });
   app.on("will-quit", () => {
-    cliAccountProbe?.abort();
+    cliInspection?.controller.abort();
     loginAttempt?.abort();
     linkAttempt?.abort();
     renewal?.controller.abort();
@@ -1853,6 +1871,7 @@ else {
     loadCliPaths();
     loadCodeNotifications();
     powerMonitor.on("suspend", () => {
+      cliInspection?.controller.abort();
       suspended = true;
       stop();
     });

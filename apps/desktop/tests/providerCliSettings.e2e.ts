@@ -44,6 +44,8 @@ test("Development CLIs check typed and selected paths and persist the requested 
     await expect(page.getByText("Unknown", { exact: true })).toBeVisible();
     assert.deepEqual(await page.evaluate(() => window.desktop.checkCliAccount("openai")),
       { status: "accountUnknown", billingSource: "unknown" });
+    assert.deepEqual(await page.evaluate(() => window.desktop.checkCliProtocol("openai")), { status: "unavailable" });
+    await expect(page.getByRole("button", { name: "Check local protocol" })).toHaveCount(0);
     await app.evaluate(({ shell }) => {
       const check = globalThis as typeof globalThis & { cliAuthGuide?: string };
       shell.openExternal = async (url) => { check.cliAuthGuide = url; };

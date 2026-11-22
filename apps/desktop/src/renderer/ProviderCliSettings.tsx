@@ -2,20 +2,24 @@ import { useState, type FormEvent } from "react";
 import type { Language } from "../../../../lib/language";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopCliAccountCopy } from "../../../../locales/desktopCliAccount";
-import { cliProviders, providerClis, type CliAccount, type CliPathCheck, type CliPaths, type CliProvider, type SavedCliPath } from "../code-execution";
+import { desktopCliProtocolCopy } from "../../../../locales/desktopCliProtocol";
+import { cliProviders, isCliProtocolProvider, providerClis, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck,
+  type CliProvider, type SavedCliPath } from "../code-execution";
 
 type Copy = (typeof desktopProviderCliCopy)[Language];
 
-export function ProviderCliSettings({ language, paths, provider, goTo, authFixture }: {
+export function ProviderCliSettings({ language, paths, provider, goTo, authFixture, protocolFixture }: {
   language: Language;
   paths: CliPaths;
   provider?: CliProvider;
   goTo: (next: "list" | CliProvider) => void;
   authFixture: boolean;
+  protocolFixture: boolean;
 }) {
   const copy = desktopProviderCliCopy[language];
   if (provider) return <CliConnection key={provider} provider={provider} saved={paths[provider]} copy={copy}
-    accountCopy={desktopCliAccountCopy[language]} authFixture={authFixture} onBack={() => goTo("list")} />;
+    accountCopy={desktopCliAccountCopy[language]} protocolCopy={desktopCliProtocolCopy[language]}
+    authFixture={authFixture} protocolFixture={protocolFixture} onBack={() => goTo("list")} />;
   return <section className="settings provider-cli-settings">
     <h2>{copy.heading}</h2>
     <p>{copy.intro}</p>
@@ -34,21 +38,31 @@ export function ProviderCliSettings({ language, paths, provider, goTo, authFixtu
   </section>;
 }
 
-function CliConnection({ provider, saved, copy, accountCopy, authFixture, onBack }: {
+function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authFixture, protocolFixture, onBack }: {
   provider: CliProvider;
   saved?: SavedCliPath;
   copy: Copy;
   accountCopy: (typeof desktopCliAccountCopy)[Language];
+  protocolCopy: (typeof desktopCliProtocolCopy)[Language];
   authFixture: boolean;
+  protocolFixture: boolean;
   onBack: () => void;
 }) {
   const [path, setPath] = useState(saved?.path ?? "");
-  const [pending, setPending] = useState<"browse" | "save" | "remove" | "account" | "guide" | null>(null);
+  const [pending, setPending] = useState<"browse" | "save" | "remove" | "account" | "guide" | "protocol" | null>(null);
   const [feedback, setFeedback] = useState<CliPathCheck | null>(null);
   const [account, setAccount] = useState<CliAccount | null>(null);
+  const [protocol, setProtocol] = useState<CliProtocolCheck | null>(null);
   const busy = pending !== null;
   const result = feedback ?? (saved?.path === path ? saved : undefined);
   const fixtureAvailable = authFixture && provider === "anthropic";
+  const protocolAvailable = protocolFixture && isCliProtocolProvider(provider);
+  const verifiedPath = saved?.status === "pathVerified" && saved.path === path;
+
+  function resetChecks() {
+    setAccount(null);
+    setProtocol(null);
+  }
 
   async function act(operation: NonNullable<typeof pending>, action: () => Promise<void>) {
     setPending(operation);
@@ -60,7 +74,7 @@ function CliConnection({ provider, saved, copy, accountCopy, authFixture, onBack
   function check(event: FormEvent) {
     event.preventDefault();
     if (busy || !path.trim()) return;
-    setAccount(null);
+    resetChecks();
     void act("save", async () => {
       const selected = path.trim();
       const result = await window.desktop.saveCliPath({ provider, path: selected });
@@ -77,7 +91,7 @@ function CliConnection({ provider, saved, copy, accountCopy, authFixture, onBack
       <input id="provider-cli-path" aria-describedby="provider-cli-result" value={path} maxLength={4096} disabled={busy} spellCheck={false} onChange={(event) => {
         setPath(event.currentTarget.value);
         setFeedback(null);
-        setAccount(null);
+        resetChecks();
       }} />
       <div className="provider-cli-actions">
         <button className="soft" type="button" disabled={busy} onClick={() => void act("browse", async () => {
@@ -85,14 +99,14 @@ function CliConnection({ provider, saved, copy, accountCopy, authFixture, onBack
           if (chosen === null) return;
           setPath(chosen);
           setFeedback(null);
-          setAccount(null);
+          resetChecks();
         })}>{copy.browse}</button>
         <button className="primary" type="submit" disabled={busy || !path.trim()}>{pending === "save" ? copy.checking : copy.check}</button>
         {saved && <button className="soft" type="button" disabled={busy} onClick={() => void act("remove", async () => {
           await window.desktop.removeCliPath(provider);
           setPath("");
           setFeedback(null);
-          setAccount(null);
+          resetChecks();
         })}>{copy.remove}</button>}
       </div>
       <div className="provider-cli-result" id="provider-cli-result" role="status">
@@ -110,13 +124,32 @@ function CliConnection({ provider, saved, copy, accountCopy, authFixture, onBack
     <div className="provider-cli-actions">
       {(provider === "openai" || provider === "anthropic") && <button className="soft" type="button" disabled={busy}
         onClick={() => void act("guide", () => window.desktop.openCliAuthGuide(provider))}>{accountCopy.guide}</button>}
-      {fixtureAvailable && <button className="soft" type="button" disabled={busy || saved?.status !== "pathVerified" || saved.path !== path}
+      {fixtureAvailable && <button className="soft" type="button" disabled={busy || !verifiedPath}
         onClick={() => void act("account", async () => {
           setAccount(null);
           setFeedback(null);
           setAccount(await window.desktop.checkCliAccount(provider));
         })}>{pending === "account" ? copy.checking : accountCopy.check}</button>}
+      {protocolAvailable && <button className="soft" type="button" disabled={busy || !verifiedPath}
+        onClick={() => void act("protocol", async () => {
+          setProtocol(null);
+          setFeedback(null);
+          setProtocol(await window.desktop.checkCliProtocol(provider));
+        })}>{pending === "protocol" ? copy.checking : protocolCopy.check}</button>}
+      {pending === "protocol" && <button className="soft" type="button" onClick={() => {
+        void window.desktop.cancelCliProtocolCheck().catch(() => setFeedback({ status: "checkFailed" }));
+      }}>{protocolCopy.cancel}</button>}
       <button className="soft" type="button" disabled={busy} onClick={onBack}>{copy.heading}</button>
     </div>
+    {protocol && <div className="provider-cli-result">
+      <span role="status">{protocolCopy[protocol.status]}</span>
+      {protocol.status === "verified" && <details className="provider-cli-models">
+        <summary>{protocolCopy.catalog} ({protocol.models.length}{protocol.catalogComplete ? "" : "+"})</summary>
+        <p>{protocolCopy.access}</p>
+        <ul>{protocol.models.map((model) => <li key={model.id}>
+          {model.name}{model.efforts.length > 0 && <small>{model.efforts.join(", ")}</small>}
+        </li>)}</ul>
+      </details>}
+    </div>}
   </section>;
 }

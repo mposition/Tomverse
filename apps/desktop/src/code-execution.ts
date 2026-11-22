@@ -37,6 +37,13 @@ export type CliAccount =
   | { status: "signedIn"; billingSource: CliBillingSource }
   | { status: "signInRequired" | "signInExpired" | "accountUnknown"; billingSource: "unknown" };
 
+export type CliProtocolProvider = Extract<CliProvider, "openai" | "anthropic">;
+export const isCliProtocolProvider = (provider: CliProvider): provider is CliProtocolProvider => provider === "openai" || provider === "anthropic";
+export type CliProtocolModel = { id: string; name: string; efforts: string[] };
+export type CliProtocolCheck =
+  | { status: "verified"; protocol: "codex_app_server" | "claude_control"; models: CliProtocolModel[]; catalogComplete: boolean }
+  | { status: "unavailable" | "failed" | "cancelled" };
+
 export const codeProviders = {
   ...providerClis,
   cohere: null,
