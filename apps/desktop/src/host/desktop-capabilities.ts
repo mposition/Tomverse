@@ -4,6 +4,9 @@ import { DESKTOP_APP_ORIGIN, DESKTOP_CHAT_CAPABILITIES } from "../../../../lib/d
 
 const capabilities = z.object({
   autoSelection: z.object({ offered: z.boolean() }),
+  desktopWrite: z.boolean().optional(),
+  desktopImport: z.boolean().optional(),
+  desktopStarters: z.array(z.object({ id: z.string(), label: z.string(), outcome: z.string(), seed: z.string() })).max(6).optional(),
 });
 
 export async function readDesktopCapabilities(accessToken: string, signal: AbortSignal, origin = DESKTOP_LIVE_ORIGIN) {
@@ -16,5 +19,6 @@ export async function readDesktopCapabilities(accessToken: string, signal: Abort
     return null;
   }
   const data = capabilities.parse(await response.json());
-  return { autoSelection: data.autoSelection.offered };
+  return { autoSelection: data.autoSelection.offered, chatWrite: data.desktopWrite === true,
+    chatImport: data.desktopImport === true, chatStarters: data.desktopStarters ?? [] };
 }

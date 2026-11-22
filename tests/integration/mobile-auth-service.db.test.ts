@@ -231,14 +231,18 @@ test("Desktop reads its own resources through the exact origin and route allowli
   const { issueMobileSession } = await service();
   const { resolveChatRouteSession } = await import("@/lib/chatRouteSession");
   const conversations = await import("@/app/api/conversations/[conversationId]/route");
+  const history = await import("@/app/api/conversations/route");
+  const search = await import("@/app/api/conversations/search/route");
+  const continuation = await import("@/app/api/conversations/[conversationId]/continuation/route");
+  const chatCreate = await import("@/app/api/products/chat/conversations/route");
   const artifacts = await import("@/app/api/artifacts/[artifactId]/route");
   const capabilities = await import("@/app/api/products/chat/capabilities/route");
   const keys = await import("@/app/api/user/api-keys/route");
   const user = await createUser();
   const other = await createUser();
-  const own = await prisma.conversation.create({ data: { userId: user.id, title: "Owned Desktop conversation", selectedModels: "[]" } });
-  const locked = await prisma.conversation.create({ data: { userId: user.id, title: "Locked Desktop conversation", selectedModels: "[]", password: "locked" } });
-  const foreign = await prisma.conversation.create({ data: { userId: other.id, title: "Other user's conversation", selectedModels: "[]" } });
+  const own = await prisma.conversation.create({ data: { userId: user.id, title: "Owned Desktop conversation", selectedModels: "[]", productKey: "chat" } });
+  const locked = await prisma.conversation.create({ data: { userId: user.id, title: "Locked Desktop conversation", selectedModels: "[]", productKey: "chat", password: "locked" } });
+  const foreign = await prisma.conversation.create({ data: { userId: other.id, title: "Other user's conversation", selectedModels: "[]", productKey: "chat" } });
   const makeArtifact = async (userId: string, conversationId: string) => {
     const message = await prisma.message.create({ data: { conversationId, role: "assistant", content: "Fixture" } });
     return prisma.messageArtifact.create({ data: { userId, conversationId, messageId: message.id,
@@ -246,18 +250,26 @@ test("Desktop reads its own resources through the exact origin and route allowli
   };
   const ownArtifact = await makeArtifact(user.id, locked.id);
   const foreignArtifact = await makeArtifact(other.id, foreign.id);
+  const phrase = "desktop-history-" + randomUUID();
+  await prisma.message.createMany({ data: [own, locked, foreign].map((row) => ({
+    conversationId: row.id, role: "user", content: phrase,
+  })) });
   const { tokens } = await issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
-  const read = (path: string, from = "tomverse://desktop", headers: Record<string, string> = {}, method = "GET") =>
+  const mobile = await issueMobileSession({ request: request(), userId: user.id, platform: "ios", deviceLabel: "iPhone" });
+  const read = (path: string, from = "tomverse://desktop", headers: Record<string, string> = {}, method = "GET", payload?: unknown) =>
     new Request(`https://tomverse.test${path}`, { method, headers: {
       Authorization: `Bearer ${tokens.accessToken}`, ...(from ? { Origin: from } : {}), ...headers,
-    } });
+      ...(payload ? { "Content-Type": "application/json" } : {}),
+    }, ...(payload ? { body: JSON.stringify(payload) } : {}) });
   const conversation = (id: string, from?: string, headers?: Record<string, string>) =>
     conversations.GET(read(`/api/conversations/${id}`, from, headers), { params: Promise.resolve({ conversationId: id }) });
   const artifact = (id: string) =>
     artifacts.GET(read(`/api/artifacts/${id}`), { params: Promise.resolve({ artifactId: id }) });
   const old = process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
+  const oldWrite = process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED;
   try {
     delete process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
+    delete process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED;
     assert.equal((await conversation(own.id)).status, 503);
     process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
     for (const origin of ["", "null", "*", "https://elsewhere.test", "tomverse://desktop.evil.test", "tomverse://desktop/", "tomverse://desktop:3000"]) {
@@ -266,12 +278,56 @@ test("Desktop reads its own resources through the exact origin and route allowli
     const authenticated = await conversation(own.id);
     assert.equal(authenticated.status, 200);
     assert.equal((await authenticated.json()).title, own.title);
+    const list = await history.GET(read("/api/conversations"));
+    assert.equal(list.status, 200);
+    const listIds = (await list.json() as Array<{ id: string }>).map((row) => row.id);
+    assert.deepEqual(listIds.sort(), [own.id, locked.id].sort());
+    const searchPath = "/api/conversations/search?q=" + encodeURIComponent(phrase);
+    const matches = await search.GET(read(searchPath));
+    assert.equal(matches.status, 200);
+    assert.deepEqual((await matches.json()).results.map((row: { conversationId: string }) => row.conversationId), [own.id]);
+    assert.equal((await search.GET(read(searchPath, "null"))).ok, false);
+    assert.equal((await history.GET(read("/api/conversations", undefined, { Authorization: `Bearer ${mobile.tokens.accessToken}` }))).status, 401);
     assert.equal((await conversation(foreign.id, undefined, { "x-tomverse-auth-subject": other.id })).status, 403);
     assert.equal((await conversation(own.id, undefined, { Cookie: "next-auth.session-token=ambient" })).status, 401);
     assert.equal((await conversation(locked.id, undefined, { "x-tomverse-conversation-unlocks": "unapproved" })).status, 401);
     assert.equal((await conversation(locked.id)).status, 423);
     assert.equal((await artifact(foreignArtifact.id)).status, 404);
     assert.equal((await artifact(ownArtifact.id)).status, 423);
+    const imported = await prisma.externalImport.create({
+      data: { userId: user.id, provider: "chatgpt", status: "completed", digestVersion: 1, parserVersion: "test" },
+    });
+    const source = await prisma.externalConversation.create({
+      data: {
+        userId: user.id, importId: imported.id, provider: "chatgpt", externalStableId: randomUUID(),
+        title: "Desktop imported original", conversationDigest: randomUUID(), digestVersion: 1,
+        messageCount: 1, contentBytes: BigInt(32), finalized: true,
+      },
+    });
+    const sourceMessage = await prisma.externalMessage.create({
+      data: {
+        userId: user.id, externalConversationId: source.id, externalStableId: randomUUID(), role: "user",
+        content: "Private imported Desktop evidence", contentDigest: randomUUID(), digestVersion: 1, ordinal: 0,
+      },
+    });
+    await prisma.conversationContinuationBridge.create({
+      data: {
+        userId: user.id, conversationId: own.id, externalConversationId: source.id, provider: "chatgpt",
+        sourceImportedAt: imported.createdAt, sourceConversationDigest: source.conversationDigest,
+        sourceDigestVersion: 1, sourceMessageCount: 1, seedFromOrdinal: 0, seedToOrdinal: 0,
+        seedMessageCount: 1, seedTruncatedMessageCount: 0, seedOmittedMessageCount: 0,
+        contextSeedVersion: "ext-seed-v1", idempotencyKey: randomUUID(),
+      },
+    });
+    const sourcePage = (id: string) => continuation.GET(read(`/api/conversations/${id}/continuation?offset=end`),
+      { params: Promise.resolve({ conversationId: id }) });
+    assert.equal((await sourcePage(foreign.id)).status, 404);
+    assert.equal((await sourcePage(locked.id)).status, 423);
+    const importedRead = await sourcePage(own.id);
+    assert.equal(importedRead.status, 200);
+    assert.equal((await importedRead.json()).source.messages[0].content, sourceMessage.content);
+    await prisma.externalConversation.update({ where: { id: source.id }, data: { password: "fixture-locked" } });
+    assert.deepEqual((await (await sourcePage(own.id)).json()).source, { status: "locked" });
     assert.equal((await resolveChatRouteSession(read(`/api/conversations/${own.id}`, undefined, {}, "PATCH"))).response?.status, 401);
     assert.equal((await resolveChatRouteSession(read(`/api/conversations/${own.id}/messages`))).response?.status, 401);
     assert.equal((await keys.GET(read("/api/user/api-keys"))).status, 401);
@@ -279,9 +335,32 @@ test("Desktop reads its own resources through the exact origin and route allowli
     const flags = await capabilities.GET(read("/api/products/chat/capabilities"));
     assert.equal(flags.status, 200);
     assert.equal(typeof (await flags.json()).autoSelection.offered, "boolean");
+    process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED = "true";
+    const review = await prisma.conversation.create({ data: { userId: user.id, title: "Review fixture", selectedModels: "[]", productKey: "review" } });
+    const rename = (id: string, payload: object, headers: Record<string, string> = {}) =>
+      conversations.PATCH(read(`/api/conversations/${id}`, undefined, headers, "PATCH", payload), { params: Promise.resolve({ conversationId: id }) });
+    const remove = (id: string) =>
+      conversations.DELETE(read(`/api/conversations/${id}`, undefined, {}, "DELETE"), { params: Promise.resolve({ conversationId: id }) });
+    const created = await chatCreate.POST(read("/api/products/chat/conversations", undefined, {}, "POST", { title: "New Desktop Chat" }));
+    assert.equal(created.status, 200, await created.clone().text());
+    const createdId = (await created.json()).id;
+    assert.equal((await prisma.conversation.findUniqueOrThrow({ where: { id: createdId } })).productKey, "chat");
+    assert.equal((await rename(createdId, { title: "Renamed in Desktop" })).status, 200);
+    assert.equal((await (await conversation(createdId)).json()).title, "Renamed in Desktop");
+    assert.equal((await rename(createdId, { password: "will-not-change" })).status, 400);
+    assert.equal((await rename(createdId, { title: "Ambient cookie" }, { Cookie: "session=ambient" })).status, 401);
+    assert.equal((await rename(foreign.id, { title: "Wrong owner" })).status, 403);
+    assert.equal((await rename(review.id, { title: "Wrong product" })).status, 403);
+    assert.equal((await remove(locked.id)).status, 423);
+    assert.equal((await remove(foreign.id)).status, 403);
+    assert.equal((await remove(review.id)).status, 403);
+    assert.equal((await remove(createdId)).status, 200);
+    assert.equal(await prisma.conversation.findUnique({ where: { id: createdId } }), null);
   } finally {
     if (old === undefined) delete process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
     else process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = old;
+    if (oldWrite === undefined) delete process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED;
+    else process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED = oldWrite;
   }
 });
 

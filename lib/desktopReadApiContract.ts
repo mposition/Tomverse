@@ -1,8 +1,25 @@
 export const DESKTOP_APP_ORIGIN = "tomverse://desktop";
 export const DESKTOP_CHAT_CAPABILITIES = "/api/products/chat/capabilities";
+export const DESKTOP_CHAT_HISTORY = "/api/conversations";
+export const DESKTOP_CHAT_SEARCH = "/api/conversations/search";
+export const DESKTOP_CHAT_CREATE = "/api/products/chat/conversations";
+export const DESKTOP_CHAT_TURN = "/api/chat";
 
 const ownResourceRead = /^\/api\/(?:conversations|artifacts)\/[A-Za-z0-9_-]{1,128}$/;
 
 export function desktopReadApiRoute(path: string, method: string): boolean {
-  return method === "GET" && (path === DESKTOP_CHAT_CAPABILITIES || ownResourceRead.test(path));
+  return method === "GET" && (path === DESKTOP_CHAT_CAPABILITIES || path === DESKTOP_CHAT_HISTORY ||
+    path === DESKTOP_CHAT_SEARCH || ownResourceRead.test(path) ||
+    /^\/api\/conversations\/[A-Za-z0-9_-]{1,100}\/continuation$/.test(path));
+}
+
+export function desktopChatWriteRoute(path: string, method: string): boolean {
+  if (path === DESKTOP_CHAT_CREATE || path === DESKTOP_CHAT_TURN) return method === "POST";
+  if (/^\/api\/conversations\/[A-Za-z0-9_-]{1,100}\/messages$/.test(path)) return method === "POST";
+  if (["/api/conversations/search", "/api/conversations/export-all", "/api/conversations/import-guest"].includes(path)) return false;
+  return (method === "PATCH" || method === "DELETE") && /^\/api\/conversations\/[A-Za-z0-9_-]{1,100}$/.test(path);
+}
+
+export function desktopChatWriteEnabled() {
+  return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED === "true";
 }

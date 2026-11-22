@@ -1,0 +1,512 @@
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { AnswerMarkdown } from "@tomverse/chat-ui";
+import { ArrowRight, ArrowUp, ChevronDown, Ellipsis, Lock, MessageCircle, Plus, Search, Sparkles, Square } from "lucide-react";
+import { continuationDisplayTitle } from "../../../../lib/continuationDisplayTitle";
+import { CONVERSATION_TITLE_MAX_LENGTH, renameDecision } from "../../../../lib/conversationRename";
+import { seededStarterOrder, STARTER_ORDER_SEED_LIMIT } from "../../../../lib/chatStarterAvailability";
+import { starterSeedMayWrite, type StarterSeedMemory } from "../../../../lib/chatStarterSeed";
+import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
+import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
+import type {
+  ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress,
+} from "../chat-contract";
+
+const effortLabels = { default: "Default", low: "Low", high: "High" };
+const statusNotice = {
+  saved: "",
+  partial: "The response ended early. Any text received is shown below.",
+  stopped: "Response stopped.",
+  failed: "Could not send the question. Check the conversation before trying again.",
+  unconfirmed: "Tomverse could not confirm the response. Reload the conversation before trying again.",
+};
+
+export function useChatHistory(active: boolean) {
+  const [rows, setRows] = useState<ChatHistoryRow[]>([]);
+  const [searchResult, setSearchResult] = useState<{ query: string; hits: ChatHistoryHit[]; failed: boolean } | null>(null);
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [listStatus, setListStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [selected, setSelected] = useState<ChatHistoryRow | null>(null);
+  const [conversation, setConversation] = useState<ChatConversation | null>(null);
+  const [notice, setNotice] = useState("");
+  const [opening, setOpening] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [draft, setDraft] = useState("");
+  const [live, setLive] = useState<ChatTurnProgress | null>(null);
+  const [sending, setSending] = useState(false);
+  const sendingId = useRef<string | null>(null);
+  const wasConnected = useRef(false);
+  const [starterSeed, setStarterSeed] = useState(() => Math.floor(Math.random() * STARTER_ORDER_SEED_LIMIT));
+  const openVersion = useRef(0);
+  const listQuery = searching ? query.trim() : "";
+  const result = searchResult?.query === listQuery ? searchResult : null;
+
+  useEffect(() => window.desktop.subscribe((snapshot) => {
+    if (snapshot.account.stage === "connected") {
+      wasConnected.current = true;
+      return;
+    }
+    if (!wasConnected.current) return;
+    wasConnected.current = false;
+    openVersion.current++;
+    setRows([]);
+    setSearchResult(null);
+    setListStatus("loading");
+    setQuery("");
+    setSearching(false);
+    setSelected(null);
+    setConversation(null);
+    setOpening(false);
+    setWriting(false);
+    setSending(false);
+    setDraft("");
+    setLive(null);
+    sendingId.current = null;
+    setStarterSeed(Math.floor(Math.random() * STARTER_ORDER_SEED_LIMIT));
+    setNotice("");
+  }), []);
+
+  useEffect(() => {
+    if (!active) return;
+    wasConnected.current = true;
+    let current = true;
+    void window.desktop.chatHistory().then((items) => {
+      if (!current) return;
+      setRows(items);
+      setListStatus("ready");
+    }, () => { if (current) setListStatus("failed"); });
+    return () => { current = false; };
+  }, [active, refresh]);
+  useEffect(() => {
+    if (!active) return;
+    function reload() { setRefresh((value) => value + 1); }
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [active]);
+
+  useEffect(() => {
+    if (!active || listQuery.length < 2) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void window.desktop.chatSearch(listQuery).then((items) => {
+        if (current) setSearchResult({ query: listQuery, hits: items, failed: false });
+      }, () => { if (current) setSearchResult({ query: listQuery, hits: [], failed: true }); });
+    }, 280);
+    return () => { current = false; clearTimeout(timer); };
+  }, [active, listQuery]);
+
+  useEffect(() => window.desktop.subscribeChat((change) => {
+    if (sendingId.current !== change.requestId) return;
+    if (change.savedPrompt !== undefined) setDraft("");
+    setLive((current) => ({ ...current, ...change }));
+  }), []);
+
+  async function open(row: ChatHistoryRow | null) {
+    const request = ++openVersion.current;
+    setSelected(row);
+    setConversation(null);
+    setLive(null);
+    setDraft("");
+    setOpening(Boolean(row && !row.isLocked));
+    setNotice(row?.isLocked ? "Unlock this conversation in Tomverse on the web." : "");
+    if (!row || row.isLocked) return;
+    try {
+      const item = await window.desktop.chatConversation({ id: row.id });
+      if (openVersion.current === request) setConversation(item);
+    } catch {
+      if (openVersion.current === request) setNotice("Could not load this conversation.");
+    } finally {
+      if (openVersion.current === request) setOpening(false);
+    }
+  }
+
+  async function more() {
+    const cursor = conversation?.messagePage.nextCursor;
+    if (!cursor || !conversation || opening) return;
+    const request = ++openVersion.current;
+    setOpening(true);
+    setNotice("");
+    try {
+      const page = await window.desktop.chatConversation({ id: conversation.id, cursor });
+      if (openVersion.current === request) {
+        const shown = new Set(conversation.messages.map((item) => item.id));
+        setConversation({ ...page, messages: [...conversation.messages, ...page.messages.filter((item) => !shown.has(item.id))] });
+      }
+    } catch {
+      if (openVersion.current === request) setNotice("Could not load more messages.");
+    } finally {
+      if (openVersion.current === request) setOpening(false);
+    }
+  }
+
+  async function rename(title: string) {
+    if (!selected || writing) return false;
+    const decision = renameDecision({ initialValue: chatTitle(selected), nextValue: title });
+    if (decision.action !== "save") return decision.action === "none";
+    const id = selected.id;
+    const request = openVersion.current;
+    setWriting(true);
+    setNotice("");
+    try {
+      const updated = await window.desktop.renameChat({ id, title: decision.title });
+      setRows((items) => items.map((row) => row.id === id ? { ...row, title: updated.title } : row));
+      setSelected((row) => row?.id === id ? { ...row, title: updated.title } : row);
+      setRefresh((value) => value + 1);
+      return true;
+    } catch {
+      if (openVersion.current === request) setNotice("Could not confirm the rename. Check the conversation history.");
+      setRefresh((value) => value + 1);
+      return false;
+    } finally {
+      setWriting(false);
+    }
+  }
+
+  async function remove() {
+    if (!selected || writing) return;
+    const id = selected.id;
+    const request = openVersion.current;
+    setWriting(true);
+    setNotice("");
+    try {
+      if (await window.desktop.removeChat(id)) {
+        setRows((items) => items.filter((row) => row.id !== id));
+        if (openVersion.current === request) await open(null);
+      }
+    } catch {
+      if (openVersion.current === request) setNotice("Could not confirm deletion. Check the conversation history.");
+    } finally {
+      setRefresh((value) => value + 1);
+      setWriting(false);
+    }
+  }
+
+  async function send(input: Omit<ChatTurnInput, "requestId" | "conversationId" | "prompt">) {
+    if (writing || sendingId.current || !draft.trim() || (selected && !conversation)) return;
+    const requestId = crypto.randomUUID();
+    const previous = conversation;
+    sendingId.current = requestId;
+    setSending(true);
+    setLive(null);
+    setNotice("");
+    try {
+      const result = await window.desktop.sendChat({ ...input, prompt: draft, requestId, conversationId: previous?.id });
+      if (sendingId.current !== requestId) return;
+      if (result.conversation) {
+        const saved = result.conversation;
+        setSelected(saved);
+        if (previous?.id === saved.id) {
+          const messages = new Map(previous.messages.map((message) => [message.id, message]));
+          for (const message of saved.messages) messages.set(message.id, message);
+          const items = [...messages.values()].sort((a, b) =>
+            (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+          setConversation({ ...saved, messages: items, messagePage: previous.messagePage });
+        } else setConversation(saved);
+      }
+      if (result.savedQuestion) setDraft("");
+      setLive(result.partial && result.conversation ? {
+        requestId, conversationId: result.conversation.id, text: result.partial, applied: result.applied,
+      } : null);
+      setNotice(statusNotice[result.status]);
+      setRefresh((value) => value + 1);
+    } catch {
+      if (sendingId.current === requestId) setNotice(statusNotice.failed);
+    } finally {
+      if (sendingId.current === requestId) {
+        sendingId.current = null;
+        setSending(false);
+      }
+    }
+  }
+
+  return { rows, hits: result?.hits ?? [], query, setQuery, searching, setSearching, listStatus, searchFailed: result?.failed === true, listQuery,
+    selected, conversation, notice, opening, writing, open, more, rename, remove,
+    draft, setDraft, sending, send, live, starterSeed, reload: () => setRefresh((value) => value + 1) };
+}
+
+type History = ReturnType<typeof useChatHistory>;
+
+export function ChatHistorySearch({ chat }: { chat: History }) {
+  return <button type="button" className="icon" aria-label="Search conversations" aria-expanded={chat.searching}
+    onClick={() => chat.setSearching(!chat.searching)}><Search size={18} /></button>;
+}
+
+export function ChatHistory({ chat }: { chat: History }) {
+  const matching = chat.rows.filter((row) => !chat.listQuery ||
+    chatTitle(row).toLocaleLowerCase().includes(chat.listQuery.toLocaleLowerCase()));
+  const byId = new Map(chat.rows.map((row) => [row.id, row]));
+  function historyButton(row: ChatHistoryRow, label = chatTitle(row), snippet?: string) {
+    return <button type="button" disabled={chat.sending || chat.writing} aria-current={chat.selected?.id === row.id ? "page" : undefined}
+      title={label} onClick={() => void chat.open(row)}>
+      {row.isLocked && <Lock size={13} aria-label="Locked" />}<span>{label}</span>
+      {snippet && <small>{snippet}</small>}
+    </button>;
+  }
+  function group(title: string, pinned: boolean) {
+    const rows = matching.filter((row) => Boolean(row.pinned) === pinned);
+    if (pinned) rows.sort((first, second) => (second.pinSeq ?? 0) - (first.pinSeq ?? 0));
+    if (!rows.length) return null;
+    return <section className="chat-history-group" aria-label={title}>
+      <h2>{title}</h2>
+      <ul>{rows.map((row) => <li key={row.id}>{historyButton(row)}</li>)}</ul>
+    </section>;
+  }
+  const hits = chat.hits.filter((hit) => byId.has(hit.conversationId));
+  return <>
+    <button className="soft new-task" type="button" disabled={chat.sending || chat.writing} onClick={() => void chat.open(null)}><Plus size={14} /> New chat</button>
+    {chat.searching && <input autoFocus className="history-search" aria-label="Search conversation history"
+      value={chat.query} maxLength={80} onChange={(event) => chat.setQuery(event.currentTarget.value)} />}
+    <div className="projects chat-history">
+      {chat.listStatus === "loading" && !chat.rows.length && <p role="status">Loading conversations…</p>}
+      {chat.listStatus === "failed" && <button className="soft" type="button" onClick={chat.reload}>Retry history</button>}
+      {chat.listStatus === "ready" && !chat.rows.length && <p>No conversations yet.</p>}
+      {group("Pinned", true)}
+      {group("Recent conversations", false)}
+      {hits.length > 0 && <section className="chat-history-group" aria-label="Matching messages">
+        <h2>Matching messages</h2>
+        <ul>{hits.map((hit) => <li key={hit.id}>{historyButton(byId.get(hit.conversationId)!, hit.conversationTitle, hit.snippet)}</li>)}</ul>
+      </section>}
+      {chat.searchFailed && <p role="status">Message search is unavailable.</p>}
+    </div>
+  </>;
+}
+
+export function chatTitle(row: ChatHistoryRow) {
+  return continuationDisplayTitle({ storedTitle: row.title || "New chat", isContinuation: row.surface === "continuation",
+    sourceTitle: row.sourceTitle, fallback: "Continued chat" });
+}
+
+export function ChatConversationActions({ chat }: { chat: History }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const menu = useRef<HTMLDetailsElement>(null);
+  if (!chat.selected || chat.selected.isLocked) return null;
+  return <details ref={menu} className="chat-conversation-actions">
+    <summary className="icon" aria-label="Conversation actions"><Ellipsis size={18} /></summary>
+    <div className="chat-action-menu">
+      {draft === null ? <>
+        <button type="button" disabled={chat.writing || chat.sending} onClick={() => setDraft(chatTitle(chat.selected!))}>Rename conversation</button>
+        <button type="button" disabled={chat.writing || chat.sending} onClick={() => {
+          if (menu.current) menu.current.open = false;
+          void chat.remove();
+        }}>Delete conversation</button>
+      </> : <form onSubmit={(event) => {
+        event.preventDefault();
+        void chat.rename(draft).then((saved) => {
+          if (!saved) return;
+          setDraft(null);
+          if (menu.current) menu.current.open = false;
+        });
+      }}>
+        <input className="history-search" autoFocus aria-label="Conversation name" value={draft}
+          maxLength={CONVERSATION_TITLE_MAX_LENGTH} onChange={(event) => setDraft(event.currentTarget.value)} />
+        <button className="soft" type="button" onClick={() => setDraft(null)}>Cancel</button>
+        <button className="primary" type="submit" disabled={!draft.trim() || chat.writing}>Save name</button>
+      </form>}
+    </div>
+  </details>;
+}
+
+function ChatMarkdown({ content }: { content: string }) {
+  return <AnswerMarkdown components={{
+    a: ({ children }) => <span>{children}</span>,
+    img: ({ alt }) => <span>{alt}</span>,
+  }}>{content}</AnswerMarkdown>;
+}
+
+function ImportedSource({ id }: { id: string }) {
+  const [timeline, setTimeline] = useState<ChatImportedSource | null>(null);
+  const [error, setError] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [offset, setOffset] = useState<number>();
+  useEffect(() => {
+    let current = true;
+    void window.desktop.chatImportedSource({ id, offset }).then((page) => {
+      if (!current) return;
+      setTimeline((previous) => {
+        if (previous?.source.status !== "available" || page.source.status !== "available") return page;
+        const older = page.source.messages ?? [];
+        const loaded = new Set(older.map((message) => message.id));
+        return { ...page, source: { ...page.source, messages: [...older,
+          ...(previous.source.messages ?? []).filter((message) => !loaded.has(message.id))] } };
+      });
+    }, () => { if (current) setError(true); }).finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [id, offset]);
+
+  const source = timeline?.source;
+  return <section className="chat-imported-source" aria-label="Imported conversation">
+    <h3>Imported conversation{timeline && ` · ${timeline.provider}`}</h3>
+    {loading && <p role="status">Loading imported messages…</p>}
+    {error && <button className="soft" type="button" onClick={() => void window.desktop.openChatContinuation(id)}>Open imported thread on the web</button>}
+    {source?.status === "deleted" && <p>The original conversation was deleted.</p>}
+    {source?.status === "locked" && <button className="soft" type="button"
+      onClick={() => void window.desktop.openChatContinuation(id)}>Unlock imported thread on the web</button>}
+    {source?.status === "available" && <>
+      {(source.offset ?? 0) > 0 && <button className="soft" type="button" disabled={loading} onClick={() => {
+        setLoading(true);
+        setError(false);
+        setOffset(Math.max(0, (source.offset ?? 0) - 50));
+      }}>Load earlier imported messages</button>}
+      <ol className="thread chat-thread">
+        {source.messages?.filter((message) => message.role === "user" || message.role === "assistant").map((message) =>
+          <li className={`entry entry--${message.role}`} key={message.id}><ChatMarkdown content={message.content} /></li>)}
+      </ol>
+    </>}
+    <p className="chat-continuation-divider">Continued in Tomverse</p>
+  </section>;
+}
+
+export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters }: {
+  chat: History; chatWrite: boolean; autoOffered: boolean; chatImport: boolean; starters?: ChatStarter[];
+}) {
+  const [models, setModels] = useState<ChatModel[]>([]);
+  const [modelError, setModelError] = useState(false);
+  const [picker, setPicker] = useState<{ id: string; mode: "auto" | "manual"; conversation?: string }>();
+  const [effort, setEffort] = useState<ChatTurnInput["effort"]>("default");
+  const activeId = chat.selected?.id;
+  const availableAuto = chat.conversation?.autoSelection.offered ?? (!activeId && autoOffered);
+  const currentPicker = picker?.conversation === activeId ? picker : undefined;
+  const selectedModel = models.find(({ id }) => id === (currentPicker?.id ?? chat.conversation?.selectedModels[0]))
+    ?? models.find(({ id }) => id === "gpt-6-luna") ?? models[0];
+  const mode = availableAuto ? currentPicker?.mode ?? chat.conversation?.selectionMode ?? "auto" : "manual";
+  const effortEnabled = models.some((model) => model.reasoningEfforts !== undefined);
+  const scroll = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const lastSeed = useRef<StarterSeedMemory | null>(null);
+  const nearBottom = useRef(true);
+
+  useEffect(() => {
+    if (!chatWrite) return;
+    let alive = true;
+    void window.desktop.chatModels().then((items) => {
+      if (alive) { setModels(items); setModelError(!items.length); }
+    }, () => { if (alive) setModelError(true); });
+    return () => { alive = false; };
+  }, [chatWrite]);
+  useLayoutEffect(() => {
+    if (scroll.current && nearBottom.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  }, [chat.live, chat.conversation]);
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (selectedModel) void chat.send({ modelId: selectedModel.id, selectionMode: mode, effort: effortEnabled ? effort : "default" });
+  }
+
+  const live = chat.live;
+  const currentMessages = chat.conversation?.messages.flatMap((message) => {
+    const { role } = message;
+    return role === "user" || role === "assistant" ? [{ ...message, role } as const] : [];
+  }) ?? [];
+  const showComposer = chatWrite && !chat.selected?.isLocked && (!activeId || Boolean(chat.conversation));
+  return <>
+    <div className="scroll" ref={scroll} onScroll={(event) => {
+      const pane = event.currentTarget;
+      nearBottom.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 64;
+    }}>
+    <div className="content chat-content">
+      {!chat.selected && !chat.sending && <section className="welcome chat-welcome">
+        <h2>Good to see you again.</h2>
+        <p>What can I help you with today?</p>
+        {!chatWrite && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("chat")}>Open Chat on the web</button>}
+        {chatImport && <button className="chat-import" type="button" onClick={() => void window.desktop.openWeb("imports")}>
+          <MessageCircle size={20} /><span><strong>Continue an AI conversation</strong>
+            <small>Import conversations from ChatGPT, Claude, Gemini or Perplexity.</small></span><ArrowRight size={18} />
+        </button>}
+        {!!starters?.length && <section className="chat-starters" aria-label="Starter suggestions">
+          <h3>{workspaceWelcomeCopy.en.starter.title}</h3>
+          <ul>{seededStarterOrder(starters, chat.starterSeed).map((item) => <li key={item.id}>
+            <button type="button" onClick={() => {
+              if (starterSeedMayWrite({ draft: chat.draft, memory: lastSeed.current })) {
+                chat.setDraft(item.seed);
+                lastSeed.current = { scope: "new", text: item.seed, restore: "off", applied: "off" };
+              }
+              composer.current?.focus();
+            }}><Sparkles size={16} /><strong>{item.label}</strong><small>{item.outcome}</small></button>
+          </li>)}</ul>
+          <p>{workspaceWelcomeCopy.en.starter.hint}</p>
+        </section>}
+      </section>}
+      {chat.opening && !chat.conversation && <p role="status">Loading conversation…</p>}
+      {chat.notice && <p className="notice" role="status">{chat.notice}</p>}
+      {chat.conversation?.surface === "continuation" && <ImportedSource key={chat.conversation.id} id={chat.conversation.id} />}
+      {(chat.conversation || chat.sending || live) && <>
+        <ol className="thread chat-thread" aria-label="Chat conversation">
+          {currentMessages.map((message) => {
+            const review = message.role === "assistant" && message.status === "normal"
+              ? reviewSeedFromChat(currentMessages, message.id, "Earlier questions") : null;
+            return <li className={`entry entry--${message.role}`} key={message.id}>
+              {message.role === "user" ? message.content : <ChatMarkdown content={message.content} />}
+              {message.searchMetadata?.reasoningEffort && <small className="chat-effort">
+                {message.searchMetadata.reasoningEffort.applied && `Reasoning effort · ${effortLabels[message.searchMetadata.reasoningEffort.applied]}`}
+                {message.searchMetadata.reasoningEffort.requested !== message.searchMetadata.reasoningEffort.applied &&
+                  ` · Requested ${effortLabels[message.searchMetadata.reasoningEffort.requested]}`}
+              </small>}
+              {review && chat.conversation && (chat.conversation.surface === "continuation"
+                ? <button className="chat-review-link" type="button" onClick={() => void window.desktop.openChatContinuation(chat.conversation!.id)}>Compare on the web</button>
+                : <button className="chat-review-link" type="button" onClick={() => void window.desktop.openReviewDraft(review)}>Compare in Review</button>)}
+            </li>;
+          })}
+          {live?.savedPrompt && <li className="entry entry--user">{live.savedPrompt}</li>}
+          {live?.text && <li className="entry entry--assistant">
+            <ChatMarkdown content={live.text} />
+            {live.applied && <small className="chat-effort">Reasoning effort · {effortLabels[live.applied]}</small>}
+          </li>}
+        </ol>
+        {chat.sending && !live?.text && <p className="chat-effort" role="status">Waiting for a response…</p>}
+        {chat.conversation?.messagePage.nextCursor && <button className="soft" type="button" disabled={chat.opening || chat.sending}
+          onClick={() => void chat.more()}>Load more messages</button>}
+      </>}
+    </div>
+    </div>
+    {showComposer && <div className="composer-slot chat-composer-slot">
+      {modelError && <p className="notice" role="alert">The Chat model catalog is unavailable.</p>}
+      <form className="composer chat-composer" onSubmit={submit} aria-label="Chat composer">
+        <textarea ref={composer} aria-label="Chat message" value={chat.draft} disabled={chat.sending}
+          placeholder={activeId ? "Ask a follow-up…" : "What can I help you with?"}
+          onChange={(event) => {
+            lastSeed.current = null;
+            chat.setDraft(event.currentTarget.value);
+          }} onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }} />
+        <div className="composer-actions">
+          <details className="model-menu">
+            <summary aria-label="More Chat actions"><Plus size={17} /></summary>
+            <div className="model-popover chat-add">
+              <button className="soft" type="button" onClick={() => void window.desktop.openWeb("image")}>Open image workspace on the web</button>
+            </div>
+          </details>
+          <span className="spacer" />
+          <details className="model-menu">
+            <summary aria-label="Chat model and reasoning effort">
+              {mode === "auto" && <Sparkles size={15} />}
+              {mode === "auto" ? "Smart Adaptive" : selectedModel?.name ?? "Model"}
+              {effortEnabled && effort !== "default" && ` · ${effortLabels[effort]}`} <ChevronDown size={15} />
+            </summary>
+            <div className="model-popover">
+              <label>Model <select value={mode === "auto" ? "" : selectedModel?.id ?? ""} disabled={chat.sending || !selectedModel}
+                onChange={(event) => setPicker({
+                  id: event.currentTarget.value || selectedModel!.id,
+                  mode: event.currentTarget.value ? "manual" : "auto", conversation: activeId,
+                })}>
+                {availableAuto && <option value="">Smart Adaptive</option>}
+                {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+              </select></label>
+              {effortEnabled && <label>Reasoning effort <select value={effort} disabled={chat.sending}
+                onChange={(event) => setEffort(event.currentTarget.value as ChatTurnInput["effort"])}>
+                {(["low", "default", "high"] as const).map((value) => <option key={value} value={value}>{effortLabels[value]}</option>)}
+              </select></label>}
+            </div>
+          </details>
+          {chat.sending
+            ? <button className="send stop" type="button" aria-label="Stop Chat response" onClick={() => void window.desktop.stopChat()}><Square size={17} /></button>
+            : <button className="send" type="submit" aria-label="Send Chat message" disabled={!selectedModel || !chat.draft.trim() || chat.writing}><ArrowUp size={18} /></button>}
+        </div>
+      </form>
+    </div>}
+  </>;
+}

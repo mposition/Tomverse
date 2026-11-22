@@ -1,4 +1,8 @@
 import { z } from "zod";
+import type {
+  ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatPageInput, ChatRenameInput, ChatSourceInput, ChatStarter,
+  ChatTurnInput, ChatTurnProgress, ChatTurnResult,
+} from "./chat-contract";
 
 export const startInput = z.object({
   prompt: z.string().trim().min(1).max(24_000),
@@ -12,7 +16,7 @@ export const decisions = z.object({
   id: z.uuid(),
   action: z.enum(["once", "run", "deny"]),
 }).strict();
-export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image", "keys"]);
+export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image", "keys", "imports"]);
 
 export type StartInput = z.infer<typeof startInput>;
 export type Decision = z.infer<typeof decisions>;
@@ -65,7 +69,7 @@ export type Snapshot = {
   version: string;
   update: UpdateState;
   account: AccountState;
-  capabilities: { autoSelection: boolean } | null;
+  capabilities: { autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[] } | null;
   codeKey: CodeKeyState;
 };
 
@@ -97,6 +101,18 @@ export type DesktopApi = {
   signOut(): Promise<void>;
   connectCopiedCodeKey(): Promise<void>;
   cancelSignIn(): Promise<void>;
+  chatHistory(): Promise<ChatHistoryRow[]>;
+  chatSearch(query: string): Promise<ChatHistoryHit[]>;
+  chatConversation(input: ChatPageInput): Promise<ChatConversation>;
+  chatImportedSource(input: ChatSourceInput): Promise<ChatImportedSource>;
+  openReviewDraft(prompt: string): Promise<void>;
+  openChatContinuation(id: string): Promise<void>;
+  renameChat(input: ChatRenameInput): Promise<{ title: string }>;
+  removeChat(id: string): Promise<boolean>;
+  chatModels(): Promise<ChatModel[]>;
+  sendChat(input: ChatTurnInput): Promise<ChatTurnResult>;
+  stopChat(): Promise<void>;
+  subscribeChat(listener: (progress: ChatTurnProgress) => void): () => void;
   approval(): Promise<ApprovalRequest | null>;
   decide(input: Decision): Promise<boolean>;
 };

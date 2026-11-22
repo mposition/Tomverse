@@ -4,6 +4,11 @@ import { NextResponse } from "next/server";
 import { voiceConversationConfig } from "@tomverse/chat-core";
 import { randomUUID } from "node:crypto";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
+import { DESKTOP_APP_ORIGIN, desktopChatWriteEnabled } from "@/lib/desktopReadApiContract";
+import { isChatStarterEnabled, isExternalContinuationEnabledCached, isExternalImportEnabled } from "@/lib/appSettings";
+import { CHAT_STARTER_MAX_VISIBLE, selectVisibleStarterCards } from "@/lib/chatStarterAvailability";
+import { chatStarterCatalogFor } from "@/lib/chatStarterCatalog";
+import { workspaceWelcomeCopy } from "@/locales/workspaceWelcome";
 
 import { autoAvailabilityFor } from "@/lib/autoAvailability";
 import { autoSelectionCapability } from "@/lib/autoRoutingUi";
@@ -21,6 +26,23 @@ import { promptRefinerChatExecutionRelease } from
   "@/lib/promptRefinerChatExecutionRelease";
 
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
+
+async function desktopChatCapabilities() {
+  const desktopWrite = desktopChatWriteEnabled();
+  const [startersEnabled, importEnabled, continuationEnabled] = await Promise.all([
+    desktopWrite ? isChatStarterEnabled().catch(() => false) : false,
+    isExternalImportEnabled().catch(() => false),
+    isExternalContinuationEnabledCached().catch(() => false),
+  ]);
+  const starters = startersEnabled ? selectVisibleStarterCards({
+    signedIn: true, plan: null, enabledFlags: new Set(), knownFlags: new Set(), modelCapabilities: new Set(),
+  }, chatStarterCatalogFor("chat"), CHAT_STARTER_MAX_VISIBLE).flatMap(({ entry, availability }) => {
+    const cards = workspaceWelcomeCopy.en.starter.cards;
+    const copy = cards[entry.labelKey.split(".")[2] as keyof typeof cards];
+    return copy && availability.state === "available" ? [{ id: entry.id, ...copy }] : [];
+  }) : [];
+  return { desktopWrite, desktopImport: importEnabled && continuationEnabled, desktopStarters: starters };
+}
 
 /**
  * Read the server-owned Auto capability for a not-yet-created Tomverse Chat.
@@ -95,12 +117,16 @@ export async function GET(request: Request) {
   }
 
   try {
-    const availability = await autoAvailabilityFor(session.user.id);
+    const [availability, desktop] = await Promise.all([
+      autoAvailabilityFor(session.user.id),
+      request.headers.get("origin") === DESKTOP_APP_ORIGIN ? desktopChatCapabilities() : null,
+    ]);
     const voice = voiceConversationConfig(process.env);
     return NextResponse.json(
       // Older APKs use this field for their 300-second client timer and reserve
       // estimate. Updated clients opt into continuous funding explicitly.
-      { autoSelection: autoSelectionCapability(availability), voiceConversation: { enabled: Boolean(voice), maxSeconds: 300, continuous: Boolean(voice), reservationSeconds: voice?.reservationSeconds ?? 60 } },
+      { autoSelection: autoSelectionCapability(availability), voiceConversation: { enabled: Boolean(voice), maxSeconds: 300, continuous: Boolean(voice), reservationSeconds: voice?.reservationSeconds ?? 60 },
+        ...desktop },
       { headers: NO_STORE_HEADERS }
     );
   } catch (error) {

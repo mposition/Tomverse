@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { DesktopApi, Snapshot } from "../contract";
+import type { ChatTurnProgress } from "../chat-contract";
 
 const trustedWindow = location.pathname === "/approval";
 if (trustedWindow) {
@@ -30,5 +31,21 @@ if (trustedWindow) {
     signOut: () => ipcRenderer.invoke("desktop:sign-out"),
     connectCopiedCodeKey: () => ipcRenderer.invoke("desktop:connect-copied-code-key"),
     cancelSignIn: () => ipcRenderer.invoke("desktop:cancel-sign-in"),
+    chatHistory: () => ipcRenderer.invoke("chat:history"),
+    chatSearch: (query: string) => ipcRenderer.invoke("chat:search", query),
+    chatConversation: (input: Parameters<DesktopApi["chatConversation"]>[0]) => ipcRenderer.invoke("chat:conversation", input),
+    chatImportedSource: (input: Parameters<DesktopApi["chatImportedSource"]>[0]) => ipcRenderer.invoke("chat:imported-source", input),
+    openReviewDraft: (prompt: string) => ipcRenderer.invoke("chat:review-draft", prompt),
+    openChatContinuation: (id: string) => ipcRenderer.invoke("chat:open-continuation", id),
+    renameChat: (input: Parameters<DesktopApi["renameChat"]>[0]) => ipcRenderer.invoke("chat:rename", input),
+    removeChat: (id: string) => ipcRenderer.invoke("chat:remove", id),
+    chatModels: () => ipcRenderer.invoke("chat:models"),
+    sendChat: (input: Parameters<DesktopApi["sendChat"]>[0]) => ipcRenderer.invoke("chat:send", input),
+    stopChat: () => ipcRenderer.invoke("chat:stop"),
+    subscribeChat(listener: (progress: ChatTurnProgress) => void) {
+      const onProgress = (_event: Electron.IpcRendererEvent, progress: ChatTurnProgress) => listener(progress);
+      ipcRenderer.on("chat:progress", onProgress);
+      return () => ipcRenderer.removeListener("chat:progress", onProgress);
+    },
   } satisfies Omit<DesktopApi, "approval" | "decide">);
 }

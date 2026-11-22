@@ -4,6 +4,8 @@ This workspace contains the Electron main process, a sandboxed preload and local
 
 The default build starts with no signed-in Desktop account. Chat, Review, Plugins and the account surface open the existing Tomverse web app. The local-only integration fixture starts a temporary fake HTTP server and fresh application profile. It exercises the real Code runtime and is excluded from packaged builds.
 
+A connected Desktop Chat account reads its web history through the same conversation API. The server-side `TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED` switch defaults off and requires Desktop authentication. Once enabled, Desktop uses the existing Chat model and credit checks for text questions. Deleting a conversation requires confirmation in the app.
+
 ## Run on your development machine
 
 From the repository root, with the workspace dependencies and Electron binary installed:
@@ -28,4 +30,4 @@ The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles 
 
 Release builds can embed a deployment-controlled HTTPS origin through `TOMVERSE_DESKTOP_UPDATE_ORIGIN` at build time. The feed endpoint is `/desktop/updates/{platform}/{arch}/{currentVersion}`. The packaged Windows path requires a signed, directly installed MSIX. Windows App Installer manages updates for packages installed through an App Installer manifest. The macOS path uses Electron’s native updater with a signed app and JSON feed. Linux updates follow the supported distribution package path.
 
-The app checks periodically when an update channel is configured. Settings shows download readiness and prompts for a restart. Restart remains disabled while a Code task is active. Signed updates, feed responses and cross-version installation require release artifacts and separate verification.
+The app checks periodically when an update channel is configured. Settings shows download readiness and prompts for a restart. Chat writes and active Code tasks prevent update installation. Signed updates, feed responses and cross-version installation require release artifacts and separate verification.

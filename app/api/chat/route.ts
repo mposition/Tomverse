@@ -3,6 +3,7 @@ import { appendRouterSearchEvidence, prepareRouterSearch, withGroundedSourceGuid
 import { createGroundedCitationStream } from "@/lib/groundedCitationLinks";
 import { createChatSearchObservation, type ChatSearchObservation } from "@/lib/chatSearchObservation";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
+import { DESKTOP_APP_ORIGIN } from "@/lib/desktopReadApiContract";
 import { copyGeneratedArtifactForRevision, generatedArtifactCopySchema, GeneratedArtifactRevisionError } from "@/lib/generatedArtifactRevision";
 import {
     stepCountIs,
@@ -1535,6 +1536,12 @@ async function handleChatPost(
         if (routeAuth.response) return routeAuth.response;
         const session = routeAuth.session;
         const body = await readChatJsonBody(req);
+        const desktop = req.headers.get("origin") === DESKTOP_APP_ORIGIN;
+        if (desktop && (!body || typeof body !== "object" ||
+            Object.keys(body).some((key) => !["messages", "modelId", "conversationId", "assistantMessageId",
+                "sourceUserMessageId", "reasoningEffort", "webSearchMode"].includes(key)))) {
+            return tracedJsonError("Invalid Desktop Chat request.", "INVALID_REQUEST", 400, traceId);
+        }
         const currentLocation = parseChatLocation(
             (body as { currentLocation?: unknown } | null)?.currentLocation
         );
@@ -1557,6 +1564,10 @@ async function handleChatPost(
             guestClientTurnId,
             researchMode,
         } = validateChatPayload(body);
+        if (desktop && (!conversationId || !assistantMessageId || !sourceUserMessageId ||
+            requestMessages.some((message) => message.attachments?.length))) {
+            return tracedJsonError("Desktop Chat requires a saved text question.", "INVALID_REQUEST", 400, traceId);
+        }
         if (reasoningEffort && (!reasoningEffortEnabled() || deepResearchDepth || researchMode === "preview")) {
             return tracedJsonError("Reasoning effort is unavailable for this request.", "REASONING_EFFORT_UNAVAILABLE", 409, traceId);
         }
@@ -2147,6 +2158,7 @@ async function handleChatPost(
                       // a miss here simply reads as "not an Auto conversation".
                       where: { id: conversationId, userId: session.user.id },
                       select: {
+                          ...(desktop ? { kind: true } : {}),
                           ...(contextBundle || wantsFusion ? { password: true, passwordVersion: true, kind: true, memoryMode: true, assistantProfileVersionId: true } : {}),
                           ...(wantsFusion ? {
                               selectedModels: true, disabledPanels: true, chatRecoveryEpoch: true,
@@ -2162,6 +2174,9 @@ async function handleChatPost(
                       },
                   })
                 : null;
+        if (desktop && (conversationRouting?.productKey !== "chat" || conversationRouting.kind !== "chat")) {
+            return tracedJsonError("This conversation belongs to another workspace.", "CONVERSATION_ACCESS_DENIED", 403, traceId);
+        }
         if (conversationRouting?.continuationBridge) continuation.receipt = continuationReceipt({
             traceId, assistantMessageId: assistantMessageId ?? "", selected: req.headers.has(PASSAGE_HEADER), outcome: "not_prepared" });
         if (guestAutoCapability) {
@@ -8278,7 +8293,9 @@ async function handleChatPost(
                                             content: storedContent,
                                             status: completionOutcome.status,
                                             modelId: dispatched.modelId,
-                                            searchMetadata: webSearchExecution,
+                                            searchMetadata: reasoningEffort
+                                                ? { ...webSearchExecution, reasoningEffort: { requested: reasoningEffort, applied: appliedEffort ?? "default" } }
+                                                : webSearchExecution,
                                             // Spread, so an answer with no
                                             // bundle writes neither column
                                             // and both stay NULL (§22).

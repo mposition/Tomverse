@@ -33,7 +33,7 @@ test("Desktop connects the selected web account through Chromium and the local c
   let gateway: FakeGateway | undefined;
   const launch = () => electron.launch({ executablePath,
     args: [desktopDir, ...(gateway ? ["--desktop-fixture", descriptor] : [`--user-data-dir=${profile}`])] });
-  let application;
+  let application: Awaited<ReturnType<typeof launch>> | undefined;
   let browser;
   try {
     if (sessionEnd === "native-revoke") {
@@ -76,6 +76,7 @@ test("Desktop connects the selected web account through Chromium and the local c
     const signupConsent = web.getByTestId("signin-terms-notice");
     await expect(signupConsent.locator('a[href="/terms"]')).toBeVisible();
     await expect(signupConsent.locator('a[href="/privacy"]')).toBeVisible();
+    await web.waitForLoadState("networkidle");
 
     const csrf = await context.request.get(new URL("/api/auth/csrf", origin).href);
     assert.equal(csrf.status(), 200);
@@ -120,6 +121,149 @@ test("Desktop connects the selected web account through Chromium and the local c
     assert.equal(account.stage, "connected");
     assert.equal(account.label, email);
     assert.equal(await desktop.evaluate(() => Object.keys(localStorage).some((key) => /auth|token/i.test(key))), false);
+    if (process.env.DESKTOP_E2E_CHAT_HISTORY === "true") {
+      const title = "Web chat " + randomUUID();
+      const phrase = "History query " + randomUUID();
+      const created = await context.request.post(origin + "/api/products/chat/conversations", {
+        data: { title }, headers: { origin },
+      });
+      assert.equal(created.ok(), true, await created.text());
+      const { id } = await created.json();
+      const saved = await context.request.post(origin + `/api/conversations/${id}/messages`, {
+        data: { messages: [{ id: randomUUID(), role: "user", content: phrase }] }, headers: { origin },
+      });
+      assert.equal(saved.ok(), true, await saved.text());
+      try {
+        await desktop.getByRole("button", { name: "Chat", exact: true }).click();
+        await desktop.getByRole("button", { name: title, exact: true }).click();
+        await expect(desktop.getByRole("list", { name: "Chat conversation" }).getByText(phrase)).toBeVisible();
+        await desktop.getByRole("button", { name: "New chat", exact: true }).click();
+        await expect(desktop.getByRole("heading", { name: "Good to see you again." })).toBeVisible();
+        await desktop.getByRole("button", { name: "Search conversations" }).click();
+        await desktop.getByRole("textbox", { name: "Search conversation history" }).fill(phrase);
+        await desktop.getByRole("region", { name: "Matching messages" }).getByRole("button").click();
+        await expect(desktop.getByRole("list", { name: "Chat conversation" }).getByText(phrase)).toBeVisible();
+        if (process.env.DESKTOP_E2E_CHAT_WRITE === "true") {
+          const renamed = "Renamed on Windows " + randomUUID();
+          await desktop.getByLabel("Conversation actions").click();
+          await desktop.getByRole("button", { name: "Rename conversation" }).click();
+          await desktop.getByRole("textbox", { name: "Conversation name" }).fill(renamed);
+          await desktop.getByRole("button", { name: "Save name" }).click();
+          await expect(desktop.locator("main > header").getByText(renamed)).toBeVisible();
+          const browserRead = await context.request.get(origin + `/api/conversations/${id}`);
+          assert.equal((await browserRead.json()).title, renamed);
+        }
+      } finally {
+        const deleted = await context.request.delete(origin + `/api/conversations/${id}`, { headers: { origin } });
+        assert.equal(deleted.ok(), true, await deleted.text());
+      }
+    }
+    if (process.env.DESKTOP_E2E_CHAT_WRITE === "true") {
+      const chatApplication = application;
+      const { prisma } = await import("../../../lib/prisma.ts");
+      const prompt = "Desktop streamed question " + randomUUID();
+      const stoppedPrompt = "Desktop stopped question " + randomUUID();
+      type Turn = { conversationId: string; assistantMessageId: string; sourceUserMessageId: string; reasoningEffort: string };
+      await application.evaluate(({ dialog, shell }, probe) => {
+        const host = globalThis as typeof globalThis & {
+          turns: Turn[]; finish?: () => void; acceptDelete: boolean; deleteDecisions: number[]; reviewTarget?: string;
+        };
+        const fetchReal = globalThis.fetch;
+        host.turns = [];
+        host.acceptDelete = false;
+        host.deleteDecisions = [];
+        shell.openExternal = async (url) => { host.reviewTarget = url; };
+        dialog.showMessageBox = async () => {
+          const response = host.acceptDelete ? 1 : 0;
+          host.deleteDecisions.push(response);
+          return { response, checkboxChecked: false };
+        };
+        globalThis.fetch = async (target, init) => {
+          if (String(target) !== probe.origin + "/api/chat" || init?.method !== "POST") return fetchReal(target, init);
+          const body = JSON.parse(String(init.body));
+          host.turns.push(body);
+          const partial = body.messages.at(-1).content === probe.prompt ? "Opening fixture words." : "Answer before Stop.";
+          const encoder = new TextEncoder();
+          return new Response(new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(partial));
+              host.finish = () => {
+                controller.enqueue(encoder.encode(" Saved with the conversation."));
+                controller.close();
+              };
+              init.signal?.addEventListener("abort", () => controller.error(new DOMException("Stopped", "AbortError")), { once: true });
+            },
+          }), { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+        };
+      }, { origin, prompt });
+      let chatId: string | undefined;
+      try {
+        await desktop.getByRole("button", { name: "Chat", exact: true }).click();
+        await desktop.getByRole("button", { name: "New chat", exact: true }).click();
+        const draft = desktop.getByRole("textbox", { name: "Chat message" });
+        if (process.env.DESKTOP_E2E_CHAT_STARTERS === "true") {
+          const suggestions = desktop.getByRole("region", { name: "Starter suggestions" }).getByRole("button");
+          await expect(suggestions).toHaveCount(6);
+          const order = await suggestions.allTextContents();
+          const count = await prisma.conversation.count();
+          await suggestions.first().click();
+          await expect(draft).not.toHaveValue("");
+          assert.equal(await prisma.conversation.count(), count);
+          assert.deepEqual(await suggestions.allTextContents(), order);
+          await draft.fill("My own draft");
+          await suggestions.last().click();
+          await expect(draft).toHaveValue("My own draft");
+        }
+        await desktop.getByLabel("Chat model and reasoning effort").click();
+        await desktop.getByRole("combobox", { name: "Reasoning effort" }).selectOption("high");
+        await desktop.getByLabel("Chat model and reasoning effort").click();
+        await draft.fill(prompt);
+        await desktop.getByRole("button", { name: "Send Chat message" }).click();
+        await expect(desktop.getByText("Opening fixture words.")).toBeVisible({ timeout: 18_000 });
+        const [turn] = await application.evaluate(() =>
+          (globalThis as typeof globalThis & { turns: Turn[] }).turns);
+        assert.ok(turn);
+        chatId = turn.conversationId;
+        assert.equal(turn.reasoningEffort, "high");
+        const persisted = await prisma.message.findUniqueOrThrow({ where: { id: turn.sourceUserMessageId } });
+        assert.equal(persisted.content, prompt);
+        await prisma.message.create({ data: { id: turn.assistantMessageId, conversationId: chatId, role: "assistant", status: "normal",
+          content: "Opening fixture words. Saved with the conversation.", searchMetadata: { reasoningEffort: { requested: "high", applied: "default" } } } });
+        await application.evaluate(() => (globalThis as typeof globalThis & { finish?: () => void }).finish?.());
+        await expect(desktop.getByText("Opening fixture words. Saved with the conversation.")).toBeVisible();
+        await expect(desktop.getByText("Reasoning effort · Default · Requested High")).toBeVisible();
+        await desktop.getByRole("button", { name: "Compare in Review" }).click();
+        const review = await application.evaluate(() =>
+          (globalThis as typeof globalThis & { reviewTarget?: string }).reviewTarget);
+        assert.ok(review);
+        assert.equal(new URL(review).pathname, "/review");
+        assert.equal(new URL(review).searchParams.get("prompt"), prompt);
+        await expect(draft).toHaveValue("");
+        await draft.fill(stoppedPrompt);
+        await desktop.getByRole("button", { name: "Send Chat message" }).click();
+        await expect(desktop.getByText("Answer before Stop.")).toBeVisible();
+        await desktop.getByRole("button", { name: "Stop Chat response" }).click();
+        await expect(desktop.getByText("Response stopped.")).toBeVisible();
+        await expect(desktop.getByText("Answer before Stop.")).toBeVisible();
+        const requestCount = await application.evaluate(() =>
+          (globalThis as typeof globalThis & { turns: Turn[] }).turns.length);
+        assert.equal(requestCount, 2);
+        await desktop.getByLabel("Conversation actions").click();
+        await desktop.getByRole("button", { name: "Delete conversation" }).click();
+        await expect.poll(() => chatApplication.evaluate(() =>
+          (globalThis as typeof globalThis & { deleteDecisions: number[] }).deleteDecisions)).toEqual([0]);
+        await expect.poll(async () => (await prisma.conversation.findUnique({ where: { id: chatId! } }))?.id).toBe(chatId);
+        await application.evaluate(() => { (globalThis as typeof globalThis & { acceptDelete: boolean }).acceptDelete = true; });
+        await desktop.getByLabel("Conversation actions").click();
+        await desktop.getByRole("button", { name: "Delete conversation" }).click();
+        await expect.poll(() => prisma.conversation.findUnique({ where: { id: chatId! } })).toBeNull();
+        assert.deepEqual(await application.evaluate(() =>
+          (globalThis as typeof globalThis & { deleteDecisions: number[] }).deleteDecisions), [0, 1]);
+      } finally {
+        if (chatId) await prisma.conversation.deleteMany({ where: { id: chatId } });
+        await prisma.$disconnect();
+      }
+    }
     if (process.platform === "win32") {
       assert.equal(account.storage, "device");
       const encrypted = await readFile(join(profile, "desktop-session.dat"));

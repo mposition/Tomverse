@@ -13,6 +13,7 @@ import { EventEntry, EventLogExport } from "./EventLog";
 import { BlockedPanel } from "./BlockedPanel";
 import { TransmissionPanel } from "./TransmissionPanel";
 import { VerificationPanel } from "./VerificationPanel";
+import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
 import "./styles.css";
 
 declare global {
@@ -22,7 +23,7 @@ declare global {
   }
 }
 
-type Surface = "code" | Exclude<WebDestination, "image" | "keys">;
+type Surface = "code" | Exclude<WebDestination, "image" | "keys" | "imports">;
 type Theme = "dark" | "light";
 const nav = [
   { id: "chat", label: "Chat", icon: MessageCircle },
@@ -121,6 +122,8 @@ function Desktop() {
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
   const update = snapshot?.update;
   const account = snapshot?.account;
+  const nativeChat = surface === "chat" && account?.stage === "connected";
+  const chat = useChatHistory(nativeChat);
   const codeKey = snapshot?.codeKey;
 
   async function act(action: () => Promise<unknown>) {
@@ -175,7 +178,9 @@ function Desktop() {
       <div className="history-header">
         <h1>{names[surface]}</h1>
         {surface === "code" && <button className="icon" type="button" aria-label="Search history" aria-expanded={searchOpen} onClick={() => setSearchOpen(!searchOpen)}><Search size={18} /></button>}
+        {nativeChat && <ChatHistorySearch chat={chat} />}
       </div>
+      {nativeChat && <ChatHistory chat={chat} />}
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
           setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
@@ -207,13 +212,15 @@ function Desktop() {
     </aside>}
     <main className="work">
       <header className="header">
-        <strong>{surface === "code" ? task?.title || "New Code task" : names[surface]}</strong>
+        <strong>{nativeChat ? (chat.selected ? chatTitle(chat.selected) : "New chat") : surface === "code" ? task?.title || "New Code task" : names[surface]}</strong>
         <div className="header-tools">
           {surface === "code" && snapshot?.project && <span className="project-label"><Folder size={16} />{snapshot.project}</span>}
           <button className="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} type="button"
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Moon size={17} /> : <Sun size={17} />}</button>
           <button className="icon" type="button" aria-label={historyOpen ? "Hide history" : "Show history"} onClick={() => setHistoryOpen(!historyOpen)}><PanelLeft size={18} /></button>
-          <button className="icon" type="button" aria-label="Desktop settings" onClick={() => select("settings")}><Ellipsis size={18} /></button>
+          {nativeChat && snapshot?.capabilities?.chatWrite && chat.selected && !chat.selected.isLocked
+            ? <ChatConversationActions key={chat.selected.id} chat={chat} />
+            : <button className="icon" type="button" aria-label="Desktop settings" onClick={() => select("settings")}><Ellipsis size={18} /></button>}
         </div>
       </header>
       {surface === "code" ? <>
@@ -273,7 +280,9 @@ function Desktop() {
             </div>
           </form>
         </div>
-      </> : <div className="scroll"><div className="content">
+      </> : nativeChat ? <ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
+        autoOffered={snapshot?.capabilities?.autoSelection === true} chatImport={snapshot?.capabilities?.chatImport === true}
+        starters={snapshot?.capabilities?.chatStarters} /> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
           <h2>Tomverse account</h2>
           {account?.detail && <p role="status">{account.detail}</p>}

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, listSessions, normalizeRoot, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { decisions, sessionId, startInput, webDestination, type ApprovalRequest, type Decision, type Snapshot } from "../contract";
+import { chatId, chatPageInput, chatRenameInput, chatSearch, chatSourceInput, chatTurnInput, type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult } from "../chat-contract";
 import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { configureUpdates } from "./updates";
@@ -20,6 +21,9 @@ import { CodeKeyRefused, readCopiedCodeKey, verifyCodeKey } from "./code-key";
 import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 import { DESKTOP_APP_ORIGIN } from "../../../../lib/desktopReadApiContract";
+import { desktopChatApi } from "./chat-api";
+import { REVIEW_PREFILL_MAX_CHARS, reviewPrefillHref } from "../../../../lib/chatReviewHandoff";
+import { continuationPath } from "../../../../lib/continuationRoutes";
 
 const origin = DESKTOP_APP_ORIGIN;
 const shellUrl = origin + "/";
@@ -32,7 +36,8 @@ const unsafeSwitches = [
   "inspect", "inspect-brk", "inspect-port", "remote-debugging-port", "remote-debugging-pipe",
   "no-sandbox", "disable-setuid-sandbox", "disable-web-security", "allow-running-insecure-content", "ignore-certificate-errors",
 ];
-const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api", image: IMAGE_WORKSPACE_WEB_PATH } as const;
+const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api",
+  image: IMAGE_WORKSPACE_WEB_PATH, imports: "/settings/imports" } as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
@@ -79,6 +84,9 @@ let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
 let renewal: { controller: AbortController; done: Promise<void> } | null = null;
 let signingOut = false;
 let invalidatingSession = false;
+let chatSession = new AbortController();
+let chatWriting = false;
+let chatTurn: AbortController | null = null;
 let linkedCode: { accountId: string; connection: Connection } | null = null;
 let linkAttempt: AbortController | null = null;
 let catalogRequest: string | null = null;
@@ -89,7 +97,7 @@ const state: Snapshot = {
   capabilities: null,
   codeKey: { stage: "missing" },
 };
-const updates = () => configureUpdates(() => state.busy || closing, (update) => { state.update = update; broadcast(); });
+const updates = () => configureUpdates(() => state.busy || chatWriting || closing, (update) => { state.update = update; broadcast(); });
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
 const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
 const codeKeyVault = (accountId: string) => createCodeKeyVault(join(app.getPath("userData"),
@@ -407,6 +415,9 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
 }
 
 function clearAccountWorkspace() {
+  chatTurn?.abort();
+  chatSession.abort();
+  chatSession = new AbortController();
   if (runId) {
     discardedRunId = runId;
     stop();
@@ -555,6 +566,106 @@ async function checkBrowserSession() {
   if (browserSession === active && !signingOut) scheduleSessionCheck(Math.max(0, Math.min(15_000, active.expiresAt - Date.now() - 30_000)));
 }
 
+async function withChatAccount<T>(action: (api: ReturnType<typeof desktopChatApi>) => Promise<T>, writing = false) {
+  const active = browserSession;
+  if (!active || signingOut || closing) throw new Error("Connect your Tomverse account first.");
+  if (writing && (!state.capabilities?.chatWrite || chatWriting)) throw new Error("Desktop Chat changes are unavailable.");
+  const signal = chatSession.signal;
+  const isCurrent = () => !signingOut && !closing && !signal.aborted && browserSession?.accountId === active.accountId;
+  const request = (session: StoredDesktopSession) => action(desktopChatApi(session.accessToken, signal, accountOrigin));
+  if (writing) chatWriting = true;
+  try {
+    const result = await request(active).catch(async (error) => {
+      if (writing || !(error instanceof DesktopSessionRefused) || !isCurrent()) throw error;
+      if (browserSession === active) await renewBrowserSession(active);
+      if (!isCurrent() || !browserSession || browserSession === active) throw error;
+      return request(browserSession);
+    });
+    if (isCurrent()) return result;
+  } catch {
+    throw new Error(writing ? "Tomverse could not confirm the Chat change." : "Tomverse could not load this Chat history.");
+  } finally {
+    if (writing) chatWriting = false;
+  }
+  throw new Error("The Tomverse account changed.");
+}
+
+async function removeChat(id: string) {
+  return withChatAccount(async (api) => {
+    const owner = browserSession?.accountId;
+    const conversation = await api.conversation({ id });
+    const window = mainWindow;
+    if (!window || window.isDestroyed()) return false;
+    const { response } = await dialog.showMessageBox(window, {
+      type: "warning", title: "Delete conversation?", message: "Permanently delete this conversation from Tomverse?",
+      detail: conversation.title, buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (response !== 1 || window.isDestroyed() || window !== mainWindow || signingOut || closing ||
+        browserSession?.accountId !== owner) return false;
+    await api.remove(id);
+    return true;
+  }, true);
+}
+
+async function sendChat(input: ChatTurnInput): Promise<ChatTurnResult> {
+  return withChatAccount(async (api) => {
+    const window = mainWindow;
+    const turn = new AbortController();
+    chatTurn = turn;
+    const signal = turn.signal;
+    const accountSignal = chatSession.signal;
+    const assistantId = randomUUID();
+    let id = input.conversationId;
+    let sourceId: string | undefined;
+    let partial = "";
+    let applied: ChatTurnResult["applied"];
+    let streamStarted = false;
+    let failed = false;
+    let lastProgressAt = 0;
+    const publish = (update: Omit<ChatTurnProgress, "requestId" | "conversationId">) => {
+      if (!id || !window || window.isDestroyed() || window.webContents.isDestroyed() || window !== mainWindow ||
+          accountSignal.aborted || signal.aborted || signingOut || closing) return;
+      window.webContents.send("chat:progress", { requestId: input.requestId, conversationId: id, ...update });
+    };
+    try {
+      try {
+        if (id) await api.configure(await api.conversation({ id }, true, signal), input, signal);
+        else id = await api.create(input, signal);
+        publish({});
+        sourceId = await api.saveQuestion(id, input, signal);
+        publish({ savedPrompt: input.prompt });
+        const saved = await api.conversation({ id }, true, signal);
+        streamStarted = true;
+        const result = await api.stream(saved, input, sourceId, assistantId, signal, (text) => {
+          if (text === partial) return;
+          partial = text;
+          const now = Date.now();
+          if (now - lastProgressAt >= 50) {
+            lastProgressAt = now;
+            publish({ text });
+          }
+        });
+        applied = result?.appliedReasoningEffort;
+        if (applied) publish({ applied });
+      } catch {
+        failed = !signal.aborted;
+      }
+      const savedId = id;
+      const conversation = savedId && !accountSignal.aborted
+        ? await withChatAccount((fresh) => fresh.conversation({ id: savedId }, true)).catch(() => null)
+        : null;
+      const answer = conversation?.messages.find((message) => message.id === assistantId);
+      const status = answer?.status === "normal" ? "saved"
+        : signal.aborted ? "stopped"
+          : answer || partial ? "partial"
+            : streamStarted ? "unconfirmed" : failed ? "failed" : "unconfirmed";
+      return { conversation, status, partial: answer ? "" : partial, applied, savedQuestion: Boolean(sourceId) };
+    } finally {
+      if (chatTurn === turn) chatTurn = null;
+    }
+  }, true);
+}
+
 async function restoreBrowserSession() {
   if (!DESKTOP_AUTH_ALLOWED) return;
   const attempt = new AbortController();
@@ -678,6 +789,31 @@ function registerIpc() {
   main("desktop:sign-out", signOut);
   main("desktop:connect-copied-code-key", connectCopiedCodeKey);
   main("desktop:cancel-sign-in", () => loginAttempt?.abort());
+  main("chat:history", () => withChatAccount((api) => api.history()));
+  main("chat:search", (value) => {
+    const query = chatSearch.parse(value);
+    return withChatAccount((api) => api.search(query));
+  });
+  main("chat:conversation", (value) => {
+    const page = chatPageInput.parse(value);
+    return withChatAccount((api) => api.conversation(page));
+  });
+  main("chat:imported-source", (value) => {
+    const input = chatSourceInput.parse(value);
+    return withChatAccount((api) => api.importedSource(input));
+  });
+  main("chat:review-draft", (value) =>
+    shell.openExternal(DESKTOP_LIVE_ORIGIN + reviewPrefillHref(z.string().trim().min(1).max(REVIEW_PREFILL_MAX_CHARS).parse(value))));
+  main("chat:open-continuation", (value) =>
+    shell.openExternal(DESKTOP_LIVE_ORIGIN + continuationPath(chatId.parse(value))));
+  main("chat:rename", (value) => {
+    const input = chatRenameInput.parse(value);
+    return withChatAccount((api) => api.rename(input), true);
+  });
+  main("chat:remove", (value) => removeChat(chatId.parse(value)));
+  main("chat:models", () => withChatAccount((api) => api.models()));
+  main("chat:send", (value) => sendChat(chatTurnInput.parse(value)));
+  main("chat:stop", () => chatTurn?.abort());
   ipcMain.handle("approval:read", (event) => {
     trusted(event, approvalWindow, approvalUrl);
     return pending;
@@ -726,7 +862,12 @@ function createMainWindow() {
       requestQuit();
     }
   });
-  window.once("closed", () => { if (mainWindow === window) mainWindow = null; });
+  window.once("closed", () => {
+    if (mainWindow === window) {
+      chatTurn?.abort();
+      mainWindow = null;
+    }
+  });
   loadWorkspace();
 }
 

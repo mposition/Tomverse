@@ -9,7 +9,7 @@ import { isNativeAppOrigin } from "@/lib/nativeAppCors";
 import { prisma } from "@/lib/prisma";
 import { generatedArtifactRevisionEnabled } from "@/lib/generatedArtifactRevisionCore";
 import { requireDesktopBearer } from "@/lib/desktopAuthServer";
-import { DESKTOP_APP_ORIGIN, desktopReadApiRoute } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopChatWriteEnabled, desktopChatWriteRoute, desktopReadApiRoute } from "@/lib/desktopReadApiContract";
 
 /** Never fall back to an ambient cookie when an Authorization header is present. */
 export async function resolveChatRouteSession(request: Request): Promise<
@@ -18,7 +18,9 @@ export async function resolveChatRouteSession(request: Request): Promise<
   const origin = request.headers.get("origin");
   const path = new URL(request.url).pathname;
   if (origin === DESKTOP_APP_ORIGIN) {
-    if (!desktopReadApiRoute(path, request.method) || request.headers.has("cookie") ||
+    const allowed = desktopReadApiRoute(path, request.method) ||
+      (desktopChatWriteRoute(path, request.method) && desktopChatWriteEnabled());
+    if (!allowed || request.headers.has("cookie") ||
         request.headers.has("x-tomverse-conversation-unlocks")) {
       return { response: mobileAuthRefusal(MOBILE_AUTH_ERROR_CODES.tokenInvalid) };
     }
