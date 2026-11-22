@@ -1,0 +1,201 @@
+import { createHash } from "node:crypto";
+import { normalize } from "node:path";
+import type { Readable, Writable } from "node:stream";
+import { z } from "zod";
+import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
+import { initializeCodex, readCliFrames, type Frame } from "./cli-protocol";
+
+export const codexFixtureProvider = "tomverse_fixture";
+
+const id = z.string().min(1).max(160).regex(/^[\w.:-]+$/);
+const modelId = z.string().min(1).max(160).regex(/^[\w.:-]+$/);
+const binding = z.object({ threadId: id, turnId: id });
+const nativeStep = z.object({ step: z.string().trim().min(1).max(160), status: z.enum(["pending", "inProgress", "completed"]) });
+const planUpdate = binding.extend({ plan: z.array(nativeStep).max(12) }).refine(({ plan }) =>
+  new Set(plan.map(({ step }) => step)).size === plan.length && plan.filter(({ status }) => status === "inProgress").length <= 1);
+const threadResponse = z.object({
+  cwd: z.string(), model: modelId, modelProvider: z.literal(codexFixtureProvider), reasoningEffort: z.string().max(24).nullable().optional(),
+  approvalPolicy: z.literal("never"), sandbox: z.object({ type: z.literal("readOnly"), networkAccess: z.literal(false).optional() }),
+  thread: z.object({ id, ephemeral: z.literal(true), cwd: z.string() }),
+});
+const turnResponse = z.object({ turn: z.object({ id, status: z.literal("inProgress") }) });
+const turnEnd = z.object({ threadId: id, turn: z.object({ id, status: z.enum(["completed", "interrupted", "failed"]) }) });
+const itemUpdate = binding.extend({ item: z.object({ id, type: z.string() }).passthrough() });
+const commandItem = z.object({
+  command: z.string().min(1).max(4096), cwd: z.string(), source: z.enum(["agent", "unifiedExecStartup"]).optional(),
+  status: z.enum(["inProgress", "completed", "failed", "declined"]), exitCode: z.number().int().nullable().optional(),
+  commandActions: z.array(z.object({ type: z.enum(["read", "listFiles", "search", "unknown"]) })).max(16),
+});
+const publicMessage = z.object({ text: z.string().max(24_000) });
+const rerouted = binding.extend({ fromModel: modelId, toModel: modelId });
+
+type Assignment = { model: string; threadId: string; turnId: string };
+type ReadEvidence = { id: string; result: "running" | "succeeded" | "failed" | "unconfirmed"; model: Assignment };
+export type CodexPlanRow = {
+  id: string;
+  title: string;
+  state: "pending" | "running" | "unverified" | "completed" | "cancelled";
+  assignment?: Assignment;
+  evidence: ReadEvidence[];
+};
+export type CodexTurnObservation = {
+  status: "running" | "completed" | "interrupted" | "failed";
+  session: Assignment;
+  threadEffort?: string;
+  requestedEffort?: "low" | "high";
+  rows: CodexPlanRow[];
+  messages: string[];
+};
+type Row = { title: string; phase: z.infer<typeof nativeStep>["status"] | "cancelled"; assignment?: Assignment; evidence: ReadEvidence[] };
+type StartedRead = { command: string; evidence: ReadEvidence };
+
+const phaseOrder = { pending: 0, inProgress: 1, completed: 2, cancelled: 3 };
+const rowId = (text: string) => `codex-${createHash("sha256").update(text).digest("hex").slice(0, 24)}`;
+const samePath = (a: string, b: string) => process.platform === "win32" ? normalize(a).toLowerCase() === normalize(b).toLowerCase() : normalize(a) === normalize(b);
+
+export async function observeCodexFixtureTurn(
+  child: { stdout: Readable; stdin: Writable },
+  input: { profile: string; root: string; version: string; model: string; prompt: string; effort?: "low" | "high"; signal: AbortSignal },
+  publish: (observation: CodexTurnObservation) => void,
+): Promise<CodexTurnObservation> {
+  const incoming = readCliFrames(child.stdout, 1024 * 1024);
+  const send = (frame: Frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
+  const next = async () => {
+    const result = await incoming.next();
+    if (result.done) throw new Error("Codex ended before the native turn was confirmed.");
+    return result.value;
+  };
+  const early: Frame[] = [];
+  const reply = async (match: (frame: Frame) => boolean) => {
+    for (;;) {
+      const frame = await next();
+      if (Object.hasOwn(frame, "id")) {
+        if (!match(frame) || frame.method || Object.hasOwn(frame, "error")) throw new Error("Unexpected Codex response.");
+        return frame;
+      }
+      if (early.length >= 32) throw new Error("Too many Codex notifications before the turn response.");
+      early.push(frame);
+    }
+  };
+
+  input.signal.throwIfAborted();
+  await initializeCodex({ send, read: reply }, input.profile, input.version);
+  send({ id: 2, method: "thread/start", params: {
+    cwd: input.root, model: modelId.parse(input.model), modelProvider: codexFixtureProvider,
+    ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
+  } });
+  const thread = threadResponse.parse((await reply((frame) => frame.id === 2)).result);
+  if (!samePath(input.root, thread.cwd) || !samePath(input.root, thread.thread.cwd) || thread.model !== input.model) {
+    throw new Error("Codex did not confirm the requested workspace and model.");
+  }
+  input.signal.throwIfAborted();
+  send({ id: 3, method: "turn/start", params: {
+    threadId: thread.thread.id, cwd: input.root, sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalPolicy: "never",
+    input: [{ type: "text", text: z.string().trim().min(1).max(24_000).parse(input.prompt), textElements: [] }],
+    ...(input.effort ? { effort: input.effort } : {}),
+  } });
+  const started = turnResponse.parse((await reply((frame) => frame.id === 3)).result);
+  const session = { model: thread.model, threadId: thread.thread.id, turnId: started.turn.id };
+  let currentModel = session.model;
+  let status: CodexTurnObservation["status"] = "running";
+  let rows: Row[] = [];
+  const reads = new Map<string, StartedRead>();
+  const messages = new Map<string, string>();
+  const declined = new Set<string | number>();
+  const matchesTurn = (value: z.infer<typeof binding>) => value.threadId === session.threadId && value.turnId === session.turnId;
+  const assignment = () => ({ ...session, model: currentModel });
+  const observation = (): CodexTurnObservation => ({
+    status, session, threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, messages: [...messages.values()],
+    rows: rows.map((row) => ({
+      id: rowId(row.title), title: row.title, assignment: row.assignment, evidence: row.evidence.map((item) => ({ ...item })),
+      state: row.phase === "cancelled" ? "cancelled" : row.phase === "pending" ? "pending"
+        : row.phase === "inProgress" && status === "running" ? "running"
+        : row.phase === "completed" && row.evidence.length > 0 && row.evidence.every(({ result }) => result === "succeeded") ? "completed" : "unverified",
+    })),
+  });
+  const interrupt = () => send({ id: 4, method: "turn/interrupt", params: { threadId: session.threadId, turnId: session.turnId } });
+  input.signal.addEventListener("abort", interrupt, { once: true });
+  if (input.signal.aborted) interrupt();
+  try {
+    publish(observation());
+    while (status === "running") {
+      const frame = early.shift() ?? await next();
+      if (Object.hasOwn(frame, "id")) {
+        if (frame.id === 4 && input.signal.aborted && !frame.method && !Object.hasOwn(frame, "error")) continue;
+        const target = binding.safeParse(frame.params);
+        if ((frame.method === "item/commandExecution/requestApproval" || frame.method === "item/fileChange/requestApproval") &&
+            target.success && matchesTurn(target.data) && (typeof frame.id === "number" || typeof frame.id === "string") && !declined.has(frame.id)) {
+          declined.add(frame.id);
+          send({ id: frame.id, result: { decision: "decline" } });
+          continue;
+        }
+        throw new Error("Unexpected Codex request during a read-only turn.");
+      }
+      if (frame.method === "turn/plan/updated") {
+        const parsed = planUpdate.safeParse(frame.params);
+        if (!parsed.success || !matchesTurn(parsed.data)) continue;
+        const previous = new Map(rows.map((row) => [row.title, row]));
+        const received = parsed.data.plan.map(({ step, status: phase }) => ({ title: safeLine(step).trim(), phase }));
+        const titles = new Set(received.map(({ title }) => title));
+        if (titles.has("") || titles.size !== received.length || received.some(({ title, phase }) => {
+          const existing = previous.get(title);
+          return existing && phaseOrder[phase] < phaseOrder[existing.phase];
+        })) continue;
+        const removed = rows.filter(({ title }) => !titles.has(title));
+        if (received.length + removed.length > 24) continue;
+        rows = received.map(({ title, phase }) => {
+          const row: Row = previous.get(title) ?? { title, phase, evidence: [] };
+          row.phase = phase;
+          if (phase === "inProgress") row.assignment ??= assignment();
+          return row;
+        });
+        for (const row of removed) {
+          if (row.phase !== "completed") row.phase = "cancelled";
+          rows.push(row);
+        }
+      } else if (frame.method === "model/rerouted") {
+        const parsed = rerouted.safeParse(frame.params);
+        if (!parsed.success || !matchesTurn(parsed.data) || parsed.data.fromModel !== currentModel) continue;
+        currentModel = parsed.data.toModel;
+      } else if (frame.method === "item/started" || frame.method === "item/completed") {
+        const parsed = itemUpdate.safeParse(frame.params);
+        if (!parsed.success || !matchesTurn(parsed.data)) continue;
+        const item = parsed.data.item;
+        if (item.type === "fileChange") throw new Error("Codex reported a file edit during a read-only turn.");
+        if (item.type === "agentMessage" && frame.method === "item/completed") {
+          const message = publicMessage.safeParse(item);
+          if (message.success && messages.size < 16 && !messages.has(item.id)) messages.set(item.id, safeText(message.data.text));
+        }
+        if (item.type === "commandExecution") {
+          const command = commandItem.safeParse(item);
+          if (!command.success || !samePath(input.root, command.data.cwd)) continue;
+          if (frame.method === "item/started" && command.data.status === "inProgress") {
+            const row = rows.find(({ phase }) => phase === "inProgress");
+            if (!row || reads.has(item.id)) continue;
+            if (reads.size >= 64) throw new Error("Too many Codex read results to verify the turn.");
+            const evidence: ReadEvidence = { id: item.id, result: "running", model: assignment() };
+            reads.set(item.id, { command: command.data.command, evidence });
+            row.evidence.push(evidence);
+          } else if (frame.method === "item/completed") {
+            const read = reads.get(item.id);
+            if (!read || read.evidence.result !== "running" || read.command !== command.data.command || command.data.status === "inProgress") continue;
+            read.evidence.result = command.data.status !== "completed" || command.data.exitCode !== 0 ? "failed"
+              : command.data.commandActions.length && command.data.commandActions.every(({ type }) => type !== "unknown") ? "succeeded" : "unconfirmed";
+          }
+        }
+      } else if (frame.method === "turn/completed") {
+        const result = turnEnd.safeParse(frame.params);
+        if (!result.success || result.data.threadId !== session.threadId || result.data.turn.id !== session.turnId) continue;
+        status = result.data.turn.status;
+        for (const { evidence } of reads.values()) if (evidence.result === "running") evidence.result = "unconfirmed";
+        if (status === "interrupted") for (const row of rows) if (row.phase !== "completed") row.phase = "cancelled";
+      } else {
+        continue;
+      }
+      publish(observation());
+    }
+    return observation();
+  } finally {
+    input.signal.removeEventListener("abort", interrupt);
+  }
+}

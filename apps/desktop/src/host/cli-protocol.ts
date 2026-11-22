@@ -14,7 +14,7 @@ import { stageMiniMaxRuntime } from "./minimax-runtime";
 import { stageZCodeRuntime } from "./zcode-runtime";
 
 const maxOutputBytes = 256 * 1024;
-type Frame = Record<string, unknown>;
+export type Frame = Record<string, unknown>;
 type ProtocolIo = { send: (frame: Frame) => void; read: (match: (frame: Frame) => boolean) => Promise<Frame> };
 type VerifiedProtocol = Extract<CliProtocolCheck, { status: "verified" }>;
 type Versions = { client: string; executable: string };
@@ -54,13 +54,13 @@ const acpAgentNames = {
   minimax: "minimax-code", deepseek: "deepseek-harness-acp",
 } as const;
 
-async function* frames(stream: Readable) {
+export async function* readCliFrames(stream: Readable, outputLimit = maxOutputBytes) {
   let buffer = "";
   let bytes = 0;
   stream.setEncoding("utf8");
   for await (const chunk of stream as AsyncIterable<string>) {
     bytes += Buffer.byteLength(chunk);
-    if (bytes > maxOutputBytes) throw new Error("The CLI protocol response exceeded its output limit.");
+    if (bytes > outputLimit) throw new Error("The CLI protocol response exceeded its output limit.");
     buffer += chunk;
     let newline: number;
     while ((newline = buffer.indexOf("\n")) >= 0) {
@@ -72,12 +72,16 @@ async function* frames(stream: Readable) {
   if (buffer.trim()) throw new Error("The CLI protocol ended with an incomplete message.");
 }
 
-async function inspectCodex(io: ProtocolIo, profile: string, version: string): Promise<VerifiedProtocol> {
+export async function initializeCodex(io: ProtocolIo, profile: string, version: string) {
   io.send({ method: "initialize", id: 1, params: { clientInfo: { name: "tomverse_desktop", title: "Tomverse Desktop", version } } });
   const init = codexInit.parse((await io.read((message) => message.id === 1)).result);
   const normalizeProfile = (path: string) => process.platform === "win32" ? normalize(path).toLowerCase() : normalize(path);
   if (normalizeProfile(init.codexHome) !== normalizeProfile(profile)) throw new Error("Codex did not use the isolated profile.");
   io.send({ method: "initialized" });
+}
+
+async function inspectCodex(io: ProtocolIo, profile: string, version: string): Promise<VerifiedProtocol> {
+  await initializeCodex(io, profile, version);
   io.send({ method: "model/list", id: 2, params: { limit: 20, includeHidden: false } });
   const catalog = codexModels.parse((await io.read((message) => message.id === 2)).result);
   const models = catalog.data.filter((model) => !model.hidden).map((model) => ({ id: model.id, name: model.displayName,
@@ -148,7 +152,7 @@ export async function inspectCliProcess(child: ChildProcessByStdio<Writable, Rea
     sawZCodeReady = storage.data.params.phase === "ready";
     return true;
   }
-  const incoming = frames(child.stdout);
+  const incoming = readCliFrames(child.stdout);
   const io: ProtocolIo = {
     send: (frame) => { child.stdin.write(`${JSON.stringify(frame)}\n`); },
     async read(match) {
