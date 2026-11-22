@@ -18,6 +18,10 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
     assert.deepEqual(await inspectCliPath("openai", file), { status: "fileMissing" });
     await writeFile(file, "This is the wrong binary.", { mode: 0o755 });
     assert.deepEqual(await inspectCliPath("openai", file), { status: "wrongFile" });
+    assert.deepEqual(await inspectCliPath("minimax", file), { status: "wrongFile" });
+    assert.deepEqual(await inspectCliPath("minimax", directory), { status: "versionUnverified" });
+    await writeFile(join(directory, "current"), "../0.7.9\n");
+    assert.deepEqual(await inspectCliPath("minimax", directory), { status: "versionUnverified" });
     await copyFile(process.execPath, file);
     await chmod(file, 0o755);
     assert.deepEqual(await inspectCliPath("anthropic", file), { status: "wrongFile" });

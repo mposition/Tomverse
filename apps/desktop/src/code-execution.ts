@@ -37,7 +37,7 @@ export type CliAccount =
   | { status: "signedIn"; billingSource: CliBillingSource }
   | { status: "signInRequired" | "signInExpired" | "accountUnknown"; billingSource: "unknown" };
 
-const cliProtocolProviders = ["openai", "anthropic", "google", "xai", "qwen", "moonshot", "mistral"] as const satisfies readonly CliProvider[];
+const cliProtocolProviders = ["openai", "anthropic", "google", "xai", "qwen", "moonshot", "mistral", "minimax"] as const satisfies readonly CliProvider[];
 export const cliUsesReleaseArchive = (provider: CliProvider) => provider === "qwen" || provider === "mistral";
 export type CliProtocolProvider = (typeof cliProtocolProviders)[number];
 export const isCliProtocolProvider = (provider: CliProvider): provider is CliProtocolProvider =>

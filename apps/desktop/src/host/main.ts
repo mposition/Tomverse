@@ -288,10 +288,11 @@ async function chooseCliPath(provider?: CliProvider) {
   try {
     const copy = desktopProviderCliCopy[state.language ?? "en"];
     const archive = provider !== undefined && cliUsesReleaseArchive(provider);
+    const installation = provider === "minimax";
     const archiveFile = provider ? releaseArchiveName(provider) : undefined;
     const result = await dialog.showOpenDialog(window, {
-      title: archive ? copy.releaseArchive : copy.path,
-      properties: ["openFile", "showHiddenFiles", "dontAddToRecent"],
+      title: installation ? copy.installationFolder : archive ? copy.releaseArchive : copy.path,
+      properties: [installation ? "openDirectory" : "openFile", "showHiddenFiles", "dontAddToRecent"],
       ...(archiveFile ? { filters: [{ name: copy.releaseArchive, extensions: [archiveFile.endsWith(".zip") ? "zip" : "gz"] }] } : {}),
     });
     return result.canceled || closing ? null : result.filePaths[0] ?? null;
@@ -336,7 +337,7 @@ async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "pro
   cliInspection = { kind, controller };
   configuringCli = true;
   try {
-    const inspection = await inspectCliPath(provider, saved.path);
+    const inspection = await inspectCliPath(provider, saved.path, controller.signal);
     if (controller.signal.aborted || closing) return blocked("cancelled");
     if (inspection.status !== "pathVerified" || inspection.version !== saved.version) {
       state.cliPaths = { ...state.cliPaths, [provider]: { path: saved.path, status: "checkRequired" } };

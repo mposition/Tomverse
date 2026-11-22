@@ -59,6 +59,12 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
   const protocolAvailable = protocolFixture && isCliProtocolProvider(provider);
   const verifiedPath = saved?.status === "pathVerified" && saved.path === path;
   const archive = cliUsesReleaseArchive(provider);
+  const installation = provider === "minimax";
+  const pathLabel = installation ? copy.installationFolder : archive ? copy.releaseArchive : copy.path;
+  const pathDetails = installation ? copy.miniMaxInstallationDetails : archive ? copy.releaseArchiveDetails : copy.details;
+  let resultText = result ? copy[result.status] : "";
+  if (installation && result?.status === "pathVerified") resultText = copy.installationVerified;
+  if ((archive || installation) && (result?.status === "wrongFile" || result?.status === "windowsShim")) resultText = pathDetails;
 
   function resetChecks() {
     setAccount(null);
@@ -86,9 +92,9 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
 
   return <section className="settings provider-cli-settings">
     <h2>{providerClis[provider]}{provider === "deepseek" && ` · ${copy.preview}`}</h2>
-    <p>{archive ? copy.releaseArchiveDetails : copy.details}</p>
+    <p>{pathDetails}</p>
     <form className="provider-cli-connection" onSubmit={check}>
-      <label htmlFor="provider-cli-path">{archive ? copy.releaseArchive : copy.path}</label>
+      <label htmlFor="provider-cli-path">{pathLabel}</label>
       <input id="provider-cli-path" aria-describedby="provider-cli-result" value={path} maxLength={4096} disabled={busy} spellCheck={false} onChange={(event) => {
         setPath(event.currentTarget.value);
         setFeedback(null);
@@ -111,7 +117,7 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
         })}>{copy.remove}</button>}
       </div>
       <div className="provider-cli-result" id="provider-cli-result" role="status">
-        {result && <>{archive && (result.status === "wrongFile" || result.status === "windowsShim") ? copy.releaseArchiveDetails : copy[result.status]}
+        {result && <>{resultText}
           {result.status === "pathVerified" && ` · ${result.version}`}</>}
       </div>
     </form>

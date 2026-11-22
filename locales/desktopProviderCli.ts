@@ -1,6 +1,7 @@
 import type { Language } from "../lib/language";
 
 type Copy = {
+  installationFolder: string; installationVerified: string; miniMaxInstallationDetails: string;
   releaseArchive: string; releaseArchiveDetails: string;
   heading: string; intro: string; connection: string; details: string; path: string; browse: string; check: string; checking: string;
   configure: string; change: string; remove: string; unconfigured: string; credentials: string; preview: string;
@@ -10,6 +11,8 @@ type Copy = {
 
 export const desktopProviderCliCopy = {
   en: {
+    installationFolder: "Installation folder", installationVerified: "Installation verified",
+    miniMaxInstallationDetails: "Choose the official MiniMax Code installation with its managed Node.js runtime.",
     releaseArchive: "Release archive location", releaseArchiveDetails: "Choose the provider’s official standalone release archive.",
     heading: "Development CLIs", intro: "Connect provider tools installed on this computer.",
     connection: "CLI connection", details: "Check and save the official CLI executable path.", path: "Executable file location",
@@ -21,6 +24,8 @@ export const desktopProviderCliCopy = {
     checkFailed: "The file or its settings could not be checked. Try again.",
   },
   ko: {
+    installationFolder: "설치 폴더", installationVerified: "설치 확인됨",
+    miniMaxInstallationDetails: "관리형 Node.js 런타임이 포함된 MiniMax Code 공식 설치 폴더를 선택하세요.",
     releaseArchive: "릴리스 압축 파일 위치", releaseArchiveDetails: "공급자의 공식 독립 배포 압축 파일을 선택하세요.",
     heading: "개발 CLI", intro: "이 컴퓨터에 설치된 공급자 도구를 연결합니다.",
     connection: "CLI 연결", details: "공식 CLI의 실행 파일 경로를 확인하고 저장합니다.", path: "실행 파일 위치",
@@ -32,6 +37,8 @@ export const desktopProviderCliCopy = {
     checkFailed: "파일 또는 설정을 확인하지 못했습니다. 다시 시도하세요.",
   },
   zh: {
+    installationFolder: "安装文件夹", installationVerified: "安装已验证",
+    miniMaxInstallationDetails: "请选择包含托管 Node.js 运行时的 MiniMax Code 官方安装文件夹。",
     releaseArchive: "发布压缩包位置", releaseArchiveDetails: "请选择供应商的官方独立发行压缩包。",
     heading: "开发 CLI", intro: "连接安装在此计算机上的供应商工具。",
     connection: "CLI 连接", details: "检查并保存官方 CLI 的可执行文件路径。", path: "可执行文件位置",
@@ -43,6 +50,8 @@ export const desktopProviderCliCopy = {
     checkFailed: "无法检查文件或相关设置。请重试。",
   },
   "zh-Hant": {
+    installationFolder: "安裝資料夾", installationVerified: "安裝已驗證",
+    miniMaxInstallationDetails: "請選擇包含受管理 Node.js 執行環境的 MiniMax Code 官方安裝資料夾。",
     releaseArchive: "發行壓縮檔位置", releaseArchiveDetails: "請選擇供應商的官方獨立發行壓縮檔。",
     heading: "開發 CLI", intro: "連接安裝於此電腦的供應商工具。",
     connection: "CLI 連線", details: "檢查並儲存官方 CLI 的執行檔路徑。", path: "執行檔位置",
@@ -54,6 +63,8 @@ export const desktopProviderCliCopy = {
     checkFailed: "無法檢查檔案或相關設定。請再試一次。",
   },
   fr: {
+    installationFolder: "Dossier d’installation", installationVerified: "Installation vérifiée",
+    miniMaxInstallationDetails: "Sélectionnez le dossier officiel de MiniMax Code avec son environnement Node.js géré.",
     releaseArchive: "Emplacement de l’archive de la version", releaseArchiveDetails: "Sélectionnez l’archive de distribution autonome officielle du fournisseur.",
     heading: "CLI de développement", intro: "Connectez les outils des fournisseurs installés sur cet ordinateur.",
     connection: "Connexion CLI", details: "Vérifiez et enregistrez le chemin du CLI officiel.", path: "Emplacement de l’exécutable",
@@ -65,6 +76,8 @@ export const desktopProviderCliCopy = {
     checkFailed: "Impossible de vérifier le fichier ou ses paramètres. Réessayez.",
   },
   de: {
+    installationFolder: "Installationsordner", installationVerified: "Installation geprüft",
+    miniMaxInstallationDetails: "Wählen Sie die offizielle MiniMax-Code-Installation mit ihrer verwalteten Node.js-Laufzeit aus.",
     releaseArchive: "Speicherort des Release-Archivs", releaseArchiveDetails: "Wählen Sie das offizielle eigenständige Release-Archiv des Anbieters aus.",
     heading: "Entwicklungs-CLIs", intro: "Verbinden Sie Anbietertools, die auf diesem Computer installiert sind.",
     connection: "CLI-Verbindung", details: "Prüfen und speichern Sie den Pfad zur offiziellen CLI.", path: "Speicherort der ausführbaren Datei",
@@ -76,6 +89,8 @@ export const desktopProviderCliCopy = {
     checkFailed: "Die Datei oder ihre Einstellungen konnten nicht geprüft werden. Versuchen Sie es erneut.",
   },
   es: {
+    installationFolder: "Carpeta de instalación", installationVerified: "Instalación verificada",
+    miniMaxInstallationDetails: "Selecciona la instalación oficial de MiniMax Code con su entorno gestionado de Node.js.",
     releaseArchive: "Ubicación del archivo de la versión", releaseArchiveDetails: "Selecciona el archivo de distribución independiente oficial del proveedor.",
     heading: "CLI de desarrollo", intro: "Conecta las herramientas de proveedor instaladas en este equipo.",
     connection: "Conexión de CLI", details: "Comprueba y guarda la ruta de la CLI oficial.", path: "Ubicación del ejecutable",
@@ -87,6 +102,8 @@ export const desktopProviderCliCopy = {
     checkFailed: "No se pudo comprobar el archivo o su configuración. Inténtalo de nuevo.",
   },
   pt: {
+    installationFolder: "Pasta de instalação", installationVerified: "Instalação verificada",
+    miniMaxInstallationDetails: "Selecione a instalação oficial do MiniMax Code com o ambiente Node.js gerido.",
     releaseArchive: "Localização do arquivo da versão", releaseArchiveDetails: "Selecione o arquivo de distribuição autónoma oficial do fornecedor.",
     heading: "CLI de desenvolvimento", intro: "Ligue as ferramentas de fornecedor instaladas neste computador.",
     connection: "Ligação à CLI", details: "Verifique e guarde o caminho da CLI oficial.", path: "Localização do executável",

@@ -10,6 +10,7 @@ import { z } from "zod";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type { CliProtocolCheck, CliProtocolModel, CliProtocolProvider } from "../code-execution";
 import { releaseArchiveName, stageCliArchive } from "./provider-cli-path";
+import { stageMiniMaxRuntime } from "./minimax-runtime";
 
 const maxOutputBytes = 256 * 1024;
 type Frame = Record<string, unknown>;
@@ -42,7 +43,7 @@ const grokMcpUpdate = z.object({
   params: z.object({ mcpServers: z.tuple([]) }),
 }).strict();
 const acpAgentNames = {
-  google: "Antigravity ACP Server", qwen: "qwen-code", moonshot: "Kimi Code CLI", mistral: "@mistralai/mistral-vibe",
+  google: "Antigravity ACP Server", qwen: "qwen-code", moonshot: "Kimi Code CLI", mistral: "@mistralai/mistral-vibe", minimax: "minimax-code",
 } as const;
 
 async function* frames(stream: Readable) {
@@ -237,6 +238,12 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
         VIBE_HOME: profile, PYTHONNOUSERSITE: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
       } };
     }
+    case "minimax": {
+      const { executable, entry } = await stageMiniMaxRuntime(file, join(profile, "distribution"), signal);
+      return { executable, args: ["--no-global-search-paths", entry, "acp"], env: { ...acpEnvironment(env, profile),
+        MINIMAX_DATA_DIR: profile, DO_NOT_TRACK: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
+      } };
+    }
   }
 }
 
@@ -250,7 +257,7 @@ export async function probeIsolatedCliProtocol(provider: CliProtocolProvider, fi
     if (provider !== "anthropic" || request.method !== "HEAD" || request.url !== "/api/hello") unexpectedRequest = true;
     response.writeHead(404).end();
   });
-  const timeoutMs = releaseArchiveName(provider) ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
+  const timeoutMs = releaseArchiveName(provider) || provider === "minimax" ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]);
   try {
     endpoint.listen(0, "127.0.0.1");
