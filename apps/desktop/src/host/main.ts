@@ -5,11 +5,12 @@ import { readFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
-import { Journal, listSessions, normalizeRoot } from "../../../tomverse-cli/src/runtime.js";
+import { Journal, listSessions, normalizeRoot, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { decisions, sessionId, startInput, webDestination, type ApprovalRequest, type Decision, type Snapshot } from "../contract";
-import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus } from "./journal-view";
+import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { WorkerCommand, WorkerEvent } from "./messages";
 import { configureUpdates } from "./updates";
+import { appendTaskPage, nextTaskPage } from "./taskPaging";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 
 const origin = "tomverse://desktop";
@@ -46,13 +47,15 @@ let mainWindow: BrowserWindow | null = null;
 let approvalWindow: BrowserWindow | null = null;
 let worker: Electron.UtilityProcess | null = null;
 let runId: string | null = null;
+let pendingDiff: { id: string; settle: (text: string | null) => void } | null = null;
 let pending: ApprovalRequest | null = null;
 let closing = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
+let historyCursor: string | null = null;
 const state: Snapshot = {
-  root: null, project: null, models: [], task: null, history: [], busy: false,
+  root: null, project: null, models: [], task: null, history: [], moreHistory: false, busy: false,
   localFixture: fixture !== null, version: app.getVersion(), update: { stage: "unavailable" },
 };
 const updates = () => configureUpdates(() => state.busy || closing, (update) => { state.update = update; broadcast(); });
@@ -63,10 +66,15 @@ function getHistoryHome() {
   return join(app.getPath("userData"), "code", namespace);
 }
 
-function refreshHistory() {
+function refreshHistory(more = false) {
+  if (more && historyCursor === null) return;
   const home = getHistoryHome();
-  state.history = home ? listSessions(home).filter(({ readable, id, root }) => readable && root === state.root && sessionId.safeParse(id).success)
-    .slice(0, 50).map(({ id, firstTask, status }) => ({ id, title: cleanText(firstTask), status })) : [];
+  const sorted = home ? listSessions(home).filter(({ readable, id, root }) => readable && root === state.root && sessionId.safeParse(id).success)
+    .map(({ id, firstTask, status }) => ({ id, title: cleanText(firstTask), status })).sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1) : [];
+  const page = nextTaskPage(sorted, more ? historyCursor : null);
+  state.history = more ? appendTaskPage(state.history, page.items) : page.items;
+  historyCursor = page.cursor;
+  state.moreHistory = page.cursor !== null;
 }
 
 function broadcast() {
@@ -173,6 +181,10 @@ function showApproval(request: ApprovalRequest) {
 }
 
 function onWorkerMessage(event: WorkerEvent) {
+  if (event.type === "change-diff") {
+    if (pendingDiff?.id === event.requestId) pendingDiff.settle(event.text);
+    return;
+  }
   if (event.type === "catalog") {
     canRestartWorker = true;
     state.models = event.models;
@@ -210,6 +222,7 @@ function bootWorker() {
   child.once("exit", () => {
     if (worker !== child) return;
     worker = null;
+    pendingDiff?.settle(null);
     pending = null;
     dismissApproval();
     state.models = [];
@@ -262,10 +275,49 @@ function loadHistory(id: string) {
   const actual = saved.generations.at(-1)?.appliedEffort ?? undefined;
   state.task = {
     id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task"),
-    status: journalStatus(saved.status), entries, model: saved.model.pinned ?? saved.model.requested,
+    status: journalStatus(saved), entries, model: saved.model.pinned ?? saved.model.requested,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
+    transmission: journalTransmission(saved), readOnly: saved.readOnly,
   };
   broadcast();
+}
+
+function readSelectedChange(changeId: string): Promise<string | null> {
+  const task = state.task;
+  const storage = getHistoryHome();
+  if (state.busy || !worker || !storage || !task?.id || !state.root || !task.changes.some((change) => change.id === changeId)) return Promise.resolve(null);
+  const { root } = state;
+  const taskId = task.id;
+  const id = randomUUID();
+  pendingDiff?.settle(null);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => pendingDiff?.id === id && pendingDiff.settle(null), 10_000);
+    pendingDiff = { id, settle: (text) => {
+      clearTimeout(timer);
+      pendingDiff = null;
+      resolve(state.root === root && state.task?.id === taskId ? text : null);
+    } };
+    try { send({ type: "read-change", requestId: id, storage, root, sessionId: taskId, changeId }); }
+    catch { pendingDiff?.settle(null); }
+  });
+}
+
+async function exportDiagnostics() {
+  const task = state.task;
+  const owner = mainWindow;
+  if (state.busy || !task?.id || !owner || owner.isDestroyed()) return false;
+  const result = await dialog.showSaveDialog(owner, {
+    title: "Save Code diagnostics", defaultPath: "tomverse-code-diagnostics.json",
+    filters: [{ name: "JSON", extensions: ["json"] }],
+  });
+  if (result.canceled || !result.filePath || owner.isDestroyed() || state.task !== task || state.busy) return false;
+  writeFileAtomic(result.filePath, JSON.stringify({
+    version: app.getVersion(), taskId: task.id, status: task.status,
+    commands: task.checks.map(({ state, exitCode }) => ({ state, exitCode })),
+    requests: task.transmission.map(({ seq, purpose, state, httpStatus, receipt }) => ({ seq, purpose, state, httpStatus, receipt })),
+    appliedChanges: task.changes.map(({ kind, current }) => ({ kind, current })),
+  }, null, 2));
+  return true;
 }
 
 function registerIpc() {
@@ -288,12 +340,15 @@ function registerIpc() {
     runId = id;
     state.busy = true;
     const prompt = cleanText(input.prompt, fixture.key);
-    state.task = { id: null, root, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }], changes: [], checks: [] };
+    state.task = { id: null, root, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }], changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent" };
     send({ type: "start", runId: id, root, storage, protectedRoot: app.getPath("userData"), connection: fixture, input });
     broadcast();
   });
   main("desktop:stop", stop);
   main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
+  main("desktop:more-history", () => { refreshHistory(true); broadcast(); });
+  main("desktop:read-change", (id) => readSelectedChange(z.string().min(1).max(128).parse(id)));
+  main("desktop:export-diagnostics", exportDiagnostics);
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));
   main("desktop:check-update", update.check);
   main("desktop:install-update", update.install);

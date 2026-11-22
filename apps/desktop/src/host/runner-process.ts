@@ -1,11 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import {
-  ApprovalMemory, DEFAULTS, Gateway, Runner, Workspace, createSession, normalizeRoot, readInstructions, resolveEndpoint,
+  ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, Workspace, createSession, normalizeRoot, readInstructions, renderChange, resolveEndpoint, viewChanges,
   type ApprovalView, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
 import type { ApprovalRequest, Decision, StartInput, Task } from "../contract";
-import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalStatus } from "./journal-view";
+import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 
 const parent = process.parentPort;
@@ -47,7 +47,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   const clean = (text: string) => cleanText(text, command.connection.key);
   const task: Task = {
     id: null, root: command.root, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
-    entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [],
+    entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [], transmission: [], readOnly: command.input.mode !== "agent",
   };
   const publish = () => send({ type: "task", runId: command.runId, task });
   const addEvent = (text: string) => {
@@ -117,7 +117,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     };
     control.runner = new Runner({
       gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [],
-      instructions: readInstructions(workspace), assertAllowed, redactText: clean,
+      instructions: readInstructions(workspace), assertAllowed, redactText: clean, captureTransmission: true,
       prompter: {
         confirm: async () => false,
         approve: async (view) => {
@@ -165,9 +165,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       if (record) record.prompt = command.input.prompt;
       journal.commit();
     }
-    task.status = journalStatus(journal.state.status);
+    task.status = journalStatus(journal.state);
     task.changes = journalChanges(journal.state);
     task.checks = journalChecks(journal.state);
+    task.transmission = journalTransmission(journal.state);
     const finalEntries = journalEntries(journal.state, command.connection.key);
     if (!task.entries.some((entry) => entry.role === "assistant")) {
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
@@ -189,8 +190,27 @@ function isEffort(value: unknown): value is StartInput["effort"] {
   return value === "default" || value === "low" || value === "high";
 }
 
+function readRecordedChange(command: Extract<WorkerCommand, { type: "read-change" }>) {
+  if (active) return null;
+  let journal: Journal | undefined;
+  try {
+    journal = Journal.open(command.storage, command.sessionId);
+    if (journal.state.workspace.root !== command.root || normalizeRoot(command.root) !== command.root) return null;
+    const change = viewChanges(journal).find((item) => item.changeId === command.changeId);
+    if (!change || change.current !== "as_written") return null;
+    const text = cleanText(renderChange(journal, change));
+    return viewChanges(journal).some((item) => item.changeId === command.changeId && item.current === "as_written") ? text : null;
+  } catch {
+    return null;
+  } finally {
+    journal?.release();
+  }
+}
+
 parent.on("message", ({ data }: { data: WorkerCommand }) => {
-  if (data.type === "catalog") {
+  if (data.type === "read-change") {
+    send({ type: "change-diff", requestId: data.requestId, text: readRecordedChange(data) });
+  } else if (data.type === "catalog") {
     void gatewayFor(data.connection).models().then((catalog) => {
       send({ type: "catalog", models: catalog.filter((model) => model.tools).map(({ id, name, reasoningEfforts }) => ({
         id, name, efforts: reasoningEfforts ?? [],

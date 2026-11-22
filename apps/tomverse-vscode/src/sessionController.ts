@@ -25,6 +25,7 @@ import {
     deleteSession,
     validateSession,
     reconcile,
+    hasUnconfirmedToolOutcome,
     viewChanges,
     undoChange,
     type CatalogModel,
@@ -472,10 +473,7 @@ export class SessionController implements vscode.WebviewViewProvider {
     }
     private outcome(result: string) {
         const journal = this.journal;
-        const uncertain = journal?.state.tools.some((tool) => {
-            const output = tool.output as { processTreeChecked?: boolean; residualProcesses?: number[] } | undefined;
-            return tool.state === "started" || output?.processTreeChecked === false || Boolean(output?.residualProcesses?.length);
-        });
+        const uncertain = journal?.state.tools.some(hasUnconfirmedToolOutcome);
         if (uncertain)
             this.notice = "A command or file operation has an unknown outcome; some processes may still be running. Review tool results before continuing.";
         return journal?.unresolvedGenerations().length || uncertain ? "unknown_outcome" : result === "success" ? "completed" : result;

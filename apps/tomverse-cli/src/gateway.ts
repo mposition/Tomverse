@@ -121,6 +121,7 @@ export type GenerationIntent = {
  */
 export type GenerationHooks = {
     before(): Promise<GenerationIntent>;
+    transmission?(intent: GenerationIntent, body: unknown): void;
     headers(intent: GenerationIntent, info: { status: number; requestId: string | null; routedModel: string | null; appliedEffort?: Effort }): Promise<void>;
     failed(intent: GenerationIntent, error: GatewayError): Promise<void>;
     ended(intent: GenerationIntent, how: "complete" | "interrupted"): Promise<void>;
@@ -254,6 +255,7 @@ export class Gateway {
                 ? JSON.stringify({ ...JSON.parse(String(init?.body)), tomverse_effort: effort })
                 : init?.body;
             const intent = await hooks.before();
+            hooks.transmission?.(intent, requestBody);
             const headers = new Headers(init?.headers);
             // The SDK's own key header is replaced by send(); one source of truth.
             headers.delete("authorization");

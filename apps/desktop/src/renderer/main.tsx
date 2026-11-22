@@ -7,6 +7,12 @@ import {
 import "@tomverse/ui-tokens/tokens.css";
 import logo from "../../../../public/tomverse-logo.png";
 import type { ApprovalRequest, DesktopApi, Snapshot, StartInput, Task, WebDestination } from "../contract";
+import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
+import { DiffPanel } from "./DiffPanel";
+import { EventEntry, EventLogExport } from "./EventLog";
+import { BlockedPanel } from "./BlockedPanel";
+import { TransmissionPanel } from "./TransmissionPanel";
+import { VerificationPanel } from "./VerificationPanel";
 import "./styles.css";
 
 declare global {
@@ -41,23 +47,23 @@ function TaskConversation({ task }: { task: Task }) {
     <ol className="thread" aria-label="Task conversation">
       {task.entries.map((entry, index) => <li className={`entry entry--${entry.role}`} key={index}>
         {entry.role === "event"
-          ? <details><summary>{entry.text.split("\n")[0]?.slice(0, 100)}</summary><pre>{entry.text}</pre></details>
-          : <div>{entry.text}</div>}
+          ? <EventEntry text={entry.text} />
+          : entry.role === "assistant" ? <AnswerMessage text={entry.text} /> : <div>{entry.text}</div>}
       </li>)}
     </ol>
-    {(task.changes.length > 0 || task.checks.length > 0) && <div className="evidence">
-      {task.changes.length > 0 && <details><summary>Changes · {task.changes.length}</summary>
-        <ul>{task.changes.map((file, index) => <li key={index}><code>{file.path}</code> · {file.kind} · {file.current}</li>)}</ul>
-      </details>}
-      {task.checks.length > 0 && <details><summary>Command results · {task.checks.length}</summary>
-        <ul>{task.checks.map((check, index) => <li key={index}>{check.tool} · {check.state}{check.exitCode === undefined ? "" : ` · exit ${check.exitCode}`}</li>)}</ul>
-      </details>}
+    {(task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0) && <div className="evidence">
+      {task.changes.length > 0 && <DiffPanel key={task.id} changes={task.changes} />}
+      <VerificationPanel checks={task.checks} />
+      {task.transmission.length > 0 && <TransmissionPanel records={task.transmission} />}
+      {task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport />}
     </div>}
     <footer className="task-status" aria-live="polite">
       <span>{statusCopy[task.status]}</span>
       {task.effort && task.effort !== "default" && <span>Requested effort · {effortCopy[task.effort]}</span>}
       {task.actual && <span>Applied effort · {effortCopy[task.actual]}</span>}
     </footer>
+    <AnswerBasis task={task} />
+    <BlockedPanel status={task.status} />
   </>;
 }
 
@@ -184,6 +190,7 @@ function Desktop() {
                 </button>
               </li>)}
             </ul>
+            {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>Load more tasks</button>}
           </details>}
         </div>
         <button type="button" className="soft open-folder" disabled={busy} onClick={() => void act(() => window.desktop.chooseRoot())}>Open local folder</button>

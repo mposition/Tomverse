@@ -1,5 +1,5 @@
-import type { Change, Entry, RunStatus, Verification } from "../contract";
-import { safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
+import type { Change, Entry, RunStatus, Transmission, Verification } from "../contract";
+import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 
 const credentialPattern = /tvk_[A-Za-z0-9_-]{12,}/;
 
@@ -23,8 +23,9 @@ export function journalEntries(state: SessionState, key?: string): Entry[] {
   });
 }
 
-export function journalStatus(status: string): RunStatus {
-  switch (status) {
+export function journalStatus(state: SessionState): RunStatus {
+  if (state.tools.some(hasUnconfirmedToolOutcome)) return "unknown";
+  switch (state.status) {
     case "completed": return "completed";
     case "cancelled": return "stopped";
     case "unknown_outcome": return "unknown";
@@ -36,14 +37,22 @@ export function journalStatus(status: string): RunStatus {
 }
 
 export function journalChanges(state: SessionState): Change[] {
-  return state.changes.slice(-80).map((change) => ({ path: cleanText(change.path), kind: change.kind, current: change.state }));
+  return state.changes.slice(-80).map((change) => ({ id: change.changeId, path: cleanText(change.path), kind: change.kind, current: change.state }));
+}
+
+export function journalTransmission(state: SessionState): Transmission[] {
+  return state.generations.slice(-80).map((generation) => ({
+    seq: generation.seq, purpose: generation.purpose, state: generation.state,
+    model: generation.routedModel ?? generation.receipt?.modelId,
+    httpStatus: generation.httpStatus, receipt: generation.receipt?.status, contents: generation.transmission,
+  }));
 }
 
 export function journalChecks(state: SessionState): Verification[] {
   return state.tools.filter((tool) => tool.toolName === "run_command").slice(-80).map((tool) => {
     const output = tool.output;
     const exitCode = output && typeof output === "object" && "exitCode" in output ? output.exitCode : undefined;
-    const status = output && typeof output === "object" && "status" in output ? output.status : undefined;
+    const status = hasUnconfirmedToolOutcome(tool) ? "unconfirmed" : output && typeof output === "object" && "status" in output ? output.status : undefined;
     return { tool: tool.toolName, state: typeof status === "string" ? status : tool.state, ...(typeof exitCode === "number" ? { exitCode } : {}) };
   });
 }

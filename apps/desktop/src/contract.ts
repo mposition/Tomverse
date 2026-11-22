@@ -20,8 +20,14 @@ export type WebDestination = z.infer<typeof webDestination>;
 export type Model = { id: string; name: string; efforts: Array<"low" | "high"> };
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type Entry = { role: "user" | "assistant" | "event"; text: string };
-export type Change = { path: string; kind: string; current: string };
+export type Change = { id: string; path: string; kind: string; current: string };
 export type Verification = { tool: string; state: string; exitCode?: number };
+export type Transmission = {
+  seq: number; purpose: string; state: string; model?: string; httpStatus?: number; receipt?: string;
+  contents?: { model?: string; projectInstructions: boolean; messageCount: number; toolResultCount: number;
+    listedPathCount?: number; truncatedListingCount?: number;
+    fileReads: Array<{ path: string; truncated: boolean }>; moreFileReads: number };
+};
 export type Task = {
   id: string | null;
   root: string;
@@ -33,18 +39,23 @@ export type Task = {
   model?: string;
   changes: Change[];
   checks: Verification[];
+  transmission: Transmission[];
+  readOnly?: boolean;
 };
 
 export type UpdateState = {
   stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
   detail?: string;
 };
+export type TaskSummary = { id: string; title: string; status: string };
+
 export type Snapshot = {
   root: string | null;
   project: string | null;
   models: Model[];
   task: Task | null;
-  history: Array<{ id: string; title: string; status: string }>;
+  history: TaskSummary[];
+  moreHistory: boolean;
   busy: boolean;
   localFixture: boolean;
   version: string;
@@ -69,6 +80,9 @@ export type DesktopApi = {
   start(input: StartInput): Promise<void>;
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
+  moreHistory(): Promise<void>;
+  readChange(id: string): Promise<string | null>;
+  exportDiagnostics(): Promise<boolean>;
   openWeb(destination: WebDestination): Promise<void>;
   checkUpdate(): Promise<void>;
   installUpdate(): Promise<void>;

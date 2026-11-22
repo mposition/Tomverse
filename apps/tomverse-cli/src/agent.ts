@@ -2,6 +2,7 @@ import { isEffort, type Effort } from "./effort.js";
 import { generateText, isStepCount, streamText, type ModelMessage, type ToolSet } from "ai";
 import { GatewayError, type CatalogModel, type Gateway, type GenerationHooks } from "./gateway.js";
 import { safeLine, type Output } from "./display.js";
+import { requestTransmission } from "./transmission.js";
 import { JournalError, canonicalDigest, type GenerationRecord, type Journal, type PendingApproval } from "./session.js";
 import { createTools, planCommandCall, planPatchCall, type ToolContext } from "./tools.js";
 import type { RememberedRule } from "./approvals.js";
@@ -66,6 +67,7 @@ export type RunnerOptions = {
     productName?: string;
     assertAllowed?: () => void;
     redactText?: (text: string) => string;
+    captureTransmission?: boolean;
     beforeWrite?: ToolContext["beforeWrite"];
     beforeCommand?: ToolContext["beforeCommand"];
 };
@@ -243,6 +245,7 @@ export class Runner {
     private hooks(purpose: GenerationRecord["purpose"], resendOf?: number): GenerationHooks {
         const journal = this.journal;
         const output = this.options.output;
+        const redactTransmission = this.options.captureTransmission ? this.options.redactText : undefined;
         let first = true;
         return {
             before: async () => {
@@ -258,6 +261,11 @@ export class Runner {
                 output.event({ type: "request", seq: record.seq, purpose, idempotency_key: record.idempotencyKey });
                 return { idempotencyKey: record.idempotencyKey };
             },
+            ...(redactTransmission ? {
+                transmission: (intent, body) => {
+                    journal.generation(intent.idempotencyKey).transmission = requestTransmission(body, redactTransmission);
+                },
+            } satisfies Pick<GenerationHooks, "transmission"> : {}),
             headers: async (intent, info) => {
                 const record = journal.generation(intent.idempotencyKey);
                 record.state = "headers";

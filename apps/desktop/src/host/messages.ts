@@ -5,11 +5,13 @@ export type WorkerCommand =
   | { type: "catalog"; connection: Connection }
   | { type: "start"; runId: string; root: string; storage: string; protectedRoot: string; connection: Connection; input: StartInput }
   | { type: "answer"; runId: string; decision: Decision }
-  | { type: "stop"; runId: string };
+  | { type: "stop"; runId: string }
+  | { type: "read-change"; requestId: string; storage: string; sessionId: string; root: string; changeId: string };
 
 export type WorkerEvent =
   | { type: "catalog"; models: Model[] }
   | { type: "catalog-failed" }
   | { type: "task"; runId: string; task: Task }
   | { type: "approval"; runId: string; request: ApprovalRequest }
-  | { type: "finished"; runId: string; task: Task };
+  | { type: "finished"; runId: string; task: Task }
+  | { type: "change-diff"; requestId: string; text: string | null };

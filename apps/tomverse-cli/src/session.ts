@@ -52,6 +52,7 @@ export type GenerationRecord = {
     requestId?: string | null;
     routedModel?: string | null;
     appliedEffort?: import("./effort.js").Effort;
+    transmission?: import("./transmission.js").RequestTransmission;
     error?: { kind: string; code?: string; message: string };
     receipt?: Receipt | null;
     lookup?: "found" | "not_found";

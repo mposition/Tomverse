@@ -15,7 +15,7 @@ export { Workspace, normalizeRoot, same, isSecretPath } from "./workspace.js";
 export { resolveEndpoint, DEFAULT_ENDPOINT } from "./config.js";
 export type { Endpoint } from "./config.js";
 export { ApprovalMemory } from "./approvals.js";
-export { viewChanges, undoChange } from "./changes.js";
+export { viewChanges, renderChange, undoChange } from "./changes.js";
 export { safeText, safeLine } from "./display.js";
 export type { Output } from "./display.js";
 export { planPatchCall } from "./tools.js";
@@ -158,3 +158,9 @@ export const reconcile = (journal: Journal) => {
     if (notes.length) journal.commit();
     return notes;
 };
+
+/** A known exit code does not settle a command with an unconfirmed process tree. */
+export function hasUnconfirmedToolOutcome(tool: SessionState["tools"][number]): boolean {
+    const result = tool.output as { processTreeChecked?: boolean; residualProcesses?: number[] } | undefined;
+    return tool.state === "started" || result?.processTreeChecked === false || Boolean(result?.residualProcesses?.length);
+}

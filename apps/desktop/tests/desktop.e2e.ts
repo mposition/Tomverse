@@ -32,13 +32,16 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
   const original = "export function sum(a, b) { return a - b; }\n";
   await writeFile(join(root, "sum.mjs"), original);
   await writeFile(join(root, "check.mjs"), 'import assert from "node:assert/strict";\nimport { sum } from "./sum.mjs";\nassert.equal(sum(2, 3), 5);\n');
+  await writeFile(join(root, "AGENTS.md"), "Follow the fixture instructions.\n");
   const gateway = await new FakeGateway({
     script(body) {
       const conversation = JSON.stringify(body.messages);
       if (conversation.includes("Cancel this request") || conversation.includes("Wait while the worker exits")) return { fault: "hang" };
       if (conversation.includes("Close while approval is pending")) return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-created.txt", action: "create", content: "Approval required." }] } }] };
-      if (conversation.includes("Inspect the project")) return { text: "The project contains a sum function." };
       const toolMessages = body.messages.filter((message: { role: string }) => message.role === "tool");
+      if (conversation.includes("Inspect the project")) return toolMessages.length
+        ? { text: "The project contains a sum function." }
+        : { toolCalls: [{ name: "read_file", args: { path: "sum.mjs" } }] };
       if (conversation.includes("Refuse hidden credential")) {
         return toolMessages.length ? { text: "The protected edit was declined." } : {
           toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-secret.txt", action: "create", content: TEST_KEY }] } }],
@@ -110,6 +113,9 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     await expect(page.getByRole("button", { name: "Apply the patch and run its check" })).toBeVisible();
     await page.getByText("Command results · 1", { exact: true }).click();
     await expect(page.getByText(/exit 0/)).toBeVisible();
+    await page.getByText("Changes · 1", { exact: true }).click();
+    await page.getByRole("button", { name: "sum.mjs", exact: true }).click();
+    await expect(page.getByLabel("Recorded file diff")).toContainText("a + b");
 
     await page.getByLabel("Code mode").selectOption("ask");
     await composer.fill("Inspect the project");
@@ -118,6 +124,16 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
     assert.ok(gateway.completions.at(-1)?.body.tools.every((tool: { function: { name: string } }) =>
       !["apply_patch", "run_command"].includes(tool.function.name)));
     await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
+    await page.getByText("API requests · 2", { exact: true }).click();
+    await expect(page.getByText("File read · sum.mjs", { exact: true })).toBeVisible();
+    await expect(page.getByText("Included project instructions", { exact: true }).first()).toBeVisible();
+    const diagnosticsPath = join(tmp, "diagnostics.json");
+    await application.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }); }, diagnosticsPath);
+    await page.getByRole("button", { name: "Export diagnostics" }).click();
+    await expect(page.getByText("Diagnostics saved.", { exact: true })).toBeVisible();
+    const diagnostics = await readFile(diagnosticsPath, "utf8");
+    assert.match(diagnostics, /"requests"/);
+    assert.doesNotMatch(diagnostics, /Inspect the project|sum\.mjs|Follow the fixture instructions/);
     await page.getByLabel("Model and reasoning effort").click();
     await page.getByLabel("Model", { exact: true }).selectOption("fake-coder");
     await page.getByLabel("Model and reasoning effort").click();
@@ -139,6 +155,10 @@ test("Electron uses real approval, patch, command, history, effort and Stop over
 
     await page.getByRole("button", { name: "Apply the patch and run its check" }).click();
     await expect(page.getByText("The command returned.", { exact: true })).toBeVisible();
+    await writeFile(join(root, "sum.mjs"), "export const userEdit = true;\n");
+    await page.getByText("Changes · 1", { exact: true }).click();
+    await page.getByRole("button", { name: "sum.mjs", exact: true }).click();
+    await expect(page.getByText(/The recorded change is unavailable/)).toBeVisible();
     await page.getByRole("button", { name: "Use light theme" }).click();
     assert.equal(await page.locator(".rail").evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(10, 16, 32)");
     await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(870, 500));
