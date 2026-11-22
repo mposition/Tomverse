@@ -20,7 +20,11 @@ const electronVersion = manifest.devDependencies.electron;
 const checksums = JSON.parse(await readFile(require.resolve("electron/checksums.json"), "utf8"));
 const version = values.version ?? manifest.version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Use a numeric x.y.z Desktop package version.");
-const stage = await mkdtemp(join(tmpdir(), "tomverse-desktop-package-"));
+const out = resolve(values.out ?? "dist/package");
+await mkdir(out, { recursive: true });
+const windowsStaging = platform === "win32" && process.platform === "win32";
+// Keep native Windows staging with the output so the bundle inherits its access rules.
+const stage = await mkdtemp(join(windowsStaging ? out : tmpdir(), "tomverse-desktop-package-"));
 try {
   const app = join(stage, "app");
   await mkdir(app);
@@ -51,12 +55,11 @@ try {
     header.writeUInt32BE(8 + image.length, 12);
     await writeFile(targetIcon, Buffer.concat([header, image]));
   }
-  const out = resolve(values.out ?? "dist/package");
-  await mkdir(out, { recursive: true });
   const bundles = await packager({
     dir: app, out, platform, arch, asar: true, prune: false, name: "Tomverse Desktop",
     appBundleId: "app.tomverse.desktop", executableName: "Tomverse Desktop",
     electronVersion,
+    tmpdir: windowsStaging ? stage : undefined,
     download: { checksums },
     icon: platform === "win32" ? windowsIcon : platform === "darwin" ? targetIcon : undefined,
     win32metadata: { CompanyName: "Tomverse", ProductName: "Tomverse Desktop" },

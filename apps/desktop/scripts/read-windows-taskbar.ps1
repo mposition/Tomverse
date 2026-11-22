@@ -44,6 +44,21 @@ public static class TaskbarProperties {
     [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr icon);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam,
+        IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+    public static IntPtr ReadWindowIcon(IntPtr window, uint size) {
+        const uint WM_GETICON = 0x007F;
+        const uint SMTO_ABORTIFHUNG = 0x0002;
+        IntPtr icon;
+        if (SendMessageTimeout(window, WM_GETICON, new UIntPtr(size), IntPtr.Zero,
+            SMTO_ABORTIFHUNG, 2000, out icon) == IntPtr.Zero || icon == IntPtr.Zero) {
+            throw new InvalidOperationException("Windows did not return the requested window icon.");
+        }
+        return icon;
+    }
+
     public static string Read(IntPtr window, uint id) {
         var iid = typeof(IPropertyStore).GUID;
         var store = SHGetPropertyStoreForWindow(window, ref iid);
@@ -73,6 +88,20 @@ $details = @{
 if ($ReferenceIcon) {
     Add-Type -AssemblyName System.Drawing
 
+    function Convert-IconImage([IntPtr]$Handle) {
+        $icon = [System.Drawing.Icon]::FromHandle($Handle)
+        $bitmap = $icon.ToBitmap()
+        $stream = [System.IO.MemoryStream]::new()
+        try {
+            $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
+            [Convert]::ToBase64String($stream.ToArray())
+        } finally {
+            $stream.Dispose()
+            $bitmap.Dispose()
+            $icon.Dispose()
+        }
+    }
+
     function Read-IconImages([string]$Path) {
         $large = [IntPtr]::Zero
         $small = [IntPtr]::Zero
@@ -81,19 +110,8 @@ if ($ReferenceIcon) {
             if ($count -eq 0 -or $count -eq [uint32]::MaxValue -or $large -eq [IntPtr]::Zero -or $small -eq [IntPtr]::Zero) {
                 throw "Windows could not extract both icon sizes from $Path."
             }
-            foreach ($handle in @($large, $small)) {
-                $icon = [System.Drawing.Icon]::FromHandle($handle)
-                $bitmap = $icon.ToBitmap()
-                $stream = [System.IO.MemoryStream]::new()
-                try {
-                    $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
-                    [Convert]::ToBase64String($stream.ToArray())
-                } finally {
-                    $stream.Dispose()
-                    $bitmap.Dispose()
-                    $icon.Dispose()
-                }
-            }
+            Convert-IconImage $large
+            Convert-IconImage $small
         } finally {
             foreach ($handle in @($large, $small)) {
                 if ($handle -ne [IntPtr]::Zero) { [void][TaskbarProperties]::DestroyIcon($handle) }
@@ -104,6 +122,9 @@ if ($ReferenceIcon) {
     $expected = @(Read-IconImages (Resolve-Path -LiteralPath $ReferenceIcon).Path)
     $actual = @(Read-IconImages ($details.icon -replace ',0$', ''))
     $details.iconMatches = ($expected[0] -ceq $actual[0]) -and ($expected[1] -ceq $actual[1])
+    $windowLarge = Convert-IconImage ([TaskbarProperties]::ReadWindowIcon($window, 1))
+    $windowSmall = Convert-IconImage ([TaskbarProperties]::ReadWindowIcon($window, 0))
+    $details.windowIconMatches = ($expected[0] -ceq $windowLarge) -and ($expected[1] -ceq $windowSmall)
     if ($PSCmdlet.ParameterSetName -eq "Process") {
         $executable = @(Read-IconImages (Get-Process -Id $ProcessId).Path)
         $details.executableIconMatches = ($expected[0] -ceq $executable[0]) -and ($expected[1] -ceq $executable[1])

@@ -58,6 +58,9 @@ const desktopName = "Tomverse Desktop";
 const windowsTaskbarId = process.platform === "win32" && !process.windowsStore
   ? app.isPackaged ? "app.tomverse.desktop" : "app.tomverse.desktop.dev"
   : null;
+const windowIconPath = process.platform === "win32"
+  ? join(app.isPackaged ? process.resourcesPath : __dirname, "tomverse-icon.ico")
+  : join(__dirname, "tomverse-icon.png");
 const shellUrl = origin + "/";
 const approvalUrl = origin + "/approval";
 const contentPolicy = [
@@ -474,7 +477,7 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
   const window = new BrowserWindow({
     show: false,
     title: desktopName,
-    icon: join(__dirname, "tomverse-icon.png"),
+    icon: windowIconPath,
     autoHideMenuBar: true,
     backgroundColor: "#111725",
     ...options,
@@ -488,7 +491,7 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
     const executable = `"${process.execPath}"`;
     window.setAppDetails({
       appId: windowsTaskbarId,
-      appIconPath: join(app.isPackaged ? process.resourcesPath : __dirname, "tomverse-icon.ico"),
+      appIconPath: windowIconPath,
       relaunchCommand: app.isPackaged ? executable : `${executable} "${app.getAppPath()}"`,
       relaunchDisplayName: desktopName,
     });

@@ -114,6 +114,7 @@ async function verifyWindows() {
     assert.equal(taskbar.command, `"${binary}"`);
     assert.equal(taskbar.icon.replace(/,0$/, ""), windowsIcon);
     assert.equal(taskbar.iconMatches, true, "Both Windows shell icon sizes must match the Tomverse icon.");
+    assert.equal(taskbar.windowIconMatches, true, "The live window must use the same Tomverse icon at both Windows sizes.");
     assert.equal(taskbar.executableIconMatches, true, "The Windows executable must also embed the Tomverse icon.");
     const runtime = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
       `(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Where-Object { $_.CommandLine -match 'utility-sub-type=node\\.mojom\\.NodeService' }).Name`],
