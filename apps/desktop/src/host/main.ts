@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, powerMonitor, protocol, safeStorage, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { link, open, readFile, realpath, unlink } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -98,6 +98,7 @@ let pendingUndo: { id: string; settle: (result: UndoChangeResult, changes?: Chan
 let confirmingUndo = false;
 let pending: ApprovalRequest | null = null;
 let closing = false;
+let suspended = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
@@ -127,7 +128,7 @@ const state: Snapshot = {
   capabilities: null,
   codeKey: { stage: "missing" },
 };
-const updates = () => configureUpdates(() => state.busy || !!pendingUndo || chatWriting || savingGenerated || closing, (update) => { state.update = update; broadcast(); });
+const updates = () => configureUpdates(() => state.busy || !!pendingUndo || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
 const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
 const codeKeyVault = (accountId: string) => createCodeKeyVault(join(app.getPath("userData"),
@@ -1182,7 +1183,7 @@ function registerIpc() {
     const connection = codeConnection();
     const project = projectRoot;
     const storage = currentHistoryScope()?.home;
-    if (!worker || !connection || !project || !storage || state.busy || pendingUndo || signingOut || linkAttempt ||
+    if (!worker || !connection || !project || !storage || state.busy || pendingUndo || signingOut || linkAttempt || suspended || closing ||
         state.update.stage === "installing" || choosing || !state.models.some((model) => model.id === input.model)) {
       throw new Error("Choose an available project and Code connection first.");
     }
@@ -1393,6 +1394,14 @@ else {
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     session.defaultSession.on("will-download", (event) => event.preventDefault());
+    powerMonitor.on("suspend", () => {
+      suspended = true;
+      stop();
+    });
+    powerMonitor.on("resume", () => {
+      suspended = false;
+      if (!closing) void checkBrowserSession();
+    });
     registerIpc();
     bootWorker();
     void restoreBrowserSession();
