@@ -28,7 +28,13 @@ npm run desktop:package -- --platform=win32 --arch=x64
 npm run desktop:pack:verify
 ```
 
-The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles go to `dist/package` under this workspace. Packaging on macOS is required for Apple signing. This workspace currently produces unsigned bundles. An MSIX installer, macOS notarization and an installed Linux distribution remain release work.
+The packager targets Windows x64, macOS x64/arm64, and Linux x64. Local bundles go to `dist/package` under this workspace. Packaging on macOS is required for Apple signing. macOS notarization and an installed Linux distribution remain release work.
+
+After building the Windows x64 bundle, use a Windows SDK Developer PowerShell to make an unsigned MSIX. Set the publisher to the exact subject of the certificate used to sign the package. Pass `--makeappx` with the SDK executable path if it is unavailable on PATH. The MSIX must be signed with a trusted certificate before installation.
+
+```powershell
+npm run desktop:package:msix -- --publisher "CN=Your signing certificate subject"
+```
 
 ## Update channel
 

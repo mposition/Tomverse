@@ -25,6 +25,7 @@
     "desktop:build": "npm --workspace @tomverse/desktop run build",
     "desktop:pack:verify": "npm --workspace @tomverse/desktop run pack:verify",
     "desktop:package": "npm --workspace @tomverse/desktop run package --",
+    "desktop:package:msix": "npm --workspace @tomverse/desktop run package:msix --",
     "desktop:start": "npm --workspace @tomverse/desktop run start",
     "desktop:test": "npm --workspace @tomverse/desktop test",
     "desktop:test:db": "node scripts/run-desktop-db-tests.mjs",

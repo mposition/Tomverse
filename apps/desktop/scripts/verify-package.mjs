@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -7,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, normalize, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
-import { extractFile } from "@electron/asar";
+import { extractFile, listPackage } from "@electron/asar";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 
 const name = "Tomverse Desktop";
@@ -25,6 +26,17 @@ assert.equal(fuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation],
   process.platform === "linux" ? FuseState.DISABLE : FuseState.ENABLE);
 const manifest = JSON.parse(extractFile(archive, "package.json").toString("utf8"));
 assert.equal(manifest.productName, name);
+const archivePaths = listPackage(archive).map((entry) => entry.replaceAll("\\", "/").slice(1));
+const expectedArchivePaths = [
+  "package.json", "dist", "dist/host", "dist/host/main.cjs", "dist/host/preload.cjs",
+  "dist/host/runner-process.cjs", "dist/host/tomverse-icon.ico", "dist/host/tomverse-icon.png",
+  "dist/renderer", "dist/renderer/index.html", "dist/renderer/assets",
+];
+for (const entry of expectedArchivePaths) assert.ok(archivePaths.includes(entry), `Missing packaged entry ${entry}.`);
+for (const entry of archivePaths) {
+  assert.ok(expectedArchivePaths.includes(entry) ||
+    /^dist\/renderer\/assets\/[\w-]+-[\w-]+\.(js|css|png|svg|woff2)$/.test(entry), `Unexpected packaged entry ${entry}.`);
+}
 const main = extractFile(archive, normalize(manifest.main));
 assert.equal(main.includes("--desktop-fixture"), false);
 assert.ok(extractFile(archive, normalize("dist/host/runner-process.cjs")).includes("Tomverse Code"));
@@ -33,6 +45,8 @@ assert.deepEqual(icon, await readFile("../../public/tomverse-logo.png"));
 assert.match(extractFile(archive, join("dist", "renderer", "index.html")).toString("utf8"), /<title>Tomverse Desktop<\/title>/);
 
 async function verifyWindows() {
+  assert.match(await readFile(join(bundle, "LICENSE"), "utf8"), /Copyright.*Electron/i);
+  assert.match(await readFile(join(bundle, "LICENSES.chromium.html"), "utf8"), /Chromium/);
   const profile = await mkdtemp(join(tmpdir(), "tomverse-package-smoke-"));
   const run = promisify(execFile);
   let child;
@@ -87,9 +101,18 @@ async function verifyWindows() {
 }
 
 if (process.platform === "win32") await verifyWindows();
+async function sha256(path) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 console.log(JSON.stringify({
   platform: process.platform, arch: process.arch, fixtureExcluded: true, title: name, verifiedFuses: true,
   nativeWindowSmoke: process.platform === "win32", iconSha256: createHash("sha256").update(icon).digest("hex"),
   nativeTaskbarIcon: process.platform === "win32",
   standaloneCodeWorker: process.platform === "win32",
+  archiveEntries: archivePaths.length,
+  archiveSha256: await sha256(archive),
+  executableSha256: process.platform === "darwin" ? undefined : await sha256(binary),
 }));
