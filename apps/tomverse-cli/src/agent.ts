@@ -426,6 +426,8 @@ export class Runner {
         this.assertEffort(task.effort ?? "default");
         this.freshSignal();
         journal.state.status = "running";
+        task.status = "running";
+        delete task.endedAt;
         journal.commit();
         try {
             for (;;) {

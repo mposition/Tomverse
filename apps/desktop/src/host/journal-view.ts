@@ -76,6 +76,16 @@ export function journalStatus(state: SessionState): RunStatus {
   }
 }
 
+export function canResumeJournal(state: SessionState): boolean {
+  const task = state.tasks.at(-1);
+  return !state.readOnly && task?.status === "cancelled" && journalStatus(state) === "stopped" &&
+    task.requests < task.allowance && task.activeMs < task.timeAllowanceMs &&
+    !state.pendingApprovals.length && state.pendingResendOf === undefined && state.generations.every((record) => record.closed) &&
+    // An approval recorded before Stop may never have reached its tool. Do not carry it into a new run.
+    state.approvals.every((approval) => approval.decision !== "approved" || state.tools.some((tool) =>
+      tool.toolCallId === approval.toolCallId && tool.toolName === approval.toolName && tool.inputDigest === approval.inputDigest));
+}
+
 export function journalChanges(state: SessionState): Change[] {
   const rows: Change[] = state.changes.map((change) => ({
     id: change.changeId, path: cleanText(change.path), kind: change.kind, current: change.state,

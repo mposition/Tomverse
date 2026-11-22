@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { _electron as electron, expect } from "@playwright/test";
+import { _electron as electron, expect, type Page } from "@playwright/test";
+import { Journal } from "../../tomverse-cli/src/session.js";
 import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 
 const electronPath: string = createRequire(import.meta.url)("electron");
@@ -19,6 +20,11 @@ test("Code adds a live task list with confirmed models, verified completion and 
   await writeFile(join(profile, "language.txt"), "en");
   await writeFile(join(root, "marker.txt"), "Search behavior fixture");
   await writeFile(join(root, "fail.mjs"), "process.exitCode = 7;\n");
+  await writeFile(join(root, "resume.mjs"), `import { appendFileSync, existsSync } from "node:fs";
+const first = !existsSync("resume-starts.txt");
+appendFileSync("resume-starts.txt", "started\\n");
+if (first) setInterval(() => {}, 1000);
+`);
   const rows = [
     { id: "inspect", title: "Inspect search requests" },
     { id: "verify", title: "Run the regression check" },
@@ -28,13 +34,28 @@ test("Code adds a live task list with confirmed models, verified completion and 
     toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId } }],
   });
   let runStep = 0;
+  let resumeStep = 0;
   const gateway = await new FakeGateway({
     routedModel: "fake-small",
-    models: DEFAULT_MODELS.map((model) => ({ ...model, tomverse: { ...model.tomverse, context_window_tokens: 200_000 } })),
+    models: DEFAULT_MODELS.map((model) => ({ ...model, tomverse: { ...model.tomverse, context_window_tokens: 200_000,
+      ...(model.id === "fake-small" ? { reasoning_efforts: ["low", "high"] } : {}),
+    } })),
     script(body) {
       const prompt = body.messages.find((item: { role: string }) => item.role === "user")?.content ?? "";
       const tools = body.messages.filter((item: { role: string }) => item.role === "tool");
       if (JSON.stringify(prompt).includes("Stop planned work")) return tools.length ? { fault: "hang" } : update(0, rows, "inspect");
+      if (JSON.stringify(prompt).includes("Resume the recorded work")) {
+        const items = rows.slice(0, 2);
+        switch (resumeStep++) {
+          case 0: return update(0, items, "inspect");
+          case 1: return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
+          case 2: return update(1, items, "verify", "inspect");
+          case 3:
+          case 4: return { toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "resume.mjs"] } }] };
+          case 5: return update(2, items, null, "verify");
+          default: return { text: "The resumed work is verified." };
+        }
+      }
       if (JSON.stringify(prompt).includes("Plan a read-only change")) {
         assert.ok(!body.tools?.some((entry: { function?: { name?: string } }) => ["apply_patch", "run_command"].includes(entry.function?.name ?? "")));
         return tools.length ? { text: "Here is the proposed work." } : update(0, rows, null);
@@ -61,6 +82,10 @@ test("Code adds a live task list with confirmed models, verified completion and 
       await page.getByRole("textbox", { name: "Code request" }).fill(prompt);
       await page.getByRole("button", { name: "Send Code request" }).click();
     };
+    const answer = async (approval: Page, name: string) => {
+      try { await approval.getByRole("button", { name, exact: true }).click(); }
+      catch (error) { if (!approval.isClosed()) throw error; }
+    };
     await page.getByLabel("Model and reasoning effort").click();
     await page.getByLabel("Model", { exact: true }).selectOption("smart-adaptive");
     await page.getByLabel("Model and reasoning effort").click();
@@ -71,12 +96,7 @@ test("Code adds a live task list with confirmed models, verified completion and 
     await expect(list.getByText("Task List", { exact: true })).toBeVisible();
     await expect(list.getByText("1/3 complete")).toBeVisible();
     await expect(list.getByText("Waiting for approval", { exact: true })).toBeVisible();
-    const approval = await approvalWindow;
-    try {
-      await approval.getByRole("button", { name: "Allow once", exact: true }).click();
-    } catch (error) {
-      if (!approval.isClosed()) throw error;
-    }
+    await answer(await approvalWindow, "Allow once");
     await expect(page.getByText("The regression check needs attention.")).toBeVisible();
     await expect(list.getByText("1/3 complete")).toBeVisible();
     await expect(list.getByText("Completion unverified", { exact: true })).toBeVisible();
@@ -128,10 +148,60 @@ test("Code adds a live task list with confirmed models, verified completion and 
 
     await page.getByRole("button", { name: "New task", exact: true }).click();
     await page.getByLabel("Code mode").selectOption("agent");
+    await page.getByLabel("Model and reasoning effort").click();
+    await page.getByLabel("Task reasoning effort").selectOption("high");
+    await page.getByLabel("Model and reasoning effort").click();
+    const [beforeStop] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send("Resume the recorded work")]);
+    await answer(beforeStop, "Allow for this run");
+    const starts = join(root, "resume-starts.txt");
+    await expect.poll(() => readFile(starts, "utf8").catch(() => "")).toBe("started\n");
+    await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
+    const resume = page.getByRole("button", { name: "Resume task", exact: true });
+    await expect(resume).toBeVisible({ timeout: 15_000 });
+    await expect(list.locator('[data-status="completed"]')).toHaveCount(1);
+    await expect(list.locator('[data-status="cancelled"]')).toHaveCount(1);
+    const stopped = (await page.evaluate(() => window.desktop.state())).task!;
+    const codeHistory = join(profile, "code");
+    const [historyScope] = await readdir(codeHistory);
+    const journalDirectory = join(codeHistory, historyScope!, "sessions", stopped.id!);
+    const stoppedJournal = Journal.read(journalDirectory);
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await page.getByRole("button", { name: "Resume the recorded work", exact: true }).click();
+    await expect(resume).toBeVisible();
+    const [afterStop] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), resume.click()]);
+    assert.equal(await readFile(starts, "utf8"), "started\n");
+    await answer(afterStop, "Allow once");
+    await expect(page.getByText("The resumed work is verified.")).toBeVisible();
+    await expect(list.getByText("2/2 complete")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop Code task", exact: true })).toHaveCount(0);
+    const resumed = (await page.evaluate(() => window.desktop.state())).task!;
+    assert.equal(resumed.id, stopped.id);
+    assert.equal(resumed.effort, "high");
+    assert.deepEqual(stopped.transmission.map(({ seq }) => seq), [1, 2, 3, 4]);
+    assert.deepEqual(resumed.transmission.map(({ seq }) => seq), [1, 2, 3, 4, 5, 6, 7]);
+    const resumedJournal = Journal.read(journalDirectory);
+    assert.equal(resumedJournal.tasks.length, 1);
+    assert.equal(resumedJournal.tasks[0]?.startedAt, stoppedJournal.tasks[0]?.startedAt);
+    assert.equal(resumedJournal.tasks[0]?.allowance, stoppedJournal.tasks[0]?.allowance);
+    assert.equal(resumedJournal.tasks[0]?.timeAllowanceMs, stoppedJournal.tasks[0]?.timeAllowanceMs);
+    assert.ok(resumedJournal.tasks[0]!.activeMs >= stoppedJournal.tasks[0]!.activeMs);
+    assert.equal(resumedJournal.tasks[0]?.requests, 7);
+    assert.equal(await readFile(starts, "utf8"), "started\nstarted\n");
+    const resumeRequests = gateway.completions.filter(({ body }) => JSON.stringify(body.messages).includes("Resume the recorded work"));
+    assert.equal(resumeRequests[0]?.body.model, "smart-adaptive");
+    assert.ok(resumeRequests.slice(1).every(({ body }) => body.model === "fake-small" && body.tomverse_effort === "high"));
+
+    await page.getByRole("button", { name: "New task", exact: true }).click();
     await send("Stop planned work");
     await expect(list.getByText("0/3 complete")).toBeVisible();
+    await expect.poll(() => gateway.completions.filter(({ body }) => JSON.stringify(body.messages).includes("Stop planned work")).length).toBe(2);
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
     await expect(list.locator('[data-status="cancelled"]')).toHaveCount(3);
+    await expect(resume).toHaveCount(0);
+    assert.equal(await page.evaluate(async () => {
+      const state = await window.desktop.state();
+      return window.desktop.resume(state.task!.id!);
+    }), false);
   } catch (error) {
     const artifact = process.env.TOMVERSE_CODE_TASK_LIST_QA;
     if (artifact) {

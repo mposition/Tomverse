@@ -41,6 +41,7 @@ if (trustedWindow) {
     undoChange: (id: string) => ipcRenderer.invoke("desktop:undo-change", id),
     readCommand: (id: string) => ipcRenderer.invoke("desktop:read-command", id),
     checkRecovery: (id: string) => ipcRenderer.invoke("desktop:check-recovery", id),
+    resume: (id: string) => ipcRenderer.invoke("desktop:resume", id),
     exportDiagnostics: () => ipcRenderer.invoke("desktop:export-diagnostics"),
     copyDiagnostics: () => ipcRenderer.invoke("desktop:copy-diagnostics"),
     openWeb: (destination: Parameters<DesktopApi["openWeb"]>[0]) => ipcRenderer.invoke("desktop:web", destination),

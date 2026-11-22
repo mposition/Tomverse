@@ -11,6 +11,7 @@ export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
   | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
     references: WorkspaceReference[]; preference: CodeExecutionMode }
+  | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task })
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "stop"; runId: string }
   | (RecordedItem & { type: "read-change" })

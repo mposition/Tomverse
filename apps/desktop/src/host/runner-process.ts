@@ -3,14 +3,14 @@ import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import {
   ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, readProjectInstructions,
-  reconcile, renderChange, resolveEndpoint, same, sessionCost, sha256, undoChange, viewChange,
+  reconcile, renderChange, resolveEndpoint, same, sessionCost, sha256, undoChange, validateSession, viewChange,
   type ApprovalView, type CatalogModel, type Output,
 } from "../../../tomverse-cli/src/runtime.js";
 import { SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
-import { codeRouteFor } from "../code-execution";
-import { cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPlan, journalStatus, journalTransmission } from "./journal-view";
+import { codeRouteFor, tomverseApiExecution } from "../code-execution";
+import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPlan, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
@@ -57,23 +57,24 @@ function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalR
   };
 }
 
-async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
+async function execute(command: Extract<WorkerCommand, { type: "start" | "resume" }>) {
   if (active) return;
+  const resuming = command.type === "resume";
   const clean = (text: string) => cleanText(text, command.connection.key);
-  const task: Task = {
+  const task: Task = resuming ? { ...command.previous, entries: [...command.previous.entries] } : {
     id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
     entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [], transmission: [],
     readOnly: command.input.mode !== "agent", savedLocally: command.input.saveHistory !== false,
   };
   if (recovery) {
-    task.status = "failed";
+    if (!resuming) task.status = "failed";
     task.entries.push(desktopCodeNotice("recoveryRunning"));
     send({ type: "finished", runId: command.runId, task });
     return;
   }
   const control: ActiveRun = { runId: command.runId, cancelled: false, abort: new AbortController() };
   active = control;
-  transient = undefined;
+  if (!resuming) transient = undefined;
   const publish = () => send({ type: "task", runId: command.runId, task });
   const addEvent = (event: string | ReturnType<typeof desktopCodeNotice>) => {
     const entry = typeof event === "string" ? { role: "event" as const, text: event } : event;
@@ -81,6 +82,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
     if (task.entries.length > 96) task.entries.splice(1, 1);
   };
   let journal: ReturnType<typeof createSession> | undefined;
+  let recorded: Journal | undefined;
   let catalog: CatalogModel[] | undefined;
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
@@ -99,15 +101,27 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
   try {
     assertAllowed();
     const gateway = gatewayFor(command.connection, control.abort.signal);
+    if (resuming) {
+      // Lock and verify the exact checkpoint before making any request.
+      if (command.storage !== null && command.storage !== command.scope.home) throw new Error("The saved task cannot be resumed.");
+      recorded = openRecordedSession(command);
+      if (!recorded || recorded.state.id !== command.sessionId || !canResumeJournal(recorded.state) ||
+          sha256(command.connection.key) !== command.scope.keyIdentity || gateway.endpoint.base !== command.scope.base) {
+        throw new Error("The saved task cannot be resumed.");
+      }
+    }
     catalog = await gateway.models();
     assertAllowed();
-    const model = catalog.find((item) => item.id === command.input.model && supportsCodeApi(item));
+    const checkpoint = recorded?.state;
+    const modelId = resuming ? checkpoint?.model.pinned ?? checkpoint?.model.requested : command.input.model;
+    const model = catalog.find((item) => item.id === modelId && supportsCodeApi(item));
     if (!model) throw new Error("The selected model is unavailable.");
-    const execution = codeRouteFor(command.preference, model);
+    const execution = resuming ? tomverseApiExecution : codeRouteFor(command.preference, model);
     if (execution.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
     task.execution = execution;
     const workspace = new Workspace(command.project.path, [command.protectedRoot]);
-    const references = command.references.map((reference) => {
+    const savedReferences = resuming ? checkpoint?.tasks.at(-1)?.references ?? [] : command.references;
+    const references = savedReferences.map((reference) => {
       const current = workspace.reference(reference.path);
       if (current.kind !== reference.kind || current.path !== reference.path || hasCredential(current.path, command.connection.key)) {
         throw new Error("A selected project reference changed.");
@@ -115,16 +129,23 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       return current;
     });
     task.references = references;
-    const storage = task.savedLocally ? command.scope.home : null;
-    if (storage) mkdirSync(storage, { mode: 0o700, recursive: true });
-    journal = createSession(storage, {
-      root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, keyIdentity: sha256(command.connection.key), model,
-      readOnly: command.input.mode !== "agent",
-      limits: { maxRequests: DEFAULTS.maxRequests, timeoutMs: DEFAULTS.timeoutMinutes * 60_000, commandTimeoutMs: DEFAULTS.commandTimeoutSeconds * 1000 },
-    });
+    if (resuming) {
+      if (!recorded) throw new Error("The saved task cannot be resumed.");
+      validateSession(recorded, gateway.endpoint, gateway.keyPrefix);
+      journal = recorded;
+    } else {
+      const storage = task.savedLocally ? command.scope.home : null;
+      if (storage) mkdirSync(storage, { mode: 0o700, recursive: true });
+      journal = createSession(storage, {
+        root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, keyIdentity: sha256(command.connection.key), model,
+        readOnly: command.input.mode !== "agent",
+        limits: { maxRequests: DEFAULTS.maxRequests, timeoutMs: DEFAULTS.timeoutMinutes * 60_000, commandTimeoutMs: DEFAULTS.commandTimeoutSeconds * 1000 },
+      });
+    }
     task.id = journal.state.id;
     task.model = model.name;
     task.status = "running";
+    task.canResume = false;
     assertAllowed();
     const instructions = readProjectInstructions(workspace);
     if (instructions?.truncated) addEvent(desktopCodeNotice("instructionClipped"));
@@ -179,7 +200,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [],
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
       assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
-      taskPlan: command.input.mode === "ask" ? undefined : command.input.mode,
+      taskPlan: resuming ? "agent" : command.input.mode === "ask" ? undefined : command.input.mode,
       prompter: {
         confirm: async () => false,
         approve: async (view) => {
@@ -213,17 +234,21 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
         },
       },
     });
-    const prompt = command.input.mode === "plan"
-      ? `Review this request using read-only tools. Return the objective, evidence, assumptions, intended changes, verification and completion criteria as a public plan. Do not make changes.\n\n${command.input.prompt}`
-      : command.input.prompt;
-    await control.runner.runTask(prompt, command.input.effort, references.length
-      ? { visiblePrompt: command.input.prompt, references } : undefined);
-    if (command.input.mode === "plan" && !references.length) {
-      const first = journal.state.messages.find((message) => message.role === "user");
-      if (first && first.content === prompt) first.content = command.input.prompt;
-      const record = journal.state.tasks[0];
-      if (record) record.prompt = command.input.prompt;
-      journal.commit();
+    if (resuming) {
+      await control.runner.loop();
+    } else {
+      const prompt = command.input.mode === "plan"
+        ? `Review this request using read-only tools. Return the objective, evidence, assumptions, intended changes, verification and completion criteria as a public plan. Do not make changes.\n\n${command.input.prompt}`
+        : command.input.prompt;
+      await control.runner.runTask(prompt, command.input.effort, references.length
+        ? { visiblePrompt: command.input.prompt, references } : undefined);
+      if (command.input.mode === "plan" && !references.length) {
+        const first = journal.state.messages.find((message) => message.role === "user");
+        if (first && first.content === prompt) first.content = command.input.prompt;
+        const record = journal.state.tasks[0];
+        if (record) record.prompt = command.input.prompt;
+        journal.commit();
+      }
     }
     task.status = journal.broken ? "unknown" : journalStatus(journal.state);
     const finalEntries = journalEntries(journal.state, command.connection.key);
@@ -231,7 +256,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
     }
   } catch {
-    task.status = control.cancelled && !journal ? "stopped" : journal ? "unknown" : "failed";
+    task.status = !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
     addEvent(desktopCodeNotice(task.status === "unknown" ? "runUnknown" : control.cancelled ? "runStoppedEarly" : "runtimeFailed"));
   } finally {
     clearTimeout(streamTimer);
@@ -247,15 +272,17 @@ async function execute(command: Extract<WorkerCommand, { type: "start" }>) {
       task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
       task.plan = journalPlan(journal.state, command.connection.key);
       task.canCheckRecovery = task.status === "unknown" || undefined;
+      task.canResume = (!journal.broken && canResumeJournal(journal.state)) || undefined;
       if (!journal.persisted) transient = { journal, scopeHome: command.scope.home };
       journal.release();
     }
+    if (recorded && recorded !== journal) recorded.release();
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
   }
 }
 
-function openRecordedSession(command: RecordedSession): Journal | undefined {
+function openRecordedSession(command: Omit<RecordedSession, "requestId">): Journal | undefined {
   assertProjectRoot(command.project);
   const { scope, sessionId, storage } = command;
   if (storage === null) {
@@ -404,7 +431,7 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
         id, name, provider, efforts: reasoningEfforts ?? [],
       })) });
     }).catch(() => send({ type: "catalog-failed", requestId: data.requestId }));
-  } else if (data.type === "start") {
+  } else if (data.type === "start" || data.type === "resume") {
     void execute(data);
   } else if (active?.runId === data.runId && data.type === "stop") {
     active.cancelled = true;

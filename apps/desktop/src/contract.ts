@@ -98,6 +98,7 @@ export type Task = {
   checks: Verification[];
   transmission: Transmission[];
   canCheckRecovery?: boolean;
+  canResume?: boolean;
   unreadable?: true;
   savedLocally?: boolean;
   readOnly?: boolean;
@@ -171,6 +172,7 @@ export type DesktopApi = {
   confirmHandoff(input: WorkspaceHandoffInput): Promise<WorkspaceHandoff | null>;
   removeHandoff(id: string): Promise<void>;
   start(input: StartInput): Promise<void>;
+  resume(id: string): Promise<boolean>;
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
   deleteHistory(id: string): Promise<DeleteHistoryResult>;

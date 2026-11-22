@@ -2,6 +2,7 @@
 
 ## Desktop host integration
 
+- Desktop can continue a confirmed stopped Agent task through the existing `Runner.loop()` with its saved limits, effort and pinned model. The loop marks the current journal task as running and clears its previous end time before continuing.
 - The Desktop host can enable the public `update_task_plan` tool in the existing request loop. Optional per-task journal metadata saves ordered items and tool evidence, with the execution model taken from the existing generation record. Older journals and hosts without this tool remain supported.
 
 - The headless runtime exports the existing `renderChange` formatter for the Desktop's explicit recorded-diff viewer.

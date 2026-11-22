@@ -22,7 +22,7 @@ import {
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPlan, journalReferences, journalStatus, journalTransmission } from "./journal-view";
+import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPlan, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
@@ -813,6 +813,7 @@ function loadHistory(id: string) {
     execution: tomverseApiExecution,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
     transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),
+    canResume: record.storage === record.scope.home && canResumeJournal(saved),
   };
   broadcast();
 }
@@ -1633,6 +1634,22 @@ function registerIpc() {
     broadcast();
   });
   main("desktop:stop", stop);
+  main("desktop:resume", (value) => {
+    const session = sessionId.parse(value);
+    const task = state.task;
+    const connection = codeConnection();
+    const record = selectedRecord();
+    if (!task?.canResume || task.status !== "stopped" || task.id !== session || !worker || !connection || !record ||
+        state.busy || pendingMutation || recoveryCheckPending() || signingOut || linkAttempt || suspended || closing ||
+        state.update.stage === "installing" || choosing) return false;
+    assertProjectRoot(record.project);
+    runId = randomUUID();
+    state.busy = true;
+    state.task = { ...task, status: "starting", canResume: false };
+    send({ ...record, type: "resume", runId, protectedRoot: app.getPath("userData"), connection, previous: task });
+    broadcast();
+    return true;
+  });
   main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
   main("desktop:delete-history", (id) => deleteSelectedHistory(sessionId.parse(id)));
   main("desktop:more-history", () => { refreshHistory(true); broadcast(); });

@@ -10,9 +10,25 @@ const guidance: Partial<Record<RunStatus, keyof typeof desktopEvidenceCopy.en>> 
 export function BlockedPanel({ task, language }: { task: Task; language: Language }) {
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<RecoveryResult | null>(null);
+  const [resuming, setResuming] = useState(false);
+  const [resumeFailed, setResumeFailed] = useState(false);
   const message = guidance[task.status];
   const copy = desktopEvidenceCopy[language];
   const id = task.id;
+  if (id && task.status === "stopped" && task.canResume) {
+    const resume = async () => {
+      setResumeFailed(false);
+      setResuming(true);
+      try { setResumeFailed(!await window.desktop.resume(id)); }
+      catch { setResumeFailed(true); }
+      finally { setResuming(false); }
+    };
+    return <div className="notice">
+      <p>{copy.resumeGuide}</p>
+      <button type="button" disabled={resuming} onClick={() => void resume()}>{copy.resumeTask}</button>
+      {resumeFailed && <p role="status">{copy.resumeUnavailable}</p>}
+    </div>;
+  }
   if (!message) return null;
 
   async function check(id: string) {
