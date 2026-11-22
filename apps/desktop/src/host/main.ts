@@ -257,6 +257,7 @@ function onWorkerMessage(event: WorkerEvent) {
       pending = null;
       dismissApproval();
       refreshHistory();
+      if (discarded && browserSession && !linkedCode && !fixture) void restoreCodeKey(browserSession);
       if (closing) app.quit();
     } else {
       state.task = state.task?.status === "stopping" ? { ...event.task, status: "stopping" } : event.task;
@@ -286,12 +287,14 @@ function bootWorker() {
       state.task.entries.push({ role: "event", text: "The Code process exited. Check the workspace before starting another task." });
     }
     runId = null;
+    discardedRunId = null;
     state.busy = false;
     if (closing) app.quit();
     else if (canRestartWorker) {
       canRestartWorker = false;
       bootWorker();
     }
+    if (browserSession && !linkedCode && !fixture) void restoreCodeKey(browserSession);
     broadcast();
   });
   requestCodeCatalog();
@@ -432,8 +435,15 @@ async function linkCodeKey(key: string, owner: StoredDesktopSession, persist: bo
   broadcast();
   const vault = codeKeyVault(owner.accountId);
   try {
-    const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(8_000)]);
-    const prefix = await verifyCodeKey(key, owner.accessToken, signal, accountOrigin);
+    const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(20_000)]);
+    const prefix = await verifyCodeKey(key, owner.accessToken, signal, accountOrigin).catch(async (error) => {
+      if (!(error instanceof DesktopSessionRefused) || browserSession !== owner) throw error;
+      await renewBrowserSession(owner);
+      signal.throwIfAborted();
+      const refreshed = browserSession;
+      if (!refreshed || refreshed === owner || refreshed.accountId !== owner.accountId) throw error;
+      return verifyCodeKey(key, refreshed.accessToken, signal, accountOrigin);
+    });
     signal.throwIfAborted();
     let storage: StorageMode = "device";
     if (persist) {

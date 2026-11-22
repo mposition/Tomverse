@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import { parseExternalApiBearer } from "../../../../lib/externalApiKeyCore";
+import { DesktopSessionRefused } from "./browser-login";
 
 const confirmedKey = z.object({ ok: z.literal(true), keyPrefix: z.string().min(1).max(32) });
 
@@ -19,6 +20,7 @@ export async function verifyCodeKey(key: string, accessToken: string, signal: Ab
   });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
+    if (response.status === 401) throw new DesktopSessionRefused();
     if (response.status === 403) throw new CodeKeyRefused();
     throw new Error("Code key verification is unavailable.");
   }

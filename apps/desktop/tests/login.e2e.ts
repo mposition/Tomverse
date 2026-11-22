@@ -98,9 +98,17 @@ test("Desktop connects the selected web account through Chromium and the local c
     await expect.poll(() => desktop.evaluate(async () =>
       typeof (await window.desktop.state()).capabilities?.autoSelection)).toBe("boolean");
     if (copiedCodeKey) {
-      await application.evaluate(({ clipboard }, availableKey) => {
-        clipboard.readText = async () => availableKey;
-      }, copiedCodeKey);
+      await application.evaluate(({ clipboard }, fixture) => {
+        clipboard.readText = async () => fixture.key;
+        const original = globalThis.fetch;
+        let attempts = 0;
+        globalThis.fetch = async (input, init) => {
+          if (String(input) === fixture.origin + "/api/auth/desktop/code-key" && attempts++ === 0) {
+            return new Response(null, { status: 401 });
+          }
+          return original(input, init);
+        };
+      }, { key: copiedCodeKey, origin });
       await desktop.getByRole("button", { name: "Connect copied key" }).click();
       const prefix = copiedCodeKey.split("_").slice(0, 2).join("_");
       await expect(desktop.getByText(`Connected as ${prefix}`)).toBeVisible();
