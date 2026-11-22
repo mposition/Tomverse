@@ -5,6 +5,7 @@ import { writeFileAtomic } from "../../../tomverse-cli/src/session";
 const secretSession = z.object({
   accountId: z.string().min(1).max(128),
   accessToken: z.string().min(1).max(8_192),
+  refreshToken: z.string().min(1).max(512).optional(),
   expiresAt: z.number().int().positive(),
 }).strict();
 
@@ -51,7 +52,7 @@ export function createSessionVault(path: string, storage: SafeStoragePort, platf
         ? { result: storage.decryptString(encrypted), shouldReEncrypt: false }
         : await storage.decryptStringAsync(encrypted);
       const parsed = secretSession.parse(JSON.parse(decoded.result));
-      if (parsed.expiresAt <= Date.now()) return null;
+      if (parsed.expiresAt <= Date.now() && !parsed.refreshToken) return null;
       if (decoded.shouldReEncrypt) await save(parsed);
       return parsed;
     } catch {

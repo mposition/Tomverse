@@ -115,7 +115,7 @@ test("Desktop exchanges only the bound browser grant and keeps its credentials o
   const { issueMobileLoginGrant, pkceChallengeFor, consumeMobileLoginGrant } = await import("@/lib/mobileLoginGrant");
   const exchange = await import("@/app/api/auth/desktop/exchange/route");
   const desktopSession = await import("@/app/api/auth/desktop/session/route");
-  const { revokeMobileDevice } = await service();
+  const { revokeMobileDevice, rotateMobileSession, logoutMobileSession } = await service();
   const { verifyMobileAccessTokenString } = await accessToken();
   const user = await createUser();
   const codeVerifier = randomBytes(32).toString("base64url");
@@ -153,21 +153,25 @@ test("Desktop exchanges only the bound browser grant and keeps its credentials o
     const exchanges = await Promise.all([send(), send()]);
     assert.deepEqual(exchanges.map((response) => response.status).sort(), [200, 401]);
     const success = await exchanges.find((response) => response.ok)!.json();
-    const { accessToken: access, deviceId } = success;
+    const { accessToken: access, refreshToken, deviceId } = success;
     assert.equal(success.expiresIn, 600);
-    assert.equal("refreshToken" in success, false);
+    assert.equal(typeof refreshToken, "string");
     assert.equal(exchanges.find((response) => !response.ok)!.headers.get("cache-control"), "no-store");
     assert.equal((await send()).status, 401);
     assert.equal(verifyMobileAccessTokenString(access).ok, false);
     assert.equal(verifyMobileAccessTokenString(access, { client: "desktop" }).ok, true);
-    assert.equal((await session((await issue(user.id)).accessToken)).status, 401);
+    const phoneSession = await issue(user.id);
+    assert.equal((await session(phoneSession.accessToken)).status, 401);
+    assert.equal((await rotateMobileSession({ request: request(), refreshToken: phoneSession.refreshToken, client: "desktop" })).ok, false);
+    assert.equal((await rotateMobileSession({ request: request(), refreshToken })).ok, false);
+    await logoutMobileSession({ request: request(), refreshToken });
+    assert.equal((await session(access)).status, 200);
     const account = await session(access);
     assert.equal(account.status, 200);
     assert.deepEqual((await account.json()).account, { id: user.id, name: user.name, email: user.email });
     assert.equal((await prisma.mobileDevice.findUniqueOrThrow({ where: { id: deviceId } })).platform, "desktop");
     const family = await prisma.mobileTokenFamily.findFirstOrThrow({ where: { deviceId } });
-    assert.equal(family.absoluteExpiresAt.getTime() - family.createdAt.getTime(), 600_000);
-    assert.equal(await prisma.mobileRefreshRotation.count({ where: { familyId: family.id } }), 0);
+    assert.equal(await prisma.mobileRefreshRotation.count({ where: { familyId: family.id } }), 1);
     assert.equal(await prisma.mobileAuthEvent.count({ where: { deviceId, event: "mobile_auth.exchanged" } }), 1);
     assert.ok(await prisma.chatUsageBucket.count({ where: { period: { startsWith: "api-desktop-exchange" } } }));
     await revokeMobileDevice({ userId: user.id, deviceId });
@@ -180,6 +184,46 @@ test("Desktop exchanges only the bound browser grant and keeps its credentials o
   } finally {
     if (previous === undefined) delete process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
     else process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = previous;
+  }
+});
+
+test("Desktop refresh and logout keep server replay detection and device revocation", async () => {
+  const { issueMobileSession } = await service();
+  const refresh = await import("@/app/api/auth/desktop/refresh/route");
+  const logout = await import("@/app/api/auth/desktop/logout/route");
+  const account = await import("@/app/api/auth/desktop/session/route");
+  const user = await createUser();
+  const issueDesktop = () => issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
+  const post = (endpoint: "refresh" | "logout", refreshToken: string, origin?: string) => new Request(
+    `https://tomverse.test/api/auth/desktop/${endpoint}`, {
+      method: "POST", headers: { "Content-Type": "application/json", ...(origin ? { origin } : {}) },
+      body: JSON.stringify({ refreshToken }),
+    });
+  const session = (accessToken: string) => account.GET(new Request("https://tomverse.test/api/auth/desktop/session", {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  }));
+  const prior = process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
+  process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
+  try {
+    const issued = (await issueDesktop()).tokens;
+    assert.equal((await refresh.POST(post("refresh", issued.refreshToken, "null"))).status, 403);
+    const replies = await Promise.all([
+      refresh.POST(post("refresh", issued.refreshToken)), refresh.POST(post("refresh", issued.refreshToken)),
+    ]);
+    assert.deepEqual(replies.map((reply) => reply.status).sort(), [200, 401]);
+    const winner = await replies.find((reply) => reply.ok)!.json();
+    assert.equal((await session(winner.accessToken)).status, 401);
+    assert.equal(await prisma.mobileAuthEvent.count({ where: { deviceId: issued.deviceId, event: "mobile_auth.reuse_detected" } }), 1);
+    const active = (await issueDesktop()).tokens;
+    const refreshed = await refresh.POST(post("refresh", active.refreshToken));
+    assert.equal(refreshed.status, 200);
+    const next = await refreshed.json();
+    assert.equal((await session(next.accessToken)).status, 200);
+    assert.equal((await logout.POST(post("logout", next.refreshToken))).status, 204);
+    assert.equal((await session(next.accessToken)).status, 401);
+  } finally {
+    if (prior === undefined) delete process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
+    else process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = prior;
   }
 });
 

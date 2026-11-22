@@ -1,9 +1,10 @@
 import "server-only";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { readLimitedJson } from "@/lib/apiSecurity";
 import { DESKTOP_AUTH_CLIENT, DESKTOP_AUTH_VALUE, isDesktopRedirect } from "@/lib/desktopAuthContract";
 import { mobileAuthReady } from "@/lib/mobileAccessToken";
-import { requireMobileBearer } from "@/lib/mobileAuthRoute";
+import { enforceMobileAuthAdmission, requireMobileBearer } from "@/lib/mobileAuthRoute";
 
 export const desktopAuthEnabled = () => process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && mobileAuthReady();
 
@@ -21,6 +22,13 @@ export const desktopAuthUnavailable = () => desktopAuthResponse({ ok: false, cod
 export function desktopAuthNoStore(response: Response): Response {
   response.headers.set("Cache-Control", "no-store");
   return response;
+}
+
+const refresh = z.object({ refreshToken: z.string().min(1).max(512) }).strict();
+
+export async function readDesktopRefreshToken(request: Request): Promise<string> {
+  await enforceMobileAuthAdmission(request, "desktop");
+  return (await readLimitedJson(request, 1_024, refresh)).refreshToken;
 }
 
 export async function requireDesktopBearer(request: Request) {

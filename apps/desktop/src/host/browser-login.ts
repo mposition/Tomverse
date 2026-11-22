@@ -8,6 +8,7 @@ import {
 
 const sessionResponse = z.object({
   ok: z.literal(true), accessToken: z.string().min(1).max(8_192),
+  refreshToken: z.string().min(1).max(512),
   expiresIn: z.number().int().min(1).max(600),
 });
 const accountResponse = z.object({
@@ -18,12 +19,40 @@ const accountResponse = z.object({
 export type BrowserAccount = z.infer<typeof accountResponse>["account"];
 export type BrowserSession = { account: BrowserAccount; tokens: Omit<z.infer<typeof sessionResponse>, "ok"> };
 
+export class DesktopSessionRefused extends Error {}
+
+async function sendRefreshCredential(path: "/api/auth/desktop/refresh" | "/api/auth/desktop/logout",
+  refreshToken: string, signal: AbortSignal, origin = DESKTOP_LIVE_ORIGIN,
+) {
+  const response = await fetch(new URL(path, origin), {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refreshToken }),
+    redirect: "error", cache: "no-store", signal,
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 401 || response.status === 403) throw new DesktopSessionRefused();
+    throw new Error("The Desktop session request failed.");
+  }
+  return response;
+}
+
+export async function refreshBrowserSession(refreshToken: string, signal: AbortSignal, origin?: string) {
+  const response = await sendRefreshCredential("/api/auth/desktop/refresh", refreshToken, signal, origin);
+  return sessionResponse.parse(await response.json());
+}
+
+export async function revokeBrowserSession(refreshToken: string, signal: AbortSignal, origin?: string) {
+  const response = await sendRefreshCredential("/api/auth/desktop/logout", refreshToken, signal, origin);
+  await response.body?.cancel().catch(() => {});
+}
+
 export async function readBrowserAccount(accessToken: string, signal: AbortSignal, origin = DESKTOP_LIVE_ORIGIN) {
   const response = await fetch(new URL("/api/auth/desktop/session", origin), {
     headers: { Authorization: "Bearer " + accessToken }, redirect: "error", cache: "no-store", signal,
   });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
+    if (response.status === 401 || response.status === 403) throw new DesktopSessionRefused();
     throw new Error("The connected Desktop account could not be confirmed.");
   }
   return accountResponse.parse(await response.json()).account;
@@ -88,11 +117,11 @@ export async function signInThroughBrowser(options: {
         await exchange.body?.cancel().catch(() => {});
         throw new Error("The Desktop grant was rejected.");
       }
-      const { accessToken, expiresIn } = sessionResponse.parse(await exchange.json());
+      const { accessToken, refreshToken, expiresIn } = sessionResponse.parse(await exchange.json());
       const account = await readBrowserAccount(accessToken, signal, origin);
       signal.throwIfAborted();
       showBrowserResult(response, 200, "Tomverse Desktop is connected. You can return to the app.");
-      accept({ account, tokens: { accessToken, expiresIn } });
+      accept({ account, tokens: { accessToken, refreshToken, expiresIn } });
     } catch (error) {
       showBrowserResult(response, 400, "Desktop sign-in could not be completed. Restart sign-in in the app.");
       reject(error);

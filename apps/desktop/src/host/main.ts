@@ -11,7 +11,9 @@ import { cleanText, journalChanges, journalChecks, journalEntries, journalStatus
 import type { WorkerCommand, WorkerEvent } from "./messages";
 import { configureUpdates } from "./updates";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
-import { readBrowserAccount, signInThroughBrowser, type BrowserAccount } from "./browser-login";
+import {
+  DesktopSessionRefused, readBrowserAccount, refreshBrowserSession, revokeBrowserSession, signInThroughBrowser, type BrowserAccount,
+} from "./browser-login";
 import { createSessionVault, type StorageMode, type StoredDesktopSession } from "./session-vault";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 
@@ -59,6 +61,7 @@ let mainWindow: BrowserWindow | null = null;
 let approvalWindow: BrowserWindow | null = null;
 let worker: Electron.UtilityProcess | null = null;
 let runId: string | null = null;
+let discardedRunId: string | null = null;
 let pendingDiff: { id: string; settle: (text: string | null) => void } | null = null;
 let pending: ApprovalRequest | null = null;
 let closing = false;
@@ -69,8 +72,11 @@ let historyCursor: string | null = null;
 let loginAttempt: AbortController | null = null;
 let browserSession: StoredDesktopSession | null = null;
 let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
+let renewal: { controller: AbortController; done: Promise<void> } | null = null;
+let signingOut = false;
+let invalidatingSession = false;
 const state: Snapshot = {
-  root: null, project: null, models: [], task: null, history: [], moreHistory: false, busy: false,
+  root: null, project: null, draftNamespace: null, models: [], task: null, history: [], moreHistory: false, busy: false,
   localFixture: fixture !== null, version: app.getVersion(), update: { stage: "unavailable" },
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
 };
@@ -78,9 +84,14 @@ const updates = () => configureUpdates(() => state.busy || closing, (update) => 
 const accountOrigin = !app.isPackaged && DESKTOP_AUTH_FIXTURE_ORIGIN ? DESKTOP_AUTH_FIXTURE_ORIGIN : undefined;
 const sessionVault = () => createSessionVault(join(app.getPath("userData"), "desktop-session.dat"), safeStorage, process.platform);
 
-function getHistoryHome() {
+function workspaceNamespace() {
   if (!state.root || !fixture) return null;
-  const namespace = createHash("sha256").update(JSON.stringify(["fixture", state.root, fixture.endpoint, fixture.key])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([browserSession?.accountId ?? "fixture", state.root, fixture.endpoint, fixture.key])).digest("hex");
+}
+
+function getHistoryHome() {
+  const namespace = workspaceNamespace();
+  if (!namespace) return null;
   return join(app.getPath("userData"), "code", namespace);
 }
 
@@ -96,6 +107,7 @@ function refreshHistory(more = false) {
 }
 
 function broadcast() {
+  state.draftNamespace = workspaceNamespace();
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send("desktop:changed", state);
   }
@@ -210,13 +222,16 @@ function onWorkerMessage(event: WorkerEvent) {
     canRestartWorker = true;
     state.models = [];
   } else if (event.runId === runId) {
+    const discarded = event.runId === discardedRunId;
+    if (discarded && event.type !== "finished") return;
     if (event.type === "approval") {
       if (state.task?.status === "stopping") return;
       showApproval(event.request);
     } else if (event.type === "finished") {
-      state.task = event.task;
+      state.task = discarded ? null : event.task;
       state.busy = false;
       runId = null;
+      discardedRunId = null;
       pending = null;
       dismissApproval();
       refreshHistory();
@@ -263,17 +278,19 @@ function bootWorker() {
 async function chooseRoot() {
   if (state.busy || choosing) return;
   choosing = true;
+  const owner = browserSession?.accountId;
   try {
     const chosen = fixture
       ? fixture.root
       : (await dialog.showOpenDialog(mainWindow!, { properties: ["openDirectory"] })).filePaths[0];
-    if (!chosen || state.busy) return;
+    if (!chosen || state.busy || browserSession?.accountId !== owner) return;
     const root = normalizeRoot(chosen);
     const protectedRoot = await realpath(app.getPath("userData"));
     const folder = relative(root, protectedRoot);
     if (!folder || (!folder.startsWith("..") && !isAbsolute(folder))) throw new Error("Choose a project outside the app data directory.");
     const reverse = relative(protectedRoot, root);
     if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
+    if (browserSession?.accountId !== owner) return;
     state.root = root;
     state.project = basename(root);
     state.task = null;
@@ -338,15 +355,95 @@ async function exportDiagnostics() {
   return true;
 }
 
+function scheduleSessionCheck(delay: number) {
+  clearTimeout(sessionExpiry);
+  sessionExpiry = setTimeout(() => void checkBrowserSession(), delay);
+}
+
 function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession, storage: StorageMode) {
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
   browserSession = saved;
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage };
-  sessionExpiry = setTimeout(() => {
-    browserSession = null;
-    state.account = { stage: "expired" };
-    broadcast();
-  }, saved.expiresAt - Date.now());
+  scheduleSessionCheck(Math.max(0, Math.min(15_000, saved.expiresAt - Date.now() - 30_000)));
+}
+
+function clearAccountWorkspace() {
+  if (runId) {
+    discardedRunId = runId;
+    stop();
+  }
+  pendingDiff?.settle(null);
+  state.task = null;
+  state.history = [];
+  state.moreHistory = false;
+  historyCursor = null;
+  state.root = null;
+  state.project = null;
+}
+
+async function expireAccount() {
+  if (invalidatingSession) return;
+  invalidatingSession = true;
+  clearTimeout(sessionExpiry);
+  browserSession = null;
+  state.account = { stage: "expired" };
+  clearAccountWorkspace();
+  await sessionVault().clear().catch(() => {});
+  invalidatingSession = false;
+  broadcast();
+}
+
+async function rotateSavedSession(previous: StoredDesktopSession, signal: AbortSignal) {
+  if (!previous.refreshToken) throw new DesktopSessionRefused();
+  const vault = sessionVault();
+  // Remove the old refresh credential before sending it. An interrupted request
+  // can have consumed it even if this process never receives the successor.
+  await vault.clear();
+  signal.throwIfAborted();
+  const tokens = await refreshBrowserSession(previous.refreshToken, signal, accountOrigin);
+  const account = await readBrowserAccount(tokens.accessToken, signal, accountOrigin);
+  if (account.id !== previous.accountId) throw new DesktopSessionRefused();
+  const saved = { accountId: account.id, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken,
+    expiresAt: Date.now() + tokens.expiresIn * 1_000 };
+  const storage = await vault.save(saved, signal);
+  signal.throwIfAborted();
+  return { account, saved, storage };
+}
+
+function renewBrowserSession(previous: StoredDesktopSession): Promise<void> {
+  if (renewal) return renewal.done;
+  const controller = new AbortController();
+  const done = (async () => {
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+      const next = await rotateSavedSession(previous, signal);
+      if (browserSession !== previous || signingOut) return;
+      setBrowserSession(next.account, next.saved, next.storage);
+      broadcast();
+    } catch {
+      if (browserSession === previous && !signingOut && !controller.signal.aborted) await expireAccount();
+    } finally {
+      renewal = null;
+    }
+  })();
+  renewal = { controller, done };
+  return done;
+}
+
+async function checkBrowserSession() {
+  const active = browserSession;
+  if (!active || signingOut) return;
+  if (active.expiresAt - Date.now() <= 30_000) {
+    await renewBrowserSession(active);
+    return;
+  }
+  try {
+    const account = await readBrowserAccount(active.accessToken, AbortSignal.timeout(5_000), accountOrigin);
+    if (browserSession === active && !signingOut && account.id !== active.accountId) await expireAccount();
+  } catch (error) {
+    if (browserSession === active && !signingOut && error instanceof DesktopSessionRefused) await expireAccount();
+  }
+  if (browserSession === active && !signingOut) scheduleSessionCheck(Math.max(0, Math.min(15_000, active.expiresAt - Date.now() - 30_000)));
 }
 
 async function restoreBrowserSession() {
@@ -360,7 +457,12 @@ async function restoreBrowserSession() {
       state.account = { stage: "idle" };
       return;
     }
-    const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(5_000)]);
+    const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(12_000)]);
+    if (saved.expiresAt - Date.now() <= 30_000) {
+      const next = await rotateSavedSession(saved, signal);
+      setBrowserSession(next.account, next.saved, next.storage);
+      return;
+    }
     const account = await readBrowserAccount(saved.accessToken, signal, accountOrigin);
     signal.throwIfAborted();
     if (account.id !== saved.accountId) throw new Error("The saved Desktop account changed.");
@@ -374,7 +476,7 @@ async function restoreBrowserSession() {
 }
 
 async function signIn() {
-  if (!DESKTOP_AUTH_ALLOWED || loginAttempt || browserSession || closing) return;
+  if (!DESKTOP_AUTH_ALLOWED || loginAttempt || browserSession || signingOut || invalidatingSession || closing) return;
   const attempt = new AbortController();
   loginAttempt = attempt;
   state.account = { stage: "waiting" };
@@ -383,17 +485,48 @@ async function signIn() {
     const result = await signInThroughBrowser({ openExternal: (url) => shell.openExternal(url),
       version: app.getVersion(), signal: attempt.signal, origin: accountOrigin });
     attempt.signal.throwIfAborted();
-    const saved = { accountId: result.account.id, accessToken: result.tokens.accessToken,
+    const saved = { accountId: result.account.id, accessToken: result.tokens.accessToken, refreshToken: result.tokens.refreshToken,
       expiresAt: Date.now() + result.tokens.expiresIn * 1_000 };
     const vault = sessionVault();
     await vault.clear();
     const storage = await vault.save(saved, attempt.signal);
     attempt.signal.throwIfAborted();
+    clearAccountWorkspace();
     setBrowserSession(result.account, saved, storage);
   } catch {
     state.account = { stage: attempt.signal.aborted ? "idle" : "failed" };
   } finally {
     loginAttempt = null;
+    broadcast();
+  }
+}
+
+async function signOut() {
+  const active = browserSession;
+  if (!active || signingOut) return;
+  const connected = state.account;
+  signingOut = true;
+  renewal?.controller.abort();
+  state.account = { stage: "signing-out" };
+  broadcast();
+  try {
+    await sessionVault().clear();
+    clearTimeout(sessionExpiry);
+    browserSession = null;
+    clearAccountWorkspace();
+    state.account = { stage: "idle" };
+    if (active.refreshToken) {
+      try {
+        await revokeBrowserSession(active.refreshToken, AbortSignal.timeout(5_000), accountOrigin);
+      } catch {
+        state.account = { stage: "idle", detail: "Signed out locally. Tomverse could not confirm this device was revoked." };
+      }
+    }
+  } catch {
+    state.account = { ...connected, detail: "Could not remove the saved session. Try signing out again." };
+  } finally {
+    signingOut = false;
+    if (browserSession === active) scheduleSessionCheck(0);
     broadcast();
   }
 }
@@ -431,6 +564,7 @@ function registerIpc() {
   main("desktop:check-update", update.check);
   main("desktop:install-update", update.install);
   main("desktop:sign-in", signIn);
+  main("desktop:sign-out", signOut);
   main("desktop:cancel-sign-in", () => loginAttempt?.abort());
   ipcMain.handle("approval:read", (event) => {
     trusted(event, approvalWindow, approvalUrl);
@@ -445,6 +579,7 @@ function registerIpc() {
 function createMainWindow() {
   const window = newWindow({ width: 1440, height: 960, minWidth: 630, minHeight: 450 });
   mainWindow = window;
+  window.on("focus", () => void checkBrowserSession());
   let recovering = false;
   async function recoverWorkspace(replaceWindow: boolean) {
     if (window.isDestroyed() || recovering || closing) return;
@@ -499,6 +634,7 @@ else {
   });
   app.on("will-quit", () => {
     loginAttempt?.abort();
+    renewal?.controller.abort();
     browserSession = null;
     clearTimeout(sessionExpiry);
     clearTimeout(quitTimer);

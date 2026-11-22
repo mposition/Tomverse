@@ -19,6 +19,8 @@ const EXEMPT = [
   "/api/auth/mobile/logout",
   "/api/auth/mobile/email",
   "/api/auth/desktop/exchange",
+  "/api/auth/desktop/refresh",
+  "/api/auth/desktop/logout",
 ];
 
 const HANDLERS = {
@@ -27,6 +29,8 @@ const HANDLERS = {
   "/api/auth/mobile/logout": "app/api/auth/mobile/logout/route.ts",
   "/api/auth/mobile/email": "app/api/auth/mobile/email/route.ts",
   "/api/auth/desktop/exchange": "app/api/auth/desktop/exchange/route.ts",
+  "/api/auth/desktop/refresh": "app/api/auth/desktop/refresh/route.ts",
+  "/api/auth/desktop/logout": "app/api/auth/desktop/logout/route.ts",
 };
 
 const post = (pathname) => requiresMutationOriginCheck("POST", pathname);

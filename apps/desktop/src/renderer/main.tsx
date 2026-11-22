@@ -85,7 +85,7 @@ function Desktop() {
   const scroll = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
-  const previousRoot = useRef<string | null>(null);
+  const previousNamespace = useRef<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -106,13 +106,13 @@ function Desktop() {
     if (scroll.current && nearBottom.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [snapshot?.task, surface]);
   useEffect(() => {
-    const root = snapshot?.root ?? null;
-    if (root !== previousRoot.current) {
-      previousRoot.current = root;
-      setPrompt(root && snapshot?.localFixture ? localStorage.getItem(`tomverse.draft:${root}`) ?? "" : "");
+    const namespace = snapshot?.draftNamespace ?? null;
+    if (namespace !== previousNamespace.current) {
+      previousNamespace.current = namespace;
+      setPrompt(namespace ? localStorage.getItem(`tomverse.draft:${namespace}`) ?? "" : "");
       setHistoryDraft(false);
     }
-  }, [snapshot?.root, snapshot?.localFixture]);
+  }, [snapshot?.draftNamespace]);
 
   const select = (next: Surface) => { setSurface(next); setNotice(""); };
   const task = snapshot?.task;
@@ -129,7 +129,7 @@ function Desktop() {
 
   function changeDraft(value: string) {
     setPrompt(value);
-    if (snapshot?.localFixture && snapshot.root) localStorage.setItem(`tomverse.draft:${snapshot.root}`, value);
+    if (snapshot?.draftNamespace) localStorage.setItem(`tomverse.draft:${snapshot.draftNamespace}`, value);
   }
 
   async function send(event: FormEvent) {
@@ -272,10 +272,13 @@ function Desktop() {
       </> : <div className="scroll"><div className="content">
         {surface === "settings" ? <section className="settings">
           <h2>Tomverse account</h2>
+          {account?.detail && <p role="status">{account.detail}</p>}
           {account?.stage === "connected" ? <>
             <p role="status">Connected as {account.label}</p>
             {account.storage === "session" && <p>Secure storage is unavailable. Sign in again after closing Desktop.</p>}
+            <button className="soft" type="button" onClick={() => void act(() => window.desktop.signOut())}>Sign out of Desktop</button>
           </> : account?.stage === "restoring" ? <p role="status">Checking your saved Desktop session…</p>
+            : account?.stage === "signing-out" ? <p role="status">Signing out…</p>
             : account?.stage === "waiting" ? <>
               <p role="status">Continue sign-in in your browser.</p>
               <button className="soft" type="button" onClick={() => void act(() => window.desktop.cancelSignIn())}>Cancel sign-in</button>

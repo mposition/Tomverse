@@ -48,12 +48,13 @@ export type UpdateState = {
   detail?: string;
 };
 export type TaskSummary = { id: string; title: string; status: string };
-export type AccountState = { stage: "unavailable" | "idle" | "waiting" | "restoring" | "failed" | "expired" }
-  | { stage: "connected"; label: string; storage: "device" | "session" };
+export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
+  | { stage: "connected"; label: string; storage: "device" | "session" }) & { detail?: string };
 
 export type Snapshot = {
   root: string | null;
   project: string | null;
+  draftNamespace: string | null;
   models: Model[];
   task: Task | null;
   history: TaskSummary[];
@@ -90,6 +91,7 @@ export type DesktopApi = {
   checkUpdate(): Promise<void>;
   installUpdate(): Promise<void>;
   signIn(): Promise<void>;
+  signOut(): Promise<void>;
   cancelSignIn(): Promise<void>;
   approval(): Promise<ApprovalRequest | null>;
   decide(input: Decision): Promise<boolean>;

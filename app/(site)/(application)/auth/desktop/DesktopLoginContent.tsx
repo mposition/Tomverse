@@ -1,5 +1,6 @@
 "use client";
 
+import { signOut } from "next-auth/react";
 import { useRef, useState } from "react";
 import { DESKTOP_AUTH_CLIENT, DESKTOP_AUTH_VALUE, isDesktopRedirect } from "@/lib/desktopAuthContract";
 
@@ -42,6 +43,10 @@ export function DesktopLoginContent({ account, ...context }: {
     <button type="button" className="rounded-lg bg-blue-600 px-4 py-3 text-white disabled:opacity-60"
       disabled={phase === "loading"} onClick={() => void connect()}>
       {phase === "loading" ? "Connecting…" : "Continue in Desktop"}
+    </button>
+    <button type="button" className="text-sm underline underline-offset-4 disabled:opacity-60" disabled={phase === "loading"}
+      onClick={() => void signOut({ callbackUrl: window.location.pathname + window.location.search })}>
+      Use another account
     </button>
     {phase === "failed" && <p role="alert">Could not connect. Restart sign-in in Tomverse Desktop.</p>}
   </main>;
