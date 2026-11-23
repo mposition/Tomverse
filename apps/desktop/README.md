@@ -64,4 +64,18 @@ node apps/desktop/scripts/verify-mac-pkg-lifecycle.mjs --disposable --previous "
 
 Release builds can embed a deployment-controlled HTTPS origin through `TOMVERSE_DESKTOP_UPDATE_ORIGIN` at build time. The feed endpoint is `/desktop/updates/{platform}/{arch}/{currentVersion}`. The packaged Windows path requires a signed, directly installed MSIX. Windows App Installer manages updates for packages installed through an App Installer manifest. The macOS path uses Electron’s native updater with a signed app and JSON feed. Linux updates follow the supported distribution package path.
 
-The app checks periodically when an update channel is configured. Settings shows download readiness and prompts for a restart. Chat writes and active Code tasks prevent update installation. Signed updates, feed responses and cross-version installation require release artifacts and separate verification.
+For Windows x64, the stable feed returns HTTP 204 when no update is available. Return an update for a newer numeric `x.y.z` app version with the fields below. Use the exact byte count and lowercase SHA-256 of the final signed MSIX at a direct HTTPS URL on the feed origin. The MSIX uses the corresponding `x.y.z.0` package version. Windows verifies the downloaded signature, and the app checks the signer and package identity against the installed package before staging it with Electron.
+
+```json
+{
+  "channel": "stable",
+  "platform": "win32",
+  "arch": "x64",
+  "version": "0.1.1",
+  "url": "https://updates.example.com/releases/Tomverse-Desktop-0.1.1.0-x64.msix",
+  "size": 180000000,
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
+```
+
+The app checks periodically when an update channel is configured. Settings shows download readiness and prompts for a restart. Active Code tasks and Chat writes prevent installing the update. Signed updates, feed responses and cross-version installation require release artifacts and separate verification.

@@ -230,7 +230,11 @@ const state: Snapshot = {
   codeKey: { stage: "missing" },
   codeCatalog: "unavailable",
 };
-const updates = () => configureUpdates(() => state.busy || !!pendingMutation || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
+const updates = () => configureUpdates(
+  () => state.busy || !!pendingMutation || confirmingMutation || recoveryCheckPending() ||
+    chatWriting || !!attachmentTransfer || savingGenerated || signingOut || suspended || closing,
+  (update) => { state.update = update; broadcast(); },
+);
 const codeNotificationsPath = () => join(app.getPath("userData"), "code-notifications.txt");
 const codeExecutionPreferencePath = () => join(app.getPath("userData"), "code-execution-preference.txt");
 const codeFallbackFile = (scope: string) => join(app.getPath("userData"), `code-fallback-${scope}.json`);
@@ -1808,7 +1812,7 @@ async function withChatAccount<T>(action: (api: ReturnType<typeof desktopChatApi
   const writeAvailable = writing === "review" ? state.capabilities?.review
     : writing === "images" ? state.capabilities?.images
       : writing === "attachments" ? state.capabilities?.attachments : state.capabilities?.chatWrite;
-  if (writing && (!writeAvailable || chatWriting)) throw new Error("Desktop conversation changes are unavailable.");
+  if (writing && (!writeAvailable || chatWriting || state.update.stage === "installing")) throw new Error("Desktop conversation changes are unavailable.");
   const signal = chatSession.signal;
   const isCurrent = () => !signingOut && !closing && !signal.aborted && browserSession?.accountId === active.accountId;
   const request = (session: StoredDesktopSession) => action(desktopChatApi(session.accessToken, signal, accountOrigin));

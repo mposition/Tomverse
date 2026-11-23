@@ -1,27 +1,40 @@
-import { app, autoUpdater } from "electron";
+import { app, autoUpdater, net } from "electron";
 import type { UpdateState } from "../contract";
+import { prepareWindowsUpdate } from "./windows-update";
 
 declare const DESKTOP_UPDATE_ORIGIN: string;
 const CHECK_INTERVAL = 6 * 60 * 60_000;
 
 export function configureUpdates(isBusy: () => boolean, publish: (state: UpdateState) => void) {
   let stage: UpdateState["stage"] = "unavailable";
-  let available = false;
+  let feed: URL | undefined;
+  let checking = false;
+  const windows = process.platform === "win32";
   const set = (next: UpdateState["stage"], detail?: UpdateState["detail"]) => {
     stage = next;
     publish({ stage: next, detail });
   };
-  const check = () => {
-    if (!available || stage === "ready" || stage === "installing" || stage === "checking" || stage === "downloading") return;
+  const check = async () => {
+    if (!feed || checking || stage === "ready" || stage === "installing" || stage === "checking" || stage === "downloading") return;
+    checking = true;
     set("checking");
+    let staged: Awaited<ReturnType<typeof prepareWindowsUpdate>> = null;
     try {
-      autoUpdater.checkForUpdates();
+      if (windows) {
+        staged = await prepareWindowsUpdate(net.fetch, feed, app.getVersion(), app.getPath("userData"), () => set("downloading"));
+        if (!staged) { set("idle", "updateCurrent"); return; }
+        autoUpdater.setFeedURL({ url: staged.url, allowAnyVersion: false });
+      }
+      await autoUpdater.checkForUpdates();
     } catch {
       set("failed", "updateCheckFailure");
+    } finally {
+      await staged?.remove();
+      checking = false;
     }
   };
   const install = () => {
-    if (!available || stage !== "ready" || isBusy()) return;
+    if (!feed || stage !== "ready" || isBusy()) return;
     set("installing", "updateInstalling");
     try {
       void Promise.resolve(autoUpdater.quitAndInstall()).catch(() => set("failed", "updateInstallFailure"));
@@ -35,14 +48,14 @@ export function configureUpdates(isBusy: () => boolean, publish: (state: UpdateS
   }
 
   // Electron selects its native MSIX updater for Windows packaged apps.
-  if (process.platform === "win32" && !process.windowsStore) {
+  if (windows && (!process.windowsStore || process.arch !== "x64")) {
     set("unavailable", "updateMSIX");
     return { check, install };
   }
   try {
-    const feed = new URL(`/desktop/updates/${process.platform}/${process.arch}/${app.getVersion()}`, DESKTOP_UPDATE_ORIGIN);
-    autoUpdater.setFeedURL({ url: feed.href, ...(process.platform === "darwin" ? { serverType: "json" as const } : { allowAnyVersion: false }) });
-    available = true;
+    const configured = new URL(`/desktop/updates/${process.platform}/${process.arch}/${app.getVersion()}`, DESKTOP_UPDATE_ORIGIN);
+    if (!windows) autoUpdater.setFeedURL({ url: configured.href, serverType: "json" });
+    feed = configured;
     set("idle");
   } catch {
     set("unavailable", "updateConfigFailure");
