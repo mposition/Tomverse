@@ -9,7 +9,7 @@ import {
 import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
-import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution } from "../code-execution";
+import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution, vibeFixtureExecution } from "../code-execution";
 import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanPlanAnalysis, cleanText, hasCredential, journalChanges,
   journalChecks, journalCommand, journalApiUsage, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
@@ -341,7 +341,7 @@ async function followUp(data: Extract<WorkerCommand, { type: "follow-up" }>) {
 async function executeStructuredFixture(command: Extract<WorkerCommand, { type: "start-claude-fixture" | "start-acp-fixture" }>) {
   if (active) return;
   const acp = command.type === "start-acp-fixture";
-  const execution = acp ? (command.provider === "moonshot" ? kimiFixtureExecution : qwenFixtureExecution) : claudeFixtureExecution;
+  const execution = acp ? (command.provider === "mistral" ? vibeFixtureExecution : command.provider === "moonshot" ? kimiFixtureExecution : qwenFixtureExecution) : claudeFixtureExecution;
   const prompt = cleanText(command.prompt);
   const previous = command.history?.previous;
   const entries: Task["entries"] = previous

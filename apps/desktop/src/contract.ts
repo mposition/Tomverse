@@ -11,7 +11,7 @@ import type { ApiQuotaReason } from "../../tomverse-cli/src/quota-refusal";
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
 import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
-  type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type kimiFixtureExecution, type qwenFixtureExecution,
+  type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type kimiFixtureExecution, type qwenFixtureExecution, type vibeFixtureExecution,
   type tomverseApiExecution } from "./code-execution";
 import type { CodeCliContinuation, CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
 
@@ -68,7 +68,7 @@ export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDeta
 export type Entry = { role: "user" | "assistant"; text: string } | { role: "plan" } | CodeEventEntry;
 export const kimiNativeSessionId = z.string().regex(/^session_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
 export const codeNativeAssignment = nativeTurn.extend({
-  model: nativeId, provider: z.enum(["anthropic", "qwen", "moonshot"]).optional(), reportedModel: codeNativeReportedModel.optional(),
+  model: nativeId, provider: z.enum(["anthropic", "qwen", "moonshot", "mistral"]).optional(), reportedModel: codeNativeReportedModel.optional(),
 });
 export type CodeNativeAssignment = z.infer<typeof codeNativeAssignment>;
 export type CodeTaskPlan = Pick<TaskPlan, "activeId" | "analysis"> & {
@@ -149,7 +149,7 @@ export type Task = {
   effort?: StartInput["effort"];
   actual?: StartInput["effort"];
   model?: string;
-  execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution | typeof qwenFixtureExecution | typeof kimiFixtureExecution;
+  execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution | typeof qwenFixtureExecution | typeof kimiFixtureExecution | typeof vibeFixtureExecution;
   nativeSession?: CodeNativeAssignment;
   nativeRuns?: CodeNativeRunEvidence[];
   pendingNativeApproval?: { callId: string; turnId: string };
@@ -208,6 +208,7 @@ export type Snapshot = {
   cliFixtureHistory?: true;
   claudeFixtureModel?: string;
   qwenFixtureModel?: string;
+  vibeFixtureModel?: string;
   kimiFixtureModel?: string;
   account: AccountState;
   capabilities: {

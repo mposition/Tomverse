@@ -3,21 +3,32 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
 import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { patchSchema } from "../../../tomverse-cli/src/tools.js";
 import { nativePatchName, type NativePatchTool } from "./native-patches";
 
 const serverName = "desktop";
+export const nativeReadName = "desktop_read_file";
+export const vibeReadFunction = "mcp_" + serverName + "." + nativeReadName;
 export const vibePatchFunction = "mcp_" + serverName + "." + nativePatchName;
+export const vibeReadInput = z.object({ path: z.string().min(1).max(4096),
+  startLine: z.int().min(1).max(10_000_000).optional(), endLine: z.int().min(1).max(10_000_000).optional() }).strict();
 
-type VibePatchProposal = { id: string; input: unknown; canApply: () => boolean };
+type ToolName = typeof vibeReadFunction | typeof vibePatchFunction;
+type VibeProposal = { id: string; input: unknown; canApply: () => boolean };
 
 const rejected = { content: [{ type: "text" as const, text: "No approved Desktop file edit was applied." }], isError: true };
+const readRejected = { content: [{ type: "text" as const, text: "The Desktop workspace file is unavailable." }], isError: true };
 
-export async function startVibePatchServer(
-  tool: NativePatchTool,
+export async function startVibeToolServer(
+  tools: {
+    patch?: NativePatchTool;
+    read?: (id: string, args: z.infer<typeof vibeReadInput>, signal: AbortSignal) => string;
+    onPatchResult?: (id: string, success: boolean) => void;
+  },
   signal: AbortSignal,
-  proposalFor: (args: unknown, signal: AbortSignal) => Promise<VibePatchProposal | undefined>,
+  proposalFor: (args: unknown, signal: AbortSignal, name: ToolName) => Promise<VibeProposal | undefined>,
 ) {
   signal.throwIfAborted();
   const credential = "Bearer " + randomBytes(32).toString("hex");
@@ -46,17 +57,37 @@ export async function startVibePatchServer(
     response.once("close", () => { if (!response.writableEnded) disconnect.abort(); });
     const server = new McpServer({ name: serverName, version: "1.0.0" });
     const channel = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    server.registerTool(nativePatchName, { description: tool.spec.description, inputSchema: patchSchema },
+    async function claim(args: unknown, requestSignal: AbortSignal, name: ToolName) {
+      const proposal = await proposalFor(args, requestSignal, name);
+      if (!proposal || requestSignal.aborted || claimed.has(proposal.id) || !proposal.canApply() ||
+          canonicalDigest(proposal.input) !== canonicalDigest(args)) return;
+      claimed.add(proposal.id);
+      return proposal;
+    }
+    const read = tools.read;
+    if (read) server.registerTool(nativeReadName, {
+      description: "Read a file in the current Desktop workspace.", inputSchema: vibeReadInput,
+    }, async (args, extra) => {
+      const requestSignal = AbortSignal.any([lifetimeSignal, disconnect.signal, extra.signal]);
+      try {
+        const proposal = await claim(args, requestSignal, vibeReadFunction);
+        if (!proposal) return readRejected;
+        return { content: [{ type: "text", text: read(proposal.id, args, requestSignal) }] };
+      } catch {
+        return readRejected;
+      }
+    });
+    const patch = tools.patch;
+    if (patch) server.registerTool(nativePatchName, { description: patch.spec.description, inputSchema: patchSchema },
       async (args, extra) => {
         const requestSignal = AbortSignal.any([lifetimeSignal, disconnect.signal, extra.signal]);
         if (busy || requestSignal.aborted) return rejected;
         busy = true;
         try {
-          const proposal = await proposalFor(args, requestSignal);
-          if (!proposal || requestSignal.aborted || claimed.has(proposal.id) || !proposal.canApply() ||
-              canonicalDigest(proposal.input) !== canonicalDigest(args)) return rejected;
-          claimed.add(proposal.id);
-          const result = await tool.invoke(proposal.id, args, requestSignal, async () => proposal.canApply());
+          const proposal = await claim(args, requestSignal, vibePatchFunction);
+          if (!proposal) return rejected;
+          const result = await patch.invoke(proposal.id, args, requestSignal, async () => proposal.canApply());
+          tools.onPatchResult?.(proposal.id, result.success);
           return { content: [{ type: "text", text: result.text }], isError: !result.success };
         } catch {
           return { content: [{ type: "text", text: "The Desktop patch result could not be confirmed." }], isError: true };

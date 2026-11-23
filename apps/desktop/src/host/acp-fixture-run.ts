@@ -1,27 +1,30 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { killTree } from "../../../tomverse-cli/src/commands.js";
 import { same } from "../../../tomverse-cli/src/workspace.js";
 import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
-import { isolatedCliEnvironment, stageQwenRelease } from "./cli-protocol";
+import { isolatedCliEnvironment, stageQwenRelease, unpackCliArchive, vibeProbeSettings } from "./cli-protocol";
 import { assertProjectRoot } from "./project-root";
 import { observeAcpTurn } from "./acp-turn";
+import { nativePatchName } from "./native-patches";
 import { stageCliExecutable } from "./provider-cli-path";
 import { spawnNativeFixture } from "./spawn-native-fixture";
+import { nativeReadName } from "./vibe-patch-server";
 
 const rejectTools = [
   "agent", "ask_user_question", "enter_plan_mode", "enter_worktree", "exit_plan_mode", "exit_worktree",
   "get_goal", "list_agents", "record_artifact", "report_findings", "send_message", "skill", "task_stop", "update_goal",
 ];
 
-function assertDisposableProject(temp: string, project: string) {
+function assertDisposableProject(temp: string, project: string, vibe: boolean) {
   const child = relative(temp, project);
   if (!child || child.startsWith("..") || isAbsolute(child)) throw new Error("ACP requires a temporary fixture folder.");
   for (let current = project; !same(current, temp); current = dirname(current)) {
-    if ([".qwen", ".kimi-code", ".mcp.json", ".env"].some((name) => existsSync(join(current, name)))) {
+    const configuration = [".qwen", ".kimi-code", ".mcp.json", ".env", ...(vibe ? [".vibe", ".agents"] : [])];
+    if (configuration.some((name) => existsSync(join(current, name)))) {
       throw new Error("A local configuration would alter the ACP fixture.");
     }
   }
@@ -37,6 +40,7 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
   const fixture = cliFixtureInput.parse(fixtureInput);
   const agent = input.mode === "agent";
   const kimi = input.provider === "moonshot";
+  const vibe = input.provider === "mistral";
   if ((agent && (!fixture.allowFileEdits || !input.patchTool || !input.retainedProfile)) ||
       (!agent && input.patchTool) || (input.retainedProfile && !fixture.allowSavedHistory) || /^[\/!]/.test(input.prompt.trimStart())) {
     throw new Error("Invalid ACP fixture scope.");
@@ -44,7 +48,7 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(120_000)]);
   const temp = await realpath(tmpdir());
   assertProjectRoot(input.project);
-  assertDisposableProject(temp, input.project.path);
+  assertDisposableProject(temp, input.project.path, vibe);
   const directory = await mkdtemp(join(temp, "tomverse-acp-release-"));
   const profile = input.retainedProfile ?? join(directory, "profile");
   let child: ReturnType<typeof spawnNativeFixture> | undefined;
@@ -66,13 +70,13 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
     const environment = { ...isolatedCliEnvironment(process.env, directory),
       HTTP_PROXY: fixture.origin, HTTPS_PROXY: fixture.origin, ALL_PROXY: fixture.origin, NO_PROXY: "127.0.0.1", NODE_USE_ENV_PROXY: "1",
     };
-    const { executable, args, env } = kimi
-      ? await kimiLaunch(fixture, directory, profile, agent, signal)
-      : await qwenLaunch(fixture, directory, profile, agent, signal);
+    const { executable, args, env } = vibe ? await vibeLaunch(fixture, directory, profile, agent, !!input.previous, signal) :
+      kimi ? await kimiLaunch(fixture, directory, profile, agent, signal) :
+        await qwenLaunch(fixture, directory, profile, agent, signal);
     await input.beforeStart?.(signal);
     signal.throwIfAborted();
     assertProjectRoot(input.project);
-    assertDisposableProject(temp, input.project.path);
+    assertDisposableProject(temp, input.project.path, vibe);
     child = spawnNativeFixture(executable, args, { cwd: input.project.path, env: { ...environment, ...env } });
     closed = new Promise((resolve) => child!.once("close", resolve));
     child.on("error", () => undefined);
@@ -80,7 +84,7 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
     signal.addEventListener("abort", cancel, { once: true });
     if (signal.aborted) cancel();
     const outcome = await observeAcpTurn(child, { ...input,
-      protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, kimi ? ".kimi-code" : ".qwen")],
+      protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen")],
       model: fixture.model, origin: fixture.origin, version: fixture.version, signal }, publish, registerFollowUp);
     child.stdout.resume();
     if (kimi) {
@@ -110,6 +114,31 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
       child?.stdout.destroy();
     }
   }
+}
+
+async function vibeLaunch(fixture: CliFixtureInput, directory: string, profile: string, agent: boolean, resume: boolean, signal: AbortSignal) {
+  const tools = [nativeReadName, ...(agent ? [nativePatchName] : [])].map((name) => "desktop_" + name);
+  const config = vibeProbeSettings + [
+    `enabled_tools = ${JSON.stringify(["todo", ...tools])}`,
+    `active_model = ${JSON.stringify(fixture.model)}`,
+    `allowed_models = ${JSON.stringify([fixture.model])}`,
+    "[[providers]]", 'name = "local"', `api_base = ${JSON.stringify(fixture.origin + "/v1")}`,
+    'api_key_env_var = ""', 'backend = "generic"',
+    "[[models]]", `name = ${JSON.stringify(fixture.model)}`, `alias = ${JSON.stringify(fixture.model)}`,
+    'provider = "local"', "input_price = 0", "output_price = 0",
+    ...tools.flatMap((name) => [`[tools.${name}]`, 'permission = "always"']),
+    ...["read_file", "write_file", "edit", "bash"].flatMap((name) => [`[tools.${name}]`, 'permission = "never"']),
+    "[session_logging]", "generate_titles = false", "",
+  ].join("\n");
+  const path = join(profile, "config.toml");
+  if (resume) {
+    const file = await lstat(path);
+    if (!file.isFile() || file.size !== Buffer.byteLength(config) || !same(await realpath(path), path) ||
+        await readFile(path, "utf8") !== config) throw new Error("Vibe's saved Desktop configuration changed.");
+  } else await writeFile(path, config, { mode: 0o600, flag: "wx" });
+  const distribution = await unpackCliArchive("mistral", fixture.executable, directory, fixture.version, signal);
+  return { executable: join(distribution, process.platform === "win32" ? "vibe-acp.exe" : "vibe-acp"), args: [],
+    env: { VIBE_HOME: profile, PYTHONNOUSERSITE: "1" } };
 }
 
 async function qwenLaunch(fixture: CliFixtureInput, directory: string, profile: string, agent: boolean, signal: AbortSignal) {

@@ -10,7 +10,7 @@ import { initializeAcp, isolatedCliEnvironment, readCliFrames, unpackCliArchive,
 import { nativePatchName, nativePatches, verifiedContinuationEdits } from "../src/host/native-patches";
 import { bindProjectRoot } from "../src/host/project-root";
 import { spawnNativeFixture } from "../src/host/spawn-native-fixture";
-import { startVibePatchServer, vibePatchFunction } from "../src/host/vibe-patch-server";
+import { startVibeToolServer, vibePatchFunction } from "../src/host/vibe-patch-server";
 
 const archive = process.env.TOMVERSE_DESKTOP_VIBE_TASK_ARCHIVE;
 
@@ -77,7 +77,7 @@ test("Official Vibe hands file proposals to Desktop for fresh approval", {
 
   let child: ReturnType<typeof spawnNativeFixture> | undefined;
   let closed: Promise<[number | null, NodeJS.Signals | null]> | undefined;
-  let server: Awaited<ReturnType<typeof startVibePatchServer>> | undefined;
+  let server: Awaited<ReturnType<typeof startVibeToolServer>> | undefined;
   let patches: ReturnType<typeof nativePatches> | undefined;
   const abort = () => { child?.kill(); };
   try {
@@ -106,7 +106,7 @@ test("Official Vibe hands file proposals to Desktop for fresh approval", {
     let readComplete = false;
     let pending: { id: string; input: unknown } | undefined;
     const proposalEvents = new EventTarget();
-    server = await startVibePatchServer(patches.tool, signal, async (_args, requestSignal) => {
+    server = await startVibeToolServer({ patch: patches.tool }, signal, async (_args, requestSignal) => {
       if (!pending) await once(proposalEvents, "proposal", { signal: AbortSignal.any([requestSignal, AbortSignal.timeout(5_000)]) });
       const proposal = pending;
       return proposal && { ...proposal, canApply: () => readComplete && pending === proposal };
