@@ -3,6 +3,7 @@ import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
+import { hasStructuredTaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
 import { MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeNativeUsage, type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
 import { initializeClaude, readCliFrames, type Frame } from "./cli-protocol";
@@ -26,8 +27,9 @@ const assistantFrame = z.object({ uuid: id, message: z.object({ model: id, conte
 const toolUse = z.object({ id, name: id, input: z.unknown() });
 const toolResult = z.object({ tool_use_id: id, is_error: z.boolean().optional(), type: z.literal("tool_result") });
 const userFrame = z.object({ message: z.object({ content: z.tuple([toolResult]) }), tool_use_result: z.unknown() });
+const requestedCreate = z.object({ subject: title, description: z.unknown().optional() });
 const createdTask = z.object({ task: z.object({ id, subject: title }) });
-const requestedUpdate = z.object({ taskId: id, status: phase.optional(), subject: title.optional() });
+const requestedUpdate = z.object({ taskId: id, status: phase.optional(), subject: title.optional(), description: z.unknown().optional() });
 const updatedTask = z.object({ success: z.literal(true), taskId: id, updatedFields: z.array(z.string()).max(24),
   statusChange: z.object({ from: phase, to: phase }).optional() });
 const partialDelta = z.object({ type: z.literal("content_block_delta"), index: z.number().int().min(0).max(23),
@@ -61,10 +63,11 @@ const displayText = (text: string) => safeText(text.slice(0, maxAnswer)).slice(0
 const phaseOrder = { pending: 0, in_progress: 1, completed: 2 };
 type Evidence = { id: string; tool: "read_file" | "apply_patch"; state: "running" | "succeeded" | "failed";
   assignment: CodeNativeAssignment; call?: string; binding?: string };
-type Row = { id: string; title: string; phase: z.infer<typeof phase>; assignment?: CodeNativeAssignment; evidence: Evidence[]; evidenceStart: number };
+type Row = { id: string; title: string; phase: z.infer<typeof phase>; assignment?: CodeNativeAssignment; evidence: Evidence[]; evidenceStart: number;
+  analysisTurn?: string };
 type Proposal =
-  | { type: "create"; title: string }
-  | { type: "update"; change: z.infer<typeof requestedUpdate> }
+  | { type: "create"; title: string; analysisTurn?: string }
+  | { type: "update"; change: z.infer<typeof requestedUpdate>; analysisTurn?: string }
   | { type: "read"; item: Evidence }
   | ({ type: "patch"; item: Evidence } & ClaudePatchProposal)
   | { type: "unsupported" };
@@ -133,6 +136,10 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     const active = [...rows.values()].filter((row) => row.phase === "in_progress");
     return active.length === 1 ? active[0] : undefined;
   };
+  const analyzedRow = () => {
+    const row = activeRow();
+    return !followUp && row?.analysisTurn === session.turnId ? row : undefined;
+  };
   const snapshot = (): ClaudeTurnObservation => ({
     status, session, messages: [...messages], quota: status === "blocked" ? quota : undefined, usage,
     pendingFollowUp: followUp?.queued ? displayText(followUp.text) : undefined,
@@ -185,11 +192,13 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
   };
   const propose = (use: z.infer<typeof toolUse>, call: string): Proposal => {
     if (use.name === "TaskCreate") {
-      const requested = z.object({ subject: title }).safeParse(use.input);
-      if (requested.success) return { type: "create", title: safeLine(requested.data.subject) };
+      const requested = requestedCreate.safeParse(use.input);
+      if (requested.success) return { type: "create", title: safeLine(requested.data.subject),
+        analysisTurn: !followUp && hasStructuredTaskAnalysis(requested.data.description) ? session.turnId : undefined };
     } else if (use.name === "TaskUpdate") {
       const requested = requestedUpdate.safeParse(use.input);
-      if (requested.success) return { type: "update", change: requested.data };
+      if (requested.success) return { type: "update", change: requested.data,
+        analysisTurn: !followUp && hasStructuredTaskAnalysis(requested.data.description) ? session.turnId : undefined };
     } else if (use.name === "Read") {
       const requested = claudeReadInput.safeParse(use.input);
       if (requested.success) {
@@ -198,8 +207,12 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         return { type: "read", item };
       }
     } else if (patchProtocol && use.name === claudePatchToolName) {
-      return { type: "patch", input: use.input,
-        item: track({ id: use.id, tool: "apply_patch", state: "running", assignment: session, call }) };
+      const row = analyzedRow();
+      const turnId = session.turnId;
+      const item: Evidence = { id: use.id, tool: "apply_patch", state: "running", assignment: session, call };
+      if (row) track(item);
+      return { type: "patch", input: use.input, item,
+        canApply: () => !!row && session.turnId === turnId && analyzedRow() === row };
     }
     return { type: "unsupported" };
   };
@@ -231,7 +244,8 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
       if (!confirmed.success || safeLine(confirmed.data.task.subject) !== proposal.title || rows.has(confirmed.data.task.id)) return;
       if (rows.size >= 24) throw new Error("Claude Code exceeded the fixture task limit.");
       const taskId = confirmed.data.task.id;
-      rows.set(taskId, { id: `claude-${taskId}`, title: proposal.title, phase: "pending", evidence: [], evidenceStart: 0 });
+      rows.set(taskId, { id: `claude-${taskId}`, title: proposal.title, phase: "pending", evidence: [], evidenceStart: 0,
+        analysisTurn: proposal.analysisTurn });
       return;
     }
     const confirmed = updatedTask.safeParse(receipt);
@@ -239,6 +253,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     const row = rows.get(change.taskId);
     if (!confirmed.success || confirmed.data.taskId !== change.taskId || !row) return;
     const { updatedFields, statusChange } = confirmed.data;
+    if (change.description !== undefined && updatedFields.includes("description")) row.analysisTurn = proposal.analysisTurn;
     const canRevise = !!input.previousPlan || session.turnId !== input.turnId;
     const revised = canRevise && row.assignment?.turnId !== session.turnId;
     const rename = change.subject && updatedFields.includes("subject") ? safeLine(change.subject) : undefined;

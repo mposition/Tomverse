@@ -14,6 +14,12 @@ export const taskAnalysisSchema = z.object({
     verification: analysisText,
     completion: analysisText,
 }).strict();
+export function hasStructuredTaskAnalysis(value: unknown) {
+    if (typeof value !== "string" || value.length > 12_000) return false;
+    try { return taskAnalysisSchema.safeParse(JSON.parse(value)).success; }
+    catch { return false; }
+}
+
 export const taskPlanInput = z.object({
     revision,
     items: z.array(item).min(1).max(12),

@@ -19,7 +19,7 @@ const call = z.object({
   _meta: z.object({ "claudecode/toolUseId": claudeId }),
 });
 type PatchResult = Awaited<ReturnType<NativePatchTool["invoke"]>>;
-export type ClaudePatchProposal = { input: unknown; result?: PatchResult; dispatched?: true };
+export type ClaudePatchProposal = { input: unknown; canApply: () => boolean; result?: PatchResult; dispatched?: true };
 
 export function claudePatchProtocol(tool: NativePatchTool, send: (frame: Frame) => void, signal: AbortSignal,
   proposalFor: (id: string) => ClaudePatchProposal | undefined, fail: (error: Error) => void) {
@@ -56,9 +56,15 @@ export function claudePatchProtocol(tool: NativePatchTool, send: (frame: Frame) 
           throw new Error("Claude Code sent a patch without a matching tool call.");
         }
         proposal.dispatched = true;
+        if (!proposal.canApply()) {
+          const text = "No approved Desktop file edit was applied. Record the read-only analysis in the active task description before proposing a patch.";
+          proposal.result = { success: false, text };
+          respond(requestId, id, { content: [{ type: "text", text }], isError: true });
+          return;
+        }
         const abort = new AbortController();
         const patchSignal = AbortSignal.any([signal, abort.signal]);
-        const finished = tool.invoke(toolId, parsed.arguments, patchSignal).then((result) => {
+        const finished = tool.invoke(toolId, parsed.arguments, patchSignal, async () => proposal.canApply()).then((result) => {
           proposal.result = result;
           respond(requestId, id, { content: [{ type: "text", text: result.text }], isError: !result.success });
         }).catch(() => fail(new Error("The Desktop patch outcome could not be confirmed."))).finally(() => {

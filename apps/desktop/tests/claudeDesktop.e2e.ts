@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { inspectClaudeTranscript } from "../src/host/claude-transcript";
 import { claudePatchToolName } from "../src/host/claude-patch-protocol";
 import { codeHistoryScope } from "../src/host/history-scope";
@@ -32,15 +32,26 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
   const outsideMarker = "The out-of-workspace fixture must not appear in a model request.";
   const patch = (path: string) => ({ name: claudePatchToolName,
     input: { explanation: "Record the fixture output.", edits: [{ path, action: "create", content }] } });
+  const analyze = (objective: string) => JSON.stringify({ ...fixtureWorkAnalysis, objective });
   const operations = [
-    { name: "TaskCreate", input: { subject: title, description: "Create the fixture file", activeForm: "Recording the approved file" } },
+    patch("before-analysis.txt"),
+    { name: "TaskCreate", input: { subject: title, description: analyze(title), activeForm: "Recording the approved file" } },
     { name: "TaskUpdate", input: { taskId: "1", status: "in_progress" } },
     patch("accepted.txt"),
     { name: "TaskUpdate", input: { taskId: "1", status: "completed" } },
+    { name: "TaskCreate", input: { subject: "Review the remaining edits", description: analyze("Review the remaining files"),
+      activeForm: "Reviewing the remaining edits" } },
+    { name: "TaskUpdate", input: { taskId: "2", status: "in_progress" } },
     patch("denied.txt"),
     patch("../outside.txt"),
     { name: "Write", input: { file_path: join(root, "native-write.txt"), content: "Must never be allowed." } },
     { name: "Read", input: { file_path: join(temp, "outside-read.txt") } },
+  ];
+  const resumedOperations = [
+    patch("stale-analysis.txt"),
+    { name: "TaskUpdate", input: { taskId: "2", description: analyze("Verify the resumed edit separately") } },
+    patch("resumed.txt"),
+    { name: "TaskUpdate", input: { taskId: "2", status: "completed" } },
   ];
   let calls = 0;
   let fixtureError: unknown;
@@ -59,16 +70,27 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
       assert.deepEqual(body.tools.map(({ name }: { name: string }) => name).sort(),
         ["Read", "TaskCreate", "TaskUpdate", claudePatchToolName].sort());
       const index = calls++;
-      if (index === 3) assert.match(bodyText, /approved Desktop patch was verified on disk/);
-      if (index === 5 || index === 6) assert.match(bodyText, /No approved Desktop file edit was applied/);
+      if (index === 1) {
+        assert.match(bodyText, /Record the read-only analysis in the active task description/);
+        await assert.rejects(readFile(join(root, "before-analysis.txt")), { code: "ENOENT" });
+      }
+      if (index === 4) assert.match(bodyText, /approved Desktop patch was verified on disk/);
+      if (index === 8 || index === 9) assert.match(bodyText, /No approved Desktop file edit was applied/);
       if (index === operations.length) {
         response.once("close", () => { requestStopped = true; });
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.write(": waiting\n\n");
         return;
       }
-      if (index > operations.length) assert.match(bodyText, /Continue the stopped task from its saved context/);
-      writeClaudeResponse(response, model, index + 1, operations[index] ?? { text: "The Claude file task is complete." });
+      if (index > operations.length) {
+        assert.match(bodyText, /Continue the stopped task from its saved context/);
+        if (index === operations.length + 2) {
+          assert.match(bodyText, /stale-analysis\.txt.*Record the read-only analysis in the active task description/);
+          await assert.rejects(readFile(join(root, "stale-analysis.txt")), { code: "ENOENT" });
+        }
+      }
+      const operation = index < operations.length ? operations[index] : resumedOperations[index - operations.length - 1];
+      writeClaudeResponse(response, model, index + 1, operation ?? { text: "The Claude file task is complete." });
     } catch (error) {
       fixtureError = error;
       response.writeHead(400).end();
@@ -135,7 +157,12 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
     assert.match(diff?.text ?? "", /Claude Code proposed this file through Desktop/);
     assert.equal(diff?.canUndo, false);
     assert.equal(calls, operations.length + 1);
-    await restored.getByRole("button", { name: "Resume task", exact: true }).click();
+    const [resumedApproval] = await Promise.all([
+      app.waitForEvent("window", { timeout: 20_000 }), restored.getByRole("button", { name: "Resume task", exact: true }).click(),
+    ]);
+    await expect(resumedApproval.getByRole("heading", { name: "resumed.txt · create" })).toBeVisible();
+    await assert.rejects(readFile(join(root, "resumed.txt")), { code: "ENOENT" });
+    await decideNativePatch(resumedApproval);
     await expect(restored.getByText("The Claude file task is complete.", { exact: true })).toBeVisible({ timeout: 20_000 });
     const restoredTask = () => restored.evaluate(() => window.desktop.state().then((state) => state.task));
     await expect.poll(async () => (await restoredTask())?.status).toBe("completed");
@@ -143,13 +170,17 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
     assert.equal(complete?.id, stopped.id);
     assert.equal(complete?.nativeSession?.threadId, stopped.nativeSession.threadId);
     assert.notEqual(complete?.nativeSession?.turnId, stopped.nativeSession.turnId);
-    assert.deepEqual(complete?.changes, stopped.changes);
+    assert.deepEqual(complete?.changes.slice(0, 1), stopped.changes);
+    assert.deepEqual(complete?.changes.map(({ path }) => path), ["accepted.txt", "resumed.txt"]);
     assert.equal(complete?.plan?.items[0]?.complete, true);
     assert.equal(await readFile(join(root, "accepted.txt"), "utf8"), content);
-    for (const path of [join(root, "denied.txt"), join(root, "native-write.txt"), join(temp, "outside.txt")]) {
+    assert.equal(complete?.plan?.items[1]?.complete, true);
+    assert.equal(await readFile(join(root, "resumed.txt"), "utf8"), content);
+    for (const path of [join(root, "before-analysis.txt"), join(root, "stale-analysis.txt"), join(root, "denied.txt"),
+      join(root, "native-write.txt"), join(temp, "outside.txt")]) {
       await assert.rejects(readFile(path), { code: "ENOENT" });
     }
-    assert.equal(calls, operations.length + 2);
+    assert.equal(calls, operations.length + resumedOperations.length + 2);
     assert.equal(vendor.completions.length, 0);
     assert.ifError(fixtureError);
   } finally {

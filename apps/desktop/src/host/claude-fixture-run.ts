@@ -83,9 +83,10 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
       "--model", fixture.model, "--max-turns", "12", previous ? "--resume" : "--session-id", sessionId,
     ];
     if (!history) args.push("--no-session-persistence");
+    const summarizeAnalysis = "Inspect relevant project files read-only first. State the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text.";
     if (agent) args.push("--allowedTools", claudePatchToolName, "--append-system-prompt",
-      "Propose workspace-relative file edits through the Desktop patch tool. Desktop requires approval for each patch. Respect any denial.");
-    if (input.mode === "plan") args.push("--append-system-prompt", "Inspect the workspace read-only, publish an ordered task list, and stop before implementation.");
+      `${summarizeAnalysis} A simple answer does not need a plan. For an edit, use TaskCreate or TaskUpdate to save the same analysis as a JSON string in the task description with objective, verifiedFacts (array of strings), assumptions (array of strings), scope, verification, and completion. Mark the task in_progress. Provide fresh analysis after a new instruction or on resume. Then propose workspace-relative file edits through the Desktop patch tool. Desktop requires approval for each patch. Respect any denial.`);
+    if (input.mode === "plan") args.push("--append-system-prompt", `${summarizeAnalysis} Publish an ordered task list and stop before implementation.`);
     child = spawnNativeFixture(executable, args, {
       cwd: input.project.path,
       env: {

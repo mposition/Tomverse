@@ -3,7 +3,7 @@ import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
-import { taskAnalysisSchema } from "../../../tomverse-cli/src/task-plan.js";
+import { hasStructuredTaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import type { CodeNativeAssignment, CodeNativeUsage } from "../contract";
 import { initializeCodex, readCliFrames, verifyCodexLoopbackDestination, type Frame } from "./cli-protocol";
 
@@ -90,12 +90,6 @@ const samePath = (a: string, b: string) => process.platform === "win32" ? normal
 const codexAnalysisSummary = "Inspect relevant project files read-only first. State the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text.";
 const codexAnalysisInstruction = `${codexAnalysisSummary} A simple answer does not require a plan. For implementation, provide the public analysis as a JSON string in update_plan explanation with objective, verifiedFacts (array of strings), assumptions (array of strings), scope, verification, and completion. Mark the next work item in_progress. Publish fresh analysis after a new user instruction. Then use desktop_apply_patch to propose edits for Desktop approval.`;
 const missingCodexAnalysis = "No Desktop file edit was applied. Publish the read-only analysis in update_plan and select an active item before proposing a patch.";
-
-function hasCodexAnalysis(explanation: unknown) {
-  if (typeof explanation !== "string" || explanation.length > 12_000) return false;
-  try { return taskAnalysisSchema.safeParse(JSON.parse(explanation)).success; }
-  catch { return false; }
-}
 
 const verified = (row: Row) => {
   const current = row.evidence.slice(row.evidenceStart ?? 0);
@@ -368,7 +362,7 @@ export async function observeCodexFixtureTurn(
           if (row.phase !== "completed") row.phase = "cancelled";
           rows.push(row);
         }
-        if (!pendingSteer && received.length && hasCodexAnalysis(parsed.data.explanation)) analysisSubmitted = true;
+        if (!pendingSteer && received.length && hasStructuredTaskAnalysis(parsed.data.explanation)) analysisSubmitted = true;
       } else if (frame.method === "thread/tokenUsage/updated") {
         const parsed = tokenUsage.safeParse(frame.params);
         if (!parsed.success || !matchesTurn(parsed.data)) continue;

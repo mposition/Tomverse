@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { observeClaudeFixtureTurn, type ClaudeTurnObservation } from "../src/host/claude-turn";
+import { claudePatchProtocol, type ClaudePatchProposal } from "../src/host/claude-patch-protocol";
 import type { Frame } from "../src/host/cli-protocol";
 import { claudeFixtureExecution } from "../src/code-execution";
 import { readNativeHistory, restoredNativeTask, saveNativeHistory } from "../src/host/native-history";
+import { nativePatchName, nativePatches } from "../src/host/native-patches";
 import { bindProjectRoot } from "../src/host/project-root";
 
 const sessionId = "f64cc712-1b61-45c6-9f27-043cb767ab54";
@@ -89,6 +91,46 @@ test("Claude Code cannot acknowledge an excluded tool as successful", async (con
     completed,
   ]);
   await assert.rejects(observeClaudeFixtureTurn(child, input, () => undefined), /unsupported tool as successful/);
+});
+
+test("Claude Code rechecks the current analysis after Desktop approves a patch", async (context) => {
+  const temp = await mkdtemp(join(tmpdir(), "tomverse-claude-approval-"));
+  const root = join(temp, "project");
+  const records = join(temp, "records");
+  await Promise.all([mkdir(root), mkdir(records)]);
+  const project = bindProjectRoot(root);
+  const { signal } = new AbortController();
+  let current = true;
+  let approvals = 0;
+  const { tool, journal } = nativePatches({
+    directory: records, id: "s-20261123-121500-a0b0c0", project, protectedRoots: [], model, connectionKey: "fixture", signal,
+    approve: async () => { approvals++; current = false; return true; },
+  });
+  context.after(async () => {
+    journal.release();
+    await rm(temp, { recursive: true, force: true });
+  });
+  const proposal: ClaudePatchProposal = {
+    input: { explanation: "Record the approved output", edits: [{ path: "stale.txt", action: "create", content: "Stale output\n" }] },
+    canApply: () => current,
+  };
+  await new Promise<void>((resolve, reject) => {
+    const protocol = claudePatchProtocol(tool, () => { if (proposal.result) resolve(); }, signal,
+      (id) => id === "patch" ? proposal : undefined, reject);
+    const send = (method: string, id?: number, params?: object) => protocol.receive({
+      type: "control_request", request_id: `request-${id ?? "initialized"}`, request: {
+        subtype: "mcp_message", server_name: "desktop", message: { jsonrpc: "2.0", id, method, params },
+      },
+    });
+    send("initialize", 0, { protocolVersion: "2025-11-25" });
+    send("notifications/initialized");
+    send("tools/list", 1);
+    send("tools/call", 2, { name: nativePatchName, arguments: proposal.input, _meta: { "claudecode/toolUseId": "patch" } });
+  });
+  assert.equal(approvals, 1);
+  assert.equal(proposal.result?.success, false);
+  assert.equal(journal.state.approvals.length, 0);
+  await assert.rejects(readFile(join(project.path, "stale.txt")), { code: "ENOENT" });
 });
 
 test("Claude usage is accepted from the matching turn result without importing cumulative cost", async (context) => {
