@@ -295,8 +295,7 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
     case "openai":
       return { executable: await stageCliExecutable(provider, file, profile, version, signal),
         args: ["app-server", "--listen", "stdio://", "--disable", "remote_control", "-c", `openai_base_url=${JSON.stringify(`${base}/v1`)}`],
-        env: { ...env, CODEX_HOME: profile, OPENAI_BASE_URL: `${base}/v1`, HTTP_PROXY: base, HTTPS_PROXY: base, ALL_PROXY: base,
-          NO_PROXY: "127.0.0.1" } };
+        env: { ...env, CODEX_HOME: profile, OPENAI_BASE_URL: `${base}/v1` } };
     case "anthropic":
       return { executable: await stageCliExecutable(provider, file, profile, version, signal),
         args: ["--print", "--bare", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan",
@@ -378,12 +377,12 @@ export function probeIsolatedCliProtocol(provider: CliProtocolProvider, file: st
 export function probeIsolatedCodexAccount(file: string, versions: Versions, cancel: AbortSignal): Promise<CliAccount> {
   return runIsolatedProbe<CliAccount>("openai", file, versions.executable, cancel,
     (child, profile, signal) => observeCliProcess(child, "openai", signal, (io) => inspectIsolatedCodexAccount(io, profile, versions.client)),
-    () => unknownCliAccount);
+    () => unknownCliAccount, true);
 }
 
 async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, version: string, cancel: AbortSignal,
     inspect: (child: ChildProcessByStdio<Writable, Readable, null>, profile: string, signal: AbortSignal) => Promise<T>,
-    failure: () => T): Promise<T> {
+    failure: () => T, interceptAccountTraffic = false): Promise<T> {
   if (cancel.aborted) return failure();
   const directory = await mkdtemp(join(tmpdir(), "tomverse-cli-protocol-"));
   let unexpectedRequest = false;
@@ -405,9 +404,12 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
     await once(endpoint, "listening", { signal });
     const address = endpoint.address();
     if (!address || typeof address === "string") return failure();
-    const { executable, args, env } = await protocolLaunch(provider, file, profile,
-      `http://127.0.0.1:${address.port}`, version, signal);
-    const child = spawn(executable, args, { cwd: profile, env, signal, killSignal: "SIGKILL", windowsHide: true, shell: false, stdio: ["pipe", "pipe", "ignore"] });
+    const origin = `http://127.0.0.1:${address.port}`;
+    const { executable, args, env } = await protocolLaunch(provider, file, profile, origin, version, signal);
+    const child = spawn(executable, args, {
+      cwd: profile, signal, killSignal: "SIGKILL", windowsHide: true, shell: false, stdio: ["pipe", "pipe", "ignore"],
+      env: interceptAccountTraffic ? { ...env, HTTP_PROXY: origin, HTTPS_PROXY: origin, ALL_PROXY: origin, NO_PROXY: "127.0.0.1" } : env,
+    });
     const result = await inspect(child, profile, signal);
     return unexpectedRequest ? failure() : result;
   } catch {
