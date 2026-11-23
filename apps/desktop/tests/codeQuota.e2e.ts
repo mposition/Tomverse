@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import { FakeGateway, TEST_KEY, type ScriptedReply } from "../../tomverse-cli/te
 import { codeHistoryScope } from "../src/host/history-scope";
 import { nativeHistoryHome, nativeSessionDirectory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
-import { codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
+import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
 
 const executablePath: string = createRequire(import.meta.url)("electron");
 const desktop = resolve(fileURLToPath(new URL("../", import.meta.url)));
@@ -115,7 +115,7 @@ const codex = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 test("A confirmed Codex limit continues the saved read-only task on the capped Code API once", {
   timeout: 90_000, skip: codex ? false : "Requires the pinned Codex executable",
 }, async () => {
-  const temp = await mkdtemp(join(tmpdir(), "tomverse-code-switch-"));
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-code-switch-")));
   const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
   const model = "gpt-5.4";
   const row = "Check the remaining project evidence";
@@ -125,6 +125,8 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
   let nativeRequests = 0;
   let nativeFailure: unknown;
   let includePlan = true;
+  let apiExhausted = false;
+  let nativeRecovered = false;
   let releaseFirstApiReply!: () => void;
   const firstApiReply = new Promise<void>((resolve) => { releaseFirstApiReply = resolve; });
   const endpoint = createServer(async (request, response) => {
@@ -135,6 +137,10 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
       for await (const chunk of request) chunks.push(chunk);
       const body: CodexRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const index = ++nativeRequests;
+      if (nativeRecovered) {
+        writeCodexResponse(response, model, index, codexFixtureAnswer(index, "The original provider is available again."));
+        return;
+      }
       if (includePlan && index === 1) {
         writeCodexResponse(response, model, index, codexFixtureCall(flattenCodexTools(body.tools ?? []), index, "update_plan", {
           plan: [{ step: row, status: "in_progress" }],
@@ -151,6 +157,7 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
   const gateway = new FakeGateway({
     cappedContinuation: { creditCap: 45 },
     script: async (body, index) => {
+      if (apiExhausted) return { fault: "http", status: 402, code: "PLAN_ENTITLEMENT_EXHAUSTED", releasedReceipt: true };
       if (index === 0) {
         await firstApiReply;
         return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
@@ -266,10 +273,34 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
     assert.equal(gateway.completions.length, 2);
     assert.equal(nativeRequests, 4);
 
+    gateway.options.cappedContinuation = { creditCap: 45 };
+    apiExhausted = true;
+    await page.evaluate(async () => {
+      const scope = (await window.desktop.state()).codeFallback!.scope;
+      await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: true });
+    });
+    const bothBlockedTitle = "Keep the Code task paused after the capped API also reaches its limit";
+    await request(bothBlockedTitle);
+    await expect.poll(async () => (await state()).task?.quota?.source, { timeout: 25_000 }).toBe("tomverse_api");
+    const bothBlocked = (await state()).task;
+    assert.ok(bothBlocked?.id);
+    assert.equal(bothBlocked.status, "blocked");
+    assert.equal(bothBlocked.continuation?.stage, "started");
+    assert.equal(bothBlocked.quota?.reason, "PLAN_ENTITLEMENT_EXHAUSTED");
+    assert.equal(gateway.completions.length, 3);
+    assert.equal(nativeRequests, 5);
+    assert.equal(gateway.completions[2]?.body.tomverse_max_key_credit_cap, 50);
+
+    nativeRecovered = true;
     await app.close();
     app = await launch(descriptor);
     const reopened = await app.firstWindow();
     await reopened.getByRole("button", { name: "Open local folder" }).click();
+    await reopened.getByRole("button", { name: bothBlockedTitle, exact: true }).click();
+    await expect(reopened.getByRole("region", { name: "Code paused at a usage limit" })).toBeVisible();
+    const reopenedPause = await reopened.evaluate(() => window.desktop.state().then(({ task }) => task));
+    assert.equal(reopenedPause?.id, bothBlocked.id);
+    assert.deepEqual(reopenedPause?.quota, bothBlocked.quota);
     const oldTask = reopened.getByRole("button", { name: new RegExp(objective) });
     await expect(oldTask).toHaveCount(1);
     await oldTask.click();
@@ -279,8 +310,8 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
     assert.deepEqual(restored?.plan, completed.plan);
     assert.ok(!restored?.canResume);
     await expect(reopened.getByText(answer, { exact: true })).toBeVisible();
-    assert.equal(gateway.completions.length, 2);
-    assert.equal(nativeRequests, 4);
+    assert.equal(gateway.completions.length, 3);
+    assert.equal(nativeRequests, 5);
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
     });

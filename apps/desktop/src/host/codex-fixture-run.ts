@@ -111,7 +111,7 @@ async function withCodexFixture<T>(
 export async function runCodexFixture(
   fixture: CliFixtureInput,
   input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan" | "agent"; clientVersion: string; signal: AbortSignal; patchTool?: CodexPatchTool;
-    history?: { home: string; previous?: CodexPreviousTurn }; verifyDestination?: true; verifySource?: () => void },
+    history?: { home: string; previous?: CodexPreviousTurn }; verifyDestination?: true; verifySource?: (signal: AbortSignal) => Promise<void> },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady: (steer: CodexSteer) => void,
 ): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown" | "blocked">> {

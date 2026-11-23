@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -21,7 +21,7 @@ const codex = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 test("A reconciled API refusal starts one confirmed read-only Codex continuation and preserves the same task", {
   timeout: 90_000, skip: codex ? false : "Requires the pinned Codex executable",
 }, async () => {
-  const temp = await mkdtemp(join(tmpdir(), "tomverse-api-cli-continuation-"));
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-api-cli-continuation-")));
   const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
   const model = "gpt-5.5";
   const heading = "Inspect remaining project evidence";
@@ -29,13 +29,17 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
   const marker = "PRIVATE_API_FILE_RECEIPT";
   const answer = "Codex continued the inspection.";
   const rows = [{ id: "read", title: "Check the marker" }, { id: "report", title: "Report remaining findings" }];
-  let phase: "settled" | "held" | "generic" | "revoked" = "settled";
+  let phase: "settled" | "held" | "generic" | "revoked" | "key_revoked" | "both_blocked" | "source_recovered" = "settled";
   let step = 0;
   let receiptReads = 0;
+  let keyReceiptReads = 0;
   let heldRequest: string | undefined;
   let releaseUsage!: () => void;
   const duringRevocation = new Promise<void>((resolve) => { releaseUsage = resolve; });
   const gateway: FakeGateway = new FakeGateway({
+    beforeStatus: (requestId) => {
+      if (phase === "key_revoked" && requestId && ++keyReceiptReads === 2) gateway.revoked = true;
+    },
     cappedContinuation: { creditCap: 50, beforeUsage: async () => {
       if (!heldRequest) return;
       receiptReads += 1;
@@ -47,7 +51,11 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
       }
     } },
     script: (_body, index) => {
+      if (phase === "source_recovered") return { text: "The original API route is available again." };
       if (phase === "generic") return { fault: "http", status: 429, code: "rate_limit_exceeded" };
+      if (phase === "key_revoked" || phase === "both_blocked") {
+        return { fault: "http", status: 429, code: "key_credit_cap_reached", releasedReceipt: true };
+      }
       switch (step++) {
         case 0: return { toolCalls: [{ name: "update_task_plan", args: { revision: 0, items: rows, activeId: "read" } }] };
         case 1: return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
@@ -76,6 +84,15 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
       assert.equal(request.headers.authorization, undefined);
       assert.equal(JSON.parse(raw).model, model);
       assert.match(raw, /Continue the unfinished work from this checkpoint/);
+      if (phase === "key_revoked") {
+        writeCodexResponse(response, model, codexRequests, codexFixtureAnswer(codexRequests, "This request should have been blocked."));
+        return;
+      }
+      if (phase === "both_blocked") {
+        response.writeHead(429, { "content-type": "application/json", "x-request-id": "req_fixture_limit" });
+        response.end(JSON.stringify({ error: { type: "usage_limit_reached", code: "usage_limit_reached", message: "Synthetic limit" } }));
+        return;
+      }
       assert.match(raw, /Check the marker/);
       assert.match(raw, /verified/);
       assert.match(raw, /Report remaining findings/);
@@ -158,18 +175,49 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
     assert.equal((await state()).task?.status, "blocked");
     assert.equal(codexRequests, 1);
 
+    phase = "key_revoked";
+    await page.evaluate(async () => {
+      const scope = (await window.desktop.state()).codeFallback!.scope;
+      await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: true });
+    });
+    const statusRequestsBefore = gateway.requests.filter(({ url }) => url.startsWith("/api/code/v1/requests/status")).length;
+    await start("Revoke the API key after confirming its refusal");
+    await expect.poll(async () => (await state()).task?.cliContinuation?.stage, { timeout: 25_000 }).toBe("unavailable");
+    assert.equal((await state()).task?.status, "blocked");
+    assert.equal(codexRequests, 1);
+    assert.equal(keyReceiptReads, 2);
+    assert.equal(gateway.requests.filter(({ url }) => url.startsWith("/api/code/v1/requests/status")).length - statusRequestsBefore, 3);
+
+    gateway.revoked = false;
+    phase = "both_blocked";
+    const bothBlockedTitle = "Keep the task paused after both execution routes reach their limits";
+    await start(bothBlockedTitle);
+    await expect.poll(async () => (await state()).task?.quota?.source, { timeout: 25_000 }).toBe("codex");
+    const paused = (await state()).task;
+    assert.ok(paused?.id);
+    assert.equal(paused.status, "blocked");
+    assert.equal(paused.cliContinuation?.stage, "started");
+    assert.equal(gateway.completions.length, 15);
+    assert.equal(codexRequests, 2);
+
+    phase = "source_recovered";
     await app.close();
     app = await open();
     const restored = await app.firstWindow();
     await restored.getByRole("button", { name: "Open local folder" }).click();
+    await restored.getByRole("button", { name: bothBlockedTitle, exact: true }).click();
+    await expect(restored.getByRole("region", { name: "Code paused at a usage limit" })).toBeVisible();
+    const reopenedPause = await restored.evaluate(() => window.desktop.state().then(({ task }) => task));
+    assert.equal(reopenedPause?.id, paused.id);
+    assert.deepEqual(reopenedPause?.quota, paused.quota);
     await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: new RegExp(heading) }).click();
     await expect(restored.getByText(answer, { exact: true })).toBeVisible();
     const task = await restored.evaluate(() => window.desktop.state().then(({ task }) => task));
     assert.equal(task?.id, finished.id);
     assert.deepEqual(task?.nativeSession, finished.nativeSession);
     assert.equal(task?.transmission.filter(({ receipt }) => receipt.status === "settled").length, 3);
-    assert.equal(gateway.completions.length, 13);
-    assert.equal(codexRequests, 1);
+    assert.equal(gateway.completions.length, 15);
+    assert.equal(codexRequests, 2);
     await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
     assert.equal(await restored.evaluate((id) => window.desktop.deleteHistory(id), finished.id), "deleted");
     await assert.rejects(access(nativeSessionDirectory(scope.home, finished.id)), { code: "ENOENT" });

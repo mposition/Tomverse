@@ -82,7 +82,8 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   let unlockProject: (() => void) | undefined;
   let lock: string | undefined;
   let sourceJournal: Journal | undefined;
-  let verifySource: (() => void) | undefined;
+  let verifySource: ((signal: AbortSignal) => Promise<void>) | undefined;
+  let sourceUnavailable = false;
   let patches: ReturnType<typeof codexPatches> | undefined;
   let quota: Task["quota"];
   try {
@@ -105,10 +106,14 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       if (!sourceJournal || sourceJournal.state.id !== history.id) throw new Error("The API checkpoint is unavailable.");
       const terminal = sourceJournal.state.generations.at(-1);
       if (terminal?.requestId !== source.requestId) throw new Error("The API refusal changed.");
+      const verifyRefusal = async (connectionGateway: Gateway) => {
+        const receipt = await connectionGateway.requestStatus({ requestId: source.requestId });
+        if (receipt.found && (receipt.receipt.requestId !== source.requestId || receipt.receipt.status !== "released" ||
+            receipt.receipt.chargedCredits !== 0)) throw new Error("The API refusal is not settled.");
+        return receipt;
+      };
       await sessionCost(gateway, sourceJournal);
-      const refusal = await gateway.requestStatus({ requestId: source.requestId });
-      if (refusal.found && (refusal.receipt.requestId !== source.requestId || refusal.receipt.status !== "released" ||
-          refusal.receipt.chargedCredits !== 0)) throw new Error("The API refusal is not settled.");
+      const refusal = await verifyRefusal(gateway);
       control.abort.signal.throwIfAborted();
       assertProjectRoot(command.project);
       terminal.lookup = refusal.found ? "found" : "not_found";
@@ -122,9 +127,16 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       }
       const verified = sourceJournal;
       const edits = readOnly ? [] : verifiedContinuationEdits(verified);
-      verifySource = () => {
-        assertProjectRoot(command.project);
-        if (!readOnly) verifiedContinuationEdits(verified);
+      verifySource = async (signal) => {
+        try {
+          await verifyRefusal(gatewayFor(connection, AbortSignal.any([signal, AbortSignal.timeout(5_000)])));
+          signal.throwIfAborted();
+          assertProjectRoot(command.project);
+          if (!readOnly) verifiedContinuationEdits(verified);
+        } catch (error) {
+          sourceUnavailable = true;
+          throw error;
+        }
       };
       const checkpoint = {
         objective: saved.title,
@@ -165,7 +177,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     }
     const { runCodexFixture } = await import("./codex-fixture-run");
     const previousTurn = previous?.nativeSession && { ...previous.nativeSession, status: "interrupted" as const };
-    task.status = await runCodexFixture(command.fixture, { project: command.project, prompt: inputPrompt,
+    const result = await runCodexFixture(command.fixture, { project: command.project, prompt: inputPrompt,
       mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal, patchTool: patches?.tool,
       verifyDestination: command.apiSource && true, verifySource,
       history: command.history && { home: join(command.history.directory, "profile"), previous: previousTurn },
@@ -214,6 +226,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
         return steer(requestId, text);
       };
     });
+    task.status = sourceUnavailable ? "failed" : result;
   } catch (error) {
     task.status = task.nativeSession ? "unknown" : "failed";
     if (error instanceof SessionLockedError) task.entries.push(desktopCodeNotice("workspaceBusy"));
