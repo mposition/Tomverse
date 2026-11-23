@@ -3,6 +3,7 @@ import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
+import { taskAnalysisSchema } from "../../../tomverse-cli/src/task-plan.js";
 import { readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { sha256 } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
@@ -17,6 +18,15 @@ const shortId = z.string().regex(/^[\w.:-]{1,160}$/);
 const phase = z.enum(["pending", "in_progress", "completed"]);
 const plan = z.object({ entries: z.array(z.object({ content: z.string().trim().min(1).max(1600), status: phase,
   _meta: z.object({ qwenTodo: z.object({ id: z.string().regex(/^[\w.:-]{1,155}$/) }) }).optional() })).max(24) });
+const analyzedEntry = z.object({ title: z.string().trim().min(1).max(160), turnId: z.uuid(), analysis: taskAnalysisSchema }).strict();
+function readAnalyzedEntry(content: string) {
+  if (content.startsWith("{")) {
+    try {
+      const parsed = analyzedEntry.safeParse(JSON.parse(content));
+      if (parsed.success) return parsed.data;
+    } catch { /* Plain task titles do not carry analysis. */ }
+  }
+}
 const callUpdate = z.object({ toolCallId: shortId, status: z.enum(["pending", "in_progress", "completed", "failed"]).optional(),
   rawInput: z.object({ file_path: z.string().min(1).max(4096) }).optional().catch(undefined),
   _meta: z.object({ toolName: z.enum(["read_file", "write_file"]).optional() }).optional().catch(undefined) });
@@ -38,8 +48,9 @@ const readInput = z.object({ path: z.string().min(1).max(4096), line: z.int().mi
 const stop = z.object({ stopReason: z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]) });
 type Row = CodeTaskPlan["items"][number];
 type Evidence = Row["evidence"][number];
+type ActiveAnalysis = { rowId: string; content: string };
 type Call = { tool: "read_file" | "apply_patch"; evidence: Evidence; path?: string; read: boolean;
-  proposed?: z.infer<typeof kimiWriteInput>; confirmed?: boolean };
+  proposed?: z.infer<typeof kimiWriteInput>; confirmed?: boolean; analysis?: ActiveAnalysis };
 export type AcpTurn = { session: CodeNativeAssignment; plan?: CodeTaskPlan; answer?: string;
   status?: "stopped" | "completed" | "failed" };
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;
@@ -58,8 +69,12 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const request = (id: number, method: string, params: Frame) => send({ id, method, params });
   const refuse = (id: z.infer<typeof acpRpcId>) => send({ id, error: { code: -32602, message: "Desktop did not authorize this action." } });
   const calls = new Map<string, Call>();
+  let activeAnalysis: ActiveAnalysis | undefined;
   const edits = acpEdits(workspace, input.patchTool, signal, (id, result) => send({ id, result }), refuse,
-    (id) => calls.get(id)?.tool === "apply_patch" && calls.get(id)?.evidence.state === "running",
+    (id) => {
+      const call = calls.get(id);
+      return !!activeAnalysis && call?.tool === "apply_patch" && call.analysis === activeAnalysis && call.evidence.state === "running";
+    },
     kimi ? (id) => calls.get(id)?.proposed : undefined);
   const rows = new Map<string, Row>();
   let session: CodeNativeAssignment;
@@ -133,16 +148,24 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     } else if (update.sessionUpdate === "plan") {
       const { entries } = plan.parse(update);
       const old = new Map(rows);
+      let currentAnalysis: ActiveAnalysis | undefined;
       rows.clear();
       for (const { content, status, _meta } of entries) {
-        const id = kimi ? `kimi-${sha256(content).slice(0, 32)}` : `qwen-${_meta?.qwenTodo.id ?? ""}`;
+        const analyzed = readAnalyzedEntry(content);
+        const label = analyzed?.title ?? content;
+        const id = kimi ? `kimi-${sha256(label).slice(0, 32)}` : `qwen-${_meta?.qwenTodo.id ?? ""}`;
         if (rows.has(id) || (!kimi && !_meta)) throw new Error("The ACP plan did not supply unique row identities.");
-        const title = safeLine(content);
+        const title = safeLine(label);
+        if (status === "in_progress" && analyzed?.turnId === session.turnId) currentAnalysis = { rowId: id, content };
         const previous = old.get(id);
         const retain = previous?.title === title && (previous.nativeStatus !== "completed" || status === "completed");
         const row = retain ? previous : { id, title, segmentId: session.threadId, evidence: [],
           nativeAssignment: session, complete: false, cancelled: false };
         rows.set(id, { ...row, nativeStatus: status });
+      }
+      if (activeRow()?.id !== currentAnalysis?.rowId) currentAnalysis = undefined;
+      if (activeAnalysis?.rowId !== currentAnalysis?.rowId || activeAnalysis?.content !== currentAnalysis?.content) {
+        activeAnalysis = currentAnalysis;
       }
       publish(snapshot());
     } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
@@ -154,9 +177,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (calls.size >= 64) throw new Error("The ACP agent exceeded the turn's tool limit.");
         const tool = name === "read_file" ? "read_file" : "apply_patch";
         const row = activeRow();
+        const analysis = tool === "apply_patch" ? activeAnalysis : undefined;
         const evidence: Evidence = { tool, state: "running", assignment: session, nativeItemId: item.toolCallId };
-        if (row && row.evidence.length < 64) row.evidence.push(evidence);
-        call = { tool, evidence, read: false };
+        if (row && row.evidence.length < 64 && (tool === "read_file" || analysis)) row.evidence.push(evidence);
+        call = { tool, evidence, read: false, analysis };
         calls.set(item.toolCallId, call);
       }
       if (call) {
@@ -286,7 +310,12 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     assertProjectRoot(input.project);
     streaming = true;
     publish(snapshot());
-    request(4, "session/prompt", { sessionId: threadId, prompt: [{ type: "text", text: input.prompt }] });
+    const analysisInstruction = "Inspect relevant project files read-only first. When planning work, state the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text.";
+    const editInstruction = `A simple answer does not need a task list. Before proposing an edit, use the native task list tool with this exact JSON string in the active row's title or content, replacing the examples with the real analysis: {"title":"Short task title","turnId":"${session.turnId}","analysis":{"objective":"Goal","verifiedFacts":[],"assumptions":[],"scope":"Scope","verification":"Verification","completion":"Done when"}}. Keep that JSON under 1500 characters and mark its row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming. Every edit needs Desktop approval.`;
+    const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
+      input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
+    const prompt = instruction ? `${input.prompt}\n\nDesktop instructions:\n${instruction}` : input.prompt;
+    request(4, "session/prompt", { sessionId: threadId, prompt: [{ type: "text", text: prompt }] });
     input.signal.addEventListener("abort", onCancel, { once: true });
     for (;;) {
       const frame = await next();

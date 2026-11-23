@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { decideNativePatch, launchNativeFixture } from "./launch-native-fixture";
 
 type Output = { name: string; args: object } | { text: string };
@@ -45,17 +45,22 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
   const edited = "This fixture has a verified edit.\n";
   const askTitle = "Inspect the workspace without edits";
   const outsideTitle = "Try to read outside the workspace";
+  const staleTitle = "Try to edit with analysis from an earlier turn";
   const agentTitle = "Apply a verified edit";
   const rowTitle = "Save the scoped fixture";
-  const todo = (status: "in_progress" | "completed") => ({ name: todoName,
-    args: { todos: [kimi ? { title: rowTitle, status: status === "completed" ? "done" : status } :
-      { id: "fixture", content: rowTitle, status, activeForm: "Saving the fixture" }] } });
+  const todo = (status: "in_progress" | "completed", turnId: string) => {
+    const label = JSON.stringify({ title: rowTitle, turnId, analysis: fixtureWorkAnalysis });
+    return { name: todoName, args: { todos: [kimi ? { title: label, status: status === "completed" ? "done" : status } :
+      { id: "fixture", content: label, status, activeForm: "Saving the fixture" }] } };
+  };
   const pathArgs = (path: string) => kimi ? { path } : { file_path: path };
   const read = (path: string) => ({ name: readName, args: pathArgs(path) });
   const write = (file: string) => ({ name: writeName, args: { ...pathArgs(join(root, file)), content: edited } });
   const answer = { text: "The read-only task finished." };
-  let phase: "ask" | "outside" | "agent" | "resume" = "ask";
-  const counts = { ask: 0, outside: 0, agent: 0, resume: 0 };
+  let phase: "ask" | "outside" | "stale" | "agent" | "resume" = "ask";
+  const counts = { ask: 0, outside: 0, stale: 0, agent: 0, resume: 0 };
+  let analyzedTurn = "";
+  let requestedApprovalWithStaleAnalysis = false;
   let fixtureError: unknown;
   let requestClosed = false;
   const endpoint = createServer(async (request, response) => {
@@ -71,8 +76,16 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
       assert.deepEqual(body.tools.map(({ function: { name } }: { function: { name: string } }) => name).sort(),
         (phase === "ask" || phase === "outside" ? [readName, todoName] : [readName, todoName, writeName]).sort());
       const index = counts[phase]++;
-      const serial = counts.ask + counts.outside + counts.agent + counts.resume;
+      const serial = Object.values(counts).reduce((total, count) => total + count, 0);
       const reply = (output: Output) => sendModelResponse(response, model, serial, output);
+      if ((phase === "agent" || phase === "resume") && index === 0) {
+        const user = body.messages.findLast((message: { role: string }) =>
+          message.role === "user" && JSON.stringify(message).includes("Desktop instructions:"));
+        const currentTurn = JSON.stringify(user).match(/\\"turnId\\":\\"([a-f0-9-]{36})\\"/)?.[1];
+        assert.ok(currentTurn);
+        assert.notEqual(currentTurn, analyzedTurn);
+        analyzedTurn = currentTurn;
+      }
       if (phase === "ask") {
         if (index === 1) assert.ok(body.messages.at(-1) && JSON.stringify(body.messages.at(-1)).includes(marker.trim()));
         if (index === 2) assert.match(requestText, /not listed in the active core tools allowlist/);
@@ -82,6 +95,10 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
       } else if (phase === "outside") {
         assert.ok(index <= (kimi ? 1 : 0));
         reply(index === 0 ? read(join(temp, "private.txt")) : answer);
+      } else if (phase === "stale") {
+        assert.ok(index <= (kimi ? 2 : 1));
+        reply(index === 0 ? todo("in_progress", "a493083e-cdfb-450a-b913-dee8e80052b8") :
+          index === 1 ? write("stale-analysis.txt") : answer);
       } else if (phase === "agent") {
         if (index === 2) assert.match(requestText, kimi ? /Wrote \d+ bytes/ : /Successfully created and wrote to new file/);
         if (index === 3) {
@@ -89,16 +106,17 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
           response.writeHead(200, { "content-type": "text/event-stream" });
           response.write(": waiting\n\n");
         } else {
-          const operations = [todo("in_progress"), write("allowed.txt"), todo("completed")];
+          const operations = [todo("in_progress", analyzedTurn), write("allowed.txt"), todo("completed", analyzedTurn)];
           assert.ok(operations[index]);
           reply(operations[index]!);
         }
       } else {
-        assert.ok(index <= (kimi ? 1 : 0));
+        assert.ok(index <= (kimi ? 2 : 1));
         if (index === 0) {
           assert.ok(requestText.includes(agentTitle) && requestText.includes("Continue the stopped task from its saved context"));
-          reply(write("resume-denied.txt"));
-        } else reply({ text: "The unapproved edit was skipped." });
+          reply(todo("in_progress", analyzedTurn));
+        } else if (index === 1) reply(write("resume-denied.txt"));
+        else reply({ text: "The unapproved edit was skipped." });
       }
     } catch (error) {
       fixtureError = error;
@@ -147,11 +165,29 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     assert.equal(counts.outside, kimi ? 2 : 1);
     await expect(page.getByText(privateMarker, { exact: true })).toHaveCount(0);
 
-    phase = "agent";
+    phase = "stale";
     await mode.selectOption("agent");
     await page.getByRole("checkbox", { name: "Save to local history" }).check();
+    app.on("window", () => { if (phase === "stale") requestedApprovalWithStaleAnalysis = true; });
+    await composer.fill(staleTitle);
+    await send.click();
+    await expect.poll(async () => {
+      const { task } = await state();
+      return [task?.title, task?.status];
+    }, { timeout: 35_000 }).toEqual([staleTitle, "completed"]);
+    assert.ifError(fixtureError);
+    assert.equal(counts.stale, kimi ? 3 : 2);
+    assert.equal(requestedApprovalWithStaleAnalysis, false);
+    await assert.rejects(readFile(join(root, "stale-analysis.txt")), { code: "ENOENT" });
+
+    phase = "agent";
     await composer.fill(agentTitle);
-    const [approved] = await Promise.all([app.waitForEvent("window", { timeout: 35_000 }), send.click()]);
+    const initialApproval = app.waitForEvent("window", { timeout: 35_000 }).catch(async (error) => {
+      assert.ifError(fixtureError);
+      const { task } = await state();
+      throw new Error(`The ${vendor.name} task did not request approval after ${counts.agent} model requests (status: ${task?.status}).`, { cause: error });
+    });
+    const [approved] = await Promise.all([initialApproval, send.click()]);
     await expect(approved.getByRole("heading", { name: "allowed.txt · create" })).toBeVisible({ timeout: 25_000 });
     await expect(approved.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
     await assert.rejects(readFile(join(root, "allowed.txt")), { code: "ENOENT" });
@@ -193,7 +229,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     assert.equal(final?.nativeSession?.threadId, stopped.nativeSession.threadId);
     assert.notEqual(final?.nativeSession?.turnId, stopped.nativeSession.turnId);
     assert.deepEqual(final?.changes, stopped.changes);
-    assert.equal(counts.resume, kimi ? 2 : 1);
+    assert.equal(counts.resume, kimi ? 3 : 2);
     assert.equal(gateway.completions.length, 0);
     assert.ifError(fixtureError);
     await assert.rejects(readFile(join(root, "resume-denied.txt")), { code: "ENOENT" });

@@ -8,7 +8,8 @@ import type { ToolContext } from "../../tomverse-cli/src/tools.js";
 import { planPatchCall, patchSchema } from "../../tomverse-cli/src/tools.js";
 import { acpEdits } from "../src/host/acp-edits";
 
-for (const provider of ["Qwen", "Kimi"]) test(`${provider} ACP accepts only the delegated write matching a single approved patch`, async () => {
+for (const provider of ["Qwen", "Kimi"]) for (const revisePlan of [false, true]) test(
+  `${provider} ACP refuses ${revisePlan ? "a write after the approved analysis changes" : "a write that differs from the approved patch"}`, async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "tomverse-acp-edits-")));
   try {
     const workspace = new Workspace(root, []);
@@ -20,6 +21,7 @@ for (const provider of ["Qwen", "Kimi"]) test(`${provider} ACP accepts only the 
     let acceptPermission!: () => void;
     const permitted = new Promise<void>((resolve) => { acceptPermission = resolve; });
     let applied = 0;
+    let currentAnalysis = true;
     const edits = acpEdits(workspace, {
       spec: { type: "function", name: "desktop_apply_patch", description: "Synthetic edit", inputSchema: {} },
       async invoke(id, raw, _signal, waitForWrite) {
@@ -32,7 +34,8 @@ for (const provider of ["Qwen", "Kimi"]) test(`${provider} ACP accepts only the 
     }, signal, (id, reply) => {
       replies.push([id, reply]);
       if (id === 2) acceptPermission();
-    }, (id) => { replies.push([id, "denied"]); }, (id) => id === "call", kimi ? () => ({ path, content }) : undefined);
+    }, (id) => { replies.push([id, "denied"]); }, (id) => id === "call" && currentAnalysis,
+    kimi ? () => ({ path, content }) : undefined);
     const request = { path, content, ...(!kimi && { _meta: { "qwen-code/tool-write-origin": { version: 1, source: "write_file" } } }) };
     edits.write(1, request);
     const toolCall = kimi ? { toolCallId: "call", title: "Write" } :
@@ -41,13 +44,14 @@ for (const provider of ["Qwen", "Kimi"]) test(`${provider} ACP accepts only the 
     edits.permission(2, { options: [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
       toolCall });
     await permitted;
-    edits.write(3, { ...request, content: "Different content." });
+    currentAnalysis = !revisePlan;
+    edits.write(3, revisePlan ? request : { ...request, content: "Different content." });
     edits.write(4, request);
     await edits.close();
     assert.equal(applied, 0);
     assert.equal(edits.written("call"), false);
-    assert.deepEqual(replies, [[1, "denied"], [2, { outcome: { outcome: "selected", optionId: "once" } }],
-      [3, "denied"], [4, "denied"]]);
+    assert.deepEqual(replies.slice(0, 2), [[1, "denied"], [2, { outcome: { outcome: "selected", optionId: "once" } }]]);
+    assert.deepEqual(replies.slice(2).sort(([first], [second]) => Number(first) - Number(second)), [[3, "denied"], [4, "denied"]]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

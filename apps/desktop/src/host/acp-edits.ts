@@ -39,7 +39,7 @@ function qwenProposal(params: unknown): Permission | undefined {
 }
 
 export function acpEdits(workspace: Workspace, patchTool: NativePatchTool | undefined, signal: AbortSignal,
-  reply: Reply, refuse: (id: RpcId) => void, knownWrite: (callId: string) => boolean,
+  reply: Reply, refuse: (id: RpcId) => void, canWrite: (callId: string) => boolean,
   kimi?: (id: string) => z.infer<typeof kimiWriteInput> | undefined) {
   let waiting: { path: string; content: string; resolve: (id: RpcId | undefined) => void } | undefined;
   let job: Promise<void> | undefined;
@@ -66,7 +66,7 @@ export function acpEdits(workspace: Workspace, patchTool: NativePatchTool | unde
       const reject = options.filter(({ kind }) => kind === "reject_once");
       const deny = () => reply(requestId, signal.aborted || reject.length !== 1 ? cancelled :
         { outcome: { outcome: "selected", optionId: reject[0]!.optionId } });
-      if (allow.length !== 1 || !knownWrite(toolCallId) || requested.has(toolCallId) ||
+      if (allow.length !== 1 || !canWrite(toolCallId) || requested.has(toolCallId) ||
           new Set(options.map(({ optionId }) => optionId)).size !== options.length) {
         deny();
         return;
@@ -95,7 +95,7 @@ export function acpEdits(workspace: Workspace, patchTool: NativePatchTool | unde
       let writeId: RpcId | undefined;
       const cancel = () => waiting?.resolve(undefined);
       job = patchTool.invoke(toolCallId, { edits: [edit] }, signal, async ({ patch }, patchSignal) => {
-        if (patchSignal.aborted || patch?.length !== 1 || patch[0]?.afterText !== content ||
+        if (patchSignal.aborted || !canWrite(toolCallId) || patch?.length !== 1 || patch[0]?.afterText !== content ||
             (patch[0]?.beforeText ?? "") !== oldText) return false;
         writeId = await new Promise<RpcId | undefined>((resolve) => {
           waiting = { path, content, resolve };
@@ -104,7 +104,7 @@ export function acpEdits(workspace: Workspace, patchTool: NativePatchTool | unde
           // The ACP action still needs the matching delegated write request before any bytes reach disk.
           reply(requestId, { outcome: { outcome: "selected", optionId: allow[0]!.optionId } });
         });
-        return writeId !== undefined;
+        return writeId !== undefined && canWrite(toolCallId);
       }).then(({ success }) => {
         if (!allowed) deny();
         if (writeId === undefined) return;
