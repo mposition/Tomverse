@@ -83,10 +83,10 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
       "--model", fixture.model, "--max-turns", "12", previous ? "--resume" : "--session-id", sessionId,
     ];
     if (!history) args.push("--no-session-persistence");
-    const summarizeAnalysis = "Inspect relevant project files read-only first. Use TaskCreate or TaskUpdate to publish the analysis as a JSON string in the task description with objective, verifiedFacts (array of strings), assumptions (array of strings), scope, verification, and completion.";
+    const summarizeAnalysis = "Inspect relevant project files read-only first. If inspection leaves the requested outcome or change scope unclear, ask a focused question and wait. Use TaskCreate or TaskUpdate to publish the analysis as a JSON string in the task description with objective, verifiedFacts (array of strings), assumptions (array of strings), scope, verification, and completion.";
     if (agent) args.push("--allowedTools", claudePatchToolName, "--append-system-prompt",
       `${summarizeAnalysis} A simple answer does not need a plan. For an edit, mark the task in_progress. Provide fresh analysis after a new instruction or on resume. Then propose workspace-relative file edits through the Desktop patch tool. Desktop requires approval for each patch. Respect any denial.`);
-    if (input.mode === "plan") args.push("--append-system-prompt", `${summarizeAnalysis} Publish an ordered task list and stop before implementation.`);
+    if (input.mode === "plan") args.push("--append-system-prompt", `${summarizeAnalysis} Publish an ordered task list with pending items and stop before implementation.`);
     child = spawnNativeFixture(executable, args, {
       cwd: input.project.path,
       env: {
@@ -103,7 +103,8 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     signal.addEventListener("abort", onCancel, { once: true });
     if (signal.aborted) onCancel();
     const result = await observeClaudeFixtureTurn(child, { project: input.project, sessionId, turnId: randomUUID(),
-      model: fixture.model, prompt: input.prompt, signal, previousPlan: previous?.plan, patchTool: input.patchTool }, publish, registerFollowUp);
+      model: fixture.model, prompt: input.prompt, signal, previousPlan: previous?.plan, patchTool: input.patchTool,
+      planOnly: input.mode === "plan" }, publish, registerFollowUp);
     child.stdout.resume();
     child.stdin.end();
     const exit = await Promise.race([closed, delay(5_000, closingDeadline, { ref: false })]);

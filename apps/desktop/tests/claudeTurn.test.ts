@@ -93,6 +93,22 @@ test("Claude Code cannot acknowledge an excluded tool as successful", async (con
   await assert.rejects(observeClaudeFixtureTurn(child, input, () => undefined), /unsupported tool as successful/);
 });
 
+test("older Claude plans restore proposed rows and preserve the original read receipts", () => {
+  const session = { threadId: sessionId, turnId, model, provider: "anthropic" as const };
+  const checkpoint: Parameters<typeof restoredNativeTask>[0] = {
+    provider: "anthropic", version: 1, id: "s-20261123-010203-abcd12", root: tmpdir(), title: "Inspect", mode: "plan",
+    status: "completed", entries: [], nativeSession: session,
+    plan: { activeId: null, items: [{ id: "claude-1", title: "Inspect the fixture", nativeStatus: "completed", complete: true,
+      cancelled: false, evidence: [{ tool: "read_file", state: "succeeded", assignment: session, nativeItemId: "read" }] }] },
+  };
+  const restored = restoredNativeTask(checkpoint);
+  assert.equal(restored.plan?.proposalOnly, true);
+  assert.equal(restored.plan?.items[0]?.complete, false);
+  assert.equal(restored.plan?.items[0]?.nativeStatus, "completed");
+  assert.deepEqual(restored.plan?.items[0]?.evidence, checkpoint.plan?.items[0]?.evidence);
+  assert.equal(checkpoint.plan?.items[0]?.complete, true);
+});
+
 test("Claude Code rechecks the current analysis after Desktop approves a patch", async (context) => {
   const temp = await mkdtemp(join(tmpdir(), "tomverse-claude-approval-"));
   const root = join(temp, "project");

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
 import { parseTaskAnalysis, type TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeNativeUsage, type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
+import { asProposedCodePlan, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeNativeUsage, type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
 import { initializeClaude, readCliFrames, type Frame } from "./cli-protocol";
 import { bindClaudeRead, claudeReadInput, claudeReadReceipt } from "./claude-read";
 import { claudeId as id, claudePatchProtocol, claudePatchServer, claudePatchToolName, type ClaudePatchProposal } from "./claude-patch-protocol";
@@ -84,7 +84,7 @@ type FollowUp = z.infer<typeof instruction> & {
 
 export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin: Writable },
   input: { project: ProjectRoot; sessionId: string; turnId: string; model: string; prompt: string; signal: AbortSignal;
-    previousPlan?: CodeTaskPlan; patchTool?: NativePatchTool },
+    previousPlan?: CodeTaskPlan; patchTool?: NativePatchTool; planOnly?: boolean },
   publish: (observation: ClaudeTurnObservation) => void,
   registerFollowUp?: (queue: QueueFollowUp) => void,
 ): Promise<ClaudeTurnObservation> {
@@ -145,24 +145,30 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     const row = activeRow() ?? [...rows.values()].findLast(({ analysis }) => analysis?.turnId === session.turnId);
     return row?.analysis?.turnId === session.turnId ? row.analysis.summary : undefined;
   };
-  const snapshot = (): ClaudeTurnObservation => ({
-    status, session, messages: [...messages], quota: status === "blocked" ? quota : undefined, usage,
-    pendingFollowUp: followUp?.queued ? displayText(followUp.text) : undefined,
-    streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? displayText(preview.text) : undefined,
-    unconfirmed: status !== "running" && (pending.size > 0 || followUp) ? true : undefined,
-    plan: rows.size ? {
+  const snapshotPlan = (): CodeTaskPlan | undefined => {
+    if (!rows.size) return;
+    const plan: CodeTaskPlan = {
       activeId: status === "running" ? activeRow()?.id ?? null : null,
       analysis: publicAnalysis(),
       items: [...rows.values()].map((row) => {
         const current = row.evidence.slice(row.evidenceStart);
         const complete = row.phase === "completed" && current.length > 0 && current.every(({ state }) => state === "succeeded");
         return { id: row.id, title: row.title, nativeAssignment: row.assignment, nativeStatus: row.phase, complete, evidenceStart: row.evidenceStart,
-          cancelled: status === "interrupted" && row.phase !== "completed", completionUnverified: row.phase === "completed" && !complete,
+          cancelled: status === "interrupted" && (input.planOnly || row.phase !== "completed"),
+          completionUnverified: row.phase === "completed" && !complete,
           evidence: row.evidence.map((item) => ({ tool: item.tool, state: status !== "running" && item.state === "running" ? "unconfirmed" : item.state,
             assignment: item.assignment, nativeItemId: item.id, nativeCallId: item.call, nativeReadBinding: item.binding })),
         };
       }),
-    } : undefined,
+    };
+    return input.planOnly ? asProposedCodePlan(plan) : plan;
+  };
+  const snapshot = (): ClaudeTurnObservation => ({
+    status, session, messages: [...messages], quota: status === "blocked" ? quota : undefined, usage,
+    pendingFollowUp: followUp?.queued ? displayText(followUp.text) : undefined,
+    streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? displayText(preview.text) : undefined,
+    unconfirmed: status !== "running" && (pending.size > 0 || followUp) ? true : undefined,
+    plan: snapshotPlan(),
   });
   const update = () => {
     clearTimeout(previewTimer);

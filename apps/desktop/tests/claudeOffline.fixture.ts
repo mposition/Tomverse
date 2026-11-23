@@ -35,10 +35,13 @@ try {
   if (scenario.error) throw scenario.error;
   assert.equal(status, "completed", JSON.stringify({ last, requests: scenario.requests }));
   assert.deepEqual(last?.messages, [{ role: "assistant", text: answer }]);
+  assert.equal(last?.plan?.activeId, null);
+  assert.equal(last?.plan?.proposalOnly, true);
+  assert.deepEqual(last?.plan?.analysis, scenario.firstAnalysis);
   assert.deepEqual(last?.plan?.items.map(({ complete, completionUnverified, evidence }) =>
     ({ complete, completionUnverified, reads: evidence.map(({ state }) => state) })), [
-    { complete: true, completionUnverified: false, reads: ["succeeded"] },
-    { complete: false, completionUnverified: true, reads: ["failed"] },
+    { complete: false, completionUnverified: false, reads: ["succeeded"] },
+    { complete: false, completionUnverified: false, reads: ["failed"] },
   ]);
   assert.equal(last?.session.provider, "anthropic");
   assert.equal(last?.session.model, model);

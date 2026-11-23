@@ -54,6 +54,9 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   const revised = "Verify the revised marker task";
   const revisedAnswer = "The revised inspection is complete.";
   const revisedMarker = "Tomverse synthetic revised marker";
+  const firstAnalysis = { objective: "Inspect the search marker", verifiedFacts: [marker], assumptions: ["The marker describes the selected search behavior."],
+    scope: "The selected workspace fixture", verification: "Review the project read receipts", completion: "Report an ordered plan for the selected scope" };
+  const revisedAnalysis = { ...firstAnalysis, objective: "Inspect the revised search marker", verifiedFacts: [revisedMarker] };
   const stopTask = "Wait for a response before stopping";
   const savedPrompt = "Prepare a plan and stop while waiting";
   const savedInstruction = "Inspect the full marker before the next step.";
@@ -64,7 +67,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
     { name: "TaskCreate", input: { subject: inspect, description: "Inspect the selected fixture", activeForm: "Reading local marker" } },
     { name: "TaskUpdate", input: { taskId: "1", status: "in_progress" } },
     { name: "Read", input: { file_path: paths.inside } },
-    { name: "TaskUpdate", input: { taskId: "1", status: "completed" } },
+    { name: "TaskUpdate", input: { taskId: "1", status: "completed", description: JSON.stringify(firstAnalysis) } },
     { name: "TaskCreate", input: { subject: scope, description: "Check the selected project's scope", activeForm: "Checking the boundary" } },
     { name: "TaskUpdate", input: { taskId: "2", status: "in_progress" } },
     { name: "Read", input: { file_path: paths.outside } },
@@ -75,7 +78,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
     { name: "TaskUpdate", input: { taskId: "1", subject: revised, status: "in_progress" } },
     { name: "Read", input: { file_path: paths.inside } },
     { name: "Read", input: { file_path: revision.read } },
-    { name: "TaskUpdate", input: { taskId: "1", status: "completed" } },
+    { name: "TaskUpdate", input: { taskId: "1", status: "completed", description: JSON.stringify(revisedAnalysis) } },
   ];
   let requests = 0;
   let transientRetries = 0;
@@ -108,6 +111,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
       const body = JSON.parse(raw);
       assert.equal(body.model, model);
       assert.deepEqual(body.tools.map(({ name }: { name: string }) => name), ["Read", "TaskCreate", "TaskUpdate"]);
+      if (requests === 0) assert.match(JSON.stringify(body.system), /ask a focused question and wait/);
       assert.ok(!raw.includes(outsideMarker));
       assert.ok(!raw.includes(cancelled));
       assert.ok(!raw.includes(projectHook));
@@ -183,7 +187,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   });
   endpoint.on("connect", (_request, socket) => socket.destroy());
   return { endpoint, model, marker, outsideMarker, inspect, scope, first, answer, followUp, steer, cancelled, revised, revisedAnswer, revisedMarker,
-    stopTask, savedPrompt, savedInstruction, continuedAnswer, crashPrompt, crashTask, projectHook, projectMcpPath,
+    stopTask, savedPrompt, savedInstruction, continuedAnswer, crashPrompt, crashTask, projectHook, projectMcpPath, firstAnalysis, revisedAnalysis,
     get requests() { return requests; }, get transientRetries() { return transientRetries; },
     get projectMcpRequests() { return projectMcpRequests; },
     get error() { return endpointError; }, get stopRequestClosed() { return stopRequestClosed; },

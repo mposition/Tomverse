@@ -367,13 +367,19 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     assert.equal(draft?.status, "running");
     assert.equal(draft.streamingAnswer, first);
     const list = page.locator(".code-task-list");
-    const confirmed = list.locator(".code-task-list-item").filter({ hasText: inspect });
-    const unverified = list.locator(".code-task-list-item").filter({ hasText: scope });
-    await expect(confirmed).toHaveAttribute("data-status", "completed");
-    await expect(confirmed).toContainText(model);
-    await expect(unverified).toContainText(model);
-    await expect(unverified).toContainText("Completion unverified");
-    await expect(list.getByText("1/2 complete", { exact: true })).toBeVisible();
+    const analyzed = list.locator(".code-task-list-item").filter({ hasText: inspect });
+    const rejectedRead = list.locator(".code-task-list-item").filter({ hasText: scope });
+    await expect(analyzed).toHaveAttribute("data-status", "pending");
+    await expect(analyzed).toContainText("Awaiting assignment");
+    await expect(rejectedRead).toHaveAttribute("data-status", "pending");
+    await expect(rejectedRead).toContainText("Awaiting assignment");
+    await expect(list.getByText("0/2 complete", { exact: true })).toBeVisible();
+    assert.equal(draft.plan?.activeId, null);
+    assert.deepEqual(draft.plan?.items.map(({ evidence }) => evidence.map(({ state }) => state)), [["succeeded"], ["failed"]]);
+    assert.deepEqual(draft.plan?.analysis, scenario.firstAnalysis);
+    const publicAnalysis = page.getByRole("region", { name: "Request analysis" });
+    await expect(publicAnalysis).toContainText(scenario.firstAnalysis.objective);
+    await expect(publicAnalysis).toContainText(marker);
     const composer = page.getByRole("textbox", { name: "Code request", exact: true });
     const steer = page.getByRole("button", { name: "Send follow-up instruction", exact: true });
     const queued = page.getByText("Queued for the next model request.");
@@ -396,7 +402,7 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     assert.notEqual(reopened.nativeSession?.turnId, draft.nativeSession.turnId);
     assert.equal(reopened.plan?.items[0]?.complete, false);
     assert.equal(reopened.plan?.items[0]?.evidenceStart, 1);
-    await expect(list.locator(".code-task-list-item").filter({ hasText: scenario.revised })).toContainText(model);
+    await expect(list.locator(".code-task-list-item").filter({ hasText: scenario.revised })).toHaveAttribute("data-status", "pending");
     assert.equal(await page.evaluate(({ threadId, turnId }) => window.desktop.followUp({ threadId, turnId }, "Stale Claude instruction"), draft.nativeSession), false);
     await composer.fill(scenario.steer);
     await steer.click();
@@ -411,12 +417,17 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     assert.equal(completed.nativeSession.threadId, reopened.nativeSession?.threadId);
     assert.notEqual(completed.nativeSession.turnId, reopened.nativeSession?.turnId);
     const revised = completed.plan?.items[0];
-    assert.ok(revised?.complete);
+    assert.ok(revised);
+    assert.equal(revised.complete, false);
+    assert.equal(completed.plan?.activeId, null);
     assert.equal(revised.evidenceStart, 2);
     assert.deepEqual(revised.evidence.map(({ state }) => state), ["succeeded", "failed", "succeeded"]);
     assert.deepEqual(revised.evidence.map(({ assignment }) => assignment && "turnId" in assignment && assignment.turnId),
       [draft.nativeSession.turnId, reopened.nativeSession?.turnId, completed.nativeSession.turnId]);
-    assert.equal(completed.plan?.items[1]?.completionUnverified, true);
+    assert.equal(completed.plan?.items[1]?.completionUnverified, false);
+    assert.deepEqual(completed.plan?.analysis, scenario.revisedAnalysis);
+    await expect(publicAnalysis).toContainText(scenario.revisedMarker);
+    await expect(publicAnalysis).not.toContainText(marker);
     assert.deepEqual(completed.transmission, []);
     assert.equal(completed.execution?.billingSource, "unknown");
     assert.equal(completed.savedLocally, false);
@@ -492,7 +503,8 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     await restored.getByText("Provider usage · Claude Code", { exact: true }).click();
     await expect(restored.getByText(/Reported turn usage · \d+ input · \d+ output tokens/).last()).toBeVisible();
     assert.deepEqual(continued.plan?.items.map(({ id, complete, evidenceStart, evidence }) => ({ id, complete, evidenceStart,
-      reads: evidence.map(({ state }) => state) })), [{ id: "claude-1", complete: true, evidenceStart: 1, reads: ["succeeded", "succeeded"] }]);
+      reads: evidence.map(({ state }) => state) })), [{ id: "claude-1", complete: false, evidenceStart: 1, reads: ["succeeded", "succeeded"] }]);
+    await expect(restored.locator(".code-task-list-item")).toHaveAttribute("data-status", "pending");
     await expect(restored.getByText(scenario.savedInstruction, { exact: true })).toHaveCount(1);
     assert.equal(scenario.requests, 22);
 

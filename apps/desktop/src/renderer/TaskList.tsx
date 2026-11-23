@@ -13,9 +13,10 @@ type Assignment = NonNullable<Row["evidence"][number]["assignment"]>;
 type RowStatus = "completed" | "cancelled" | "approval" | "unconfirmed" | "running" | "blocked" | "pending";
 
 function rowStatus(row: Row, activeId: CodeTaskPlan["activeId"], run: RunStatus,
-  last: Row["evidence"][number] | undefined, waitingForNativeApproval: boolean): RowStatus {
+  last: Row["evidence"][number] | undefined, waitingForNativeApproval: boolean, proposalOnly?: true): RowStatus {
   if (row.complete) return "completed";
   if (row.cancelled || run === "stopped") return "cancelled";
+  if (proposalOnly) return "pending";
   if (row.evidence.some((entry) => entry.state === "unconfirmed") ||
       run === "unknown" && (last?.state === "approval" || last?.state === "running" || row.id === activeId)) return "unconfirmed";
   if (last?.state === "approval" || waitingForNativeApproval) return "approval";
@@ -66,10 +67,12 @@ export function TaskList({ plan, run, taskId, effort, models, language, pendingN
     <summary><span>{copy.title}</span><small aria-live="polite">{progress}</small></summary>
     <ol>
       {plan.items.map((row) => {
-        const currentEvidence = row.evidence.slice(row.evidenceStart ?? 0);
+        const evidence = plan.proposalOnly ? [] : row.evidence;
+        const nativeAssignment = plan.proposalOnly ? undefined : row.nativeAssignment;
+        const currentEvidence = evidence.slice(row.evidenceStart ?? 0);
         const latest = currentEvidence.at(-1);
-        const status = rowStatus(row, plan.activeId, run, latest, currentEvidence.some(waitingForApproval));
-        const assignment = row.nativeAssignment ?? latest?.assignment;
+        const status = rowStatus(row, plan.activeId, run, latest, currentEvidence.some(waitingForApproval), plan.proposalOnly);
+        const assignment = nativeAssignment ?? latest?.assignment;
         const segmentId = row.segmentId ?? (assignment && "threadId" in assignment ? assignment.threadId : undefined);
         const lastReported = latest?.assignment && "threadId" in latest.assignment ? latest.assignment.reportedModel : undefined;
         const model = assignment ? modelLabel(assignment) : latest || row.completionUnverified ? copy.unknownModel : copy.assigning;
@@ -83,15 +86,15 @@ export function TaskList({ plan, run, taskId, effort, models, language, pendingN
           {(status === "approval" || status === "blocked" || status === "unconfirmed") && <span className="code-task-list-reason">{labels[status]}</span>}
         </>;
         return <li key={row.id} className="code-task-list-item" data-status={status}>
-          {row.evidence.length || row.nativeAssignment ? <details>
+          {evidence.length || nativeAssignment ? <details>
             <summary className="code-task-list-row" aria-label={`${row.title} · ${labels[status]} · ${model} · ${copy.details}`}>{contents}</summary>
             <ul className="code-task-list-evidence">
               <li>{taskId && <>{copy.task} <code>{taskId}</code> · </>}
                 {segmentId && <>{copy.segment} <code>{segmentId}</code>{effort && " · "}</>}
                 {effort && shell.requestedEffort.replace("{effort}", levels[effort])}</li>
-              {row.nativeAssignment && (!latest || row.nativeAssignment.reportedModel?.model !== lastReported?.model) &&
-                <li>{execution(row.nativeAssignment)}</li>}
-              {row.evidence.map((entry, index) => <li key={index}>
+              {nativeAssignment && (!latest || nativeAssignment.reportedModel?.model !== lastReported?.model) &&
+                <li>{execution(nativeAssignment)}</li>}
+              {evidence.map((entry, index) => <li key={index}>
                 {entry.tool} · {waitingForApproval(entry) ? shell.approval : toolStates[entry.state]} · {execution(entry.assignment, entry)}
               </li>)}
             </ul>

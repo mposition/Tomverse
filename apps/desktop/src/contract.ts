@@ -74,6 +74,7 @@ export const codeNativeAssignment = nativeTurn.extend({
 });
 export type CodeNativeAssignment = z.infer<typeof codeNativeAssignment>;
 export type CodeTaskPlan = Pick<TaskPlan, "activeId" | "analysis"> & {
+  proposalOnly?: true;
   items: Array<Omit<TaskPlan["items"][number], "evidence"> & {
     segmentId?: string;
     nativeAssignment?: CodeNativeAssignment;
@@ -89,6 +90,11 @@ export type CodeTaskPlan = Pick<TaskPlan, "activeId" | "analysis"> & {
     }>;
   }>;
 };
+export function asProposedCodePlan(plan: CodeTaskPlan): CodeTaskPlan {
+  return { ...plan, proposalOnly: true, activeId: null, items: plan.items.map((row) => ({
+    ...row, complete: false, completionUnverified: false,
+  })) };
+}
 export type Change = { id: string; path: string; kind: string; current: string };
 export type ChangeInspection = { text: string | null; current: string; canUndo: boolean };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
