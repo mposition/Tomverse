@@ -1581,7 +1581,7 @@ async function handleChatPost(
                 ? await prisma.conversation.findFirst({ where: { id: conversationId, userId: session.user.id, password: null },
                     select: { productKey: true, kind: true } }) : null;
             if (!desktopTextWriteEnabled(desktopConversation?.productKey) || desktopConversation?.kind !== "chat" ||
-                (desktopConversation.productKey === "chat" && (admissionToken || contextBundle))) {
+                (desktopConversation.productKey === "chat" && admissionToken)) {
                 return tracedJsonError("This conversation belongs to another workspace.", "CONVERSATION_ACCESS_DENIED", 403, traceId);
             }
         }

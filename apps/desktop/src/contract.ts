@@ -52,7 +52,7 @@ export const decisions = z.object({
   id: z.uuid(),
   action: z.enum(["once", "run", "deny"]),
 }).strict();
-export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image", "keys", "imports"]);
+export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image", "keys", "imports", "memory", "privacy"]);
 export const accountWebDestination = z.enum(["billing", "export", "delete"]);
 
 export type StartInput = z.infer<typeof startInput>;

@@ -84,10 +84,24 @@ test("Desktop isolates its shell and restores its preferences after a renderer c
     await page.getByRole("button", { name: "Open Review", exact: true }).click();
     await tools.getByRole("button", { name: "Plugins", exact: true }).click();
     await page.getByRole("button", { name: "Open Plugins", exact: true }).click();
+    await page.getByRole("button", { name: "Desktop settings" }).click();
+    await page.getByRole("button", { name: "Memory and privacy" }).click();
+    await expect(page.getByRole("heading", { name: "Memory and privacy" })).toBeVisible();
+    await expect(page.getByText("Selected context only", { exact: true })).toBeVisible();
+    const privacyArtifacts = process.env.TOMVERSE_DESKTOP_PRIVACY_QA;
+    if (privacyArtifacts) await page.screenshot({ path: join(privacyArtifacts, "memory-privacy-dark.png"), animations: "disabled" });
+    await page.getByRole("button", { name: "Use light theme" }).click();
+    if (privacyArtifacts) await page.screenshot({ path: join(privacyArtifacts, "memory-privacy-light.png"), animations: "disabled" });
+    await page.getByRole("button", { name: "Use dark theme" }).click();
+    await page.getByRole("button", { name: "Account settings", exact: true }).click();
+    await page.getByRole("button", { name: "View policy", exact: true }).click();
+    await page.getByRole("button", { name: "Manage history", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible();
     assert.deepEqual(await application.evaluate(() =>
       (globalThis as typeof globalThis & { desktopDestinations: string[] }).desktopDestinations), [
       "https://tomverse.app/chat", "https://tomverse.app/chat?new=image",
       "https://tomverse.app/review", "https://tomverse.app/plugins",
+      "https://tomverse.app/chat?settings=ai&settingsSection=memory", "https://tomverse.app/privacy",
     ]);
     assert.equal(await tools.getByRole("button", { name: "Image", exact: true }).count(), 0);
     await application.evaluate(({ BrowserWindow }) => {

@@ -1207,3 +1207,85 @@ test("no audit row carries a token, a digest or a record id", async () => {
     assert.ok(!serialized.includes(forbidden), "an audit row carried a credential");
   }
 });
+
+test("Desktop Chat prepares signed memory only for its current saved question and available model", async () => {
+  const { issueMobileSession } = await service();
+  const context = await import("@/app/api/chat/context/route");
+  const { verifyChatContextBundle } = await import("@/lib/chatContextBundleService");
+  const { MEMORY_INJECTION_FLAG_KEY } = await import("@/lib/memoryAccess");
+  const { memoryRetrievalTerms, MEMORY_RETRIEVAL_VERSION } = await import("@/lib/memoryRetrievalTerms");
+  const { prepareMemoryHistoryContext } = await import("@/lib/memoryHistorySnapshot");
+  const user = await createUser();
+  const other = await createUser();
+  const modelId = "gpt-6-luna";
+  const createChat = (userId: string, productKey = "chat", password: string | null = null) =>
+    prisma.conversation.create({ data: { userId, productKey, password, title: "Desktop memory fixture", selectedModels: JSON.stringify([modelId]) } });
+  const own = await createChat(user.id);
+  const foreign = await createChat(other.id);
+  const locked = await createChat(user.id, "chat", "locked");
+  const review = await createChat(user.id, "review");
+  const statement = "The user prefers decaffeinated coffee.";
+  const now = Date.now();
+  const save = (conversationId: string, content: string, offset = 0) =>
+    prisma.message.create({ data: { conversationId, role: "user", content, createdAt: new Date(now + offset) } });
+  const older = await save(own.id, "An earlier question about coffee.", -2_000);
+  const previous = await save(own.id, "Which coffee makers are practical?", -1_000);
+  const saved = await save(own.id, "Recommend a decaffeinated coffee.");
+  const foreignQuestion = await save(foreign.id, "Another account's question.");
+  const { tokens } = await issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
+  const mobile = await issue(user.id);
+  const payload = { conversationId: own.id, sourceUserMessageId: saved.id, modelId };
+  const prepare = (body: object, overrides: Record<string, string> = {}, method = "POST") => new Request("https://tomverse.test/api/chat/context", {
+    method, headers: { Authorization: `Bearer ${tokens.accessToken}`, "Content-Type": "application/json",
+      Origin: "tomverse://desktop", ...overrides },
+    ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
+  });
+  const flags = ["TOMVERSE_DESKTOP_AUTH_ENABLED", "TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED", "TOMVERSE_DESKTOP_REVIEW_ENABLED",
+    "MEMORY_RELEVANCE_CONTEXT_ENABLED"] as const;
+  const originals = flags.map((key) => process.env[key]);
+  process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
+  process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED = "true";
+  process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED = "true";
+  process.env.MEMORY_RELEVANCE_CONTEXT_ENABLED = "true";
+  try {
+    await prisma.appSetting.create({ data: { key: MEMORY_INJECTION_FLAG_KEY, value: "true" } });
+    await prisma.memoryItem.create({ data: { userId: user.id, kind: "preference", statement, status: "active",
+      confidence: 0.9, approvedAt: new Date(), retrievalVersion: MEMORY_RETRIEVAL_VERSION, searchTerms: memoryRetrievalTerms(statement) } });
+    const response = await context.POST(prepare(payload));
+    assert.equal(response.status, 200, await response.clone().text());
+    const body = await response.json();
+    assert.equal(body.memoryUsedCount, 1);
+    const verification = verifyChatContextBundle(body.contextBundle, { subjectKey: user.id, conversationId: own.id, modelId });
+    assert.ok(verification.ok && verification.payload.memoryTokens > 0);
+    assert.ok(!JSON.stringify(verification.payload).includes(statement));
+    assert.equal(verifyChatContextBundle(body.contextBundle, { subjectKey: other.id, conversationId: own.id, modelId }).ok, false);
+    const history = await prepareMemoryHistoryContext({ request: prepare(payload), userId: user.id, conversationId: own.id,
+      query: saved.content, modelIds: [modelId], currentQuestionId: saved.id })?.();
+    assert.deepEqual(history?.history.map(({ id }) => id), [older.id, previous.id]);
+    assert.equal((await context.POST(prepare({ ...payload, prompt: "A renderer-supplied query" }))).status, 400);
+    assert.equal((await context.POST(prepare({ ...payload, conversationId: foreign.id, sourceUserMessageId: foreignQuestion.id }))).status, 403);
+    assert.equal((await context.POST(prepare({ ...payload, conversationId: review.id }))).status, 403);
+    assert.equal((await context.POST(prepare({ ...payload, conversationId: locked.id }))).status, 423);
+    assert.equal((await context.POST(prepare({ ...payload, sourceUserMessageId: older.id }))).status, 409);
+    assert.equal((await context.POST(prepare({ ...payload, modelId: "another-model" }))).status, 409);
+    assert.equal((await context.POST(prepare(payload, { Cookie: "session=ambient" }))).status, 401);
+    assert.equal((await context.POST(prepare(payload, { Authorization: `Bearer ${mobile.accessToken}` }))).status, 401);
+    assert.equal((await context.POST(prepare({ ...payload, previousContextBundle: "fabricated" }))).status, 400);
+    await prisma.conversation.update({ where: { id: own.id }, data: { selectedModels: "[]" } });
+    assert.deepEqual(await (await context.POST(prepare(payload))).json(), { ok: true, contextBundle: null, memoryUsedCount: 0 });
+    await prisma.conversation.update({ where: { id: own.id }, data: { selectedModels: JSON.stringify([modelId]) } });
+    await prisma.userMemorySettings.upsert({ where: { userId: user.id },
+      create: { userId: user.id, masterEnabled: false }, update: { masterEnabled: false } });
+    const stopped = await context.POST(prepare({ ...payload, previousContextBundle: body.contextBundle }));
+    assert.equal(stopped.status, 200);
+    assert.deepEqual(await stopped.json(), { ok: true, contextBundle: null, memoryUsedCount: 0, reason: "account_off" });
+    process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED = "false";
+    assert.equal((await context.POST(prepare(payload))).status, 401);
+  } finally {
+    await prisma.appSetting.deleteMany({ where: { key: MEMORY_INJECTION_FLAG_KEY } });
+    flags.forEach((key, index) => {
+      if (originals[index] === undefined) delete process.env[key];
+      else process.env[key] = originals[index];
+    });
+  }
+});

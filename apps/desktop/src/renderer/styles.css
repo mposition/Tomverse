@@ -93,6 +93,11 @@ pre, code { font-family: var(--font-code); }
 .desktop-language select { min-height: 36px; max-width: 100%; padding-inline: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .execution-settings { max-width: 760px; margin: 32px auto 24px max(0px, calc((100% - 760px) / 2 - 33px)); }
 .execution-settings h2 { font-size: 28px; line-height: 1.5; }
+.memory-privacy p, .memory-privacy li > span { color: var(--muted); font-size: 12px; }
+.memory-privacy ul { list-style: none; padding: 0; margin-block-start: 28px; }
+.memory-privacy li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 24px; padding-block: 17px; border-bottom: 1px solid var(--line); }
+.memory-privacy strong { font-size: 14px; font-weight: 600; }
+.memory-privacy li p { margin: 4px 0 0; }
 .execution-settings > p { margin-block: 8px 16px; }
 .execution-setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(132px, 17.37%); align-items: center; gap: 12px; min-height: 90px; padding-block: 20px; border-bottom: 1px solid var(--line); }
 .execution-setting-row small { display: block; margin-top: 4px; color: var(--muted); }

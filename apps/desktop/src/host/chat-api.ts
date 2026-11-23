@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import {
-  DESKTOP_APP_ORIGIN, DESKTOP_CHAT_CREATE, DESKTOP_CHAT_HISTORY, DESKTOP_CHAT_SEARCH, DESKTOP_CHAT_TURN,
+  DESKTOP_APP_ORIGIN, DESKTOP_CHAT_CONTEXT, DESKTOP_CHAT_CREATE, DESKTOP_CHAT_HISTORY, DESKTOP_CHAT_SEARCH, DESKTOP_CHAT_TURN,
   DESKTOP_IMAGE_GENERATIONS, DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_REVIEW_ROUTING,
 } from "../../../../lib/desktopReadApiContract";
 import { CHAT_INITIAL_SELECTION_MODE_HEADER } from "../../../../lib/chatWorkspaceEntry";
@@ -33,6 +33,9 @@ const catalog = z.object({
 });
 const questionReceipt = z.object({ messageMappings: z.array(z.object({ requestId: z.uuid(), messageId: chatId })) });
 const reviewAdmission = z.object({ ok: z.literal(true), admissionToken: z.string().min(1), contextBundle: z.string().nullish() });
+const chatContext = z.object({ ok: z.literal(true), contextBundle: z.string().min(1).max(8192).nullable() });
+const staleChatContext = z.object({ code: z.literal("CHAT_CONTEXT_BUNDLE_STALE"),
+  details: z.object({ requiresPreflight: z.literal(true) }) });
 const uploadPreparation = z.object({
   key: z.string().min(1).max(512), uploadUrl: z.url(),
   uploadHeaders: z.object({ "Content-Type": z.string() }).strict(),
@@ -45,6 +48,7 @@ type StreamSelection = Pick<ChatTurnInput, "modelId" | "selectionMode" | "effort
 class DesktopApiError extends Error {
   constructor(readonly status: number, readonly code?: "IMAGE_PRICE_CHANGED") { super("Tomverse refused the Desktop request."); }
 }
+export class DesktopChatContextChanged extends Error {}
 
 async function readBinaryBody(response: Response, size: number) {
   const reader = response.body!.getReader();
@@ -283,16 +287,42 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
           const references = attachments?.map(({ id, attachmentId, name, mediaType, size, kind }) => ({ id, attachmentId, name, mediaType, size, kind }));
           return { id, role, content, ...(references?.length ? { attachments: references } : {}) };
         }));
+      const prepare = async (previousContextBundle?: string) => {
+        try {
+          const { contextBundle } = await request(DESKTOP_CHAT_CONTEXT, chatContext, "POST", {
+            conversationId: current.id, sourceUserMessageId: sourceId, modelId,
+            ...(previousContextBundle ? { previousContextBundle } : {}),
+          }, { turn });
+          return contextBundle;
+        } catch (error) {
+          turnSignal(turn).throwIfAborted();
+          if (previousContextBundle || error instanceof DesktopSessionRefused ||
+              error instanceof DesktopApiError && [400, 403, 409, 423].includes(error.status)) throw error;
+          return null;
+        }
+      };
+      const contextBundle = input.review ? input.admission?.contextBundle : await prepare();
       const timeout = new AbortController();
       const watchdog = createChatLivenessWatchdog({ onExpire: () => timeout.abort() });
       try {
-        const response = await send(DESKTOP_CHAT_TURN, "POST", {
+        const stream = (bundle?: string | null) => send(DESKTOP_CHAT_TURN, "POST", {
           conversationId: current.id, assistantMessageId: assistantId, sourceUserMessageId: sourceId,
           messages, modelId, webSearchMode: current.webSearchMode,
-          ...(input.admission ? { admissionToken: input.admission.admissionToken,
-            ...(input.admission.contextBundle ? { contextBundle: input.admission.contextBundle } : {}) } : {}),
+          ...(input.admission ? { admissionToken: input.admission.admissionToken } : {}),
+          ...(bundle ? { contextBundle: bundle } : {}),
           ...(input.effort === "default" ? {} : { reasoningEffort: input.effort }),
         }, { signal: AbortSignal.any([turnSignal(turn), timeout.signal]) });
+        let response = await stream(contextBundle);
+        if (!input.review && contextBundle && response.status === 409) {
+          // A signed-context refusal happens before the provider stream and keeps the same saved turn identity.
+          const refusal = staleChatContext.safeParse(await response.json().catch(() => null));
+          if (refusal.success) {
+            response = await stream(await prepare(contextBundle));
+            if (response.status === 409 && staleChatContext.safeParse(await response.json().catch(() => null)).success) {
+              throw new DesktopChatContextChanged("The signed Chat context changed again.");
+            }
+          }
+        }
         watchdog.noteHeaders();
         if (!response.ok || !response.body || response.headers.get("content-type")?.includes("application/json")) {
           await response.body?.cancel().catch(() => {});

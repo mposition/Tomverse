@@ -20,7 +20,7 @@ import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
-  type Model, type StartInput, type Task, type WebDestination } from "../contract";
+  type Model, type StartInput, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, providerClis, type CliProvider } from "../code-execution";
 import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
@@ -30,6 +30,8 @@ import { BlockedPanel, CodeQuotaPanel } from "./BlockedPanel";
 import { NativeUsagePanel, TransmissionPanel } from "./TransmissionPanel";
 import { VerificationPanel } from "./VerificationPanel";
 import { TaskList } from "./TaskList";
+import { MemoryPrivacySettings } from "./MemoryPrivacySettings";
+import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
 import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
 import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
@@ -46,7 +48,7 @@ declare global {
   }
 }
 
-type Surface = "code" | Exclude<WebDestination, "image" | "keys" | "imports">;
+type Surface = "chat" | "review" | "code" | "plugins" | "settings";
 type Theme = "dark" | "light";
 type ShellCopy = (typeof desktopShellCopy)[Language];
 type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "rejectedReferences";
@@ -167,7 +169,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
 function Desktop() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [surface, setSurface] = useState<Surface>("code");
-  const [cliSettings, setCliSettings] = useState<"list" | CliProvider | null>(null);
+  const [settingsView, setSettingsView] = useState<"list" | "memory-privacy" | CliProvider | null>(null);
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
   const [legacyLanguage] = useState(readLanguage);
   const language = snapshot?.language ?? legacyLanguage;
@@ -289,7 +291,7 @@ function Desktop() {
     }
   }, [codeDraft, snapshot?.draftNamespace]);
 
-  const select = (next: Surface) => { setSurface(next); setCliSettings(null); setImagesOpen(false); setNotice(null); setHandoffNotice(null); };
+  const select = (next: Surface) => { setSurface(next); setSettingsView(null); setImagesOpen(false); setNotice(null); setHandoffNotice(null); };
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
   const cliFixture = snapshot?.claudeFixtureModel ? claudeFixtureExecution : codexFixtureExecution;
@@ -489,9 +491,12 @@ function Desktop() {
         onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
       {nativeReview && !nativeImages && <ChatHistory chat={review} product="review" busy={reviewRun.running || reviewAttachments.uploading}
         onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
-      {surface === "settings" && <nav className="settings-navigation" aria-label="Tomverse Code">
-        <button type="button" aria-current={cliSettings === null ? "page" : undefined} onClick={() => setCliSettings(null)}>{executionCopy.heading}</button>
-        <button type="button" aria-current={cliSettings !== null ? "page" : undefined} disabled={!snapshot} onClick={() => setCliSettings("list")}>{cliCopy.heading}</button>
+      {surface === "settings" && <nav className="settings-navigation" aria-label={common.settings}>
+        <button type="button" aria-current={settingsView === null ? "page" : undefined} onClick={() => setSettingsView(null)}>{executionCopy.heading}</button>
+        <button type="button" aria-current={settingsView && settingsView !== "memory-privacy" ? "page" : undefined}
+          disabled={!snapshot} onClick={() => setSettingsView("list")}>{cliCopy.heading}</button>
+        <button type="button" aria-current={settingsView === "memory-privacy" ? "page" : undefined}
+          onClick={() => setSettingsView("memory-privacy")}>{desktopPrivacyCopy(language).title}</button>
       </nav>}
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
@@ -538,7 +543,8 @@ function Desktop() {
           : nativeChat ? (chat.selected ? chatTitle(chat.selected, language) : common.newChat)
           : nativeReview ? (review.selected ? chatTitle(review.selected, language) : chatCopy.newReview)
             : surface === "code" ? (task?.unreadable ? native.unreadableTask : task?.title || copy.newCodeTask)
-              : surface === "settings" && cliSettings && cliSettings !== "list" ? cliCopy.connection : names[surface]}</strong>
+              : surface === "settings" && settingsView && settingsView !== "list" && settingsView !== "memory-privacy"
+                ? cliCopy.connection : names[surface]}</strong>
         <div className="header-tools">
           {selectedExcerpt && handoffSource && <button className="soft" type="button" disabled={busy || chat.sending || chat.writing}
             onMouseDown={(event) => event.preventDefault()} onClick={() => void handoffSelection()}>
@@ -687,13 +693,19 @@ function Desktop() {
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
           attachments={reviewAttachments} online={online}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
-        {surface === "settings" ? cliSettings && snapshot
-          ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} provider={cliSettings === "list" ? undefined : cliSettings}
-            goTo={setCliSettings} authFixture={snapshot.cliAuthFixture} protocolFixture={snapshot.cliProtocolFixture} />
+        {surface === "settings" ? settingsView === "memory-privacy"
+          ? <MemoryPrivacySettings language={language} openMemory={() => void act(() => window.desktop.openWeb("memory"))}
+            openPrivacy={() => void act(() => window.desktop.openWeb("privacy"))} openHistory={() => { select("code"); setHistoryOpen(true); }} />
+          : settingsView && snapshot
+          ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} provider={settingsView === "list" ? undefined : settingsView}
+            goTo={setSettingsView} authFixture={snapshot.cliAuthFixture} protocolFixture={snapshot.cliProtocolFixture} />
           : <section className="settings">
           <CodeExecutionSettings key={snapshot?.codeFallback?.scope ?? "disconnected"} snapshot={snapshot} language={language}
             actionFailed={notice === "actionFailed"} act={act} />
-          {!historyOpen && <button className="soft settings-cli-entry" type="button" disabled={!snapshot} onClick={() => setCliSettings("list")}>{cliCopy.heading}</button>}
+          {!historyOpen && <div className="account-web-actions">
+            <button className="soft settings-cli-entry" type="button" disabled={!snapshot} onClick={() => setSettingsView("list")}>{cliCopy.heading}</button>
+            <button className="soft settings-cli-entry" type="button" onClick={() => setSettingsView("memory-privacy")}>{desktopPrivacyCopy(language).title}</button>
+          </div>}
           <label className="desktop-language">{common.language}
             <select value={language} disabled={!snapshot} onChange={(event) => {
               const next = event.currentTarget.value;

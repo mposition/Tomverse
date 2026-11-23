@@ -64,6 +64,7 @@ export type SaveArtifactInput = z.infer<typeof saveArtifactInput>;
 
 export const chatMessage = z.object({
   id: chatId, role: z.string(), content: z.string(), status: z.string().optional(), modelId: z.string().nullish(), createdAt: z.string().optional(),
+  memoryUsedCount: z.int().positive().nullish().catch(undefined),
   searchMetadata: z.object({
     reasoningEffort: z.object({ requested: chatEffort, applied: chatEffort.optional() }).optional(),
   }).nullish(),
@@ -118,6 +119,7 @@ export type ChatTurnResult = {
   status: "saved" | "partial" | "stopped" | "failed" | "unconfirmed";
   partial: string;
   applied?: z.infer<typeof chatEffort>;
+  contextChanged?: boolean;
 };
 export type ReviewCapability = z.infer<typeof reviewCapability>;
 export type ReviewTurnInput = z.infer<typeof reviewTurnInput>;

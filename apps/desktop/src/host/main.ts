@@ -43,7 +43,7 @@ import { CodeKeyRefused, readCopiedCodeKey, verifyCodeKey } from "./code-key";
 import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 import { DESKTOP_APP_ORIGIN } from "../../../../lib/desktopReadApiContract";
-import { desktopChatApi } from "./chat-api";
+import { DesktopChatContextChanged, desktopChatApi } from "./chat-api";
 import { desktopCodeNotice } from "./desktop-notice";
 import { REVIEW_PREFILL_MAX_CHARS, reviewPrefillHref } from "../../../../lib/chatReviewHandoff";
 import { continuationPath } from "../../../../lib/continuationRoutes";
@@ -54,7 +54,7 @@ import { IMAGE_QUALITY_BY_PRESET } from "../../../../lib/imageGenerationPricing"
 import { attachmentBytesInput, type AttachmentBytesInput, type AttachmentUpload } from "../attachment-contract";
 import { CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentLimits";
 import { requireArtifactFormat, sanitizeArtifactFilename } from "../../../../lib/generatedArtifactCore";
-import { SETTINGS_TAB_QUERY_PARAM } from "../../../../lib/settingsNavigation";
+import { SETTINGS_TAB_QUERY_PARAM, settingsSectionHref } from "../../../../lib/settingsNavigation";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
@@ -78,7 +78,7 @@ const unsafeSwitches = [
   "no-sandbox", "disable-setuid-sandbox", "disable-web-security", "allow-running-insecure-content", "ignore-certificate-errors",
 ];
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api",
-  image: IMAGE_WORKSPACE_WEB_PATH, imports: "/settings/imports" } as const;
+  image: IMAGE_WORKSPACE_WEB_PATH, imports: "/settings/imports", memory: settingsSectionHref("memory", "chat"), privacy: "/privacy" } as const;
 const accountWeb = {
   billing: { label: "manageBilling", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=plan" },
   export: { label: "exportData", path: "/settings/data" },
@@ -1847,6 +1847,7 @@ async function sendChat(request: ChatTurnInput): Promise<ChatTurnResult> {
     let applied: ChatTurnResult["applied"];
     let streamStarted = false;
     let failed = false;
+    let contextChanged = false;
     let lastProgressAt = 0;
     const publish = (update: Omit<ChatTurnProgress, "requestId" | "conversationId">) => {
       if (!id || !window || window.isDestroyed() || window.webContents.isDestroyed() || window !== mainWindow ||
@@ -1875,8 +1876,9 @@ async function sendChat(request: ChatTurnInput): Promise<ChatTurnResult> {
         });
         applied = result?.appliedReasoningEffort;
         if (applied) publish({ applied });
-      } catch {
+      } catch (error) {
         failed = !signal.aborted;
+        contextChanged = failed && error instanceof DesktopChatContextChanged;
       }
       const savedId = id;
       const conversation = savedId && !accountSignal.aborted
@@ -1885,9 +1887,10 @@ async function sendChat(request: ChatTurnInput): Promise<ChatTurnResult> {
       const answer = conversation?.messages.find((message) => message.id === assistantId);
       const status = answer?.status === "normal" ? "saved"
         : signal.aborted ? "stopped"
-          : answer || partial ? "partial"
+          : answer || partial ? "partial" : contextChanged ? "failed"
             : streamStarted ? "unconfirmed" : failed ? "failed" : "unconfirmed";
-      return { conversation, status, partial: answer ? "" : partial, applied, savedQuestion: Boolean(sourceId) };
+      return { conversation, status, partial: answer ? "" : partial, applied, savedQuestion: Boolean(sourceId),
+        ...(contextChanged && status === "failed" ? { contextChanged: true } : {}) };
     } finally {
       if (chatTurn === turn) chatTurn = null;
     }

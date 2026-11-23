@@ -4,6 +4,7 @@ export const DESKTOP_CHAT_HISTORY = "/api/conversations";
 export const DESKTOP_CHAT_SEARCH = "/api/conversations/search";
 export const DESKTOP_CHAT_CREATE = "/api/products/chat/conversations";
 export const DESKTOP_CHAT_TURN = "/api/chat";
+export const DESKTOP_CHAT_CONTEXT = "/api/chat/context";
 export const DESKTOP_REVIEW_CREATE = "/api/products/review/conversations";
 export const DESKTOP_REVIEW_ROUTING = "/api/review/route";
 export const DESKTOP_REVIEW_PREFLIGHT = "/api/chat/preflight";
@@ -44,6 +45,7 @@ export function desktopAttachmentEnabled() {
 }
 
 export function desktopWriteApiRoute(path: string, method: string): boolean {
+  if (path === DESKTOP_CHAT_CONTEXT) return method === "POST" && desktopChatWriteEnabled();
   if (path === DESKTOP_CHAT_TURN && ["PUT", "PATCH", "DELETE"].includes(method) && desktopAttachmentEnabled()) return true;
   if (desktopChatWriteEnabled() && desktopChatWriteRoute(path, method)) return true;
   if (!desktopReviewWriteEnabled()) return false;

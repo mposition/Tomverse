@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ChatConversation } from "../src/chat-contract";
+import { DesktopChatContextChanged, desktopChatApi } from "../src/host/chat-api";
+
+const origin = "http://127.0.0.1:44183";
+const modelId = "gpt-6-luna";
+const current: ChatConversation = {
+  id: "owned-chat", title: "Desktop fixture", kind: "chat", surface: "chat", productKey: "chat",
+  messages: [
+    { id: "earlier", role: "user", content: "An earlier prompt.", artifacts: [] },
+    { id: "saved-question", role: "user", content: "Use my saved preferences.", artifacts: [] },
+  ],
+  messagePage: { nextCursor: null }, selectionMode: "manual", selectedModels: [modelId],
+  autoSelection: { offered: false }, webSearchMode: "off",
+};
+const input = { modelId, selectionMode: "manual", effort: "default" } as const;
+const stale = () => Response.json({ code: "CHAT_CONTEXT_BUNDLE_STALE", details: { requiresPreflight: true } }, { status: 409 });
+const answer = () => new Response("A test answer", { headers: { "Content-Type": "text/plain" } });
+
+test("Desktop prepares the saved Chat context and retries one stale refusal without changing turn identity", async (t) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  const responses = [Response.json({ ok: true, contextBundle: "first-bundle" }), stale(),
+    Response.json({ ok: true, contextBundle: "refreshed-bundle" }), answer()];
+  t.mock.method(globalThis, "fetch", async (url: URL, request: RequestInit) => {
+    assert.equal(url.origin, origin);
+    assert.equal(request.credentials, "omit");
+    assert.equal(new Headers(request.headers).get("origin"), "tomverse://desktop");
+    calls.push({ path: url.pathname, body: JSON.parse(String(request.body)) });
+    return responses[calls.length - 1]!;
+  });
+  const signal = new AbortController().signal;
+  const api = desktopChatApi("fixture-bearer", signal, origin);
+  const progress: string[] = [];
+  await api.stream(current, input, "saved-question", "same-answer", signal, (text) => progress.push(text));
+  assert.deepEqual(calls.map(({ path }) => path), ["/api/chat/context", "/api/chat", "/api/chat/context", "/api/chat"]);
+  const preparation = { conversationId: current.id, modelId, sourceUserMessageId: "saved-question" };
+  assert.deepEqual(calls[0]?.body, preparation);
+  assert.deepEqual(calls[2]?.body, { ...preparation, previousContextBundle: "first-bundle" });
+  assert.equal(calls[1]?.body.contextBundle, "first-bundle");
+  assert.equal(calls[3]?.body.assistantMessageId, "same-answer");
+  assert.deepEqual(calls[3]?.body, { ...calls[1]?.body, contextBundle: "refreshed-bundle" });
+  assert.equal(progress.at(-1), "A test answer");
+});
+
+test("Desktop leaves a second stale refusal unresolved and keeps Review on its shared admission", async (t) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL, request: RequestInit) => {
+    const body = JSON.parse(String(request.body));
+    calls.push({ path: url.pathname, body });
+    if (url.pathname === "/api/chat/context") return Response.json({ ok: true, contextBundle: "fixture-bundle" });
+    return body.admissionToken ? answer() : stale();
+  });
+  const signal = new AbortController().signal;
+  const api = desktopChatApi("fixture-bearer", signal, origin);
+  await assert.rejects(api.stream(current, input, "saved-question", "same-answer", signal, () => assert.fail("No stream has started")),
+    DesktopChatContextChanged);
+  assert.deepEqual(calls.map(({ path }) => path), ["/api/chat/context", "/api/chat", "/api/chat/context", "/api/chat"]);
+  await api.stream(current, { ...input, review: true, admission: { admissionToken: "review-admission", contextBundle: "review-bundle" } },
+    "saved-question", "review-answer", signal, () => undefined);
+  assert.equal(calls.length, 5);
+  assert.equal(calls[4]?.body.admissionToken, "review-admission");
+  assert.equal(calls[4]?.body.contextBundle, "review-bundle");
+});

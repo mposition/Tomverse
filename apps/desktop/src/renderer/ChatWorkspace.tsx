@@ -16,13 +16,14 @@ import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
 import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
 import { GeneratedFiles } from "./GeneratedFiles";
 import { HandoffDraft } from "./WorkspaceHandoff";
+import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { readDesktopDraft, writeDesktopDraft } from "./draft-store";
 import type { WorkspaceHandoff } from "../contract";
 import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct,
 } from "../chat-contract";
 
-type ChatNotice = keyof typeof desktopChatCopy.en;
+type ChatNotice = keyof typeof desktopChatCopy.en | "contextChanged";
 const statusNotice = {
   saved: null, partial: "partial", stopped: "stopped", failed: "failed", unconfirmed: "unconfirmed",
 } as const satisfies Record<ChatTurnResult["status"], ChatNotice | null>;
@@ -251,7 +252,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
       setLive(result.partial && result.conversation ? {
         requestId, conversationId: result.conversation.id, text: result.partial, applied: result.applied,
       } : null);
-      setNotice(statusNotice[result.status]);
+      setNotice(result.contextChanged ? "contextChanged" : statusNotice[result.status]);
       if (!result.conversation) setRefresh((value) => value + 1);
       return result.savedQuestion;
     } catch {
@@ -266,7 +267,9 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
   }
 
   return { rows, hits: result?.hits ?? [], query, setQuery, searching, setSearching, listStatus, searchFailed: result?.failed === true, listQuery,
-    selected, conversation, language, notice: notice ? desktopChatCopy[language][notice] : "", opening, writing, open, more, rename, remove, applyConversation,
+    selected, conversation, language,
+    notice: notice === "contextChanged" ? desktopPrivacyCopy(language).contextChanged : notice ? desktopChatCopy[language][notice] : "",
+    opening, writing, open, more, rename, remove, applyConversation,
     draft, setDraft, newDraft: () => readDesktopDraft(draftAccount.current, `${product}:new`),
     sending, send, live, starterSeed, reload: () => setRefresh((value) => value + 1) };
 }
@@ -537,6 +540,9 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
                 {message.searchMetadata.reasoningEffort.applied && `${copy.reasoningEffort} · ${effortLabels[message.searchMetadata.reasoningEffort.applied]}`}
                 {message.searchMetadata.reasoningEffort.requested !== message.searchMetadata.reasoningEffort.applied &&
                   ` · ${copy.requested.replace("{effort}", effortLabels[message.searchMetadata.reasoningEffort.requested])}`}
+              </small>}
+              {message.role === "assistant" && message.memoryUsedCount && <small className="chat-effort">
+                {desktopPrivacyCopy(language).memoriesUsed.replace("{count}", message.memoryUsedCount.toLocaleString(language))}
               </small>}
               {review && chat.conversation && (chat.conversation.surface === "continuation"
                 ? <button className="chat-review-link" type="button" onClick={() => void window.desktop.openChatContinuation(chat.conversation!.id)}>{copy.compareWeb}</button>

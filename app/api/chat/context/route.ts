@@ -1,14 +1,14 @@
 import { CHAT_MAX_MESSAGE_BODY_BYTES, CHAT_MAX_MESSAGE_CHARACTERS } from "@/lib/chatRequestLimits";
 import { prepareMemoryHistoryContext } from "@/lib/memoryHistorySnapshot";
 import { randomUUID } from "node:crypto";
-import { getServerSession } from "next-auth/next";
 import { z } from "zod";
 import {
     apiSecurityResponse,
     consumeApiRateLimit,
     readLimitedJson,
 } from "@/lib/apiSecurity";
-import { authOptions } from "@/lib/auth";
+import { resolveChatRouteSession } from "@/lib/chatRouteSession";
+import { DESKTOP_APP_ORIGIN } from "@/lib/desktopReadApiContract";
 import { ChatAccessError, chatErrorResponse } from "@/lib/chatSecurity";
 import { buildChatTurnContext } from "@/lib/chatTurnContext";
 import { issueChatContextBundle } from "@/lib/chatContextBundleService";
@@ -61,6 +61,14 @@ const contextSchema = z
     })
     .strict();
 
+const savedChatId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
+const desktopContextSchema = z.object({
+    conversationId: savedChatId,
+    sourceUserMessageId: savedChatId,
+    modelId: z.string().min(1).max(100),
+    previousContextBundle: contextSchema.shape.previousContextBundle,
+}).strict();
+
 const traceIdFor = (request: Request) => {
     const supplied = request.headers.get("X-Client-Request-ID")?.trim();
     const parsed = z.string().uuid().safeParse(supplied);
@@ -70,8 +78,11 @@ const traceIdFor = (request: Request) => {
 export async function POST(request: Request) {
     const traceId = traceIdFor(request);
     try {
-        const session = await getServerSession(authOptions);
+        const authentication = await resolveChatRouteSession(request);
+        if (authentication.response) return authentication.response;
+        const { session } = authentication;
         const userId = session?.user?.id ?? null;
+        const desktop = request.headers.get("origin") === DESKTOP_APP_ORIGIN;
 
         await consumeApiRateLimit(
             request,
@@ -79,7 +90,12 @@ export async function POST(request: Request) {
             "chat-context-preparation",
             { minute: 60, day: 2_000 }
         );
-        const payload = await readLimitedJson(request, CHAT_MAX_MESSAGE_BODY_BYTES, contextSchema);
+        const desktopPayload = desktop
+            ? await readLimitedJson(request, CHAT_MAX_MESSAGE_BODY_BYTES, desktopContextSchema)
+            : null;
+        const payload = desktopPayload
+            ? { ...desktopPayload, modelIds: [desktopPayload.modelId], prompt: "" }
+            : await readLimitedJson(request, CHAT_MAX_MESSAGE_BODY_BYTES, contextSchema);
         if (payload.previousContextBundle !== undefined && !userId) {
             throw new ChatAccessError(400, "INVALID_CONTEXT_BUNDLE", "Invalid chat context.");
         }
@@ -103,7 +119,7 @@ export async function POST(request: Request) {
         // unlock — but the bundle still binds `null`, and the chat request
         // must present the same.
         const conversationId =
-            payload.conversationId && payload.conversationId !== "private-chat"
+            payload.conversationId && (desktopPayload || payload.conversationId !== "private-chat")
                 ? payload.conversationId
                 : null;
 
@@ -113,15 +129,17 @@ export async function POST(request: Request) {
         // every message, not occasionally.
         let conversationMemoryMode: string | null = null;
         let profileVersionId: string | null = null;
+        let query = payload.prompt;
         if (conversationId) {
             const conversation = await prisma.conversation.findUnique({
-                where: { id: conversationId },
+                where: { id: conversationId, userId, ...(desktopPayload ? { productKey: "chat", kind: "chat" } : {}) },
                 select: {
                     userId: true,
                     password: true, passwordVersion: true,
                     kind: true,
                     memoryMode: true,
                     assistantProfileVersionId: true,
+                    ...(desktopPayload ? { selectedModels: true, disabledPanels: true } : {}),
                 },
             });
             if (!conversation || conversation.userId !== userId) {
@@ -147,16 +165,39 @@ export async function POST(request: Request) {
             if (!isChatConversationKind(conversation.kind)) {
                 return conversationKindNotSupportedResponse();
             }
+            if (desktopPayload) {
+                if (conversation.password !== null) return conversationLockedResponse();
+                const saved = await prisma.message.findFirst({
+                    where: { conversationId, role: "user", conversation: { userId, productKey: "chat", kind: "chat", password: null } },
+                    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                    select: { id: true, content: true },
+                });
+                const modelIds = z.array(z.string());
+                let configuredModel = false;
+                let activeModel = false;
+                try {
+                    const selected = modelIds.parse(JSON.parse(conversation.selectedModels ?? "[]"));
+                    const disabled = modelIds.parse(JSON.parse(conversation.disabledPanels ?? "[]"));
+                    configuredModel = selected.length > 0;
+                    activeModel = selected.includes(desktopPayload.modelId) && !disabled.includes(desktopPayload.modelId);
+                } catch { /* Malformed stored selection cannot authorize preparation. */ }
+                if (saved?.id !== desktopPayload.sourceUserMessageId || (configuredModel && !activeModel)) {
+                    throw new ChatAccessError(409, "DESKTOP_CHAT_DRAFT_CHANGED", "The saved Chat question or model changed.");
+                }
+                if (!activeModel) return Response.json({ ok: true, contextBundle: null, memoryUsedCount: 0 }, { headers });
+                query = saved.content;
+            }
             conversationMemoryMode = conversation.memoryMode;
             profileVersionId = conversation.assistantProfileVersionId;
         }
 
         const context = await buildChatTurnContext({
             userId,
-            query: payload.prompt,
+            query,
             memorySemanticContext: prepareMemoryHistoryContext({
-                request, userId, conversationId, query: payload.prompt, modelIds: payload.modelIds,
+                request, userId, conversationId, query, modelIds: payload.modelIds,
                 previousContextBundle: payload.previousContextBundle,
+                currentQuestionId: desktopPayload?.sourceUserMessageId,
             }),
             conversationMode: conversationMemoryMode,
             profileVersionId,
