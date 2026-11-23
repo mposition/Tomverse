@@ -12,6 +12,8 @@ import { decideNativePatch, launchNativeFixture } from "./launch-native-fixture"
 
 const archive = process.env.TOMVERSE_DESKTOP_VIBE_TASK_ARCHIVE;
 const model = "vibe-desktop-fixture";
+// Debian QA extracts the official archive for each run under full-system emulation.
+const taskWait = process.platform === "linux" ? 110_000 : 40_000;
 type Tool = { name: string; args: object };
 
 function sendModelResponse(response: ServerResponse, index: number, tool?: Tool) {
@@ -34,7 +36,7 @@ const invoke = (name: string, args: object) => ({ name: "run_typescript", args: 
 const read = (path: string) => invoke(vibeReadFunction, { path });
 
 test("Vibe binds Code edits to Desktop approval and restores the verified task", {
-  timeout: 220_000, skip: archive ? false : "Requires the pinned Mistral Vibe 3.1.4 release archive",
+  timeout: 5 * taskWait + 20_000, skip: archive ? false : "Requires the pinned Mistral Vibe 3.1.4 release archive",
 }, async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-vibe-desktop-")));
   const project = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
@@ -138,7 +140,7 @@ test("Vibe binds Code edits to Desktop approval and restores the verified task",
         throw new Error("Vibe task reached " + state.status + " after " + count[phase] + " model requests in " + phase);
       }
       return [state?.title, state?.status];
-    }, { timeout: 40_000 }).toEqual([titles[phase], status]);
+    }, { timeout: taskWait }).toEqual([titles[phase], status]);
     await page.getByRole("button", { name: "Open local folder" }).click();
     await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
     const mode = page.getByLabel("Code mode");
@@ -156,7 +158,7 @@ test("Vibe binds Code edits to Desktop approval and restores the verified task",
     for (const action of ["deny", "stale", "allow"] as const) {
       phase = action;
       await composer.fill(titles[action]);
-      const approval = app.waitForEvent("window", { timeout: 40_000 }).catch(async (error) => {
+      const approval = app.waitForEvent("window", { timeout: taskWait }).catch(async (error) => {
         assert.ifError(fixtureError);
         throw new Error("Vibe did not request approval in " + action + " after " + count[action] +
           " model requests (status: " + (await task())?.status + ").", { cause: error });
@@ -201,7 +203,7 @@ test("Vibe binds Code edits to Desktop approval and restores the verified task",
     await expect.poll(async () => {
       assert.ifError(fixtureError);
       return (await current())?.status;
-    }, { timeout: 40_000 }).toBe("completed");
+    }, { timeout: taskWait }).toBe("completed");
     const resumed = await current();
     assert.equal(resumed?.id, stopped.id);
     assert.equal(resumed?.nativeSession?.threadId, stopped.nativeSession.threadId);
