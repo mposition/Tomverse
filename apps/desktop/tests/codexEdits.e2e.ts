@@ -8,7 +8,7 @@ import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { pathIdentity } from "../../tomverse-cli/src/patch.js";
 import { claimLock } from "../../tomverse-cli/src/session.js";
-import { FakeGateway, fixtureInitialWorkPlan, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureInitialWorkPlan, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { nativeHistoryHome, nativeSessionDirectory, retiredHistoryDirectory, stagedNativeDirectory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
@@ -40,9 +40,20 @@ test("Codex honors patch decisions and carries verified edits across quota conti
       const body: CodexRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const index = ++calls;
       const tools = flattenCodexTools(body.tools ?? []);
+      if (index === 1) {
+        writeCodexResponse(response, model, index, codexFixtureCall(tools, index, "desktop_apply_patch", {
+          edits: [{ path: "before-analysis.txt", action: "create", content: "This proposal must never reach approval." }],
+        }));
+        return;
+      }
+      if (index === 2) {
+        assert.match(JSON.stringify(body.input), /Publish the read-only analysis in update_plan/);
+        await assert.rejects(readFile(join(root, "before-analysis.txt")), { code: "ENOENT" });
+      }
       const plan = (status: "in_progress" | "completed") =>
-        codexFixtureCall(tools, index, "update_plan", { plan: [{ step: "Record the approved Codex edit", status }] });
-      const phase = (index - 1) % 4;
+        codexFixtureCall(tools, index, "update_plan", { explanation: JSON.stringify(fixtureWorkAnalysis),
+          plan: [{ step: "Record the approved Codex edit", status }] });
+      const phase = (index - 2) % 4;
       if (phase === 0) writeCodexResponse(response, model, index, plan("in_progress"));
       else if (phase === 1) writeCodexResponse(response, model, index, codexFixtureCall(tools, index, "desktop_apply_patch", {
         edits: [{ path: sourceFile, action: "create", content: originalEdit }], explanation: "Record the approved Codex edit.",
@@ -132,7 +143,7 @@ test("Codex honors patch decisions and carries verified edits across quota conti
       app.waitForEvent("window", { timeout: 25_000 }), decidePatch(native),
     ]);
     assert.ifError(fixtureError);
-    assert.equal(calls, 4);
+    assert.equal(calls, 5);
     assert.equal((await state()).task?.id, original.id);
     await expect(api.getByRole("heading", { name: "next.txt · create" })).toBeVisible();
     assert.equal(await readFile(join(root, "source.txt"), "utf8"), originalEdit);
@@ -233,7 +244,7 @@ test("Codex honors patch decisions and carries verified edits across quota conti
     await assert.rejects(readdir(source), { code: "ENOENT" });
     assert.equal(await readFile(join(root, "source.txt"), "utf8"), originalEdit);
     assert.equal(await readFile(join(root, "next.txt"), "utf8"), newEdit);
-    assert.equal(calls, 12);
+    assert.equal(calls, 13);
     assert.equal(gateway.completions.length, 5);
 
     refusePatch = true;
@@ -252,7 +263,7 @@ test("Codex honors patch decisions and carries verified edits across quota conti
     assert.deepEqual(declined?.changes, []);
     assert.equal(declined?.plan?.items[0]?.complete, false);
     await assert.rejects(readFile(join(root, sourceFile)), { code: "ENOENT" });
-    assert.equal(calls, 15);
+    assert.equal(calls, 16);
     assert.equal(gateway.completions.length, 5);
     assert.ifError(fixtureError);
   } finally {

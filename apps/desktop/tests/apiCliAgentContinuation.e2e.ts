@@ -72,22 +72,26 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
       const payload = JSON.stringify(body.input);
       const tools = flattenCodexTools(body.tools ?? []);
       const plan = (status: "in_progress" | "completed") =>
-        codexFixtureCall(tools, index, "update_plan", { plan: [{ step: cliRow, status }] });
+        codexFixtureCall(tools, index, "update_plan", { explanation: JSON.stringify(fixtureWorkAnalysis), plan: [{ step: cliRow, status }] });
       if (scenario === "summary") {
-        assert.equal(index, 7);
+        assert.equal(index, 9);
         assert.match(payload, /completedEdits.*1/);
         assert.doesNotMatch(payload, /api-summary\.txt|Verified API edit bytes/);
         writeCodexResponse(response, model, index, codexFixtureAnswer(index, "The edit count is sufficient."));
       } else if (scenario === "resume") {
         assert.match(payload, /Continue from the verified edit and add the remaining file/);
         if (index === 5) {
+          writeCodexResponse(response, model, index, plan("in_progress"));
+        } else if (index === 6) {
           writeCodexResponse(response, model, index, codexFixtureCall(tools, index, "desktop_apply_patch", {
             edits: [{ path: "cli-resumed.txt", action: "create", content: resumedBytes }],
             explanation: "Apply the separately approved follow-up.",
           }));
-        } else {
-          assert.equal(index, 6);
+        } else if (index === 7) {
           assert.match(payload, /approved Desktop patch was verified/);
+          writeCodexResponse(response, model, index, plan("completed"));
+        } else {
+          assert.equal(index, 8);
           writeCodexResponse(response, model, index, codexFixtureAnswer(index, answer));
         }
       } else if (index === 1) {
@@ -183,24 +187,27 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     assert.equal(finished.plan?.items[1]?.evidence[0]?.appliedEffort, undefined);
     const nativeEvidence = page.locator(".code-task-list-item").filter({ hasText: cliRow });
     await nativeEvidence.locator("summary").click();
-    await expect(nativeEvidence.getByText(/Model unconfirmed · Applied effort unconfirmed/)).toBeVisible();
+    const reportedEffort = nativeEvidence.getByText(/Model unconfirmed · Applied effort unconfirmed/);
+    await expect(reportedEffort).toHaveCount(2);
+    await expect(reportedEffort.first()).toBeVisible();
+    await expect(reportedEffort.last()).toBeVisible();
     assert.equal(finished.transmission.filter(({ receipt }) => receipt.status === "settled").length, 3);
     assert.ok(finished.transmission.every(({ segmentId, requestId }) => segmentId === first.id && requestId));
     assert.equal(finished.transmission.at(-1)?.quota?.reason, "key_credit_cap_reached");
     assert.equal(finished.nativeRuns?.length, 2);
     assert.deepEqual(finished.nativeRuns?.[0], paused.nativeRuns?.[0]);
-    assert.deepEqual(finished.nativeRuns?.[1]?.usage, { source: "codex_thread", totalTokens: 240 });
+    assert.deepEqual(finished.nativeRuns?.[1]?.usage, { source: "codex_thread", totalTokens: 336 });
     await page.getByText("View execution and usage", { exact: true }).click();
     await page.getByText("Provider usage · Codex", { exact: true }).click();
     await expect(page.getByText(/Billing source unconfirmed/)).toBeVisible();
     await expect(page.getByText("Reported thread total · 144 tokens", { exact: true })).toBeVisible();
-    await expect(page.getByText("Reported thread total · 240 tokens", { exact: true })).toBeVisible();
+    await expect(page.getByText("Reported thread total · 336 tokens", { exact: true })).toBeVisible();
     await page.getByText("API requests · 4", { exact: true }).click();
     await expect(page.getByText("9 credits charged · 0 credits held · 0 receipts unconfirmed", { exact: true })).toBeVisible();
     const artifacts = process.env.TOMVERSE_CODE_CONTINUATION_QA;
     if (artifacts) await page.locator(".code-continuation-details").screenshot({ path: join(artifacts, "mixed-execution-usage.png") });
     assert.equal(gateway.completions.length, 4);
-    assert.equal(destinationRequests, 6);
+    assert.equal(destinationRequests, 8);
     assert.ifError(endpointError);
 
     scenario = "drift";
@@ -212,7 +219,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     await expect.poll(async () => (await state()).task?.cliContinuation?.stage).toBe("unavailable");
     assert.equal((await state()).task?.status, "blocked");
     assert.match(await readFile(join(root, sourceFile), "utf8"), /An editor changed/);
-    assert.equal(destinationRequests, 6);
+    assert.equal(destinationRequests, 8);
 
     scenario = "summary";
     sourceFile = "api-summary.txt";
@@ -227,7 +234,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     await allow(summary, "Allow once");
     await expect(page.getByText("The edit count is sufficient.", { exact: true })).toBeVisible({ timeout: 20_000 });
     await expect.poll(async () => (await state()).task?.status).toBe("completed");
-    assert.equal(destinationRequests, 7);
+    assert.equal(destinationRequests, 9);
     assert.ifError(endpointError);
 
     await app.close();
@@ -257,7 +264,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     assert.equal(await readFile(join(root, "cli-destination.txt"), "utf8"), destinationBytes);
     const undone = await reopened.evaluate(() => window.desktop.state().then(({ task }) => task));
     assert.equal(undone?.changes[1]?.id, cliChange.id);
-    assert.equal(destinationRequests, 7);
+    assert.equal(destinationRequests, 9);
     assert.equal(gateway.completions.length, 12);
   } finally {
     await app?.close();

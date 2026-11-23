@@ -3,6 +3,7 @@ import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
+import { taskAnalysisSchema } from "../../../tomverse-cli/src/task-plan.js";
 import type { CodeNativeAssignment, CodeNativeUsage } from "../contract";
 import { initializeCodex, readCliFrames, verifyCodexLoopbackDestination, type Frame } from "./cli-protocol";
 
@@ -12,7 +13,7 @@ const id = z.string().min(1).max(160).regex(/^[\w.:-]+$/);
 const modelId = z.string().min(1).max(160).regex(/^[\w.:-]+$/);
 const binding = z.object({ threadId: id, turnId: id });
 const nativeStep = z.object({ step: z.string().trim().min(1).max(160), status: z.enum(["pending", "inProgress", "completed"]) });
-const planUpdate = binding.extend({ plan: z.array(nativeStep).max(12) }).refine(({ plan }) =>
+const planUpdate = binding.extend({ explanation: z.unknown().optional(), plan: z.array(nativeStep).max(12) }).refine(({ plan }) =>
   new Set(plan.map(({ step }) => step)).size === plan.length && plan.filter(({ status }) => status === "inProgress").length <= 1);
 const threadIdentity = z.object({ id, ephemeral: z.boolean(), cwd: z.string() });
 const storedThread = z.object({ thread: threadIdentity.extend({
@@ -86,6 +87,16 @@ const maxAnswerLength = 24_000;
 const answerText = (text: string) => safeText(text.slice(0, maxAnswerLength)).slice(0, maxAnswerLength);
 const rowId = (text: string) => `codex-${createHash("sha256").update(text).digest("hex").slice(0, 24)}`;
 const samePath = (a: string, b: string) => process.platform === "win32" ? normalize(a).toLowerCase() === normalize(b).toLowerCase() : normalize(a) === normalize(b);
+const codexAnalysisSummary = "Inspect relevant project files read-only first. State the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text.";
+const codexAnalysisInstruction = `${codexAnalysisSummary} A simple answer does not require a plan. For implementation, provide the public analysis as a JSON string in update_plan explanation with objective, verifiedFacts (array of strings), assumptions (array of strings), scope, verification, and completion. Mark the next work item in_progress. Publish fresh analysis after a new user instruction. Then use desktop_apply_patch to propose edits for Desktop approval.`;
+const missingCodexAnalysis = "No Desktop file edit was applied. Publish the read-only analysis in update_plan and select an active item before proposing a patch.";
+
+function hasCodexAnalysis(explanation: unknown) {
+  if (typeof explanation !== "string" || explanation.length > 12_000) return false;
+  try { return taskAnalysisSchema.safeParse(JSON.parse(explanation)).success; }
+  catch { return false; }
+}
+
 const verified = (row: Row) => {
   const current = row.evidence.slice(row.evidenceStart ?? 0);
   return row.phase === "completed" && current.length > 0 && current.every(({ result }) => result === "succeeded") &&
@@ -182,9 +193,8 @@ export async function observeCodexFixtureTurn(
     cwd: input.root, model: modelId.parse(input.model), modelProvider: codexFixtureProvider,
     sandbox: "read-only", approvalPolicy: "never",
     ...(previous ? { threadId: previous.threadId, excludeTurns: true } : { ephemeral: !input.history }),
-    ...(input.planOnly ? { developerInstructions: "Inspect the workspace read-only. Publish an ordered plan and stop before implementation." } : {}),
-    ...(input.patchTool && { dynamicTools: [input.patchTool.spec],
-      developerInstructions: "Use desktop_apply_patch for file changes after planning. It requires approval for each proposed diff." }),
+    ...(input.planOnly ? { developerInstructions: `${codexAnalysisSummary} Publish an ordered plan and stop before implementation.` } : {}),
+    ...(!input.planOnly && input.patchTool && { dynamicTools: [input.patchTool.spec], developerInstructions: codexAnalysisInstruction }),
   } });
   const thread = threadResponse.parse((await reply((frame) => frame.id === 2)).result);
   if (!samePath(input.root, thread.cwd) || !samePath(input.root, thread.thread.cwd) || thread.model !== input.model ||
@@ -207,6 +217,7 @@ export async function observeCodexFixtureTurn(
   let status: CodexTurnObservation["status"] = "running";
   let hasUnconfirmedCommand: true | undefined;
   let usageLimitExceeded = false;
+  let analysisSubmitted = false;
   let rows: Row[] = [];
   const reads = new Map<string, StartedRead>();
   const patches = new Map<string, ReadEvidence>();
@@ -260,6 +271,7 @@ export async function observeCodexFixtureTurn(
     const followUp = pendingSteer;
     if (followUp?.accepted && followUp.delivered) {
       pendingSteer = undefined;
+      analysisSubmitted = false;
       messages.push({ role: "user", text: safeText(followUp.text) });
       for (const row of rows) {
         if (row.phase === "cancelled" || verified(row)) continue;
@@ -312,7 +324,13 @@ export async function observeCodexFixtureTurn(
           }
           const evidence: ReadEvidence = { id: request.callId, model: assignment(), tool: "apply_patch", result: "running" };
           patches.set(request.callId, evidence);
-          rows.find(({ phase }) => phase === "inProgress")?.evidence.push(evidence);
+          const active = rows.find(({ phase }) => phase === "inProgress");
+          if (input.planOnly || pendingSteer || !analysisSubmitted || !active) {
+            evidence.result = "failed";
+            send({ id: frame.id, result: { success: false, contentItems: [{ type: "inputText", text: missingCodexAnalysis }] } });
+            continue;
+          }
+          active.evidence.push(evidence);
           publishState();
           const result = await input.patchTool.invoke(request.callId, request.arguments, input.signal);
           evidence.result = result.success ? "succeeded" : "failed";
@@ -350,6 +368,7 @@ export async function observeCodexFixtureTurn(
           if (row.phase !== "completed") row.phase = "cancelled";
           rows.push(row);
         }
+        if (!pendingSteer && received.length && hasCodexAnalysis(parsed.data.explanation)) analysisSubmitted = true;
       } else if (frame.method === "thread/tokenUsage/updated") {
         const parsed = tokenUsage.safeParse(frame.params);
         if (!parsed.success || !matchesTurn(parsed.data)) continue;

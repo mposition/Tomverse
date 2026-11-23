@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
 import { Journal } from "../../tomverse-cli/src/session.js";
-import { FakeGateway, fixtureInitialWorkPlan, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureInitialWorkPlan, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
@@ -136,11 +136,15 @@ test("API to Codex recovery preserves an unconfirmed launch and reconciles only 
     const body: CodexRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     patchRequests += 1;
     if (patchRequests === 1) {
-      writeCodexResponse(response, model, 1, codexFixtureCall(flattenCodexTools(body.tools ?? []), 1, "desktop_apply_patch", {
+      writeCodexResponse(response, model, 1, codexFixtureCall(flattenCodexTools(body.tools ?? []), 1, "update_plan", {
+        explanation: JSON.stringify(fixtureWorkAnalysis), plan: [{ step: "Apply the fixture change", status: "in_progress" }],
+      }));
+    } else if (patchRequests === 2) {
+      writeCodexResponse(response, model, 2, codexFixtureCall(flattenCodexTools(body.tools ?? []), 2, "desktop_apply_patch", {
         edits: [{ path: "applied.txt", action: "create", content: "The approved bytes.\n" }], explanation: "Apply the fixture change.",
       }));
     } else {
-      assert.equal(patchRequests, 2);
+      assert.equal(patchRequests, 3);
       pendingStream = true;
       response.once("close", () => { streamClosed = true; });
       response.writeHead(200, { "content-type": "text/event-stream" }).flushHeaders();
@@ -236,7 +240,7 @@ test("API to Codex recovery preserves an unconfirmed launch and reconciles only 
   assert.deepEqual(Journal.read(apiDirectory), apiBefore);
   assert.equal(await third.page.evaluate((id) => window.desktop.resume(id), late.id), false);
   assert.equal(gateway.completions.length, 3);
-  assert.equal(patchRequests, 2);
+  assert.equal(patchRequests, 3);
 });
 
 test("Codex to API recovery preserves the quota checkpoint and does not replay an interrupted command", support, async (context) => {

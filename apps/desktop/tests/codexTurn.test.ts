@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { codexFixtureProvider, inspectCodexSavedTurn, observeCodexFixtureTurn, type CodexSteer, type CodexTurnObservation } from "../src/host/codex-turn";
 import type { Frame } from "../src/host/cli-protocol";
+import { fixtureWorkAnalysis } from "../../tomverse-cli/tests/fakeGateway";
 
 const profile = "/local/fixture-profile";
 const root = "/local/fixture-project";
@@ -92,6 +93,50 @@ test("Codex does not receive a prompt before confirming the read-only fixture se
       signal: new AbortController().signal }, () => assert.fail("Unexpected native task")));
     assert.ok(child.requests.every(({ method }) => method !== "turn/start"));
   }
+});
+
+test("Codex cannot request Desktop approval before valid analysis or reuse analysis after steering", { timeout: 3_000 }, async (context) => {
+  const step = plan([["Edit the fixture", "inProgress"]]);
+  const analyzed = { ...step, params: { ...step.params, explanation: JSON.stringify(fixtureWorkAnalysis) } };
+  const patch = (callId: string) => ({ id: callId, method: "item/tool/call",
+    params: { ...target, callId, tool: "desktop_apply_patch", arguments: {} } });
+  const applied: string[] = [];
+  const clientId = "312c30aa-3692-48cc-8bbf-d3b81478ad6b";
+  const text = "Reconsider the scope of the edit.";
+  const child = fixture((send) => {
+    send({ ...analyzed, params: { ...analyzed.params, turnId: "stale-turn" } });
+    send({ ...step, params: { ...step.params, explanation: JSON.stringify({ objective: "Incomplete analysis" }) } });
+    send(patch("early"));
+  }, (request, send) => {
+    if (request.id === "early" || request.id === "stale") {
+      assert.equal((request.result as Frame).success, false);
+      send(analyzed);
+      send(patch(request.id === "early" ? "first" : "revised"));
+    }
+    if (request.method === "turn/steer") {
+      send({ id: request.id, result: { turnId } });
+      send(item("item/completed", { type: "userMessage", id: "steer-input", clientId, content: [{ type: "text", text }] }));
+      send(step);
+      send(patch("stale"));
+    }
+    if (request.id === "revised") send(terminal("completed"));
+  });
+  context.after(child.close);
+  let steer: CodexSteer | undefined;
+  let steering: Promise<boolean> | undefined;
+  const result = await observeCodexFixtureTurn(child, { profile, root, model, version: "0.1.0", prompt: "Edit the fixture.",
+    signal: new AbortController().signal, patchTool: {
+      spec: { type: "function", name: "desktop_apply_patch", description: "Propose a fixture edit.", inputSchema: {} },
+      async invoke(callId) { applied.push(callId); return { success: true, text: "Approved patch." }; },
+    },
+  }, ({ rows }) => {
+    if (rows.some((row) => row.evidence.some(({ id, result }) => id === "first" && result === "succeeded"))) {
+      steering ??= steer?.(clientId, text);
+    }
+  }, (ready) => { steer = ready; });
+  assert.equal(await steering, true);
+  assert.deepEqual(applied, ["first", "revised"]);
+  assert.deepEqual(result.rows[0]?.evidence.map(({ id }) => id), applied);
 });
 
 test("Codex preserves the model pin and labels only the bound reroute as reported execution", async (context) => {

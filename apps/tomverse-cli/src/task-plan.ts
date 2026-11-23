@@ -6,7 +6,7 @@ const title = z.string().trim().min(1).max(160);
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1);
 const item = z.object({ id: itemId, title }).strict();
 const analysisText = z.string().trim().min(1).max(480);
-const analysisSummary = z.object({
+export const taskAnalysisSchema = z.object({
     objective: analysisText,
     verifiedFacts: z.array(analysisText).max(6),
     assumptions: z.array(analysisText).max(6),
@@ -19,7 +19,7 @@ export const taskPlanInput = z.object({
     items: z.array(item).min(1).max(12),
     activeId: itemId.nullable(),
     completeId: itemId.optional(),
-    analysis: analysisSummary.optional(),
+    analysis: taskAnalysisSchema.optional(),
 }).strict();
 
 const tool = z.enum(["list_files", "search_text", "read_file", "apply_patch", "run_command"]);
@@ -34,7 +34,7 @@ const itemState = item.extend({
 }).refine((row) => (row.evidenceStart ?? 0) <= row.evidence.length);
 export const taskPlanSchema = z.object({
     revision, firstCallId: callId, activeId: itemId.nullable(), items: z.array(itemState).min(1).max(12),
-    analysis: analysisSummary.optional(),
+    analysis: taskAnalysisSchema.optional(),
 }).strict().refine((plan) => {
     const ids = new Set(plan.items.map((row) => row.id));
     const calls = plan.items.flatMap((row) => row.evidence.map((entry) => entry.callId));
@@ -77,7 +77,7 @@ export function updateTaskPlan(current: TaskPlan | undefined, update: z.infer<ty
     }
     if (items.length > 12) return { error: "The plan already contains twelve items.", revision };
     const analysis = update.analysis ?? current?.analysis;
-    if (analysis && !analysisSummary.safeParse(analysis).success) return { error: "The public analysis is invalid.", revision };
+    if (analysis && !taskAnalysisSchema.safeParse(analysis).success) return { error: "The public analysis is invalid.", revision };
     return { plan: { revision: revision + 1, firstCallId: current?.firstCallId ?? toolCallId, activeId: update.activeId, items,
         ...(analysis ? { analysis } : {}) } };
 }
