@@ -2,21 +2,32 @@ import assert from "node:assert/strict";
 import { chmod, copyFile, link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import { TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { cliUsesInstallationFolder, cliUsesReleaseArchive, type CliProvider } from "../src/code-execution";
+import { launchNativeFixture } from "./launch-native-fixture";
 import { cancelWindowsDialog } from "./windows-accessibility";
 
-const packagedExecutable = process.env.TOMVERSE_DESKTOP_CLI_SETTINGS_EXECUTABLE;
+const packagedExecutable = process.env.TOMVERSE_DESKTOP_TASK_QA_EXECUTABLE;
 const executablePath: string = packagedExecutable ?? createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 
-function launchSettings(profile: string, timeout = 20_000) {
-  const args = [`--user-data-dir=${profile}`];
-  if (!packagedExecutable) args.unshift(desktopDir);
-  return electron.launch({ executablePath, args, chromiumSandbox: !!packagedExecutable, timeout });
+async function launchSettings(profile: string, timeout = 20_000) {
+  if (!packagedExecutable) {
+    return electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout });
+  }
+  const executable = process.env.TOMVERSE_DESKTOP_DEEPSEEK_TASK_ARCHIVE;
+  assert.ok(executable, "Packaged settings tests require the pinned DeepSeek fixture archive.");
+  const root = join(dirname(profile), "project");
+  const descriptor = join(dirname(profile), "fixture.json");
+  await mkdir(root, { recursive: true });
+  await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: "http://127.0.0.1:1/api/code/v1", key: TEST_KEY,
+    deepseek: { executable, version: "0.2.2-rc.2", model: "deepseek-desktop-fixture", origin: "http://127.0.0.1:1" },
+  }));
+  return launchNativeFixture(descriptor, timeout);
 }
 
 async function openClis(page: Page) {
