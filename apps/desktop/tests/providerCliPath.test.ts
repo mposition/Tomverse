@@ -22,10 +22,11 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
     assert.deepEqual(await inspectCliPath("openai", file), { status: "fileMissing" });
     await writeFile(file, "This is the wrong binary.", { mode: 0o755 });
     assert.deepEqual(await inspectCliPath("openai", file), { status: "wrongFile" });
-    assert.deepEqual(await inspectCliPath("minimax", file), { status: windows ? "wrongFile" : "unsupportedPlatform" });
-    assert.deepEqual(await inspectCliPath("minimax", directory), { status: windows ? "versionUnverified" : "unsupportedPlatform" });
+    const miniMaxSupported = supportsCliPath("minimax");
+    assert.deepEqual(await inspectCliPath("minimax", file), { status: miniMaxSupported ? "wrongFile" : "unsupportedPlatform" });
+    assert.deepEqual(await inspectCliPath("minimax", directory), { status: miniMaxSupported ? "versionUnverified" : "unsupportedPlatform" });
     await writeFile(join(directory, "current"), "../0.7.9\n");
-    assert.deepEqual(await inspectCliPath("minimax", directory), { status: windows ? "versionUnverified" : "unsupportedPlatform" });
+    assert.deepEqual(await inspectCliPath("minimax", directory), { status: miniMaxSupported ? "versionUnverified" : "unsupportedPlatform" });
     await copyFile(process.execPath, file);
     await chmod(file, 0o755);
     assert.deepEqual(await inspectCliPath("anthropic", file), { status: "wrongFile" });
@@ -33,7 +34,7 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
     assert.deepEqual(await inspectCliPath("openai", `${file} --version`), { status: "wrongFile" });
     const bundle = join(directory, "zcode.cjs");
     await writeFile(bundle, "#!/usr/bin/env node\n");
-    assert.deepEqual(await inspectCliPath("zhipu", bundle), { status: windows ? "versionUnverified" : "unsupportedPlatform" });
+    assert.deepEqual(await inspectCliPath("zhipu", bundle), { status: supportsCliPath("zhipu") ? "versionUnverified" : "unsupportedPlatform" });
 
     for (const [provider, version] of [["qwen", "0.28.4"], ["mistral", "3.1.4"], ["deepseek", "0.2.2-rc.2"]] as const) {
       const archiveName = releaseArchiveName(provider);

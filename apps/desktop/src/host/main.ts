@@ -397,7 +397,8 @@ async function chooseCliPath(provider?: CliProvider) {
     const archiveFile = provider ? releaseArchiveName(provider) : undefined;
     const result = await dialog.showOpenDialog(window, {
       title: installation ? copy.installationFolder : archive ? copy.releaseArchive : copy.path,
-      properties: [installation ? "openDirectory" : "openFile", "showHiddenFiles", "dontAddToRecent"],
+      properties: [installation ? "openDirectory" : "openFile", "showHiddenFiles", "dontAddToRecent",
+        ...(process.platform === "darwin" && provider === "zhipu" ? ["treatPackageAsDirectory" as const] : [])],
       ...(archiveFile ? { filters: [{ name: copy.releaseArchive, extensions: [extname(archiveFile).slice(1)] }] } : {}),
     });
     return result.canceled || closing ? null : result.filePaths[0] ?? null;

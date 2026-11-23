@@ -40,8 +40,8 @@ test("Development CLIs check typed and selected paths and persist the requested 
     await expect(page.locator(".provider-cli-list li")).toHaveCount(10);
     await expect(page.getByText("DeepSeek Harness · Preview")).toBeVisible();
     await expect(page.getByText("Cursor")).toHaveCount(0);
-    const supportedCount = process.platform === "darwin" && (process.arch === "arm64" || process.arch === "x64") ? 8
-      : process.arch !== "x64" ? 0 : process.platform === "win32" ? 10 : process.platform === "linux" ? 7 : 0;
+    const supportedCount = process.platform === "darwin" && (process.arch === "arm64" || process.arch === "x64") ? 10
+      : process.arch !== "x64" ? 0 : process.platform === "win32" ? 10 : process.platform === "linux" ? 8 : 0;
     await expect(page.getByText("Unsupported on this platform", { exact: true })).toHaveCount(10 - supportedCount);
     if (!supportedCount) {
       await expect(page.getByRole("button", { name: "Codex · Set path" })).toBeDisabled();
@@ -164,12 +164,14 @@ test("Official CLI paths can be replaced and disconnected independently", {
       expected[entry.id] = alternate;
       assert.deepEqual(await stored(), expected);
       const options = { selected: entry.path, title: entry.pathLabel, kind: directory ? "openDirectory" as const : "openFile" as const,
-        extension: archive ? extname(entry.path).slice(1) : undefined };
-      await app.evaluate(({ dialog }, { selected, title, kind, extension }) => {
+        extension: archive ? extname(entry.path).slice(1) : undefined,
+        packageDirectory: process.platform === "darwin" && entry.id === "zhipu" };
+      await app.evaluate(({ dialog }, { selected, title, kind, extension, packageDirectory }) => {
         dialog.showOpenDialog = async (first: Electron.BaseWindow | Electron.OpenDialogOptions, second?: Electron.OpenDialogOptions) => {
           const actual = second ?? first as Electron.OpenDialogOptions;
           return {
             canceled: actual.title !== title || !actual.properties?.includes(kind) ||
+              Boolean(actual.properties?.includes("treatPackageAsDirectory")) !== packageDirectory ||
               Boolean(extension && actual.filters?.[0]?.extensions[0] !== extension),
             filePaths: [selected], bookmarks: [],
           };
