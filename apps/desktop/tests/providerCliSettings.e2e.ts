@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, copyFile, link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -192,12 +192,7 @@ test("Official CLI paths, sign-in guides and isolated account checks stay tied t
       if (directory) {
         await symlink(entry.path, alternate, process.platform === "win32" ? "junction" : "dir");
       } else {
-        try {
-          await link(entry.path, alternate);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-          await copyFile(entry.path, alternate);
-        }
+        await copyFile(entry.path, alternate);
       }
       await page.getByRole("button", { name: `${entry.name} · Set path`, exact: true }).click();
       const input = page.getByLabel(entry.pathLabel, { exact: true });
