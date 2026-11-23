@@ -11,11 +11,11 @@ import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
 import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand,
-  journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus, journalTransmission } from "./journal-view";
+  journalApiUsage, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
-import { apiCliDirectory, canResumeNativeQuota, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, restoredNativeTask, retiredHistoryDirectory,
+import { apiCliDirectory, canResumeNativeQuota, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, recordNativeRun, restoredNativeTask, retiredHistoryDirectory,
   saveNativeCheckpoint, stagedNativeDirectory } from "./native-history";
 import { matchesHistory } from "./history-scope";
 import { codexPatches, openCodexEdits, verifiedContinuationEdits } from "./codex-patches";
@@ -112,7 +112,7 @@ function finishNativeQuotaFollowUp(task: Task, previous: Task | undefined,
 }
 
 function checkpointNativeQuotaProgress(task: Task, resume: ReturnType<typeof readNativeQuotaResume>, last: string | undefined) {
-  const latest = JSON.stringify([task.nativeSession, task.plan, task.changes]);
+  const latest = JSON.stringify([task.nativeSession, task.nativeRuns, task.plan, task.changes]);
   if (!task.nativeSession || latest === last) return last;
   try {
     saveNativeCheckpoint(resume.history.directory, task, resume.saved.mode, true, undefined, resume.saved.apiSource);
@@ -132,7 +132,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
     entries: previous?.entries ?? entries,
     execution: codexFixtureExecution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
-    nativeSession: previous?.nativeSession, plan: previous?.plan, model: previous?.model, effort: previous?.effort ?? "default",
+    nativeSession: previous?.nativeSession, nativeRuns: previous?.nativeRuns, plan: previous?.plan, model: previous?.model, effort: previous?.effort ?? "default",
   };
   if (recovery) {
     task.status = "failed";
@@ -187,7 +187,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       terminal.receipt = refusal.found ? refusal.receipt : null;
       terminal.lookupAt = new Date().toISOString();
       sourceJournal.commit();
-      task.transmission = journalTransmission(sourceJournal.state, connection.key);
+      Object.assign(task, journalApiUsage(sourceJournal.state, connection.key));
       const readOnly = command.mode !== "agent";
       if (sourceJournal.broken || !canContinueApiQuota(sourceJournal.state, source.requestId, readOnly)) {
         throw new Error("The API requests have not been reconciled.");
@@ -265,6 +265,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     }, (observation) => {
       task.status = control.cancelled ? "stopping" : "running";
       task.nativeSession = observation.session;
+      recordNativeRun(task, observation.usage);
       quota = observation.usageLimitExceeded ? { source: "codex", reason: "usageLimitExceeded",
         threadId: observation.session.threadId, turnId: observation.session.turnId } : undefined;
       task.model = observation.session.model;
@@ -325,6 +326,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     task.quota = task.status === "blocked" ? quota : undefined;
+    recordNativeRun(task);
     if (command.afterQuota) finishNativeQuotaFollowUp(task, previous, quotaResume, quotaSubmitted);
     sourceJournal?.release();
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
@@ -360,7 +362,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   const task: Task = {
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
     entries: previous?.entries ?? entries, plan: previous?.plan, model: previous?.model, nativeSession: previous?.nativeSession,
-    effort: previous?.effort ?? "default",
+    effort: previous?.effort ?? "default", nativeRuns: previous?.nativeRuns,
     execution: claudeFixtureExecution, readOnly: true, savedLocally: !!command.history, changes: [], checks: [], transmission: [],
   };
   if (recovery) {
@@ -399,6 +401,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
     }, (observation) => {
       task.status = control.cancelled ? "stopping" : "running";
       task.nativeSession = observation.session;
+      recordNativeRun(task, observation.usage);
       task.model = observation.session.model;
       task.entries = [...entries, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
       task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
@@ -427,6 +430,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   } finally {
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
+    recordNativeRun(task);
     if (command.afterQuota) finishNativeQuotaFollowUp(task, previous, quotaResume, quotaSubmitted);
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
@@ -660,7 +664,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
           return;
         }
         if (event.type === "response" && journal) {
-          task.transmission = journalTransmission(journal.state, command.connection.key);
+          Object.assign(task, journalApiUsage(journal.state, command.connection.key));
           task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
           publish();
         }
@@ -767,7 +771,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       }
       task.changes = journalChanges(journal.state);
       task.checks = journalChecks(journal.state);
-      task.transmission = journalTransmission(journal.state, command.connection.key);
+      Object.assign(task, journalApiUsage(journal.state, command.connection.key));
       task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
       task.plan = journalPlan(journal.state, command.connection.key);
       task.pendingFollowUp = journalPendingFollowUp(journal.state, command.connection.key);
@@ -908,9 +912,9 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
     }
     abort.signal.throwIfAborted();
     assertProjectRoot(command.project);
-    const transmission = journalTransmission(journal.state, key);
+    const { transmission, apiUsage } = journalApiUsage(journal.state, key);
     return { ...reply, recovery: { status: "checked", notes }, evidence: {
-      changes: journalChanges(journal.state), checks: journalChecks(journal.state), transmission,
+      changes: journalChanges(journal.state), checks: journalChecks(journal.state), transmission, apiUsage,
       actual: transmission.findLast((record) => record.purpose === "agent")?.appliedEffort,
     } };
   } catch (error) {

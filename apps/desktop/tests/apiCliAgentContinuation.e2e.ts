@@ -162,6 +162,8 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     await expect.poll(async () => (await state()).task?.quota?.source, { timeout: 20_000 }).toBe("codex");
     const paused = (await state()).task;
     assert.ok(paused?.canResumeAfterQuota);
+    assert.deepEqual(paused.nativeRuns?.[0]?.usage, { source: "codex_thread", totalTokens: 144 });
+    assert.deepEqual(paused.nativeRuns?.[0]?.quota, paused.quota);
     assert.equal(paused.effort, "high");
     await expect(page.getByLabel("Model and reasoning effort")).toContainText(`${model} · High`);
     assert.equal(await readFile(join(root, "cli-destination.txt"), "utf8"), destinationBytes);
@@ -186,6 +188,20 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     await nativeEvidence.locator("summary").click();
     await expect(nativeEvidence.getByText(/Model unconfirmed · Applied effort unconfirmed/)).toBeVisible();
     assert.equal(finished.transmission.filter(({ receipt }) => receipt.status === "settled").length, 3);
+    assert.ok(finished.transmission.every(({ segmentId, requestId }) => segmentId === first.id && requestId));
+    assert.equal(finished.transmission.at(-1)?.quota?.reason, "key_credit_cap_reached");
+    assert.equal(finished.nativeRuns?.length, 2);
+    assert.deepEqual(finished.nativeRuns?.[0], paused.nativeRuns?.[0]);
+    assert.deepEqual(finished.nativeRuns?.[1]?.usage, { source: "codex_thread", totalTokens: 240 });
+    await page.getByText("View execution and usage", { exact: true }).click();
+    await page.getByText("Provider usage · Codex", { exact: true }).click();
+    await expect(page.getByText(/Billing source unconfirmed/)).toBeVisible();
+    await expect(page.getByText("Reported thread total · 144 tokens", { exact: true })).toBeVisible();
+    await expect(page.getByText("Reported thread total · 240 tokens", { exact: true })).toBeVisible();
+    await page.getByText("API requests · 4", { exact: true }).click();
+    await expect(page.getByText("9 credits charged · 0 credits held · 0 receipts unconfirmed", { exact: true })).toBeVisible();
+    const artifacts = process.env.TOMVERSE_CODE_CONTINUATION_QA;
+    if (artifacts) await page.locator(".code-continuation-details").screenshot({ path: join(artifacts, "mixed-execution-usage.png") });
     assert.equal(gateway.completions.length, 4);
     assert.equal(destinationRequests, 6);
     assert.ifError(endpointError);
@@ -226,6 +242,8 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     const saved = await reopened.evaluate(() => window.desktop.state().then(({ task }) => task));
     assert.equal(saved?.id, first.id);
     assert.deepEqual(saved?.nativeSession, finished.nativeSession);
+    assert.deepEqual(JSON.parse(JSON.stringify(saved?.nativeRuns)), JSON.parse(JSON.stringify(finished.nativeRuns)));
+    assert.deepEqual(saved?.apiUsage, finished.apiUsage);
     assert.deepEqual(saved?.changes, finished.changes);
     const [apiChange, cliChange] = saved?.changes ?? [];
     assert.ok(apiChange && cliChange);

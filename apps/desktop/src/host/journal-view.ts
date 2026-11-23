@@ -1,5 +1,5 @@
 import { codeReferenceKind, codeReferencePath, MAX_CODE_REFERENCES, type Change, type CodeQuotaEvidence, type CommandInspection, type Entry, type RunStatus,
-  type CodeTaskPlan, type Transmission, type Verification } from "../contract";
+  type CodeTaskPlan, type Task, type Transmission, type Verification } from "../contract";
 import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { isEffort } from "../../../tomverse-cli/src/effort.js";
 import { confirmedApiQuota } from "../../../tomverse-cli/src/quota-refusal.js";
@@ -158,14 +158,29 @@ export function journalChanges(state: SessionState): Change[] {
   return [...rows.slice(-80), ...outcomes.slice(-80)];
 }
 
-export function journalTransmission(state: SessionState, key?: string): Transmission[] {
-  return state.generations.slice(-80).map((generation) => ({
-    seq: generation.seq, purpose: generation.purpose, state: generation.state,
-    model: cleanText(reportedGenerationModel(generation) ?? "", key).slice(0, 160) || undefined,
-    catalogProvider: typeof generation.catalogProvider === "string" ? cleanText(generation.catalogProvider, key).slice(0, 40) : undefined,
-    httpStatus: generation.httpStatus, appliedEffort: isEffort(generation.appliedEffort) ? generation.appliedEffort : undefined,
-    receipt: transmissionReceipt(generation), receiptNotFound: generation.lookup === "not_found" || undefined, contents: generation.transmission,
-  }));
+export function journalApiUsage(state: Pick<SessionState, "id" | "codeContinuation" | "generations">, key?: string):
+  Required<Pick<Task, "transmission" | "apiUsage">> {
+  const segmentId = state.codeContinuation?.segmentId ?? state.id;
+  const apiUsage = { requestCount: state.generations.length, settled: 0, held: 0, unknown: 0 };
+  for (const generation of state.generations) {
+    const receipt = transmissionReceipt(generation);
+    if (receipt.status === "held") apiUsage.held += receipt.credits;
+    else if (receipt.status === "settled") apiUsage.settled += receipt.credits;
+    else if (receipt.status === "unknown") apiUsage.unknown++;
+  }
+  const transmission = state.generations.slice(-80).map((generation): Transmission => {
+    const quota = confirmedApiQuota(generation);
+    return {
+      segmentId, requestId: generation.requestId && /^req_[0-9a-f]{32}$/.test(generation.requestId) ? generation.requestId : undefined,
+      quota: quota && { source: "tomverse_api", ...quota },
+      seq: generation.seq, purpose: generation.purpose, state: generation.state,
+      model: cleanText(reportedGenerationModel(generation) ?? "", key).slice(0, 160) || undefined,
+      catalogProvider: typeof generation.catalogProvider === "string" ? cleanText(generation.catalogProvider, key).slice(0, 40) : undefined,
+      httpStatus: generation.httpStatus, appliedEffort: isEffort(generation.appliedEffort) ? generation.appliedEffort : undefined,
+      receipt: transmissionReceipt(generation), receiptNotFound: generation.lookup === "not_found" || undefined, contents: generation.transmission,
+    };
+  });
+  return { apiUsage, transmission };
 }
 
 function transmissionReceipt(generation: SessionState["generations"][number]): Transmission["receipt"] {

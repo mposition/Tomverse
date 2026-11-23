@@ -48,7 +48,7 @@ export type WorkerEvent =
   | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }
   | { type: "finished"; runId: string; task: Task }
   | { type: "change-diff"; requestId: string; inspection: ChangeInspection | null }
-  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "actual"> }
+  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "apiUsage" | "actual"> }
   | { type: "command-detail"; requestId: string; inspection: CommandInspection | null }
   | { type: "history-deleted"; requestId: string; result: DeleteHistoryResult }
   | { type: "change-undone"; requestId: string; result: UndoChangeResult; changes?: Change[] };

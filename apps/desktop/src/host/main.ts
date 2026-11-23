@@ -24,7 +24,7 @@ import {
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus, journalTransmission } from "./journal-view";
+import { canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalApiUsage, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput } from "./cli-fixture-input";
 import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
@@ -867,9 +867,10 @@ function cliContinuationView(api: Task, cli: Task): Task {
   const source = api.cliContinuation;
   if (!source) return api;
   const transmission = cli.transmission.length ? cli.transmission : api.transmission;
+  const apiUsage = cli.apiUsage ?? api.apiUsage;
   if (!cli.nativeSession) {
     const waiting = cli.status === "starting" || cli.status === "running" || cli.status === "stopping";
-    return { ...api, status: waiting || cli.status === "unknown" ? cli.status : api.status, transmission,
+    return { ...api, status: waiting || cli.status === "unknown" ? cli.status : api.status, transmission, apiUsage,
       canResume: false, canCheckRecovery: false,
       cliContinuation: { ...source, stage: waiting ? "checking" : "unavailable" } };
   }
@@ -877,7 +878,7 @@ function cliContinuationView(api: Task, cli: Task): Task {
     activeId: cli.plan?.activeId ? `cli:${cli.plan.activeId}` : null,
     items: [...api.plan.items, ...(cli.plan?.items ?? []).map((row) => ({ ...row, id: `cli:${row.id}` }))],
   } : cli.plan;
-  return { ...cli, title: api.title, plan, effort: api.effort, transmission, checks: [...api.checks, ...cli.checks],
+  return { ...cli, title: api.title, plan, effort: api.effort, transmission, apiUsage, checks: [...api.checks, ...cli.checks],
     changes: [...api.changes, ...cli.changes.map((change) => ({ ...change, id: `codex:${change.id}` }))],
     entries: [...api.entries, ...cli.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !api.plan))],
     canResume: false, cliContinuation: { ...source, stage: "started" } };
@@ -942,7 +943,7 @@ function continuationView(source: Task, api: Task): Task {
   } : api.plan ?? source.plan;
   const apiEntries = api.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !source.plan));
   const entries = [...source.entries, ...apiEntries];
-  return { ...api, title: source.title, entries, plan, changes: [
+  return { ...api, title: source.title, entries, plan, nativeRuns: source.nativeRuns, changes: [
     ...source.changes.map((change) => ({ ...change, id: `codex:${change.id}` })), ...api.changes,
   ], continuation: { ...continuation, stage: "started" } };
 }
@@ -956,7 +957,7 @@ function checkpointNativeTurn(task: Task, force = false) {
   const record = pendingNativeHistory;
   const turn = task.nativeSession?.turnId;
   if (!record || !task.id || !turn || turn === record.previousTurn) return;
-  const plan = JSON.stringify([task.plan, task.changes]);
+  const plan = JSON.stringify([task.plan, task.changes, task.nativeRuns]);
   if (!force && turn === record.checkpointedTurn && plan === record.checkpointedPlan) return;
   try {
     savePendingNativeHistory(record, task, true);
@@ -1190,7 +1191,7 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
   if (saved.id !== id || !matchesHistory(saved, record.scope, record.storage)) return null;
   const key = codeConnection()?.key;
   const entries = journalEntries(saved, key);
-  const transmission = journalTransmission(saved, key);
+  const { transmission, apiUsage } = journalApiUsage(saved, key);
   const actual = transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
   const status = journalStatus(saved);
   const task: Task = {
@@ -1199,7 +1200,7 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
     execution: tomverseApiExecution,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
     quota: journalQuota(saved),
-    transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),
+    transmission, apiUsage, readOnly: saved.readOnly, references: journalReferences(saved, key),
     canResume: record.storage === record.scope.home && canResumeJournal(saved),
     canResumeAfterQuota: record.storage === record.scope.home && canResumeQuotaJournal(saved),
     pendingFollowUp: journalPendingFollowUp(saved, key),

@@ -1,28 +1,30 @@
 import type { Language } from "../../../../lib/language";
 import { desktopEvidenceCopy } from "../../../../locales/desktopEvidence";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
-import type { Transmission } from "../contract";
+import { desktopCodeQuotaCopy } from "../../../../locales/desktopCodeQuota";
+import { desktopCodeUsageCopy } from "../../../../locales/desktopCodeUsage";
+import { desktopTaskListCopy } from "../../../../locales/desktopTaskList";
+import { providerClis } from "../code-execution";
+import type { CodeApiUsage, CodeNativeRunEvidence, Task, Transmission } from "../contract";
 import { formatEvidence } from "./evidence-copy";
 
-export function TransmissionPanel({ records, language }: { records: Transmission[]; language: Language }) {
+export function TransmissionPanel({ records, usage, taskId, language }: {
+  records: Transmission[]; usage: CodeApiUsage; taskId: Task["id"]; language: Language;
+}) {
   const copy = desktopEvidenceCopy[language];
+  const ids = desktopTaskListCopy(language);
+  const quota = desktopCodeQuotaCopy[language];
   const shell = desktopShellCopy[language];
   const states: Record<string, string> = {
     intent: copy.intent, headers: copy.headers, complete: copy.complete, interrupted: copy.interrupted, failed: shell.failed,
   };
   const efforts = { default: shell.defaultEffort, low: shell.lowEffort, high: shell.highEffort };
   const labelEffort = (effort: keyof typeof efforts) => language === "en" ? effort : efforts[effort];
-  let settled = 0;
-  let held = 0;
-  let unknown = 0;
-  for (const { receipt } of records) {
-    if (receipt.status === "held") held += receipt.credits;
-    else if (receipt.status === "unknown") unknown++;
-    else settled += receipt.credits;
-  }
-  return <details><summary>{formatEvidence(copy.apiRequests, language, { count: records.length })}</summary>
+  return <details><summary>{formatEvidence(copy.apiRequests, language, { count: usage.requestCount })}</summary>
     <p>{copy.viaApi}</p>
-    <p>{formatEvidence(copy.creditSummary, language, { settled, held, unknown })}</p>
+    <p>{taskId && <>{ids.task} <code>{taskId}</code> · </>}{ids.segment} <code>{records[0]?.segmentId}</code></p>
+    <p>{formatEvidence(copy.creditSummary, language, usage)}</p>
+    {usage.requestCount > records.length && <p>{formatEvidence(desktopCodeUsageCopy(language).recentRequests, language, { count: records.length })}</p>}
     <ul>{records.map((record) => <li key={record.seq}>
       {formatEvidence(copy.request, language, { count: record.seq })} · {record.purpose === "compact" ? copy.compact : copy.codeTurn}
       {` · ${Object.hasOwn(states, record.state) ? states[record.state] : record.state}`}
@@ -32,9 +34,11 @@ export function TransmissionPanel({ records, language }: { records: Transmission
       {record.contents?.effort && ` · ${formatEvidence(copy.sentEffort, language, { effort: labelEffort(record.contents.effort) })}`}
       {record.appliedEffort && ` · ${formatEvidence(copy.appliedEffort, language, { effort: labelEffort(record.appliedEffort) })}`}
       {record.httpStatus !== undefined && ` · HTTP ${record.httpStatus}`}
+      {record.requestId && <> · <code>{record.requestId}</code></>}
       {record.receipt.status === "unknown" ? ` · ${copy.receiptUnconfirmed}`
         : ` · ${copy[record.receipt.status]} (${formatEvidence(copy.credits, language, { credits: record.receipt.credits })})`}
       {record.receiptNotFound && ` · ${copy.receiptNotFound}`}
+      {record.quota && <p>{quota[record.quota.reason]}</p>}
       {record.contents && <ul>
         <li>{formatEvidence(copy.payload, language, { messages: record.contents.messageCount, results: record.contents.toolResultCount })}</li>
         {record.contents.commandOutput && <li>{formatEvidence(copy.outputs, language, { count: record.contents.commandOutput.results })}
@@ -46,6 +50,31 @@ export function TransmissionPanel({ records, language }: { records: Transmission
           {file.truncated && ` · ${copy.truncated}`}</li>)}
         {record.contents.moreFileReads > 0 && <li>{formatEvidence(copy.moreFileReads, language, { count: record.contents.moreFileReads })}</li>}
       </ul>}
+    </li>)}</ul>
+  </details>;
+}
+
+export function NativeUsagePanel({ runs, taskId, segmentId, language }: {
+  runs: CodeNativeRunEvidence[]; taskId: Task["id"]; segmentId: string; language: Language;
+}) {
+  const copy = desktopCodeUsageCopy(language);
+  const ids = desktopTaskListCopy(language);
+  const quotaCopy = desktopCodeQuotaCopy[language];
+  const cli = providerClis[runs[0]?.session.provider ?? "openai"];
+  return <details>
+    <summary>{copy.providerUsage} · {cli}</summary>
+    <p>{taskId && <>{ids.task} <code>{taskId}</code> · </>}{ids.segment} <code>{segmentId}</code></p>
+    <p>{copy.billingUnknown} · {quotaCopy.overageUnknown}</p>
+    <ul>{runs.map(({ session, usage, quota }) => <li key={session.turnId}>
+      {session.model} · <code>{session.threadId} / {session.turnId}</code>
+      {session.reportedModel && session.reportedModel.model !== session.model && ` · ${ids.actualModel} ${session.reportedModel.model}`}
+      <p>{usage?.source === "codex_thread" ? formatEvidence(copy.threadTokens, language, { total: usage.totalTokens })
+        : usage?.source === "claude_turn" ? <>
+          {formatEvidence(copy.turnTokens, language, { input: usage.inputTokens, output: usage.outputTokens })}
+          {usage.cacheReadTokens !== undefined && ` · ${formatEvidence(copy.cacheRead, language, { tokens: usage.cacheReadTokens })}`}
+          {usage.cacheWriteTokens !== undefined && ` · ${formatEvidence(copy.cacheWrite, language, { tokens: usage.cacheWriteTokens })}`}
+        </> : copy.usageUnknown}</p>
+      {quota && <p>{quotaCopy[quota.reason]}</p>}
     </li>)}</ul>
   </details>;
 }

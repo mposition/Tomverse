@@ -283,6 +283,9 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     const readModels = continued.plan?.items[0]?.evidence.map(({ assignment }) =>
       assignment && "threadId" in assignment ? assignment.reportedModel : undefined);
     assert.deepEqual(readModels, Array(2).fill({ model: saved.nativeSession.model, source: "claude_assistant" }));
+    assert.equal(continued.nativeRuns?.at(-1)?.usage?.source, "claude_turn");
+    await restored.getByText("Provider usage · Claude Code", { exact: true }).click();
+    await expect(restored.getByText(/Reported turn usage · \d+ input · \d+ output tokens/).last()).toBeVisible();
     assert.deepEqual(continued.plan?.items.map(({ id, complete, evidenceStart, evidence }) => ({ id, complete, evidenceStart,
       reads: evidence.map(({ state }) => state) })), [{ id: "claude-1", complete: true, evidenceStart: 1, reads: ["succeeded", "succeeded"] }]);
     await expect(restored.getByText(scenario.savedInstruction, { exact: true })).toHaveCount(1);

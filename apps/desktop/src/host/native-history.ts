@@ -2,7 +2,8 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { same, sha256, writeFileAtomic, type SessionState } from "../../../tomverse-cli/src/runtime.js";
-import { codeNativeReportedModel, sessionId, startInput, type Task } from "../contract";
+import { codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, MAX_CODE_NATIVE_RUNS, sessionId, startInput,
+  type CodeNativeRunEvidence, type CodeNativeUsage, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution } from "../code-execution";
 import { codeCliContinuation, codeContinuation, type CodeCliContinuation, type CodeContinuation } from "../code-fallback";
 import type { CliFixtureInput } from "./cli-fixture-input";
@@ -10,8 +11,6 @@ import { desktopCodeNotice } from "./desktop-notice";
 
 const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 type Provider = "openai" | "anthropic";
-const assignment = z.object({ threadId: nativeId, turnId: nativeId, model: nativeId, provider: z.literal("anthropic").optional(),
-  reportedModel: codeNativeReportedModel.optional() });
 const plan = z.object({ activeId: z.null(), items: z.array(z.object({
   id: nativeId, segmentId: nativeId.optional(), title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
@@ -32,17 +31,15 @@ const checkpoint = z.object({
   version: z.literal(1), id: sessionId, root: z.string().max(4096), title: z.string().max(80), mode: z.enum(["ask", "plan", "agent"]),
   status: z.enum(["completed", "stopped", "failed", "unknown", "blocked"]), entries: z.array(entry).max(80),
   plan: plan.optional(), nativeSession: assignment.optional(), effort: startInput.shape.effort.optional(),
-  quota: z.discriminatedUnion("source", [
-    z.object({ source: z.literal("codex"), reason: z.literal("usageLimitExceeded"), threadId: nativeId, turnId: nativeId }),
-    z.object({ source: z.literal("claude_code"), reason: z.literal("credits_required"), threadId: z.uuid(), turnId: z.uuid(), eventId: z.uuid() }),
-  ]).optional(),
+  nativeRuns: z.array(codeNativeRunEvidence).max(MAX_CODE_NATIVE_RUNS).optional(), quota: codeNativeQuota.optional(),
   continuation: codeContinuation.optional(),
   apiSource: codeCliContinuation.optional(),
   changes: z.array(z.object({ id: nativeId, path: z.string().min(1).max(2048), kind: z.enum(["create", "update", "delete"]),
     current: z.enum(["applied", "writing", "failed", "undone", "not_attempted"]) })).max(1200).optional(),
-}).refine(({ provider, mode, nativeSession, plan, status, quota, continuation, apiSource, changes }) => {
+}).refine(({ provider, mode, nativeSession, nativeRuns, plan, status, quota, continuation, apiSource, changes }) => {
+  const session = nativeSession ?? nativeRuns?.at(-1)?.session;
   const matches = (item: z.infer<typeof assignment>) =>
-    item.threadId === nativeSession?.threadId && item.model === nativeSession.model && (item.provider ?? "openai") === provider &&
+    item.threadId === session?.threadId && item.model === session.model && (item.provider ?? "openai") === provider &&
     (!item.reportedModel || item.reportedModel.source === (provider === "openai" ? "codex_reroute" : "claude_assistant"));
   if (nativeSession && (!matches(nativeSession) || (provider === "anthropic" && !z.uuid().safeParse(nativeSession.threadId).success))) return false;
   if ((status === "blocked") !== !!quota || (quota && (provider !== (quota.source === "codex" ? "openai" : "anthropic") ||
@@ -51,6 +48,11 @@ const checkpoint = z.object({
   if (continuation && (!quota || plan?.items.some((item) => item.evidence.some((record) => record.state === "unconfirmed")))) return false;
   if (apiSource && (continuation || apiSource.provider !== provider ||
       (nativeSession && nativeSession.model !== apiSource.model))) return false;
+  if (nativeRuns && (new Set(nativeRuns.map(({ session }) => session.turnId)).size !== nativeRuns.length ||
+      !nativeRuns.every(({ session, usage, quota }) => matches(session) &&
+        (!usage || usage.source === (provider === "openai" ? "codex_thread" : "claude_turn")) &&
+        (!quota || quota.source === (provider === "openai" ? "codex" : "claude_code") &&
+          quota.threadId === session.threadId && quota.turnId === session.turnId)))) return false;
   if ((mode === "agent" && provider !== "openai") || (mode !== "agent" && changes?.length)) return false;
   return !plan || plan.items.every((row) =>
     (!row.segmentId || !nativeSession || row.segmentId === (apiSource?.segmentId ?? nativeSession.threadId)) &&
@@ -109,6 +111,7 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
       ...(starting && !row.complete && !row.cancelled ? { completionUnverified: true } : {}),
     })) },
     nativeSession: task.nativeSession,
+    nativeRuns: task.nativeRuns,
     effort: task.effort,
     quota: starting ? undefined : task.quota,
     continuation,
@@ -159,6 +162,18 @@ export function canResumeNativeQuota(task: Task) {
     task.changes.every(({ current }) => current === "applied");
 }
 
+export function recordNativeRun(task: Task, usage?: CodeNativeUsage) {
+  const session = task.nativeSession;
+  if (!session) return;
+  const runs = task.nativeRuns ?? [];
+  const last = runs.at(-1);
+  const previous = last?.session.turnId === session.turnId ? last : undefined;
+  const earlier = previous ? runs.slice(0, -1) : runs;
+  const quota = task.quota && task.quota.source !== "tomverse_api" && task.quota.turnId === session.turnId ? task.quota : previous?.quota;
+  const record: CodeNativeRunEvidence = { session, usage: usage ?? previous?.usage, quota };
+  task.nativeRuns = [...earlier.slice(1 - MAX_CODE_NATIVE_RUNS), record];
+}
+
 export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
   const entries: Task["entries"] = [...saved.entries];
   if (saved.status === "unknown") entries.push(desktopCodeNotice("runUnknown"));
@@ -166,12 +181,13 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
   const task: Task = {
     id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan: saved.plan,
     readOnly: saved.mode !== "agent", savedLocally: true, execution: saved.provider === "anthropic" ? claudeFixtureExecution : codexFixtureExecution, quota: saved.quota,
-    nativeSession: saved.nativeSession, effort: saved.effort,
+    nativeSession: saved.nativeSession, nativeRuns: saved.nativeRuns, effort: saved.effort,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },
     model: saved.nativeSession?.model, canResume: saved.mode !== "agent" && saved.status === "stopped" && !!saved.nativeSession,
     canCheckRecovery: saved.status === "unknown" && !!saved.nativeSession,
     changes: saved.changes ?? [], checks: [], transmission: [],
   };
+  recordNativeRun(task);
   task.canResumeAfterQuota = canResumeNativeQuota(task);
   return task;
 }

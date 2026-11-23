@@ -65,11 +65,10 @@ export type Model = { id: string; name: string; provider: string; efforts: Array
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 export type Entry = { role: "user" | "assistant"; text: string } | { role: "plan" } | CodeEventEntry;
-export type CodeNativeAssignment = z.infer<typeof nativeTurn> & {
-  model: string;
-  provider?: "anthropic";
-  reportedModel?: z.infer<typeof codeNativeReportedModel>;
-};
+export const codeNativeAssignment = nativeTurn.extend({
+  model: nativeId, provider: z.literal("anthropic").optional(), reportedModel: codeNativeReportedModel.optional(),
+});
+export type CodeNativeAssignment = z.infer<typeof codeNativeAssignment>;
 export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
   items: Array<Omit<TaskPlan["items"][number], "evidence"> & {
     segmentId?: string;
@@ -93,10 +92,27 @@ export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavaila
 export type CodeNativeRecoverySummary = { turn: "running" | "completed" | "stopped" | "failed" | "unconfirmed"; passed: number; failed: number; unconfirmed: number };
 export type RecoveryResult = { status: "checked"; notes: string[]; native?: CodeNativeRecoverySummary } | { status: "locked" | "unavailable" };
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
+export const codeNativeQuota = z.discriminatedUnion("source", [
+  nativeTurn.extend({ source: z.literal("codex"), reason: z.literal("usageLimitExceeded") }),
+  nativeTurn.extend({ source: z.literal("claude_code"), reason: z.literal("credits_required"), threadId: z.uuid(), turnId: z.uuid(), eventId: z.uuid() }),
+]);
 export type CodeQuotaEvidence =
   | { source: "tomverse_api"; reason: ApiQuotaReason; requestId: string; resetAt?: string }
-  | { source: "codex"; reason: "usageLimitExceeded"; threadId: string; turnId: string }
-  | { source: "claude_code"; reason: "credits_required"; threadId: string; turnId: string; eventId: string };
+  | z.infer<typeof codeNativeQuota>;
+const tokenCount = z.int().nonnegative();
+export const codeNativeUsage = z.discriminatedUnion("source", [
+  z.object({ source: z.literal("codex_thread"), totalTokens: tokenCount }),
+  z.object({ source: z.literal("claude_turn"), inputTokens: tokenCount, outputTokens: tokenCount,
+    cacheReadTokens: tokenCount.optional(), cacheWriteTokens: tokenCount.optional() }),
+]);
+export type CodeNativeUsage = z.infer<typeof codeNativeUsage>;
+export const codeNativeRunEvidence = z.object({
+  session: codeNativeAssignment,
+  usage: codeNativeUsage.optional(),
+  quota: codeNativeQuota.optional(),
+});
+export type CodeNativeRunEvidence = z.infer<typeof codeNativeRunEvidence>;
+export const MAX_CODE_NATIVE_RUNS = 64;
 export type CommandInspection = {
   command?: { file: string; args: string[]; cwd: string; envNames: string[]; timeoutMs: number; mode: "argv" | "shell" };
   stdout: string;
@@ -108,6 +124,7 @@ export type CommandInspection = {
   stderrOmitted: number;
 };
 export type Transmission = {
+  segmentId: string; requestId?: string; quota?: Extract<CodeQuotaEvidence, { source: "tomverse_api" }>;
   seq: number; purpose: string; state: string; model?: string; httpStatus?: number; appliedEffort?: StartInput["effort"];
   catalogProvider?: string;
   receipt: { status: "held" | "settled" | "released"; credits: number } | { status: "unknown" };
@@ -118,6 +135,7 @@ export type Transmission = {
     listedPathCount?: number; truncatedListingCount?: number;
     fileReads: Array<{ path: string; truncated: boolean }>; moreFileReads: number };
 };
+export type CodeApiUsage = { requestCount: number; settled: number; held: number; unknown: number };
 export type Task = {
   id: string | null;
   root: string;
@@ -131,12 +149,14 @@ export type Task = {
   model?: string;
   execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution;
   nativeSession?: CodeNativeAssignment;
+  nativeRuns?: CodeNativeRunEvidence[];
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
   cliContinuation?: CodeCliContinuation & { sourceModel?: string; stage: "checking" | "unavailable" | "started" };
   quota?: CodeQuotaEvidence;
   changes: Change[];
   checks: Verification[];
   transmission: Transmission[];
+  apiUsage?: CodeApiUsage;
   canCheckRecovery?: boolean;
   canResume?: boolean;
   canResumeAfterQuota?: boolean;

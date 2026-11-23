@@ -271,6 +271,7 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .code-continuation p { margin: 6px 0 0; }
 .code-continuation-details { margin-block: 24px 8px; color: var(--muted); font-size: 12px; }
 .code-continuation-details > summary { width: fit-content; color: var(--focus); }
+.code-continuation-details code, .evidence code { overflow-wrap: anywhere; }
 .account-web-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .offline-notice { margin: 0; padding: 8px 16px; color: var(--muted); background: var(--raised); font-size: 12px; }
 .approval { height: 100dvh; display: flex; flex-direction: column; gap: 12px; padding: 20px; }

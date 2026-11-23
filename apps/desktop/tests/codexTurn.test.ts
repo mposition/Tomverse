@@ -48,6 +48,9 @@ test("Codex plans keep native model binding and require current-turn read eviden
   const command = { type: "commandExecution", id: "read-1", cwd: root, command: "cat marker.txt", commandActions: [{ type: "read" }] };
   const child = fixture((send) => {
     send(plan([[inspect, "inProgress"], [review, "pending"]]));
+    for (const [turn, totalTokens] of [[turnId, 21], ["stale-turn", 99], [turnId, 42], [turnId, 21], [turnId, -1]]) {
+      send({ method: "thread/tokenUsage/updated", params: { threadId, turnId: turn, tokenUsage: { total: { totalTokens } } } });
+    }
     send(item("item/completed", { ...command, status: "completed", exitCode: 0 }));
     send(item("item/started", { ...command, status: "inProgress" }));
     send(item("item/completed", { ...command, status: "completed", exitCode: 0 }, { ...target, turnId: "older-turn" }));
@@ -73,6 +76,7 @@ test("Codex plans keep native model binding and require current-turn read eviden
   assert.deepEqual(result.rows[1]?.evidence, [{ id: "read-1", result: "succeeded", model: { ...target, model } }]);
   assert.equal(result.rows[0]?.assignment, undefined);
   assert.equal(result.threadEffort, "medium");
+  assert.deepEqual(result.usage, { source: "codex_thread", totalTokens: 42 });
   assert.equal(result.requestedEffort, "high");
   assert.deepEqual(result.messages, [{ role: "assistant", text: "Public plan summary" }]);
   assert.ok(!JSON.stringify(observations).includes("Internal fixture text"));

@@ -3,7 +3,7 @@ import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
-import type { CodeNativeAssignment } from "../contract";
+import type { CodeNativeAssignment, CodeNativeUsage } from "../contract";
 import { initializeCodex, readCliFrames, verifyCodexLoopbackDestination, type Frame } from "./cli-protocol";
 
 export const codexFixtureProvider = "tomverse_fixture";
@@ -43,6 +43,7 @@ const commandItem = z.object({
 const publicMessage = z.object({ text: z.string() });
 const publicDelta = binding.extend({ itemId: id, delta: z.string().min(1) });
 const rerouted = binding.extend({ fromModel: modelId, toModel: modelId });
+const tokenUsage = binding.extend({ tokenUsage: z.object({ total: z.object({ totalTokens: z.int().nonnegative() }) }) });
 const steerReceipt = z.object({ turnId: id });
 const followUpInput = z.object({ clientId: z.uuid(), text: z.string().trim().min(1).max(24_000) });
 const deliveredInput = z.object({ content: z.tuple([z.object({ type: z.literal("text"), text: z.string() })]) });
@@ -70,6 +71,7 @@ export type CodexTurnObservation = {
   session: Assignment;
   threadEffort?: string;
   requestedEffort?: "low" | "high";
+  usage?: Extract<CodeNativeUsage, { source: "codex_thread" }>;
   hasUnconfirmedCommand?: true;
   usageLimitExceeded?: true;
   rows: CodexPlanRow[];
@@ -204,6 +206,7 @@ export async function observeCodexFixtureTurn(
   if (previous?.turnId === started.turn.id) throw new Error("Codex did not open a new turn in the saved thread.");
   const session = { model: thread.model, threadId: thread.thread.id, turnId: started.turn.id };
   let reportedModel: Assignment["reportedModel"];
+  let usage: CodexTurnObservation["usage"];
   let status: CodexTurnObservation["status"] = "running";
   let hasUnconfirmedCommand: true | undefined;
   let usageLimitExceeded = false;
@@ -221,7 +224,7 @@ export async function observeCodexFixtureTurn(
   const matchesTurn = (value: z.infer<typeof binding>) => value.threadId === session.threadId && value.turnId === session.turnId;
   const assignment = (): Assignment => reportedModel ? { ...session, reportedModel } : session;
   const observation = (): CodexTurnObservation => ({
-    status, session: assignment(), threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, hasUnconfirmedCommand,
+    status, session: assignment(), threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, hasUnconfirmedCommand, usage,
     usageLimitExceeded: usageLimitExceeded && !hasUnconfirmedCommand ? true : undefined,
     messages: [...messages],
     streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? answerText(preview.text) : undefined,
@@ -350,6 +353,12 @@ export async function observeCodexFixtureTurn(
           if (row.phase !== "completed") row.phase = "cancelled";
           rows.push(row);
         }
+      } else if (frame.method === "thread/tokenUsage/updated") {
+        const parsed = tokenUsage.safeParse(frame.params);
+        if (!parsed.success || !matchesTurn(parsed.data)) continue;
+        const { totalTokens } = parsed.data.tokenUsage.total;
+        if (usage && totalTokens <= usage.totalTokens) continue;
+        usage = { source: "codex_thread", totalTokens };
       } else if (frame.method === "model/rerouted") {
         const parsed = rerouted.safeParse(frame.params);
         if (!parsed.success || !matchesTurn(parsed.data) || parsed.data.fromModel !== (reportedModel?.model ?? session.model) ||

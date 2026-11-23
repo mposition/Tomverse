@@ -91,6 +91,17 @@ test("Claude Code cannot acknowledge an excluded tool as successful", async (con
   await assert.rejects(observeClaudeFixtureTurn(child, input, () => undefined), /unsupported tool as successful/);
 });
 
+test("Claude usage is accepted from the matching turn result without importing cumulative cost", async (context) => {
+  const usage = { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 3, cache_creation_input_tokens: null };
+  for (const [resultTurn, expected] of [[turnId, { source: "claude_turn", inputTokens: 10, outputTokens: 20,
+    cacheReadTokens: 3, cacheWriteTokens: undefined }], [sessionId, undefined]] as const) {
+    const { child, ...input } = await fixture(context, [{ ...completed, user_message_uuid: resultTurn, total_cost_usd: 17, usage }]);
+    const result = await observeClaudeFixtureTurn(child, input, () => undefined);
+    assert.deepEqual(result.usage, expected);
+    assert.doesNotMatch(JSON.stringify(result), /total_cost_usd/);
+  }
+});
+
 test("Claude Code records the documented subscription refusal for the matching terminal turn", async (context) => {
   const { child, ...input } = await fixture(context, [
     call("create", "TaskCreate", { subject: "Keep the existing plan" }),

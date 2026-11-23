@@ -4,7 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
+import { MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeNativeUsage, type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
 import { initializeClaude, readCliFrames, type Frame } from "./cli-protocol";
 import { bindClaudeRead, claudeReadInput, claudeReadReceipt } from "./claude-read";
 import type { ProjectRoot } from "./project-root";
@@ -37,6 +37,8 @@ const replay = z.object({ isReplay: z.literal(true), message: z.object({ role: z
 const interruptReceipt = z.object({ request_id: id, subtype: z.literal("success"),
   response: z.object({ still_queued: z.array(id).length(0), cancelled: z.array(id).max(16).optional() }) });
 const resultFrame = z.object({ subtype: z.string(), is_error: z.boolean(), terminal_reason: z.string().optional() });
+const resultUsage = z.object({ input_tokens: z.int().nonnegative(), output_tokens: z.int().nonnegative(),
+  cache_read_input_tokens: z.int().nonnegative().nullish(), cache_creation_input_tokens: z.int().nonnegative().nullish() });
 const subscriptionLimit = z.object({
   uuid: z.uuid(), rate_limit_info: z.object({ status: z.literal("rejected"), errorCode: z.literal("credits_required") }),
 });
@@ -65,7 +67,7 @@ type Proposal =
 type ClaudeQuota = Extract<CodeQuotaEvidence, { source: "claude_code" }>;
 export type ClaudeTurnObservation = { status: "running" | "completed" | "failed" | "interrupted" | "blocked"; session: CodeNativeAssignment;
   plan?: CodeTaskPlan; messages: Array<{ role: "user" | "assistant"; text: string }>; streamingAnswer?: string;
-  pendingFollowUp?: string; unconfirmed?: true; quota?: ClaudeQuota };
+  pendingFollowUp?: string; unconfirmed?: true; quota?: ClaudeQuota; usage?: Extract<CodeNativeUsage, { source: "claude_turn" }> };
 type QueueFollowUp = (id: string, text: string) => Promise<boolean>;
 type FollowUp = z.infer<typeof instruction> & {
   queued: boolean; started: boolean; received: boolean; resolve: (confirmed: boolean) => void;
@@ -93,6 +95,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let status: ClaudeTurnObservation["status"] = "running";
   let quota: ClaudeQuota | undefined;
+  let usage: ClaudeTurnObservation["usage"];
   let initialized = false;
   let nextTurn = false;
   let followUpSupported = false;
@@ -117,7 +120,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     return active.length === 1 ? active[0] : undefined;
   };
   const snapshot = (): ClaudeTurnObservation => ({
-    status, session, messages: [...messages], quota: status === "blocked" ? quota : undefined,
+    status, session, messages: [...messages], quota: status === "blocked" ? quota : undefined, usage,
     pendingFollowUp: followUp?.queued ? displayText(followUp.text) : undefined,
     streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? displayText(preview.text) : undefined,
     unconfirmed: status !== "running" && (pending.size > 0 || followUp) ? true : undefined,
@@ -148,6 +151,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     const delivered = followUp;
     followUp = undefined;
     quota = undefined;
+    usage = undefined;
     session = { ...session, turnId: delivered.id, reportedModel: undefined };
     for (const row of rows.values()) {
       if (row.phase !== "in_progress") continue;
@@ -373,6 +377,14 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
           status = "blocked";
         } else {
           status = result.subtype === "success" && !result.is_error && result.terminal_reason === "completed" ? "completed" : "failed";
+        }
+        if (status === "completed" && frame.user_message_uuid === session.turnId) {
+          const counters = resultUsage.safeParse(frame.usage);
+          if (counters.success) {
+            const { input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens } = counters.data;
+            usage = { source: "claude_turn", inputTokens: input_tokens, outputTokens: output_tokens,
+              cacheReadTokens: cache_read_input_tokens ?? undefined, cacheWriteTokens: cache_creation_input_tokens ?? undefined };
+          }
         }
         preview = undefined;
         if (status === "completed" && followUp && !input.signal.aborted && !pending.size && !nextTurn) {

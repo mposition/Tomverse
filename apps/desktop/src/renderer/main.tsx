@@ -10,7 +10,7 @@ import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/
 import { desktopChatCopy } from "../../../../locales/desktopChat";
 import { desktopCliAccountCopy } from "../../../../locales/desktopCliAccount";
 import { desktopCodeExecutionCopy } from "../../../../locales/desktopCodeExecution";
-import { desktopCodeContinuationCopy, desktopCodeQuotaCopy } from "../../../../locales/desktopCodeQuota";
+import { desktopCodeContinuationCopy } from "../../../../locales/desktopCodeQuota";
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
 import { desktopFilesCopy } from "../../../../locales/desktopFiles";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
@@ -27,7 +27,7 @@ import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
 import { EventEntry, EventLogExport } from "./EventLog";
 import { BlockedPanel, CodeQuotaPanel } from "./BlockedPanel";
-import { TransmissionPanel } from "./TransmissionPanel";
+import { NativeUsagePanel, TransmissionPanel } from "./TransmissionPanel";
 import { VerificationPanel } from "./VerificationPanel";
 import { TaskList } from "./TaskList";
 import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
@@ -100,6 +100,11 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
   const continued = stage === "started";
   const sourceCli = continuation && providerClis[continuation.source.provider ?? "openai"];
   const destinationCli = reverseContinuation && providerClis[reverseContinuation.provider];
+  const nativeSegment = task.nativeRuns?.[0] && (reverseContinuation?.segmentId ?? task.nativeRuns[0].session.threadId);
+  const providerUsage = nativeSegment && task.nativeRuns && <NativeUsagePanel runs={task.nativeRuns} taskId={task.id} segmentId={nativeSegment} language={language} />;
+  const apiUsage = task.apiUsage && task.transmission.length > 0 &&
+    <TransmissionPanel records={task.transmission} usage={task.apiUsage} taskId={task.id} language={language} />;
+  const hasDiagnostics = task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0;
   return <>
     <ol className="thread" aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => <Fragment key={index}><li className={`entry entry--${entry.role}`}>
@@ -132,22 +137,19 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
     {continued && <details className="code-continuation-details">
       <summary>{continuationCopy.details}</summary>
       {continuation && <>
-        <p>{sourceCli} · {continuation.source.model}</p>
-        <p>{desktopCodeQuotaCopy[language].overageUnknown}</p>
         <p>Tomverse API · {task.model ?? continuation.model}</p>
         <p>{continuationCopy.approvedCap.replace("{credits}", continuation.maximumKeyCreditCap.toLocaleString(language))}</p>
       </>}
-      {reverseContinuation && <>
-        <p>Tomverse API · {reverseContinuation.sourceModel}</p>
-        <p>{destinationCli} · {task.model ?? reverseContinuation.model}</p>
-      </>}
-      {task.transmission.length > 0 && <TransmissionPanel records={task.transmission} language={language} />}
+      {continuation && providerUsage}
+      {apiUsage}
+      {reverseContinuation && providerUsage}
     </details>}
-    {(task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0) && <div className="evidence">
+    {(hasDiagnostics || (!continued && providerUsage)) && <div className="evidence">
       {task.changes.length > 0 && <DiffPanel key={`changes-${task.id}`} changes={task.changes} language={language} />}
       <VerificationPanel key={`commands-${task.id}`} checks={task.checks} language={language} />
-      {!continued && task.transmission.length > 0 && <TransmissionPanel records={task.transmission} language={language} />}
-      {task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport language={language} />}
+      {!continued && providerUsage}
+      {!continued && apiUsage}
+      {hasDiagnostics && task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport language={language} />}
     </div>}
     <footer className="task-status" aria-live="polite">
       <span>{copy[statusLabels[task.status]]}</span>
