@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { zCodePlanFixtureModel } from "../src/host/cli-fixture-input";
 import { launchNativeFixture } from "./launch-native-fixture";
 
 const cases = [
@@ -32,6 +33,24 @@ const cases = [
         message: "Insufficient Balance", expected: "unknown" },
     ],
   },
+  {
+    key: "zcode", name: "ZCode Coding Plan", version: "0.17.1", executable: process.env.TOMVERSE_DESKTOP_ZCODE_TASK_DIR,
+    faults: [
+      { title: "Report a ZCode request rate limit", http: 429, code: "1302",
+        message: "A temporary request rate limit.", expected: "failed" },
+      { title: "Report a ZCode fair usage restriction", http: 429, code: "1313",
+        message: "Request frequency is limited by the Fair Usage Policy.", expected: "failed" },
+      { title: "Report an expired ZCode plan", http: 429, code: "1309",
+        message: "The subscription has expired.", expected: "failed" },
+      { title: "Report a ZCode authentication requirement", http: 401, code: "1005",
+        message: "Two-factor authentication is required.", expected: "failed" },
+      { title: "Pause at the ZCode plan usage limit", http: 429, code: "1308",
+        message: "The usage limit was reached.", expected: "blocked", overage: "Overage unconfirmed" },
+      { title: "Pause when ZCode extra usage is unavailable", http: 429, code: "1316",
+        message: "The usage limit was reached and there is insufficient balance for extra usage.",
+        expected: "blocked", overage: "Extra usage unavailable for this request" },
+    ],
+  },
 ] as const;
 const taskWait = process.platform === "linux" ? 100_000 : 30_000;
 
@@ -41,11 +60,13 @@ for (const vendor of cases) test(`${vendor.name} classifies only confirmed nativ
   const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-quota-qa-")));
   const project = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "An unexpected fallback ran." }) });
+  const codingPlan = vendor.key === "zcode";
   let fault: (typeof cases)[number]["faults"][number] | undefined;
   let modelRequests = 0;
   let app: ElectronApplication | undefined;
   const endpoint = createServer(async (request, response) => {
-    if (request.method !== "POST" || request.url !== "/v1/chat/completions" || !fault) {
+    const route = codingPlan ? "/v1/messages" : "/v1/chat/completions";
+    if (request.method !== "POST" || request.url !== route || !fault) {
       response.writeHead(403).end();
       return;
     }
@@ -54,7 +75,8 @@ for (const vendor of cases) test(`${vendor.name} classifies only confirmed nativ
     await once(request, "end");
     modelRequests++;
     const error = { code: current.code, message: current.message };
-    const body = "flat" in current && current.flat ? error : { error: { ...error, type: current.code } };
+    const body = codingPlan ? { type: "error", error: { ...error, type: "rate_limit_error" } } :
+      "flat" in current && current.flat ? error : { error: { ...error, type: current.code } };
     response.writeHead(current.http, { "content-type": "application/json", "retry-after": "0" });
     response.end(JSON.stringify(body));
   });
@@ -67,7 +89,8 @@ for (const vendor of cases) test(`${vendor.name} classifies only confirmed nativ
     const address = endpoint.address();
     assert.ok(address && typeof address !== "string");
     await writeFile(descriptor, JSON.stringify({ root: project, profile, endpoint: gateway.base, key: TEST_KEY, [vendor.key]: {
-      executable: vendor.executable, version: vendor.version, model: "quota-desktop-fixture",
+      executable: vendor.executable, version: vendor.version, model: codingPlan ? zCodePlanFixtureModel : "quota-desktop-fixture",
+      ...(codingPlan && { codingPlan: true }),
       origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true,
     } }));
     app = await launchNativeFixture(descriptor);
@@ -91,6 +114,9 @@ for (const vendor of cases) test(`${vendor.name} classifies only confirmed nativ
     for (const scenario of vendor.faults) {
       fault = scenario;
       const before = modelRequests;
+      if ((await snapshot()).task?.status === "blocked") {
+        await page.getByRole("button", { name: "New task", exact: true }).click();
+      }
       await mode.selectOption("ask");
       await page.getByRole("checkbox", { name: "Save to local history" }).check();
       await composer.fill(scenario.title);
@@ -104,12 +130,18 @@ for (const vendor of cases) test(`${vendor.name} classifies only confirmed nativ
       assert.equal(task?.continuation, undefined);
       assert.equal(task?.canResumeAfterQuota, false);
       if (scenario.expected === "blocked") {
-        assert.equal(task?.quota?.source, "grok_build");
-        assert.equal(task?.quota?.reason, "grokFreeUsageExhausted");
-        await expect(quota).toContainText("Grok Build reported that its free usage allowance is exhausted.");
+        if (codingPlan) {
+          assert.equal(task?.quota?.source, "zcode");
+          assert.equal(task?.quota.providerCode, scenario.code);
+          await expect(quota).toContainText("ZCode reported that the Coding Plan usage limit was reached.");
+        } else {
+          assert.equal(task?.quota?.source, "grok_build");
+          assert.equal(task?.quota?.reason, "grokFreeUsageExhausted");
+          await expect(quota).toContainText("Grok Build reported that its free usage allowance is exhausted.");
+        }
         await expect(quota).toContainText("Reset time unavailable");
         await expect(quota).toContainText("Remaining allowance unconfirmed");
-        await expect(quota).toContainText("Overage unconfirmed");
+        await expect(quota).toContainText("overage" in scenario ? scenario.overage : "Overage unconfirmed");
       } else {
         assert.equal(task?.quota, undefined);
         await expect(quota).toHaveCount(0);

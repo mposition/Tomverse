@@ -1,29 +1,43 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
+import { z } from "zod";
 import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { same } from "../../../tomverse-cli/src/workspace.js";
-import type { CliFixtureInput } from "./cli-fixture-input";
+import type { ZCodeFixtureInput } from "./cli-fixture-input";
 import { stageZCodeRuntime, zCodeVersion } from "./zcode-runtime";
 
 export const zCodeFixtureProvider = "fixture-local";
-export const zCodeFixtureSelection = (model: string) => ({ providerId: zCodeFixtureProvider, modelId: model,
-  options: { reasoningLevel: "disabled" } });
+export const zCodePlanProvider = "account:zai-individual-coding-plan";
+export const zCodeFixtureSelection = (model: string, codingPlan = false) => ({
+  providerId: codingPlan ? zCodePlanProvider : zCodeFixtureProvider, modelId: model,
+  options: { reasoningLevel: codingPlan ? "high" : "disabled" },
+});
 
-export async function zCodeLaunch(fixture: CliFixtureInput, directory: string, profile: string, resume: boolean, signal: AbortSignal) {
+const builtinConfig = z.looseObject({
+  revision: z.int().positive(),
+  config: z.looseObject({ providerConfigRules: z.looseObject({
+    providerRules: z.array(z.looseObject({ providerId: z.string(), config: z.looseObject({
+      api: z.looseObject({ type: z.string(), baseUrl: z.string() }).optional(),
+    }) })),
+  }) }),
+});
+
+export async function zCodeLaunch(fixture: ZCodeFixtureInput, directory: string, profile: string, resume: boolean, signal: AbortSignal) {
   if (fixture.version !== zCodeVersion) throw new Error("The ZCode task fixture requires the verified CLI version.");
   const personal = join(profile, "provider_config.json");
   const database = join(profile, "session.sqlite");
   const config = { schemaVersion: 1, config: {
-    providerConfigRules: { providerRules: [{ providerId: zCodeFixtureProvider, config: {
+    providerConfigRules: { providerRules: fixture.codingPlan ? [] : [{ providerId: zCodeFixtureProvider, config: {
       group: "standard-personal", access: { type: "api-key", apiKey: "tomverse-loopback-only" },
       api: { type: "openai-chat-completions", baseUrl: fixture.origin + "/v1" }, personalModelIds: [fixture.model],
     } }] },
-    modelConfigRules: { providerModelRules: [{ providerId: zCodeFixtureProvider, modelId: fixture.model,
+    modelConfigRules: { providerModelRules: fixture.codingPlan ? [] : [{ providerId: zCodeFixtureProvider, modelId: fixture.model,
       config: { properties: { inputFormat: { supportsImage: false } } } }], manualProviderModelRules: [] },
-    defaultModelSelection: zCodeFixtureSelection(fixture.model),
+    defaultModelSelection: zCodeFixtureSelection(fixture.model, fixture.codingPlan),
   } };
   if (resume) {
     const file = await lstat(personal);
@@ -37,10 +51,25 @@ export async function zCodeLaunch(fixture: CliFixtureInput, directory: string, p
     }
   } else await writeFile(personal, JSON.stringify(config), { mode: 0o600, flag: "wx" });
   const { executable, entry, config: builtin } = await stageZCodeRuntime(fixture.executable, join(directory, "distribution"), signal);
-  return { executable, args: ["--no-global-search-paths", entry, "app-server", "--stdio"], env: {
+  let builtinPath = builtin;
+  let codingPlanRevision: string | undefined;
+  if (fixture.codingPlan) {
+    const release = builtinConfig.parse(JSON.parse(await readFile(builtin, "utf8")));
+    const plan = release.config.providerConfigRules.providerRules.filter(({ providerId }) => providerId === zCodePlanProvider);
+    const api = plan[0]?.config.api;
+    if (plan.length !== 1 || api?.type !== "anthropic-messages" || api.baseUrl !== "https://api.z.ai/api/anthropic") {
+      throw new Error("ZCode changed its Coding Plan provider configuration.");
+    }
+    api.baseUrl = fixture.origin;
+    // Keep the verified release intact. Only this disposable profile uses the loopback provider.
+    builtinPath = join(directory, "builtin-loopback.json");
+    await writeFile(builtinPath, JSON.stringify(release), { mode: 0o600, flag: "wx" });
+    codingPlanRevision = `zcode-builtin:${release.revision}:${createHash("sha256").update(builtinPath).digest("hex")}`;
+  }
+  return { executable, codingPlanRevision, args: ["--no-global-search-paths", entry, "app-server", "--stdio"], env: {
     ELECTRON_RUN_AS_NODE: "1", ZCODE_RUNTIME_ENV: "production", ZCODE_MODEL_TELEMETRY_ENABLED: "false",
     ZCODE_HOME: profile, ZCODE_DATA_BASE_DIR: profile, ZCODE_SESSION_DB: database, ZCODE_STORAGE_DIR: join(profile, "storage"),
-    ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtin,
+    ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinPath,
     ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personal,
   } };
 }

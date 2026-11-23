@@ -14,7 +14,7 @@ const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 type Provider = NativeFixtureProvider;
 const fixtureExecutions = { openai: codexFixtureExecution, anthropic: claudeFixtureExecution, qwen: qwenFixtureExecution, moonshot: kimiFixtureExecution, mistral: vibeFixtureExecution, deepseek: deepSeekFixtureExecution, zhipu: zCodeFixtureExecution, minimax: miniMaxFixtureExecution, xai: grokFixtureExecution, google: antigravityFixtureExecution };
 const historyPrefixes = { openai: "codex", anthropic: "claude", qwen: "qwen", moonshot: "kimi", mistral: "vibe", deepseek: "deepseek", zhipu: "zcode", minimax: "minimax", xai: "grok", google: "antigravity" };
-const quotaProviders = { codex: "openai", claude_code: "anthropic", grok_build: "xai" } as const;
+const quotaProviders = { codex: "openai", claude_code: "anthropic", grok_build: "xai", zcode: "zhipu" } as const;
 const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optional(), items: z.array(z.object({
   id: nativeId, segmentId: nativeId.optional(), title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
@@ -51,7 +51,7 @@ const checkpoint = z.object({
   if ((status === "blocked") !== !!quota || (quota && (quotaProviders[quota.source] !== provider ||
       quota.threadId !== nativeSession?.threadId ||
       quota.turnId !== nativeSession.turnId))) return false;
-  if (continuation && (!quota || quota.source === "grok_build" ||
+  if (continuation && ((!quota || quota.source !== "codex" && quota.source !== "claude_code") ||
       plan?.items.some((item) => item.evidence.some((record) => record.state === "unconfirmed")))) return false;
   if (apiSource && (continuation || apiSource.provider !== provider ||
       (nativeSession && nativeSession.model !== apiSource.model))) return false;
@@ -72,7 +72,9 @@ const checkpoint = z.object({
 });
 
 export function nativeHistoryHome(apiHistoryHome: string, fixture: CliFixtureInput, provider: Provider) {
-  const scope = sha256(JSON.stringify([apiHistoryHome, fixture.executable, fixture.version, fixture.model, fixture.origin]));
+  const codingPlan = provider === "zhipu" && "codingPlan" in fixture && fixture.codingPlan === true;
+  const scope = sha256(JSON.stringify([apiHistoryHome, fixture.executable, fixture.version, fixture.model, fixture.origin,
+    ...(codingPlan ? ["coding-plan"] : [])]));
   // MiniMax adds long SQLite backup filenames inside the session profile on Windows.
   if (provider === "minimax") return join(dirname(apiHistoryHome), "m-" + Buffer.from(scope, "hex").toString("base64url"));
   return join(dirname(apiHistoryHome), `${historyPrefixes[provider]}-${scope}`);

@@ -10,3 +10,8 @@ export const cliFixtureInput = z.object({
 }).strict().refine((fixture) => !fixture.allowFileEdits || fixture.allowSavedHistory === true);
 
 export type CliFixtureInput = z.infer<typeof cliFixtureInput>;
+
+export const zCodePlanFixtureModel = "GLM-5.3";
+export const zCodeFixtureInput = cliFixtureInput.safeExtend({ codingPlan: z.literal(true).optional() })
+  .refine(({ codingPlan, model, allowFileEdits }) => !codingPlan || model === zCodePlanFixtureModel && !allowFileEdits);
+export type ZCodeFixtureInput = z.infer<typeof zCodeFixtureInput>;

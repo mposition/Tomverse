@@ -89,7 +89,7 @@ type AcpTurnProgress = { session: CodeNativeAssignment; plan?: CodeTaskPlan; ans
   messages: Array<{ role: "user" | "assistant"; text: string }>; pendingFollowUp?: string };
 export type AcpTurn = AcpTurnProgress & (
   { status?: "stopped" | "completed" | "failed" | "unknown"; quota?: never } |
-  { status: "blocked"; quota: Extract<CodeQuotaEvidence, { source: "grok_build" }> }
+  { status: "blocked"; quota: Extract<CodeQuotaEvidence, { source: "grok_build" | "zcode" }> }
 );
 type QueueFollowUp = (text: string) => Promise<boolean>;
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;

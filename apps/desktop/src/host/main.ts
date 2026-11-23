@@ -27,7 +27,7 @@ import {
 } from "../chat-contract";
 import { canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalApiUsage, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
-import { cliFixtureInput } from "./cli-fixture-input";
+import { cliFixtureInput, zCodeFixtureInput } from "./cli-fixture-input";
 import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
   restoredNativeTask, saveApiCliHistory, saveNativeHistory, stagedNativeDirectory } from "./native-history";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
@@ -104,7 +104,7 @@ const fixtureSchema = z.object({
   kimi: cliFixtureInput.optional(),
   vibe: cliFixtureInput.optional(),
   deepseek: cliFixtureInput.optional(),
-  zcode: cliFixtureInput.optional(),
+  zcode: zCodeFixtureInput.optional(),
   minimax: cliFixtureInput.optional(),
   grok: cliFixtureInput.optional(),
   antigravity: cliFixtureInput.optional(),

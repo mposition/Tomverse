@@ -7,7 +7,7 @@ import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import type { TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { patchSchema, readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { zCodeNativeSessionId, type CodeNativeAssignment } from "../contract";
+import { zCodeNativeSessionId, zCodePlanQuotaCode, type CodeNativeAssignment, type CodeQuotaEvidence } from "../contract";
 import type { AcpTurn } from "./acp-turn";
 import { readCliFrames, type Frame } from "./cli-protocol";
 import { hasCredential } from "./journal-view";
@@ -16,7 +16,7 @@ import type { NativePatchTool } from "./native-patches";
 import { completedNativeRow, maxNativePlanItems, nativeAnalysisInstruction, nativePlanPhase, reconcileNativeRows,
   type NativeAnalysis, type NativeRow } from "./native-task-rows";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
-import { startZCodeFixtureProxy, zCodeFixtureProvider, zCodeFixtureSelection } from "./zcode-fixture";
+import { startZCodeFixtureProxy, zCodeFixtureProvider, zCodeFixtureSelection, zCodePlanProvider } from "./zcode-fixture";
 
 const readName = "mcp__desktop__desktop_read_file";
 const patchName = "mcp__desktop__desktop_apply_patch";
@@ -27,10 +27,15 @@ const sequence = z.int().nonnegative();
 const workspaceScope = z.object({ workspacePath: z.string(), workspaceKey: z.string() });
 const snapshotSchema = z.object({ protocol: z.object({ name: z.literal("ZCode Protocol"), version: z.literal(1) }),
   session: z.object({ sessionId: zCodeNativeSessionId, workspace: workspaceScope, mode: z.literal("build"),
-    model: z.object({ providerId: z.literal(zCodeFixtureProvider), modelId: id }) }),
+    model: z.object({ providerId: z.enum([zCodeFixtureProvider, zCodePlanProvider]), modelId: id }) }),
   runtime: z.object({ eventSeq: sequence, pendingRequestIds: z.tuple([]) }) });
 const eventSchema = z.object({ deliveryKind: z.literal("desktop-continuous"), seq: sequence,
-  sessionId: zCodeNativeSessionId, turnId: id.optional(), type: z.string(), payload: z.record(z.string(), z.unknown()) });
+  sessionId: zCodeNativeSessionId, turnId: id.optional(), eventId: z.unknown().optional(), type: z.string(), payload: z.record(z.string(), z.unknown()) });
+const codingPlanFailure = z.object({ error: z.object({ attribution: z.object({
+  source: z.literal("provider"), reason: z.literal("rate_limited"), exceptionKind: z.literal("provider_business"),
+  providerId: z.literal(zCodePlanProvider), providerKind: z.literal("anthropic"), modelId: id,
+  statusCode: z.literal(429), providerErrorCode: zCodePlanQuotaCode, retryable: z.literal(false),
+}) }) });
 const proposalSchema = z.object({ kind: z.literal("tool_call"), toolCallId: id, assistantMessageId: id,
   toolName: z.enum([readName, patchName, todoName]), input: z.unknown() });
 const toolUpdateSchema = z.object({ toolCallId: id, kind: z.enum(["scheduled", "started", "result", "error"]),
@@ -43,13 +48,14 @@ const todoInput = z.object({ todos: z.array(z.object({
 
 type Evidence = NativeRow["evidence"][number];
 type ZCodeStatus = "stopped" | "completed" | "failed";
+type ZCodeQuota = Extract<CodeQuotaEvidence, { source: "zcode" }>;
 type Proposal = z.infer<typeof proposalSchema> & {
   digest: string; state: "proposed" | "scheduled" | "started" | "settled"; outcome?: boolean;
   evidence?: Evidence; analysis?: NativeAnalysis;
 };
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; model: string; origin: string;
   prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal;
-  previous?: { session: CodeNativeAssignment; plan?: AcpTurn["plan"] }; patchTool?: NativePatchTool };
+  previous?: { session: CodeNativeAssignment; plan?: AcpTurn["plan"] }; patchTool?: NativePatchTool; codingPlanRevision?: string };
 
 export async function observeZCodeTurn(
   launch: (proxyOrigin: string) => { stdout: Readable; stdin: Writable },
@@ -65,6 +71,8 @@ export async function observeZCodeTurn(
   const priorCalls = new Set(prior.flatMap(({ evidence }) => evidence.map(({ nativeItemId }) => nativeItemId)));
   let rows = new Map(prior.map((row) => [row.id, row]));
   let activeAnalysis: NativeAnalysis | undefined;
+  const workspace = { workspacePath: input.project.path, workspaceKey: input.project.path };
+  const selection = zCodeFixtureSelection(input.model, !!input.codingPlanRevision);
   let analysis: TaskAnalysis | undefined;
   let acceptedPlan = false;
   let session: CodeNativeAssignment | undefined;
@@ -138,6 +146,13 @@ export async function observeZCodeTurn(
           z.object({ sessionId: session ? z.literal(session.threadId) : zCodeNativeSessionId,
             scope: z.literal("user-execution") }).safeParse(frame.params).success) {
         send({ id: requestId, result: { nativeSearchEnhancementsEnabled: false, memoryEnabled: false } });
+      } else if (frame.method === "interaction/requestProviderRuntimeHeaders" && input.codingPlanRevision &&
+          streaming && !signal.aborted && session && nativeTurn && z.object({
+            sessionId: z.literal(session.threadId), turnId: z.literal(nativeTurn), providerId: z.literal(zCodePlanProvider),
+            workspace: z.object({ workspacePath: z.literal(workspace.workspacePath), workspaceKey: z.literal(workspace.workspaceKey) }),
+            modelSelection: z.object({ providerId: z.literal(zCodePlanProvider), modelId: z.literal(input.model) }),
+          }).safeParse(frame.params).success) {
+        send({ id: requestId, result: { headersApplied: true, requestAuth: { apiKey: "tomverse-loopback-only" } } });
       } else if (frame.method === "interaction/requestPermission") send({ id: requestId, result: { decision: "deny" } });
       else send({ id: requestId, error: { code: -32601, message: "Desktop did not authorize the requested action." } });
     };
@@ -151,9 +166,15 @@ export async function observeZCodeTurn(
         }
       }
     };
-    const workspace = { workspacePath: input.project.path, workspaceKey: input.project.path };
     const tools = [todoName, readName, ...(input.patchTool ? [patchName] : [])];
-    const selection = zCodeFixtureSelection(input.model);
+    if (input.codingPlanRevision) {
+      request(5, "provider/updateAccountConfig", { revision: "tomverse-loopback", basedOnZCodeBuiltinRevision: input.codingPlanRevision,
+        providers: { [zCodePlanProvider]: { access: { type: "zhipu-account", entitled: true } } },
+        states: { [zCodePlanProvider]: { availability: "available", entitled: true, current: true } },
+      });
+      z.object({ receivedRevision: z.literal("tomverse-loopback"), providerCount: z.literal(1),
+        status: z.literal("received") }).parse(await receive(5));
+    }
     request(1, input.previous ? "session/resume" : "session/create", { workspace, toolAllowlist: tools,
       mcpServers: [{ ...mcp.descriptor, protocolVersion: "legacy", isolation: "session", alwaysLoad: true }],
       ...(input.previous ? { sessionId: input.previous.session.threadId } :
@@ -162,7 +183,8 @@ export async function observeZCodeTurn(
     const created = snapshotSchema.parse(await receive(1));
     const threadId = created.session.sessionId;
     if (created.session.workspace.workspacePath !== workspace.workspacePath || created.session.workspace.workspaceKey !== workspace.workspaceKey ||
-        created.session.model.modelId !== input.model || input.previous && input.previous.session.threadId !== threadId) {
+        created.session.model.providerId !== selection.providerId || created.session.model.modelId !== input.model ||
+        input.previous && input.previous.session.threadId !== threadId) {
       throw new Error("ZCode did not confirm the scoped model and workspace.");
     }
     session = { provider: "zhipu", model: input.model, threadId, turnId: assignmentId };
@@ -190,6 +212,7 @@ export async function observeZCodeTurn(
     let sendAccepted = false;
     let stopAccepted = false;
     let terminal: ZCodeStatus | undefined;
+    let quota: ZCodeQuota | undefined;
     while (!terminal || stopSent && !stopAccepted || !sendAccepted) {
       const frame = await next();
       if (frame.method && Object.hasOwn(frame, "id")) {
@@ -221,7 +244,17 @@ export async function observeZCodeTurn(
         }
         const result = event.payload.resultType;
         terminal = result === "cancelled" && stopSent && signal.aborted ? "stopped" :
+          event.type === "turn.completed" && !Object.hasOwn(event.payload, "error") &&
           result === "success" && !signal.aborted && !stopSent ? "completed" : "failed";
+        if (event.type === "turn.failed" && input.codingPlanRevision && !signal.aborted && !stopSent &&
+            ![...effects.values()].some(({ state }) => state === "scheduled")) {
+          const failure = codingPlanFailure.safeParse(event.payload);
+          const eventId = z.uuid().safeParse(event.eventId);
+          if (failure.success && eventId.success && failure.data.error.attribution.modelId === input.model) {
+            quota = { source: "zcode", reason: "zCodePlanUsageExhausted", providerCode: failure.data.error.attribution.providerErrorCode,
+              eventId: eventId.data, threadId, turnId: session.turnId };
+          }
+        }
         if (terminal === "completed" && typeof event.payload.response === "string") answer = event.payload.response.slice(0, 24_000);
         streaming = false;
         continue;
@@ -277,6 +310,7 @@ export async function observeZCodeTurn(
       }
       publish(snapshot());
     }
+    if (quota && !signal.aborted) return { ...snapshot(terminal), status: "blocked" as const, quota };
     return { ...snapshot(terminal), status: terminal };
   } finally {
     if (onCancel) input.signal.removeEventListener("abort", onCancel);

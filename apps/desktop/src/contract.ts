@@ -96,11 +96,15 @@ export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavaila
 export type CodeNativeRecoverySummary = { turn: "running" | "completed" | "stopped" | "failed" | "unconfirmed"; passed: number; failed: number; unconfirmed: number };
 export type RecoveryResult = { status: "checked"; notes: string[]; native?: CodeNativeRecoverySummary } | { status: "locked" | "unavailable" };
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
+export const zCodeExtraUsageUnavailableCode = z.enum(["1316", "1317", "1318", "1319", "1320", "1321"]);
+export const zCodePlanQuotaCode = z.enum(["1308", "1310", ...zCodeExtraUsageUnavailableCode.options]);
 export const codeNativeQuota = z.discriminatedUnion("source", [
   nativeTurn.extend({ source: z.literal("codex"), reason: z.literal("usageLimitExceeded") }),
   nativeTurn.extend({ source: z.literal("claude_code"), reason: z.literal("credits_required"), threadId: z.uuid(), turnId: z.uuid(), eventId: z.uuid() }),
   nativeTurn.extend({ source: z.literal("grok_build"), reason: z.literal("grokFreeUsageExhausted"),
     threadId: z.uuid(), turnId: z.uuid(), promptId: z.uuid() }),
+  nativeTurn.extend({ source: z.literal("zcode"), reason: z.literal("zCodePlanUsageExhausted"),
+    threadId: zCodeNativeSessionId, turnId: z.uuid(), eventId: z.uuid(), providerCode: zCodePlanQuotaCode }),
 ]);
 export type CodeQuotaEvidence =
   | { source: "tomverse_api"; reason: ApiQuotaReason; requestId: string; resetAt?: string }

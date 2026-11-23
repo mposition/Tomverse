@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { killTree } from "../../../tomverse-cli/src/commands.js";
 import { same } from "../../../tomverse-cli/src/workspace.js";
-import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
+import { cliFixtureInput, zCodeFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
 import { isolatedCliEnvironment, stageQwenRelease, unpackCliArchive, vibeProbeSettings } from "./cli-protocol";
 import { antigravityLaunch } from "./antigravity-fixture";
 import { deepSeekLaunch } from "./deepseek-fixture";
@@ -53,12 +53,13 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   publish: Parameters<typeof observeAcpTurn>[2],
   registerFollowUp?: Parameters<typeof observeAcpTurn>[3],
 ) {
-  const fixture = cliFixtureInput.parse(fixtureInput);
+  const zCodeFixture = input.provider === "zhipu" ? zCodeFixtureInput.parse(fixtureInput) : undefined;
+  const fixture = zCodeFixture ?? cliFixtureInput.parse(fixtureInput);
   const agent = input.mode === "agent";
   const kimi = input.provider === "moonshot";
   const vibe = input.provider === "mistral";
   const deepSeek = input.provider === "deepseek";
-  const zcode = input.provider === "zhipu";
+  const zcode = !!zCodeFixture;
   const minimax = input.provider === "minimax";
   const grok = input.provider === "xai";
   const antigravity = input.provider === "google";
@@ -94,14 +95,14 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
     const environment = { ...isolatedCliEnvironment(process.env, directory),
       HTTP_PROXY: fixture.origin, HTTPS_PROXY: fixture.origin, ALL_PROXY: fixture.origin, NO_PROXY: "127.0.0.1", NODE_USE_ENV_PROXY: "1",
     };
-    const { executable, args, env } = zcode ? await zCodeLaunch(fixture, directory, profile, !!input.previous, signal) :
-      antigravity ? await antigravityLaunch(fixture, directory, profile, !!input.previous, signal) :
+    const zCodeRuntime = zCodeFixture ? await zCodeLaunch(zCodeFixture, directory, profile, !!input.previous, signal) : undefined;
+    const { executable, args, env } = zCodeRuntime ?? (antigravity ? await antigravityLaunch(fixture, directory, profile, !!input.previous, signal) :
       grok ? await grokLaunch(fixture, directory, profile, !!input.previous, signal) :
       minimax ? await miniMaxLaunch(fixture, directory, profile, !!input.previous, signal) :
       deepSeek ? await deepSeekLaunch(fixture, directory, profile, !!input.previous, signal) :
       vibe ? await vibeLaunch(fixture, directory, profile, agent, !!input.previous, signal) :
       kimi ? await kimiLaunch(fixture, directory, profile, agent, signal) :
-        await qwenLaunch(fixture, directory, profile, agent, signal);
+        await qwenLaunch(fixture, directory, profile, agent, signal));
     await input.beforeStart?.(signal);
     signal.throwIfAborted();
     assertProjectRoot(input.project);
@@ -120,7 +121,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
     const turn = { ...input,
       protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, configurationDirectory)],
       model: fixture.model, origin: fixture.origin, version: fixture.version, signal };
-    const outcome = input.provider === "zhipu" ? await observeZCodeTurn(launch, turn, publish) :
+    const outcome = input.provider === "zhipu" ? await observeZCodeTurn(launch, { ...turn, codingPlanRevision: zCodeRuntime?.codingPlanRevision }, publish) :
       await observeAcpTurn(launch(), { ...turn, provider: input.provider }, publish, registerFollowUp);
     if (!child || !closed) throw new Error("The CLI fixture did not launch.");
     child.stdout.resume();
