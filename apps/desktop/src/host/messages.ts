@@ -23,8 +23,8 @@ export type WorkerCommand =
   | (RecordedItem & { type: "read-change" })
   | (RecordedItem & { type: "read-command" })
   | (RecordedSession & { type: "check-recovery"; connection: Connection })
-  | { type: "check-codex-recovery"; requestId: string; storage: string; sessionId: string; project: ProjectRoot;
-    fixture: CliFixtureInput; clientVersion: string }
+  | { type: "check-native-recovery"; requestId: string; storage: string; sessionId: string; project: ProjectRoot;
+    provider: "openai" | "anthropic"; fixture: CliFixtureInput; clientVersion: string }
   | { type: "cancel-recovery"; requestId: string }
   | { type: "discard-transient"; sessionId: string }
   | (RecordedSession & { type: "delete-history"; storage: string; protectedRoot: string; directoryIdentity: string })

@@ -1,47 +1,21 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { killTree } from "../../../tomverse-cli/src/commands.js";
-import { same } from "../../../tomverse-cli/src/workspace.js";
 import type { CodeNativeAssignment, CodeTaskPlan, RunStatus } from "../contract";
 import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
+import { assertLocalClaudeDirectory, findClaudeTranscript } from "./claude-transcript";
 import { claudeReadOnlyTools, observeClaudeFixtureTurn, type ClaudeTurnObservation } from "./claude-turn";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
 
 const closingDeadline = Symbol("closing-deadline");
 type SavedContext = { session: CodeNativeAssignment; plan?: CodeTaskPlan };
-
-async function checkDirectory(path: string) {
-  if (!(await lstat(path)).isDirectory() || !same(await realpath(path), path)) throw new Error("The saved Claude Code folder changed.");
-}
-
-async function checkTranscript(profile: string, sessionId: string) {
-  const projects = join(profile, "projects");
-  await checkDirectory(projects);
-  const matches: string[] = [];
-  for (const entry of await readdir(projects, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const directory = join(projects, entry.name);
-    await checkDirectory(directory);
-    const transcript = join(directory, `${sessionId}.jsonl`);
-    const stat = await lstat(transcript).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      return undefined;
-    });
-    if (!stat) continue;
-    if (!stat.isFile() || !stat.size || stat.size > 16 * 1024 * 1024 || !same(await realpath(transcript), transcript)) {
-      throw new Error("The saved Claude Code transcript changed.");
-    }
-    matches.push(transcript);
-  }
-  if (matches.length !== 1) throw new Error("Claude Code did not save a unique conversation for this task.");
-}
 
 export async function runClaudeFixture(fixtureInput: CliFixtureInput,
   input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; signal: AbortSignal; history?: { home: string; previous?: SavedContext } },
@@ -74,13 +48,13 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     if ((history && !fixture.allowSavedHistory) || !retained || retained.startsWith("..") || isAbsolute(retained)) {
       throw new Error("Invalid fixture profile path.");
     }
-    await checkDirectory(dirname(profile));
+    await assertLocalClaudeDirectory(dirname(profile));
     if (!previous) await mkdir(profile, { mode: 0o700 });
-    await checkDirectory(profile);
+    await assertLocalClaudeDirectory(profile);
     const sessionId = previous ? z.uuid().parse(previous.session.threadId) : randomUUID();
     if (previous) {
       if (previous.session.model !== fixture.model || previous.session.provider !== "anthropic") throw new Error("The saved Claude session changed.");
-      await checkTranscript(profile, sessionId);
+      await findClaudeTranscript(profile, sessionId);
     }
     const home = join(directory, "home-env");
     const toolTemp = join(directory, "temp");
@@ -121,7 +95,7 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     const exit = await Promise.race([closed, delay(5_000, closingDeadline, { ref: false })]);
     if (force || result.unconfirmed) return "unknown";
     if (result.status === "interrupted" && (exit === 0 || exit === 1) && signal.aborted) {
-      if (history) await checkTranscript(profile, sessionId);
+      if (history) await findClaudeTranscript(profile, sessionId);
       return "stopped";
     }
     if (exit !== 0) return "unknown";

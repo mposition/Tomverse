@@ -68,6 +68,8 @@ export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
       assignment?: TaskPlanEvidence["assignment"] | CodeNativeAssignment;
       actualModel?: string;
       nativeItemId?: string;
+      nativeCallId?: string;
+      nativeReadBinding?: string;
     }>;
   }>;
 };
@@ -75,7 +77,7 @@ export type Change = { id: string; path: string; kind: string; current: string }
 export type ChangeInspection = { text: string | null; current: string; canUndo: boolean };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
 export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavailable" | "unconfirmed";
-export type CodeNativeRecoverySummary = { turn: "running" | "completed" | "stopped" | "failed"; passed: number; failed: number; unconfirmed: number };
+export type CodeNativeRecoverySummary = { turn: "running" | "completed" | "stopped" | "failed" | "unconfirmed"; passed: number; failed: number; unconfirmed: number };
 export type RecoveryResult = { status: "checked"; notes: string[]; native?: CodeNativeRecoverySummary } | { status: "locked" | "unavailable" };
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
 export type CommandInspection = {

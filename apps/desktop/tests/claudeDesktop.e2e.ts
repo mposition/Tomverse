@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
-import { nativeHistoryHome, readNativeHistory } from "../src/host/native-history";
+import { nativeHistoryHome, nativeSessionDirectory, readNativeHistory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
 import { claudeReadScenario } from "./claude-message-fixture";
 
@@ -17,7 +17,7 @@ const executablePath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CLAUDE_TASK_BINARY;
 
-test("Desktop tracks, steers, stops and resumes a saved Claude Code task", {
+test("Desktop resumes saved Claude Code work and inspects uncertain reads without repeating it", {
   timeout: 135_000,
   skip: binary ? false : "Requires the pinned Claude Code executable and a development fixture",
 }, async () => {
@@ -195,6 +195,49 @@ test("Desktop tracks, steers, stops and resumes a saved Claude Code task", {
       reads: evidence.map(({ state }) => state) })), [{ id: "claude-1", complete: true, evidenceStart: 1, reads: ["succeeded", "succeeded"] }]);
     await expect(restored.getByText(scenario.savedInstruction, { exact: true })).toHaveCount(1);
     assert.equal(scenario.requests, 22);
+
+    await restored.getByRole("checkbox", { name: "Save to local history" }).check();
+    await restored.getByRole("textbox", { name: "Code request", exact: true }).fill(scenario.crashPrompt);
+    await restored.getByRole("button", { name: "Send Code request", exact: true }).click();
+    await expect.poll(() => scenario.requests, { timeout: 30_000 }).toBe(27);
+    const interrupted = (await restoredState()).task;
+    assert.ok(interrupted?.id && interrupted.nativeSession);
+    const interruptedId = interrupted.id;
+    await expect.poll(() => readNativeHistory(store, interruptedId, root, "anthropic")?.plan?.items[0]?.evidence.map(({ state }) => state))
+      .toEqual(["succeeded", "failed"]);
+    await app.evaluate(({ app }) => {
+      const runtime = app.getAppMetrics().find((item) => item.type === "Utility" && (item.name === "Tomverse Code Runtime" || item.serviceName === "Tomverse Code Runtime"));
+      if (!runtime) throw new Error("The fixture Code worker was not found");
+      process.kill(runtime.pid);
+    });
+    await expect.poll(async () => (await restoredState()).task?.status).toBe("unknown");
+    await expect.poll(() => scenario.crashRequestClosed, { timeout: 20_000 }).toBe(true);
+    const unknown = readNativeHistory(store, interruptedId, root, "anthropic");
+    assert.equal(unknown?.status, "unknown");
+    assert.deepEqual(unknown.nativeSession, interrupted.nativeSession);
+    const reads = unknown.plan?.items[0]?.evidence;
+    assert.deepEqual(reads?.map(({ state }) => state), ["succeeded", "failed"]);
+    assert.ok(reads?.every(({ nativeCallId }) => !!nativeCallId));
+    await app.close();
+    app = undefined;
+
+    // Keep the observed call records and emulate a checkpoint that missed their receipts.
+    for (const read of reads) read.state = "unconfirmed";
+    await writeFile(join(nativeSessionDirectory(store, interruptedId), "session.json"), JSON.stringify(unknown));
+    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    const recovered = await app.firstWindow();
+    await recovered.getByRole("button", { name: "Open local folder" }).click();
+    await recovered.getByRole("complementary", { name: "History" }).getByRole("button", { name: scenario.crashPrompt, exact: true }).click();
+    await recovered.getByRole("button", { name: "Check recovery", exact: true }).click();
+    await expect(recovered.getByText("Claude Code · Outcome unconfirmed", { exact: true })).toBeVisible();
+    await expect(recovered.getByText("File reads · 1 confirmed · 1 failed · 0 unconfirmed", { exact: true })).toBeVisible();
+    const checked = await recovered.evaluate(() => window.desktop.state()).then(({ task }) => task);
+    assert.equal(checked?.status, "unknown");
+    assert.equal(checked.plan?.items[0]?.complete, false);
+    assert.deepEqual(checked.plan?.items[0]?.evidence.map(({ state }) => state), ["succeeded", "failed"]);
+    assert.equal(await recovered.evaluate((id) => window.desktop.resume(id), interruptedId), false);
+    await expect(recovered.getByRole("button", { name: "Resume task", exact: true })).toHaveCount(0);
+    assert.equal(scenario.requests, 27);
     assert.equal(vendor.completions.length, 0);
     assert.equal(scenario.error, undefined);
   } catch (error) {
@@ -202,7 +245,8 @@ test("Desktop tracks, steers, stops and resumes a saved Claude Code task", {
     const page = app?.windows()[0];
     if (artifact && page && !page.isClosed()) {
       const task = await page.evaluate(() => window.desktop.state().then(({ task }) => task));
-      await writeFile(join(artifact, "claude-e2e-failure.json"), JSON.stringify({ task, requests: scenario.requests, endpointError: String(scenario.error ?? "") }, null, 2));
+      const notice = await page.locator(".notice").allTextContents();
+      await writeFile(join(artifact, "claude-e2e-failure.json"), JSON.stringify({ task, notice, requests: scenario.requests, endpointError: String(scenario.error ?? "") }, null, 2));
     }
     throw error;
   } finally {

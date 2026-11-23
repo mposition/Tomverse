@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
-import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
 import { MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
 import { initializeClaude, readCliFrames, type Frame } from "./cli-protocol";
-import { assertProjectRoot, type ProjectRoot } from "./project-root";
+import { bindClaudeRead, claudeReadInput, claudeReadReceipt } from "./claude-read";
+import type { ProjectRoot } from "./project-root";
 
 export const claudeReadOnlyTools = ["Read", "TaskCreate", "TaskUpdate"] as const;
 const id = z.string().regex(/^[\w.:-]{1,160}$/);
@@ -27,8 +27,6 @@ const createdTask = z.object({ task: z.object({ id, subject: title }) });
 const requestedUpdate = z.object({ taskId: id, status: phase.optional(), subject: title.optional() });
 const updatedTask = z.object({ success: z.literal(true), taskId: id, updatedFields: z.array(z.string()).max(24),
   statusChange: z.object({ from: phase, to: phase }).optional() });
-const readInput = z.object({ file_path: z.string().min(1).max(4096) });
-const readReceipt = z.object({ type: z.enum(["text", "file_unchanged"]), file: z.object({ filePath: z.string().min(1).max(4096) }) });
 const partialDelta = z.object({ type: z.literal("content_block_delta"), index: z.number().int().min(0).max(23),
   delta: z.object({ type: z.literal("text_delta"), text: z.string() }) });
 const partialStart = z.object({ type: z.literal("content_block_start"), index: z.number().int().min(0).max(23),
@@ -42,13 +40,12 @@ const resultFrame = z.object({ subtype: z.string(), is_error: z.boolean(), termi
 const maxAnswer = 24_000;
 const displayText = (text: string) => safeText(text.slice(0, maxAnswer)).slice(0, maxAnswer);
 const phaseOrder = { pending: 0, in_progress: 1, completed: 2 };
-type Read = { id: string; state: "running" | "succeeded" | "failed"; assignment: CodeNativeAssignment };
+type Read = { id: string; state: "running" | "succeeded" | "failed"; assignment: CodeNativeAssignment; call?: string; binding?: string };
 type Row = { id: string; title: string; phase: z.infer<typeof phase>; assignment?: CodeNativeAssignment; reads: Read[]; evidenceStart: number };
-type ReadBinding = { path: string; identity: string };
 type Proposal =
   | { type: "create"; title: string }
   | { type: "update"; change: z.infer<typeof requestedUpdate> }
-  | { type: "read"; item: Read; file?: ReadBinding }
+  | { type: "read"; item: Read }
   | { type: "unsupported" };
 
 export type ClaudeTurnObservation = { status: "running" | "completed" | "failed" | "interrupted"; session: CodeNativeAssignment;
@@ -88,12 +85,12 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
   for (const item of input.previousPlan?.items ?? []) {
     const taskId = item.id.slice("claude-".length);
     if (!item.nativeStatus || !item.id.startsWith("claude-") || rows.has(taskId)) throw new Error("Invalid saved Claude task.");
-    const reads: Read[] = item.evidence.map(({ state, nativeItemId, assignment }) => {
+    const reads: Read[] = item.evidence.map(({ state, nativeItemId, assignment, nativeCallId, nativeReadBinding }) => {
       if ((state !== "succeeded" && state !== "failed") || !nativeItemId || !assignment || !("threadId" in assignment) ||
           assignment.threadId !== input.sessionId || assignment.model !== input.model || assignment.provider !== "anthropic" ||
           previousReads.has(nativeItemId)) throw new Error("Invalid saved Claude task evidence.");
       previousReads.add(nativeItemId);
-      return { id: nativeItemId, state, assignment };
+      return { id: nativeItemId, state, assignment, call: nativeCallId, binding: nativeReadBinding };
     });
     rows.set(taskId, { id: item.id, title: item.title, phase: item.nativeStatus, assignment: item.nativeAssignment, reads,
       evidenceStart: item.nativeStatus === "completed" ? item.evidenceStart ?? 0 : reads.length });
@@ -115,7 +112,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         return { id: row.id, title: row.title, nativeAssignment: row.assignment, nativeStatus: row.phase, complete, evidenceStart: row.evidenceStart,
           cancelled: status === "interrupted" && row.phase !== "completed", completionUnverified: row.phase === "completed" && !complete,
           evidence: row.reads.map((read) => ({ tool: "read_file", state: status !== "running" && read.state === "running" ? "unconfirmed" : read.state,
-            assignment: read.assignment, nativeItemId: read.id })),
+            assignment: read.assignment, nativeItemId: read.id, nativeCallId: read.call, nativeReadBinding: read.binding })),
         };
       }),
     } : undefined,
@@ -142,15 +139,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     messages.push({ role: "user", text: displayText(delivered.text) });
     delivered.resolve(true);
   };
-  const fileBinding = (path: string): ReadBinding | undefined => {
-    try {
-      assertProjectRoot(input.project);
-      const resolved = workspace.resolve(path, "read");
-      const identity = pathIdentity(resolved.absolute, "file");
-      if (identity) return { path: resolved.absolute, identity };
-    } catch { /* Only a read in the bound workspace can provide task evidence. */ }
-  };
-  const propose = (use: z.infer<typeof toolUse>): Proposal => {
+  const propose = (use: z.infer<typeof toolUse>, call: string): Proposal => {
     if (use.name === "TaskCreate") {
       const requested = z.object({ subject: title }).safeParse(use.input);
       if (requested.success) return { type: "create", title: safeLine(requested.data.subject) };
@@ -158,15 +147,16 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
       const requested = requestedUpdate.safeParse(use.input);
       if (requested.success) return { type: "update", change: requested.data };
     } else if (use.name === "Read") {
-      const requested = readInput.safeParse(use.input);
+      const requested = claudeReadInput.safeParse(use.input);
       if (requested.success) {
-        const item: Read = { id: use.id, state: "running", assignment: session };
+        const item: Read = { id: use.id, state: "running", assignment: session, call,
+          binding: bindClaudeRead(workspace, input.project, requested.data.file_path) };
         const row = activeRow();
         if (row) {
           if (row.reads.length >= 64) throw new Error("Claude Code exceeded the task evidence limit.");
           row.reads.push(item);
         }
-        return { type: "read", item, file: fileBinding(requested.data.file_path) };
+        return { type: "read", item };
       }
     }
     return { type: "unsupported" };
@@ -178,9 +168,9 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     }
     if (proposal.type === "unsupported") throw new Error("Claude Code reported an unsupported tool as successful.");
     if (proposal.type === "read") {
-      const confirmed = readReceipt.safeParse(receipt);
-      const actual = confirmed.success ? fileBinding(confirmed.data.file.filePath) : undefined;
-      if (!confirmed.success || !proposal.file || !actual || !same(proposal.file.path, actual.path) || proposal.file.identity !== actual.identity) {
+      const confirmed = claudeReadReceipt.safeParse(receipt);
+      const actual = confirmed.success ? bindClaudeRead(workspace, input.project, confirmed.data.file.filePath) : undefined;
+      if (!confirmed.success || !actual || actual !== proposal.item.binding) {
         throw new Error("Claude Code did not confirm a read in the bound workspace.");
       }
       // A cached result refers to an earlier read and cannot verify revised work.
@@ -315,7 +305,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
             if (used.has(use.id) || previousReads.has(use.id)) continue;
             if (used.size >= 64) throw new Error("Claude Code exceeded its fixture tool limit.");
             used.add(use.id);
-            pending.set(use.id, propose(use));
+            pending.set(use.id, propose(use, data.uuid));
           }
         }
       } else if (frame.type === "user") {

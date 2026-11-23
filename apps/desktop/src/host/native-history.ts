@@ -15,7 +15,7 @@ const plan = z.object({ activeId: z.null(), items: z.array(z.object({
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
   nativeStatus: z.enum(["pending", "in_progress", "completed"]).optional(),
   evidence: z.array(z.object({ tool: z.enum(["run_command", "read_file"]), state: z.enum(["succeeded", "failed", "unconfirmed"]),
-    assignment, nativeItemId: nativeId.optional() })).max(64),
+    assignment, nativeItemId: nativeId.optional(), nativeCallId: nativeId.optional(), nativeReadBinding: z.string().regex(/^[0-9a-f]{64}$/).optional() })).max(64),
 }).refine((row) => {
   const start = row.evidenceStart ?? 0;
   if (start > row.evidence.length) return false;
@@ -114,7 +114,7 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     readOnly: true, savedLocally: true, execution: saved.provider === "anthropic" ? claudeFixtureExecution : codexFixtureExecution,
     nativeSession: saved.nativeSession,
     model: saved.nativeSession?.model, canResume: saved.status === "stopped" && !!saved.nativeSession,
-    canCheckRecovery: saved.provider === "openai" && saved.status === "unknown" && !!saved.nativeSession,
+    canCheckRecovery: saved.status === "unknown" && !!saved.nativeSession,
     changes: [], checks: [], transmission: [],
   };
 }

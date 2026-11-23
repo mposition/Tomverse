@@ -8,7 +8,7 @@ import {
 } from "../../../tomverse-cli/src/runtime.js";
 import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
-import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
+import type { ApprovalRequest, ChangeInspection, CodeNativeRecoverySummary, Decision, Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
 import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
@@ -202,6 +202,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
+    task.canCheckRecovery = task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed") task.entries.push(desktopCodeNotice("runtimeFailed"));
     active = undefined;
@@ -485,20 +486,28 @@ function openRecordedSession(command: Omit<RecordedSession, "requestId">): Journ
   return undefined;
 }
 
-async function checkCodexRecovery(command: Extract<WorkerCommand, { type: "check-codex-recovery" }>, signal: AbortSignal): Promise<WorkerEvent> {
+async function checkNativeRecovery(command: Extract<WorkerCommand, { type: "check-native-recovery" }>, signal: AbortSignal): Promise<WorkerEvent> {
   const reply = { type: "recovery-detail", requestId: command.requestId } as const;
   const directory = nativeSessionDirectory(command.storage, command.sessionId);
   if (!same(realpathSync(directory), directory) || !command.fixture.allowSavedHistory) return { ...reply, recovery: { status: "unavailable" } };
   const lock = join(directory, "lock");
   claimLock(lock, command.sessionId);
   try {
-    const saved = readNativeHistory(command.storage, command.sessionId, command.project.path, "openai");
-    if (saved?.status !== "unknown" || !saved.nativeSession) return { ...reply, recovery: { status: "unavailable" } };
+    const saved = readNativeHistory(command.storage, command.sessionId, command.project.path, command.provider);
+    if (saved?.status !== "unknown" || !saved.nativeSession || saved.nativeSession.model !== command.fixture.model) {
+      return { ...reply, recovery: { status: "unavailable" } };
+    }
     const session = saved.nativeSession;
-    const { inspectCodexFixtureHistory } = await import("./codex-fixture-run");
-    const observed = await inspectCodexFixtureHistory(command.fixture, {
-      project: command.project, clientVersion: command.clientVersion, home: join(directory, "profile"), signal, session,
-    });
+    const profile = join(directory, "profile");
+    const observed = command.provider === "anthropic"
+      ? await import("./claude-transcript").then(async ({ inspectClaudeTranscript }) => {
+        const commands = await inspectClaudeTranscript({ profile, project: command.project, session, signal,
+          version: command.fixture.version, plan: saved.plan });
+        return commands && { commands, status: "unconfirmed" as const };
+      })
+      : await import("./codex-fixture-run").then(({ inspectCodexFixtureHistory }) => inspectCodexFixtureHistory(command.fixture, {
+        project: command.project, clientVersion: command.clientVersion, home: profile, signal, session,
+      }));
     signal.throwIfAborted();
     assertProjectRoot(command.project);
     if (!observed) return { ...reply, recovery: { status: "unavailable" } };
@@ -514,7 +523,7 @@ async function checkCodexRecovery(command: Extract<WorkerCommand, { type: "check
       changed = true;
       return { ...entry, state };
     }) }));
-    const native = {
+    const native: CodeNativeRecoverySummary = {
       turn: status === "inProgress" ? "running" as const : status === "interrupted" ? "stopped" as const : status,
       passed: 0, failed: 0, unconfirmed: 0,
     };
@@ -529,7 +538,7 @@ async function checkCodexRecovery(command: Extract<WorkerCommand, { type: "check
   }
 }
 
-async function checkRecovery(command: Extract<WorkerCommand, { type: "check-recovery" | "check-codex-recovery" }>): Promise<WorkerEvent> {
+async function checkRecovery(command: Extract<WorkerCommand, { type: "check-recovery" | "check-native-recovery" }>): Promise<WorkerEvent> {
   const reply = { type: "recovery-detail", requestId: command.requestId } as const;
   if (active || recovery) return { ...reply, recovery: { status: "locked" } };
   const abort = new AbortController();
@@ -537,8 +546,8 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
   let journal: Journal | undefined;
   try {
     assertProjectRoot(command.project);
-    if (command.type === "check-codex-recovery") {
-      return DESKTOP_FIXTURE_ALLOWED ? await checkCodexRecovery(command, abort.signal) : { ...reply, recovery: { status: "unavailable" } };
+    if (command.type === "check-native-recovery") {
+      return DESKTOP_FIXTURE_ALLOWED ? await checkNativeRecovery(command, abort.signal) : { ...reply, recovery: { status: "unavailable" } };
     }
     const key = command.connection.key;
     const endpoint = resolveEndpoint({ endpoint: command.connection.endpoint, allowInsecureLocalhost: true }, {});
@@ -651,7 +660,7 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     send({ type: "change-diff", requestId: data.requestId, inspection: readRecorded(data, (journal) => readRecordedChange(journal, data.recordId)) });
   } else if (data.type === "read-command") {
     send({ type: "command-detail", requestId: data.requestId, inspection: readRecorded(data, (journal) => journalCommand(journal.state, data.recordId)) });
-  } else if (data.type === "check-recovery" || (DESKTOP_FIXTURE_ALLOWED && data.type === "check-codex-recovery")) {
+  } else if (data.type === "check-recovery" || (DESKTOP_FIXTURE_ALLOWED && data.type === "check-native-recovery")) {
     void checkRecovery(data).then(send);
   } else if (data.type === "cancel-recovery") {
     if (recovery?.requestId === data.requestId) recovery.abort.abort();

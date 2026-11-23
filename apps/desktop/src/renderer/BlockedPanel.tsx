@@ -15,7 +15,7 @@ export function BlockedPanel({ task, language }: { task: Task; language: Languag
   const [resumeFailed, setResumeFailed] = useState(false);
   const message = guidance[task.status];
   const copy = desktopEvidenceCopy[language];
-  const native = task.execution?.executionMode === "provider_cli";
+  const native = task.execution?.executionMode === "provider_cli" ? task.execution : undefined;
   const recovery = result?.status === "checked" ? result.native : undefined;
   const id = task.id;
   if (id && task.status === "stopped" && task.canResume) {
@@ -48,8 +48,8 @@ export function BlockedPanel({ task, language }: { task: Task; language: Languag
     {result && <div role="status">
       {result.status === "checked" ? <>
         {recovery ? <>
-          <p>Codex · {desktopShellCopy[language][recovery.turn]}</p>
-          {(recovery.passed > 0 || recovery.failed > 0 || recovery.unconfirmed > 0) && <p>{copy.commandSummary
+          <p>{native?.cli} · {desktopShellCopy[language][recovery.turn]}</p>
+          {(recovery.passed > 0 || recovery.failed > 0 || recovery.unconfirmed > 0) && <p>{(native?.provider === "anthropic" ? copy.readSummary : copy.commandSummary)
             .replace("{passed}", recovery.passed.toLocaleString(language))
             .replace("{failed}", recovery.failed.toLocaleString(language))
             .replace("{unconfirmed}", recovery.unconfirmed.toLocaleString(language))}</p>}

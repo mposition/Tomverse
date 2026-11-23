@@ -126,7 +126,7 @@ let discardedRunId: string | null = null;
 let pendingFollowUp: { requestId: string; resolve: (queued: boolean) => void } | null = null;
 type InspectionEvent = Extract<WorkerEvent, { type: "change-diff" | "command-detail" | "recovery-detail" }>;
 type InspectionRequest = { type: "read-change" | "read-command"; recordId: string } | { type: "check-recovery" };
-type InspectionCommand = Extract<WorkerCommand, { type: InspectionRequest["type"] | "check-codex-recovery" }>;
+type InspectionCommand = Extract<WorkerCommand, { type: InspectionRequest["type"] | "check-native-recovery" }>;
 type MutationEvent = Extract<WorkerEvent, { type: "change-undone" | "history-deleted" }>;
 type MutationRequest = Extract<WorkerCommand, { type: "undo-change" | "delete-history" }>;
 let pendingInspection: { id: string; type: InspectionCommand["type"]; settle: (event: InspectionEvent | null) => void } | null = null;
@@ -149,7 +149,9 @@ let projectRoot: ProjectRoot | null = null;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
 const historyStorage = new Map<string, string>();
-let pendingNativeHistory: { home: string; mode: "ask" | "plan"; previousTurn?: string; checkpointedTurn?: string } | undefined;
+let pendingNativeHistory: {
+  home: string; mode: "ask" | "plan"; previousTurn?: string; checkpointedTurn?: string; checkpointedPlan?: string;
+} | undefined;
 let loginAttempt: AbortController | null = null;
 let browserSession: StoredDesktopSession | null = null;
 let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
@@ -721,10 +723,13 @@ function onWorkerMessage(event: WorkerEvent) {
 function checkpointNativeTurn(task: Task, force = false) {
   const record = pendingNativeHistory;
   const turn = task.nativeSession?.turnId;
-  if (!record || !task.id || !turn || turn === record.previousTurn || (!force && turn === record.checkpointedTurn)) return;
+  if (!record || !task.id || !turn || turn === record.previousTurn) return;
+  const plan = task.nativeSession?.provider === "anthropic" ? JSON.stringify(task.plan) : undefined;
+  if (!force && turn === record.checkpointedTurn && plan === record.checkpointedPlan) return;
   try {
     saveNativeHistory(record.home, task, record.mode, true);
     record.checkpointedTurn = turn;
+    record.checkpointedPlan = plan;
   } catch { /* The startup checkpoint still blocks an implicit retry. */ }
 }
 
@@ -761,7 +766,7 @@ function bootWorker() {
     refreshHistory();
     if (state.task?.status === "unknown") {
       const native = DESKTOP_FIXTURE_ALLOWED && state.task.id ? nativeHistoryRecord(state.task.id) : null;
-      state.task.canCheckRecovery = (native?.saved.provider === "openai" && !!native.saved.nativeSession) || Boolean(historyRecord(state.task.id));
+      state.task.canCheckRecovery = !!native?.saved.nativeSession || Boolean(historyRecord(state.task.id));
     }
     if (closing) app.quit();
     else if (canRestartWorker) {
@@ -947,7 +952,7 @@ function loadHistory(id: string) {
 }
 
 function recoveryCheckPending() {
-  return pendingInspection?.type === "check-recovery" || pendingInspection?.type === "check-codex-recovery";
+  return pendingInspection?.type === "check-recovery" || pendingInspection?.type === "check-native-recovery";
 }
 
 function requestInspection<T>(command: InspectionCommand, read: (event: InspectionEvent) => T | null): Promise<T | null> {
@@ -959,11 +964,11 @@ function requestInspection<T>(command: InspectionCommand, read: (event: Inspecti
   pendingInspection?.settle(null);
   return new Promise((resolve) => {
     const timer = setTimeout(() => pendingInspection?.id === id && pendingInspection.settle(null),
-      type === "check-codex-recovery" ? 55_000 : 10_000);
+      type === "check-native-recovery" && command.provider === "openai" ? 55_000 : 10_000);
     pendingInspection = { id, type, settle: (event) => {
       clearTimeout(timer);
       pendingInspection = null;
-      if (!event && (type === "check-recovery" || type === "check-codex-recovery") && worker === runtime) {
+      if (!event && (type === "check-recovery" || type === "check-native-recovery") && worker === runtime) {
         try { send({ type: "cancel-recovery", requestId: id }); } catch { /* The worker may have exited. */ }
       }
       try { resolve(event ? read(event) : null); }
@@ -988,14 +993,15 @@ function readSelectedRecord<T>(request: InspectionRequest, read: (event: Inspect
 async function checkSelectedRecovery(taskId: string): Promise<RecoveryResult> {
   const task = state.task;
   if (task?.id !== taskId || !task.canCheckRecovery) return { status: "unavailable" };
-  if (DESKTOP_FIXTURE_ALLOWED && codexRunFixture?.allowSavedHistory && task.execution?.executionMode === "provider_cli" &&
-      task.execution.provider === "openai") {
+  if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture?.allowSavedHistory && task.execution?.executionMode === "provider_cli") {
     const native = nativeHistoryRecord(taskId);
     const session = native?.saved.nativeSession;
-    if (!native || !session || native.saved.status !== "unknown" || suspended || confirmingMutation || choosing) return { status: "unavailable" };
+    if (!native || !session || native.saved.provider !== task.execution.provider || native.saved.status !== "unknown" ||
+        session.threadId !== task.nativeSession?.threadId || session.turnId !== task.nativeSession.turnId ||
+        suspended || confirmingMutation || choosing) return { status: "unavailable" };
     const result = await requestInspection({
-      type: "check-codex-recovery", requestId: randomUUID(), storage: native.storage, sessionId: taskId,
-      project: native.project, fixture: codexRunFixture, clientVersion: app.getVersion(),
+      type: "check-native-recovery", requestId: randomUUID(), storage: native.storage, sessionId: taskId,
+      project: native.project, provider: native.saved.provider, fixture: cliRunFixture, clientVersion: app.getVersion(),
     }, (event) => {
       if (state.task !== task || projectRoot !== native.project || currentNativeHistoryHome() !== native.storage ||
           suspended || closing || signingOut || event.type !== "recovery-detail") return null;

@@ -56,6 +56,8 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   const savedPrompt = "Prepare a plan and stop while waiting";
   const savedInstruction = "Inspect the full marker before the next step.";
   const continuedAnswer = "The saved marker inspection is complete.";
+  const crashPrompt = "Collect two read receipts before losing the Code worker.";
+  const crashTask = "Check the selected project and its boundary";
   const operations = [
     { name: "TaskCreate", input: { subject: inspect, description: "Inspect the selected fixture", activeForm: "Reading local marker" } },
     { name: "TaskUpdate", input: { taskId: "1", status: "in_progress" } },
@@ -76,6 +78,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   let requests = 0;
   let endpointError: unknown;
   let stopRequestClosed = false;
+  let crashRequestClosed = false;
   const endpoint = createServer(async (request, response) => {
     if (request.method === "HEAD" && request.url === "/api/hello") {
       response.writeHead(404).end();
@@ -101,9 +104,10 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
       assert.ok(!raw.includes(cancelled));
       assert.equal(raw.includes(followUp), index >= 11 && index <= 15);
       assert.equal(raw.includes(steer), index >= 13 && index <= 15);
-      assert.equal(raw.split(savedPrompt).length - 1, index >= 16 ? 1 : 0);
-      assert.equal(raw.split(savedInstruction).length - 1, index >= 18 ? 1 : 0);
-      assert.equal(raw.includes("Continue the stopped task from its saved context."), index >= 20);
+      assert.equal(raw.split(savedPrompt).length - 1, index >= 16 && index <= 22 ? 1 : 0);
+      assert.equal(raw.split(savedInstruction).length - 1, index >= 18 && index <= 22 ? 1 : 0);
+      assert.equal(raw.includes("Continue the stopped task from its saved context."), index >= 20 && index <= 22);
+      assert.equal(raw.split(crashPrompt).length - 1, index >= 23 ? 1 : 0);
       const previous = body.messages.at(-1)?.content?.find((item: { type?: string }) => item.type === "tool_result");
       if (index === 4) {
         assert.equal(previous?.tool_use_id, "toolu_fixture_3");
@@ -137,6 +141,20 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
         writeClaudeResponse(response, model, index, { name: "TaskUpdate", input: { taskId: "1", status: "completed" } });
       } else if (revision && index === 22) {
         writeClaudeResponse(response, model, index, { text: continuedAnswer });
+      } else if (revision && index === 23) {
+        writeClaudeResponse(response, model, index, { name: "TaskCreate", input: {
+          subject: crashTask, description: "Check the fixture boundary", activeForm: "Checking local files",
+        } });
+      } else if (revision && index === 24) {
+        writeClaudeResponse(response, model, index, { name: "TaskUpdate", input: { taskId: "1", status: "in_progress" } });
+      } else if (revision && index === 25) {
+        writeClaudeResponse(response, model, index, { name: "Read", input: { file_path: paths.inside } });
+      } else if (revision && index === 26) {
+        assert.match(previous?.content, /Tomverse synthetic Claude read marker/);
+        writeClaudeResponse(response, model, index, { name: "Read", input: { file_path: paths.outside } });
+      } else if (revision && index === 27) {
+        assert.equal(previous?.is_error, true);
+        response.once("close", () => { crashRequestClosed = true; });
       } else {
         assert.equal(index, 10);
         await writeClaudeResponse(response, model, index, { text: answer }, rest ? { firstDelta: first, rest } : undefined);
@@ -148,6 +166,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   });
   endpoint.on("connect", (_request, socket) => socket.destroy());
   return { endpoint, model, marker, outsideMarker, inspect, scope, first, answer, followUp, steer, cancelled, revised, revisedAnswer, revisedMarker,
-    stopTask, savedPrompt, savedInstruction, continuedAnswer,
-    get requests() { return requests; }, get error() { return endpointError; }, get stopRequestClosed() { return stopRequestClosed; } };
+    stopTask, savedPrompt, savedInstruction, continuedAnswer, crashPrompt, crashTask,
+    get requests() { return requests; }, get error() { return endpointError; }, get stopRequestClosed() { return stopRequestClosed; },
+    get crashRequestClosed() { return crashRequestClosed; } };
 }
