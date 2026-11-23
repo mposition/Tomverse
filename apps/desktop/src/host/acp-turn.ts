@@ -741,15 +741,15 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
-        const unconfirmedKimiTurn = kimi && stopReason === "end_turn" &&
-          (!answer.trim() || answer === kimiFailedCompaction) &&
+        const unconfirmedTurn = (kimi || miniMax) && stopReason === "end_turn" &&
+          (!answer.trim() || kimi && answer === kimiFailedCompaction) &&
           !(planAccepted && rows.size) && ![...calls.values()].some(({ evidence }) => evidence.state === "succeeded");
         const exhaustedPrompt = grok && !signal.aborted && !followUp && grokLimitedPrompt &&
           grokFreeUsageError.safeParse(failure).success ? grokLimitedPrompt : undefined;
         streaming = false;
         if (answer.trim()) messages.push({ role: "assistant", text: safeText(answer) });
         answer = "";
-        if (followUp && !signal.aborted && !unconfirmedKimiTurn &&
+        if (followUp && !signal.aborted && !unconfirmedTurn &&
             (stopReason === "end_turn" || stopReason === "cancelled" && cancelRequested)) {
           input.beforeFollowUp?.();
           const instruction = followUp;
@@ -788,7 +788,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (exhaustedPrompt && !signal.aborted) return { ...snapshot(), status: "blocked" as const,
           quota: { source: "grok_build" as const, reason: "grokFreeUsageExhausted" as const, threadId, turnId: session.turnId,
             promptId: exhaustedPrompt } };
-        if (unconfirmedKimiTurn) return { ...snapshot(), status: "unknown" as const };
+        if (unconfirmedTurn) return { ...snapshot(), status: "unknown" as const };
         const stopped = stopReason === "cancelled" && signal.aborted;
         return { ...snapshot(stopped), status: stopped ? "stopped" as const :
           stopReason === "end_turn" && !signal.aborted ? "completed" as const : "failed" as const };

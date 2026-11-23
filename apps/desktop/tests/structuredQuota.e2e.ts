@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -34,6 +34,19 @@ const cases = [
     ],
   },
   {
+    key: "minimax", name: "MiniMax Code", version: "0.7.9", executable: process.env.TOMVERSE_DESKTOP_MINIMAX_TASK_DIR,
+    faults: [
+      { title: "Leave the empty MiniMax turn unconfirmed", http: 200, text: "", expected: "unknown" },
+      { title: "Report an invalid MiniMax connection", http: 401, code: "authentication_error",
+        message: "Invalid authentication.", expected: "failed" },
+      { title: "Report a MiniMax billing error without quota evidence", http: 402, code: "payment_required",
+        message: "Insufficient Balance (2056).", expected: "failed" },
+      { title: "Report a rejected MiniMax request", http: 403, code: "permission_error",
+        message: "This request is not authorized.", expected: "failed" },
+      { title: "Finish with a MiniMax response", http: 200, text: "MiniMax returned an answer.", expected: "completed" },
+    ],
+  },
+  {
     key: "zcode", name: "ZCode Coding Plan", version: "0.17.1", executable: process.env.TOMVERSE_DESKTOP_ZCODE_TASK_DIR,
     faults: [
       { title: "Report a ZCode request rate limit", http: 429, code: "1302",
@@ -55,15 +68,28 @@ const cases = [
 const linux = process.platform === "linux";
 const taskWait = linux ? 100_000 : 30_000;
 
+function sendCompletion(response: ServerResponse, model: string, text: string) {
+  const chunk = { id: "mini-quota-fixture", object: "chat.completion.chunk", created: 1, model };
+  const send = (data: unknown) => response.write(`data: ${JSON.stringify(data)}\n\n`);
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  send({ ...chunk, choices: [{ index: 0, delta: { role: "assistant", ...(text && { content: text }) }, finish_reason: null }] });
+  send({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+  const output = text ? 6 : 0;
+  send({ ...chunk, choices: [], usage: { prompt_tokens: 17, completion_tokens: output, total_tokens: 17 + output } });
+  response.end("data: [DONE]\n\n");
+}
+
 for (const vendor of cases) test(linux && vendor.key === "zcode"
   ? "ZCode Coding Plan keeps a rejected plan connection out of quota and fallback"
   : `${vendor.name} classifies only confirmed native quota and keeps the task history`, {
   timeout: 5 * taskWait, skip: !vendor.executable,
 }, async () => {
-  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-quota-qa-")));
-  const project = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
+  const miniMax = vendor.key === "minimax";
+  const temp = await realpath(await mkdtemp(join(tmpdir(), miniMax ? "tv-" : "tomverse-quota-qa-")));
+  const project = join(temp, "project"), profile = join(temp, miniMax ? "p" : "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "An unexpected fallback ran." }) });
   const codingPlan = vendor.key === "zcode";
+  const model = codingPlan ? zCodePlanFixtureModel : "quota-desktop-fixture";
   const requiresSignedPlanTransport = linux && codingPlan;
   let fault: (typeof cases)[number]["faults"][number] | undefined;
   let modelRequests = 0;
@@ -78,6 +104,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
     request.resume();
     await once(request, "end");
     modelRequests++;
+    if (current.http === 200) return sendCompletion(response, model, current.text);
     const error = { code: current.code, message: current.message };
     const body = codingPlan ? { type: "error", error: { ...error, type: "rate_limit_error" } } :
       "flat" in current && current.flat ? error : { error: { ...error, type: current.code } };
@@ -93,13 +120,15 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
     const address = endpoint.address();
     assert.ok(address && typeof address !== "string");
     await writeFile(descriptor, JSON.stringify({ root: project, profile, endpoint: gateway.base, key: TEST_KEY, [vendor.key]: {
-      executable: vendor.executable, version: vendor.version, model: codingPlan ? zCodePlanFixtureModel : "quota-desktop-fixture",
+      executable: vendor.executable, version: vendor.version, model,
       ...(codingPlan && { codingPlan: true }),
       origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true,
     } }));
     app = await launchNativeFixture(descriptor);
     const page = await app.firstWindow();
+    const snapshot = () => page.evaluate(() => window.desktop.state());
     await page.getByRole("button", { name: "Open local folder" }).click();
+    await expect.poll(async () => (await snapshot()).models.some(({ id }) => id === "fake-coder"), { timeout: taskWait }).toBe(true);
     await page.evaluate(async () => {
       await window.desktop.setCodeExecutionPreference("provider_cli");
       const scope = (await window.desktop.state()).codeFallback!.scope;
@@ -108,7 +137,6 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
       await window.desktop.updateCodeFallback({ scope, field: "apiCreditCap", credits: 50 });
       await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: true });
     });
-    const snapshot = () => page.evaluate(() => window.desktop.state());
     assert.equal((await snapshot()).codeFallback?.settings.automaticFrom, "provider_cli");
 
     const mode = page.getByLabel("Code mode");
@@ -116,6 +144,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
     const send = page.getByRole("button", { name: "Send Code request", exact: true });
     const quota = page.getByRole("region", { name: "Code paused at a usage limit" });
     const faults = requiresSignedPlanTransport ? [vendor.faults[4]] : vendor.faults;
+    let unconfirmed: Awaited<ReturnType<typeof snapshot>>["task"] = null;
     for (const scenario of faults) {
       fault = scenario;
       const before = modelRequests;
@@ -140,7 +169,12 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
       } else assert.ok(modelRequests > before, `No CLI model request for ${scenario.title}`);
       assert.equal(task?.continuation, undefined);
       assert.equal(task?.canResumeAfterQuota, false);
+      if (expected === "unknown") unconfirmed = task;
+      if (scenario.http === 200 && scenario.text) {
+        await expect(page.getByText(scenario.text, { exact: true })).toBeVisible();
+      }
       if (expected === "blocked") {
+        assert.ok(scenario.http !== 200);
         if (codingPlan) {
           assert.equal(task?.quota?.source, "zcode");
           assert.equal(task?.quota.providerCode, scenario.code);
@@ -158,7 +192,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
         await expect(quota).toHaveCount(0);
       }
     }
-    const saved = (await snapshot()).task;
+    const saved = unconfirmed ?? (await snapshot()).task;
     assert.ok(saved?.id && saved.nativeSession);
     await app.close();
     app = await launchNativeFixture(descriptor);
