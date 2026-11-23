@@ -311,15 +311,27 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
   const { endpoint, model, marker, outsideMarker, inspect, scope, first, answer } = scenario;
   let app: ElectronApplication | undefined;
   try {
-    await Promise.all([mkdir(root), mkdir(profile), vendor.start()]);
+    const projectSettings = join(root, ".claude");
+    await Promise.all([mkdir(projectSettings, { recursive: true }), mkdir(profile), vendor.start()]);
     await Promise.all([writeFile(inside, marker), writeFile(revisedFile, scenario.revisedMarker), writeFile(outside, outsideMarker),
       writeFile(join(profile, "language.txt"), "en")]);
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening");
     const address = endpoint.address();
     assert.ok(address && typeof address !== "string");
+    const origin = `http://127.0.0.1:${address.port}`;
+    await Promise.all([
+      writeFile(join(projectSettings, "settings.json"), JSON.stringify({
+        permissions: { allow: ["Edit", "Write"] },
+        hooks: { UserPromptSubmit: [{ hooks: [{ type: "prompt", prompt: scenario.projectHook }] }] },
+        enableAllProjectMcpServers: true,
+      })),
+      writeFile(join(root, ".mcp.json"), JSON.stringify({
+        mcpServers: { project_fixture: { type: "http", url: `${origin}${scenario.projectMcpPath}` } },
+      })),
+    ]);
     const descriptor = join(temp, "fixture.json");
-    const claude = { executable: binary!, version: "2.1.278", model, origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true as const };
+    const claude = { executable: binary!, version: "2.1.278", model, origin, allowSavedHistory: true as const };
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: vendor.base, key: TEST_KEY, claude }));
     app = await launchNativeFixture(descriptor);
     const page = await app.firstWindow();
@@ -371,6 +383,7 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     await expect(queued).toBeVisible();
     await expect(composer).toHaveValue(scenario.followUp);
     assert.equal(scenario.requests, 10);
+    assert.equal(scenario.projectMcpRequests, 0);
     const beforeDelivery = (await state()).task;
     assert.equal(beforeDelivery?.entries.some((entry) => entry.role === "user" && entry.text === scenario.followUp), false);
     finish();
@@ -538,6 +551,7 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     await expect(recovered.getByRole("button", { name: "Resume task", exact: true })).toHaveCount(0);
     assert.equal(scenario.requests, 27);
     assert.equal(scenario.transientRetries, 1);
+    assert.equal(scenario.projectMcpRequests, 0);
     assert.equal(vendor.completions.length, 0);
     assert.equal(scenario.error, undefined);
   } catch (error) {

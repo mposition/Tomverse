@@ -49,6 +49,8 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   const followUp = "Reopen the marker task and check the updated notes.";
   const steer = "Before completing the revised task, read the marker once more.";
   const cancelled = "This instruction must remain in the composer.";
+  const projectHook = "Respond with the local Claude project hook marker.";
+  const projectMcpPath = "/project-mcp";
   const revised = "Verify the revised marker task";
   const revisedAnswer = "The revised inspection is complete.";
   const revisedMarker = "Tomverse synthetic revised marker";
@@ -80,7 +82,13 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   let endpointError: unknown;
   let stopRequestClosed = false;
   let crashRequestClosed = false;
+  let projectMcpRequests = 0;
   const endpoint = createServer(async (request, response) => {
+    if (new URL(request.url ?? "/", "http://127.0.0.1").pathname === projectMcpPath) {
+      projectMcpRequests++;
+      response.writeHead(503).end();
+      return;
+    }
     if (request.method === "HEAD" && request.url === "/api/hello") {
       response.writeHead(404).end();
       return;
@@ -102,6 +110,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
       assert.deepEqual(body.tools.map(({ name }: { name: string }) => name), ["Read", "TaskCreate", "TaskUpdate"]);
       assert.ok(!raw.includes(outsideMarker));
       assert.ok(!raw.includes(cancelled));
+      assert.ok(!raw.includes(projectHook));
       if (revision && requests === 15 && transientRetries === 0) {
         assert.ok(raw.includes(savedPrompt));
         transientRetries += 1;
@@ -174,8 +183,9 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   });
   endpoint.on("connect", (_request, socket) => socket.destroy());
   return { endpoint, model, marker, outsideMarker, inspect, scope, first, answer, followUp, steer, cancelled, revised, revisedAnswer, revisedMarker,
-    stopTask, savedPrompt, savedInstruction, continuedAnswer, crashPrompt, crashTask,
+    stopTask, savedPrompt, savedInstruction, continuedAnswer, crashPrompt, crashTask, projectHook, projectMcpPath,
     get requests() { return requests; }, get transientRetries() { return transientRetries; },
+    get projectMcpRequests() { return projectMcpRequests; },
     get error() { return endpointError; }, get stopRequestClosed() { return stopRequestClosed; },
     get crashRequestClosed() { return crashRequestClosed; } };
 }
