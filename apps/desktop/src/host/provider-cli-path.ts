@@ -30,6 +30,8 @@ const x64Releases: Partial<Record<NodeJS.Platform, Partial<Record<CliProvider, C
     openai: { version: "0.171.0-alpha.13", bytes: 315250104, sha256: "63279cf1860a285495fa0bad3c40f5eb38c3487f7425adb603bcbd49175fcaf8" },
     anthropic: { version: "2.1.278", bytes: 234119480, sha256: "5c4735937844e84f8a93306e841a5b0e12252909b07870f789b190468da147ab" },
     google: { version: "1.5.14", bytes: 273240776, sha256: "37873b8062391b6202a3d3199ec012abc9e53aab720d26cd65699441497d8c94" },
+    xai: { version: "1.0.92", bytes: 208487936, sha256: "add4d201dbf2c0bd6077a36feb55a76939de30bae48dbb06f16b2307d38ceacb",
+      aliases: ["grok-linux-x86_64", "grok-1.0.92-linux-x86_64"] },
     qwen: { version: "0.28.4", bytes: 94092856, sha256: "15d471ca7f08eed7898ec9c3dcf2e66dc8c29b61a943d0daece6cb19f48da3e7", archive: "qwen-code-linux-x64.tar.gz" },
     moonshot: { version: "2.7.2", bytes: 193596608, sha256: "7f82148d26467874400d19ee8d23ead13cece9cd0c17648a5622cae480a5a596" },
     mistral: { version: "3.1.4", bytes: 143787163, sha256: "934a79356755821a31e6ce1aee7f7f1eacb6b1e6c78901acf1eb7fc4650aece7", archive: "vibe-acp-linux-x86_64-3.1.4.tar.gz" },

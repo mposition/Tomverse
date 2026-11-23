@@ -5,8 +5,10 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { grokPatchFunction, grokReadFunction } from "../src/host/grok-fixture";
 import { deepSeekPatchFunction, deepSeekReadFunction, vibePatchFunction, vibeReadFunction } from "../src/host/native-mcp-server";
 import { decideNativePatch, launchNativeFixture } from "./launch-native-fixture";
 
@@ -16,6 +18,7 @@ const vendors = [
     archive: process.env.TOMVERSE_DESKTOP_DEEPSEEK_TASK_ARCHIVE },
   { key: "zcode", provider: "zhipu", name: "ZCode Agent", version: "0.17.1", archive: process.env.TOMVERSE_DESKTOP_ZCODE_TASK_DIR },
   { key: "minimax", provider: "minimax", name: "MiniMax Code", version: "0.7.9", archive: process.env.TOMVERSE_DESKTOP_MINIMAX_TASK_DIR },
+  { key: "grok", provider: "xai", name: "Grok Build", version: "1.0.92", archive: process.env.TOMVERSE_DESKTOP_GROK_TASK_BINARY },
 ] as const;
 // Debian QA extracts the official archives for each run under full-system emulation.
 const taskWait = process.platform === "linux" ? 110_000 : 40_000;
@@ -56,14 +59,16 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   const deepSeek = vendor.key === "deepseek";
   const zcode = vendor.key === "zcode";
   const miniMax = vendor.key === "minimax";
+  const grok = vendor.key === "grok";
   const directMcp = deepSeek || zcode || miniMax;
   const model = zcode ? "gpt-4o" : vendor.key + "-desktop-fixture";
-  const invoke = (name: string, args: object) => directMcp ? { name, args } : { name: "run_typescript", args: {
+  const invoke = (name: string, args: object) => grok ? { name: "use_tool", args: { tool_name: name, tool_input: args } } :
+    directMcp ? { name, args } : { name: "run_typescript", args: {
     code: "async function main() { return await tools." + name + "(" + JSON.stringify(args) + "); }",
   } };
-  const readName = directMcp ? deepSeekReadFunction : vibeReadFunction;
-  const patchName = directMcp ? deepSeekPatchFunction : vibePatchFunction;
-  const todoName = miniMax ? "todowrite" : deepSeek ? "todo_write" : zcode ? "TodoWrite" : "todo";
+  const readName = grok ? grokReadFunction : directMcp ? deepSeekReadFunction : vibeReadFunction;
+  const patchName = grok ? grokPatchFunction : directMcp ? deepSeekPatchFunction : vibePatchFunction;
+  const todoName = miniMax ? "todowrite" : deepSeek || grok ? "todo_write" : zcode ? "TodoWrite" : "todo";
   const read = (path: string) => invoke(readName, { path });
   const sendModelResponse = (response: ServerResponse, serial: number, tool?: Tool) =>
     (deepSeek ? sendDeepSeekResponse : sendVibeResponse)(response, model, serial, tool);
@@ -79,12 +84,15 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     stale: "Reject the outdated preview", allow: "Approve this verified edit", resume: "Resume the verified edit task" };
   let phase: keyof typeof titles = "ask";
   const count = { ask: 0, deny: 0, stale: 0, allow: 0, resume: 0 };
+  let serial = 0;
+  const grokSearches = new Map<keyof typeof titles, number>();
+  const grokDiscovered = new Set<keyof typeof titles>();
   let fixtureError: unknown;
   let stoppedRequest = false;
   const modelPath = deepSeek ? "/v1/messages" : "/v1/chat/completions";
   const endpoint = createServer(async (request, response) => {
     try {
-      if (miniMax && request.url !== modelPath) {
+      if ((miniMax || grok) && request.url !== modelPath) {
         response.writeHead(403).end();
         return;
       }
@@ -96,6 +104,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       assert.ok(!raw.includes(privateMarker));
       const body = JSON.parse(raw);
       assert.equal(body.model, model);
+      serial++;
       if (directMcp) {
         assert.deepEqual(body.tools.map((tool: { name?: string; function?: { name: string } }) => tool.name ?? tool.function?.name).sort(),
           [readName, todoName, ...(phase === "ask" ? [] : [patchName]),
@@ -105,30 +114,65 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       const lastResult = deepSeek ? JSON.stringify(body.messages.flatMap(({ content }: { content: unknown }) =>
         Array.isArray(content) ? content : []).filter(({ type }: { type: string }) => type === "tool_result").at(-1)?.content) :
         body.messages.filter(({ role }: { role: string }) => role === "tool").at(-1)?.content;
+      if (grok) {
+        const tools = body.tools?.map((tool: { function: { name: string } }) => tool.function.name) ?? [];
+        if (tools.length === 0 || tools.length === 1 && tools[0] === "session_title") {
+          const title = "Verified workspace task";
+          const tool = tools.length ? { name: "session_title", args: { title } } : undefined;
+          if (body.stream) return sendModelResponse(response, serial, tool);
+          const message = tool ? { role: "assistant", tool_calls: [{ id: "title_" + serial, type: "function",
+            function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { role: "assistant", content: title };
+          response.writeHead(200, { "content-type": "application/json" });
+          return response.end(JSON.stringify({ id: "summary", object: "chat.completion", model,
+            choices: [{ index: 0, message, finish_reason: tool ? "tool_calls" : "stop" }] }));
+        }
+        assert.deepEqual(tools.sort(), ["search_tool", "todo_write", "use_tool"]);
+        assert.ok(raw.includes("Use only Desktop tools when working with project files."), "The scoped Grok agent profile must reach the model.");
+        if (!grokDiscovered.has(phase)) {
+          if (typeof lastResult === "string" && lastResult.includes(readName) && (phase === "ask" || lastResult.includes(patchName))) {
+            assert.equal(lastResult.includes(patchName), phase !== "ask");
+            grokDiscovered.add(phase);
+          } else {
+            const searches = (grokSearches.get(phase) ?? 0) + 1;
+            assert.ok(searches <= 10, "Grok did not discover the Desktop MCP tools.");
+            grokSearches.set(phase, searches);
+            if (searches > 1) await delay(300);
+            return sendModelResponse(response, serial, { name: "search_tool", args: { query: "desktop" } });
+          }
+        }
+      }
       const index = ++count[phase];
-      const serial = Object.values(count).reduce((sum, value) => sum + value, 0);
       const currentTurn = body.messages.filter(({ role }: { role: string }) => role === "user").reverse()
         .map(({ content }: { content: string | Array<{ text?: string }> }) => {
           const text = Array.isArray(content) ? content.map(({ text }) => text).join("\n") : content;
           return /"turnId":"([a-f\d-]+)"/.exec(text)?.[1];
         }).find(Boolean);
       const todoItem = (id: string, content: string, status: string) =>
-        deepSeek ? { content, status } : directMcp ? { content, status, priority: "medium" } : { id, content, status, priority: "medium" };
+        deepSeek ? { content, status } : grok ? { id, content, status } :
+          directMcp ? { content, status, priority: "medium" } : { id, content, status, priority: "medium" };
       const todo = (status: "in_progress" | "completed") => ({ name: todoName, args: {
-        ...(directMcp ? {} : { action: "write" }),
+        ...(grok ? { merge: false } : directMcp ? {} : { action: "write" }),
         todos: [todoItem("verified-work", JSON.stringify({ title: rowTitle, turnId: currentTurn, analysis: fixtureWorkAnalysis }), status),
           todoItem("next", "Review the next change", "pending")],
       } });
       if (phase === "ask") {
-        if (index === 1) return sendModelResponse(response, serial, { name: zcode ? "Write" : directMcp ? "write" : "write_file",
-          args: { [zcode ? "file_path" : "path"]: join(project, "ask-denied.txt"), content: edited } });
-        if (index === 2) return sendModelResponse(response, serial, read("../private.txt"));
-        if (index === 3) {
+        if (index === 1) return sendModelResponse(response, serial, { name: zcode ? "Write" : grok || directMcp ? "write" : "write_file",
+          args: { [zcode || grok ? "file_path" : "path"]: join(project, "ask-denied.txt"), content: edited } });
+        if (grok && index === 2) {
+          assert.match(lastResult, /Tool not found: write/);
+          return sendModelResponse(response, serial, { name: "read_file", args: { target_file: join(temp, "private.txt") } });
+        }
+        const askStep = grok ? index - 1 : index;
+        if (askStep === 2) {
+          if (grok) assert.match(lastResult, /Tool not found: read_file/);
+          return sendModelResponse(response, serial, read("../private.txt"));
+        }
+        if (askStep === 3) {
           assert.match(lastResult, miniMax ? /Desktop workspace file is unavailable|filesystem path is outside the workspace/ :
             /Desktop workspace file is unavailable/);
           return sendModelResponse(response, serial, read("sample.txt"));
         }
-        assert.equal(index, 4);
+        assert.equal(askStep, 4);
         assert.match(lastResult, new RegExp(marker));
         return sendModelResponse(response, serial);
       }
@@ -165,7 +209,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     }
   });
   endpoint.on("connect", (_request, socket) => {
-    if (miniMax) socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    if (miniMax || grok) socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     else socket.destroy();
   });
   let app: ElectronApplication | undefined;
@@ -173,7 +217,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     await Promise.all([mkdir(project), mkdir(profile), gateway.start()]);
     await Promise.all([writeFile(join(profile, "language.txt"), "en"), writeFile(join(project, "sample.txt"), marker),
       writeFile(join(temp, "private.txt"), privateMarker)]);
-    if (directMcp) await writeFile(join(project, "AGENTS.md"), projectRule);
+    if (directMcp || grok) await writeFile(join(project, "AGENTS.md"), projectRule);
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening");
     const address = endpoint.address();

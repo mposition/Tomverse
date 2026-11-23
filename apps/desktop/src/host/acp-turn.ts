@@ -10,6 +10,8 @@ import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
 import { kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
 import { initializeAcp, readCliFrames, type Frame } from "./cli-protocol";
+import { grokPatchFunction, grokPermission, grokReadFunction, grokResult, grokSession, grokTodoInput, grokTodoResult,
+  grokToolFrame, grokUseTool, grokWorkspaceInstruction, isGrokAdvisoryFrame } from "./grok-fixture";
 import { hasCredential } from "./journal-view";
 import { miniMaxFixtureModelSelection, miniMaxFixtureRoute, miniMaxFixtureVariant } from "./minimax-fixture";
 import type { NativePatchTool } from "./native-patches";
@@ -82,7 +84,7 @@ type QueueFollowUp = (text: string) => Promise<boolean>;
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;
   model: string; origin: string; prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal;
   previous?: { session: CodeNativeAssignment; plan?: CodeTaskPlan }; patchTool?: NativePatchTool;
-  beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" | "deepseek" | "minimax" };
+  beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" | "deepseek" | "minimax" | "xai" };
 
 export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable }, input: TurnInput,
   publish: (turn: AcpTurn) => void, registerFollowUp?: (queue: QueueFollowUp) => void) {
@@ -94,9 +96,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const vibe = input.provider === "mistral";
   const deepSeek = input.provider === "deepseek";
   const miniMax = input.provider === "minimax";
-  const usesMcp = vibe || deepSeek || miniMax;
-  const mcpReadName = vibe ? vibeReadFunction : deepSeekReadFunction;
-  const mcpPatchName = vibe ? vibePatchFunction : deepSeekPatchFunction;
+  const grok = input.provider === "xai";
+  const usesMcp = vibe || deepSeek || miniMax || grok;
+  const mcpReadName = grok ? grokReadFunction : vibe ? vibeReadFunction : deepSeekReadFunction;
+  const mcpPatchName = grok ? grokPatchFunction : vibe ? vibePatchFunction : deepSeekPatchFunction;
   const samePath = (first: string, second: string) => same(normalize(first), normalize(second));
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
   const request = (id: number, method: string, params: Frame) => send({ id, method, params });
@@ -107,6 +110,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const deepSeekTodos = new Map<string, PlanItem[]>();
   const miniMaxNames = new Map<string, string>();
   const miniMaxTodoDigests = new Map<string, string>();
+  const grokTodoRequests = new Map<string, z.infer<typeof grokTodoInput>>();
+  const grokGranted = new Set<string>();
   const previousRows = input.previous?.plan?.items ?? [];
   const previousCallIds = new Set(previousRows.flatMap(({ evidence }) => evidence.map(({ nativeItemId }) => nativeItemId)));
   let activeAnalysis: ActiveAnalysis | undefined;
@@ -161,7 +166,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       }),
     } : undefined,
   });
-  const hasInFlightTools = () => edits.pending() || deepSeekTodos.size > 0 || miniMaxTodoDigests.size > 0 ||
+  const hasInFlightTools = () => edits.pending() || deepSeekTodos.size > 0 || miniMaxTodoDigests.size > 0 || grokTodoRequests.size > 0 ||
     [...calls.values()].some(({ evidence }) => evidence.state === "running");
   const onCancel = () => {
     if (cancelRequested || !streaming) return;
@@ -179,7 +184,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     publish(snapshot());
   };
   const updatePlan = (entries: PlanItem[]) => {
-    const prefix = miniMax ? "minimax" : deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
+    const prefix = grok ? "grok" : miniMax ? "minimax" : deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
     const next = reconcileNativeRows(rows, entries, session, { prefix, titleKey: kimi || deepSeek || miniMax });
     if (!next) {
       rejectPlan();
@@ -227,7 +232,44 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     if (todoIds.size >= 64) throw new Error("The ACP agent exceeded the turn's task list update limit.");
     todoIds.add(id);
   };
+  const observeGrokTool = (update: Record<string, unknown>) => {
+    const parsed = grokToolFrame.safeParse(update);
+    if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
+    const item = parsed.data;
+    const name = item._meta?.["x.ai/tool"].name;
+    const proposed = grokTodoRequests.get(item.toolCallId);
+    if (proposed && (item.status === "completed" || item.status === "failed")) {
+      grokTodoRequests.delete(item.toolCallId);
+      if (item.status !== "completed" || followUp || signal.aborted) return;
+      const result = grokTodoResult.safeParse(item.rawOutput);
+      if (!result.success) return rejectPlan();
+      const { todos, state } = result.data.TodosUpdated;
+      const entries = Object.entries(state.todos);
+      if (entries.length !== todos.length || (proposed.merge === false && entries.length !== proposed.todos.length) ||
+          canonicalDigest(entries.map(([, row]) => row)) !== canonicalDigest(todos) ||
+          proposed.todos.some(({ id, content, status }) => {
+            const row = Object.hasOwn(state.todos, id) ? state.todos[id] : undefined;
+            return !row || (content != null && row.content !== content) || (status != null && row.status !== status);
+          })) return rejectPlan();
+      updatePlan(entries.flatMap(([id, row]) => row.status === "cancelled" ? [] : [{ id, content: row.content, status: row.status }]));
+      return;
+    }
+    if (name === "todo_write" && update.sessionUpdate === "tool_call" && !todoIds.has(item.toolCallId)) {
+      markTodo(item.toolCallId);
+      const request = grokTodoInput.safeParse(item.rawInput);
+      if (request.success) grokTodoRequests.set(item.toolCallId, request.data);
+      else rejectPlan();
+      return;
+    }
+    const use = grokUseTool.safeParse(item.rawInput);
+    if (name === "use_tool" && use.success && !item.status) {
+      observeMcpFile({ toolCallId: item.toolCallId, status: "in_progress", rawInput: use.data.tool_input }, use.data.tool_name);
+    } else if (item.status === "completed" || item.status === "failed") {
+      observeMcpFile({ toolCallId: item.toolCallId, status: item.status });
+    }
+  };
   const observeMcpEffect = (update: Record<string, unknown>) => {
+    if (grok) return observeGrokTool(update);
     if (miniMax) {
       const parsed = miniMaxTool.safeParse(update);
       if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
@@ -292,6 +334,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     observeMcpFile(parsed.data, _meta.tool_name);
   };
   const notification = (frame: Frame) => {
+    if (grok && isGrokAdvisoryFrame(frame.method, frame.params, session.threadId)) return;
     if (!kimi && !usesMcp && (frame.method === "qwen/notify/session/last-user-prompt" || frame.method === "qwen/notify/session/title-update" ||
         frame.method === "qwen/notify/session/sources-changed" || frame.method === "qwen/notify/session/goal-changed")) {
       z.object({ sessionId: z.literal(session.threadId) }).parse(frame.params);
@@ -441,7 +484,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (matches.length === 1) {
           const [id, call] = matches[0]!;
           return { id, input: call.mcp!.input, canApply: () => streaming && !followUp && !signal.aborted &&
-            call.evidence.state === "running" && (tool === "read_file" || !!activeAnalysis && call.analysis === activeAnalysis &&
+            call.evidence.state === "running" && (!grok || grokGranted.has(id)) &&
+            (tool === "read_file" || !!activeAnalysis && call.analysis === activeAnalysis &&
               [...calls.values()].some(({ tool, evidence }) => tool === "read_file" && evidence.state === "succeeded")) };
         }
         await once(mcpCalls, "proposal", { signal: wait });
@@ -462,6 +506,11 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     if (miniMax && ((initialize.authMethods?.length ?? 0) !== 0 || initialize.agentCapabilities?.mcpCapabilities?.http !== true ||
         !initialize.agentCapabilities.sessionCapabilities?.close || input.previous && initialize.agentCapabilities.loadSession !== true)) {
       throw new Error("MiniMax Code changed its isolated session capabilities.");
+    }
+    if (grok && (!initialize.authMethods?.some(({ id }) => id === "xai.api_key") ||
+        initialize.agentCapabilities?.mcpCapabilities?.http !== true || !initialize.agentCapabilities.sessionCapabilities?.close ||
+        input.previous && initialize.agentCapabilities.loadSession !== true)) {
+      throw new Error("Grok Build changed its isolated session capabilities.");
     }
     if (!kimi && !usesMcp) {
       if (input.previous && initialize.agentCapabilities?.loadSession !== true) throw new Error("Qwen Code cannot load the saved session.");
@@ -487,10 +536,11 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         ready = frame.result;
         break;
       }
-      if ((!previous && !vibe && !miniMax) || Object.hasOwn(frame, "id") || frame.method !== "session/update") {
+      if (grok && !Object.hasOwn(frame, "id") && isGrokAdvisoryFrame(frame.method, frame.params, startupThreadId)) continue;
+      if ((!previous && !vibe && !miniMax && !grok) || Object.hasOwn(frame, "id") || frame.method !== "session/update") {
         throw new Error("Unexpected ACP session startup frame.");
       }
-      if (vibe || miniMax) {
+      if (vibe || miniMax || grok) {
         const startup = z.object({ sessionId: miniMax ? miniMaxNativeSessionId : z.guid(), update: z.record(z.string(), z.unknown()) }).parse(frame.params);
         startupThreadId ??= startup.sessionId;
         if (startupThreadId !== startup.sessionId) throw new Error("The ACP agent changed the session ID during startup.");
@@ -509,6 +559,15 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       threadId = miniMaxNativeSessionId.parse(state.sessionId ?? previous?.session.threadId);
       if (!checkMcpModel(state.configOptions) || startupThreadId && startupThreadId !== threadId) {
         throw new Error("MiniMax Code did not confirm the scoped model and session.");
+      }
+    } else if (grok) {
+      const state = grokSession.parse(ready);
+      const detail = state._meta["x.ai/sessionDetail"];
+      threadId = z.uuid().parse(state.sessionId ?? previous?.session.threadId);
+      if (state.models.currentModelId !== input.model || detail.currentModelId !== input.model ||
+          detail.sessionId !== threadId || !samePath(detail.cwd, input.project.path) ||
+          startupThreadId && startupThreadId !== threadId) {
+        throw new Error("Grok Build did not confirm the scoped model and workspace.");
       }
     } else if (deepSeek) {
       const state = deepSeekSession.parse(ready);
@@ -554,7 +613,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       const editInstruction = "A simple answer does not need a task list. Before proposing an edit, publish the analysis in the active work item as described and mark the row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming or receiving a new instruction. Every edit needs Desktop approval.";
       const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
         input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
-      const workspaceInstruction = usesMcp ? `Use ${vibe ? nativeReadName : mcpReadName} to inspect files in this workspace. ` +
+      const workspaceInstruction = grok ? grokWorkspaceInstruction(input.mode === "agent") :
+        usesMcp ? `Use ${vibe ? nativeReadName : mcpReadName} to inspect files in this workspace. ` +
         `Use the ${miniMax ? "todowrite" : deepSeek ? "todo_write" : "todo"} tool for task updates. ` +
         (input.mode === "agent" ? `Submit file edits only through ${vibe ? "desktop_apply_patch" : mcpPatchName} after confirming a workspace read. ` : "") : "";
       const prompt = instruction || workspaceInstruction ? `${text}\n\nDesktop instructions:\n${workspaceInstruction}${instruction ?? ""}` : text;
@@ -586,6 +646,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
             miniMaxResult.parse(frame.result)._meta["minimax-code/turn"].model.modelId !== input.model) {
           throw new Error("MiniMax Code returned a different execution model.");
         }
+        if (grok && stopReason === "end_turn") {
+          const { sessionId, modelId } = grokResult.parse(frame.result)._meta;
+          if (sessionId !== threadId || modelId !== input.model) throw new Error("Grok Build returned a different session or execution model.");
+        }
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
@@ -601,6 +665,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           calls.clear();
           todoIds.clear();
           miniMaxNames.clear();
+          grokGranted.clear();
           for (const [id, row] of rows) {
             if (completedNativeRow(row) || row.cancelled) continue;
             rows.set(id, { ...row, nativeStatus: "pending", evidenceStart: row.evidence.length, nativeAssignment: undefined });
@@ -639,7 +704,26 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       const id = acpRpcId.parse(frame.id);
       z.object({ sessionId: z.literal(threadId) }).parse(frame.params);
       if (usesMcp) {
-        if (frame.method === "session/request_permission") send({ id, result: { outcome: { outcome: "cancelled" } } });
+        if (frame.method === "session/request_permission") {
+          const permission = grok ? grokPermission.safeParse(frame.params) : undefined;
+          if (permission?.success && streaming && !followUp && !signal.aborted) {
+            const { toolCall, options } = permission.data;
+            const { tool_name: name, tool_input: rawInput } = toolCall.rawInput;
+            const call = calls.get(toolCall.toolCallId);
+            const read = name === grokReadFunction;
+            const option = options.filter(({ kind }) => kind === "allow_once");
+            // This allows transport to the Desktop MCP server. File writes still require Desktop approval.
+            if (option.length === 1 && toolCall._meta["x.ai/requestingSessionId"] === threadId &&
+                call?.evidence.state === "running" && call.tool === (read ? "read_file" : "apply_patch") &&
+                call.mcp?.digest === canonicalDigest(rawInput) && !grokGranted.has(toolCall.toolCallId) &&
+                (read || !!activeAnalysis && call.analysis === activeAnalysis && !!input.patchTool)) {
+              grokGranted.add(toolCall.toolCallId);
+              send({ id, result: { outcome: { outcome: "selected", optionId: option[0]!.optionId } } });
+              continue;
+            }
+          }
+          send({ id, result: { outcome: { outcome: "cancelled" } } });
+        }
         else refuse(id);
       }
       else if (frame.method === "fs/read_text_file") read(id, frame.params);

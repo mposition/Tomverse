@@ -8,6 +8,7 @@ import { same } from "../../../tomverse-cli/src/workspace.js";
 import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
 import { isolatedCliEnvironment, stageQwenRelease, unpackCliArchive, vibeProbeSettings } from "./cli-protocol";
 import { deepSeekLaunch } from "./deepseek-fixture";
+import { grokLaunch } from "./grok-fixture";
 import { miniMaxLaunch } from "./minimax-fixture";
 import { assertProjectRoot } from "./project-root";
 import { observeAcpTurn } from "./acp-turn";
@@ -31,6 +32,7 @@ function assertDisposableProject(temp: string, project: string, configurationDir
     ".dsh": [".agents", "cordis.yml", "cordis.patch.yml"],
     ".zcode": [".claude", ".agents", "zcode.json", ".zcode-plugin"],
     ".minimax": [".claude", ".agents", ".mcode", "mcode.yaml", "mcode.json"],
+    ".grok": [".claude", ".claude.json", ".cursor", ".agents", ".envrc"],
   } as Record<string, string[]>;
   const configuration = [".qwen", ".kimi-code", ".mcp.json", ".env", configurationDirectory,
     ...(extraConfiguration[configurationDirectory] ?? [])];
@@ -56,7 +58,8 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   const deepSeek = input.provider === "deepseek";
   const zcode = input.provider === "zhipu";
   const minimax = input.provider === "minimax";
-  const configurationDirectory = minimax ? ".minimax" : zcode ? ".zcode" : deepSeek ? ".dsh" : vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen";
+  const grok = input.provider === "xai";
+  const configurationDirectory = grok ? ".grok" : minimax ? ".minimax" : zcode ? ".zcode" : deepSeek ? ".dsh" : vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen";
   if ((agent && (!fixture.allowFileEdits || !input.patchTool || !input.retainedProfile)) ||
       (!agent && input.patchTool) || (input.retainedProfile && !fixture.allowSavedHistory) || /^[\/!]/.test(input.prompt.trimStart())) {
     throw new Error("Invalid ACP fixture scope.");
@@ -89,6 +92,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
       HTTP_PROXY: fixture.origin, HTTPS_PROXY: fixture.origin, ALL_PROXY: fixture.origin, NO_PROXY: "127.0.0.1", NODE_USE_ENV_PROXY: "1",
     };
     const { executable, args, env } = zcode ? await zCodeLaunch(fixture, directory, profile, !!input.previous, signal) :
+      grok ? await grokLaunch(fixture, directory, profile, !!input.previous, signal) :
       minimax ? await miniMaxLaunch(fixture, directory, profile, !!input.previous, signal) :
       deepSeek ? await deepSeekLaunch(fixture, directory, profile, !!input.previous, signal) :
       vibe ? await vibeLaunch(fixture, directory, profile, agent, !!input.previous, signal) :

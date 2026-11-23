@@ -11,7 +11,7 @@ import type { ApiQuotaReason } from "../../tomverse-cli/src/quota-refusal";
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
 import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
-  type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type kimiFixtureExecution, type qwenFixtureExecution, type vibeFixtureExecution, type deepSeekFixtureExecution, type zCodeFixtureExecution, type miniMaxFixtureExecution,
+  type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type kimiFixtureExecution, type qwenFixtureExecution, type vibeFixtureExecution, type deepSeekFixtureExecution, type zCodeFixtureExecution, type miniMaxFixtureExecution, type grokFixtureExecution,
   type tomverseApiExecution } from "./code-execution";
 import type { CodeCliContinuation, CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
 
@@ -70,7 +70,7 @@ export const kimiNativeSessionId = z.string().regex(/^session_[\da-f]{8}-[\da-f]
 export const zCodeNativeSessionId = z.string().regex(/^sess_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
 export const miniMaxNativeSessionId = z.string().regex(/^mvs_[a-f\d]{32}$/);
 export const codeNativeAssignment = nativeTurn.extend({
-  model: nativeId, provider: z.enum(["anthropic", "qwen", "moonshot", "mistral", "deepseek", "zhipu", "minimax"]).optional(), reportedModel: codeNativeReportedModel.optional(),
+  model: nativeId, provider: z.enum(["anthropic", "qwen", "moonshot", "mistral", "deepseek", "zhipu", "minimax", "xai"]).optional(), reportedModel: codeNativeReportedModel.optional(),
 });
 export type CodeNativeAssignment = z.infer<typeof codeNativeAssignment>;
 export type CodeTaskPlan = Pick<TaskPlan, "activeId" | "analysis"> & {
@@ -151,7 +151,7 @@ export type Task = {
   effort?: StartInput["effort"];
   actual?: StartInput["effort"];
   model?: string;
-  execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution | typeof qwenFixtureExecution | typeof kimiFixtureExecution | typeof vibeFixtureExecution | typeof deepSeekFixtureExecution | typeof zCodeFixtureExecution | typeof miniMaxFixtureExecution;
+  execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution | typeof qwenFixtureExecution | typeof kimiFixtureExecution | typeof vibeFixtureExecution | typeof deepSeekFixtureExecution | typeof zCodeFixtureExecution | typeof miniMaxFixtureExecution | typeof grokFixtureExecution;
   nativeSession?: CodeNativeAssignment;
   nativeRuns?: CodeNativeRunEvidence[];
   pendingNativeApproval?: { callId: string; turnId: string };
@@ -214,6 +214,7 @@ export type Snapshot = {
   deepSeekFixtureModel?: string;
   zCodeFixtureModel?: string;
   miniMaxFixtureModel?: string;
+  grokFixtureModel?: string;
   kimiFixtureModel?: string;
   account: AccountState;
   capabilities: {

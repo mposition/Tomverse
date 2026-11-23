@@ -347,8 +347,10 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
         env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } };
     case "xai":
       await writeFile(join(profile, "config.toml"), "[features]\nremote_fetch = false\nmanaged_config = false\ntelemetry = false\n");
-      return { executable: file, args: ["--no-auto-update", "agent", "stdio"], env: {
+      return { executable: await stageCliExecutable(provider, file, profile, version, signal),
+        args: ["--no-auto-update", "agent", "--no-leader", "stdio"], env: {
         ...env, GROK_HOME: profile, GROK_TELEMETRY_ENABLED: "false",
+        HTTP_PROXY: base, HTTPS_PROXY: base, ALL_PROXY: base, NO_PROXY: "127.0.0.1",
       } };
     case "qwen": {
       const { executable, entry } = await stageQwenRelease(file, profile, version, signal);
@@ -434,7 +436,8 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
     networkBlocked = true;
     socket.destroy();
   });
-  const stagedRelease = releaseArchiveName(provider) || provider === "openai" || provider === "anthropic" || provider === "minimax" || provider === "zhipu";
+  const stagedRelease = releaseArchiveName(provider) || provider === "openai" || provider === "anthropic" ||
+    provider === "minimax" || provider === "zhipu" || provider === "xai";
   const timeoutMs = stagedRelease ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]);
   try {
