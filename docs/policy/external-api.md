@@ -63,6 +63,7 @@ All default off. Server-side; hiding UI is never the gate.
 | `EXTERNAL_API_ALLOWED_USER_IDS` | Comma-separated user IDs allowed to manage and use keys, or `*`. Empty means nobody. `*` still means paid accounts only: a Free account is refused whatever this list says (section 3). |
 | `EXTERNAL_API_PUBLIC_BASE_URL` | Optional canonical base URL of the general API shown to users (e.g. `https://tomverse.app/api/v1`). Otherwise derived from the request host. The coding API's base is the same with `/api/code/v1` (`lib/externalApiCodingTools.ts` `codingApiBaseUrl`). |
 | `CODING_CATALOG_EXTERNAL_CHANNELS_ENABLED` | Exactly `true` makes the coding API offer the coding catalogue's models (section 5). Off, the coding API offers the chat registry like the general API. The general API never reads it. Kept under its earlier name, so nothing has to be renamed in an environment that already has it. |
+| `TOMVERSE_CODE_CAPPED_CONTINUATION_ENABLED` | Exactly `true` lets the coding Chat Completions API enforce an approved continuation ceiling using an existing capped key. |
 | `NEXT_PUBLIC_EXTERNAL_API_SETTINGS_VISIBLE` | Build-time. Shows the API keys row in the settings panel. `/settings/api` itself checks availability through the server. |
 | `EXTERNAL_API_REQUESTS_PER_MINUTE` / `_PER_DAY` | Per-account request-rate abuse guard, defaults 120 / 20 000. Credits, the key cap and concurrency are what bound usage; this only stops runaway clients. |
 | `EXTERNAL_API_HEARTBEAT_MS` | How often an in-flight request renews its concurrency slot and reservation, default 60 000. Runs from dispatch, including the wait for a streaming request's first part. Lowered only by tests. |
@@ -239,6 +240,13 @@ left out (a string that is no known effort, such as `none`, always is), with `re
 apply. Both sent and different is refused. `summary`, which has no place in a Chat Completions answer, is
 left out and named in the same header.
 The request body may be up to 12 MB.
+
+With capped continuation enabled, successful coding `GET /usage` responses include
+`x-tomverse-code-capped-continuation: key-cap-v1`. Each continuation generation uses
+an explicit model ID and sends `tomverse_max_key_credit_cap` as a positive integer.
+Admission checks the key's current lifetime credit cap against that value while holding
+the key lock. A missing or higher key cap gives `409 code_continuation_key_cap_unavailable`.
+The existing account entitlement, key usage and reservation checks still apply.
 
 **Refused with a typed 400:** any other field (`unsupported_parameter`, naming
 it), a `name` on a system, user or assistant message (no provider here has participant names; a tool message's `name`, which Cursor sends, is accepted and ignored, as is a history tool call's stream `index`), `n` other than 1, `store: true`, `parallel_tool_calls: false`, both token

@@ -203,7 +203,11 @@ const requestSchema = z
     })
     .strict();
 
-export type ChatCompletionRequest = z.infer<typeof requestSchema> & {
+const cappedContinuationSchema = requestSchema.extend({
+    tomverse_max_key_credit_cap: z.int().positive().optional(),
+});
+
+export type ChatCompletionRequest = z.infer<typeof cappedContinuationSchema> & {
     /** Request fields accepted but not acted on, for `x-tomverse-ignored-parameters`. */
     ignoredParameters?: string[];
 };
@@ -270,9 +274,10 @@ const normalizeCustomShapes = (body: unknown) => {
     return next;
 };
 
-export const parseChatCompletionRequest = (body: unknown): ChatCompletionRequest => {
+export const parseChatCompletionRequest = (body: unknown, allowCappedContinuation = false): ChatCompletionRequest => {
     const reasoning = normalizeReasoning(body);
-    const parsed = requestSchema.safeParse(normalizeCustomShapes(reasoning.body));
+    const schema = allowCappedContinuation ? cappedContinuationSchema : requestSchema;
+    const parsed = schema.safeParse(normalizeCustomShapes(reasoning.body));
     if (parsed.success) {
         const ignoredParameters = [
             ...reasoning.ignored,

@@ -28,6 +28,9 @@ export type ExternalApiSurface = (typeof EXTERNAL_API_SURFACES)[number];
 export const externalApiEnabled = (env: ExternalApiEnv) =>
     env.EXTERNAL_API_ENABLED === "true";
 
+export const codeCappedContinuationEnabled = (env: ExternalApiEnv) =>
+    env.TOMVERSE_CODE_CAPPED_CONTINUATION_ENABLED === "true";
+
 /** Exact user IDs, or `*` for every account. Empty means nobody. */
 export const externalApiUserAllowed = (env: ExternalApiEnv, userId: string) => {
     const list = (env.EXTERNAL_API_ALLOWED_USER_IDS ?? "")

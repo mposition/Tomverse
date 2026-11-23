@@ -192,7 +192,7 @@ test("external inference API over the real shared credit ledger", { skip: !datab
                 body: typeof payload === "string" ? payload : JSON.stringify(payload),
                 signal: init.signal,
             }),
-            { surface: "general" }
+            { surface: init.surface ?? "general" }
         );
     const reservationsFor = (userId) =>
         db.chatCreditReservation.findMany({ where: { userId }, orderBy: { createdAt: "asc" } });
@@ -956,6 +956,57 @@ test("external inference API over the real shared credit ledger", { skip: !datab
         const subjects = new Set((await reservationsFor(userId)).map((r) => r.subjectKey));
         assert.equal(subjects.size, 1);
         script = textScript("Hello from the fixture.");
+    });
+
+    await t.test("capped Code continuation requires the enabled surface, a fixed model and the locked key cap", async () => {
+        const userId = await newUser();
+        allow(userId);
+        const uncapped = await issueKey(userId);
+        const capped = await issueKey(userId, { creditCap: 50 });
+        const request = body({ tomverse_max_key_credit_cap: 50 });
+        const coding = { surface: "coding" };
+        const beforeDispatch = dispatches;
+        const beforeRouter = routerCalls.length;
+        const previousSwitch = process.env.TOMVERSE_CODE_CAPPED_CONTINUATION_ENABLED;
+        try {
+            process.env.TOMVERSE_CODE_CAPPED_CONTINUATION_ENABLED = "false";
+            assert.equal((await (await call(capped.key, request, coding)).json()).error.code, "unsupported_parameter");
+            process.env.TOMVERSE_CODE_CAPPED_CONTINUATION_ENABLED = "true";
+            assert.equal((await (await call(capped.key, request)).json()).error.code, "unsupported_parameter");
+            const adaptive = await call(capped.key, { ...request, model: "smart-adaptive" }, coding);
+            assert.equal(adaptive.status, 400);
+            assert.equal(routerCalls.length, beforeRouter);
+
+            for (const creditCap of [null, 51]) {
+                await db.externalApiKey.update({ where: { id: uncapped.summary.id }, data: { creditCap } });
+                const refusal = await call(uncapped.key, request, coding);
+                assert.equal(refusal.status, 409);
+                assert.equal((await refusal.json()).error.code, "code_continuation_key_cap_unavailable");
+            }
+            beforeReservationTransaction = () =>
+                db.externalApiKey.update({ where: { id: capped.summary.id }, data: { creditCap: 51 } });
+            const raced = await call(capped.key, request, coding);
+            assert.equal(raced.status, 409);
+            assert.equal((await raced.json()).error.code, "code_continuation_key_cap_unavailable");
+            assert.equal(dispatches, beforeDispatch);
+            assert.deepEqual(await reservationsFor(userId), []);
+            assert.equal(await db.externalApiRequest.count({ where: { userId } }), 0);
+
+            await db.externalApiKey.update({ where: { id: capped.summary.id }, data: { creditCap: 50 } });
+            const attempt = { ...coding, headers: { "idempotency-key": "capped-continuation" } };
+            const accepted = await call(capped.key, request, attempt);
+            assert.equal(accepted.status, 200);
+            assert.equal((await call(capped.key, request, attempt)).status, 409);
+            assert.equal(dispatches, beforeDispatch + 1);
+            const [reservation] = await reservationsFor(userId);
+            assert.equal(reservation.status, "settled");
+            assert.ok(reservation.settledCredits > 0 && reservation.settledCredits <= 50);
+            assert.equal(await db.externalApiRequest.count({ where: { userId, surface: "coding" } }), 1);
+        } finally {
+            beforeReservationTransaction = undefined;
+            if (previousSwitch === undefined) delete process.env.TOMVERSE_CODE_CAPPED_CONTINUATION_ENABLED;
+            else process.env.TOMVERSE_CODE_CAPPED_CONTINUATION_ENABLED = previousSwitch;
+        }
     });
 
     await t.test("web and API requests draw on one balance and never over-reserve it", async () => {

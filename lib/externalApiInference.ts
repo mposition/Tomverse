@@ -31,7 +31,7 @@ import {
 import { atLeastOneToken, createTokenEstimateAccumulator, estimateTextTokens } from "@/lib/chatTokenEstimate";
 import { ApiSecurityError, consumeApiRateLimit, readLimitedText } from "@/lib/apiSecurity";
 import { externalApiAccountAccess } from "@/lib/externalApiAccess";
-import { externalApiEnabled, SMART_ADAPTIVE_MODEL_ID } from "@/lib/externalApiCatalogCore";
+import { codeCappedContinuationEnabled, externalApiEnabled, SMART_ADAPTIVE_MODEL_ID } from "@/lib/externalApiCatalogCore";
 import { getRuntimeModel } from "@/lib/modelRegistry";
 import { noteSmartAdaptiveRefusal, rememberSmartAdaptiveToolCalls, routeSmartAdaptive, smartAdaptiveRouterAllowed } from "@/lib/externalApiSmartAdaptive";
 import { externalApiRunnableModels, type ExternalApiSurface } from "@/lib/externalApiCatalog";
@@ -250,7 +250,12 @@ export async function handleChatCompletions(request: Request, options: { surface
         } catch {
             throw new ProtocolError(400, "invalid_json", "The request body is not valid JSON.");
         }
-        const parsed = parseChatCompletionRequest(body);
+        const parsed = parseChatCompletionRequest(body, options.surface === "coding" && codeCappedContinuationEnabled(process.env));
+        const maximumKeyCreditCap = parsed.tomverse_max_key_credit_cap;
+        if (maximumKeyCreditCap !== undefined && parsed.model === SMART_ADAPTIVE_MODEL_ID) {
+            // Smart Adaptive can call its router before key admission.
+            throw new ProtocolError(400, "unsupported_parameter", "Capped continuation requires an explicit model.", "model");
+        }
         const effort = parsed.tomverse_effort;
         if (effort && (options.surface !== "coding" || !reasoningEffortEnabled() ||
             parsed.reasoning_effort != null || parsed.reasoning?.effort != null)) {
@@ -449,6 +454,7 @@ export async function handleChatCompletions(request: Request, options: { surface
                     requestDigest,
                     idempotencyKeyDigest,
                     surface: options.surface,
+                    maximumKeyCreditCap,
                     routing,
                 }),
             });

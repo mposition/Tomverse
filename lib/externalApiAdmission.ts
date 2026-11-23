@@ -61,6 +61,8 @@ export const externalApiAdmissionHook =
         protocol?: ExternalApiProtocol;
         /** Which external API the request came through (its address); content-free. */
         surface: ExternalApiSurface;
+        /** A continuation may only spend through an already capped key. */
+        maximumKeyCreditCap?: number;
         /**
          * Smart Adaptive's decision, content-free: how the model was chosen,
          * whether a cheaper pick was held, and a digest of the conversation's
@@ -106,6 +108,14 @@ export const externalApiAdmissionHook =
                 // that request, and gets its receipt rather than a cap refusal.
                 throw new ChatAccessError(409, "idempotency_key_in_use", "A request with this Idempotency-Key already exists.");
             }
+        }
+        if (input.maximumKeyCreditCap !== undefined &&
+            (key.creditCap === null || key.creditCap > input.maximumKeyCreditCap)) {
+            throw new ChatAccessError(
+                409,
+                "code_continuation_key_cap_unavailable",
+                "The API key must have a credit cap within the approved continuation limit."
+            );
         }
         if (key.creditCap !== null) {
             const used = (await keyCreditTotals(tx, [key.id])).get(key.id)?.committed ?? 0;

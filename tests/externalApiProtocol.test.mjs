@@ -92,6 +92,15 @@ test("unknown parameters are refused by name, never dropped", () => {
     rejects(() => parseChatCompletionRequest({ model: "x" }), "invalid_request");
 });
 
+test("only the enabled coding parser accepts a positive integer continuation cap", () => {
+    const request = { ...vscodeRequest, tomverse_max_key_credit_cap: 50 };
+    rejects(() => parseChatCompletionRequest(request), "unsupported_parameter");
+    assert.equal(parseChatCompletionRequest(request, true).tomverse_max_key_credit_cap, 50);
+    for (const invalid of [0, -1, 1.5, "50", null, Number.MAX_SAFE_INTEGER + 1]) {
+        rejects(() => parseChatCompletionRequest({ ...request, tomverse_max_key_credit_cap: invalid }, true), "invalid_request");
+    }
+});
+
 test("nested unknown fields are refused too", () => {
     const withPart = (part) => ({ ...vscodeRequest, messages: [{ role: "user", content: [part] }] });
     rejects(() => parseChatCompletionRequest(withPart({ type: "text", text: "x", cache_control: { type: "ephemeral" } })), "unsupported_parameter");
