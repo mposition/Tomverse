@@ -179,6 +179,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     assert.equal(counts.stale, kimi ? 3 : 2);
     assert.equal(requestedApprovalWithStaleAnalysis, false);
     await assert.rejects(readFile(join(root, "stale-analysis.txt")), { code: "ENOENT" });
+    await expect(page.getByRole("region", { name: "Request analysis" })).toHaveCount(0);
 
     phase = "agent";
     await composer.fill(agentTitle);
@@ -189,6 +190,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     });
     const [approved] = await Promise.all([initialApproval, send.click()]);
     await expect(approved.getByRole("heading", { name: "allowed.txt · create" })).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
     await expect(approved.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
     await assert.rejects(readFile(join(root, "allowed.txt")), { code: "ENOENT" });
     await decideNativePatch(approved);
@@ -210,6 +212,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     const restored = await app.firstWindow();
     await restored.getByRole("button", { name: "Open local folder" }).click();
     await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: agentTitle, exact: true }).click();
+    await expect(restored.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
     const change = stopped.changes[0]?.id;
     assert.ok(change);
     const diff = await restored.evaluate((id) => window.desktop.readChange(id), change);

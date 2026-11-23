@@ -127,6 +127,8 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
     });
     const [allowed] = await Promise.all([allowWindow, send.click()]);
     await expect(allowed.getByRole("heading", { name: "accepted.txt · create" })).toBeVisible();
+    const analysis = page.getByRole("region", { name: "Request analysis" });
+    await expect(analysis).toContainText(title);
     await expect(allowed.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
     await assert.rejects(readFile(join(root, "accepted.txt")), { code: "ENOENT" });
     const [denied] = await Promise.all([
@@ -151,6 +153,8 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
     const restored = await app.firstWindow();
     await restored.getByRole("button", { name: "Open local folder" }).click();
     await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: prompt, exact: true }).click();
+    const restoredAnalysis = restored.getByRole("region", { name: "Request analysis" });
+    await expect(restoredAnalysis).toContainText("Review the remaining files");
     const changeId = stopped.changes[0]?.id;
     assert.ok(changeId);
     const diff = await restored.evaluate((id) => window.desktop.readChange(id), changeId);
@@ -161,6 +165,8 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
       app.waitForEvent("window", { timeout: 20_000 }), restored.getByRole("button", { name: "Resume task", exact: true }).click(),
     ]);
     await expect(resumedApproval.getByRole("heading", { name: "resumed.txt · create" })).toBeVisible();
+    await expect(restoredAnalysis).toContainText("Verify the resumed edit separately");
+    await expect(restoredAnalysis).not.toContainText("Review the remaining files");
     await assert.rejects(readFile(join(root, "resumed.txt")), { code: "ENOENT" });
     await decideNativePatch(resumedApproval);
     await expect(restored.getByText("The Claude file task is complete.", { exact: true })).toBeVisible({ timeout: 20_000 });

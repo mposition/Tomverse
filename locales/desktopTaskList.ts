@@ -18,6 +18,17 @@ export function desktopTaskListCopy(language: Language) {
   return { ...rows, task, segment, effortUnknown, apiHeader, apiReceipt };
 }
 
+export const desktopPlanAnalysisCopy = {
+  en: ["Request analysis", "Verified facts", "Assumptions", "Scope", "Verification", "Completion criteria"],
+  ko: ["요청 분석", "확인한 사실", "가정", "작업 범위", "검증 방법", "완료 기준"],
+  zh: ["请求分析", "已核实事实", "假设", "范围", "验证方法", "完成标准"],
+  "zh-Hant": ["請求分析", "已核實事實", "假設", "範圍", "驗證方式", "完成標準"],
+  fr: ["Analyse de la demande", "Faits vérifiés", "Hypothèses", "Périmètre", "Vérification", "Critères d’achèvement"],
+  de: ["Anfrageanalyse", "Bestätigte Fakten", "Annahmen", "Umfang", "Überprüfung", "Abschlusskriterien"],
+  es: ["Análisis de la solicitud", "Hechos verificados", "Supuestos", "Alcance", "Verificación", "Criterios de finalización"],
+  pt: ["Análise do pedido", "Factos verificados", "Pressupostos", "Âmbito", "Verificação", "Critérios de conclusão"],
+} satisfies Record<Language, readonly [string, string, string, string, string, string]>;
+
 const executionDetails = {
   en: ["Task", "Segment", "Applied effort unconfirmed", "Tomverse API response header", "Tomverse API receipt"],
   ko: ["작업", "실행 구간", "적용된 추론 강도 미확인", "Tomverse API 응답 헤더", "Tomverse API 영수증"],

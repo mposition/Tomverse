@@ -4,7 +4,7 @@ import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../..
 import { isEffort } from "../../../tomverse-cli/src/effort.js";
 import { confirmedApiQuota } from "../../../tomverse-cli/src/quota-refusal.js";
 import { reportedGenerationModel } from "../../../tomverse-cli/src/transmission.js";
-import { canComplete, taskPlanSchema } from "../../../tomverse-cli/src/task-plan.js";
+import { canComplete, taskAnalysisSchema, taskPlanSchema, type TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 
 const credentialPattern = /tvk_[A-Za-z0-9_-]{12,}/;
 
@@ -15,6 +15,16 @@ export function hasCredential(text: string, key: string): boolean {
 export function cleanText(text: string, key?: string) {
   const withoutKey = key ? text.replaceAll(key, "[credential removed]") : text;
   return safeText(withoutKey.replace(/tvk_[A-Za-z0-9_-]{12,}/g, "[credential removed]"));
+}
+
+export function cleanPlanAnalysis(analysis: TaskAnalysis | undefined, key?: string): TaskAnalysis | undefined {
+  if (!analysis) return undefined;
+  const clean = (text: string) => cleanText(text, key).slice(0, 480).trim();
+  return taskAnalysisSchema.safeParse({
+    objective: clean(analysis.objective), verifiedFacts: analysis.verifiedFacts.map(clean).filter(Boolean),
+    assumptions: analysis.assumptions.map(clean).filter(Boolean), scope: clean(analysis.scope),
+    verification: clean(analysis.verification), completion: clean(analysis.completion),
+  }).data;
 }
 
 export function journalEntries(state: SessionState, key?: string): Entry[] {
@@ -55,7 +65,7 @@ export function journalPlan(state: SessionState, key?: string): CodeTaskPlan | u
   const plan = taskPlanSchema.safeParse(state.tasks.at(-1)?.plan);
   if (!plan.success) return undefined;
   const generations = new Map(state.generations.map((generation) => [generation.seq, generation]));
-  return { activeId: plan.data.activeId, items: plan.data.items.map((item) => ({
+  return { activeId: plan.data.activeId, analysis: cleanPlanAnalysis(plan.data.analysis, key), items: plan.data.items.map((item) => ({
     id: item.id, title: cleanText(item.title, key), complete: item.complete && !item.cancelled && canComplete(item.evidence, item.evidenceStart),
     segmentId: state.codeContinuation?.segmentId ?? state.id,
     evidenceStart: item.evidenceStart,

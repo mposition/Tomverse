@@ -137,6 +137,7 @@ test("Codex honors patch decisions and carries verified edits across quota conti
     const original = (await state()).task;
     assert.ok(original?.id);
     await expect(native.getByRole("heading", { name: "source.txt · create" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
     await expect(native.getByRole("button", { name: "Allow for this run", exact: true })).toHaveCount(0);
     await assert.rejects(readFile(join(root, "source.txt")), { code: "ENOENT" });
     const [api] = await Promise.all([

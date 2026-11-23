@@ -3,7 +3,7 @@ import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
-import { hasStructuredTaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
+import { parseTaskAnalysis, type TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import type { CodeNativeAssignment, CodeNativeUsage } from "../contract";
 import { initializeCodex, readCliFrames, verifyCodexLoopbackDestination, type Frame } from "./cli-protocol";
 
@@ -72,6 +72,7 @@ export type CodexTurnObservation = {
   usage?: Extract<CodeNativeUsage, { source: "codex_thread" }>;
   hasUnconfirmedCommand?: true;
   usageLimitExceeded?: true;
+  analysis?: TaskAnalysis;
   rows: CodexPlanRow[];
   messages: Array<{ role: "user" | "assistant"; text: string }>;
   streamingAnswer?: string;
@@ -87,8 +88,8 @@ const maxAnswerLength = 24_000;
 const answerText = (text: string) => safeText(text.slice(0, maxAnswerLength)).slice(0, maxAnswerLength);
 const rowId = (text: string) => `codex-${createHash("sha256").update(text).digest("hex").slice(0, 24)}`;
 const samePath = (a: string, b: string) => process.platform === "win32" ? normalize(a).toLowerCase() === normalize(b).toLowerCase() : normalize(a) === normalize(b);
-const codexAnalysisSummary = "Inspect relevant project files read-only first. State the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text.";
-const codexAnalysisInstruction = `${codexAnalysisSummary} A simple answer does not require a plan. For implementation, provide the public analysis as a JSON string in update_plan explanation with objective, verifiedFacts (array of strings), assumptions (array of strings), scope, verification, and completion. Mark the next work item in_progress. Publish fresh analysis after a new user instruction. Then use desktop_apply_patch to propose edits for Desktop approval.`;
+const codexAnalysisSummary = "Inspect relevant project files read-only first. Provide the public analysis as a JSON string in update_plan explanation with objective, verifiedFacts (array of strings), assumptions (array of strings), scope, verification, and completion.";
+const codexAnalysisInstruction = `${codexAnalysisSummary} A simple answer does not require a plan. Mark the next work item in_progress. Publish fresh analysis after a new user instruction. Then use desktop_apply_patch to propose edits for Desktop approval.`;
 const missingCodexAnalysis = "No Desktop file edit was applied. Publish the read-only analysis in update_plan and select an active item before proposing a patch.";
 
 const verified = (row: Row) => {
@@ -211,7 +212,7 @@ export async function observeCodexFixtureTurn(
   let status: CodexTurnObservation["status"] = "running";
   let hasUnconfirmedCommand: true | undefined;
   let usageLimitExceeded = false;
-  let analysisSubmitted = false;
+  let analysis: TaskAnalysis | undefined;
   let rows: Row[] = [];
   const reads = new Map<string, StartedRead>();
   const patches = new Map<string, ReadEvidence>();
@@ -228,7 +229,7 @@ export async function observeCodexFixtureTurn(
   const observation = (): CodexTurnObservation => ({
     status, session: assignment(), threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, hasUnconfirmedCommand, usage,
     usageLimitExceeded: usageLimitExceeded && !hasUnconfirmedCommand ? true : undefined,
-    messages: [...messages],
+    analysis, messages: [...messages],
     streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? answerText(preview.text) : undefined,
     pendingFollowUp: pendingSteer?.accepted ? safeText(pendingSteer.text) : undefined,
     rows: rows.map((row) => ({
@@ -265,7 +266,7 @@ export async function observeCodexFixtureTurn(
     const followUp = pendingSteer;
     if (followUp?.accepted && followUp.delivered) {
       pendingSteer = undefined;
-      analysisSubmitted = false;
+      analysis = undefined;
       messages.push({ role: "user", text: safeText(followUp.text) });
       for (const row of rows) {
         if (row.phase === "cancelled" || verified(row)) continue;
@@ -319,7 +320,7 @@ export async function observeCodexFixtureTurn(
           const evidence: ReadEvidence = { id: request.callId, model: assignment(), tool: "apply_patch", result: "running" };
           patches.set(request.callId, evidence);
           const active = rows.find(({ phase }) => phase === "inProgress");
-          if (input.planOnly || pendingSteer || !analysisSubmitted || !active) {
+          if (input.planOnly || pendingSteer || !analysis || !active) {
             evidence.result = "failed";
             send({ id: frame.id, result: { success: false, contentItems: [{ type: "inputText", text: missingCodexAnalysis }] } });
             continue;
@@ -362,7 +363,7 @@ export async function observeCodexFixtureTurn(
           if (row.phase !== "completed") row.phase = "cancelled";
           rows.push(row);
         }
-        if (!pendingSteer && received.length && hasStructuredTaskAnalysis(parsed.data.explanation)) analysisSubmitted = true;
+        if (!pendingSteer && received.length) analysis = parseTaskAnalysis(parsed.data.explanation) ?? analysis;
       } else if (frame.method === "thread/tokenUsage/updated") {
         const parsed = tokenUsage.safeParse(frame.params);
         if (!parsed.success || !matchesTurn(parsed.data)) continue;

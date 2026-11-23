@@ -30,8 +30,10 @@ if (first) setInterval(() => {}, 1000);
     { id: "verify", title: "Run the regression check" },
     { id: "follow-up", title: "Review keyboard behavior" },
   ];
+  const credentialFact = `Fixture credential ${TEST_KEY}`;
+  const workAnalysis = { ...fixtureWorkAnalysis, verifiedFacts: [...fixtureWorkAnalysis.verifiedFacts, credentialFact] };
   const update = (revision: number, items: typeof rows, activeId: string | null, completeId?: string) => ({
-    toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId, analysis: fixtureWorkAnalysis } }],
+    toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId, analysis: workAnalysis } }],
   });
   let runStep = 0;
   let resumeStep = 0;
@@ -96,6 +98,14 @@ if (first) setInterval(() => {}, 1000);
     void approvalWindow.catch(() => undefined);
     await send("Verify the search task list");
     const list = page.locator(".code-task-list");
+    const analysis = page.getByRole("region", { name: "Request analysis" });
+    await expect(analysis).toBeVisible();
+    await expect(analysis).toContainText(fixtureWorkAnalysis.objective);
+    await expect(analysis).toContainText(fixtureWorkAnalysis.assumptions[0]!);
+    await expect(analysis).toContainText("Fixture credential [credential removed]");
+    await expect(analysis).not.toContainText(TEST_KEY);
+    assert.ok(await analysis.evaluate((element) => Boolean(
+      element.compareDocumentPosition(document.querySelector(".code-task-list")!) & Node.DOCUMENT_POSITION_FOLLOWING)));
     await expect(list.getByText("Task List", { exact: true })).toBeVisible();
     await expect(list.getByText("1/3 complete")).toBeVisible();
     await expect(list.getByText("Waiting for approval", { exact: true })).toBeVisible();
@@ -132,12 +142,19 @@ if (first) setInterval(() => {}, 1000);
     await expect(inspect.getByText(/Actual model Fake Coder \(Tomverse API response header\)/)).toBeVisible();
     await expect(inspect.getByText(/Applied effort · Default/)).toBeVisible();
     const artifact = process.env.TOMVERSE_CODE_TASK_LIST_QA;
-    if (artifact) await list.screenshot({ path: join(artifact, "task-list-dark.png") });
+    if (artifact) {
+      await list.screenshot({ path: join(artifact, "task-list-dark.png") });
+      await page.locator(".thread").screenshot({ path: join(artifact, "code-analysis-dark.png") });
+    }
     await page.getByRole("button", { name: "Use light theme" }).click();
     await expect.poll(() => hasIcons("light", 14)).toBe(true);
-    if (artifact) await list.screenshot({ path: join(artifact, "task-list-light.png") });
+    if (artifact) {
+      await list.screenshot({ path: join(artifact, "task-list-light.png") });
+      await page.locator(".thread").screenshot({ path: join(artifact, "code-analysis-light.png") });
+    }
     const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     await page.setViewportSize({ width: 420, height: 760 });
+    await expect.poll(() => analysis.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await expect.poll(() => list.locator(".code-task-list-row").first().evaluate((row) =>
       row.querySelector(".code-task-list-model")!.getBoundingClientRect().top >= row.querySelector(".code-task-list-title")!.getBoundingClientRect().bottom - 1,
     )).toBe(true);
@@ -154,6 +171,7 @@ if (first) setInterval(() => {}, 1000);
     await page.getByLabel("Code mode").selectOption("plan");
     await send("Plan a read-only change");
     await expect(page.getByText("Here is the proposed work.")).toBeVisible();
+    await expect(analysis).toContainText(fixtureWorkAnalysis.objective);
     await expect(list.getByText("0/3 complete")).toBeVisible();
 
     await page.getByRole("button", { name: "New task", exact: true }).click();

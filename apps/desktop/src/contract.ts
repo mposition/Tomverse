@@ -71,7 +71,7 @@ export const codeNativeAssignment = nativeTurn.extend({
   model: nativeId, provider: z.enum(["anthropic", "qwen", "moonshot"]).optional(), reportedModel: codeNativeReportedModel.optional(),
 });
 export type CodeNativeAssignment = z.infer<typeof codeNativeAssignment>;
-export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
+export type CodeTaskPlan = Pick<TaskPlan, "activeId" | "analysis"> & {
   items: Array<Omit<TaskPlan["items"][number], "evidence"> & {
     segmentId?: string;
     nativeAssignment?: CodeNativeAssignment;

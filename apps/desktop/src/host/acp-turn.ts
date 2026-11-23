@@ -3,7 +3,7 @@ import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
-import { taskAnalysisSchema } from "../../../tomverse-cli/src/task-plan.js";
+import { taskAnalysisSchema, type TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { sha256 } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
@@ -48,7 +48,7 @@ const readInput = z.object({ path: z.string().min(1).max(4096), line: z.int().mi
 const stop = z.object({ stopReason: z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]) });
 type Row = CodeTaskPlan["items"][number];
 type Evidence = Row["evidence"][number];
-type ActiveAnalysis = { rowId: string; content: string };
+type ActiveAnalysis = { rowId: string; content: string; summary: TaskAnalysis };
 type Call = { tool: "read_file" | "apply_patch"; evidence: Evidence; path?: string; read: boolean;
   proposed?: z.infer<typeof kimiWriteInput>; confirmed?: boolean; analysis?: ActiveAnalysis };
 export type AcpTurn = { session: CodeNativeAssignment; plan?: CodeTaskPlan; answer?: string;
@@ -70,6 +70,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const refuse = (id: z.infer<typeof acpRpcId>) => send({ id, error: { code: -32602, message: "Desktop did not authorize this action." } });
   const calls = new Map<string, Call>();
   let activeAnalysis: ActiveAnalysis | undefined;
+  let analysis: TaskAnalysis | undefined;
   const edits = acpEdits(workspace, input.patchTool, signal, (id, result) => send({ id, result }), refuse,
     (id) => {
       const call = calls.get(id);
@@ -94,7 +95,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   };
   const snapshot = (cancelled = false): AcpTurn => ({
     session, answer: answer ? safeText(answer) : undefined,
-    plan: rows.size ? { activeId: streaming ? activeRow()?.id ?? null : null,
+    plan: rows.size ? { activeId: streaming ? activeRow()?.id ?? null : null, analysis,
       items: [...rows.values()].map((row) => {
         const current = row.evidence.slice(row.evidenceStart ?? 0);
         const complete = row.nativeStatus === "completed" && current.length > 0 &&
@@ -148,6 +149,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     } else if (update.sessionUpdate === "plan") {
       const { entries } = plan.parse(update);
       const old = new Map(rows);
+      let firstAnalysis: TaskAnalysis | undefined;
       let currentAnalysis: ActiveAnalysis | undefined;
       rows.clear();
       for (const { content, status, _meta } of entries) {
@@ -156,7 +158,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         const id = kimi ? `kimi-${sha256(label).slice(0, 32)}` : `qwen-${_meta?.qwenTodo.id ?? ""}`;
         if (rows.has(id) || (!kimi && !_meta)) throw new Error("The ACP plan did not supply unique row identities.");
         const title = safeLine(label);
-        if (status === "in_progress" && analyzed?.turnId === session.turnId) currentAnalysis = { rowId: id, content };
+        if (analyzed?.turnId === session.turnId) {
+          firstAnalysis ??= analyzed.analysis;
+          if (status === "in_progress") currentAnalysis = { rowId: id, content, summary: analyzed.analysis };
+        }
         const previous = old.get(id);
         const retain = previous?.title === title && (previous.nativeStatus !== "completed" || status === "completed");
         const row = retain ? previous : { id, title, segmentId: session.threadId, evidence: [],
@@ -164,6 +169,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         rows.set(id, { ...row, nativeStatus: status });
       }
       if (activeRow()?.id !== currentAnalysis?.rowId) currentAnalysis = undefined;
+      analysis = currentAnalysis?.summary ?? firstAnalysis ?? analysis;
       if (activeAnalysis?.rowId !== currentAnalysis?.rowId || activeAnalysis?.content !== currentAnalysis?.content) {
         activeAnalysis = currentAnalysis;
       }
@@ -310,8 +316,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     assertProjectRoot(input.project);
     streaming = true;
     publish(snapshot());
-    const analysisInstruction = "Inspect relevant project files read-only first. When planning work, state the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text.";
-    const editInstruction = `A simple answer does not need a task list. Before proposing an edit, use the native task list tool with this exact JSON string in the active row's title or content, replacing the examples with the real analysis: {"title":"Short task title","turnId":"${session.turnId}","analysis":{"objective":"Goal","verifiedFacts":[],"assumptions":[],"scope":"Scope","verification":"Verification","completion":"Done when"}}. Keep that JSON under 1500 characters and mark its row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming. Every edit needs Desktop approval.`;
+    const analysisInstruction = `Inspect relevant project files read-only first. To publish the analysis, use the native task list tool with this JSON string in the first work item's title or content, replacing the examples with actual analysis: {"title":"Short task title","turnId":"${session.turnId}","analysis":{"objective":"Goal","verifiedFacts":[],"assumptions":[],"scope":"Scope","verification":"Verification","completion":"Done when"}}. Keep the JSON under 1500 characters.`;
+    const editInstruction = "A simple answer does not need a task list. Before proposing an edit, publish the analysis in the active work item as described and mark the row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming. Every edit needs Desktop approval.";
     const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
       input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
     const prompt = instruction ? `${input.prompt}\n\nDesktop instructions:\n${instruction}` : input.prompt;

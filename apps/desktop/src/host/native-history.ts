@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { same, sha256, writeFileAtomic, type SessionState } from "../../../tomverse-cli/src/runtime.js";
+import { taskAnalysisSchema } from "../../../tomverse-cli/src/task-plan.js";
 import { codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, kimiNativeSessionId, MAX_CODE_NATIVE_RUNS, sessionId, startInput,
   type CodeNativeRunEvidence, type CodeNativeUsage, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution, kimiFixtureExecution, nativeFixtureProvider, qwenFixtureExecution, type NativeFixtureProvider } from "../code-execution";
@@ -13,7 +14,7 @@ const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 type Provider = NativeFixtureProvider;
 const fixtureExecutions = { openai: codexFixtureExecution, anthropic: claudeFixtureExecution, qwen: qwenFixtureExecution, moonshot: kimiFixtureExecution };
 const historyPrefixes = { openai: "codex", anthropic: "claude", qwen: "qwen", moonshot: "kimi" };
-const plan = z.object({ activeId: z.null(), items: z.array(z.object({
+const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optional(), items: z.array(z.object({
   id: nativeId, segmentId: nativeId.optional(), title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
   nativeStatus: z.enum(["pending", "in_progress", "completed"]).optional(),
@@ -110,7 +111,7 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
     provider: task.execution.provider,
     version: 1, id, root: task.root, title: task.title, mode, status: starting ? "unknown" : task.status,
     entries: recent.map((entry) => entry.role === "plan" ? entry : { ...entry, text: entry.text.slice(0, 24_000) }),
-    plan: task.plan && { activeId: null, items: task.plan.items.map((row) => ({
+    plan: task.plan && { activeId: null, analysis: task.plan.analysis, items: task.plan.items.map((row) => ({
       ...row, evidence: row.evidence.map((item) => item.state === "running" ? { ...item, state: "unconfirmed" } : item),
       ...(starting && !row.complete && !row.cancelled ? { completionUnverified: true } : {}),
     })) },

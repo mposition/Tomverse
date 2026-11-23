@@ -10,8 +10,8 @@ import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution } from "../code-execution";
-import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand,
-  journalApiUsage, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
+import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanPlanAnalysis, cleanText, hasCredential, journalChanges,
+  journalChecks, journalCommand, journalApiUsage, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
@@ -133,7 +133,8 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
     entries: previous?.entries ?? entries,
     execution: codexFixtureExecution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
-    nativeSession: previous?.nativeSession, nativeRuns: previous?.nativeRuns, plan: previous?.plan, model: previous?.model, effort: previous?.effort ?? "default",
+    nativeSession: previous?.nativeSession, nativeRuns: previous?.nativeRuns,
+    plan: previous?.plan && { ...previous.plan, analysis: undefined }, model: previous?.model, effort: previous?.effort ?? "default",
   };
   if (recovery) {
     task.status = "failed";
@@ -282,6 +283,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
         });
         task.plan = {
           activeId: observation.rows.find(({ state }) => state === "running")?.id ?? null,
+          analysis: cleanPlanAnalysis(observation.analysis, command.connectionKey),
           items: [...retained, ...items.filter(({ id }) => !known.has(id))],
         };
       }
@@ -347,7 +349,8 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
     : [{ role: "user", text: prompt }];
   const task: Task = {
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
-    entries: previous?.entries ?? entries, plan: previous?.plan, model: previous?.model, nativeSession: previous?.nativeSession,
+    entries: previous?.entries ?? entries, plan: previous?.plan && { ...previous.plan, analysis: undefined },
+    model: previous?.model, nativeSession: previous?.nativeSession,
     effort: previous?.effort ?? "default", nativeRuns: previous?.nativeRuns,
     execution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
   };
@@ -393,9 +396,13 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
       task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
       task.pendingFollowUp = observation.pendingFollowUp && cleanText(observation.pendingFollowUp);
       if (observation.plan) {
-        task.plan = { ...observation.plan, items: observation.plan.items.map((row) => ({
-          ...row, segmentId: observation.session.threadId, title: cleanText(row.title),
-        })) };
+        task.plan = {
+          ...observation.plan,
+          analysis: cleanPlanAnalysis(observation.plan.analysis, command.connectionKey),
+          items: observation.plan.items.map((row) => ({
+            ...row, segmentId: observation.session.threadId, title: cleanText(row.title),
+          })),
+        };
         planPosition ??= task.entries.length;
         task.entries.splice(planPosition, 0, { role: "plan" });
       }
@@ -914,7 +921,7 @@ async function checkNativeRecovery(command: Extract<WorkerCommand, { type: "chec
       signal.throwIfAborted();
       assertProjectRoot(command.project);
       saveNativeCheckpoint(directory, { ...task, changes: changes ?? task.changes,
-        plan: changed && rows ? { activeId: null, items: rows } : task.plan }, saved.mode, false, saved.continuation, saved.apiSource);
+        plan: changed && rows ? { activeId: null, analysis: task.plan?.analysis, items: rows } : task.plan }, saved.mode, false, saved.continuation, saved.apiSource);
     }
     return { ...reply, recovery: { status: "checked", notes, native } };
   } finally {

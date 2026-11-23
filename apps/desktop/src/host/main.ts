@@ -905,6 +905,7 @@ function cliContinuationView(api: Task, cli: Task): Task {
   }
   const plan = api.plan ? {
     activeId: cli.plan?.activeId ? `cli:${cli.plan.activeId}` : null,
+    analysis: cli.plan ? cli.plan.analysis : api.plan.analysis,
     items: [...api.plan.items, ...(cli.plan?.items ?? []).map((row) => ({ ...row, id: `cli:${row.id}` }))],
   } : cli.plan;
   return { ...cli, title: api.title, plan, effort: api.effort, transmission, apiUsage, checks: [...api.checks, ...cli.checks],
@@ -968,6 +969,7 @@ function continuationView(source: Task, api: Task): Task {
   }
   const plan = source.plan && api.plan ? {
     activeId: api.plan.activeId ? `api:${api.plan.activeId}` : null,
+    analysis: api.plan.analysis,
     items: [...source.plan.items, ...api.plan.items.map((row) => ({ ...row, id: `api:${row.id}` }))],
   } : api.plan ?? source.plan;
   const apiEntries = api.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !source.plan));

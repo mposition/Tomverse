@@ -27,8 +27,10 @@ test("Code queues a follow-up, checks revised work and preserves the conversatio
   const done = "The follow-up was verified.";
   const initialRows = [{ id: "inspect", title: "Inspect search" }, { id: "verify", title: "Verify search" }];
   const revisedRows = [initialRows[0]!, { id: "verify", title: "Verify keyboard search" }];
+  const revisedAnalysis = { ...fixtureWorkAnalysis, objective: "Verify search with the current keyboard evidence." };
   const update = (revision: number, items: typeof initialRows, activeId: string | null, completeId?: string) => ({
-    toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId, analysis: fixtureWorkAnalysis } }],
+    toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId,
+      analysis: items === revisedRows ? revisedAnalysis : fixtureWorkAnalysis } }],
   });
   const read = (path: string) => ({ toolCalls: [{ name: "read_file", args: { path } }] });
   let releaseReply!: () => void;
@@ -73,6 +75,8 @@ test("Code queues a follow-up, checks revised work and preserves the conversatio
     await expect.poll(() => gateway.completions.length).toBe(5);
     const list = page.locator(".code-task-list");
     await expect(list.getByText("1/2 complete")).toBeVisible();
+    const analysis = page.getByRole("region", { name: "Request analysis" });
+    await expect(analysis).toContainText(fixtureWorkAnalysis.objective);
     const taskId = (await page.evaluate(() => window.desktop.state())).task!.id!;
     await composer.fill(followUp);
     await page.getByRole("button", { name: "Send follow-up instruction" }).click();
@@ -91,6 +95,11 @@ test("Code queues a follow-up, checks revised work and preserves the conversatio
     await expect(page.getByText("Queued for the next model request.")).toHaveCount(0);
     await expect(page.getByText(followUp, { exact: true })).toHaveCount(1);
     await assert.rejects(readFile(join(root, "stale.txt")), { code: "ENOENT" });
+    await expect(analysis).toContainText(revisedAnalysis.objective);
+    await expect(analysis).not.toContainText(fixtureWorkAnalysis.objective);
+    assert.ok(await analysis.evaluate((element) => Boolean(
+      element.compareDocumentPosition(Array.from(document.querySelectorAll(".entry--user")).at(-1)!) &
+      Node.DOCUMENT_POSITION_PRECEDING)));
     assert.equal(await readFile(firstFile, "utf8"), "Existing search behavior\n");
     const requests = gateway.completions;
     assert.equal(requests.length, 10);

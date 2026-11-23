@@ -30,6 +30,7 @@ import { BlockedPanel, CodeQuotaPanel } from "./BlockedPanel";
 import { NativeUsagePanel, TransmissionPanel } from "./TransmissionPanel";
 import { VerificationPanel } from "./VerificationPanel";
 import { TaskList } from "./TaskList";
+import { desktopPlanAnalysisCopy } from "../../../../locales/desktopTaskList";
 import { MemoryPrivacySettings } from "./MemoryPrivacySettings";
 import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
@@ -92,6 +93,22 @@ function CodeReferenceLabel({ reference, copy }: { reference: NonNullable<Task["
   return <><Icon size={14} aria-hidden="true" /><span title={reference.path}>{path}</span></>;
 }
 
+function CodePlanAnalysis({ analysis, language }: {
+  analysis: NonNullable<NonNullable<Task["plan"]>["analysis"]>; language: Language;
+}) {
+  const [title, facts, assumptions, scope, verification, completion] = desktopPlanAnalysisCopy[language];
+  const fields = [
+    [facts, analysis.verifiedFacts.join(" · ")], [assumptions, analysis.assumptions.join(" · ")],
+    [scope, analysis.scope], [verification, analysis.verification], [completion, analysis.completion],
+  ];
+  return <li className="entry entry--assistant">
+    <section aria-label={title}>
+      <div>{analysis.objective}</div>
+      {fields.map(([label, value]) => value && <div key={label}><strong>{label}</strong>{" · "}{value}</div>)}
+    </section>
+  </li>;
+}
+
 function TaskConversation({ task, models, language, openSettings }: { task: Task; models: Model[]; language: Language; openSettings: () => void }) {
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
@@ -107,9 +124,14 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
   const apiUsage = task.apiUsage && task.transmission.length > 0 &&
     <TransmissionPanel records={task.transmission} usage={task.apiUsage} taskId={task.id} language={language} />;
   const hasDiagnostics = task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0;
+  const analysis = task.plan?.analysis;
+  const analysisPosition = analysis ? Math.max(task.entries.findIndex(({ role }) => role === "plan"),
+    task.entries.findLastIndex(({ role }) => role === "user") + 1) : -1;
   return <>
     <ol className="thread" aria-label={copy.taskConversation}>
-      {task.entries.map((entry, index) => <Fragment key={index}><li className={`entry entry--${entry.role}`}>
+      {task.entries.map((entry, index) => <Fragment key={index}>
+      {analysis && index === analysisPosition && <CodePlanAnalysis analysis={analysis} language={language} />}
+      <li className={`entry entry--${entry.role}`}>
         {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort} models={models} language={language} />
           : entry.role === "event"
           ? <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
@@ -127,6 +149,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
         {continued && sourceCli && <p>{continuationCopy.reason.replace("{cli}", sourceCli)}</p>}
         {continued && destinationCli && <p>{continuationCopy.cliReason.replace("{cli}", destinationCli)}</p>}
       </li>}</Fragment>)}
+      {analysis && analysisPosition === task.entries.length && <CodePlanAnalysis analysis={analysis} language={language} />}
       {task.status === "running" && task.streamingAnswer && <li className="entry entry--assistant">
         <AnswerMessage text={task.streamingAnswer} language={language} />
       </li>}
