@@ -171,7 +171,8 @@ export async function observeCodexFixtureTurn(
   const { early, send, next, reply } = io;
   input.signal.throwIfAborted();
   await initializeCodex({ send, read: reply }, input.profile, input.version, !!input.patchTool);
-  if (input.verifyDestination) await verifyCodexLoopbackDestination({ send, read: reply }, input.model);
+  const supportedEfforts = input.verifyDestination ? await verifyCodexLoopbackDestination({ send, read: reply }, input.model) : undefined;
+  const effort = input.effort && (!supportedEfforts || supportedEfforts.includes(input.effort)) ? input.effort : undefined;
   const previous = input.history?.previous;
   if (previous) {
     const savedStatus = await readLatestCodexTurn(io, input.root, previous);
@@ -197,12 +198,12 @@ export async function observeCodexFixtureTurn(
   send({ id: 3, method: "turn/start", params: {
     threadId: thread.thread.id, cwd: input.root, sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalPolicy: "never",
     input: [{ type: "text", text: z.string().trim().min(1).max(24_000).parse(input.prompt), textElements: [] }],
-    ...(input.effort ? { effort: input.effort } : {}),
+    ...(effort ? { effort } : {}),
   } });
   const started = turnResponse.parse((await reply((frame) => frame.id === 3)).result);
   if (previous?.turnId === started.turn.id) throw new Error("Codex did not open a new turn in the saved thread.");
   const session = { model: thread.model, threadId: thread.thread.id, turnId: started.turn.id };
-  let currentModel = session.model;
+  let reportedModel: Assignment["reportedModel"];
   let status: CodexTurnObservation["status"] = "running";
   let hasUnconfirmedCommand: true | undefined;
   let usageLimitExceeded = false;
@@ -218,9 +219,9 @@ export async function observeCodexFixtureTurn(
   let nextSteerId = 5;
   const declined = new Set<string | number>();
   const matchesTurn = (value: z.infer<typeof binding>) => value.threadId === session.threadId && value.turnId === session.turnId;
-  const assignment = () => ({ ...session, model: currentModel });
+  const assignment = (): Assignment => reportedModel ? { ...session, reportedModel } : session;
   const observation = (): CodexTurnObservation => ({
-    status, session, threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, hasUnconfirmedCommand,
+    status, session: assignment(), threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, hasUnconfirmedCommand,
     usageLimitExceeded: usageLimitExceeded && !hasUnconfirmedCommand ? true : undefined,
     messages: [...messages],
     streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? answerText(preview.text) : undefined,
@@ -351,8 +352,11 @@ export async function observeCodexFixtureTurn(
         }
       } else if (frame.method === "model/rerouted") {
         const parsed = rerouted.safeParse(frame.params);
-        if (!parsed.success || !matchesTurn(parsed.data) || parsed.data.fromModel !== currentModel) continue;
-        currentModel = parsed.data.toModel;
+        if (!parsed.success || !matchesTurn(parsed.data) || parsed.data.fromModel !== (reportedModel?.model ?? session.model) ||
+            parsed.data.fromModel === parsed.data.toModel) continue;
+        reportedModel = { source: "codex_reroute", model: parsed.data.toModel, previousModel: parsed.data.fromModel };
+        const row = rows.find(({ phase }) => phase === "inProgress");
+        if (row) row.assignment = assignment();
       } else if (frame.method === "item/agentMessage/delta") {
         const parsed = publicDelta.safeParse(frame.params);
         if (!parsed.success || !matchesTurn(parsed.data) || input.signal.aborted || preview?.id !== parsed.data.itemId ||

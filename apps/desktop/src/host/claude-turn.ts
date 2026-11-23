@@ -148,7 +148,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     const delivered = followUp;
     followUp = undefined;
     quota = undefined;
-    session = { ...session, turnId: delivered.id };
+    session = { ...session, turnId: delivered.id, reportedModel: undefined };
     for (const row of rows.values()) {
       if (row.phase !== "in_progress") continue;
       row.assignment = session;
@@ -335,6 +335,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         if (assistantFrames.has(data.uuid)) continue;
         if (assistantFrames.size >= 64) throw new Error("Claude Code exceeded its fixture response limit.");
         assistantFrames.add(data.uuid);
+        session = { ...session, reportedModel: { model: data.message.model, source: "claude_assistant" } };
         quota = undefined;
         for (const content of data.message.content) {
           if (content.type === "text" && typeof content.text === "string") {

@@ -35,6 +35,11 @@ export const startInput = z.object({
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
 const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 const nativeTurn = z.object({ threadId: nativeId, turnId: nativeId }).strict();
+export const codeNativeReportedModel = z.object({
+  model: nativeId,
+  source: z.enum(["codex_reroute", "claude_assistant"]),
+  previousModel: nativeId.optional(),
+}).strict();
 const followUpTarget = z.union([sessionId, nativeTurn]);
 export const followUpInput = z.object({ id: followUpTarget, text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS) }).strict();
 export type FollowUpTarget = z.infer<typeof followUpTarget>;
@@ -60,15 +65,21 @@ export type Model = { id: string; name: string; provider: string; efforts: Array
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 export type Entry = { role: "user" | "assistant"; text: string } | { role: "plan" } | CodeEventEntry;
-export type CodeNativeAssignment = z.infer<typeof nativeTurn> & { model: string; provider?: "anthropic" };
+export type CodeNativeAssignment = z.infer<typeof nativeTurn> & {
+  model: string;
+  provider?: "anthropic";
+  reportedModel?: z.infer<typeof codeNativeReportedModel>;
+};
 export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
   items: Array<Omit<TaskPlan["items"][number], "evidence"> & {
+    segmentId?: string;
     nativeAssignment?: CodeNativeAssignment;
     nativeStatus?: "pending" | "in_progress" | "completed";
     completionUnverified?: boolean;
     evidence: Array<Omit<TaskPlanEvidence, "callId" | "assignment"> & {
       assignment?: TaskPlanEvidence["assignment"] | CodeNativeAssignment;
-      actualModel?: string;
+      reportedModel?: { model: string; source: "api_header" | "api_receipt" };
+      appliedEffort?: StartInput["effort"];
       nativeItemId?: string;
       nativeCallId?: string;
       nativeReadBinding?: string;

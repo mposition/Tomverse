@@ -279,6 +279,10 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     assert.equal(continued?.id, saved.id);
     assert.equal(continued.nativeSession?.threadId, saved.nativeSession.threadId);
     assert.notEqual(continued.nativeSession?.turnId, saved.nativeSession.turnId);
+    assert.equal(continued.plan?.items[0]?.segmentId, saved.nativeSession.threadId);
+    const readModels = continued.plan?.items[0]?.evidence.map(({ assignment }) =>
+      assignment && "threadId" in assignment ? assignment.reportedModel : undefined);
+    assert.deepEqual(readModels, Array(2).fill({ model: saved.nativeSession.model, source: "claude_assistant" }));
     assert.deepEqual(continued.plan?.items.map(({ id, complete, evidenceStart, evidence }) => ({ id, complete, evidenceStart,
       reads: evidence.map(({ state }) => state) })), [{ id: "claude-1", complete: true, evidenceStart: 1, reads: ["succeeded", "succeeded"] }]);
     await expect(restored.getByText(scenario.savedInstruction, { exact: true })).toHaveCount(1);

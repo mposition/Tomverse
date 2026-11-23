@@ -847,7 +847,7 @@ function startCliContinuation(record: NonNullable<typeof pendingCliContinuation>
   const source = codeCliContinuation.parse({ segmentId: randomUUID(), requestId: api.quota.requestId,
     provider: destination.provider, model: destination.model, version: destination.version, transfer });
   const task: Task = { id: api.id, root: api.root, title: api.title, status: "starting",
-    entries: [{ role: "user", text: api.title }], execution: codexFixtureExecution,
+    entries: [{ role: "user", text: api.title }], execution: codexFixtureExecution, effort: api.effort,
     changes: [], checks: [], transmission: [], savedLocally: true, readOnly };
   saveApiCliHistory(directory, task, mode, source, true);
   send({ type: "start-codex-fixture", runId: source.segmentId, project, fixture: codexRunFixture,

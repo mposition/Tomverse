@@ -13,5 +13,18 @@ const translations = {
 } satisfies Record<Language, readonly [string, string, string, string, string, string, string, string]>;
 
 export function desktopTaskListCopy(language: Language) {
-  return Object.fromEntries(columns.map((key, index) => [key, translations[language][index]])) as Record<(typeof columns)[number], string>;
+  const rows = Object.fromEntries(columns.map((key, index) => [key, translations[language][index]])) as Record<(typeof columns)[number], string>;
+  const [task, segment, effortUnknown, apiHeader, apiReceipt] = executionDetails[language];
+  return { ...rows, task, segment, effortUnknown, apiHeader, apiReceipt };
 }
+
+const executionDetails = {
+  en: ["Task", "Segment", "Applied effort unconfirmed", "Tomverse API response header", "Tomverse API receipt"],
+  ko: ["작업", "실행 구간", "적용된 추론 강도 미확인", "Tomverse API 응답 헤더", "Tomverse API 영수증"],
+  zh: ["任务", "执行分段", "实际推理强度未确认", "Tomverse API 响应头", "Tomverse API 回执"],
+  "zh-Hant": ["任務", "執行區段", "實際推理強度未確認", "Tomverse API 回應標頭", "Tomverse API 收據"],
+  fr: ["Tâche", "Segment", "Effort appliqué non confirmé", "En-tête de réponse Tomverse API", "Reçu Tomverse API"],
+  de: ["Aufgabe", "Abschnitt", "Angewandter Denkaufwand unbestätigt", "Tomverse-API-Antwortheader", "Tomverse-API-Beleg"],
+  es: ["Tarea", "Segmento", "Esfuerzo aplicado sin confirmar", "Cabecera de respuesta de Tomverse API", "Recibo de Tomverse API"],
+  pt: ["Tarefa", "Segmento", "Esforço aplicado por confirmar", "Cabeçalho de resposta da Tomverse API", "Recibo da Tomverse API"],
+} satisfies Record<Language, readonly [string, string, string, string, string]>;

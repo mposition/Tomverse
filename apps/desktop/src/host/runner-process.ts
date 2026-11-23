@@ -132,7 +132,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
     entries: previous?.entries ?? entries,
     execution: codexFixtureExecution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
-    nativeSession: previous?.nativeSession, plan: previous?.plan, model: previous?.model,
+    nativeSession: previous?.nativeSession, plan: previous?.plan, model: previous?.model, effort: previous?.effort ?? "default",
   };
   if (recovery) {
     task.status = "failed";
@@ -176,6 +176,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
           (!quotaResume && saved.nativeSession) || JSON.stringify(saved.apiSource) !== JSON.stringify(source)) throw new Error("The CLI checkpoint changed.");
       sourceJournal = openRecordedSession({ scope, project: command.project, sessionId: history.id, storage: scope.home });
       if (!sourceJournal || sourceJournal.state.id !== history.id) throw new Error("The API checkpoint is unavailable.");
+      task.effort = sourceJournal.state.tasks.at(-1)?.effort ?? "default";
       const terminal = sourceJournal.state.generations.at(-1);
       if (terminal?.requestId !== source.requestId) throw new Error("The API refusal changed.");
       await sessionCost(gateway, sourceJournal);
@@ -258,6 +259,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     } : verifySource;
     const result = await runCodexFixture(command.fixture, { project: command.project, prompt: inputPrompt,
       mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal, patchTool: patches?.tool,
+      effort: task.effort === "default" ? undefined : task.effort,
       verifyDestination: command.apiSource && true, verifySource: beforeTurn,
       history: command.history && { home: join(command.history.directory, "profile"), previous: previousTurn },
     }, (observation) => {
@@ -274,7 +276,8 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
         planPosition ??= task.entries.length;
         task.entries.splice(planPosition, 0, { role: "plan" });
         const items: NonNullable<Task["plan"]>["items"] = observation.rows.map((row) => ({
-          id: row.id, title: cleanText(row.title), complete: row.state === "completed", cancelled: row.state === "cancelled",
+          id: row.id, segmentId: command.apiSource?.segmentId ?? observation.session.threadId,
+          title: cleanText(row.title), complete: row.state === "completed", cancelled: row.state === "cancelled",
           completionUnverified: row.state === "unverified", nativeAssignment: row.assignment,
           evidenceStart: row.evidenceStart,
           evidence: row.evidence.map((entry) => ({ tool: entry.tool ?? "run_command", state: entry.result, assignment: entry.model, nativeItemId: entry.id })),
@@ -357,6 +360,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   const task: Task = {
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
     entries: previous?.entries ?? entries, plan: previous?.plan, model: previous?.model, nativeSession: previous?.nativeSession,
+    effort: previous?.effort ?? "default",
     execution: claudeFixtureExecution, readOnly: true, savedLocally: !!command.history, changes: [], checks: [], transmission: [],
   };
   if (recovery) {
@@ -400,7 +404,9 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
       task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
       task.pendingFollowUp = observation.pendingFollowUp && cleanText(observation.pendingFollowUp);
       if (observation.plan) {
-        task.plan = { ...observation.plan, items: observation.plan.items.map((row) => ({ ...row, title: cleanText(row.title) })) };
+        task.plan = { ...observation.plan, items: observation.plan.items.map((row) => ({
+          ...row, segmentId: observation.session.threadId, title: cleanText(row.title),
+        })) };
         planPosition ??= task.entries.length;
         task.entries.splice(planPosition, 0, { role: "plan" });
       }

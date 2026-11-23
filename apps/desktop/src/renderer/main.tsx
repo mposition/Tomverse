@@ -103,7 +103,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
   return <>
     <ol className="thread" aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => <Fragment key={index}><li className={`entry entry--${entry.role}`}>
-        {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} models={models} language={language} />
+        {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort} models={models} language={language} />
           : entry.role === "event"
           ? <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
           : entry.role === "assistant" ? <div data-handoff-content="code"><AnswerMessage text={entry.text} language={language} /></div> : <div>
@@ -314,6 +314,10 @@ function Desktop() {
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
   const nativeTask = task?.nativeSession;
   const pausedByQuota = task?.status === "blocked" && !!task.quota;
+  const taskSelectionLocked = !!task && (snapshot?.busy || pausedByQuota);
+  const composerModelId = (taskSelectionLocked && task.model) || selectedModel?.id || "";
+  const composerModelName = models.find(({ id }) => id === composerModelId)?.name || composerModelId || copy.modelsUnavailable;
+  const composerEffort = taskSelectionLocked ? task.effort ?? "default" : cliFixtureModel ? "default" : effort;
   const followUpTarget = !pausedByQuota && nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" : pausedByQuota && task.canResumeAfterQuota) &&
     !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
@@ -639,21 +643,21 @@ function Desktop() {
               <div className="spacer" />
               <details className="model-menu">
                 <summary aria-label={copy.modelEffort}><Sparkles size={15} />
-                  <span>{(pausedByQuota || busy && (task?.continuation?.stage === "started" || task?.cliContinuation?.stage === "started")
-                    ? task?.model : selectedModel?.name) ?? copy.modelsUnavailable}
-                    {!pausedByQuota && effort !== "default" && !cliFixtureModel ? ` · ${copy[effortLabels[effort]]}` : ""}</span><ChevronDown size={14} />
+                  <span>{composerModelName}
+                    {composerEffort !== "default" && ` · ${copy[effortLabels[composerEffort]]}`}</span><ChevronDown size={14} />
                 </summary>
                 <div className="model-popover">
-                  <label>{copy.model}<select aria-label={copy.model} value={selectedModel?.id ?? ""} disabled={busy || pausedByQuota || !models.length}
+                  <label>{copy.model}<select aria-label={copy.model} value={composerModelId} disabled={busy || pausedByQuota || !models.length}
                     onChange={(event) => setModelId(event.currentTarget.value)}>
-                    {!models.length && <option value="">{copy.noConnectedModels}</option>}
+                    {!models.length && !composerModelId && <option value="">{copy.noConnectedModels}</option>}
+                    {composerModelId && !models.some(({ id }) => id === composerModelId) && <option value={composerModelId}>{composerModelName}</option>}
                     {models.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                   </select></label>
-                  <label>{copy.reasoningEffort}<select aria-label={copy.reasoningEffort} value={cliFixtureModel ? "default" : effort} disabled={busy || pausedByQuota || !!cliFixtureModel}
+                  <label>{copy.reasoningEffort}<select aria-label={copy.reasoningEffort} value={composerEffort} disabled={busy || pausedByQuota || !!cliFixtureModel}
                     onChange={(event) => setEffort(event.currentTarget.value as StartInput["effort"])}>
                     {Object.entries(effortLabels).map(([value, key]) => <option value={value} key={value}>{copy[key]}</option>)}
                   </select></label>
-                  {!cliFixtureModel && effort !== "default" && selectedModel && selectedModel.id !== "smart-adaptive" && !selectedModel.efforts.includes(effort) &&
+                  {!taskSelectionLocked && !cliFixtureModel && effort !== "default" && selectedModel && selectedModel.id !== "smart-adaptive" && !selectedModel.efforts.includes(effort) &&
                     <small>{copy.effortFallback}</small>}
                 </div>
               </details>

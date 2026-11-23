@@ -90,6 +90,42 @@ test("Codex does not receive a prompt before confirming the read-only fixture se
   }
 });
 
+test("Codex preserves the model pin and labels only the bound reroute as reported execution", async (context) => {
+  for (const supported of [true, false]) {
+    const command = { type: "commandExecution", id: "read-after-reroute", cwd: root, command: "cat marker.txt",
+      commandActions: [{ type: "read" }] };
+    const reroute = (turn: string, fromModel: string, toModel: string) => ({
+      method: "model/rerouted", params: { threadId, turnId: turn, fromModel, toModel },
+    });
+    const child = fixture((send) => {
+      send(plan([["Inspect the model evidence", "inProgress"]]));
+      send(reroute("stale-turn", model, "unrelated-model"));
+      send(reroute(turnId, "different-assignment", "unexpected-model"));
+      send(reroute(turnId, model, "reported-codex-model"));
+      send(item("item/started", { ...command, status: "inProgress" }));
+      send(item("item/completed", { ...command, status: "completed", exitCode: 0 }));
+      send(plan([["Inspect the model evidence", "completed"]]));
+      send(terminal("completed"));
+    }, (request, send) => {
+      if (request.method === "account/read") send({ id: request.id, result: { account: null, requiresOpenaiAuth: false } });
+      if (request.method === "model/list") send({ id: request.id, result: { nextCursor: null, data: [{
+        id: model, displayName: "Fixture", supportedReasoningEfforts: [{ reasoningEffort: supported ? "high" : "medium" }],
+      }] } });
+    });
+    context.after(child.close);
+    const result = await observeCodexFixtureTurn(child, { profile, root, version: "0.1.0", model, prompt: "Inspect only",
+      effort: "high", verifyDestination: true, signal: new AbortController().signal }, () => undefined);
+    assert.equal((child.requests.find(({ method }) => method === "thread/start")?.params as Frame).model, model);
+    assert.equal((child.requests.find(({ method }) => method === "turn/start")?.params as Frame).effort, supported ? "high" : undefined);
+    assert.equal(result.requestedEffort, "high");
+    assert.equal(result.threadEffort, "medium");
+    const assignment = { ...target, model, reportedModel: { model: "reported-codex-model", previousModel: model, source: "codex_reroute" } };
+    assert.deepEqual(result.session, assignment);
+    assert.deepEqual(result.rows[0]?.assignment, assignment);
+    assert.deepEqual(result.rows[0]?.evidence[0]?.model, assignment);
+  }
+});
+
 test("Codex checks the source before sending the first continuation prompt", async (context) => {
   const child = fixture(() => assert.fail("Source drift must prevent turn/start"));
   context.after(child.close);

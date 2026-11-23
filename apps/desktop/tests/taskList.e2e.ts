@@ -64,7 +64,8 @@ if (first) setInterval(() => {}, 1000);
       }
       switch (runStep++) {
         case 0: return { text: "I will confirm search behavior first.", ...update(0, rows.slice(0, 2), "inspect") };
-        case 1: return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
+        case 1: return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }],
+          routedModelHeader: "fake-coder", appliedEffortHeader: "default" };
         case 2: return update(1, rows, "verify", "inspect");
         case 3: return { toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "fail.mjs"] } }] };
         case 4: return update(2, rows, null, "verify");
@@ -112,6 +113,9 @@ if (first) setInterval(() => {}, 1000);
       ["inspect", true, "fake-small"], ["verify", false, "fake-small"], ["follow-up", false, undefined],
     ]);
     assert.equal(state.task?.plan?.items[1]?.evidence.at(-1)?.state, "failed");
+    assert.deepEqual(state.task?.plan?.items[0]?.evidence[0]?.reportedModel, { model: "fake-coder", source: "api_header" });
+    assert.deepEqual(state.task?.plan?.items[1]?.evidence[0]?.reportedModel, { model: "fake-small", source: "api_receipt" });
+    assert.ok(state.task?.plan?.items.every(({ segmentId }) => segmentId === state.task?.id));
     assert.equal(gateway.completions[0]?.body.model, "smart-adaptive");
     assert.ok(gateway.completions.slice(1).every((record) => record.body.model === "fake-small"));
     await list.getByText("Task List", { exact: true }).click();
@@ -123,6 +127,10 @@ if (first) setInterval(() => {}, 1000);
         icons.length === 3 && icons.every((icon) => icon instanceof HTMLImageElement && icon.naturalWidth === expected &&
           Math.round(icon.getBoundingClientRect().width) === 14 && Math.round(icon.getBoundingClientRect().height) === 14), naturalSize);
     await expect.poll(() => hasIcons("dark", 24)).toBe(true);
+    const inspect = list.locator(".code-task-list-item").filter({ hasText: "Inspect search requests" });
+    await inspect.locator("summary").click();
+    await expect(inspect.getByText(/Actual model Fake Coder \(Tomverse API response header\)/)).toBeVisible();
+    await expect(inspect.getByText(/Applied effort · Default/)).toBeVisible();
     const artifact = process.env.TOMVERSE_CODE_TASK_LIST_QA;
     if (artifact) await list.screenshot({ path: join(artifact, "task-list-dark.png") });
     await page.getByRole("button", { name: "Use light theme" }).click();
@@ -184,6 +192,15 @@ if (first) setInterval(() => {}, 1000);
     const resumed = (await page.evaluate(() => window.desktop.state())).task!;
     assert.equal(resumed.id, stopped.id);
     assert.equal(resumed.effort, "high");
+    const stoppedEvidence = stopped.plan?.items[0]?.evidence[0];
+    const resumedEvidence = resumed.plan?.items[0]?.evidence[0];
+    assert.ok(stoppedEvidence && resumedEvidence);
+    assert.deepEqual(resumedEvidence.assignment, stoppedEvidence.assignment);
+    assert.equal(resumedEvidence.appliedEffort, stoppedEvidence.appliedEffort);
+    assert.equal(resumedEvidence.state, stoppedEvidence.state);
+    assert.deepEqual(resumedEvidence.reportedModel,
+      stoppedEvidence.reportedModel ?? { model: "fake-small", source: "api_receipt" });
+    assert.ok(resumed.plan?.items.every(({ segmentId }) => segmentId === stopped.id));
     assert.deepEqual(stopped.transmission.map(({ seq }) => seq), [1, 2, 3, 4]);
     assert.deepEqual(resumed.transmission.map(({ seq }) => seq), [1, 2, 3, 4, 5, 6, 7, 8]);
     const resumedJournal = Journal.read(journalDirectory);

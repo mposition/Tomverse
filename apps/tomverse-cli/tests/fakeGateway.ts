@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
  */
 
 export type ScriptedReply =
-    | { text?: string; toolCalls?: Array<{ name: string; args: unknown }>; finish?: string; appliedEffortHeader?: string | null }
+    | { text?: string; toolCalls?: Array<{ name: string; args: unknown }>; finish?: string; appliedEffortHeader?: string | null; routedModelHeader?: string }
     | { fault: "http"; status: number; code: string; message?: string; heldReceipt?: boolean; releasedReceipt?: boolean; fromProxy?: boolean;
         details?: { resetAt?: unknown } }
     | { fault: "drop_before_headers" }
@@ -193,6 +193,7 @@ export class FakeGateway {
             headers["x-tomverse-routed-model"] = modelId;
             headers["x-tomverse-routed-by"] = "router";
         }
+        if (!("fault" in reply) && reply.routedModelHeader) headers["x-tomverse-routed-model"] = reply.routedModelHeader;
         if (recorded.body.stream !== true && !("fault" in reply)) {
             const ok = reply as { text?: string; toolCalls?: Array<{ name: string; args: unknown }>; finish?: string };
             return this.json(

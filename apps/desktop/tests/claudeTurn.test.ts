@@ -76,7 +76,8 @@ test("Claude Code uses matched task acknowledgments and requires read evidence f
   assert.deepEqual(views.slice(0, 2).map((view) => view.plan), [undefined, undefined]);
   assert.equal(result.status, "completed");
   assert.equal(result.plan?.items.length, 1);
-  assert.deepEqual(result.plan?.items[0]?.nativeAssignment, { threadId: sessionId, turnId, provider: "anthropic", model });
+  assert.deepEqual(result.plan?.items[0]?.nativeAssignment, { threadId: sessionId, turnId, provider: "anthropic", model,
+    reportedModel: { model, source: "claude_assistant" } });
   assert.equal(result.plan?.items[0]?.complete, false);
   assert.equal(result.plan?.items[0]?.completionUnverified, true);
 });

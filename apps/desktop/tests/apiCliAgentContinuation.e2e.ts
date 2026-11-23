@@ -52,7 +52,8 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     script: () => {
       switch (sourceStep++) {
         case 0: return { toolCalls: [{ name: "update_task_plan", args: { revision: 0, items: rows, activeId: "first" } }] };
-        case 1: return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: sourceFile, action: "create", content: sourceBytes }] } }] };
+        case 1: return { appliedEffortHeader: "default",
+          toolCalls: [{ name: "apply_patch", args: { edits: [{ path: sourceFile, action: "create", content: sourceBytes }] } }] };
         case 2: return { toolCalls: [{ name: "update_task_plan", args: { revision: 1, items: rows, activeId: null, completeId: "first" } }] };
         default:
           assert.equal(sourceStep, 4);
@@ -69,6 +70,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
       for await (const chunk of request) buffers.push(chunk);
       const body: CodexRequest = JSON.parse(Buffer.concat(buffers).toString("utf8"));
       assert.equal(body.model, model);
+      assert.equal((body as CodexRequest & { reasoning?: { effort?: string } }).reasoning?.effort, "high");
       const index = ++destinationRequests;
       const payload = JSON.stringify(body.input);
       const tools = flattenCodexTools(body.tools ?? []);
@@ -142,7 +144,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
       await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: true });
     }, model);
     const start = (prompt: string) => page.evaluate((prompt) => window.desktop.start({
-      model: "fake-coder", mode: "agent", effort: "default", executionMode: "tomverse_api", saveHistory: true, prompt,
+      model: "fake-coder", mode: "agent", effort: "high", executionMode: "tomverse_api", saveHistory: true, prompt,
     }), prompt);
     const [source] = await Promise.all([app.waitForEvent("window", { timeout: 20_000 }),
       start(taskTitle + "\n" + "Additional request context. ".repeat(8) + "PRIVATE_AGENT_TAIL")]);
@@ -160,6 +162,8 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     await expect.poll(async () => (await state()).task?.quota?.source, { timeout: 20_000 }).toBe("codex");
     const paused = (await state()).task;
     assert.ok(paused?.canResumeAfterQuota);
+    assert.equal(paused.effort, "high");
+    await expect(page.getByLabel("Model and reasoning effort")).toContainText(`${model} · High`);
     assert.equal(await readFile(join(root, "cli-destination.txt"), "utf8"), destinationBytes);
     scenario = "resume";
     await page.getByRole("textbox", { name: "Code request" }).fill("Continue from the verified edit and add the remaining file.");
@@ -175,6 +179,12 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     assert.ok(finished?.cliContinuation?.stage === "started");
     assert.equal(finished.readOnly, false);
     assert.deepEqual(finished.plan?.items.map(({ title, complete }) => [title, complete]), [[sourceRow, true], [cliRow, true]]);
+    assert.deepEqual(finished.plan?.items.map(({ segmentId }) => segmentId), [first.id, finished.cliContinuation.segmentId]);
+    assert.equal(finished.plan?.items[0]?.evidence[0]?.appliedEffort, "default");
+    assert.equal(finished.plan?.items[1]?.evidence[0]?.appliedEffort, undefined);
+    const nativeEvidence = page.locator(".code-task-list-item").filter({ hasText: cliRow });
+    await nativeEvidence.locator("summary").click();
+    await expect(nativeEvidence.getByText(/Model unconfirmed · Applied effort unconfirmed/)).toBeVisible();
     assert.equal(finished.transmission.filter(({ receipt }) => receipt.status === "settled").length, 3);
     assert.equal(gateway.completions.length, 4);
     assert.equal(destinationRequests, 6);

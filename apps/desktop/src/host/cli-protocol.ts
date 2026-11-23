@@ -105,7 +105,8 @@ export async function verifyCodexLoopbackDestination(io: ProtocolIo, model: stri
   let cursor: string | undefined;
   for (let page = 0; page < 12; page += 1) {
     const catalog = await readCodexCatalog(io, `fallback-catalog-${page}`, cursor);
-    if (catalog.data.some((entry) => entry.id === model && !entry.hidden)) return;
+    const entry = catalog.data.find((entry) => entry.id === model && !entry.hidden);
+    if (entry) return entry.supportedReasoningEfforts?.map(({ reasoningEffort }) => reasoningEffort) ?? [];
     if (!catalog.nextCursor || seen.has(catalog.nextCursor)) break;
     cursor = catalog.nextCursor;
     seen.add(cursor);

@@ -231,7 +231,7 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .code-task-list summary::-webkit-details-marker { display: none; }
 .code-task-list-reason, .code-task-list-evidence { color: var(--muted); font-size: 11px; line-height: 17px; }
 .code-task-list-reason { grid-column: 2 / -1; }
-.code-task-list-evidence { margin: 2px 0 4px 24px; padding-inline-start: 16px; }
+.code-task-list-evidence { margin: 2px 0 4px 24px; padding-inline-start: 16px; overflow-wrap: anywhere; }
 @container code-task-list (max-width: 360px) {
   .code-task-list-row { grid-template-columns: 14px minmax(0, 1fr); }
   .code-task-list-model { grid-column: 2; text-align: start; }
