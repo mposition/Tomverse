@@ -7,8 +7,13 @@ import { flipFuses, FuseVersion, FuseV1Options } from "@electron/fuses";
 import { packager } from "@electron/packager";
 
 const { values } = parseArgs({
-  options: { platform: { type: "string" }, arch: { type: "string" }, out: { type: "string" }, version: { type: "string" } },
+  options: { platform: { type: "string" }, arch: { type: "string" }, out: { type: "string" }, version: { type: "string" }, "task-qa": { type: "boolean" } },
 });
+const taskQa = values["task-qa"] === true;
+const name = taskQa ? "Tomverse Desktop Task QA" : "Tomverse Desktop";
+const packageName = taskQa ? "tomverse-desktop-task-qa" : "tomverse-desktop";
+const appId = taskQa ? "app.tomverse.desktop.task-qa" : "app.tomverse.desktop";
+const host = taskQa ? "dist/host-task-qa" : "dist/host";
 const platform = values.platform ?? process.platform;
 const arch = values.arch ?? process.arch;
 if (!["win32-x64", "darwin-x64", "darwin-arm64", "linux-x64"].includes(`${platform}-${arch}`)) {
@@ -20,7 +25,7 @@ const electronVersion = manifest.devDependencies.electron;
 const checksums = JSON.parse(await readFile(require.resolve("electron/checksums.json"), "utf8"));
 const version = values.version ?? manifest.version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Use a numeric x.y.z Desktop package version.");
-const out = resolve(values.out ?? "dist/package");
+const out = resolve(values.out ?? (taskQa ? "dist/task-qa-package" : "dist/package"));
 await mkdir(out, { recursive: true });
 const windowsStaging = platform === "win32" && process.platform === "win32";
 // Keep native Windows staging with the output so the bundle inherits its access rules.
@@ -29,10 +34,10 @@ try {
   const app = join(stage, "app");
   await mkdir(app);
   await writeFile(join(app, "package.json"), JSON.stringify({
-    name: "tomverse-desktop", productName: "Tomverse Desktop", version, main: manifest.main,
-    desktopName: platform === "linux" ? "app.tomverse.desktop.desktop" : undefined,
+    name: packageName, productName: name, version, main: manifest.main,
+    desktopName: platform === "linux" ? `${appId}.desktop` : undefined,
   }));
-  await cp("dist/host", join(app, "dist", "host"), { recursive: true });
+  await cp(host, join(app, "dist", "host"), { recursive: true });
   await cp("dist/renderer", join(app, "dist", "renderer"), {
     recursive: true, filter: (path) => basename(path) !== "renderer-notices.md",
   });
@@ -40,12 +45,12 @@ try {
   await writeFile(notices, [
     "Third-party software bundled in Tomverse Desktop.",
     "Desktop host and Code runtime",
-    await readFile("dist/host-notices.txt", "utf8"),
+    await readFile(`${host}-notices.txt`, "utf8"),
     "Desktop interface",
     await readFile("dist/renderer/renderer-notices.md", "utf8"),
   ].join("\n\n"));
   const targetIcon = join(stage, "tomverse-icon.icns");
-  const windowsIcon = resolve("dist/host/tomverse-icon.ico");
+  const windowsIcon = resolve(host, "tomverse-icon.ico");
   if (platform === "darwin") {
     const image = await readFile("../../public/pwa/icon-512.png");
     const header = Buffer.alloc(16);
@@ -56,13 +61,13 @@ try {
     await writeFile(targetIcon, Buffer.concat([header, image]));
   }
   const bundles = await packager({
-    dir: app, out, platform, arch, asar: true, prune: false, name: "Tomverse Desktop",
-    appBundleId: "app.tomverse.desktop", executableName: "Tomverse Desktop",
+    dir: app, out, platform, arch, asar: true, prune: false, name,
+    appBundleId: appId, executableName: name,
     electronVersion,
     tmpdir: windowsStaging ? stage : undefined,
     download: { checksums },
     icon: platform === "win32" ? windowsIcon : platform === "darwin" ? targetIcon : undefined,
-    win32metadata: { CompanyName: "Tomverse", ProductName: "Tomverse Desktop" },
+    win32metadata: { CompanyName: "Tomverse", ProductName: name },
     osxSign: platform === "darwin" && process.platform === "darwin"
       ? { identity: "-", identityValidation: false, preAutoEntitlements: false, continueOnError: false }
       : undefined,
@@ -80,7 +85,7 @@ try {
         version: FuseVersion.V1,
         [FuseV1Options.RunAsNode]: false,
         [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
-        [FuseV1Options.EnableNodeCliInspectArguments]: false,
+        [FuseV1Options.EnableNodeCliInspectArguments]: taskQa,
         [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: target !== "linux",
         [FuseV1Options.OnlyLoadAppFromAsar]: true,
       });

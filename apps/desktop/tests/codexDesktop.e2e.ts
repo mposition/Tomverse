@@ -2,20 +2,17 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
+import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { nativeHistoryHome, nativeSessionDirectory } from "../src/host/native-history";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
+import { launchNativeFixture } from "./launch-native-fixture";
 
-const executablePath: string = createRequire(import.meta.url)("electron");
-const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 
 test("Code steers, resumes and checks saved Codex work without replaying uncertain requests", {
@@ -122,7 +119,7 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
     const codex = { executable: binary!, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true as const };
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: vendor.base, key: TEST_KEY,
       codex }));
-    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    app = await launchNativeFixture(descriptor);
     const page = await app.firstWindow();
     const state = () => page.evaluate(() => window.desktop.state());
     assert.equal((await state()).codexFixtureModel, model);
@@ -243,7 +240,7 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
     await expect.poll(() => heldClosed.has(12), { timeout: 20_000 }).toBe(true);
     await appClosed;
     app = undefined;
-    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    app = await launchNativeFixture(descriptor);
     const reopened = await app.firstWindow();
     await expect(reopened.getByText("Codex · Local test", { exact: true })).toBeVisible();
     const restored = await reopened.evaluate(() => window.desktop.state());
@@ -272,7 +269,7 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
     const legacyCheckpoint = JSON.parse(await readFile(checkpointPath, "utf8"));
     delete legacyCheckpoint.provider;
     await writeFile(checkpointPath, JSON.stringify(legacyCheckpoint));
-    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    app = await launchNativeFixture(descriptor);
     const restoredApp = await app.firstWindow();
     const restoredState = () => restoredApp.evaluate(() => window.desktop.state());
     await restoredApp.getByRole("button", { name: "Open local folder" }).click();
@@ -325,7 +322,7 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
     await expect.poll(() => heldClosed.has(18), { timeout: 20_000 }).toBe(true);
     await app.close();
     app = undefined;
-    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    app = await launchNativeFixture(descriptor);
     const recoveryApp = await app.firstWindow();
     await recoveryApp.getByRole("button", { name: "Open local folder" }).click();
     await recoveryApp.getByRole("complementary", { name: "History" }).getByRole("button", { name: crashPrompt, exact: true }).click();

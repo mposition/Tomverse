@@ -3,21 +3,18 @@ import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
+import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { inspectClaudeTranscript } from "../src/host/claude-transcript";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { nativeHistoryHome, nativeSessionDirectory, readNativeHistory, saveNativeHistory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
 import { claudeReadScenario, writeClaudeResponse } from "./claude-message-fixture";
+import { launchNativeFixture } from "./launch-native-fixture";
 
-const executablePath: string = createRequire(import.meta.url)("electron");
-const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CLAUDE_TASK_BINARY;
 
 test("A recorded Claude quota pause can resume the same saved native session", {
@@ -41,7 +38,7 @@ test("A recorded Claude quota pause can resume the same saved native session", {
     requests.push(Buffer.concat(body).toString("utf8"));
     writeClaudeResponse(response, model, requests.length, { text: requests.length === 1 ? "Initial Claude answer." : "The same Claude task is complete." });
   });
-  const launch = () => electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+  const launch = () => launchNativeFixture(descriptor);
   let app: ElectronApplication | undefined;
   try {
     await Promise.all([mkdir(root), mkdir(profile), vendor.start()]);
@@ -129,7 +126,7 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     const descriptor = join(temp, "fixture.json");
     const claude = { executable: binary!, version: "2.1.278", model, origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true as const };
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: vendor.base, key: TEST_KEY, claude }));
-    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    app = await launchNativeFixture(descriptor);
     const page = await app.firstWindow();
     const state = () => page.evaluate(() => window.desktop.state());
     await page.getByRole("button", { name: "Open local folder" }).click();
@@ -259,7 +256,7 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     assert.deepEqual(savedCheckpoint?.nativeSession, saved.nativeSession);
     await app.close();
     app = undefined;
-    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    app = await launchNativeFixture(descriptor);
     const restored = await app.firstWindow();
     const restoredState = () => restored.evaluate(() => window.desktop.state());
     await restored.getByRole("button", { name: "Open local folder" }).click();
@@ -331,7 +328,7 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
 
     // Keep the observed call records and emulate a checkpoint that missed their receipts.
     await writeFile(join(nativeSessionDirectory(store, interruptedId), "session.json"), JSON.stringify({ ...unknown, plan: unconfirmed }));
-    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    app = await launchNativeFixture(descriptor);
     const recovered = await app.firstWindow();
     await recovered.getByRole("button", { name: "Open local folder" }).click();
     await recovered.getByRole("complementary", { name: "History" }).getByRole("button", { name: scenario.crashPrompt, exact: true }).click();

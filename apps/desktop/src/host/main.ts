@@ -60,9 +60,10 @@ import { desktopControlsCopy } from "../../../../locales/desktopControls";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
 
 const origin = DESKTOP_APP_ORIGIN;
-const desktopName = "Tomverse Desktop";
+const desktopName = DESKTOP_PACKAGED_TASK_QA ? "Tomverse Desktop Task QA" : "Tomverse Desktop";
+const packagedTaskQa = DESKTOP_PACKAGED_TASK_QA && app.isPackaged;
 const windowsTaskbarId = process.platform === "win32" && !process.windowsStore
-  ? app.isPackaged ? "app.tomverse.desktop" : "app.tomverse.desktop.dev"
+  ? packagedTaskQa ? "app.tomverse.desktop.task-qa" : app.isPackaged ? "app.tomverse.desktop" : "app.tomverse.desktop.dev"
   : null;
 const windowIconPath = process.platform === "win32"
   ? join(app.isPackaged ? process.resourcesPath : __dirname, "tomverse-icon.ico")
@@ -75,6 +76,7 @@ const contentPolicy = [
 ].join("; ");
 const unsafeSwitches = [
   "inspect", "inspect-brk", "inspect-port", "remote-debugging-port", "remote-debugging-pipe",
+  "remote-debugging-address",
   "no-sandbox", "disable-setuid-sandbox", "disable-web-security", "allow-running-insecure-content", "ignore-certificate-errors",
 ];
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api",
@@ -85,6 +87,7 @@ const accountWeb = {
   delete: { label: "deleteAccount", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=account" },
 } as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
+declare const DESKTOP_PACKAGED_TASK_QA: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
 declare const DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: boolean;
@@ -102,7 +105,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: "tomverse", privileges: { standa
 if (!app.isPackaged) app.setName(desktopName);
 if (windowsTaskbarId) app.setAppUserModelId(windowsTaskbarId);
 
-const fixture = DESKTOP_FIXTURE_ALLOWED && !app.isPackaged ? readFixture() : null;
+const fixture = DESKTOP_FIXTURE_ALLOWED && (!app.isPackaged || packagedTaskQa) ? readFixture() : null;
 const codexRunFixture = fixture?.codex;
 const claudeRunFixture = fixture?.claude;
 const cliRunFixture = codexRunFixture ?? claudeRunFixture;
@@ -2501,7 +2504,13 @@ function createMainWindow() {
   loadWorkspace();
 }
 
-if (app.isPackaged && unsafeSwitches.some((option) => app.commandLine.hasSwitch(option))) app.exit(64);
+function blockedPackagedSwitch(option: string) {
+  if (!app.commandLine.hasSwitch(option)) return false;
+  const localInspector = (option === "inspect" || option === "remote-debugging-port") && app.commandLine.getSwitchValue(option) === "0";
+  return !packagedTaskQa || !localInspector;
+}
+
+if (app.isPackaged && ((packagedTaskQa && !cliRunFixture) || unsafeSwitches.some(blockedPackagedSwitch))) app.exit(64);
 else if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => {

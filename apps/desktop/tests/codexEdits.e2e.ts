@@ -2,33 +2,30 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { hostname, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { pathIdentity } from "../../tomverse-cli/src/patch.js";
 import { claimLock } from "../../tomverse-cli/src/session.js";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { nativeHistoryHome, nativeSessionDirectory, retiredHistoryDirectory, stagedNativeDirectory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
-import { codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
+import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
+import { launchNativeFixture } from "./launch-native-fixture";
 
-const executablePath: string = createRequire(import.meta.url)("electron");
-const desktop = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const executable = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 
-async function allowOnce(page: Page) {
-  const button = page.getByRole("button", { name: "Allow once", exact: true });
+async function decidePatch(page: Page, name: "Allow once" | "Deny" = "Allow once") {
+  const button = page.getByRole("button", { name, exact: true });
   await expect(button).toBeEnabled();
   try { await button.click(); }
   catch (error) { if (!page.isClosed()) throw error; }
 }
 
-test("Approved Codex edits survive quota continuation and later API edits require their own approval", {
-  timeout: 110_000, skip: executable ? false : "Requires the pinned Codex executable",
+test("Codex honors patch decisions and carries verified edits across quota continuation", {
+  timeout: 130_000, skip: executable ? false : "Requires the pinned Codex executable",
 }, async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-codex-agent-")));
   const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
@@ -36,7 +33,9 @@ test("Approved Codex edits survive quota continuation and later API edits requir
   const objective = "Make and verify the approved edits";
   const originalEdit = "Native changes stay in place.\n";
   const newEdit = "A separately approved API change.\n";
+  const deniedAnswer = "The declined edit was left unapplied.";
   let sourceFile = "source.txt";
+  let refusePatch = false;
   let calls = 0;
   let fixtureError: unknown;
   const endpoint = createServer(async (request, response) => {
@@ -56,9 +55,15 @@ test("Approved Codex edits survive quota continuation and later API edits requir
         edits: [{ path: sourceFile, action: "create", content: originalEdit }], explanation: "Record the approved Codex edit.",
       }));
       else if (phase === 2) {
-        assert.match(JSON.stringify(body.input), /approved Desktop patch was verified on disk/);
-        assert.equal(await readFile(join(root, sourceFile), "utf8"), originalEdit);
-        writeCodexResponse(response, model, index, plan("completed"));
+        if (refusePatch) {
+          assert.match(JSON.stringify(body.input), /No approved Desktop file edit was applied/);
+          await assert.rejects(readFile(join(root, sourceFile)), { code: "ENOENT" });
+          writeCodexResponse(response, model, index, codexFixtureAnswer(index, deniedAnswer));
+        } else {
+          assert.match(JSON.stringify(body.input), /approved Desktop patch was verified on disk/);
+          assert.equal(await readFile(join(root, sourceFile), "utf8"), originalEdit);
+          writeCodexResponse(response, model, index, plan("completed"));
+        }
       } else {
         response.writeHead(429, { "content-type": "application/json", "x-request-id": "req_fixture_limit" });
         response.end(JSON.stringify({ error: { type: "usage_limit_reached", code: "usage_limit_reached", message: "Synthetic limit" } }));
@@ -102,7 +107,7 @@ test("Approved Codex edits survive quota continuation and later API edits requir
     const codex = { executable: executable!, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}`,
       allowSavedHistory: true as const, allowFileEdits: true as const };
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, codex }));
-    const launch = () => electron.launch({ executablePath, args: [desktop, "--desktop-fixture", descriptor], timeout: 20_000 });
+    const launch = () => launchNativeFixture(descriptor);
     app = await launch();
     const page = await app.firstWindow();
     const state = () => page.evaluate(() => window.desktop.state());
@@ -128,7 +133,7 @@ test("Approved Codex edits survive quota continuation and later API edits requir
     await expect(native.getByRole("button", { name: "Allow for this run", exact: true })).toHaveCount(0);
     await assert.rejects(readFile(join(root, "source.txt")), { code: "ENOENT" });
     const [api] = await Promise.all([
-      app.waitForEvent("window", { timeout: 25_000 }), allowOnce(native),
+      app.waitForEvent("window", { timeout: 25_000 }), decidePatch(native),
     ]);
     assert.ifError(fixtureError);
     assert.equal(calls, 4);
@@ -136,7 +141,7 @@ test("Approved Codex edits survive quota continuation and later API edits requir
     await expect(api.getByRole("heading", { name: "next.txt · create" })).toBeVisible();
     assert.equal(await readFile(join(root, "source.txt"), "utf8"), originalEdit);
     await assert.rejects(readFile(join(root, "next.txt")), { code: "ENOENT" });
-    await allowOnce(api);
+    await decidePatch(api);
     await expect.poll(async () => (await state()).task?.status).toBe("completed");
     assert.equal(await readFile(join(root, "next.txt"), "utf8"), newEdit);
     assert.equal(await readFile(join(root, "source.txt"), "utf8"), originalEdit);
@@ -158,7 +163,7 @@ test("Approved Codex edits survive quota continuation and later API edits requir
       await writeFile(join(root, "drift.txt"), "Changed by another editor.\n");
     } };
     const [second] = await Promise.all([app.waitForEvent("window", { timeout: 23_000 }), start("Pause if an editor replaces the verified edit")]);
-    await allowOnce(second);
+    await decidePatch(second);
     await expect.poll(async () => (await state()).task?.continuation?.stage, { timeout: 25_000 }).toBe("unavailable");
     assert.equal((await state()).task?.status, "blocked");
     assert.equal(gateway.completions.length, 3);
@@ -172,7 +177,7 @@ test("Approved Codex edits survive quota continuation and later API edits requir
       await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: true });
     });
     const [summary] = await Promise.all([app.waitForEvent("window", { timeout: 23_000 }), start("Continue with the summary scope")]);
-    await allowOnce(summary);
+    await decidePatch(summary);
     await expect.poll(async () => (await state()).task?.status, { timeout: 25_000 }).toBe("completed");
     await expect(page.getByText("The summary is sufficient.", { exact: true })).toBeVisible();
     assert.equal(await readFile(join(root, "summary-only.txt"), "utf8"), originalEdit);
@@ -234,6 +239,26 @@ test("Approved Codex edits survive quota continuation and later API edits requir
     assert.equal(await readFile(join(root, "next.txt"), "utf8"), newEdit);
     assert.equal(calls, 12);
     assert.equal(gateway.completions.length, 4);
+
+    refusePatch = true;
+    sourceFile = "denied.txt";
+    const [denied] = await Promise.all([
+      app.waitForEvent("window", { timeout: 23_000 }),
+      reopened.evaluate((model) => window.desktop.start({
+        model, mode: "agent", effort: "default", executionMode: "provider_cli", prompt: "Propose a separate edit.", saveHistory: true,
+      }), model),
+    ]);
+    await expect(denied.getByRole("heading", { name: "denied.txt · create" })).toBeVisible();
+    await decidePatch(denied, "Deny");
+    await expect(reopened.getByText(deniedAnswer, { exact: true })).toBeVisible();
+    await expect.poll(() => reopened.evaluate(async () => (await window.desktop.state()).task?.status)).toBe("completed");
+    const declined = await reopened.evaluate(async () => (await window.desktop.state()).task);
+    assert.deepEqual(declined?.changes, []);
+    assert.equal(declined?.plan?.items[0]?.complete, false);
+    await assert.rejects(readFile(join(root, sourceFile)), { code: "ENOENT" });
+    assert.equal(calls, 15);
+    assert.equal(gateway.completions.length, 4);
+    assert.ifError(fixtureError);
   } finally {
     await app?.close();
     endpoint.closeAllConnections();

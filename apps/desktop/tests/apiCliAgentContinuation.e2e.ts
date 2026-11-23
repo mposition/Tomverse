@@ -2,17 +2,14 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
 
-const executablePath: string = createRequire(import.meta.url)("electron");
-const desktop = resolve(fileURLToPath(new URL("../", import.meta.url)));
+import { launchNativeFixture } from "./launch-native-fixture";
 const executable = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 
 async function allow(page: Page, label: string) {
@@ -118,7 +115,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     }
   });
   let app: ElectronApplication | undefined;
-  const launch = () => electron.launch({ executablePath, args: [desktop, "--desktop-fixture", descriptor], timeout: 20_000 });
+  const launch = () => launchNativeFixture(descriptor);
   try {
     await Promise.all([mkdir(root), mkdir(profile), gateway.start()]);
     await writeFile(join(profile, "language.txt"), "en");
