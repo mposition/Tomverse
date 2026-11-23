@@ -38,8 +38,10 @@ function acpFixture(context: TestContext, provider: "qwen" | "moonshot" | "xai" 
     { id: "model", currentValue: "local", options: [{ value: "local", name: model }] },
     { id: "mode", currentValue: mode, options: [{ value: mode, name: mode }] },
   ];
+  let clientCapabilities: unknown;
   const onRequest = (handle: (request: Frame) => void) => reader.on("line", (line) => {
     const request = JSON.parse(line) as Frame;
+    if (request.method === "initialize") clientCapabilities = (request.params as { clientCapabilities: unknown }).clientCapabilities;
     if (request.method === "initialize") send({ id: request.id, result: { protocolVersion: 1, ...(grok ? {
       agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { close: {} } },
       authMethods: [{ id: "grok.com" }, { id: "xai.api_key" }],
@@ -62,7 +64,7 @@ function acpFixture(context: TestContext, provider: "qwen" | "moonshot" | "xai" 
       } }) } });
     else handle(request);
   });
-  return { stdin, stdout, version, sessionId, send, update, onRequest };
+  return { stdin, stdout, version, sessionId, send, update, onRequest, get clientCapabilities() { return clientCapabilities; } };
 }
 
 test("Qwen recognizes the current subscription limit on the scoped subscription model", { timeout: 10_000 }, async (context) => {
@@ -212,7 +214,8 @@ for (const provider of ["qwen", "moonshot"] as const) test(
     await writeFile(path, "Expected read evidence.\n");
     context.after(() => rm(project.path, { recursive: true, force: true }));
     const kimi = provider === "moonshot";
-    const { stdin, stdout, version, sessionId, send, update, onRequest } = acpFixture(context, provider, kimi ? "default" : "plan");
+    const agent = acpFixture(context, provider, kimi ? "default" : "plan");
+    const { stdin, stdout, version, sessionId, send, update, onRequest } = agent;
     const replacement = (...rows: Array<[string, string, string]>) => update({ sessionUpdate: "plan",
       entries: rows.map(([id, content, status]) => ({ content, status, ...(!kimi && { _meta: { qwenTodo: { id } } }) })) });
     const started = (toolCallId: string) => update({ sessionUpdate: "tool_call", status: "pending", toolCallId,
@@ -240,6 +243,7 @@ for (const provider of ["qwen", "moonshot"] as const) test(
         read(31);
         settled("failed-read", "completed");
         replacement(["check", "Check the result", "completed"], ["read", "Read the fixture", "completed"]);
+        replacement(["check", "Check the result", "completed"]);
         send({ method: "fs/write_text_file", id: 32, params: { sessionId, path: denied, content: "Unexpected edit." } });
         send({ method: "terminal/create", id: 33, params: { sessionId, command: "example" } });
         update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Unpublished fixture text." } });
@@ -250,17 +254,20 @@ for (const provider of ["qwen", "moonshot"] as const) test(
     const result = await observeAcpTurn({ stdin, stdout }, { project, protectedRoots: [], connectionKey: "fixture-key",
       version, clientVersion: "1.0.0", model, origin, prompt: "Plan changes to the fixture", mode: "plan",
       signal: new AbortController().signal, provider }, (observation) => observations.push(observation));
+    assert.deepEqual(agent.clientCapabilities, { fs: { readTextFile: true } });
     const initial = observations.find(({ plan }) => plan?.items[1]?.title === "Optional review")?.plan;
+    assert.equal(initial?.proposalOnly, true);
+    assert.equal(initial?.activeId, null);
     assert.equal(initial?.items[1]?.nativeAssignment, undefined);
     assert.equal(initial?.items[0]?.nativeAssignment?.model, model);
     assert.equal(result.status, "completed");
     assert.deepEqual(result.plan?.items.map(({ title, complete, cancelled, evidence }) =>
       [title, complete, cancelled, evidence.map(({ state }) => state)]), [
       ["Check the result", false, false, ["failed"]],
-      ["Read the fixture", true, false, ["succeeded"]],
+      ["Read the fixture", false, true, ["succeeded"]],
       ["Optional review", false, true, []],
     ]);
-    assert.equal(result.plan?.items[0]?.completionUnverified, true);
+    assert.equal(result.plan?.items[0]?.completionUnverified, false);
     assert.ok(!JSON.stringify(observations).includes("Unpublished fixture text."));
     for (const id of [32, 33]) assert.deepEqual(responses.find((response) => response.id === id)?.error,
       { code: -32602, message: "Desktop did not authorize this action." });

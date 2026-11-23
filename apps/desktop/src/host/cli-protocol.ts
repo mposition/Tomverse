@@ -164,7 +164,7 @@ async function inspectClaude(io: ProtocolIo): Promise<VerifiedProtocol> {
 }
 
 export async function initializeAcp(io: ProtocolIo, provider: AcpProvider, versions: Versions,
-  clientCapabilities: { fs?: { readTextFile: true; writeTextFile: true } } = {}) {
+  clientCapabilities: { fs?: { readTextFile: true; writeTextFile?: true } } = {}) {
   io.send({ jsonrpc: "2.0", method: "initialize", id: 1, params: {
     protocolVersion: 1, clientCapabilities, clientInfo: { name: "tomverse-desktop", title: "Tomverse Desktop", version: versions.client },
   } });

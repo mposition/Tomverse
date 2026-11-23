@@ -13,7 +13,7 @@ import { readCliFrames, type Frame } from "./cli-protocol";
 import { hasCredential } from "./journal-view";
 import { nativeReadInput, nativeReadName, startNativeMcpServer } from "./native-mcp-server";
 import type { NativePatchTool } from "./native-patches";
-import { completedNativeRow, maxNativePlanItems, nativeAnalysisInstruction, nativePlanPhase, reconcileNativeRows,
+import { maxNativePlanItems, nativeAnalysisInstruction, nativePlanPhase, reconcileNativeRows, snapshotNativePlan,
   type NativeAnalysis, type NativeRow } from "./native-task-rows";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { startZCodeFixtureProxy, zCodeFixtureProvider, zCodeFixtureSelection, zCodePlanProvider } from "./zcode-fixture";
@@ -68,6 +68,7 @@ export async function observeZCodeTurn(
   const effects = new Map<string, Proposal>();
   const ready = new EventEmitter();
   const prior = input.previous?.plan?.items ?? [];
+  const planOnly = input.mode === "plan";
   const priorCalls = new Set(prior.flatMap(({ evidence }) => evidence.map(({ nativeItemId }) => nativeItemId)));
   let rows = new Map(prior.map((row) => [row.id, row]));
   let activeAnalysis: NativeAnalysis | undefined;
@@ -87,12 +88,8 @@ export async function observeZCodeTurn(
   const snapshot = (status?: ZCodeStatus): Exclude<AcpTurn, { status: "blocked" }> => ({
     session: session!, status, answer: !status && answer ? safeText(answer) : undefined,
     messages: status && answer ? [{ role: "assistant", text: safeText(answer) }] : [],
-    plan: rows.size ? { activeId: streaming ? activeRow()?.id ?? null : null, analysis, items: [...rows.values()].map((row) => {
-      const complete = completedNativeRow(row);
-      return { ...row, complete, cancelled: row.cancelled || status === "stopped" && row.nativeStatus !== "completed",
-        completionUnverified: row.nativeStatus === "completed" && !complete,
-        evidence: row.evidence.map((item) => !streaming && item.state === "running" ? { ...item, state: "unconfirmed" } : { ...item }) };
-    }) } : undefined,
+    plan: snapshotNativePlan(rows, { activeId: streaming ? activeRow()?.id ?? null : null,
+      analysis, streaming, stopped: status === "stopped", planOnly }),
   });
   const hasRead = () => [...effects.values()].some((effect) => effect.toolName === readName &&
     effect.evidence?.state === "succeeded");
@@ -196,7 +193,7 @@ export async function observeZCodeTurn(
     assertProjectRoot(input.project);
     const modeInstruction = input.mode === "agent"
       ? `Submit edits only through ${patchName} after a successful workspace read and a current active row with analysis. Every edit needs Desktop approval.`
-      : input.mode === "plan" ? "Publish the ordered task list and stop before implementation." : "";
+      : planOnly ? "Publish the ordered task list with pending items and stop before implementation." : "";
     const scopedPrompt = [input.prompt, "Desktop instructions:", `Use ${readName} to read project files and ${todoName} to update tasks.`,
       ...(input.mode === "ask" ? [] : [nativeAnalysisInstruction(assignmentId), modeInstruction])].join("\n\n");
     request(3, "session/send", { sessionId: threadId, content: scopedPrompt, modelSelection: selection, inputId });
@@ -299,7 +296,7 @@ export async function observeZCodeTurn(
           let plan: ReturnType<typeof reconcileNativeRows>;
           try {
             const todo = todoInput.parse(JSON.parse(update.result?.content ?? ""));
-            if (canonicalDigest(todo) === effect.digest) plan = reconcileNativeRows(rows, todo.todos, session, { prefix: "zcode", titleKey: true });
+            if (canonicalDigest(todo) === effect.digest) plan = reconcileNativeRows(rows, todo.todos, session, { prefix: "zcode", titleKey: true, planOnly });
           } catch { /* The todo result must match the proposal before it can authorize the next operation. */ }
           acceptedPlan = !!plan;
           if (plan) rows = plan.rows;

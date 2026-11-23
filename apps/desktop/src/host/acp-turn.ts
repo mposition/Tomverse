@@ -24,7 +24,7 @@ import { deepSeekPatchFunction, deepSeekReadFunction, nativeReadInput, nativeRea
   vibePatchFunction, vibeReadFunction } from "./native-mcp-server";
 
 import { completedNativeRow, maxNativePlanItems as maxPlanItems, nativeAnalysisInstruction, nativePlanPhase as phase,
-  reconcileNativeRows, type NativeAnalysis as ActiveAnalysis, type NativePlanItem as PlanItem, type NativeRow as Row } from "./native-task-rows";
+  reconcileNativeRows, snapshotNativePlan, type NativeAnalysis as ActiveAnalysis, type NativePlanItem as PlanItem, type NativeRow as Row } from "./native-task-rows";
 
 const shortId = z.string().regex(/^[\w.:-]{1,160}$/);
 const plan = z.object({ entries: z.array(z.object({ content: z.string().trim().min(1).max(1600), status: phase,
@@ -126,6 +126,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const miniMax = input.provider === "minimax";
   const grok = input.provider === "xai";
   const antigravity = input.provider === "google";
+  const planOnly = input.mode === "plan";
   const qwenSubscription = input.provider === "qwen" && input.qwenSubscription === true;
   const usesMcp = vibe || deepSeek || miniMax || grok || antigravity;
   const requiresMcpGrant = grok || antigravity;
@@ -190,14 +191,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const snapshot = (cancelled = false): AcpTurnProgress => ({
     session, answer: answer ? safeText(answer) : undefined,
     messages: [...messages], pendingFollowUp: followUp?.text,
-    plan: rows.size ? { activeId: streaming ? activeRow()?.id ?? null : null, analysis,
-      items: [...rows.values()].map((row) => {
-        const complete = completedNativeRow(row);
-        return { ...row, complete, cancelled: row.cancelled || (cancelled && row.nativeStatus !== "completed"),
-          completionUnverified: row.nativeStatus === "completed" && !complete,
-          evidence: row.evidence.map((record) => !streaming && record.state === "running" ? { ...record, state: "unconfirmed" } : { ...record }) };
-      }),
-    } : undefined,
+    plan: snapshotNativePlan(rows, { activeId: streaming ? activeRow()?.id ?? null : null,
+      analysis, streaming, stopped: cancelled, planOnly }),
   });
   const hasInFlightTools = () => edits.pending() || deepSeekTodos.size > 0 || miniMaxTodoDigests.size > 0 || grokTodoRequests.size > 0 ||
     antigravityLists.size > 0 ||
@@ -219,7 +214,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   };
   const updatePlan = (entries: PlanItem[]) => {
     const prefix = antigravity ? "antigravity" : grok ? "grok" : miniMax ? "minimax" : deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
-    const next = reconcileNativeRows(rows, entries, session, { prefix, titleKey: kimi || deepSeek || miniMax });
+    const next = reconcileNativeRows(rows, entries, session, { prefix, titleKey: kimi || deepSeek || miniMax, planOnly });
     if (!next) {
       rejectPlan();
       return;
@@ -581,7 +576,9 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       const frame = await next();
       if (!matches(frame) || frame.error || frame.method) throw new Error("Unexpected ACP initialization response.");
       return frame;
-    } }, input.provider, { client: input.clientVersion, executable: input.version }, usesMcp ? {} : { fs: { readTextFile: true, writeTextFile: true } });
+    } }, input.provider, { client: input.clientVersion, executable: input.version }, usesMcp ? {} : {
+      fs: { readTextFile: true, ...(input.patchTool && { writeTextFile: true }) },
+    });
     if (vibe && (initialize.authMethods?.length !== 0 || input.previous && initialize.agentCapabilities?.loadSession !== true)) {
       throw new Error("Vibe changed its isolated session capabilities.");
     }
@@ -713,7 +710,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       const analysisInstruction = nativeAnalysisInstruction(session.turnId);
       const editInstruction = "A simple answer does not need a task list. Before proposing an edit, publish the analysis in the active work item as described and mark the row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming or receiving a new instruction. Every edit needs Desktop approval.";
       const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
-        input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
+        planOnly ? `${analysisInstruction} Publish the ordered task list with pending items and stop before implementation.` : undefined;
       const workspaceInstruction = antigravity ? `Use ${antigravityReadFunction} to inspect files in this workspace. ` +
         (input.mode === "ask" ? "" : `Publish and update task items with ${antigravityTaskListFunction}. `) +
         (input.mode === "agent" ? `Submit file edits only through ${antigravityPatchFunction} after confirming a workspace read. ` : "") :
@@ -784,7 +781,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           miniMaxNames.clear();
           mcpGranted.clear();
           for (const [id, row] of rows) {
-            if (completedNativeRow(row) || row.cancelled) continue;
+            if (row.cancelled || (!planOnly && completedNativeRow(row))) continue;
             rows.set(id, { ...row, nativeStatus: "pending", evidenceStart: row.evidence.length, nativeAssignment: undefined });
           }
           session = { ...session, turnId: randomUUID() };

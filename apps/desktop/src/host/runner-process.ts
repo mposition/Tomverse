@@ -8,7 +8,7 @@ import {
 } from "../../../tomverse-cli/src/runtime.js";
 import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
-import { sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
+import { asProposedCodePlan, sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution } from "../code-execution";
 import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanPlanAnalysis, cleanText, hasCredential, journalChanges,
   journalChecks, journalCommand, journalApiUsage, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
@@ -307,6 +307,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
           analysis: cleanPlanAnalysis(observation.analysis, command.connectionKey),
           items: [...retained, ...items.filter(({ id }) => !known.has(id))],
         };
+        if (command.mode === "plan") task.plan = asProposedCodePlan(task.plan);
       }
       if (quotaSubmitted && quotaResume) quotaProgress = checkpointNativeQuotaProgress(task, quotaResume, quotaProgress);
       send({ type: "task", runId: command.runId, task });

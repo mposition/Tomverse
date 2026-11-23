@@ -114,8 +114,9 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
         assert.ok(operations[index]);
         reply(operations[index]!);
       } else if (phase === "plan") {
-        if (index === 1) assert.ok(JSON.stringify(body.messages.at(-1)).includes(marker.trim()));
-        const operations = [read(join(root, "marker.txt")), todo("pending", analyzedTurn, true), write("plan-denied.txt"), answer];
+        if (index === 2) assert.ok(JSON.stringify(body.messages.at(-1)).includes(marker.trim()));
+        const operations = [todo("in_progress", analyzedTurn, true), read(join(root, "marker.txt")),
+          todo("completed", analyzedTurn, true), write("plan-denied.txt"), answer];
         assert.ok(operations[index]);
         reply(operations[index]!);
       } else if (phase === "outside") {
@@ -212,6 +213,12 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     }, { timeout: nativeStartWait }).toEqual([planTitle, "completed"]);
     await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
     await expect(page.locator(".code-task-list")).toContainText("0/2 complete");
+    await expect(page.locator('.code-task-list-item[data-status="pending"]')).toHaveCount(2);
+    await expect(page.locator(".code-task-list").getByText("Awaiting assignment", { exact: true })).toHaveCount(2);
+    const proposed = (await state()).task?.plan;
+    assert.equal(proposed?.activeId, null);
+    assert.equal(proposed?.items[0]?.nativeStatus, "completed");
+    assert.deepEqual(proposed?.items[0]?.evidence.map(({ state }) => state), ["succeeded"]);
     assert.ok(counts.plan >= 3);
     assert.equal(planApproval, false);
     assert.equal((await state()).task?.changes.length, 0);

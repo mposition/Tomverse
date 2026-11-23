@@ -198,7 +198,7 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     row.nativeStatus === "pending" && !row.evidence.length ? { ...row, nativeAssignment: undefined } : row) } : saved.plan;
   const task: Task = {
     id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries,
-    plan: plan && saved.provider === "anthropic" && saved.mode === "plan" ? asProposedCodePlan(plan) : plan,
+    plan: plan && saved.mode === "plan" ? asProposedCodePlan(plan) : plan,
     references: saved.references,
     readOnly: saved.mode !== "agent", savedLocally: true, execution: fixtureExecutions[saved.provider], quota: saved.quota,
     nativeSession: saved.nativeSession, nativeRuns: saved.nativeRuns, effort: saved.effort,

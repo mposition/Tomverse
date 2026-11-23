@@ -2,7 +2,7 @@ import { z } from "zod";
 import { safeLine } from "../../../tomverse-cli/src/display.js";
 import { sha256 } from "../../../tomverse-cli/src/session.js";
 import { taskAnalysisSchema, type TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
-import type { CodeNativeAssignment, CodeTaskPlan } from "../contract";
+import { asProposedCodePlan, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
 
 export const nativePlanPhase = z.enum(["pending", "in_progress", "completed"]);
 export const maxNativePlanItems = 24;
@@ -12,7 +12,7 @@ export type NativeAnalysis = { rowId: string; content: string; summary: TaskAnal
 
 const analyzedEntry = z.object({ title: z.string().trim().min(1).max(160), turnId: z.uuid(), analysis: taskAnalysisSchema }).strict();
 export const nativeAnalysisInstruction = (turnId: string) =>
-  `Inspect relevant project files read-only first. To publish the analysis, use the native task list tool with this JSON string in the first work item's title or content, replacing the examples with actual analysis: {"title":"Short task title","turnId":"${turnId}","analysis":{"objective":"Goal","verifiedFacts":[],"assumptions":[],"scope":"Scope","verification":"Verification","completion":"Done when"}}. Keep the JSON under 1500 characters.`;
+  `Inspect relevant project files read-only first. If inspection leaves the requested outcome or change scope unclear, ask a focused question and wait. To publish the analysis, use the native task list tool with this JSON string in the first work item's title or content, replacing the examples with actual analysis: {"title":"Short task title","turnId":"${turnId}","analysis":{"objective":"Goal","verifiedFacts":[],"assumptions":[],"scope":"Scope","verification":"Verification","completion":"Done when"}}. Keep the JSON under 1500 characters.`;
 function readAnalyzedEntry(content: string) {
   if (content.startsWith("{")) {
     try {
@@ -29,11 +29,24 @@ export function completedNativeRow(row: NativeRow) {
     !row.evidence.some(({ state }) => state === "running" || state === "unconfirmed");
 }
 
+export function snapshotNativePlan(rows: ReadonlyMap<string, NativeRow>, input: {
+  activeId: string | null; analysis?: TaskAnalysis; streaming: boolean; stopped: boolean; planOnly: boolean;
+}): CodeTaskPlan | undefined {
+  if (!rows.size) return;
+  const plan: CodeTaskPlan = { activeId: input.activeId, analysis: input.analysis, items: [...rows.values()].map((row) => {
+    const complete = completedNativeRow(row);
+    return { ...row, complete, cancelled: row.cancelled || (input.stopped && (input.planOnly || row.nativeStatus !== "completed")),
+      completionUnverified: row.nativeStatus === "completed" && !complete,
+      evidence: row.evidence.map((record) => !input.streaming && record.state === "running" ? { ...record, state: "unconfirmed" } : { ...record }) };
+  }) };
+  return input.planOnly ? asProposedCodePlan(plan) : plan;
+}
+
 export function reconcileNativeRows(
   rows: Map<string, NativeRow>,
   entries: NativePlanItem[],
   session: CodeNativeAssignment,
-  provider: { prefix: string; titleKey: boolean },
+  provider: { prefix: string; titleKey: boolean; planOnly: boolean },
 ) {
   if (entries.filter(({ status }) => status === "in_progress").length > 1) return;
   const updated = new Map<string, NativeRow>();
@@ -68,7 +81,7 @@ export function reconcileNativeRows(
       evidenceStart: freshWork ? evidence.length : previous?.evidenceStart, complete: false, cancelled: false });
   }
   for (const [id, row] of rows) {
-    if (!updated.has(id)) updated.set(id, { ...row, cancelled: !completedNativeRow(row) });
+    if (!updated.has(id)) updated.set(id, { ...row, cancelled: provider.planOnly || !completedNativeRow(row) });
   }
   if (updated.size > maxNativePlanItems) return;
   return { rows: updated, currentAnalysis, firstAnalysis };

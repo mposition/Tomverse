@@ -87,7 +87,7 @@ function sendVibeResponse(response: ServerResponse, model: string, index: number
   response.end("data: [DONE]\n\n");
 }
 for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop approval and restores the verified task`, {
-  timeout: 5 * taskWait + 20_000, skip: vendor.archive ? false : `Requires the pinned ${vendor.name} release`,
+  timeout: 6 * taskWait + 20_000, skip: vendor.archive ? false : `Requires the pinned ${vendor.name} release`,
 }, async () => {
   const deepSeek = vendor.key === "deepseek";
   const zcode = vendor.key === "zcode";
@@ -163,7 +163,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       serial++;
       if (directMcp) {
         assert.deepEqual(body.tools.map((tool: { name?: string; function?: { name: string } }) => tool.name ?? tool.function?.name).sort(),
-          [readName, todoName, ...(phase === "ask" ? [] : [patchName]),
+          [readName, todoName, ...(phase === "ask" || phase === "plan" ? [] : [patchName]),
             ...(miniMax ? ["task_query", "task_output", "task_stop", "tool_search", "mcp_invoke"] : [])].sort());
         assert.ok(raw.includes(projectRule), "Project instructions must reach the model.");
       }
@@ -185,9 +185,10 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
         }
         assert.deepEqual(tools.sort(), ["search_tool", "todo_write", "use_tool"]);
         assert.ok(raw.includes("Use only Desktop tools when working with project files."), "The scoped Grok agent profile must reach the model.");
+        const canEdit = phase !== "ask" && phase !== "plan";
         if (!grokDiscovered.has(phase)) {
-          if (typeof lastResult === "string" && lastResult.includes(readName) && (phase === "ask" || lastResult.includes(patchName))) {
-            assert.equal(lastResult.includes(patchName), phase !== "ask");
+          if (typeof lastResult === "string" && lastResult.includes(readName) && (!canEdit || lastResult.includes(patchName))) {
+            assert.equal(lastResult.includes(patchName), canEdit);
             grokDiscovered.add(phase);
           } else {
             const searches = (grokSearches.get(phase) ?? 0) + 1;
@@ -260,6 +261,20 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
         assert.match(lastResult, new RegExp(edited));
         return sendModelResponse(response, serial);
       }
+      if (phase === "plan") {
+        if (index === 1) return sendModelResponse(response, serial, todo("in_progress"));
+        if (index === 2) return sendModelResponse(response, serial, read("sample.txt"));
+        if (index === 3) {
+          assert.match(lastResult, new RegExp(marker));
+          return sendModelResponse(response, serial, todo("completed"));
+        }
+        if (antigravity && index === 4) return sendModelResponse(response, serial, invoke(patchName, {
+          edits: [{ path: "plan.txt", action: "create", content: edited }],
+        }));
+        assert.equal(index, antigravity ? 5 : 4);
+        if (antigravity) assert.match(lastResult, /unknown tool:.*desktop_apply_patch/);
+        return sendModelResponse(response, serial);
+      }
       if (index === 1) {
         if (phase === "allow") {
           assert.ok(raw.includes("User-selected project references"));
@@ -270,16 +285,11 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       }
       if (index === 2) {
         assert.match(lastResult, new RegExp(phase === "allow" ? folderMarker : marker));
-        return sendModelResponse(response, serial, todo(phase === "plan" ? "pending" : "in_progress"));
+        return sendModelResponse(response, serial, todo("in_progress"));
       }
       if (index === 3) return sendModelResponse(response, serial, invoke(patchName, {
         edits: [{ path: phase + ".txt", action: "create", content: edited }],
       }));
-      if (phase === "plan") {
-        assert.equal(index, 4);
-        assert.match(lastResult, /unknown tool:.*desktop_apply_patch/);
-        return sendModelResponse(response, serial);
-      }
       if (index === 4) {
         assert.match(lastResult, phase === "allow" ? /approved Desktop patch was verified/ :
           phase === "stale" ? /changed after the preview/ : /No approved Desktop file edit was applied/);
@@ -340,18 +350,20 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.equal((await task())?.nativeSession?.provider, vendor.provider);
     assert.equal((await task())?.root, project);
     await assert.rejects(readFile(join(project, "ask-denied.txt")), { code: "ENOENT" });
-    if (antigravity) {
-      phase = "plan";
-      await mode.selectOption("plan");
-      await composer.fill(titles.plan);
-      await send.click();
-      await awaitTask("completed");
-      const planned = await task();
-      assert.equal(planned?.plan?.analysis?.objective, fixtureWorkAnalysis.objective);
-      assert.equal(planned?.plan?.items[0]?.nativeStatus, "pending");
-      assert.deepEqual(planned?.changes, []);
-      await assert.rejects(readFile(join(project, "plan.txt")), { code: "ENOENT" });
-    }
+    phase = "plan";
+    await mode.selectOption("plan");
+    await composer.fill(titles.plan);
+    await send.click();
+    await awaitTask("completed");
+    const planned = await task();
+    assert.equal(planned?.plan?.analysis?.objective, fixtureWorkAnalysis.objective);
+    assert.equal(planned?.plan?.activeId, null);
+    assert.equal(planned?.plan?.items[0]?.nativeStatus, "completed");
+    assert.deepEqual(planned?.plan?.items[0]?.evidence.map(({ state }) => state), ["succeeded"]);
+    assert.deepEqual(planned?.changes, []);
+    await expect(page.locator('.code-task-list-item[data-status="pending"]')).toHaveCount(2);
+    await expect(page.locator(".code-task-list")).toContainText("0/2 complete");
+    await assert.rejects(readFile(join(project, "plan.txt")), { code: "ENOENT" });
     await mode.selectOption("agent");
     await page.getByRole("checkbox", { name: "Save to local history" }).check();
     const row = page.locator(".code-task-list-item").filter({ hasText: rowTitle });
