@@ -342,9 +342,11 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
         "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence"],
         env: { ...env, CLAUDE_CONFIG_DIR: profile, ANTHROPIC_BASE_URL: base, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" } };
     case "google":
-      return { executable: file, args: ["acp", "--disable-telemetry", "--include-default-customizations=false", "--gemini-dir", join(profile, "gemini"),
-        "--app-data-dir", join(profile, "app"), "--log-file", join(profile, "acp.log"), "--cloud_code_endpoint", base],
-        env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } };
+      return { executable: await stageCliExecutable(provider, file, profile, version, signal),
+        args: ["acp", "--disable-telemetry", "--include-default-customizations=false", "--gemini-dir", join(profile, "gemini"),
+          "--app-data-dir", "antigravity-cli", "--log-file", join(profile, "acp.log"), "--cloud_code_endpoint", base],
+        env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true", HTTP_PROXY: base, HTTPS_PROXY: base,
+          ALL_PROXY: base, NO_PROXY: "127.0.0.1" } };
     case "xai":
       await writeFile(join(profile, "config.toml"), "[features]\nremote_fetch = false\nmanaged_config = false\ntelemetry = false\n");
       return { executable: await stageCliExecutable(provider, file, profile, version, signal),
@@ -437,7 +439,7 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
     socket.destroy();
   });
   const stagedRelease = releaseArchiveName(provider) || provider === "openai" || provider === "anthropic" ||
-    provider === "minimax" || provider === "zhipu" || provider === "xai";
+    provider === "minimax" || provider === "zhipu" || provider === "xai" || provider === "google";
   const timeoutMs = stagedRelease ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]);
   try {
