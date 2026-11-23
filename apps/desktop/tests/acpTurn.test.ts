@@ -14,18 +14,20 @@ import { bindProjectRoot } from "../src/host/project-root";
 const model = "fixture-model";
 const origin = "http://127.0.0.1:9222";
 
-function acpFixture(context: TestContext, provider: "qwen" | "moonshot" | "xai", mode: "default" | "plan", qwenSubscription = false) {
+function acpFixture(context: TestContext, provider: "qwen" | "moonshot" | "xai" | "mistral",
+  mode: "default" | "plan" | "ask", qwenSubscription = false) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const reader = createInterface({ input: stdin });
   context.after(() => { reader.close(); stdin.end(); stdout.end(); });
   const kimi = provider === "moonshot";
   const grok = provider === "xai";
+  const vibe = provider === "mistral";
   const qwenModelId = qwenSubscription ? `${model}(qwen-subscription)` : model;
   const qwenModel = { modelId: qwenModelId, _meta: { baseModelId: model, ...(qwenSubscription
     ? { baseUrl: qwenSubscriptionBaseUrl, authType: "qwen-subscription", isRuntime: false }
     : { baseUrl: `${origin}/v1`, authType: "openai", envKey: "OPENAI_API_KEY" }) } };
-  const version = grok ? "1.0.92" : kimi ? "2.7.2" : "0.28.4";
+  const version = grok ? "1.0.92" : kimi ? "2.7.2" : vibe ? "3.1.4" : "0.28.4";
   const thread = "409ef18f-3153-415b-a4ec-e5379f6fcbcb";
   const sessionId = kimi ? `session_${thread}` : thread;
   const send = (frame: Frame) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
@@ -39,13 +41,14 @@ function acpFixture(context: TestContext, provider: "qwen" | "moonshot" | "xai",
     if (request.method === "initialize") send({ id: request.id, result: { protocolVersion: 1, ...(grok ? {
       agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { close: {} } },
       authMethods: [{ id: "grok.com" }, { id: "xai.api_key" }],
-    } : { agentInfo: { name: kimi ? "Kimi Code CLI" : "qwen-code", version }, authMethods: [{ id: "openai" }] }) } });
+    } : { agentInfo: { name: kimi ? "Kimi Code CLI" : vibe ? "@mistralai/mistral-vibe" : "qwen-code", version },
+      authMethods: vibe ? [] : [{ id: "openai" }] }) } });
     else if (request.method === "authenticate" || request.method === "session/close") send({ id: request.id, result: {} });
     else if (request.method === "session/new") send({ id: request.id, result: { sessionId,
-      modes: { currentModeId: mode }, ...(grok ? {
+      modes: { currentModeId: mode, ...(vibe && { availableModes: [{ id: "ask" }] }) }, ...(grok ? {
         models: { currentModelId: model },
         _meta: { "x.ai/sessionDetail": { sessionId, cwd: (request.params as { cwd: string }).cwd, currentModelId: model } },
-      } : kimi ? { configOptions } : { models: {
+      } : vibe ? { configOptions: [{ id: "model", currentValue: model }] } : kimi ? { configOptions } : { models: {
         currentModelId: qwenModelId, availableModels: [qwenModel],
       } }) } });
     else handle(request);
@@ -87,6 +90,36 @@ test("Qwen recognizes the current subscription limit on the scoped subscription 
     stdout.resume();
     stdout.end("Trailing shutdown output.");
     await drained;
+  }
+});
+
+test("Vibe retry notices keep the current task pending and must match its session", { timeout: 10_000 }, async (context) => {
+  const project = bindProjectRoot(await realpath(await mkdtemp(join(tmpdir(), "tomverse-vibe-retry-"))));
+  context.after(() => rm(project.path, { recursive: true, force: true }));
+  for (const outcome of ["completed", "failed", "foreign-session"] as const) {
+    const { stdin, stdout, version, sessionId, send, update, onRequest } = acpFixture(context, "mistral", "ask");
+    onRequest((request) => {
+      if (request.method !== "session/prompt") return;
+      send({ method: "_session/retrying", params: { sessionId: outcome === "foreign-session" ? "29b3c460-ce21-4cab-be5b-6f1c0c4a5f20" : sessionId,
+        category: "rate_limited", detail: "Private retry details are not a task response." } });
+      if (outcome === "foreign-session") return;
+      if (outcome === "failed") {
+        send({ id: request.id, error: { code: -31001, message: "Rate limit exceeded", data: { provider: "mistral", model } } });
+        return;
+      }
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Vibe completed the request." } });
+      send({ id: request.id, result: { stopReason: "end_turn" } });
+    });
+    const turn = observeAcpTurn({ stdin, stdout }, { project, protectedRoots: [], connectionKey: "fixture-key",
+      version, clientVersion: "1.0.0", model, origin, prompt: "A fixture turn", mode: "ask", provider: "mistral",
+      signal: new AbortController().signal }, () => undefined);
+    if (outcome === "foreign-session") await assert.rejects(turn, /sessionId/);
+    else {
+      const result = await turn;
+      assert.equal(result.status, outcome);
+      assert.equal(result.quota, undefined);
+      assert.deepEqual(result.messages, outcome === "completed" ? [{ role: "assistant", text: "Vibe completed the request." }] : []);
+    }
   }
 });
 

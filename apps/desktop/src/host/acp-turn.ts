@@ -55,6 +55,11 @@ const vibeEffect = callUpdate.pick({ toolCallId: true, status: true }).extend({
   rawInput: z.unknown().optional(), rawOutput: z.unknown().optional(),
   _meta: z.object({ tool_name: z.string(), effect_kind: z.string() }),
 });
+const vibeRetryNotice = z.object({
+  sessionId: z.guid(),
+  category: z.enum(["rate_limited", "server_error", "timed_out", "connection", "unknown"]),
+  detail: z.string(),
+});
 const deepSeekSession = mcpOptions.extend({ sessionId: z.uuid().optional(), modes: z.never().optional() });
 const deepSeekEffect = callUpdate.pick({ toolCallId: true, status: true }).extend({
   title: z.string().max(160).optional(), rawInput: z.unknown().optional(),
@@ -392,6 +397,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     observeMcpFile(parsed.data, _meta.tool_name);
   };
   const notification = (frame: Frame) => {
+    if (vibe && frame.method === "_session/retrying") {
+      vibeRetryNotice.extend({ sessionId: z.literal(session.threadId) }).parse(frame.params);
+      return;
+    }
     if (grok && isGrokAdvisoryFrame(frame.method, frame.params, session.threadId)) {
       if (streaming && frame.method === "_x.ai/session/prompt_complete") {
         const limit = grokRateLimit.safeParse(frame.params);
@@ -754,7 +763,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
-        const unconfirmedTurn = (kimi || miniMax) && stopReason === "end_turn" &&
+        const unconfirmedTurn = (kimi || miniMax || vibe) && stopReason === "end_turn" &&
           (!answer.trim() || kimi && answer === kimiFailedCompaction) &&
           !(planAccepted && rows.size) && ![...calls.values()].some(({ evidence }) => evidence.state === "succeeded");
         const exhaustedPrompt = grok && !signal.aborted && !followUp && grokLimitedPrompt &&

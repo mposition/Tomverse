@@ -47,6 +47,18 @@ const cases = [
     ],
   },
   {
+    key: "vibe", name: "Mistral Vibe", version: "3.1.4", executable: process.env.TOMVERSE_DESKTOP_VIBE_TASK_ARCHIVE,
+    faults: [
+      { title: "Leave the empty Vibe turn unconfirmed", http: 200, text: "", expected: "unknown" },
+      { title: "Report a Vibe payment refusal", http: 402, code: "insufficient_quota",
+        message: "The request requires payment.", expected: "failed" },
+      { title: "Report a Vibe permission error", http: 403, code: "permission_error",
+        message: "The account cannot use this model.", expected: "failed" },
+      { title: "Finish after a temporary Vibe rate limit", http: 200, retry: true,
+        text: "Vibe answered after retrying.", expected: "completed" },
+    ],
+  },
+  {
     key: "zcode", name: "ZCode Coding Plan", version: "0.17.1", executable: process.env.TOMVERSE_DESKTOP_ZCODE_TASK_DIR,
     faults: [
       { title: "Report a ZCode request rate limit", http: 429, code: "1302",
@@ -69,7 +81,7 @@ const linux = process.platform === "linux";
 const taskWait = linux ? 100_000 : 30_000;
 
 function sendCompletion(response: ServerResponse, model: string, text: string) {
-  const chunk = { id: "mini-quota-fixture", object: "chat.completion.chunk", created: 1, model };
+  const chunk = { id: "native-quota-fixture", object: "chat.completion.chunk", created: 1, model };
   const send = (data: unknown) => response.write(`data: ${JSON.stringify(data)}\n\n`);
   response.writeHead(200, { "content-type": "text/event-stream" });
   send({ ...chunk, choices: [{ index: 0, delta: { role: "assistant", ...(text && { content: text }) }, finish_reason: null }] });
@@ -92,6 +104,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
   const model = codingPlan ? zCodePlanFixtureModel : "quota-desktop-fixture";
   const requiresSignedPlanTransport = linux && codingPlan;
   let fault: (typeof cases)[number]["faults"][number] | undefined;
+  let retryBeforeSuccess = false;
   let modelRequests = 0;
   let app: ElectronApplication | undefined;
   const endpoint = createServer(async (request, response) => {
@@ -104,7 +117,13 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
     request.resume();
     await once(request, "end");
     modelRequests++;
-    if (current.http === 200) return sendCompletion(response, model, current.text);
+    if (current.http === 200) {
+      if (!retryBeforeSuccess) return sendCompletion(response, model, current.text);
+      retryBeforeSuccess = false;
+      return response.writeHead(429, { "content-type": "application/json", "retry-after": "0" }).end(JSON.stringify({
+        error: { code: "rate_limit_error", type: "rate_limit_error", message: "Synthetic temporary request limit." },
+      }));
+    }
     const error = { code: current.code, message: current.message };
     const body = codingPlan ? { type: "error", error: { ...error, type: "rate_limit_error" } } :
       "flat" in current && current.flat ? error : { error: { ...error, type: current.code } };
@@ -147,6 +166,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
     let unconfirmed: Awaited<ReturnType<typeof snapshot>>["task"] = null;
     for (const scenario of faults) {
       fault = scenario;
+      retryBeforeSuccess = "retry" in scenario && scenario.retry;
       const before = modelRequests;
       // The pinned Linux release refuses the HTTP Coding Plan connection before reaching the model.
       const expected = requiresSignedPlanTransport ? "failed" : scenario.expected;
@@ -167,6 +187,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
         assert.equal(task?.nativeSession?.provider, "zhipu");
         assert.equal(task?.nativeSession?.model, zCodePlanFixtureModel);
       } else assert.ok(modelRequests > before, `No CLI model request for ${scenario.title}`);
+      if ("retry" in scenario && scenario.retry) assert.ok(modelRequests >= before + 2);
       assert.equal(task?.continuation, undefined);
       assert.equal(task?.canResumeAfterQuota, false);
       if (expected === "unknown") unconfirmed = task;
