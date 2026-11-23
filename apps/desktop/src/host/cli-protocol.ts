@@ -89,13 +89,18 @@ async function inspectCodex(io: ProtocolIo, profile: string, version: string): P
   return { status: "verified", protocol: "codex_app_server", models: uniqueModels(models), catalogComplete: catalog.nextCursor === null };
 }
 
-async function inspectClaude(io: ProtocolIo): Promise<VerifiedProtocol> {
+export async function initializeClaude(io: ProtocolIo) {
   const requestId = randomUUID();
   io.send({ type: "control_request", request_id: requestId, request: { subtype: "initialize" } });
   const message = await io.read((frame) => frame.type === "control_response");
   const reply = claudeControl.parse(message.response);
   if (reply.request_id !== requestId) throw new Error("Claude Code returned an unrelated control response.");
-  const models = reply.response.models.map((model) => ({ id: model.value, name: model.displayName, efforts: model.supportedEffortLevels ?? [] }));
+  return reply.response;
+}
+
+async function inspectClaude(io: ProtocolIo): Promise<VerifiedProtocol> {
+  const { models: advertised } = await initializeClaude(io);
+  const models = advertised.map((model) => ({ id: model.value, name: model.displayName, efforts: model.supportedEffortLevels ?? [] }));
   return { status: "verified", protocol: "claude_control", models: uniqueModels(models), catalogComplete: true };
 }
 

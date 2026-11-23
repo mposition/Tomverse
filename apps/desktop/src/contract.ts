@@ -10,7 +10,7 @@ import type { TaskPlan, TaskPlanEvidence } from "../../tomverse-cli/src/task-pla
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
 import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
-  type CodeExecutionMode, type codexFixtureExecution, type tomverseApiExecution } from "./code-execution";
+  type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type tomverseApiExecution } from "./code-execution";
 
 type DesktopDetail = keyof typeof desktopNativeCopy.en;
 
@@ -58,7 +58,7 @@ export type Model = { id: string; name: string; provider: string; efforts: Array
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 export type Entry = { role: "user" | "assistant"; text: string } | { role: "plan" } | CodeEventEntry;
-export type CodeNativeAssignment = z.infer<typeof nativeTurn> & { model: string };
+export type CodeNativeAssignment = z.infer<typeof nativeTurn> & { model: string; provider?: "anthropic" };
 export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
   items: Array<Omit<TaskPlan["items"][number], "evidence"> & {
     nativeAssignment?: CodeNativeAssignment;
@@ -109,7 +109,7 @@ export type Task = {
   effort?: StartInput["effort"];
   actual?: StartInput["effort"];
   model?: string;
-  execution?: typeof tomverseApiExecution | typeof codexFixtureExecution;
+  execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution;
   nativeSession?: CodeNativeAssignment;
   changes: Change[];
   checks: Verification[];
@@ -154,6 +154,7 @@ export type Snapshot = {
   cliProtocolFixture: boolean;
   codexFixtureModel?: string;
   codexFixtureHistory?: true;
+  claudeFixtureModel?: string;
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];

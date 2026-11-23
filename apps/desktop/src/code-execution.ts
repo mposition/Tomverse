@@ -64,6 +64,7 @@ export const codeProviders = {
 
 export const tomverseApiExecution = { executionMode: "tomverse_api", billingSource: "tomverse_credits" } as const;
 export const codexFixtureExecution = { executionMode: "provider_cli", provider: "openai", cli: "Codex", billingSource: "unknown" } as const;
+export const claudeFixtureExecution = { executionMode: "provider_cli", provider: "anthropic", cli: "Claude Code", billingSource: "unknown" } as const;
 
 type CodeRoute = typeof tomverseApiExecution | { executionMode: "provider_cli"; provider: CliProvider; cli: string } | { executionMode: null };
 

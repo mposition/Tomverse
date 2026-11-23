@@ -61,7 +61,7 @@ export function TaskList({ plan, run, models, language }: { plan: CodeTaskPlan; 
             <ul className="code-task-list-evidence">{row.evidence.map((entry, index) => <li key={index}>
               {entry.tool} · {toolStates[entry.state]}{entry.assignment && ` · ${modelLabel(entry.assignment)}`}
               {entry.assignment && ("requestSeq" in entry.assignment ? ` · #${entry.assignment.requestSeq}`
-                : <> · Codex · <code>{entry.assignment.threadId} / {entry.assignment.turnId}</code></>)}
+                : <> · {entry.assignment.provider === "anthropic" ? "Claude Code" : "Codex"} · <code>{entry.assignment.threadId} / {entry.assignment.turnId}</code></>)}
               {entry.actualModel && <> · {copy.actualModel} {modelName(entry.actualModel)}</>}
             </li>)}</ul>
           </details> : <div className="code-task-list-row">{contents}</div>}

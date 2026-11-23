@@ -11,7 +11,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
+import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath, releaseArchiveName } from "./provider-cli-path";
@@ -24,7 +24,7 @@ import {
 } from "../chat-contract";
 import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
-import { codexFixtureInput } from "./codex-fixture-input";
+import { cliFixtureInput, codexFixtureInput } from "./codex-fixture-input";
 import { codexHistoryHome, codexSessionDirectory, listCodexHistory, readCodexHistory, restoredCodexTask, saveCodexHistory } from "./codex-history";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
@@ -92,7 +92,8 @@ const fixtureSchema = z.object({
   endpoint: z.url().regex(/^http:\/\/127\.0\.0\.1:[0-9]+\/api\/code\/v1$/),
   key: z.literal("tvk_abcdefgh_" + "A".repeat(43)),
   codex: codexFixtureInput.optional(),
-}).strict();
+  claude: cliFixtureInput.optional(),
+}).strict().refine(({ codex, claude }) => !codex || !claude);
 
 protocol.registerSchemesAsPrivileged([{ scheme: "tomverse", privileges: { standard: true, secure: true } }]);
 if (!app.isPackaged) app.setName(desktopName);
@@ -100,6 +101,7 @@ if (windowsTaskbarId) app.setAppUserModelId(windowsTaskbarId);
 
 const fixture = DESKTOP_FIXTURE_ALLOWED && !app.isPackaged ? readFixture() : null;
 const codexRunFixture = fixture?.codex;
+const claudeRunFixture = fixture?.claude;
 
 function readFixture() {
   const index = process.argv.indexOf("--desktop-fixture");
@@ -171,6 +173,7 @@ const state: Snapshot = {
   cliProtocolFixture: !app.isPackaged && DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED,
   codexFixtureModel: codexRunFixture?.model,
   codexFixtureHistory: codexRunFixture?.allowSavedHistory,
+  claudeFixtureModel: claudeRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
@@ -584,15 +587,20 @@ function startCodexTask(fixture: NonNullable<typeof codexRunFixture>, project: P
   };
   const history = home && id ? { id, directory: codexSessionDirectory(home, id), previous } : undefined;
   if (home) saveCodexHistory(home, { ...task, nativeSession: undefined }, mode, true);
-  const active = randomUUID();
+  pendingCodexHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId } : undefined;
+  startCliFixtureTask(task, {
+    type: "start-codex-fixture", runId: randomUUID(), project, fixture, prompt, mode, clientVersion: app.getVersion(), history,
+  });
+}
+
+function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type: "start-codex-fixture" | "start-claude-fixture" }>) {
   discardTransientTask(state.task);
   state.task = task;
-  runId = active;
+  runId = command.runId;
   state.busy = true;
   codeReferences.clear();
-  pendingCodexHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId } : undefined;
   try {
-    send({ type: "start-codex-fixture", runId: active, project, fixture, prompt, mode, clientVersion: app.getVersion(), history });
+    send(command);
   } catch {
     runId = null;
     state.busy = false;
@@ -1776,15 +1784,23 @@ function registerIpc() {
         state.update.stage === "installing" || choosing) {
       throw new Error("Choose an available project and Code connection first.");
     }
-    if (DESKTOP_FIXTURE_ALLOWED && codexRunFixture && preference === "provider_cli") {
-      const home = draft.saveHistory === true ? currentCodexHistoryHome(scope) : null;
-      if (executionMode !== "provider_cli" || draft.model !== codexRunFixture.model || draft.mode === "agent" || draft.effort !== "default" ||
+    const cliRunFixture = codexRunFixture ?? claudeRunFixture;
+    if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
+      const home = codexRunFixture && draft.saveHistory === true ? currentCodexHistoryHome(scope) : null;
+      if (executionMode !== "provider_cli" || draft.model !== cliRunFixture.model || draft.mode === "agent" || draft.effort !== "default" ||
           handoffId || draft.referenceIds?.length || (draft.saveHistory !== false && !home) || !draft.prompt ||
           (connection && hasCredential(draft.prompt, connection.key))) {
-        throw new Error("The Codex fixture requires a read-only request and a supported history preference.");
+        throw new Error("The CLI fixture requires a read-only request and a supported history preference.");
       }
       assertProjectRoot(project);
-      startCodexTask(codexRunFixture, project, draft.mode, draft.prompt, home);
+      if (codexRunFixture) startCodexTask(codexRunFixture, project, draft.mode, draft.prompt, home);
+      else if (claudeRunFixture) {
+        const prompt = cleanText(draft.prompt, connection?.key);
+        startCliFixtureTask({
+          id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
+          execution: claudeFixtureExecution, changes: [], checks: [], transmission: [], readOnly: true, savedLocally: false,
+        }, { type: "start-claude-fixture", runId: randomUUID(), fixture: claudeRunFixture, project, prompt: draft.prompt, mode: draft.mode });
+      }
       return;
     }
     const model = state.models.find((candidate) => candidate.id === draft.model);

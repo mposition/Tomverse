@@ -3,7 +3,7 @@ import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
 import type { CodeExecutionMode } from "../code-execution";
-import type { CodexFixtureInput } from "./codex-fixture-input";
+import type { CliFixtureInput, CodexFixtureInput } from "./codex-fixture-input";
 
 export type Connection = { endpoint: string; key: string };
 export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot; scope: HistoryScope };
@@ -14,6 +14,7 @@ export type WorkerCommand =
     references: WorkspaceReference[]; preference: CodeExecutionMode }
   | { type: "start-codex-fixture"; runId: string; project: ProjectRoot; fixture: CodexFixtureInput; prompt: string; mode: "ask" | "plan"; clientVersion: string;
     history?: { id: string; directory: string; previous?: Task } }
+  | { type: "start-claude-fixture"; runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string; mode: "ask" | "plan" }
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task })
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "follow-up"; runId: string; requestId: string; text: string }

@@ -9,7 +9,7 @@ import {
 import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, Decision, Task } from "../contract";
-import { codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
+import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
 import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
@@ -139,6 +139,52 @@ async function followUp(data: Extract<WorkerCommand, { type: "follow-up" }>) {
     if (run?.runId === data.runId) queued = await run.queueFollowUp?.(data.text, data.requestId) === true;
   } catch { /* A changed root or unwritable checkpoint cannot accept the instruction. */ }
   send({ type: "follow-up-queued", runId: data.runId, requestId: data.requestId, queued });
+}
+
+async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "start-claude-fixture" }>) {
+  if (active) return;
+  const prompt = cleanText(command.prompt);
+  const user = { role: "user" as const, text: prompt };
+  const task: Task = {
+    id: null, root: command.project.path, title: prompt.slice(0, 80), status: "starting", entries: [user],
+    execution: claudeFixtureExecution, readOnly: true, savedLocally: false, changes: [], checks: [], transmission: [],
+  };
+  if (recovery) {
+    task.status = "failed";
+    task.entries.push(desktopCodeNotice("recoveryRunning"));
+    send({ type: "finished", runId: command.runId, task });
+    return;
+  }
+  const control: ActiveRun = { runId: command.runId, cancelled: false, abort: new AbortController() };
+  active = control;
+  transient = undefined;
+  let planPosition: number | undefined;
+  try {
+    const { runClaudeFixture } = await import("./claude-fixture-run");
+    task.status = await runClaudeFixture(command.fixture, {
+      project: command.project, prompt: command.prompt, mode: command.mode, signal: control.abort.signal,
+    }, (observation) => {
+      task.status = control.cancelled ? "stopping" : "running";
+      task.nativeSession = observation.session;
+      task.model = observation.session.model;
+      task.entries = [user, ...observation.messages.map((text) => ({ role: "assistant" as const, text: cleanText(text) }))];
+      task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
+      if (observation.plan) {
+        task.plan = { ...observation.plan, items: observation.plan.items.map((row) => ({ ...row, title: cleanText(row.title) })) };
+        planPosition ??= task.entries.length;
+        task.entries.splice(planPosition, 0, { role: "plan" });
+      }
+      send({ type: "task", runId: command.runId, task });
+    });
+  } catch {
+    task.status = task.nativeSession ? "unknown" : "failed";
+  } finally {
+    task.streamingAnswer = undefined;
+    if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
+    if (task.status === "failed") task.entries.push(desktopCodeNotice("runtimeFailed"));
+    active = undefined;
+    send({ type: "finished", runId: command.runId, task });
+  }
 }
 
 function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalRequest {
@@ -603,6 +649,8 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     void execute(data);
   } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "start-codex-fixture") {
     void executeCodexFixture(data);
+  } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "start-claude-fixture") {
+    void executeClaudeFixture(data);
   } else if (data.type === "follow-up") {
     void followUp(data);
   } else if (data.type === "stop" && active?.runId === data.runId) {

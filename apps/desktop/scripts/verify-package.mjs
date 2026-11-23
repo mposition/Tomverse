@@ -40,8 +40,10 @@ assert.match(notices, /^## lucide-react - .+\(ISC\)$/m);
 const runner = extractFile(archive, normalize("dist/host/runner-process.cjs"));
 assert.ok(runner.includes("Tomverse Code"));
 const main = extractFile(archive, normalize("dist/host/main.cjs"));
-assert.ok(!main.includes("start-codex-fixture") && !runner.includes("start-codex-fixture") && !runner.includes("tomverse-codex-fixture-"),
-  "Packaged hosts must exclude the development Codex launch path.");
+const fixtureCommand = /start-(?:codex|claude)-fixture/;
+const fixtureProfile = /tomverse-(?:codex|claude)-fixture-/;
+assert.ok(!fixtureCommand.test(main.toString()) && !fixtureCommand.test(runner.toString()) && !fixtureProfile.test(runner.toString()),
+  "Packaged hosts must exclude the development CLI launch paths.");
 const icon = extractFile(archive, join("dist", "host", "tomverse-icon.png"));
 assert.deepEqual(icon, await readFile("../../public/tomverse-logo.png"));
 const windowsIcon = join(dirname(archive), "tomverse-icon.ico");
