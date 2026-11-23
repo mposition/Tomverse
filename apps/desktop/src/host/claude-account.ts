@@ -1,14 +1,14 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { commandEnv } from "../../../tomverse-cli/src/env.js";
-import type { CliAccount } from "../code-execution";
+import { unknownCliAccount, type CliAccount } from "../code-execution";
+import { isolatedCliEnvironment } from "./cli-protocol";
+import { stageCliExecutable } from "./provider-cli-path";
 
 const exec = promisify(execFile);
-export const unknownCliAccount = { status: "accountUnknown", billingSource: "unknown" } as const;
 const authStatus = z.object({
   loggedIn: z.boolean(),
   authMethod: z.string(),
@@ -43,21 +43,26 @@ export function claudeAccountFromStatus(output: string, exitCode: number, now = 
 
 // The development probe uses an empty provider profile. The installed user's
 // login is outside this probe's scope, including when a launch is retried.
-export async function probeIsolatedClaudeAccount(executable: string, signal: AbortSignal): Promise<CliAccount> {
+export async function probeIsolatedClaudeAccount(file: string, cancel: AbortSignal, version: string): Promise<CliAccount> {
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(60_000)]);
   if (signal.aborted) return unknownCliAccount;
-  const profile = await mkdtemp(join(tmpdir(), "tomverse-claude-account-"));
+  const directory = await mkdtemp(join(tmpdir(), "tomverse-claude-account-"));
+  let profile: string | undefined;
   try {
-    const { stdout } = await exec(executable, ["auth", "status"], {
-      cwd: profile, env: { ...commandEnv(), CLAUDE_CONFIG_DIR: profile,
+    profile = await realpath(directory);
+    const executable = await stageCliExecutable("anthropic", file, profile, version, signal);
+    await exec(executable, ["auth", "status"], {
+      cwd: profile, env: { ...isolatedCliEnvironment(process.env, profile), CLAUDE_CONFIG_DIR: profile,
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" },
       signal, timeout: 8000, maxBuffer: 64 * 1024, windowsHide: true, shell: false, encoding: "utf8",
     });
-    return claudeAccountFromStatus(stdout, 0, Date.now(), profile);
+    return unknownCliAccount;
   } catch (error) {
     const failure = error as { code?: unknown; stdout?: unknown; killed?: boolean };
-    return failure.code === 1 && !failure.killed && !signal.aborted && typeof failure.stdout === "string"
-      ? claudeAccountFromStatus(failure.stdout, 1, Date.now(), profile) : unknownCliAccount;
+    if (!profile || failure.code !== 1 || failure.killed || signal.aborted || typeof failure.stdout !== "string") return unknownCliAccount;
+    const account = claudeAccountFromStatus(failure.stdout, 1, Date.now(), profile);
+    return account.status === "signInRequired" ? account : unknownCliAccount;
   } finally {
-    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }

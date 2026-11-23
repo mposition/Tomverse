@@ -3,7 +3,7 @@ import type { Language } from "../../../../lib/language";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopCliAccountCopy } from "../../../../locales/desktopCliAccount";
 import { desktopCliProtocolCopy } from "../../../../locales/desktopCliProtocol";
-import { cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, isCliProtocolProvider, providerClis, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck,
+import { cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, isCliProtocolProvider, providerClis, supportsIsolatedCliAccount, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck,
   type CliProvider, type SavedCliPath } from "../code-execution";
 
 type Copy = (typeof desktopProviderCliCopy)[Language];
@@ -71,7 +71,7 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
   const [protocol, setProtocol] = useState<CliProtocolCheck | null>(null);
   const busy = pending !== null;
   const result = feedback ?? (saved?.path === path ? saved : undefined);
-  const fixtureAvailable = authFixture && provider === "anthropic";
+  const fixtureAvailable = supported && authFixture && supportsIsolatedCliAccount(provider);
   const protocolAvailable = supported && protocolFixture && isCliProtocolProvider(provider);
   const verifiedPath = supported && saved?.status === "pathVerified" && saved.path === path;
   const archive = cliUsesReleaseArchive(provider);
@@ -143,15 +143,17 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
     </form>
     <dl className="provider-cli-account" aria-live="polite">
       <dt>{accountCopy.account}</dt>
-      <dd>{provider === "openai" ? accountCopy.codexApproval : accountCopy[account?.status ?? "accountUnknown"]}</dd>
+      <dd>{provider === "openai" ? accountCopy.codexApproval : accountCopy[account?.status ?? "accountUnknown"]}
+        {provider === "openai" && account && <div>{accountCopy[account.status]}</div>}
+      </dd>
       <dt>{accountCopy.billing}</dt>
       <dd>{accountCopy[account?.billingSource ?? "unknown"]}</dd>
     </dl>
     <p>{copy.credentials}</p>
     {fixtureAvailable && <p>{accountCopy.fixture}</p>}
     <div className="provider-cli-actions">
-      {(provider === "openai" || provider === "anthropic") && <button className="soft" type="button" disabled={busy}
-        onClick={() => void act("guide", () => window.desktop.openCliAuthGuide(provider))}>{accountCopy.guide}</button>}
+      <button className="soft" type="button" disabled={busy}
+        onClick={() => void act("guide", () => window.desktop.openCliAuthGuide(provider))}>{accountCopy.guide}</button>
       {fixtureAvailable && <button className="soft" type="button" disabled={busy || !verifiedPath}
         onClick={() => void act("account", async () => {
           setAccount(null);

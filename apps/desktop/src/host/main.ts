@@ -11,15 +11,15 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution,
+import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
   type NativeFixtureProvider,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
   type CodeCliContinuation, type CodeFallbackSettings, type CodeFallbackUpdate } from "../code-fallback";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath, releaseArchiveName, supportsCliPath } from "./provider-cli-path";
-import { probeIsolatedClaudeAccount, unknownCliAccount } from "./claude-account";
-import { probeIsolatedCliProtocol } from "./cli-protocol";
+import { probeIsolatedClaudeAccount } from "./claude-account";
+import { probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
@@ -462,8 +462,10 @@ async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "pro
 }
 
 async function checkCliAccount(provider: CliProvider) {
-  if (provider !== "anthropic") return unknownCliAccount;
-  return checkVerifiedCli(provider, "account", () => unknownCliAccount, probeIsolatedClaudeAccount);
+  if (!supportsIsolatedCliAccount(provider)) return unknownCliAccount;
+  return checkVerifiedCli(provider, "account", () => unknownCliAccount, (file, signal, version) => provider === "openai"
+    ? probeIsolatedCodexAccount(file, { client: app.getVersion(), executable: version }, signal)
+    : probeIsolatedClaudeAccount(file, signal, version));
 }
 
 async function checkCliProtocol(provider: CliProvider): Promise<CliProtocolCheck> {
@@ -480,10 +482,18 @@ async function checkCliProtocol(provider: CliProvider): Promise<CliProtocolCheck
   });
 }
 
-async function openCliAuthGuide(provider: CliProvider) {
-  if (provider === "openai") await shell.openExternal("https://developers.openai.com/codex/auth");
-  if (provider === "anthropic") await shell.openExternal("https://code.claude.com/docs/en/authentication");
-}
+const cliAuthGuides = {
+  openai: "https://developers.openai.com/codex/auth",
+  anthropic: "https://code.claude.com/docs/en/authentication",
+  google: "https://antigravity.google/docs/ide/extensions/acp#authentication",
+  xai: "https://docs.x.ai/build/overview#run-grok",
+  qwen: "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/auth/",
+  moonshot: "https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/guides/getting-started.md",
+  mistral: "https://docs.mistral.ai/vibe/code/cli/install-setup",
+  minimax: "https://code.minimax.io/docs/cli/quick-start",
+  deepseek: "https://github.com/deepseek-ai/deepseek-harness",
+  zhipu: "https://zcode.z.ai/en/docs/install",
+} satisfies Record<CliProvider, string>;
 
 function loadCodeNotifications() {
   let enabled = false;
@@ -2187,7 +2197,7 @@ function registerIpc() {
   const readCliProtocol = DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED ? checkCliProtocol : () => ({ status: "unavailable" });
   main("desktop:check-cli-protocol", (value) => readCliProtocol(cliProvider.parse(value)));
   main("desktop:cancel-cli-protocol", () => { if (cliInspection?.kind === "protocol") cliInspection.controller.abort(); });
-  main("desktop:open-cli-auth-guide", (value) => openCliAuthGuide(cliProvider.parse(value)));
+  main("desktop:open-cli-auth-guide", (value) => shell.openExternal(cliAuthGuides[cliProvider.parse(value)]));
   main("desktop:choose-root", chooseRoot);
   main("desktop:retry-code-catalog", retryCodeCatalog);
   main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));

@@ -36,6 +36,9 @@ export type CliBillingSource = "provider_subscription" | "provider_api" | "unkno
 export type CliAccount =
   | { status: "signedIn"; billingSource: CliBillingSource }
   | { status: "signInRequired" | "signInExpired" | "accountUnknown"; billingSource: "unknown" };
+export const unknownCliAccount = { status: "accountUnknown", billingSource: "unknown" } as const satisfies CliAccount;
+export const supportsIsolatedCliAccount = (provider: CliProvider): provider is "openai" | "anthropic" =>
+  provider === "openai" || provider === "anthropic";
 
 const cliProtocolProviders = ["openai", "anthropic", "google", "xai", "qwen", "moonshot", "mistral", "minimax", "deepseek", "zhipu"] as const satisfies readonly CliProvider[];
 export const cliUsesReleaseArchive = (provider: CliProvider) => provider === "qwen" || provider === "mistral" || provider === "deepseek";

@@ -1,14 +1,14 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
-import type { CliProtocolCheck, CliProtocolModel, CliProtocolProvider } from "../code-execution";
+import { unknownCliAccount, type CliAccount, type CliProtocolCheck, type CliProtocolModel, type CliProtocolProvider } from "../code-execution";
 import { releaseArchiveName, stageCliArchive, stageCliExecutable } from "./provider-cli-path";
 import { stageMiniMaxRuntime } from "./minimax-runtime";
 import { stageZCodeRuntime } from "./zcode-runtime";
@@ -95,10 +95,21 @@ function readCodexCatalog(io: ProtocolIo, id: number | string = 2, cursor?: stri
   return io.read((message) => message.id === id).then((reply) => codexModels.parse(reply.result));
 }
 
-export async function verifyCodexLoopbackDestination(io: ProtocolIo, model: string) {
-  const id = "fallback-account";
+function readCodexAccount(io: ProtocolIo, id: string) {
   io.send({ method: "account/read", id, params: { refreshToken: false } });
-  const account = (await io.read((message) => message.id === id)).result;
+  return io.read((message) => message.id === id).then((frame) => frame.result);
+}
+
+export async function inspectIsolatedCodexAccount(io: ProtocolIo, profile: string, clientVersion: string): Promise<CliAccount> {
+  await initializeCodex(io, profile, clientVersion);
+  const account = await readCodexAccount(io, "isolated-account");
+  // Account data in an empty profile is outside the scope of this diagnostic.
+  z.object({ account: z.null(), requiresOpenaiAuth: z.literal(true) }).parse(account);
+  return { status: "signInRequired", billingSource: "unknown" };
+}
+
+export async function verifyCodexLoopbackDestination(io: ProtocolIo, model: string) {
+  const account = await readCodexAccount(io, "fallback-account");
   // The custom loopback provider requires no OpenAI account. Any account would
   // be outside the isolated test's billing scope.
   z.object({ account: z.null(), requiresOpenaiAuth: z.literal(false) }).parse(account);
@@ -167,8 +178,15 @@ function uniqueModels(models: CliProtocolModel[]) {
   return models;
 }
 
-export async function inspectCliProcess(child: ChildProcessByStdio<Writable, Readable, null>, provider: CliProtocolProvider,
+export function inspectCliProcess(child: ChildProcessByStdio<Writable, Readable, null>, provider: CliProtocolProvider,
     profile: string, versions: Versions, signal: AbortSignal): Promise<VerifiedProtocol> {
+  return observeCliProcess(child, provider, signal, (io) => provider === "openai" ? inspectCodex(io, profile, versions.client)
+    : provider === "anthropic" ? inspectClaude(io)
+      : provider === "zhipu" ? inspectZCode(io) : inspectAcp(io, provider, versions));
+}
+
+async function observeCliProcess<T>(child: ChildProcessByStdio<Writable, Readable, null>, provider: CliProtocolProvider,
+    signal: AbortSignal, inspect: (io: ProtocolIo) => Promise<T>): Promise<T> {
   const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
   let streamFailed = false;
   const fail = () => { streamFailed = true; };
@@ -211,9 +229,7 @@ export async function inspectCliProcess(child: ChildProcessByStdio<Writable, Rea
     },
   };
   try {
-    const result = await (provider === "openai" ? inspectCodex(io, profile, versions.client)
-      : provider === "anthropic" ? inspectClaude(io)
-      : provider === "zhipu" ? inspectZCode(io) : inspectAcp(io, provider, versions));
+    const result = await inspect(io);
     if (provider === "zhipu" && !sawZCodeReady) throw new Error("ZCode did not confirm isolated storage initialization.");
     child.stdin.end();
     for await (const message of incoming) {
@@ -279,7 +295,8 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
     case "openai":
       return { executable: await stageCliExecutable(provider, file, profile, version, signal),
         args: ["app-server", "--listen", "stdio://", "--disable", "remote_control", "-c", `openai_base_url=${JSON.stringify(`${base}/v1`)}`],
-        env: { ...env, CODEX_HOME: profile, OPENAI_BASE_URL: `${base}/v1` } };
+        env: { ...env, CODEX_HOME: profile, OPENAI_BASE_URL: `${base}/v1`, HTTP_PROXY: base, HTTPS_PROXY: base, ALL_PROXY: base,
+          NO_PROXY: "127.0.0.1" } };
     case "anthropic":
       return { executable: await stageCliExecutable(provider, file, profile, version, signal),
         args: ["--print", "--bare", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan",
@@ -351,10 +368,24 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
   }
 }
 
-export async function probeIsolatedCliProtocol(provider: CliProtocolProvider, file: string, versions: Versions,
+export function probeIsolatedCliProtocol(provider: CliProtocolProvider, file: string, versions: Versions,
     cancel: AbortSignal): Promise<CliProtocolCheck> {
-  if (cancel.aborted) return { status: "cancelled" };
-  const profile = await mkdtemp(join(tmpdir(), "tomverse-cli-protocol-"));
+  return runIsolatedProbe<CliProtocolCheck>(provider, file, versions.executable, cancel,
+    (child, profile, signal) => inspectCliProcess(child, provider, profile, versions, signal),
+    () => ({ status: cancel.aborted ? "cancelled" : "failed" }));
+}
+
+export function probeIsolatedCodexAccount(file: string, versions: Versions, cancel: AbortSignal): Promise<CliAccount> {
+  return runIsolatedProbe<CliAccount>("openai", file, versions.executable, cancel,
+    (child, profile, signal) => observeCliProcess(child, "openai", signal, (io) => inspectIsolatedCodexAccount(io, profile, versions.client)),
+    () => unknownCliAccount);
+}
+
+async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, version: string, cancel: AbortSignal,
+    inspect: (child: ChildProcessByStdio<Writable, Readable, null>, profile: string, signal: AbortSignal) => Promise<T>,
+    failure: () => T): Promise<T> {
+  if (cancel.aborted) return failure();
+  const directory = await mkdtemp(join(tmpdir(), "tomverse-cli-protocol-"));
   let unexpectedRequest = false;
   // Give each provider a closed local API destination during the handshake.
   const endpoint = createServer((request, response) => {
@@ -369,22 +400,23 @@ export async function probeIsolatedCliProtocol(provider: CliProtocolProvider, fi
   const timeoutMs = stagedRelease ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]);
   try {
+    const profile = await realpath(directory);
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening", { signal });
     const address = endpoint.address();
-    if (!address || typeof address === "string") return { status: "failed" };
+    if (!address || typeof address === "string") return failure();
     const { executable, args, env } = await protocolLaunch(provider, file, profile,
-      `http://127.0.0.1:${address.port}`, versions.executable, signal);
+      `http://127.0.0.1:${address.port}`, version, signal);
     const child = spawn(executable, args, { cwd: profile, env, signal, killSignal: "SIGKILL", windowsHide: true, shell: false, stdio: ["pipe", "pipe", "ignore"] });
-    const result = await inspectCliProcess(child, provider, profile, versions, signal);
-    return unexpectedRequest ? { status: "failed" } : result;
+    const result = await inspect(child, profile, signal);
+    return unexpectedRequest ? failure() : result;
   } catch {
-    return { status: cancel.aborted ? "cancelled" : "failed" };
+    return failure();
   } finally {
     await new Promise<void>((resolve) => {
       endpoint.close(() => resolve());
       endpoint.closeAllConnections();
     });
-    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }

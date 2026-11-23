@@ -126,10 +126,22 @@ test("Development CLIs check typed and selected paths and persist the requested 
 });
 
 const pathMatrix = process.env.TOMVERSE_DESKTOP_CLI_PATH_CASES;
+const expectedAuthGuides: Record<CliProvider, string> = {
+  openai: "https://developers.openai.com/codex/auth",
+  anthropic: "https://code.claude.com/docs/en/authentication",
+  google: "https://antigravity.google/docs/ide/extensions/acp#authentication",
+  xai: "https://docs.x.ai/build/overview#run-grok",
+  qwen: "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/auth/",
+  moonshot: "https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/guides/getting-started.md",
+  mistral: "https://docs.mistral.ai/vibe/code/cli/install-setup",
+  minimax: "https://code.minimax.io/docs/cli/quick-start",
+  deepseek: "https://github.com/deepseek-ai/deepseek-harness",
+  zhipu: "https://zcode.z.ai/en/docs/install",
+};
 
-test("Official CLI paths can be replaced and disconnected independently", {
+test("Official CLI paths, sign-in guides and isolated account checks stay tied to their providers", {
   timeout: 240_000, skip: pathMatrix ? false : "Requires local official CLI release paths",
-}, async () => {
+}, async (context) => {
   assert.ok(pathMatrix);
   const cases = JSON.parse(await readFile(pathMatrix, "utf8")) as Array<{
     id: CliProvider; name: string; path: string; pathLabel: string; version: string; verifiedLabel: string;
@@ -147,6 +159,11 @@ test("Official CLI paths can be replaced and disconnected independently", {
     app = await launch();
     const page = await app.firstWindow();
     await openClis(page);
+    const fixtureAccountChecks = (await page.evaluate(() => window.desktop.state())).cliAuthFixture;
+    if (process.env.TOMVERSE_DESKTOP_CLI_AUTH_FIXTURE === "true") assert.equal(fixtureAccountChecks, true);
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async (url) => { (globalThis as typeof globalThis & { cliAuthGuide?: string }).cliAuthGuide = url; };
+    });
     for (const entry of cases) {
       const directory = cliUsesInstallationFolder(entry.id);
       const archive = cliUsesReleaseArchive(entry.id);
@@ -158,11 +175,23 @@ test("Official CLI paths can be replaced and disconnected independently", {
       const input = page.getByLabel(entry.pathLabel, { exact: true });
       const save = page.getByRole("button", { name: "Check and save", exact: true });
       const verified = page.getByRole("status").filter({ hasText: `${entry.verifiedLabel} · ${entry.version}` });
+      await page.getByRole("button", { name: "Official sign-in guide", exact: true }).click();
+      await expect.poll(() => app!.evaluate(() => (globalThis as typeof globalThis & { cliAuthGuide?: string }).cliAuthGuide))
+        .toBe(expectedAuthGuides[entry.id]);
       await input.fill(alternate);
       await save.click();
       await expect(verified).toBeVisible({ timeout: 30_000 });
       expected[entry.id] = alternate;
       assert.deepEqual(await stored(), expected);
+      const account = page.locator(".provider-cli-account");
+      const checkSignIn = page.getByRole("button", { name: "Check isolated sign-in", exact: true });
+      if (fixtureAccountChecks && (entry.id === "openai" || entry.id === "anthropic")) {
+        await checkSignIn.click();
+        await expect(account.getByText("Sign-in required", { exact: true })).toBeVisible({ timeout: 45_000 });
+        if (entry.id === "openai") await expect(account.getByText("Commercial integration approval required")).toBeVisible();
+        context.diagnostic(`${entry.name}: isolated sign-in required`);
+      } else await expect(checkSignIn).toHaveCount(0);
+      await expect(account.getByText("Unknown", { exact: true })).toBeVisible();
       const options = { selected: entry.path, title: entry.pathLabel, kind: directory ? "openDirectory" as const : "openFile" as const,
         extension: archive ? extname(entry.path).slice(1) : undefined,
         packageDirectory: process.platform === "darwin" && entry.id === "zhipu" };
@@ -179,6 +208,7 @@ test("Official CLI paths can be replaced and disconnected independently", {
       }, options);
       await page.getByRole("button", { name: "Browse", exact: true }).click();
       await expect(input).toHaveValue(entry.path);
+      await expect(account.getByText("Sign-in required", { exact: true })).toHaveCount(0);
       assert.deepEqual(await stored(), expected);
       await save.click();
       await expect(verified).toBeVisible({ timeout: 30_000 });

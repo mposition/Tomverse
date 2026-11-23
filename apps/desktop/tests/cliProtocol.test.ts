@@ -3,9 +3,34 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import test from "node:test";
 import type { CliProtocolProvider } from "../src/code-execution";
-import { inspectCliProcess, verifyCodexLoopbackDestination, type Frame } from "../src/host/cli-protocol";
+import { inspectCliProcess, inspectIsolatedCodexAccount, verifyCodexLoopbackDestination, type Frame } from "../src/host/cli-protocol";
 
 const profile = resolve("test-cli-profile");
+
+test("An isolated Codex account check requires an empty profile and asks for no token refresh", async () => {
+  const check = (account: unknown, codexHome = profile) => {
+    const sent: Frame[] = [];
+    const result = inspectIsolatedCodexAccount({
+      send: (frame) => { sent.push(frame); },
+      read: async (matches) => {
+        const request = sent.at(-1)!;
+        const platformOs = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
+        const frame = { id: request.id, result: request.method === "initialize" ? { codexHome, platformOs } : account };
+        assert.ok(matches(frame));
+        return frame;
+      },
+    }, profile, "0.1.57");
+    return { sent, result };
+  };
+  const empty = { account: null, requiresOpenaiAuth: true };
+  const isolated = check(empty);
+  assert.deepEqual(await isolated.result, { status: "signInRequired", billingSource: "unknown" });
+  assert.deepEqual(isolated.sent.map(({ method }) => method), ["initialize", "initialized", "account/read"]);
+  assert.deepEqual(isolated.sent.at(-1)?.params, { refreshToken: false });
+  await assert.rejects(check({ ...empty, account: { type: "apiKey", key: "fixture-secret" } }).result);
+  await assert.rejects(check({ ...empty, requiresOpenaiAuth: false }).result);
+  await assert.rejects(check(empty, profile + "-other").result, /isolated profile/);
+});
 
 test("Codex fallback checks the isolated account and the live model before starting a turn", async () => {
   const check = (account: unknown, ...catalogs: unknown[]) => {

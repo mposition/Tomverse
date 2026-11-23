@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { claudeAccountFromStatus, unknownCliAccount } from "../src/host/claude-account";
+import { unknownCliAccount } from "../src/code-execution";
+import { claudeAccountFromStatus } from "../src/host/claude-account";
 
 const now = Date.parse("2026-11-22T00:00:00.000Z");
 const subscription = { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "pro" };
