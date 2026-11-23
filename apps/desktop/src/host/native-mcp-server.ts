@@ -12,23 +12,25 @@ const serverName = "desktop";
 export const nativeReadName = "desktop_read_file";
 export const vibeReadFunction = "mcp_" + serverName + "." + nativeReadName;
 export const vibePatchFunction = "mcp_" + serverName + "." + nativePatchName;
-export const vibeReadInput = z.object({ path: z.string().min(1).max(4096),
+export const deepSeekReadFunction = "mcp__" + serverName + "__" + nativeReadName;
+export const deepSeekPatchFunction = "mcp__" + serverName + "__" + nativePatchName;
+export const nativeReadInput = z.object({ path: z.string().min(1).max(4096),
   startLine: z.int().min(1).max(10_000_000).optional(), endLine: z.int().min(1).max(10_000_000).optional() }).strict();
 
-type ToolName = typeof vibeReadFunction | typeof vibePatchFunction;
-type VibeProposal = { id: string; input: unknown; canApply: () => boolean };
+type ToolName = typeof nativeReadName | typeof nativePatchName;
+type NativeMcpProposal = { id: string; input: unknown; canApply: () => boolean };
 
 const rejected = { content: [{ type: "text" as const, text: "No approved Desktop file edit was applied." }], isError: true };
 const readRejected = { content: [{ type: "text" as const, text: "The Desktop workspace file is unavailable." }], isError: true };
 
-export async function startVibeToolServer(
+export async function startNativeMcpServer(
   tools: {
     patch?: NativePatchTool;
-    read?: (id: string, args: z.infer<typeof vibeReadInput>, signal: AbortSignal) => string;
+    read?: (id: string, args: z.infer<typeof nativeReadInput>, signal: AbortSignal) => string;
     onPatchResult?: (id: string, success: boolean) => void;
   },
   signal: AbortSignal,
-  proposalFor: (args: unknown, signal: AbortSignal, name: ToolName) => Promise<VibeProposal | undefined>,
+  proposalFor: (args: unknown, signal: AbortSignal, name: ToolName) => Promise<NativeMcpProposal | undefined>,
 ) {
   signal.throwIfAborted();
   const credential = "Bearer " + randomBytes(32).toString("hex");
@@ -66,11 +68,11 @@ export async function startVibeToolServer(
     }
     const read = tools.read;
     if (read) server.registerTool(nativeReadName, {
-      description: "Read a file in the current Desktop workspace.", inputSchema: vibeReadInput,
+      description: "Read a file in the current Desktop workspace.", inputSchema: nativeReadInput,
     }, async (args, extra) => {
       const requestSignal = AbortSignal.any([lifetimeSignal, disconnect.signal, extra.signal]);
       try {
-        const proposal = await claim(args, requestSignal, vibeReadFunction);
+        const proposal = await claim(args, requestSignal, nativeReadName);
         if (!proposal) return readRejected;
         return { content: [{ type: "text", text: read(proposal.id, args, requestSignal) }] };
       } catch {
@@ -84,7 +86,7 @@ export async function startVibeToolServer(
         if (busy || requestSignal.aborted) return rejected;
         busy = true;
         try {
-          const proposal = await claim(args, requestSignal, vibePatchFunction);
+          const proposal = await claim(args, requestSignal, nativePatchName);
           if (!proposal) return rejected;
           const result = await patch.invoke(proposal.id, args, requestSignal, async () => proposal.canApply());
           tools.onPatchResult?.(proposal.id, result.success);

@@ -7,23 +7,25 @@ import { killTree } from "../../../tomverse-cli/src/commands.js";
 import { same } from "../../../tomverse-cli/src/workspace.js";
 import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
 import { isolatedCliEnvironment, stageQwenRelease, unpackCliArchive, vibeProbeSettings } from "./cli-protocol";
+import { deepSeekLaunch } from "./deepseek-fixture";
 import { assertProjectRoot } from "./project-root";
 import { observeAcpTurn } from "./acp-turn";
 import { nativePatchName } from "./native-patches";
 import { stageCliExecutable } from "./provider-cli-path";
 import { spawnNativeFixture } from "./spawn-native-fixture";
-import { nativeReadName } from "./vibe-patch-server";
+import { nativeReadName } from "./native-mcp-server";
 
 const rejectTools = [
   "agent", "ask_user_question", "enter_plan_mode", "enter_worktree", "exit_plan_mode", "exit_worktree",
   "get_goal", "list_agents", "record_artifact", "report_findings", "send_message", "skill", "task_stop", "update_goal",
 ];
 
-function assertDisposableProject(temp: string, project: string, vibe: boolean) {
+function assertDisposableProject(temp: string, project: string, configurationDirectory: string) {
   const child = relative(temp, project);
   if (!child || child.startsWith("..") || isAbsolute(child)) throw new Error("ACP requires a temporary fixture folder.");
   for (let current = project; !same(current, temp); current = dirname(current)) {
-    const configuration = [".qwen", ".kimi-code", ".mcp.json", ".env", ...(vibe ? [".vibe", ".agents"] : [])];
+    const configuration = [".qwen", ".kimi-code", ".mcp.json", ".env", configurationDirectory,
+      ...([".vibe", ".dsh"].includes(configurationDirectory) ? [".agents", "cordis.yml", "cordis.patch.yml"] : [])];
     if (configuration.some((name) => existsSync(join(current, name)))) {
       throw new Error("A local configuration would alter the ACP fixture.");
     }
@@ -41,6 +43,8 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
   const agent = input.mode === "agent";
   const kimi = input.provider === "moonshot";
   const vibe = input.provider === "mistral";
+  const deepSeek = input.provider === "deepseek";
+  const configurationDirectory = deepSeek ? ".dsh" : vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen";
   if ((agent && (!fixture.allowFileEdits || !input.patchTool || !input.retainedProfile)) ||
       (!agent && input.patchTool) || (input.retainedProfile && !fixture.allowSavedHistory) || /^[\/!]/.test(input.prompt.trimStart())) {
     throw new Error("Invalid ACP fixture scope.");
@@ -48,7 +52,7 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(120_000)]);
   const temp = await realpath(tmpdir());
   assertProjectRoot(input.project);
-  assertDisposableProject(temp, input.project.path, vibe);
+  assertDisposableProject(temp, input.project.path, configurationDirectory);
   const directory = await mkdtemp(join(temp, "tomverse-acp-release-"));
   const profile = input.retainedProfile ?? join(directory, "profile");
   let child: ReturnType<typeof spawnNativeFixture> | undefined;
@@ -70,13 +74,14 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
     const environment = { ...isolatedCliEnvironment(process.env, directory),
       HTTP_PROXY: fixture.origin, HTTPS_PROXY: fixture.origin, ALL_PROXY: fixture.origin, NO_PROXY: "127.0.0.1", NODE_USE_ENV_PROXY: "1",
     };
-    const { executable, args, env } = vibe ? await vibeLaunch(fixture, directory, profile, agent, !!input.previous, signal) :
+    const { executable, args, env } = deepSeek ? await deepSeekLaunch(fixture, directory, profile, !!input.previous, signal) :
+      vibe ? await vibeLaunch(fixture, directory, profile, agent, !!input.previous, signal) :
       kimi ? await kimiLaunch(fixture, directory, profile, agent, signal) :
         await qwenLaunch(fixture, directory, profile, agent, signal);
     await input.beforeStart?.(signal);
     signal.throwIfAborted();
     assertProjectRoot(input.project);
-    assertDisposableProject(temp, input.project.path, vibe);
+    assertDisposableProject(temp, input.project.path, configurationDirectory);
     child = spawnNativeFixture(executable, args, { cwd: input.project.path, env: { ...environment, ...env } });
     closed = new Promise((resolve) => child!.once("close", resolve));
     child.on("error", () => undefined);
@@ -84,7 +89,7 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
     signal.addEventListener("abort", cancel, { once: true });
     if (signal.aborted) cancel();
     const outcome = await observeAcpTurn(child, { ...input,
-      protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen")],
+      protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, configurationDirectory)],
       model: fixture.model, origin: fixture.origin, version: fixture.version, signal }, publish, registerFollowUp);
     child.stdout.resume();
     if (kimi) {

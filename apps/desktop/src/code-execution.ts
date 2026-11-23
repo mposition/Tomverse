@@ -72,7 +72,8 @@ export const claudeFixtureExecution = { executionMode: "provider_cli", provider:
 export const qwenFixtureExecution = { executionMode: "provider_cli", provider: "qwen", cli: "Qwen Code", billingSource: "unknown" } as const;
 export const kimiFixtureExecution = { executionMode: "provider_cli", provider: "moonshot", cli: "Kimi Code", billingSource: "unknown" } as const;
 export const vibeFixtureExecution = { executionMode: "provider_cli", provider: "mistral", cli: "Mistral Vibe", billingSource: "unknown" } as const;
-export const nativeFixtureProvider = z.enum(["openai", "anthropic", "qwen", "moonshot", "mistral"]);
+export const deepSeekFixtureExecution = { executionMode: "provider_cli", provider: "deepseek", cli: "DeepSeek Harness", billingSource: "unknown" } as const;
+export const nativeFixtureProvider = z.enum(["openai", "anthropic", "qwen", "moonshot", "mistral", "deepseek"]);
 export type NativeFixtureProvider = z.infer<typeof nativeFixtureProvider>;
 
 type CodeRoute = typeof tomverseApiExecution | { executionMode: "provider_cli"; provider: CliProvider; cli: string } | { executionMode: null };

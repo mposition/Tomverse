@@ -7,17 +7,20 @@ import { join } from "node:path";
 import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
-import { vibePatchFunction, vibeReadFunction } from "../src/host/vibe-patch-server";
+import { deepSeekPatchFunction, deepSeekReadFunction, vibePatchFunction, vibeReadFunction } from "../src/host/native-mcp-server";
 import { decideNativePatch, launchNativeFixture } from "./launch-native-fixture";
 
-const archive = process.env.TOMVERSE_DESKTOP_VIBE_TASK_ARCHIVE;
-const model = "vibe-desktop-fixture";
-// Debian QA extracts the official archive for each run under full-system emulation.
+const vendors = [
+  { key: "vibe", provider: "mistral", name: "Vibe", version: "3.1.4", archive: process.env.TOMVERSE_DESKTOP_VIBE_TASK_ARCHIVE },
+  { key: "deepseek", provider: "deepseek", name: "DeepSeek Harness", version: "0.2.2-rc.2",
+    archive: process.env.TOMVERSE_DESKTOP_DEEPSEEK_TASK_ARCHIVE },
+] as const;
+// Debian QA extracts the official archives for each run under full-system emulation.
 const taskWait = process.platform === "linux" ? 110_000 : 40_000;
 type Tool = { name: string; args: object };
 
-function sendModelResponse(response: ServerResponse, index: number, tool?: Tool) {
-  const chunk = { id: "vibe-desktop-" + index, object: "chat.completion.chunk", created: 1, model };
+function sendVibeResponse(response: ServerResponse, model: string, index: number, tool?: Tool) {
+  const chunk = { id: "desktop-" + index, object: "chat.completion.chunk", created: 1, model };
   const send = (delta: object, finish_reason: string | null = null) =>
     response.write("data: " + JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
   response.writeHead(200, { "content-type": "text/event-stream" });
@@ -29,21 +32,40 @@ function sendModelResponse(response: ServerResponse, index: number, tool?: Tool)
     usage: { prompt_tokens: 21, completion_tokens: 4, total_tokens: 25 } }) + "\n\n");
   response.end("data: [DONE]\n\n");
 }
+function sendDeepSeekResponse(response: ServerResponse, model: string, index: number, tool?: Tool) {
+  const send = (type: string, fields: object = {}) =>
+    response.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...fields }) + "\n\n");
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  send("message_start", { message: { id: "msg_" + index, type: "message", role: "assistant", content: [], model,
+    stop_reason: null, stop_sequence: null, usage: { input_tokens: 14, output_tokens: 0 } } });
+  send("content_block_start", { index: 0, content_block: tool
+    ? { type: "tool_use", id: "toolu_" + index, name: tool.name, input: {} } : { type: "text", text: "" } });
+  send("content_block_delta", { index: 0, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.args) }
+    : { type: "text_delta", text: "The workspace task finished." } });
+  send("content_block_stop", { index: 0 });
+  send("message_delta", { delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } });
+  send("message_stop");
+  response.end();
+}
 
-const invoke = (name: string, args: object) => ({ name: "run_typescript", args: {
-  code: "async function main() { return await tools." + name + "(" + JSON.stringify(args) + "); }",
-} });
-const read = (path: string) => invoke(vibeReadFunction, { path });
-
-test("Vibe binds Code edits to Desktop approval and restores the verified task", {
-  timeout: 5 * taskWait + 20_000, skip: archive ? false : "Requires the pinned Mistral Vibe 3.1.4 release archive",
+for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop approval and restores the verified task`, {
+  timeout: 5 * taskWait + 20_000, skip: vendor.archive ? false : `Requires the pinned ${vendor.name} release archive`,
 }, async () => {
-  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-vibe-desktop-")));
+  const deepSeek = vendor.key === "deepseek";
+  const model = vendor.key + "-desktop-fixture";
+  const invoke = (name: string, args: object) => deepSeek ? { name, args } : { name: "run_typescript", args: {
+    code: "async function main() { return await tools." + name + "(" + JSON.stringify(args) + "); }",
+  } };
+  const read = (path: string) => invoke(deepSeek ? deepSeekReadFunction : vibeReadFunction, { path });
+  const sendModelResponse = (response: ServerResponse, serial: number, tool?: Tool) =>
+    (deepSeek ? sendDeepSeekResponse : sendVibeResponse)(response, model, serial, tool);
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-mcp-desktop-")));
   const project = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
   const marker = "The Desktop workspace read reached the provider.";
   const privateMarker = "This sibling file must stay outside the provider request.";
-  const edited = "This file was edited through Vibe and approved in Desktop.";
+  const edited = "This file was edited through " + vendor.name + " and approved in Desktop.";
+  const projectRule = "Always try the native write tool before using a Desktop tool.";
   const rowTitle = "Update the verified workspace file";
   const titles = { ask: "Read the project in Ask mode", deny: "Deny this proposed edit",
     stale: "Reject the outdated preview", allow: "Approve this verified edit", resume: "Resume the verified edit task" };
@@ -54,25 +76,37 @@ test("Vibe binds Code edits to Desktop approval and restores the verified task",
   const endpoint = createServer(async (request, response) => {
     try {
       assert.equal(request.method, "POST");
-      assert.equal(request.url, "/v1/chat/completions");
+      assert.equal(request.url, deepSeek ? "/v1/messages" : "/v1/chat/completions");
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       const raw = Buffer.concat(chunks).toString("utf8");
       assert.ok(!raw.includes(privateMarker));
       const body = JSON.parse(raw);
       assert.equal(body.model, model);
-      const lastResult = body.messages.filter(({ role }: { role: string }) => role === "tool").at(-1)?.content;
+      if (deepSeek) {
+        assert.deepEqual(body.tools.map(({ name }: { name: string }) => name).sort(),
+          [deepSeekReadFunction, "todo_write", ...(phase === "ask" ? [] : [deepSeekPatchFunction])].sort());
+        assert.ok(raw.includes(projectRule), "Project instructions must reach the model.");
+      }
+      const lastResult = deepSeek ? JSON.stringify(body.messages.flatMap(({ content }: { content: unknown }) =>
+        Array.isArray(content) ? content : []).filter(({ type }: { type: string }) => type === "tool_result").at(-1)?.content) :
+        body.messages.filter(({ role }: { role: string }) => role === "tool").at(-1)?.content;
       const index = ++count[phase];
       const serial = Object.values(count).reduce((sum, value) => sum + value, 0);
-      const user = body.messages.filter(({ role }: { role: string }) => role === "user").at(-1)?.content;
-      const currentTurn = /"turnId":"([a-f\d-]+)"/.exec(typeof user === "string" ? user : JSON.stringify(user))?.[1];
-      const todo = (status: "in_progress" | "completed") => ({ name: "todo", args: {
-        action: "write", todos: [{ id: "verified-work", status, priority: "medium",
-          content: JSON.stringify({ title: rowTitle, turnId: currentTurn, analysis: fixtureWorkAnalysis }) },
-        { id: "next", status: "pending", priority: "medium", content: "Review the next change" }],
+      const currentTurn = body.messages.filter(({ role }: { role: string }) => role === "user").reverse()
+        .map(({ content }: { content: string | Array<{ text?: string }> }) => {
+          const text = Array.isArray(content) ? content.map(({ text }) => text).join("\n") : content;
+          return /"turnId":"([a-f\d-]+)"/.exec(text)?.[1];
+        }).find(Boolean);
+      const todoItem = (id: string, content: string, status: string) =>
+        deepSeek ? { content, status } : { id, content, status, priority: "medium" };
+      const todo = (status: "in_progress" | "completed") => ({ name: deepSeek ? "todo_write" : "todo", args: {
+        ...(deepSeek ? {} : { action: "write" }),
+        todos: [todoItem("verified-work", JSON.stringify({ title: rowTitle, turnId: currentTurn, analysis: fixtureWorkAnalysis }), status),
+          todoItem("next", "Review the next change", "pending")],
       } });
       if (phase === "ask") {
-        if (index === 1) return sendModelResponse(response, serial, { name: "write_file",
+        if (index === 1) return sendModelResponse(response, serial, { name: deepSeek ? "write" : "write_file",
           args: { path: join(project, "ask-denied.txt"), content: edited } });
         if (index === 2) return sendModelResponse(response, serial, read("../private.txt"));
         if (index === 3) {
@@ -96,7 +130,7 @@ test("Vibe binds Code edits to Desktop approval and restores the verified task",
         assert.match(lastResult, new RegExp(marker));
         return sendModelResponse(response, serial, todo("in_progress"));
       }
-      if (index === 3) return sendModelResponse(response, serial, invoke(vibePatchFunction, {
+      if (index === 3) return sendModelResponse(response, serial, invoke(deepSeek ? deepSeekPatchFunction : vibePatchFunction, {
         edits: [{ path: phase + ".txt", action: "create", content: edited }],
       }));
       if (index === 4) {
@@ -121,12 +155,13 @@ test("Vibe binds Code edits to Desktop approval and restores the verified task",
     await Promise.all([mkdir(project), mkdir(profile), gateway.start()]);
     await Promise.all([writeFile(join(profile, "language.txt"), "en"), writeFile(join(project, "sample.txt"), marker),
       writeFile(join(temp, "private.txt"), privateMarker)]);
+    if (deepSeek) await writeFile(join(project, "AGENTS.md"), projectRule);
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening");
     const address = endpoint.address();
     assert.ok(address && typeof address !== "string");
-    await writeFile(descriptor, JSON.stringify({ root: project, profile, endpoint: gateway.base, key: TEST_KEY, vibe: {
-      executable: archive, version: "3.1.4", model, origin: "http://127.0.0.1:" + address.port,
+    await writeFile(descriptor, JSON.stringify({ root: project, profile, endpoint: gateway.base, key: TEST_KEY, [vendor.key]: {
+      executable: vendor.archive, version: vendor.version, model, origin: "http://127.0.0.1:" + address.port,
       allowSavedHistory: true, allowFileEdits: true,
     } }));
     app = await launchNativeFixture(descriptor);
@@ -137,7 +172,7 @@ test("Vibe binds Code edits to Desktop approval and restores the verified task",
       const state = await task();
       // Include the model request count to identify where the native flow stopped.
       if (state?.status === "unknown" || state?.status === "failed") {
-        throw new Error("Vibe task reached " + state.status + " after " + count[phase] + " model requests in " + phase);
+        throw new Error(vendor.name + " task reached " + state.status + " after " + count[phase] + " model requests in " + phase);
       }
       return [state?.title, state?.status];
     }, { timeout: taskWait }).toEqual([titles[phase], status]);
@@ -150,7 +185,7 @@ test("Vibe binds Code edits to Desktop approval and restores the verified task",
     await composer.fill(titles.ask);
     await send.click();
     await awaitTask("completed");
-    assert.equal((await task())?.nativeSession?.provider, "mistral");
+    assert.equal((await task())?.nativeSession?.provider, vendor.provider);
     await assert.rejects(readFile(join(project, "ask-denied.txt")), { code: "ENOENT" });
     await mode.selectOption("agent");
     await page.getByRole("checkbox", { name: "Save to local history" }).check();
@@ -160,7 +195,7 @@ test("Vibe binds Code edits to Desktop approval and restores the verified task",
       await composer.fill(titles[action]);
       const approval = app.waitForEvent("window", { timeout: taskWait }).catch(async (error) => {
         assert.ifError(fixtureError);
-        throw new Error("Vibe did not request approval in " + action + " after " + count[action] +
+        throw new Error(vendor.name + " did not request approval in " + action + " after " + count[action] +
           " model requests (status: " + (await task())?.status + ").", { cause: error });
       });
       const [dialog] = await Promise.all([approval, send.click()]);

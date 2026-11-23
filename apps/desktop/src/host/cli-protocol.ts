@@ -49,7 +49,10 @@ const acpInit = z.object({ jsonrpc: z.literal("2.0"), result: z.object({
   protocolVersion: z.literal(1),
   agentInfo: z.object({ name, version: name }).optional(),
   authMethods: z.array(z.object({ id })).max(32).optional(),
-  agentCapabilities: z.object({ loadSession: z.boolean().optional() }).optional(),
+  agentCapabilities: z.object({ loadSession: z.boolean().optional(),
+    mcpCapabilities: z.object({ http: z.boolean().optional() }).optional(),
+    sessionCapabilities: z.object({ close: z.object({}).optional(), resume: z.object({}).optional() }).optional(),
+  }).optional(),
 }) });
 const acpAuthenticationRequired = z.object({ jsonrpc: z.literal("2.0"), result: z.never().optional(),
   error: z.object({ code: z.literal(-32000) }) });
@@ -312,6 +315,19 @@ export async function stageQwenRelease(file: string, directory: string, version:
     entry: join(root, "lib", "cli-entry.js") };
 }
 
+export async function stageDeepSeekRelease(file: string, directory: string, version: string, signal: AbortSignal) {
+  const distribution = await unpackCliArchive("deepseek", file, directory, version, signal);
+  const mac = process.platform === "darwin";
+  const target = mac ? `macos-${process.arch}` : process.platform === "linux" ? "linux-x64" : "win-x64.exe";
+  const executable = join(distribution, "deepseek_harness_runtime", "runtime", `deepseek-harness-sdk-runtime-${target}`);
+  if (process.platform !== "win32") {
+    const executables = [executable, `${executable}-rg`];
+    if (mac) executables.push(`${executable}-spawn-helper`);
+    await Promise.all(executables.map((path) => chmod(path, 0o700)));
+  }
+  return executable;
+}
+
 async function protocolLaunch(provider: CliProtocolProvider, file: string, profile: string, base: string,
     version: string, signal: AbortSignal) {
   const env = isolatedCliEnvironment(commandEnv(), profile);
@@ -365,16 +381,7 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
       } };
     }
     case "deepseek": {
-      const distribution = await unpackCliArchive(provider, file, profile, version, signal);
-      const mac = process.platform === "darwin";
-      const target = mac ? `macos-${process.arch}` : process.platform === "linux" ? "linux-x64" : "win-x64.exe";
-      const filename = `deepseek-harness-sdk-runtime-${target}`;
-      const executable = join(distribution, "deepseek_harness_runtime", "runtime", filename);
-      if (process.platform !== "win32") {
-        const executables = [executable, `${executable}-rg`];
-        if (mac) executables.push(`${executable}-spawn-helper`);
-        await Promise.all(executables.map((path) => chmod(path, 0o700)));
-      }
+      const executable = await stageDeepSeekRelease(file, profile, version, signal);
       return { executable, args: ["--profile", "acp"], env: { ...env,
         DSH_HOME: profile, DSH_TELEMETRY_DISABLED: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
       } };

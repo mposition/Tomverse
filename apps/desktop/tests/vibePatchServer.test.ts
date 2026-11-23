@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { z } from "zod";
 import { patchSchema } from "../../tomverse-cli/src/tools";
 import { nativePatchName, type NativePatchTool } from "../src/host/native-patches";
-import { startVibeToolServer } from "../src/host/vibe-patch-server";
+import { startNativeMcpServer } from "../src/host/native-mcp-server";
 
 test("Vibe patch transport refuses a changed proposal and a repeated tool call ID", async () => {
   const args = { edits: [{ path: "note.txt", action: "create", content: "Approved content." }] };
@@ -20,7 +20,7 @@ test("Vibe patch transport refuses a changed proposal and a repeated tool call I
     },
   };
   const controller = new AbortController();
-  const server = await startVibeToolServer({ patch: tool }, controller.signal, async () => ({
+  const server = await startNativeMcpServer({ patch: tool }, controller.signal, async () => ({
     input: args, id: "effect-one", canApply: () => true,
   }));
   const client = new Client({ name: "desktop-test", version: "1" });

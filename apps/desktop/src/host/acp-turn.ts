@@ -14,7 +14,8 @@ import { hasCredential } from "./journal-view";
 import type { NativePatchTool } from "./native-patches";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { acpEdits, acpRpcId, kimiWriteInput } from "./acp-edits";
-import { startVibeToolServer, vibePatchFunction, vibeReadFunction, vibeReadInput } from "./vibe-patch-server";
+import { deepSeekPatchFunction, deepSeekReadFunction, nativeReadInput, nativeReadName, startNativeMcpServer,
+  vibePatchFunction, vibeReadFunction } from "./native-mcp-server";
 
 const shortId = z.string().regex(/^[\w.:-]{1,160}$/);
 const phase = z.enum(["pending", "in_progress", "completed"]);
@@ -42,8 +43,8 @@ const kimiOptions = z.object({ configOptions: z.array(z.object({ id: z.string(),
   options: z.array(z.object({ value: z.string(), name: z.string() })) })).max(8) });
 const kimiSession = kimiOptions.extend({ sessionId: kimiNativeSessionId.optional(),
   modes: z.object({ currentModeId: z.enum(["plan", "default"]) }) });
-const vibeOptions = z.object({ configOptions: z.array(z.object({ id: z.string(), currentValue: z.unknown() })).max(12) });
-const vibeSession = vibeOptions.extend({ sessionId: z.guid().optional(), modes: z.object({
+const mcpOptions = z.object({ configOptions: z.array(z.object({ id: z.string(), currentValue: z.unknown() })).max(12) });
+const vibeSession = mcpOptions.extend({ sessionId: z.guid().optional(), modes: z.object({
   currentModeId: z.literal("ask"), availableModes: z.tuple([z.object({ id: z.literal("ask") })]),
 }) });
 const vibeTodos = z.object({ todos: z.array(z.object({ id: shortId.max(155), content: z.string().trim().min(1).max(1600),
@@ -52,6 +53,13 @@ const vibeEffect = callUpdate.pick({ toolCallId: true, status: true }).extend({
   rawInput: z.unknown().optional(), rawOutput: z.unknown().optional(),
   _meta: z.object({ tool_name: z.string(), effect_kind: z.string() }),
 });
+const deepSeekSession = mcpOptions.extend({ sessionId: z.uuid().optional(), modes: z.never().optional() });
+const deepSeekEffect = callUpdate.pick({ toolCallId: true, status: true }).extend({
+  title: z.string().max(160).optional(), rawInput: z.unknown().optional(),
+});
+const deepSeekTodoInput = z.object({ todos: z.array(z.object({
+  content: z.string().trim().min(1).max(1600), status: phase,
+})).max(maxPlanItems) });
 type PlanItem = { id?: string; content: string; status: z.infer<typeof phase> };
 const kimiArgsChunk = z.object({ content: z.tuple([z.object({ type: z.literal("content"),
   content: z.object({ type: z.literal("text"), text: z.string().max(256 * 1024) }) })]) });
@@ -65,7 +73,7 @@ type Evidence = Row["evidence"][number];
 type ActiveAnalysis = { rowId: string; content: string; summary: TaskAnalysis };
 type Call = { tool: "read_file" | "apply_patch"; evidence: Evidence; path?: string; read: boolean;
   proposed?: z.infer<typeof kimiWriteInput>; confirmed?: boolean; analysis?: ActiveAnalysis;
-  vibe?: { input: unknown; digest: string; result?: boolean } };
+  mcp?: { input: unknown; digest: string; result?: boolean } };
 function completedRow(row: Row) {
   const current = row.evidence.slice(row.evidenceStart ?? 0);
   return !row.cancelled && row.nativeStatus === "completed" && current.length > 0 &&
@@ -79,7 +87,7 @@ type QueueFollowUp = (text: string) => Promise<boolean>;
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;
   model: string; origin: string; prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal;
   previous?: { session: CodeNativeAssignment; plan?: CodeTaskPlan }; patchTool?: NativePatchTool;
-  beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" };
+  beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" | "deepseek" };
 
 export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable }, input: TurnInput,
   publish: (turn: AcpTurn) => void, registerFollowUp?: (queue: QueueFollowUp) => void) {
@@ -89,13 +97,16 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const workspace = new Workspace(input.project.path, input.protectedRoots);
   const kimi = input.provider === "moonshot";
   const vibe = input.provider === "mistral";
+  const deepSeek = input.provider === "deepseek";
+  const usesMcp = vibe || deepSeek;
   const samePath = (first: string, second: string) => same(normalize(first), normalize(second));
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
   const request = (id: number, method: string, params: Frame) => send({ id, method, params });
   const refuse = (id: z.infer<typeof acpRpcId>) => send({ id, error: { code: -32602, message: "Desktop did not authorize this action." } });
   const calls = new Map<string, Call>();
-  const vibeCalls = new EventEmitter();
-  const vibeTodoIds = new Set<string>();
+  const mcpCalls = new EventEmitter();
+  const todoIds = new Set<string>();
+  const deepSeekTodos = new Map<string, PlanItem[]>();
   const previousRows = input.previous?.plan?.items ?? [];
   const previousCallIds = new Set(previousRows.flatMap(({ evidence }) => evidence.map(({ nativeItemId }) => nativeItemId)));
   let activeAnalysis: ActiveAnalysis | undefined;
@@ -124,9 +135,11 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     return option?.currentValue === "local" && option.options.length === 1 &&
       option.options[0]?.value === "local" && option.options[0].name === input.model;
   }
-  function checkVibeModel(options: z.infer<typeof vibeOptions>["configOptions"]) {
+  function checkMcpModel(options: z.infer<typeof mcpOptions>["configOptions"]) {
     const models = options.filter(({ id }) => id === "model");
-    return models.length === 1 && models[0]?.currentValue === input.model;
+    const expected = deepSeek ? JSON.stringify(["deepseek-official", input.model]) : input.model;
+    return models.length === 1 && models[0]?.currentValue === expected &&
+      (!deepSeek || options.length === 2 && options.find(({ id }) => id === "reasoning_effort")?.currentValue === "off");
   }
   const activeRow = () => {
     if (!planAccepted) return undefined;
@@ -146,7 +159,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       }),
     } : undefined,
   });
-  const hasInFlightTools = () => edits.pending() || [...calls.values()].some(({ evidence }) => evidence.state === "running");
+  const hasInFlightTools = () => edits.pending() || deepSeekTodos.size > 0 ||
+    [...calls.values()].some(({ evidence }) => evidence.state === "running");
   const onCancel = () => {
     if (cancelRequested || !streaming) return;
     cancelRequested = true;
@@ -173,9 +187,11 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     for (const { content, status, id: nativeId } of entries) {
       const analyzed = readAnalyzedEntry(content);
       const label = analyzed?.title ?? content;
-      const id = kimi ? `kimi-${sha256(label).slice(0, 32)}` : `${vibe ? "vibe" : "qwen"}-${nativeId ?? ""}`;
+      const prefix = deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
+      const rowKey = kimi || deepSeek ? sha256(label).slice(0, 32) : nativeId;
+      const id = `${prefix}-${rowKey ?? ""}`;
       const title = safeLine(label).trim();
-      if (!title || updated.has(id) || (!kimi && !nativeId)) {
+      if (!title || !rowKey || updated.has(id)) {
         rejectPlan();
         return;
       }
@@ -216,54 +232,79 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     }
     publish(snapshot());
   };
-  const observeVibeEffect = (update: Record<string, unknown>) => {
-    const parsed = vibeEffect.safeParse(update);
-    if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
-    const { toolCallId, status, rawInput, rawOutput, _meta } = parsed.data;
-    if (_meta.effect_kind === "todo" && status === "completed" && !followUp && !signal.aborted &&
-        !vibeTodoIds.has(toolCallId)) {
-      if (vibeTodoIds.size >= 64) throw new Error("Vibe exceeded the turn's task list update limit.");
-      vibeTodoIds.add(toolCallId);
-      const output = vibeTodos.safeParse(rawOutput);
-      if (output.success) updatePlan(output.data.todos.flatMap(({ id, content, status }) =>
-        status === "cancelled" ? [] : [{ id, content, status }]));
-      else rejectPlan();
-      return;
-    }
-    const read = _meta.tool_name === vibeReadFunction;
-    if (!read && _meta.tool_name !== vibePatchFunction) return;
+  const observeMcpFile = ({ toolCallId, status, rawInput }: z.infer<typeof deepSeekEffect>, name?: string) => {
     const call = calls.get(toolCallId);
+    const read = name === (deepSeek ? deepSeekReadFunction : vibeReadFunction);
+    if (!call && !read && name !== (deepSeek ? deepSeekPatchFunction : vibePatchFunction)) return;
     if (!call && status === "in_progress" && !followUp && !signal.aborted) {
-      const proposal = (read ? vibeReadInput : patchSchema).safeParse(rawInput);
+      const proposal = (read ? nativeReadInput : patchSchema).safeParse(rawInput);
       if (!proposal.success) return;
-      if (calls.size >= 64) throw new Error("Vibe exceeded the turn's tool limit.");
+      if (calls.size >= 64) throw new Error("The ACP agent exceeded the turn's tool limit.");
       const tool = read ? "read_file" : "apply_patch";
       const row = activeRow();
       const evidence: Evidence = { tool, state: "running", assignment: session, nativeItemId: toolCallId };
       const analysis = read ? undefined : activeAnalysis;
       if (row && row.evidence.length < 64 && (read || analysis)) row.evidence.push(evidence);
       calls.set(toolCallId, { tool, evidence, read: false, analysis,
-        vibe: { input: proposal.data, digest: canonicalDigest(proposal.data) } });
-      vibeCalls.emit("proposal");
-    } else if (call?.vibe && call.evidence.state === "running") {
-      if (status === "in_progress" && rawInput != null && canonicalDigest(rawInput) !== call.vibe.digest) {
+        mcp: { input: proposal.data, digest: canonicalDigest(proposal.data) } });
+      mcpCalls.emit("proposal");
+    } else if (call?.mcp && call.evidence.state === "running") {
+      if (status === "in_progress" && rawInput != null && canonicalDigest(rawInput) !== call.mcp.digest) {
         call.evidence.state = "failed";
       }
       if (status === "failed") call.evidence.state = "failed";
       if (status === "completed") {
-        if (call.vibe.result === undefined) throw new Error("Vibe reported a file operation without a Desktop outcome.");
-        call.evidence.state = call.vibe.result ? "succeeded" : "failed";
+        if (call.mcp.result === undefined) throw new Error("The ACP agent reported a file operation without a Desktop outcome.");
+        call.evidence.state = call.mcp.result ? "succeeded" : "failed";
       }
     }
     publish(snapshot());
   };
+  const markTodo = (id: string) => {
+    if (todoIds.size >= 64) throw new Error("The ACP agent exceeded the turn's task list update limit.");
+    todoIds.add(id);
+  };
+  const observeMcpEffect = (update: Record<string, unknown>) => {
+    if (deepSeek) {
+      const parsed = deepSeekEffect.safeParse(update);
+      if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
+      const item = parsed.data;
+      const entries = deepSeekTodos.get(item.toolCallId);
+      if (entries && (item.status === "completed" || item.status === "failed")) {
+        deepSeekTodos.delete(item.toolCallId);
+        if (item.status === "completed" && !followUp && !signal.aborted) updatePlan(entries);
+        return;
+      }
+      if (item.title === "todo_write" && item.status === "in_progress" && !todoIds.has(item.toolCallId)) {
+        markTodo(item.toolCallId);
+        const plan = deepSeekTodoInput.safeParse(item.rawInput);
+        if (plan.success) deepSeekTodos.set(item.toolCallId, plan.data.todos);
+        else rejectPlan();
+        return;
+      }
+      observeMcpFile(item, item.title);
+      return;
+    }
+    const parsed = vibeEffect.safeParse(update);
+    if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
+    const { toolCallId, status, rawOutput, _meta } = parsed.data;
+    if (_meta.effect_kind === "todo" && status === "completed" && !followUp && !signal.aborted && !todoIds.has(toolCallId)) {
+      markTodo(toolCallId);
+      const output = vibeTodos.safeParse(rawOutput);
+      if (output.success) updatePlan(output.data.todos.flatMap(({ id, content, status }) =>
+        status === "cancelled" ? [] : [{ id, content, status }]));
+      else rejectPlan();
+      return;
+    }
+    observeMcpFile(parsed.data, _meta.tool_name);
+  };
   const notification = (frame: Frame) => {
-    if (!kimi && (frame.method === "qwen/notify/session/last-user-prompt" || frame.method === "qwen/notify/session/title-update" ||
+    if (!kimi && !usesMcp && (frame.method === "qwen/notify/session/last-user-prompt" || frame.method === "qwen/notify/session/title-update" ||
         frame.method === "qwen/notify/session/sources-changed" || frame.method === "qwen/notify/session/goal-changed")) {
       z.object({ sessionId: z.literal(session.threadId) }).parse(frame.params);
       return;
     }
-    if (!kimi && (frame.method === "qwen/notify/session/model-update" || frame.method === "qwen/notify/session/mode-update")) {
+    if (!kimi && !usesMcp && (frame.method === "qwen/notify/session/model-update" || frame.method === "qwen/notify/session/mode-update")) {
       const scope = z.object({ sessionId: z.literal(session.threadId), currentModelId: z.string().optional(),
         currentModeId: z.string().optional() }).parse(frame.params);
       if (frame.method.endsWith("/model-update") ? scope.currentModelId !== modelId : scope.currentModeId !== expectedMode) {
@@ -274,10 +315,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     if (frame.method !== "session/update") throw new Error(`Unexpected ACP notification: ${safeLine(String(frame.method)).slice(0, 100)}.`);
     const { update } = z.object({ sessionId: z.literal(session.threadId), update: z.record(z.string(), z.unknown()) }).parse(frame.params);
     if (update.sessionUpdate === "current_mode_update" || update.sessionUpdate === "config_option_update") {
-      if (vibe) {
-        const unchanged = update.sessionUpdate === "current_mode_update" ? update.currentModeId === "ask" :
-          checkVibeModel(vibeOptions.parse(update).configOptions);
-        if (!unchanged) throw new Error("Vibe changed the approved session configuration.");
+      if (usesMcp) {
+        const unchanged = update.sessionUpdate === "current_mode_update" ? vibe && update.currentModeId === "ask" :
+          checkMcpModel(mcpOptions.parse(update).configOptions);
+        if (!unchanged) throw new Error("The ACP agent changed the approved session configuration.");
         return;
       }
       if (!kimi) throw new Error("The ACP agent changed the approved session configuration.");
@@ -298,7 +339,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       if (content.success && !signal.aborted) answer += content.data.text.slice(0, Math.max(0, 24_000 - answer.length));
       publish(snapshot());
     } else if (update.sessionUpdate === "plan") {
-      if (vibe || followUp) return;
+      if (usesMcp || followUp) return;
       const parsed = plan.safeParse(update);
       if (!parsed.success) {
         rejectPlan();
@@ -306,8 +347,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       }
       updatePlan(parsed.data.entries.map(({ content, status, _meta }) => ({ content, status, id: _meta?.qwenTodo.id })));
     } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      if (vibe) {
-        observeVibeEffect(update);
+      if (usesMcp) {
+        observeMcpEffect(update);
         return;
       }
       const parsed = callUpdate.safeParse(update);
@@ -356,7 +397,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       }
     }
   };
-  const readWorkspace = (args: z.infer<typeof vibeReadInput>) => {
+  const readWorkspace = (args: z.infer<typeof nativeReadInput>) => {
     assertProjectRoot(input.project);
     signal.throwIfAborted();
     const result = readFileTool({ workspace, readByteLimit: 256 * 1024 }, args);
@@ -379,13 +420,13 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       else refuse(id);
     }
   };
-  let vibeServer: Awaited<ReturnType<typeof startVibeToolServer>> | undefined;
+  let mcpServer: Awaited<ReturnType<typeof startNativeMcpServer>> | undefined;
   try {
-    if (vibe) vibeServer = await startVibeToolServer({
+    if (usesMcp) mcpServer = await startNativeMcpServer({
       patch: input.patchTool,
       read: (id, args, requestSignal) => {
-        const call = calls.get(id)?.vibe;
-        if (!call) throw new Error("Vibe did not propose this read.");
+        const call = calls.get(id)?.mcp;
+        if (!call) throw new Error("The ACP agent did not propose this read.");
         call.result = false;
         requestSignal.throwIfAborted();
         const text = readWorkspace(args);
@@ -393,35 +434,39 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         return text;
       },
       onPatchResult: (id, success) => {
-        const call = calls.get(id)?.vibe;
+        const call = calls.get(id)?.mcp;
         if (call) call.result = success;
       },
     }, signal, async (args, requestSignal, name) => {
-      const tool = name === vibeReadFunction ? "read_file" : "apply_patch";
+      const tool = name === nativeReadName ? "read_file" : "apply_patch";
       const digest = canonicalDigest(args);
       const wait = AbortSignal.any([requestSignal, AbortSignal.timeout(5_000)]);
       while (streaming && !followUp && !wait.aborted) {
-        const matches = [...calls.entries()].filter(([, call]) => call.tool === tool && call.vibe?.digest === digest &&
+        const matches = [...calls.entries()].filter(([, call]) => call.tool === tool && call.mcp?.digest === digest &&
           call.evidence.state === "running");
         if (matches.length > 1) return;
         if (matches.length === 1) {
           const [id, call] = matches[0]!;
-          return { id, input: call.vibe!.input, canApply: () => streaming && !followUp && !signal.aborted &&
+          return { id, input: call.mcp!.input, canApply: () => streaming && !followUp && !signal.aborted &&
             call.evidence.state === "running" && (tool === "read_file" || !!activeAnalysis && call.analysis === activeAnalysis &&
               [...calls.values()].some(({ tool, evidence }) => tool === "read_file" && evidence.state === "succeeded")) };
         }
-        await once(vibeCalls, "proposal", { signal: wait });
+        await once(mcpCalls, "proposal", { signal: wait });
       }
     });
     const initialize = await initializeAcp({ send, read: async (matches) => {
       const frame = await next();
       if (!matches(frame) || frame.error || frame.method) throw new Error("Unexpected ACP initialization response.");
       return frame;
-    } }, input.provider, { client: input.clientVersion, executable: input.version }, vibe ? {} : { fs: { readTextFile: true, writeTextFile: true } });
+    } }, input.provider, { client: input.clientVersion, executable: input.version }, usesMcp ? {} : { fs: { readTextFile: true, writeTextFile: true } });
     if (vibe && (initialize.authMethods?.length !== 0 || input.previous && initialize.agentCapabilities?.loadSession !== true)) {
       throw new Error("Vibe changed its isolated session capabilities.");
     }
-    if (!kimi && !vibe) {
+    if (deepSeek && (initialize.authMethods?.length !== 0 || initialize.agentCapabilities?.mcpCapabilities?.http !== true ||
+        !initialize.agentCapabilities.sessionCapabilities?.close || !initialize.agentCapabilities.sessionCapabilities.resume)) {
+      throw new Error("DeepSeek Harness changed its isolated session capabilities.");
+    }
+    if (!kimi && !usesMcp) {
       if (input.previous && initialize.agentCapabilities?.loadSession !== true) throw new Error("Qwen Code cannot load the saved session.");
       if (initialize.authMethods?.length !== 1 || initialize.authMethods[0]?.id !== "openai") {
         throw new Error("The Qwen Code loopback authentication method changed.");
@@ -434,8 +479,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     signal.throwIfAborted();
     const previous = input.previous;
     if (previous) session = { ...previous.session, turnId: randomUUID() };
-    request(3, previous ? (kimi ? "session/resume" : "session/load") : "session/new", {
-      cwd: input.project.path, mcpServers: vibeServer ? [vibeServer.descriptor] : [],
+    request(3, previous ? (kimi || deepSeek ? "session/resume" : "session/load") : "session/new", {
+      cwd: input.project.path, mcpServers: mcpServer ? [mcpServer.descriptor] : [],
       ...(previous && { sessionId: previous.session.threadId }) });
     let ready: unknown;
     let startupThreadId = previous?.session.threadId;
@@ -459,9 +504,13 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     if (vibe) {
       const state = vibeSession.parse(ready);
       threadId = z.guid().parse(state.sessionId ?? previous?.session.threadId);
-      if (!checkVibeModel(state.configOptions) || (startupThreadId && startupThreadId !== threadId)) {
+      if (!checkMcpModel(state.configOptions) || (startupThreadId && startupThreadId !== threadId)) {
         throw new Error("Vibe did not confirm the scoped model and session.");
       }
+    } else if (deepSeek) {
+      const state = deepSeekSession.parse(ready);
+      threadId = z.uuid().parse(state.sessionId ?? previous?.session.threadId);
+      if (!checkMcpModel(state.configOptions)) throw new Error("DeepSeek Harness did not confirm the scoped model.");
     } else if (kimi) {
       const state = kimiSession.parse(ready);
       threadId = kimiNativeSessionId.parse(state.sessionId ?? previous?.session.threadId);
@@ -502,8 +551,9 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       const editInstruction = "A simple answer does not need a task list. Before proposing an edit, publish the analysis in the active work item as described and mark the row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming or receiving a new instruction. Every edit needs Desktop approval.";
       const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
         input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
-      const workspaceInstruction = vibe ? "Use desktop_read_file to inspect files in this workspace. Use the todo tool for task updates. " +
-        (input.mode === "agent" ? "Submit file edits only through desktop_apply_patch after confirming a workspace read. " : "") : "";
+      const workspaceInstruction = usesMcp ? `Use ${deepSeek ? deepSeekReadFunction : nativeReadName} to inspect files in this workspace. ` +
+        `Use the ${deepSeek ? "todo_write" : "todo"} tool for task updates. ` +
+        (input.mode === "agent" ? `Submit file edits only through ${deepSeek ? deepSeekPatchFunction : "desktop_apply_patch"} after confirming a workspace read. ` : "") : "";
       const prompt = instruction || workspaceInstruction ? `${text}\n\nDesktop instructions:\n${workspaceInstruction}${instruction ?? ""}` : text;
       streaming = true;
       cancelRequested = false;
@@ -513,7 +563,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     registerFollowUp?.((text) => {
       const trimmed = text.trim();
       if (!streaming || signal.aborted || followUp || edits.pending() || !trimmed ||
-          (vibe && [...calls.values()].some(({ tool, evidence }) => tool === "apply_patch" && evidence.state === "running")) ||
+          (usesMcp && [...calls.values()].some(({ tool, evidence }) => tool === "apply_patch" && evidence.state === "running")) ||
           trimmed.length > MAX_CODE_PROMPT_CHARACTERS || /^[\/!]/.test(trimmed) || hasCredential(trimmed, input.connectionKey)) {
         return Promise.resolve(false);
       }
@@ -539,9 +589,9 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           input.beforeFollowUp?.();
           const instruction = followUp;
           for (const id of calls.keys()) previousCallIds.add(id);
-          for (const id of vibeTodoIds) previousCallIds.add(id);
+          for (const id of todoIds) previousCallIds.add(id);
           calls.clear();
-          vibeTodoIds.clear();
+          todoIds.clear();
           for (const [id, row] of rows) {
             if (completedRow(row) || row.cancelled) continue;
             rows.set(id, { ...row, nativeStatus: "pending", evidenceStart: row.evidence.length, nativeAssignment: undefined });
@@ -563,7 +613,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         }
         followUp?.resolve(false);
         followUp = undefined;
-        if (kimi || vibe) {
+        if (kimi || usesMcp) {
           request(6, "session/close", { sessionId: threadId });
           await acknowledge(6);
         }
@@ -579,7 +629,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       }
       const id = acpRpcId.parse(frame.id);
       z.object({ sessionId: z.literal(threadId) }).parse(frame.params);
-      if (vibe) {
+      if (usesMcp) {
         if (frame.method === "session/request_permission") send({ id, result: { outcome: { outcome: "cancelled" } } });
         else refuse(id);
       }
@@ -601,7 +651,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     followUp?.resolve(false);
     input.signal.removeEventListener("abort", onCancel);
     local.abort();
-    await vibeServer?.close();
+    await mcpServer?.close();
     await edits.close();
   }
 }

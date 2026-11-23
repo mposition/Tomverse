@@ -1,0 +1,35 @@
+import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { same } from "../../../tomverse-cli/src/workspace.js";
+import type { CliFixtureInput } from "./cli-fixture-input";
+import { stageDeepSeekRelease } from "./cli-protocol";
+
+const disabledPlugins = [
+  "tool-plugin-manager", "plugin-manager", "tool-working-directory", "tool-bash", "tool-pwsh", "tool-jobs",
+  "tool-fs", "tool-fs-search", "tool-skill", "tool-agent-team", "tool-subagent-control", "tool-subagent",
+  "tool-subagent-fork", "tool-workflow", "tool-goal", "tool-web", "tool-executor-ptc", "deepseek-account", "llm-pi-ai",
+  "mcp-resources",
+];
+
+export async function deepSeekLaunch(fixture: CliFixtureInput, staging: string, profile: string, resume: boolean, signal: AbortSignal) {
+  const path = join(profile, "cordis.patch.yml");
+  const config = JSON.stringify([
+    ...disabledPlugins.map((id) => ({ id, disabled: true })),
+    { id: "acp", config: { provider: "deepseek-official", model: fixture.model } },
+    { id: "llm-deepseek", config: { baseURL: fixture.origin, apiKeyEnv: "DEEPSEEK_API_KEY",
+      thinking: "disabled", models: [{ id: fixture.model, contextWindow: 128_000, maxTokens: 8_192 }] } },
+    { id: "approval", config: { policy: "never" } },
+    { id: "permission", config: { presets: { "read-only": { sandbox: "read-only", approval: "never" } } } },
+    { id: "tool-todo", config: { allowParallelInProgress: false } },
+  ]);
+  if (resume) {
+    const file = await lstat(path);
+    if (!file.isFile() || file.size !== Buffer.byteLength(config) || !same(await realpath(path), path) ||
+        await readFile(path, "utf8") !== config) throw new Error("The saved DeepSeek Desktop configuration changed.");
+  } else await writeFile(path, config, { mode: 0o600, flag: "wx" });
+  const executable = await stageDeepSeekRelease(fixture.executable, staging, fixture.version, signal);
+  return { executable, args: ["--profile", "acp"], env: {
+    DSH_HOME: profile, DSH_TELEMETRY_DISABLED: "1", DSH_PERMISSION_MODE: "read-only",
+    DEEPSEEK_BASE_URL: fixture.origin, DEEPSEEK_API_KEY: "tomverse-loopback-only",
+  } };
+}

@@ -11,7 +11,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
+import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
   type NativeFixtureProvider,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
@@ -103,7 +103,8 @@ const fixtureSchema = z.object({
   qwen: cliFixtureInput.optional(),
   kimi: cliFixtureInput.optional(),
   vibe: cliFixtureInput.optional(),
-}).strict().refine(({ codex, claude, qwen, kimi, vibe }) => [codex, claude, qwen, kimi, vibe].filter(Boolean).length <= 1);
+  deepseek: cliFixtureInput.optional(),
+}).strict().refine(({ codex, claude, qwen, kimi, vibe, deepseek }) => [codex, claude, qwen, kimi, vibe, deepseek].filter(Boolean).length <= 1);
 
 protocol.registerSchemesAsPrivileged([{ scheme: "tomverse", privileges: { standard: true, secure: true } }]);
 if (!app.isPackaged) app.setName(desktopName);
@@ -115,9 +116,10 @@ const claudeRunFixture = fixture?.claude;
 const qwenRunFixture = fixture?.qwen;
 const kimiRunFixture = fixture?.kimi;
 const vibeRunFixture = fixture?.vibe;
+const deepSeekRunFixture = fixture?.deepseek;
 const quotaRunFixture = codexRunFixture ?? claudeRunFixture;
-const cliRunFixture = quotaRunFixture ?? qwenRunFixture ?? kimiRunFixture ?? vibeRunFixture;
-const nativeFixtureExecution = vibeRunFixture ? vibeFixtureExecution : kimiRunFixture ? kimiFixtureExecution : qwenRunFixture ? qwenFixtureExecution :
+const cliRunFixture = quotaRunFixture ?? qwenRunFixture ?? kimiRunFixture ?? vibeRunFixture ?? deepSeekRunFixture;
+const nativeFixtureExecution = deepSeekRunFixture ? deepSeekFixtureExecution : vibeRunFixture ? vibeFixtureExecution : kimiRunFixture ? kimiFixtureExecution : qwenRunFixture ? qwenFixtureExecution :
   claudeRunFixture ? claudeFixtureExecution : codexFixtureExecution;
 
 function readFixture() {
@@ -208,6 +210,7 @@ const state: Snapshot = {
   claudeFixtureModel: claudeRunFixture?.model,
   qwenFixtureModel: qwenRunFixture?.model,
   vibeFixtureModel: vibeRunFixture?.model,
+  deepSeekFixtureModel: deepSeekRunFixture?.model,
   kimiFixtureModel: kimiRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
@@ -710,7 +713,7 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history,
     protectedRoot: app.getPath("userData"), connectionKey: fixture?.key ?? "" };
   const provider = nativeFixtureExecution.provider;
-  if (provider === "qwen" || provider === "moonshot" || provider === "mistral") {
+  if (provider === "qwen" || provider === "moonshot" || provider === "mistral" || provider === "deepseek") {
     startCliFixtureTask(task, { ...command, mode, type: "start-acp-fixture", provider, clientVersion: app.getVersion() });
   } else if (nativeFixtureExecution.provider === "anthropic") {
     startCliFixtureTask(task, { ...command, mode, type: "start-claude-fixture" });
