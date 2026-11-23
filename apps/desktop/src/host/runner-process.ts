@@ -427,11 +427,19 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
       ? await import("./acp-fixture-run").then(({ runAcpFixture }) => runAcpFixture(command.fixture, {
         ...input, retainedProfile: profile, previous: prior, beforeStart, clientVersion: command.clientVersion,
         protectedRoots: protectedRoots(command.protectedRoot), connectionKey: command.connectionKey, provider: command.provider,
-      }, ({ status, session, plan, answer }) => publish({
+        beforeFollowUp: () => {
+          if (patches) verifiedContinuationEdits(patches.journal);
+        },
+      }, ({ status, session, plan, answer, messages, pendingFollowUp }) => publish({
         status: status === "stopped" ? "interrupted" : status ?? "running", session, plan,
-        messages: status && answer ? [{ role: "assistant", text: answer }] : [],
-        streamingAnswer: status ? undefined : answer,
-      })))
+        messages, pendingFollowUp, streamingAnswer: status ? undefined : answer,
+      }), (queue) => {
+        control.queueFollowUp = (text) => {
+          if (control.cancelled || control.approval) return false;
+          assertProjectRoot(command.project);
+          return queue(text);
+        };
+      }))
       : await import("./claude-fixture-run").then(({ runClaudeFixture }) => runClaudeFixture(command.fixture, {
         ...input, beforeStart, history: profile ? { home: profile, previous: prior } : undefined,
       }, publish, (steer) => {

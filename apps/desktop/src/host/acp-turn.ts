@@ -7,7 +7,7 @@ import { taskAnalysisSchema, type TaskAnalysis } from "../../../tomverse-cli/src
 import { readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { sha256 } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { kimiNativeSessionId, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
+import { kimiNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
 import { initializeAcp, readCliFrames, type Frame } from "./cli-protocol";
 import { hasCredential } from "./journal-view";
 import type { NativePatchTool } from "./native-patches";
@@ -59,13 +59,16 @@ function completedRow(row: Row) {
     !row.evidence.some(({ state }) => state === "running" || state === "unconfirmed");
 }
 export type AcpTurn = { session: CodeNativeAssignment; plan?: CodeTaskPlan; answer?: string;
+  messages: Array<{ role: "user" | "assistant"; text: string }>; pendingFollowUp?: string;
   status?: "stopped" | "completed" | "failed" };
+type QueueFollowUp = (text: string) => Promise<boolean>;
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;
   model: string; origin: string; prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal;
-  previous?: { session: CodeNativeAssignment; plan?: CodeTaskPlan }; patchTool?: NativePatchTool; provider: "qwen" | "moonshot" };
+  previous?: { session: CodeNativeAssignment; plan?: CodeTaskPlan }; patchTool?: NativePatchTool;
+  beforeFollowUp?: () => void; provider: "qwen" | "moonshot" };
 
 export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable }, input: TurnInput,
-  publish: (turn: AcpTurn) => void) {
+  publish: (turn: AcpTurn) => void, registerFollowUp?: (queue: QueueFollowUp) => void) {
   const incoming = readCliFrames(child.stdout, 2 * 1024 * 1024);
   const local = new AbortController();
   const signal = AbortSignal.any([local.signal, input.signal]);
@@ -80,17 +83,21 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const previousCallIds = new Set(previousRows.flatMap(({ evidence }) => evidence.map(({ nativeItemId }) => nativeItemId)));
   let activeAnalysis: ActiveAnalysis | undefined;
   let analysis: TaskAnalysis | undefined;
+  let followUp: { text: string; resolve: (sent: boolean) => void } | undefined;
+  let cancelRequested = false;
   const edits = acpEdits(workspace, input.patchTool, signal, (id, result) => send({ id, result }), refuse,
     (id) => {
       const call = calls.get(id);
-      return !!activeAnalysis && call?.tool === "apply_patch" && call.analysis === activeAnalysis && call.evidence.state === "running";
+      return !followUp && !!activeAnalysis && call?.tool === "apply_patch" && call.analysis === activeAnalysis && call.evidence.state === "running";
     },
     kimi ? (id) => calls.get(id)?.proposed : undefined);
   let rows = new Map(previousRows.map((row) => [row.id, row]));
   let planAccepted = false;
   let session: CodeNativeAssignment;
+  const messages: AcpTurn["messages"] = [];
   let answer = "";
   let streaming = false;
+  let promptId = 6;
   // Kimi's native plan mode uses a private plan file. Desktop publishes the plan via TodoList with read-only tools.
   const expectedMode = kimi || input.mode === "agent" ? "default" : "plan";
   let modelId: string | undefined;
@@ -108,6 +115,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   };
   const snapshot = (cancelled = false): AcpTurn => ({
     session, answer: answer ? safeText(answer) : undefined,
+    messages: [...messages], pendingFollowUp: followUp?.text,
     plan: rows.size ? { activeId: streaming ? activeRow()?.id ?? null : null, analysis,
       items: [...rows.values()].map((row) => {
         const complete = completedRow(row);
@@ -117,7 +125,12 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       }),
     } : undefined,
   });
-  const onCancel = () => send({ method: "session/cancel", params: { sessionId: session.threadId } });
+  const hasInFlightTools = () => edits.pending() || [...calls.values()].some(({ evidence }) => evidence.state === "running");
+  const onCancel = () => {
+    if (cancelRequested || !streaming) return;
+    cancelRequested = true;
+    send({ method: "session/cancel", params: { sessionId: session.threadId } });
+  };
   const next = async () => {
     const result = await incoming.next();
     if (result.done || result.value.jsonrpc !== "2.0") throw new Error("The ACP connection closed or changed its protocol.");
@@ -163,6 +176,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       if (content.success && !signal.aborted) answer += content.data.text.slice(0, Math.max(0, 24_000 - answer.length));
       publish(snapshot());
     } else if (update.sessionUpdate === "plan") {
+      if (followUp) return;
       const parsed = plan.safeParse(update);
       if (!parsed.success || parsed.data.entries.filter(({ status }) => status === "in_progress").length > 1) {
         rejectPlan();
@@ -352,25 +366,69 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       await acknowledge(5);
       if (!modeConfirmed) throw new Error("Kimi Code did not confirm the approved session mode.");
     }
-    signal.throwIfAborted();
-    assertProjectRoot(input.project);
-    streaming = true;
-    publish(snapshot());
-    const analysisInstruction = `Inspect relevant project files read-only first. To publish the analysis, use the native task list tool with this JSON string in the first work item's title or content, replacing the examples with actual analysis: {"title":"Short task title","turnId":"${session.turnId}","analysis":{"objective":"Goal","verifiedFacts":[],"assumptions":[],"scope":"Scope","verification":"Verification","completion":"Done when"}}. Keep the JSON under 1500 characters.`;
-    const editInstruction = "A simple answer does not need a task list. Before proposing an edit, publish the analysis in the active work item as described and mark the row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming. Every edit needs Desktop approval.";
-    const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
-      input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
-    const prompt = instruction ? `${input.prompt}\n\nDesktop instructions:\n${instruction}` : input.prompt;
-    request(4, "session/prompt", { sessionId: threadId, prompt: [{ type: "text", text: prompt }] });
+    const startPrompt = (text: string) => {
+      signal.throwIfAborted();
+      assertProjectRoot(input.project);
+      const analysisInstruction = `Inspect relevant project files read-only first. To publish the analysis, use the native task list tool with this JSON string in the first work item's title or content, replacing the examples with actual analysis: {"title":"Short task title","turnId":"${session.turnId}","analysis":{"objective":"Goal","verifiedFacts":[],"assumptions":[],"scope":"Scope","verification":"Verification","completion":"Done when"}}. Keep the JSON under 1500 characters.`;
+      const editInstruction = "A simple answer does not need a task list. Before proposing an edit, publish the analysis in the active work item as described and mark the row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming or receiving a new instruction. Every edit needs Desktop approval.";
+      const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
+        input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
+      const prompt = instruction ? `${text}\n\nDesktop instructions:\n${instruction}` : text;
+      streaming = true;
+      cancelRequested = false;
+      request(++promptId, "session/prompt", { sessionId: threadId, prompt: [{ type: "text", text: prompt }] });
+      publish(snapshot());
+    };
+    registerFollowUp?.((text) => {
+      const trimmed = text.trim();
+      if (!streaming || signal.aborted || followUp || edits.pending() || !trimmed ||
+          trimmed.length > MAX_CODE_PROMPT_CHARACTERS || /^[\/!]/.test(trimmed) || hasCredential(trimmed, input.connectionKey)) {
+        return Promise.resolve(false);
+      }
+      return new Promise((resolve) => {
+        followUp = { text: trimmed, resolve };
+        publish(snapshot());
+        if (!hasInFlightTools()) onCancel();
+      });
+    });
+    startPrompt(input.prompt);
     input.signal.addEventListener("abort", onCancel, { once: true });
     for (;;) {
       const frame = await next();
-      if (frame.id === 4 && !frame.method) {
+      if (frame.id === promptId && !frame.method) {
         const { stopReason } = stop.parse(frame.result);
-        if (edits.pending() || [...calls.values()].some(({ evidence }) => evidence.state === "running")) {
+        if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
         streaming = false;
+        if (answer) messages.push({ role: "assistant", text: safeText(answer) });
+        answer = "";
+        if (followUp && !signal.aborted && (stopReason === "end_turn" || stopReason === "cancelled" && cancelRequested)) {
+          input.beforeFollowUp?.();
+          const instruction = followUp;
+          for (const id of calls.keys()) previousCallIds.add(id);
+          calls.clear();
+          for (const [id, row] of rows) {
+            if (completedRow(row) || row.cancelled) continue;
+            rows.set(id, { ...row, nativeStatus: "pending", evidenceStart: row.evidence.length, nativeAssignment: undefined });
+          }
+          session = { ...session, turnId: randomUUID() };
+          planAccepted = false;
+          activeAnalysis = undefined;
+          analysis = undefined;
+          messages.push({ role: "user", text: instruction.text });
+          followUp = undefined;
+          try {
+            startPrompt(instruction.text);
+            instruction.resolve(true);
+          } catch (error) {
+            instruction.resolve(false);
+            throw error;
+          }
+          continue;
+        }
+        followUp?.resolve(false);
+        followUp = undefined;
         if (kimi) {
           request(6, "session/close", { sessionId: threadId });
           await acknowledge(6);
@@ -382,12 +440,16 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       if (typeof frame.method !== "string") throw new Error("Unexpected ACP response.");
       if (!Object.hasOwn(frame, "id")) {
         notification(frame);
+        if (followUp && !hasInFlightTools()) onCancel();
         continue;
       }
       const id = acpRpcId.parse(frame.id);
       z.object({ sessionId: z.literal(threadId) }).parse(frame.params);
       if (frame.method === "fs/read_text_file") read(id, frame.params);
-      else if (frame.method === "session/request_permission") edits.permission(id, frame.params);
+      else if (frame.method === "session/request_permission") {
+        if (followUp) send({ id, result: { outcome: { outcome: "cancelled" } } });
+        else edits.permission(id, frame.params);
+      }
       else if (frame.method === "fs/write_text_file") {
         const actual = kimiWriteInput.strip().safeParse(frame.params);
         const confirmed = !kimi || (actual.success && [...calls.values()].some(({ confirmed, evidence, proposed }) =>
@@ -398,6 +460,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       else refuse(id);
     }
   } finally {
+    followUp?.resolve(false);
     input.signal.removeEventListener("abort", onCancel);
     local.abort();
     await edits.close();

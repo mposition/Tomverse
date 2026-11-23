@@ -4,10 +4,43 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { observeAcpTurn, type AcpTurn } from "../src/host/acp-turn";
 import type { Frame } from "../src/host/cli-protocol";
 import { bindProjectRoot } from "../src/host/project-root";
+
+const model = "fixture-model";
+const origin = "http://127.0.0.1:9222";
+
+function acpFixture(context: TestContext, provider: "qwen" | "moonshot", mode: "default" | "plan") {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const reader = createInterface({ input: stdin });
+  context.after(() => { reader.close(); stdin.end(); stdout.end(); });
+  const kimi = provider === "moonshot";
+  const version = kimi ? "2.7.2" : "0.28.4";
+  const thread = "409ef18f-3153-415b-a4ec-e5379f6fcbcb";
+  const sessionId = kimi ? `session_${thread}` : thread;
+  const send = (frame: Frame) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
+  const update = (event: Frame) => send({ method: "session/update", params: { sessionId, update: event } });
+  const configOptions = [
+    { id: "model", currentValue: "local", options: [{ value: "local", name: model }] },
+    { id: "mode", currentValue: mode, options: [{ value: mode, name: mode }] },
+  ];
+  const onRequest = (handle: (request: Frame) => void) => reader.on("line", (line) => {
+    const request = JSON.parse(line) as Frame;
+    if (request.method === "initialize") send({ id: request.id, result: { protocolVersion: 1,
+      agentInfo: { name: kimi ? "Kimi Code CLI" : "qwen-code", version }, authMethods: [{ id: "openai" }] } });
+    else if (request.method === "authenticate" || request.method === "session/close") send({ id: request.id, result: {} });
+    else if (request.method === "session/new") send({ id: request.id, result: { sessionId,
+      modes: { currentModeId: mode }, ...(kimi ? { configOptions } : { models: {
+        currentModelId: model, availableModels: [{ modelId: model, _meta: { baseModelId: model, baseUrl: `${origin}/v1`,
+          authType: "openai", envKey: "OPENAI_API_KEY" } }],
+      } }) } });
+    else handle(request);
+  });
+  return { stdin, stdout, version, sessionId, send, update, onRequest };
+}
 
 for (const provider of ["qwen", "moonshot"] as const) test(
   `${provider} retains verified Task List rows and rejects invalid or late evidence`, { timeout: 5_000 }, async (context) => {
@@ -15,23 +48,9 @@ for (const provider of ["qwen", "moonshot"] as const) test(
     const path = join(project.path, "fixture.txt");
     const denied = join(project.path, "plan-denied.txt");
     await writeFile(path, "Expected read evidence.\n");
-    const stdin = new PassThrough();
-    const stdout = new PassThrough();
-    const reader = createInterface({ input: stdin });
-    context.after(async () => {
-      reader.close();
-      stdin.end();
-      stdout.end();
-      await rm(project.path, { recursive: true, force: true });
-    });
+    context.after(() => rm(project.path, { recursive: true, force: true }));
     const kimi = provider === "moonshot";
-    const version = kimi ? "2.7.2" : "0.28.4";
-    const thread = "409ef18f-3153-415b-a4ec-e5379f6fcbcb";
-    const sessionId = kimi ? `session_${thread}` : thread;
-    const model = "fixture-model";
-    const origin = "http://127.0.0.1:9222";
-    const send = (frame: Frame) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
-    const update = (event: Frame) => send({ method: "session/update", params: { sessionId, update: event } });
+    const { stdin, stdout, version, sessionId, send, update, onRequest } = acpFixture(context, provider, kimi ? "default" : "plan");
     const replacement = (...rows: Array<[string, string, string]>) => update({ sessionUpdate: "plan",
       entries: rows.map(([id, content, status]) => ({ content, status, ...(!kimi && { _meta: { qwenTodo: { id } } }) })) });
     const started = (toolCallId: string) => update({ sessionUpdate: "tool_call", status: "pending", toolCallId,
@@ -39,23 +58,10 @@ for (const provider of ["qwen", "moonshot"] as const) test(
     const settled = (toolCallId: string, status: "completed" | "failed") =>
       update({ sessionUpdate: "tool_call_update", toolCallId, status });
     const read = (id: number) => send({ method: "fs/read_text_file", id, params: { sessionId, path } });
-    const configOptions = [
-      { id: "model", currentValue: "local", options: [{ value: "local", name: model }] },
-      { id: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }] },
-    ];
     const responses: Frame[] = [];
-    reader.on("line", (line) => {
-      const request = JSON.parse(line) as Frame;
+    onRequest((request) => {
       if (!request.method) responses.push(request);
-      if (request.method === "initialize") send({ id: request.id, result: { protocolVersion: 1,
-        agentInfo: { name: kimi ? "Kimi Code CLI" : "qwen-code", version }, authMethods: [{ id: "openai" }] } });
-      else if (request.method === "authenticate" || request.method === "session/close") send({ id: request.id, result: {} });
-      else if (request.method === "session/new") send({ id: request.id, result: { sessionId,
-        modes: { currentModeId: kimi ? "default" : "plan" }, ...(kimi ? { configOptions } : { models: {
-          currentModelId: model, availableModels: [{ modelId: model, _meta: { baseModelId: model, baseUrl: `${origin}/v1`,
-            authType: "openai", envKey: "OPENAI_API_KEY" } }],
-        } }) } });
-      else if (request.method === "session/prompt") {
+      if (request.method === "session/prompt") {
         replacement(["read", "Read the fixture", "in_progress"], ["later", "Optional review", "pending"]);
         started("verified-read");
         read(30);
@@ -98,3 +104,68 @@ for (const provider of ["qwen", "moonshot"] as const) test(
       { code: -32602, message: "Desktop did not authorize this action." });
     await assert.rejects(readFile(denied), { code: "ENOENT" });
   });
+
+test("ACP applies a follow-up after verified tools settle and cancels old permission requests", { timeout: 5_000 }, async (context) => {
+  const project = bindProjectRoot(await realpath(await mkdtemp(join(tmpdir(), "tomverse-acp-steer-"))));
+  context.after(() => rm(project.path, { recursive: true, force: true }));
+  const path = join(project.path, "fixture.txt");
+  const denied = join(project.path, "stale.txt");
+  await writeFile(path, "The completed read stays in the work record.\n");
+  const { stdin, stdout, version, sessionId, send, update, onRequest } = acpFixture(context, "qwen", "default");
+  const text = "Review the file without applying the old edit";
+  const responses: Frame[] = [];
+  const prompts: Frame[] = [];
+  let cancel = false;
+  let checkCount = 0;
+  onRequest((request) => {
+    if (!request.method) responses.push(request);
+    if (request.method === "session/prompt") {
+      prompts.push(request);
+      if (prompts.length === 1) {
+        update({ sessionUpdate: "plan", entries: [{ content: "Read the fixture", status: "in_progress", _meta: { qwenTodo: { id: "read" } } }] });
+        update({ sessionUpdate: "tool_call", status: "pending", toolCallId: "current-read",
+          rawInput: { file_path: path }, _meta: { toolName: "read_file" } });
+      } else {
+        assert.ok(cancel);
+        assert.equal(checkCount, 1);
+        assert.ok(JSON.stringify(request.params).includes(text));
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "The revised scope is read-only." } });
+        send({ id: request.id, result: { stopReason: "end_turn" } });
+      }
+    }
+    if (request.method === "session/cancel") {
+      assert.ok(responses.some(({ id }) => id === 30));
+      cancel = true;
+      send({ method: "session/request_permission", id: 31, params: { sessionId } });
+      send({ method: "fs/write_text_file", id: 32, params: { sessionId, path: denied, content: "Unexpected edit." } });
+      send({ id: prompts[0]?.id, result: { stopReason: "cancelled" } });
+    }
+  });
+  let queue: Parameters<NonNullable<Parameters<typeof observeAcpTurn>[3]>>[0] | undefined;
+  let submitted: Promise<boolean> | undefined;
+  let duplicate: Promise<boolean> | undefined;
+  let firstTurn = "";
+  const result = await observeAcpTurn({ stdin, stdout }, { project, protectedRoots: [], connectionKey: "fixture-key",
+    version, clientVersion: "1.0.0", model, origin, prompt: "Read the fixture", mode: "agent",
+    signal: new AbortController().signal, provider: "qwen", beforeFollowUp: () => { checkCount++; } }, (observation) => {
+    if (submitted || observation.pendingFollowUp || observation.plan?.items[0]?.evidence[0]?.state !== "running") return;
+    firstTurn = observation.session.turnId;
+    assert.ok(queue);
+    submitted = queue(text);
+    duplicate = queue("Duplicate instruction");
+    assert.equal(cancel, false);
+    send({ method: "fs/read_text_file", id: 30, params: { sessionId, path } });
+    update({ sessionUpdate: "tool_call_update", toolCallId: "current-read", status: "completed" });
+  }, (submit) => { queue = submit; });
+  assert.equal(await submitted, true);
+  assert.equal(await duplicate, false);
+  assert.equal(prompts.length, 2);
+  assert.equal(result.status, "completed");
+  assert.notEqual(result.session.turnId, firstTurn);
+  assert.deepEqual(result.messages, [{ role: "user", text }, { role: "assistant", text: "The revised scope is read-only." }]);
+  assert.equal(result.plan?.items[0]?.evidenceStart, 1);
+  assert.equal(result.plan?.items[0]?.evidence[0]?.state, "succeeded");
+  assert.deepEqual(responses.find(({ id }) => id === 31)?.result, { outcome: { outcome: "cancelled" } });
+  assert.deepEqual(responses.find(({ id }) => id === 32)?.error, { code: -32602, message: "Desktop did not authorize this action." });
+  await assert.rejects(readFile(denied), { code: "ENOENT" });
+});

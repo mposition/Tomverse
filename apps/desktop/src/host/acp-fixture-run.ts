@@ -32,6 +32,7 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
     retainedProfile?: string; beforeStart?: (signal: AbortSignal) => Promise<void>;
   },
   publish: Parameters<typeof observeAcpTurn>[2],
+  registerFollowUp?: Parameters<typeof observeAcpTurn>[3],
 ) {
   const fixture = cliFixtureInput.parse(fixtureInput);
   const agent = input.mode === "agent";
@@ -80,7 +81,7 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
     if (signal.aborted) cancel();
     const outcome = await observeAcpTurn(child, { ...input,
       protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, kimi ? ".kimi-code" : ".qwen")],
-      model: fixture.model, origin: fixture.origin, version: fixture.version, signal }, publish);
+      model: fixture.model, origin: fixture.origin, version: fixture.version, signal }, publish, registerFollowUp);
     child.stdout.resume();
     if (kimi) {
       if (force || child.exitCode !== null || child.signalCode !== null) return { status: "unknown" as const };

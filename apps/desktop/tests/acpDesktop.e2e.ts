@@ -50,7 +50,9 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
   const outsideTitle = "Try to read outside the workspace";
   const staleTitle = "Try to edit with analysis from an earlier turn";
   const agentTitle = "Apply a verified edit";
+  const followUpText = "Check the approved file and leave its contents unchanged";
   const rowTitle = "Save the scoped fixture";
+  const revisionTitle = "Verify the existing file after the new instruction";
   const removedRow = "Review the optional follow-up";
   const item = (id: string, label: string, status: "pending" | "in_progress" | "completed") =>
     kimi ? { title: label, status: status === "completed" ? "done" : status } :
@@ -60,16 +62,22 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     if (includePending) todos.push(item("review", removedRow, "pending"));
     return { name: todoName, args: { todos } };
   };
+  const revisedTodo = (status: "in_progress" | "completed", turnId: string) => ({ name: todoName, args: { todos: [
+    item("fixture", rowTitle, "completed"),
+    item("revision", JSON.stringify({ title: revisionTitle, turnId,
+      analysis: { ...fixtureWorkAnalysis, objective: followUpText } }), status),
+  ] } });
   const pathArgs = (path: string) => kimi ? { path } : { file_path: path };
   const read = (path: string) => ({ name: readName, args: pathArgs(path) });
   const write = (file: string) => ({ name: writeName, args: { ...pathArgs(join(root, file)), content: edited } });
   const answer = { text: "The read-only task finished." };
-  let phase: "ask" | "plan" | "outside" | "quick" | "stale" | "agent" | "resume" = "ask";
-  const counts = { ask: 0, plan: 0, outside: 0, quick: 0, stale: 0, agent: 0, resume: 0 };
+  let phase: "ask" | "plan" | "outside" | "quick" | "stale" | "agent" | "followUp" | "resume" = "ask";
+  const counts = { ask: 0, plan: 0, outside: 0, quick: 0, stale: 0, agent: 0, followUp: 0, resume: 0 };
   let analyzedTurn = "";
   let requestedApprovalWithStaleAnalysis = false;
   let fixtureError: unknown;
-  let requestClosed = false;
+  let originalRequestClosed = false;
+  let followUpRequestClosed = false;
   const endpoint = createServer(async (request, response) => {
     try {
       assert.equal(request.method, "POST");
@@ -85,7 +93,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
       const index = counts[phase]++;
       const serial = Object.values(counts).reduce((total, count) => total + count, 0);
       const reply = (output: Output) => sendModelResponse(response, model, serial, output);
-      if ((phase === "plan" || phase === "agent" || phase === "resume") && index === 0) {
+      if ((phase === "plan" || phase === "agent" || phase === "followUp" || phase === "resume") && index === 0) {
         const user = body.messages.findLast((message: { role: string }) =>
           message.role === "user" && JSON.stringify(message).includes("Desktop instructions:"));
         const currentTurn = JSON.stringify(user).match(/\\"turnId\\":\\"([a-f0-9-]{36})\\"/)?.[1];
@@ -118,11 +126,23 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
       } else if (phase === "agent") {
         if (index === 2) assert.match(requestText, kimi ? /Wrote \d+ bytes/ : /Successfully created and wrote to new file/);
         if (index === 3) {
-          response.once("close", () => { requestClosed = true; });
+          response.once("close", () => { originalRequestClosed = true; });
           response.writeHead(200, { "content-type": "text/event-stream" });
           response.write(": waiting\n\n");
         } else {
           const operations = [todo("in_progress", analyzedTurn, true), write("allowed.txt"), todo("completed", analyzedTurn)];
+          assert.ok(operations[index]);
+          reply(operations[index]!);
+        }
+      } else if (phase === "followUp") {
+        if (index === 0) assert.ok(requestText.includes(followUpText));
+        if (index === 2) assert.ok(JSON.stringify(body.messages.at(-1)).includes(edited.trim()));
+        if (index === 3) {
+          response.once("close", () => { followUpRequestClosed = true; });
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write(": waiting\n\n");
+        } else {
+          const operations = [revisedTodo("in_progress", analyzedTurn), read(join(root, "allowed.txt")), revisedTodo("completed", analyzedTurn)];
           assert.ok(operations[index]);
           reply(operations[index]!);
         }
@@ -245,15 +265,29 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await assert.rejects(readFile(join(root, "allowed.txt")), { code: "ENOENT" });
     await decideNativePatch(approved);
     await expect.poll(() => counts.agent, { timeout: 25_000 }).toBe(4);
+    const original = (await state()).task;
+    assert.ok(original?.id && original.nativeSession);
+    phase = "followUp";
+    await composer.fill(followUpText);
+    await page.getByRole("button", { name: "Send follow-up instruction" }).click();
+    await expect.poll(() => counts.followUp, { timeout: 32_000 }).toBe(4);
+    assert.ok(originalRequestClosed);
+    await expect(composer).toBeEmpty();
+    await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(followUpText);
+    const revised = (await state()).task;
+    assert.equal(revised?.id, original.id);
+    assert.equal(revised?.nativeSession?.threadId, original.nativeSession.threadId);
+    assert.notEqual(revised?.nativeSession?.turnId, original.nativeSession.turnId);
     await page.getByRole("button", { name: "Stop Code task" }).click();
     await expect.poll(async () => (await state()).task?.status, { timeout: 22_000 }).toBe("stopped");
-    assert.ok(requestClosed);
+    assert.ok(followUpRequestClosed);
     const stopped = (await state()).task;
     assert.ok(stopped?.id && stopped.nativeSession);
     assert.equal(await readFile(join(root, "allowed.txt"), "utf8"), edited);
     assert.deepEqual(stopped.plan?.items.map(({ title, complete, cancelled, nativeAssignment, evidence }) =>
       [title, complete, cancelled, nativeAssignment?.model, evidence.map(({ state }) => state)]),
-    [[rowTitle, true, false, model, ["succeeded"]], [removedRow, false, true, undefined, []]]);
+    [[rowTitle, true, false, model, ["succeeded"]], [revisionTitle, true, false, model, ["succeeded"]],
+      [removedRow, false, true, undefined, []]]);
     await app.close();
     app = undefined;
 
@@ -262,7 +296,8 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     const restored = await app.firstWindow();
     await restored.getByRole("button", { name: "Open local folder" }).click();
     await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: agentTitle, exact: true }).click();
-    await expect(restored.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
+    await expect(restored.getByRole("region", { name: "Request analysis" })).toContainText(followUpText);
+    await expect(restored.locator(".entry--user").filter({ hasText: followUpText })).toHaveCount(1);
     await expect(restored.locator(".code-task-list-item").filter({ hasText: removedRow })).toHaveAttribute("data-status", "cancelled");
     const change = stopped.changes[0]?.id;
     assert.ok(change);
@@ -288,7 +323,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     assert.equal(reopened?.complete, false);
     assert.equal(reopened?.evidenceStart, 1);
     assert.deepEqual(reopened?.evidence.map(({ state, assignment }) => [state, assignment && "turnId" in assignment && assignment.turnId]),
-      [["succeeded", stopped.nativeSession.turnId], ["failed", final?.nativeSession?.turnId]]);
+      [["succeeded", original.nativeSession.turnId], ["failed", final?.nativeSession?.turnId]]);
     assert.equal(counts.resume, kimi ? 3 : 2);
     assert.equal(gateway.completions.length, 0);
     assert.ifError(fixtureError);

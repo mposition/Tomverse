@@ -358,7 +358,7 @@ function Desktop() {
   const composerEffort = taskSelectionLocked ? task.effort ?? "default" : cliFixtureModel ? "default" : effort;
   const followUpTarget = !pausedByQuota && nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" : pausedByQuota && task.canResumeAfterQuota) &&
-    nativeTask?.provider !== "qwen" && nativeTask?.provider !== "moonshot" && !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
+    !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
   const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length &&
     (codeMode !== "agent" || (snapshot?.nativeFixtureEdits && saveNativeHistory))
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
