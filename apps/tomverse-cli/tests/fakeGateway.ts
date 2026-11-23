@@ -26,7 +26,7 @@ export type FakeGatewayOptions = {
     script: (body: any, index: number) => ScriptedReply | Promise<ScriptedReply>;
     routedModel?: string;
     cappedContinuation?: { creditCap: number | null; beforeUsage?: () => Promise<void> };
-    beforeStatus?: (requestId: string | null) => void;
+    beforeStatus?: (requestId: string | null) => void | Promise<void>;
 };
 
 export const DEFAULT_MODELS = [
@@ -118,7 +118,7 @@ export class FakeGateway {
             if (this.statusDelayMs) await new Promise<void>((resolve) => setTimeout(resolve, this.statusDelayMs));
             if (this.statusFails) return this.json(res, 503, { error: { message: "unavailable", code: "feature_unavailable" } });
             const byId = url.searchParams.get("request_id");
-            this.options.beforeStatus?.(byId);
+            await this.options.beforeStatus?.(byId);
             const idem = req.headers["idempotency-key"];
             const hit = [...this.receipts.values()].find((r) => (byId ? r.requestId === byId : r.idempotencyKey === idem));
             if (!hit) return this.json(res, 404, { error: { message: "No request of this key matches.", code: "request_not_found" } });

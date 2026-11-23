@@ -83,7 +83,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   let lock: string | undefined;
   let sourceJournal: Journal | undefined;
   let verifySource: ((signal: AbortSignal) => Promise<void>) | undefined;
-  let sourceUnavailable = false;
+  let sourceCheckOutcome: "stopped" | "failed" | undefined;
   let patches: ReturnType<typeof codexPatches> | undefined;
   let quota: Task["quota"];
   try {
@@ -134,7 +134,8 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
           assertProjectRoot(command.project);
           if (!readOnly) verifiedContinuationEdits(verified);
         } catch (error) {
-          sourceUnavailable = true;
+          if (control.cancelled) sourceCheckOutcome = "stopped";
+          else if (!signal.aborted) sourceCheckOutcome = "failed";
           throw error;
         }
       };
@@ -226,7 +227,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
         return steer(requestId, text);
       };
     });
-    task.status = sourceUnavailable ? "failed" : result;
+    task.status = sourceCheckOutcome ?? result;
   } catch (error) {
     task.status = task.nativeSession ? "unknown" : "failed";
     if (error instanceof SessionLockedError) task.entries.push(desktopCodeNotice("workspaceBusy"));
