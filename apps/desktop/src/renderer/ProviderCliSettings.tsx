@@ -8,9 +8,10 @@ import { cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, isCliPr
 
 type Copy = (typeof desktopProviderCliCopy)[Language];
 
-export function ProviderCliSettings({ language, paths, provider, goTo, authFixture, protocolFixture }: {
+export function ProviderCliSettings({ language, paths, supportedPaths, provider, goTo, authFixture, protocolFixture }: {
   language: Language;
   paths: CliPaths;
+  supportedPaths: readonly CliProvider[];
   provider?: CliProvider;
   goTo: (next: "list" | CliProvider) => void;
   authFixture: boolean;
@@ -24,7 +25,7 @@ export function ProviderCliSettings({ language, paths, provider, goTo, authFixtu
     list.current?.querySelector<HTMLButtonElement>(`[data-cli-provider="${returnTo.current}"]`)?.focus();
     returnTo.current = null;
   }, [provider]);
-  if (provider) return <CliConnection key={provider} provider={provider} saved={paths[provider]} copy={copy}
+  if (provider) return <CliConnection key={provider} provider={provider} saved={paths[provider]} supported={supportedPaths.includes(provider)} copy={copy}
     accountCopy={desktopCliAccountCopy[language]} protocolCopy={desktopCliProtocolCopy[language]}
     authFixture={authFixture} protocolFixture={protocolFixture} onBack={() => {
       returnTo.current = provider;
@@ -38,20 +39,22 @@ export function ProviderCliSettings({ language, paths, provider, goTo, authFixtu
         const saved = paths[id];
         const name = providerClis[id];
         const action = saved ? copy.change : copy.configure;
+        const supported = supportedPaths.includes(id);
         return <li key={id}>
           <span>{name}{id === "deepseek" && ` · ${copy.preview}`}</span>
-          <small>{saved ? copy[saved.status] : copy.unconfigured}</small>
+          <small>{!supported ? copy.unsupportedPlatform : saved ? copy[saved.status] : copy.unconfigured}</small>
           <button className="soft" type="button" data-cli-provider={id} aria-label={`${name} · ${action}`}
-            onClick={() => goTo(id)}>{action}</button>
+            disabled={!supported && !saved} onClick={() => goTo(id)}>{action}</button>
         </li>;
       })}
     </ul>
   </section>;
 }
 
-function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authFixture, protocolFixture, onBack }: {
+function CliConnection({ provider, saved, supported, copy, accountCopy, protocolCopy, authFixture, protocolFixture, onBack }: {
   provider: CliProvider;
   saved?: SavedCliPath;
+  supported: boolean;
   copy: Copy;
   accountCopy: (typeof desktopCliAccountCopy)[Language];
   protocolCopy: (typeof desktopCliProtocolCopy)[Language];
@@ -69,8 +72,8 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
   const busy = pending !== null;
   const result = feedback ?? (saved?.path === path ? saved : undefined);
   const fixtureAvailable = authFixture && provider === "anthropic";
-  const protocolAvailable = protocolFixture && isCliProtocolProvider(provider);
-  const verifiedPath = saved?.status === "pathVerified" && saved.path === path;
+  const protocolAvailable = supported && protocolFixture && isCliProtocolProvider(provider);
+  const verifiedPath = supported && saved?.status === "pathVerified" && saved.path === path;
   const archive = cliUsesReleaseArchive(provider);
   const installation = cliUsesInstallationFolder(provider);
   const pathLabel = installation ? copy.installationFolder : archive ? copy.releaseArchive : copy.path;
@@ -96,7 +99,7 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
 
   function check(event: FormEvent) {
     event.preventDefault();
-    if (busy || !path.trim()) return;
+    if (!supported || busy || !path.trim()) return;
     resetChecks();
     void act("save", async () => {
       const selected = path.trim();
@@ -112,20 +115,20 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
     <form className="provider-cli-connection" onSubmit={check}>
       <label htmlFor="provider-cli-path">{pathLabel}</label>
       <input id="provider-cli-path" aria-invalid={invalidPath} aria-describedby="provider-cli-path-help provider-cli-result"
-        value={path} maxLength={4096} disabled={busy} spellCheck={false} onChange={(event) => {
+        value={path} maxLength={4096} disabled={busy || !supported} spellCheck={false} onChange={(event) => {
         setPath(event.currentTarget.value);
         setFeedback(null);
         resetChecks();
       }} />
       <div className="provider-cli-actions">
-        <button className="soft" type="button" disabled={busy} onClick={() => void act("browse", async () => {
+        <button className="soft" type="button" disabled={busy || !supported} onClick={() => void act("browse", async () => {
           const chosen = await window.desktop.chooseCliPath(provider);
           if (chosen === null) return;
           setPath(chosen);
           setFeedback(null);
           resetChecks();
         })}>{copy.browse}</button>
-        <button className="primary" type="submit" disabled={busy || !path.trim()}>{pending === "save" ? copy.checking : copy.check}</button>
+        <button className="primary" type="submit" disabled={busy || !supported || !path.trim()}>{pending === "save" ? copy.checking : copy.check}</button>
         {saved && <button className="soft" type="button" disabled={busy} onClick={() => void act("remove", async () => {
           await window.desktop.removeCliPath(provider);
           setPath("");
@@ -134,7 +137,7 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
         })}>{copy.remove}</button>}
       </div>
       <div className="provider-cli-result" id="provider-cli-result" role="status">
-        {result && <>{resultText}
+        {!supported ? copy.unsupportedPlatform : result && <>{resultText}
           {result.status === "pathVerified" && ` · ${result.version}`}</>}
       </div>
     </form>

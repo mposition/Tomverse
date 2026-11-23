@@ -16,7 +16,7 @@ import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProv
 import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
   type CodeCliContinuation, type CodeFallbackSettings, type CodeFallbackUpdate } from "../code-fallback";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
-import { inspectCliPath, releaseArchiveName } from "./provider-cli-path";
+import { inspectCliPath, releaseArchiveName, supportsCliPath } from "./provider-cli-path";
 import { probeIsolatedClaudeAccount, unknownCliAccount } from "./claude-account";
 import { probeIsolatedCliProtocol } from "./cli-protocol";
 import {
@@ -187,6 +187,7 @@ const state: Snapshot = {
     [nativeFixtureExecution.provider]: { version: cliRunFixture.version, models: [{ id: cliRunFixture.model, name: cliRunFixture.model }] },
   } : {},
   cliPaths: {},
+  supportedCliPaths: cliProviders.filter(supportsCliPath),
   cliAuthFixture: !app.isPackaged && DESKTOP_CLI_AUTH_FIXTURE_ALLOWED,
   cliProtocolFixture: !app.isPackaged && DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED,
   codexFixtureModel: codexRunFixture?.model,
@@ -375,7 +376,7 @@ function writeCliPaths(paths: CliPaths) {
 
 async function chooseCliPath(provider?: CliProvider) {
   const window = mainWindow;
-  if (!window || window.isDestroyed() || closing || configuringCli) return null;
+  if (!window || window.isDestroyed() || closing || configuringCli || (provider && !supportsCliPath(provider))) return null;
   configuringCli = true;
   try {
     const copy = desktopProviderCliCopy[state.language ?? "en"];

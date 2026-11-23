@@ -74,17 +74,28 @@ test("Code saves its execution preference and only sends requests through the sh
     await expect.poll(async () => (await state()).codeExecutionPreference).toBe("provider_cli");
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await request.fill("Check the selected route");
-    await expect(page.getByText("Choose Tomverse API in settings to use this model.")).toBeVisible();
+    await expect(page.getByText("Choose Tomverse API to use this model.")).toBeVisible();
     await expect(send).toBeDisabled();
     await modelMenu.click();
     await expect(model.locator('option[value="image-only"]')).toHaveCount(0);
     await model.selectOption("fake-coder");
-    await expect(page.getByText("Codex · Commercial integration approval required")).toBeVisible();
+    const codexSupported = (await state()).supportedCliPaths.includes("openai");
+    await expect(page.getByText(codexSupported ? "Codex · Commercial integration approval required" : "Codex · Unsupported on this platform")).toBeVisible();
     await expect(send).toBeDisabled();
     await assert.rejects(page.evaluate(() => window.desktop.start({ prompt: "Bypass UI", model: "fake-coder", mode: "ask", effort: "default",
       executionMode: "tomverse_api" })), /execution route is unavailable/);
     assert.equal(gateway.completions.length, 0);
 
+    await page.getByRole("button", { name: "Use Tomverse API", exact: true }).press("Enter");
+    await expect(request).toBeFocused();
+    await expect(request).toHaveValue("Check the selected route");
+    await expect(send).toBeEnabled();
+    await expect.poll(async () => (await state()).codeExecutionPreference).toBe("tomverse_api");
+    assert.equal(gateway.completions.length, 0);
+    await settings.click();
+    await preference.selectOption("provider_cli");
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await modelMenu.click();
     await model.selectOption("api-only");
     await modelMenu.click();
     await expect(page.getByRole("status").filter({ hasText: /^Tomverse API$/ })).toBeVisible();

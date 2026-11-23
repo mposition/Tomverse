@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { extractFile } from "@electron/asar";
@@ -13,7 +13,10 @@ import {
 } from "./package-payload.mjs";
 
 const name = "Tomverse Desktop";
-const { values } = parseArgs({ options: { out: { type: "string" }, previous: { type: "string" }, target: { type: "string" } } });
+const { values } = parseArgs({
+  options: { out: { type: "string" }, previous: { type: "string" }, target: { type: "string" }, "cli-path-cases": { type: "string" } },
+});
+if (values["cli-path-cases"] && !values.previous) throw new Error("The CLI upgrade test requires the previous portable package.");
 const host = `${process.platform}-${process.arch}`;
 const target = values.target ?? host;
 if (!["win32-x64", "darwin-x64", "darwin-arm64", "linux-x64"].includes(target)) throw new Error("Unsupported package target.");
@@ -110,6 +113,51 @@ async function verifyWindows() {
     await close();
   }
 
+  async function verifyCliPathUpgrade(previous) {
+    const cases = JSON.parse(await readFile(values["cli-path-cases"], "utf8"));
+    assert.ok(Array.isArray(cases) && cases.length > 0);
+    assert.equal(new Set(cases.map(({ id }) => id)).size, cases.length);
+    for (const { id, name, path, version, pathLabel, verifiedLabel } of cases) {
+      assert.ok(/^[a-z]+$/.test(id) && name && isAbsolute(path) && version && pathLabel && verifiedLabel);
+    }
+    const codex = cases.find(({ id }) => id === "openai");
+    if (codex) {
+      const isolatedFile = join(profile, "CLI path with spaces", "codex.exe");
+      await mkdir(dirname(isolatedFile));
+      await copyFile(codex.path, isolatedFile);
+      codex.path = isolatedFile;
+    }
+    const stored = join(profile, "provider-cli-paths.json");
+    const expected = Object.fromEntries(cases.map(({ id, path }) => [id, path]));
+    const assertSavedPaths = async () => assert.deepEqual(JSON.parse(await readFile(stored, "utf8")), expected);
+    const interact = async (stage, selectedCases) => {
+      await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-File",
+        resolve("tests", "windows-cli-setup.ps1"), "-WindowHandle", await windowHandle(), "-Stage", stage], {
+        env: { ...process.env, TOMVERSE_TEST_CLI_PATH_CASES: JSON.stringify(selectedCases) },
+        timeout: 120_000, windowsHide: true,
+      });
+    };
+
+    await writeFile(join(profile, "language.txt"), "en");
+    const accessibility = ["--force-renderer-accessibility", "--enable-features=UiaProvider"];
+    launch(previous, accessibility);
+    await interact("Save", cases);
+    await assertSavedPaths();
+    await close();
+    launch(binary, accessibility);
+    await interact("Upgrade", cases);
+    if (codex) {
+      await copyFile(process.execPath, codex.path);
+      await interact("Recheck", [codex]);
+    }
+    await assertSavedPaths();
+    await close();
+    return {
+      verifiedPaths: Object.fromEntries(cases.map(({ id, version }) => [id, version])),
+      pathsPreserved: true, verificationResetOnUpgrade: true, replacementUnverified: Boolean(codex),
+    };
+  }
+
   try {
     const previousShortcutHash = await startShortcutHash();
     launch(binary, ["--desktop-fixture", join(profile, "must-not-be-opened.json")]);
@@ -135,6 +183,8 @@ async function verifyWindows() {
     launch(binary, ["--remote-debugging-port=0"]);
     await expectExit(64);
 
+    let portableUpgrade;
+    let previousBinary = binary;
     if (values.previous) {
       const previous = resolve(values.previous);
       const previousArchive = join(previous, "resources", "app.asar");
@@ -142,16 +192,18 @@ async function verifyWindows() {
       assert.equal(prior.productName, manifest.productName);
       assert.equal(prior.name, manifest.name);
       assert.ok(manifest.version.localeCompare(prior.version, "en", { numeric: true }) > 0);
-      const priorBinary = join(previous, name + ".exe");
+      previousBinary = join(previous, name + ".exe");
       await writeFile(join(profile, "language.txt"), "de");
-      await verifySavedLanguage(priorBinary);
+      await verifySavedLanguage(previousBinary);
       const before = await readFile(join(profile, "window-bounds.json"), "utf8");
       await verifySavedLanguage(binary);
       assert.equal(await readFile(join(profile, "language.txt"), "utf8"), "de");
       assert.equal(await readFile(join(profile, "window-bounds.json"), "utf8"), before);
-      await verifySavedLanguage(priorBinary);
-      return { from: prior.version, to: manifest.version, languageAndWindowRestored: true, rollbackRelaunched: true };
+      await verifySavedLanguage(previousBinary);
+      portableUpgrade = { from: prior.version, to: manifest.version, languageAndWindowRestored: true, rollbackRelaunched: true };
     }
+    const cliPathUpgrade = values["cli-path-cases"] ? await verifyCliPathUpgrade(previousBinary) : undefined;
+    return { portableUpgrade, cliPathUpgrade };
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill();
@@ -162,8 +214,8 @@ async function verifyWindows() {
 }
 
 const nativeWindowSmoke = target === host && platform === "win32";
-if (values.previous && !nativeWindowSmoke) throw new Error("The portable upgrade smoke test requires Windows.");
-const portableUpgrade = nativeWindowSmoke ? await verifyWindows() : undefined;
+if ((values.previous || values["cli-path-cases"]) && !nativeWindowSmoke) throw new Error("The portable upgrade smoke test requires Windows.");
+const { portableUpgrade, cliPathUpgrade } = nativeWindowSmoke ? await verifyWindows() : {};
 
 console.log(JSON.stringify({
   platform, arch, fixtureExcluded: true, title: name, verifiedFuses: true,
@@ -177,6 +229,7 @@ console.log(JSON.stringify({
   archiveSha256: await sha256File(archive),
   thirdPartyNotices: true,
   portableUpgrade,
+  cliPathUpgrade,
   executableSha256: await sha256File(binary),
   frameworkSha256: platform === "darwin"
     ? await sha256File(join(appBundle, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework"))

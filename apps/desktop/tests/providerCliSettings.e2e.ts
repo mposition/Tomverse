@@ -39,6 +39,15 @@ test("Development CLIs check typed and selected paths and persist the requested 
     await expect(page.locator(".provider-cli-list li")).toHaveCount(10);
     await expect(page.getByText("DeepSeek Harness · Preview")).toBeVisible();
     await expect(page.getByText("Cursor")).toHaveCount(0);
+    const supportedCount = process.arch !== "x64" ? 0 : process.platform === "win32" ? 10 : process.platform === "linux" ? 7 : 0;
+    await expect(page.getByText("Unsupported on this platform", { exact: true })).toHaveCount(10 - supportedCount);
+    if (!supportedCount) {
+      await expect(page.getByRole("button", { name: "Codex · Set path" })).toBeDisabled();
+      assert.equal(await page.evaluate(() => window.desktop.chooseCliPath("openai")), null);
+      assert.deepEqual(await page.evaluate((path) => window.desktop.saveCliPath({ provider: "openai", path }), first),
+        { status: "unsupportedPlatform" });
+      return;
+    }
     await page.getByRole("button", { name: "Codex · Set path" }).press("Enter");
     await expect(page.getByRole("heading", { name: "Codex", exact: true })).toBeFocused();
     await expect(page.getByText("Commercial integration approval required")).toBeVisible();

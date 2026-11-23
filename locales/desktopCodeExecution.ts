@@ -8,6 +8,7 @@ type Copy = {
   providerCli: string;
   cliUnavailable: string;
   apiRequired: string;
+  useApi: string;
   cliFixture: string;
   automatic: string;
   automaticDetail: string;
@@ -35,7 +36,7 @@ export const desktopCodeExecutionCopy = {
     heading: "실행 방식과 한도", nextTasks: "선호하는 방식을 저장하면 새 Code 작업부터 적용됩니다.",
     preference: "선호 실행 방식", description: "API 또는 연결된 공급자 CLI를 기본으로 사용",
     providerCli: "공급자 CLI", cliUnavailable: "{cli} 연결이 필요합니다.",
-    apiRequired: "이 모델을 사용하려면 설정에서 Tomverse API를 선택하세요.",
+    apiRequired: "이 모델을 사용하려면 Tomverse API를 선택하세요.", useApi: "Tomverse API 사용",
     cliFixture: "{cli} · 로컬 시험",
     automatic: "한도 소진 시 자동 전환", automaticDetail: "확인된 소진에만 적용합니다.",
     awaitingVerification: "설정을 저장했습니다. 전환하려면 한도와 결제 출처를 확인해야 합니다.",
@@ -49,7 +50,7 @@ export const desktopCodeExecutionCopy = {
     heading: "Execution and limits", nextTasks: "Saved preferences apply to new Code tasks.",
     preference: "Preferred execution mode", description: "Use the API or a connected provider CLI by default",
     providerCli: "Provider CLI", cliUnavailable: "Connect {cli} to use this model.",
-    apiRequired: "Choose Tomverse API in settings to use this model.",
+    apiRequired: "Choose Tomverse API to use this model.", useApi: "Use Tomverse API",
     cliFixture: "{cli} · Local test",
     automatic: "Switch automatically when limits are reached", automaticDetail: "Applies only after confirmed exhaustion.",
     awaitingVerification: "Preference saved. Switching requires verified limits and billing.",
@@ -63,7 +64,7 @@ export const desktopCodeExecutionCopy = {
     heading: "执行方式和限额", nextTasks: "保存的偏好设置将应用于新的 Code 任务。",
     preference: "首选执行方式", description: "默认使用 API 或已连接的供应商 CLI",
     providerCli: "供应商 CLI", cliUnavailable: "请连接 {cli} 以使用此模型。",
-    apiRequired: "请在设置中选择 Tomverse API 以使用此模型。",
+    apiRequired: "请选择 Tomverse API 以使用此模型。", useApi: "使用 Tomverse API",
     cliFixture: "{cli} · 本地测试",
     automatic: "额度耗尽时自动切换", automaticDetail: "仅在确认额度耗尽后适用。",
     awaitingVerification: "已保存偏好。切换前须验证额度和计费方式。",
@@ -77,7 +78,7 @@ export const desktopCodeExecutionCopy = {
     heading: "執行方式和限額", nextTasks: "儲存的偏好設定將套用至新的 Code 工作。",
     preference: "偏好的執行方式", description: "預設使用 API 或已連線的供應商 CLI",
     providerCli: "供應商 CLI", cliUnavailable: "請連線至 {cli} 以使用此模型。",
-    apiRequired: "請在設定中選擇 Tomverse API 以使用此模型。",
+    apiRequired: "請選擇 Tomverse API 以使用此模型。", useApi: "使用 Tomverse API",
     cliFixture: "{cli} · 本機測試",
     automatic: "額度耗盡時自動切換", automaticDetail: "僅在確認額度耗盡後適用。",
     awaitingVerification: "已儲存偏好設定。切換前須驗證額度和計費方式。",
@@ -91,7 +92,7 @@ export const desktopCodeExecutionCopy = {
     heading: "Exécution et limites", nextTasks: "Les préférences enregistrées s’appliquent aux nouvelles tâches Code.",
     preference: "Mode d’exécution préféré", description: "Utiliser par défaut l’API ou le CLI d’un fournisseur connecté",
     providerCli: "CLI du fournisseur", cliUnavailable: "Connectez {cli} pour utiliser ce modèle.",
-    apiRequired: "Choisissez l’API Tomverse dans les paramètres pour utiliser ce modèle.",
+    apiRequired: "Choisissez l’API Tomverse pour utiliser ce modèle.", useApi: "Utiliser l’API Tomverse",
     cliFixture: "{cli} · Test local",
     automatic: "Basculer automatiquement lorsque la limite est atteinte", automaticDetail: "S’applique uniquement après confirmation.",
     awaitingVerification: "Préférence enregistrée. Le basculement exige la vérification des limites et de la facturation.",
@@ -106,7 +107,7 @@ export const desktopCodeExecutionCopy = {
     heading: "Ausführung und Limits", nextTasks: "Gespeicherte Einstellungen gelten für neue Code-Aufgaben.",
     preference: "Bevorzugte Ausführungsart", description: "Standardmäßig die API oder eine verbundene Anbieter-CLI verwenden",
     providerCli: "Anbieter-CLI", cliUnavailable: "Verbinden Sie {cli}, um dieses Modell zu verwenden.",
-    apiRequired: "Wählen Sie in den Einstellungen Tomverse API, um dieses Modell zu verwenden.",
+    apiRequired: "Wählen Sie Tomverse API, um dieses Modell zu verwenden.", useApi: "Tomverse API verwenden",
     cliFixture: "{cli} · Lokaler Test",
     automatic: "Bei erreichtem Limit automatisch wechseln", automaticDetail: "Gilt nur nach bestätigtem Erreichen des Limits.",
     awaitingVerification: "Einstellung gespeichert. Ein Wechsel erfordert bestätigte Limits und Abrechnung.",
@@ -121,7 +122,7 @@ export const desktopCodeExecutionCopy = {
     heading: "Ejecución y límites", nextTasks: "Las preferencias guardadas se aplican a las nuevas tareas de Code.",
     preference: "Modo de ejecución preferido", description: "Usar la API o una CLI de proveedor conectada de forma predeterminada",
     providerCli: "CLI del proveedor", cliUnavailable: "Conecta {cli} para usar este modelo.",
-    apiRequired: "Selecciona Tomverse API en los ajustes para usar este modelo.",
+    apiRequired: "Selecciona Tomverse API para usar este modelo.", useApi: "Usar Tomverse API",
     cliFixture: "{cli} · Prueba local",
     automatic: "Cambiar automáticamente al alcanzar el límite", automaticDetail: "Solo se aplica cuando se confirma que se agotó el límite.",
     awaitingVerification: "Preferencia guardada. Para cambiar se deben verificar los límites y la facturación.",
@@ -136,7 +137,7 @@ export const desktopCodeExecutionCopy = {
     heading: "Execução e limites", nextTasks: "As preferências guardadas aplicam-se às novas tarefas do Code.",
     preference: "Modo de execução preferido", description: "Usar por predefinição a API ou uma CLI de fornecedor ligada",
     providerCli: "CLI do fornecedor", cliUnavailable: "Ligue {cli} para usar este modelo.",
-    apiRequired: "Selecione Tomverse API nas definições para usar este modelo.",
+    apiRequired: "Selecione Tomverse API para usar este modelo.", useApi: "Usar Tomverse API",
     cliFixture: "{cli} · Teste local",
     automatic: "Mudar automaticamente ao atingir o limite", automaticDetail: "Aplica-se apenas após confirmar que o limite se esgotou.",
     awaitingVerification: "Preferência guardada. A mudança exige a verificação dos limites e da faturação.",

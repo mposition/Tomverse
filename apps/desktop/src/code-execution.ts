@@ -26,7 +26,7 @@ export const cliPathInput = z.object({ provider: cliProvider, path: cliFilePath 
 
 export type CliPathCheck =
   | { status: "pathVerified"; version: string }
-  | { status: "versionUnverified" | "invalidPath" | "fileMissing" | "wrongFile" | "windowsShim" | "checkFailed" };
+  | { status: "versionUnverified" | "invalidPath" | "fileMissing" | "wrongFile" | "windowsShim" | "checkFailed" | "unsupportedPlatform" };
 export type SavedCliPath = { path: string } & (
   { status: "pathVerified"; version: string } | { status: "checkRequired" | "versionUnverified" }
 );

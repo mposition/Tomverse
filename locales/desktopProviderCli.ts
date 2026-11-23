@@ -7,10 +7,12 @@ type Copy = {
   configure: string; change: string; remove: string; unconfigured: string; credentials: string; preview: string;
   checkRequired: string; pathVerified: string; versionUnverified: string; invalidPath: string; fileMissing: string;
   wrongFile: string; windowsShim: string; checkFailed: string;
+  unsupportedPlatform: string; localExecutionUnavailable: string;
 };
 
 export const desktopProviderCliCopy = {
   en: {
+    unsupportedPlatform: "Unsupported on this platform", localExecutionUnavailable: "Local CLI tasks are unavailable in this build.",
     installationFolder: "Installation folder", installationVerified: "Installation verified",
     miniMaxInstallationDetails: "Choose the official MiniMax Code installation with its managed Node.js runtime.",
     zCodeInstallationDetails: "Choose the official ZCode installation folder on Windows x64.",
@@ -25,6 +27,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "The file or its settings could not be checked. Try again.",
   },
   ko: {
+    unsupportedPlatform: "이 OS 또는 아키텍처는 지원되지 않습니다", localExecutionUnavailable: "이 빌드에서는 로컬 CLI 작업을 실행할 수 없습니다.",
     installationFolder: "설치 폴더", installationVerified: "설치 확인됨",
     miniMaxInstallationDetails: "관리형 Node.js 런타임이 포함된 MiniMax Code 공식 설치 폴더를 선택하세요.",
     zCodeInstallationDetails: "Windows x64용 ZCode 공식 설치 폴더를 선택하세요.",
@@ -39,6 +42,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "파일 또는 설정을 확인하지 못했습니다. 다시 시도하세요.",
   },
   zh: {
+    unsupportedPlatform: "此平台不受支持", localExecutionUnavailable: "此版本无法运行本地 CLI 任务。",
     installationFolder: "安装文件夹", installationVerified: "安装已验证",
     miniMaxInstallationDetails: "请选择包含托管 Node.js 运行时的 MiniMax Code 官方安装文件夹。",
     zCodeInstallationDetails: "请选择 Windows x64 版 ZCode 的官方安装文件夹。",
@@ -53,6 +57,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "无法检查文件或相关设置。请重试。",
   },
   "zh-Hant": {
+    unsupportedPlatform: "此平台不受支援", localExecutionUnavailable: "此版本無法執行本機 CLI 工作。",
     installationFolder: "安裝資料夾", installationVerified: "安裝已驗證",
     miniMaxInstallationDetails: "請選擇包含受管理 Node.js 執行環境的 MiniMax Code 官方安裝資料夾。",
     zCodeInstallationDetails: "請選擇 Windows x64 版 ZCode 的官方安裝資料夾。",
@@ -67,6 +72,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "無法檢查檔案或相關設定。請再試一次。",
   },
   fr: {
+    unsupportedPlatform: "Plateforme non prise en charge", localExecutionUnavailable: "Les tâches CLI locales sont indisponibles dans cette version.",
     installationFolder: "Dossier d’installation", installationVerified: "Installation vérifiée",
     miniMaxInstallationDetails: "Sélectionnez le dossier officiel de MiniMax Code avec son environnement Node.js géré.",
     zCodeInstallationDetails: "Sélectionnez le dossier d’installation officiel de ZCode pour Windows x64.",
@@ -81,6 +87,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "Impossible de vérifier le fichier ou ses paramètres. Réessayez.",
   },
   de: {
+    unsupportedPlatform: "Auf dieser Plattform nicht unterstützt", localExecutionUnavailable: "Lokale CLI-Aufgaben sind in dieser Version nicht verfügbar.",
     installationFolder: "Installationsordner", installationVerified: "Installation geprüft",
     miniMaxInstallationDetails: "Wählen Sie die offizielle MiniMax-Code-Installation mit ihrer verwalteten Node.js-Laufzeit aus.",
     zCodeInstallationDetails: "Wählen Sie den offiziellen ZCode-Installationsordner für Windows x64.",
@@ -95,6 +102,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "Die Datei oder ihre Einstellungen konnten nicht geprüft werden. Versuchen Sie es erneut.",
   },
   es: {
+    unsupportedPlatform: "Plataforma no compatible", localExecutionUnavailable: "Esta versión no puede ejecutar tareas locales de CLI.",
     installationFolder: "Carpeta de instalación", installationVerified: "Instalación verificada",
     miniMaxInstallationDetails: "Selecciona la instalación oficial de MiniMax Code con su entorno gestionado de Node.js.",
     zCodeInstallationDetails: "Selecciona la carpeta de instalación oficial de ZCode para Windows x64.",
@@ -109,6 +117,7 @@ export const desktopProviderCliCopy = {
     checkFailed: "No se pudo comprobar el archivo o su configuración. Inténtalo de nuevo.",
   },
   pt: {
+    unsupportedPlatform: "Plataforma não suportada", localExecutionUnavailable: "Esta versão não pode executar tarefas locais da CLI.",
     installationFolder: "Pasta de instalação", installationVerified: "Instalação verificada",
     miniMaxInstallationDetails: "Selecione a instalação oficial do MiniMax Code com o ambiente Node.js gerido.",
     zCodeInstallationDetails: "Selecione a pasta de instalação oficial do ZCode para Windows x64.",

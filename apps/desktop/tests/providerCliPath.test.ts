@@ -15,13 +15,17 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
     await mkdir(directory);
     const file = join(directory, codex);
     assert.deepEqual(await inspectCliPath("openai", codex), { status: "invalidPath" });
+    if (process.arch !== "x64" || (!windows && process.platform !== "linux")) {
+      assert.deepEqual(await inspectCliPath("openai", file), { status: "unsupportedPlatform" });
+      return;
+    }
     assert.deepEqual(await inspectCliPath("openai", file), { status: "fileMissing" });
     await writeFile(file, "This is the wrong binary.", { mode: 0o755 });
     assert.deepEqual(await inspectCliPath("openai", file), { status: "wrongFile" });
-    assert.deepEqual(await inspectCliPath("minimax", file), { status: "wrongFile" });
-    assert.deepEqual(await inspectCliPath("minimax", directory), { status: "versionUnverified" });
+    assert.deepEqual(await inspectCliPath("minimax", file), { status: windows ? "wrongFile" : "unsupportedPlatform" });
+    assert.deepEqual(await inspectCliPath("minimax", directory), { status: windows ? "versionUnverified" : "unsupportedPlatform" });
     await writeFile(join(directory, "current"), "../0.7.9\n");
-    assert.deepEqual(await inspectCliPath("minimax", directory), { status: "versionUnverified" });
+    assert.deepEqual(await inspectCliPath("minimax", directory), { status: windows ? "versionUnverified" : "unsupportedPlatform" });
     await copyFile(process.execPath, file);
     await chmod(file, 0o755);
     assert.deepEqual(await inspectCliPath("anthropic", file), { status: "wrongFile" });
@@ -29,7 +33,7 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
     assert.deepEqual(await inspectCliPath("openai", `${file} --version`), { status: "wrongFile" });
     const bundle = join(directory, "zcode.cjs");
     await writeFile(bundle, "#!/usr/bin/env node\n");
-    assert.deepEqual(await inspectCliPath("zhipu", bundle), { status: "versionUnverified" });
+    assert.deepEqual(await inspectCliPath("zhipu", bundle), { status: windows ? "versionUnverified" : "unsupportedPlatform" });
 
     for (const [provider, version] of [["qwen", "0.28.4"], ["mistral", "3.1.4"], ["deepseek", "0.2.2-rc.2"]] as const) {
       const archiveName = releaseArchiveName(provider);

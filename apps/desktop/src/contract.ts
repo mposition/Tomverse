@@ -197,6 +197,7 @@ export type Snapshot = {
   codeFallback: { scope: string; settings: CodeFallbackSettings } | null;
   codeFallbackCliModels: CodeFallbackCliModels;
   cliPaths: CliPaths;
+  supportedCliPaths: CliProvider[];
   cliAuthFixture: boolean;
   cliProtocolFixture: boolean;
   codexFixtureModel?: string;

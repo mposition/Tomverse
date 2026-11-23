@@ -4,8 +4,8 @@ import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { CliPathCheck, CliProvider } from "../code-execution";
-import { miniMaxVersion, verifyMiniMaxRuntime } from "./minimax-runtime";
-import { zCodeVersion, verifyZCodeRuntime } from "./zcode-runtime";
+import { miniMaxRuntimeSupported, miniMaxVersion, verifyMiniMaxRuntime } from "./minimax-runtime";
+import { zCodeRuntimeSupported, zCodeVersion, verifyZCodeRuntime } from "./zcode-runtime";
 
 const executableNames = {
   openai: "codex", anthropic: "claude", google: "agy", xai: "grok", qwen: "qwen", moonshot: "kimi",
@@ -46,6 +46,12 @@ const localReadFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (const
 const releases = process.arch === "x64" ? x64Releases[process.platform] : undefined;
 export const releaseArchiveName = (provider: CliProvider) => releases?.[provider]?.archive;
 
+export function supportsCliPath(provider: CliProvider): boolean {
+  if (provider === "minimax") return miniMaxRuntimeSupported;
+  if (provider === "zhipu") return zCodeRuntimeSupported;
+  return Boolean(releases?.[provider]);
+}
+
 function isLocalPath(path: string) {
   if (!isAbsolute(path) || /[\u0000-\u001f\u007f]/u.test(path)) return false;
   return !windows || (/^[a-z]:[\\/]/i.test(path) && !path.slice(2).includes(":"));
@@ -72,6 +78,7 @@ async function matchesFileFormat(file: FileHandle, size: number, nodeBundle: boo
 
 export async function inspectCliPath(provider: CliProvider, selectedPath: string, signal?: AbortSignal): Promise<CliPathInspection> {
   if (!isLocalPath(selectedPath)) return { status: "invalidPath" };
+  if (!supportsCliPath(provider)) return { status: "unsupportedPlatform" };
   if (windows && windowsShim.test(selectedPath)) return { status: "windowsShim" };
   const zcodeBundle = provider === "zhipu" && basename(selectedPath).toLowerCase() === "zcode.cjs";
   if (provider === "minimax" || (provider === "zhipu" && !zcodeBundle)) {

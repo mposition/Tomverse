@@ -356,6 +356,8 @@ function Desktop() {
     (snapshot?.localFixture || codeKey?.stage === "connected");
   const needsCodeConnection = snapshot && !snapshot.localFixture && codeKey?.stage === "missing" && !selectedModel;
   const needsCodeProject = !busy && online && selectedModel && !snapshot?.root;
+  const canChooseApi = !busy && online && !pausedByQuota && !cliFixtureModel && snapshot?.root &&
+    selectedModel && codeRoute.executionMode !== "tomverse_api";
   let codeStatus = "";
   if (!busy && snapshot && online) {
     if (pausedByQuota && task.execution) {
@@ -365,8 +367,9 @@ function Desktop() {
       if (cliFixtureModel) codeStatus = executionCopy.cliFixture.replace("{cli}", cliFixture.cli);
       else if (codeRoute.executionMode === "tomverse_api") codeStatus = "Tomverse API";
       else if (codeRoute.executionMode !== "provider_cli") codeStatus = executionCopy.apiRequired;
+      else if (!snapshot.supportedCliPaths.includes(codeRoute.provider)) codeStatus = `${codeRoute.cli} · ${cliCopy.unsupportedPlatform}`;
       else if (codeRoute.provider === "openai") codeStatus = `${codeRoute.cli} · ${desktopCliAccountCopy[language].codexApproval}`;
-      else codeStatus = executionCopy.cliUnavailable.replace("{cli}", codeRoute.cli);
+      else codeStatus = `${codeRoute.cli} · ${cliCopy.localExecutionUnavailable}`;
     } else if (needsCodeConnection) {
       codeStatus = account?.stage === "unavailable" ? copy.codeLinkUnavailable
         : account?.stage === "connected" ? (codeKey.detail ? native[codeKey.detail] : copy.codeKeyRequired)
@@ -657,6 +660,10 @@ function Desktop() {
               composer.current?.focus();
               void act(() => window.desktop.retryCodeCatalog());
             }}>{copy.reloadCodeModels}</button>}
+            {canChooseApi && <button className="soft" type="button" onClick={() => {
+              composer.current?.focus();
+              void act(() => window.desktop.setCodeExecutionPreference("tomverse_api"));
+            }}>{executionCopy.useApi}</button>}
             {!busy && online && needsCodeConnection && account?.stage !== "unavailable" &&
               <button className="soft" type="button" onClick={() => {
                 connectionHeading.current = account?.stage === "connected" ? "desktop-code-key" : "desktop-account";
@@ -754,7 +761,8 @@ function Desktop() {
           ? <MemoryPrivacySettings language={language} openMemory={() => void act(() => window.desktop.openWeb("memory"))}
             openPrivacy={() => void act(() => window.desktop.openWeb("privacy"))} openHistory={() => { select("code"); setHistoryOpen(true); }} />
           : settingsView && snapshot
-          ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} provider={settingsView === "list" ? undefined : settingsView}
+          ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} supportedPaths={snapshot.supportedCliPaths}
+            provider={settingsView === "list" ? undefined : settingsView}
             goTo={setSettingsView} authFixture={snapshot.cliAuthFixture} protocolFixture={snapshot.cliProtocolFixture} />
           : <section className="settings">
           <CodeExecutionSettings key={snapshot?.codeFallback?.scope ?? "disconnected"} snapshot={snapshot} language={language}
