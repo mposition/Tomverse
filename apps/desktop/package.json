@@ -11,7 +11,7 @@
     "package": "vite build && node scripts/build-host.mjs --packaged && node scripts/package.mjs",
     "package:msix": "node scripts/package-msix.mjs",
     "package:native": "node scripts/package-native.mjs",
-    "pack:verify": "node scripts/verify-package.mjs",
+    "pack:verify": "node scripts/run-on-test-desktop.mjs scripts/verify-package.mjs",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:e2e": "node scripts/run-on-test-desktop.mjs --import tsx --test --test-concurrency=1 tests/*.e2e.ts"
   },

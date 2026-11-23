@@ -59,6 +59,10 @@ async function verifyWindows() {
   let exited;
   const standaloneEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "path"));
   const powershell = (command) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { timeout: 3_000 });
+  const findWindow = (...args) => run("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-File", resolve("scripts", "find-test-window.ps1"),
+    "-ProcessId", String(child.pid), "-Title", name, ...args,
+  ], { timeout: 5_000, windowsHide: true });
 
   async function startShortcutHash() {
     const { stdout } = await powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetFolderPath('Programs')");
@@ -77,8 +81,7 @@ async function verifyWindows() {
   async function windowHandle() {
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline && child.exitCode === null && child.pid) {
-      const { stdout } = await powershell(
-        `$window = Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue; if ($window.MainWindowTitle -eq '${name}') { $window.MainWindowHandle.ToString('x') }`);
+      const { stdout } = await findWindow();
       const handle = stdout.trim();
       if (/^[0-9a-f]+$/i.test(handle) && handle !== "0") return handle;
       await setTimeout(150);
@@ -91,7 +94,7 @@ async function verifyWindows() {
   }
 
   async function close() {
-    await powershell(`(Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue).CloseMainWindow() | Out-Null`);
+    await findWindow("-Close");
     await expectExit(0);
   }
 
@@ -110,9 +113,9 @@ async function verifyWindows() {
   try {
     const previousShortcutHash = await startShortcutHash();
     launch(binary, ["--desktop-fixture", join(profile, "must-not-be-opened.json")]);
-    await windowHandle();
+    const handle = await windowHandle();
     const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive",
-      "-File", resolve("scripts", "read-windows-taskbar.ps1"), "-ProcessId", String(child.pid),
+      "-File", resolve("scripts", "read-windows-taskbar.ps1"), "-WindowHandle", handle, "-Executable", binary,
       "-ReferenceIcon", resolve("../../app/favicon.ico")], { timeout: 12_000 });
     const taskbar = JSON.parse(stdout);
     assert.equal(taskbar.appId, "app.tomverse.desktop");

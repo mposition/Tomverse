@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory = $true, ParameterSetName = "Process")][int]$ProcessId,
     [Parameter(Mandatory = $true, ParameterSetName = "Window")][string]$WindowHandle,
+    [Parameter(ParameterSetName = "Window")][string]$Executable,
     [string]$ReferenceIcon
 )
 
@@ -126,8 +127,11 @@ if ($ReferenceIcon) {
     $windowSmall = Convert-IconImage ([TaskbarProperties]::ReadWindowIcon($window, 0))
     $details.windowIconMatches = ($expected[0] -ceq $windowLarge) -and ($expected[1] -ceq $windowSmall)
     if ($PSCmdlet.ParameterSetName -eq "Process") {
-        $executable = @(Read-IconImages (Get-Process -Id $ProcessId).Path)
-        $details.executableIconMatches = ($expected[0] -ceq $executable[0]) -and ($expected[1] -ceq $executable[1])
+        $Executable = (Get-Process -Id $ProcessId).Path
+    }
+    if ($Executable) {
+        $executableIcons = @(Read-IconImages $Executable)
+        $details.executableIconMatches = ($expected[0] -ceq $executableIcons[0]) -and ($expected[1] -ceq $executableIcons[1])
     }
 }
 $details | ConvertTo-Json -Compress
