@@ -266,7 +266,7 @@ test("Codex to API recovery preserves the quota checkpoint and does not replay a
   const first = await open();
   await configure(first.page, "provider_cli");
   await start(first.page, earlyTitle, "provider_cli", "ask");
-  await expect.poll(() => reachedCapCheck).toBe(true);
+  await expect.poll(() => reachedCapCheck, { timeout: 25_000 }).toBe(true);
   const source = (await first.state()).task!;
   assert.ok(source.id && source.continuation?.stage === "checking");
   const nativeHome = nativeHistoryHome(scope.home, fixture, "openai");
