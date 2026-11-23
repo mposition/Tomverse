@@ -139,8 +139,10 @@ export async function inspectMacPayload(application, name, arch) {
       `v8_context_snapshot.${snapshots}.bin`, "en.lproj/locale.pak"].map(file => `${resources}/${file}`),
     `${electron}/Libraries/vk_swiftshader_icd.json`,
   ]);
-  const signatures = new Set([...codeBundles, ...frameworkNames.map(version)]
-    .map(contents => `${contents}/_CodeSignature/CodeResources`));
+  const signatures = new Set([
+    ...[...codeBundles, ...frameworkNames.map(version)].map(contents => `${contents}/_CodeSignature/CodeResources`),
+    "Contents/CodeResources",
+  ]);
   const links = new Map();
   for (const framework of frameworkNames) {
     const path = `${frameworks}/${framework}.framework`;

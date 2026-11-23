@@ -79,3 +79,11 @@ For Windows x64, the stable feed returns HTTP 204 when no update is available. R
 ```
 
 The app checks periodically when an update channel is configured. Settings shows download readiness and prompts for a restart. Active Code tasks and Chat writes prevent installing the update. Signed updates, feed responses and cross-version installation require release artifacts and separate verification.
+
+For macOS, the endpoint returns the stable Squirrel JSON manifest for the requesting architecture. The top-level manifest includes `channel: "stable"`, `platform: "darwin"`, `arch`, `currentRelease`, and `releases`. The selected `updateTo` entry includes a matching version, a same-origin HTTPS ZIP URL, the ZIP byte count and its lowercase SHA-256. The app passes the validated entry to Squirrel as a local file and keeps it until the native check finishes. Native signature and downgrade checks apply when Squirrel opens the ZIP.
+
+On a Mac with a matching Developer ID signed and stapled app, create the update ZIP and `releases.json` from the repository root. The script validates the bundle, package architecture, signature, and notarization ticket before writing a versioned output directory. Serve the generated JSON at the version-specific feed path and the ZIP at the URL declared in the feed.
+
+```sh
+npm run desktop:package:native -- --out=dist/package --update-origin=https://updates.example.com
+```

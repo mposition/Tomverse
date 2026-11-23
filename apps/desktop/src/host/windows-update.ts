@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, open, rmdir, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -123,10 +124,11 @@ try {
 
 export async function verifyWindowsPackage(path: string, version: string, installDirectory = dirname(process.execPath)) {
   const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+  const temp = process.env.TEMP || process.env.TMP || tmpdir();
   const powershell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   await promisify(execFile)(powershell,
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(verifyPackageScript, "utf16le").toString("base64")],
-    { windowsHide: true, timeout: 60_000, env: { SystemRoot: systemRoot, WINDIR: systemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
+    { windowsHide: true, timeout: 60_000, env: { SystemRoot: systemRoot, WINDIR: systemRoot, TEMP: temp, TMP: temp,
       TOMVERSE_UPDATE_FILE: path,
       TOMVERSE_UPDATE_VERSION: version, TOMVERSE_UPDATE_INSTALL_DIR: installDirectory } });
 }

@@ -67,6 +67,7 @@ try {
     tmpdir: windowsStaging ? stage : undefined,
     download: { checksums },
     icon: platform === "win32" ? windowsIcon : platform === "darwin" ? targetIcon : undefined,
+    extendInfo: platform === "darwin" ? { ElectronSquirrelPreventDowngrades: true } : undefined,
     win32metadata: { CompanyName: "Tomverse", ProductName: name },
     osxSign: platform === "darwin" && process.platform === "darwin"
       ? { identity: "-", identityValidation: false, preAutoEntitlements: false, continueOnError: false }

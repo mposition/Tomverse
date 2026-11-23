@@ -16,8 +16,9 @@ for (const platform of ["darwin", "win32"] as const) test(`a downloaded update w
       setup(plugin) {
         plugin.onResolve({ filter: /^electron$/ }, () => ({ path: "electron", namespace: "update-fixture" }));
         plugin.onResolve({ filter: /^\.\/windows-update$/ }, () => ({ path: "windows-update", namespace: "update-fixture" }));
+        plugin.onResolve({ filter: /^\.\/mac-update$/ }, () => ({ path: "mac-update", namespace: "update-fixture" }));
         plugin.onLoad({ filter: /.*/, namespace: "update-fixture" }, () => ({
-          contents: "export const app = fixture.app; export const autoUpdater = fixture.autoUpdater; export const net = fixture.net; export const prepareWindowsUpdate = fixture.prepareWindowsUpdate;",
+          contents: "export const app = fixture.app; export const autoUpdater = fixture.autoUpdater; export const net = fixture.net; export const prepareWindowsUpdate = fixture.prepareWindowsUpdate; export const prepareMacUpdate = fixture.prepareMacUpdate;",
         }));
       },
     }],
@@ -28,11 +29,12 @@ for (const platform of ["darwin", "win32"] as const) test(`a downloaded update w
   let nativeFailure = true;
   let feed = "";
   const localPackage = "file:///C:/pending-update/Tomverse-Desktop.msix";
+  const localManifest = "file:///tmp/pending-update/releases.json";
   const autoUpdater = Object.assign(new EventEmitter(), {
     setFeedURL: ({ url }: { url: string }) => { feed = url; },
-    checkForUpdates: async () => {
-      assert.equal(cleanups, nativeFailure ? 0 : Number(platform === "win32"));
-      if (nativeFailure) throw new Error("Native updater promise rejected");
+    checkForUpdates: () => {
+      assert.equal(cleanups, nativeFailure ? 0 : 1);
+      if (nativeFailure) return Promise.reject(new Error("Native updater promise rejected"));
     },
     quitAndInstall: () => { installs++; },
   });
@@ -47,6 +49,12 @@ for (const platform of ["darwin", "win32"] as const) test(`a downloaded update w
         downloading();
         return { url: localPackage, remove: async () => { cleanups++; } };
       },
+      prepareMacUpdate: async (_fetch: unknown, url: URL, version: string, arch: string) => {
+        assert.equal(url.href, "https://updates.example.test/desktop/updates/darwin/arm64/0.1.0");
+        assert.equal(version, "0.1.0");
+        assert.equal(arch, "arm64");
+        return { url: localManifest, remove: async () => { cleanups++; } };
+      },
     },
     process: { platform, arch: platform === "win32" ? "x64" : "arm64", windowsStore: true },
     setTimeout, clearTimeout, setInterval, clearInterval,
@@ -60,10 +68,12 @@ for (const platform of ["darwin", "win32"] as const) test(`a downloaded update w
     assert.equal(stages.at(-1), "failed", "native promise rejection makes the check retryable");
     nativeFailure = false;
     await controls.check();
-    assert.equal(feed, platform === "win32" ? localPackage : "https://updates.example.test/desktop/updates/darwin/arm64/0.1.0");
-    assert.equal(cleanups, platform === "win32" ? 2 : 0);
+    assert.equal(feed, platform === "win32" ? localPackage : localManifest);
+    assert.equal(cleanups, 1, "native return does not complete staging");
     autoUpdater.emit("update-available");
+    assert.equal(cleanups, 1, "the updater still needs the staged input");
     autoUpdater.emit("update-downloaded");
+    assert.equal(cleanups, 2);
     assert.equal(stages.at(-1), "ready");
     assert.equal(installs, 0, "download completion does not request a restart");
     controls.install();
