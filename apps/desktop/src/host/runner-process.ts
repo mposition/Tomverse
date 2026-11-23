@@ -386,7 +386,7 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
         approve: (view, signal) => approveNativePatch(view, signal, control, task),
       });
     }
-    const publish = (observation: ClaudeTurnObservation) => {
+    const publish = (observation: Omit<ClaudeTurnObservation, "status">) => {
       task.status = control.cancelled ? "stopping" : control.approval ? "approval" : "running";
       task.nativeSession = observation.session;
       recordNativeRun(task, observation.usage);
@@ -431,7 +431,7 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
           if (patches) verifiedContinuationEdits(patches.journal);
         },
       }, ({ status, session, plan, answer, messages, pendingFollowUp }) => publish({
-        status: status === "stopped" ? "interrupted" : status ?? "running", session, plan,
+        session, plan,
         messages, pendingFollowUp, streamingAnswer: status ? undefined : answer,
       }), (queue) => {
         control.queueFollowUp = (text) => {

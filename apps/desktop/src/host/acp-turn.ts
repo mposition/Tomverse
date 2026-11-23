@@ -8,11 +8,11 @@ import type { TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { patchSchema, readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
+import { kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
 import { initializeAcp, readCliFrames, type Frame } from "./cli-protocol";
 import { antigravityModel, antigravityOptions, antigravityPatchFunction, antigravityPayload, antigravityPermission,
   antigravityReadFunction, antigravitySession, antigravityTaskListFunction, antigravityToolFrame } from "./antigravity-fixture";
-import { grokPatchFunction, grokPermission, grokReadFunction, grokResult, grokSession, grokTodoInput, grokTodoResult,
+import { grokFreeUsageError, grokPatchFunction, grokPermission, grokRateLimit, grokReadFunction, grokResult, grokSession, grokTodoInput, grokTodoResult,
   grokToolFrame, grokUseTool, grokWorkspaceInstruction, isGrokAdvisoryFrame } from "./grok-fixture";
 import { hasCredential } from "./journal-view";
 import { miniMaxFixtureModelSelection, miniMaxFixtureRoute, miniMaxFixtureVariant } from "./minimax-fixture";
@@ -71,6 +71,12 @@ const kimiPath = z.object({ path: z.string().max(4096) });
 const readInput = z.object({ path: z.string().min(1).max(4096), line: z.int().min(1).max(10_000_000).nullish(),
   limit: z.int().min(1).max(10_000).nullish() });
 const stop = z.object({ stopReason: z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]) });
+const promptError = z.object({ code: z.int().negative(), message: z.string().min(1), data: z.unknown().optional() });
+const kimiFailedCompaction = [
+  "Compacting conversation context…",
+  "Compaction is blocked by the current turn; retry when the turn is idle.",
+  "Compaction cancelled.",
+].join("");
 const miniMaxResult = z.object({ _meta: z.object({ "minimax-code/turn": z.object({ model: z.object({
   providerId: z.literal(miniMaxFixtureRoute), modelId: z.string(), variant: z.literal(miniMaxFixtureVariant),
   providerSource: z.literal("custom_provider"), protocol: z.literal("openai-completions"),
@@ -79,9 +85,12 @@ type Evidence = Row["evidence"][number];
 type Call = { tool: "read_file" | "apply_patch"; evidence: Evidence; path?: string; read: boolean;
   proposed?: z.infer<typeof kimiWriteInput>; confirmed?: boolean; analysis?: ActiveAnalysis;
   mcp?: { input: unknown; digest: string; result?: boolean } };
-export type AcpTurn = { session: CodeNativeAssignment; plan?: CodeTaskPlan; answer?: string;
-  messages: Array<{ role: "user" | "assistant"; text: string }>; pendingFollowUp?: string;
-  status?: "stopped" | "completed" | "failed" };
+type AcpTurnProgress = { session: CodeNativeAssignment; plan?: CodeTaskPlan; answer?: string;
+  messages: Array<{ role: "user" | "assistant"; text: string }>; pendingFollowUp?: string };
+export type AcpTurn = AcpTurnProgress & (
+  { status?: "stopped" | "completed" | "failed" | "unknown"; quota?: never } |
+  { status: "blocked"; quota: Extract<CodeQuotaEvidence, { source: "grok_build" }> }
+);
 type QueueFollowUp = (text: string) => Promise<boolean>;
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;
   model: string; origin: string; prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal;
@@ -89,7 +98,8 @@ type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey
   beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" | "deepseek" | "minimax" | "xai" | "google" };
 
 export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable }, input: TurnInput,
-  publish: (turn: AcpTurn) => void, registerFollowUp?: (queue: QueueFollowUp) => void) {
+  publish: (turn: AcpTurn) => void, registerFollowUp?: (queue: QueueFollowUp) => void
+): Promise<AcpTurn & { status: NonNullable<AcpTurn["status"]> }> {
   const incoming = readCliFrames(child.stdout, 2 * 1024 * 1024);
   const local = new AbortController();
   const signal = AbortSignal.any([local.signal, input.signal]);
@@ -136,6 +146,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   let answer = "";
   let streaming = false;
   let promptId = 6;
+  let grokLimitedPrompt: string | undefined;
   // Desktop presents Kimi and MiniMax plans from Todo updates with read-only workspace tools.
   const expectedMode = vibe ? "ask" : kimi || miniMax || input.mode === "agent" ? "default" : "plan";
   let modelId: string | undefined;
@@ -159,7 +170,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       row.nativeAssignment?.turnId === session.turnId);
     return active.length === 1 ? active[0] : undefined;
   };
-  const snapshot = (cancelled = false): AcpTurn => ({
+  const snapshot = (cancelled = false): AcpTurnProgress => ({
     session, answer: answer ? safeText(answer) : undefined,
     messages: [...messages], pendingFollowUp: followUp?.text,
     plan: rows.size ? { activeId: streaming ? activeRow()?.id ?? null : null, analysis,
@@ -369,7 +380,13 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     observeMcpFile(parsed.data, _meta.tool_name);
   };
   const notification = (frame: Frame) => {
-    if (grok && isGrokAdvisoryFrame(frame.method, frame.params, session.threadId)) return;
+    if (grok && isGrokAdvisoryFrame(frame.method, frame.params, session.threadId)) {
+      if (streaming && frame.method === "_x.ai/session/prompt_complete") {
+        const limit = grokRateLimit.safeParse(frame.params);
+        grokLimitedPrompt = limit.success ? limit.data.promptId : undefined;
+      }
+      return;
+    }
     if (!kimi && !usesMcp && (frame.method === "qwen/notify/session/last-user-prompt" || frame.method === "qwen/notify/session/title-update" ||
         frame.method === "qwen/notify/session/sources-changed" || frame.method === "qwen/notify/session/goal-changed")) {
       z.object({ sessionId: z.literal(session.threadId) }).parse(frame.params);
@@ -685,6 +702,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       const prompt = instruction || workspaceInstruction ? `${text}\n\nDesktop instructions:\n${workspaceInstruction}${instruction ?? ""}` : text;
       streaming = true;
       cancelRequested = false;
+      grokLimitedPrompt = undefined;
       request(++promptId, "session/prompt", { sessionId: threadId, prompt: [{ type: "text", text: prompt }] });
       publish(snapshot());
     };
@@ -706,7 +724,9 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     for (;;) {
       const frame = await next();
       if (frame.id === promptId && !frame.method) {
-        const { stopReason } = stop.parse(frame.result);
+        const failure = Object.hasOwn(frame, "error") ? promptError.parse(frame.error) : undefined;
+        if (failure && Object.hasOwn(frame, "result")) throw new Error("ACP returned an ambiguous prompt outcome.");
+        const stopReason = failure ? "error" : stop.parse(frame.result).stopReason;
         if (miniMax && stopReason === "end_turn" &&
             miniMaxResult.parse(frame.result)._meta["minimax-code/turn"].model.modelId !== input.model) {
           throw new Error("MiniMax Code returned a different execution model.");
@@ -721,10 +741,16 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
+        const unconfirmedKimiTurn = kimi && stopReason === "end_turn" &&
+          (!answer.trim() || answer === kimiFailedCompaction) &&
+          !(planAccepted && rows.size) && ![...calls.values()].some(({ evidence }) => evidence.state === "succeeded");
+        const exhaustedPrompt = grok && !signal.aborted && !followUp && grokLimitedPrompt &&
+          grokFreeUsageError.safeParse(failure).success ? grokLimitedPrompt : undefined;
         streaming = false;
-        if (answer) messages.push({ role: "assistant", text: safeText(answer) });
+        if (answer.trim()) messages.push({ role: "assistant", text: safeText(answer) });
         answer = "";
-        if (followUp && !signal.aborted && (stopReason === "end_turn" || stopReason === "cancelled" && cancelRequested)) {
+        if (followUp && !signal.aborted && !unconfirmedKimiTurn &&
+            (stopReason === "end_turn" || stopReason === "cancelled" && cancelRequested)) {
           input.beforeFollowUp?.();
           const instruction = followUp;
           for (const id of calls.keys()) previousCallIds.add(id);
@@ -759,6 +785,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           request(6, "session/close", { sessionId: threadId });
           await acknowledge(6);
         }
+        if (exhaustedPrompt && !signal.aborted) return { ...snapshot(), status: "blocked" as const,
+          quota: { source: "grok_build" as const, reason: "grokFreeUsageExhausted" as const, threadId, turnId: session.turnId,
+            promptId: exhaustedPrompt } };
+        if (unconfirmedKimiTurn) return { ...snapshot(), status: "unknown" as const };
         const stopped = stopReason === "cancelled" && signal.aborted;
         return { ...snapshot(stopped), status: stopped ? "stopped" as const :
           stopReason === "end_turn" && !signal.aborted ? "completed" as const : "failed" as const };

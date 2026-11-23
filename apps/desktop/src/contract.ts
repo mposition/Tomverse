@@ -99,6 +99,8 @@ export type Verification = { id: string; tool: string; state: string; exitCode?:
 export const codeNativeQuota = z.discriminatedUnion("source", [
   nativeTurn.extend({ source: z.literal("codex"), reason: z.literal("usageLimitExceeded") }),
   nativeTurn.extend({ source: z.literal("claude_code"), reason: z.literal("credits_required"), threadId: z.uuid(), turnId: z.uuid(), eventId: z.uuid() }),
+  nativeTurn.extend({ source: z.literal("grok_build"), reason: z.literal("grokFreeUsageExhausted"),
+    threadId: z.uuid(), turnId: z.uuid(), promptId: z.uuid() }),
 ]);
 export type CodeQuotaEvidence =
   | { source: "tomverse_api"; reason: ApiQuotaReason; requestId: string; resetAt?: string }

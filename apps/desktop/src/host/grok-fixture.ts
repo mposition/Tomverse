@@ -89,6 +89,13 @@ export const grokSession = z.object({
   _meta: z.object({ "x.ai/sessionDetail": z.object({ sessionId: z.uuid(), cwd: z.string(), currentModelId: toolId }) }),
 });
 export const grokResult = z.object({ _meta: z.object({ sessionId: z.uuid(), modelId: toolId }) });
+export const grokRateLimit = z.object({
+  sessionId: z.uuid(), promptId: z.uuid(), stopReason: z.literal("rate_limit"), agentResult: z.null(),
+});
+export const grokFreeUsageError = z.object({
+  code: z.literal(-32003), message: z.literal("Rate limited"),
+  data: z.string().startsWith("API error (status 429 Too Many Requests): subscription:free-usage-exhausted: "),
+});
 const sessionNotifications = new Set([
   "_x.ai/session/setup", "_x.ai/mcp/init_progress", "_x.ai/mcp_initialized", "_x.ai/mcp/server_status",
   "_x.ai/queue/changed", "_x.ai/session_notification", "_x.ai/session/update", "_x.ai/session/prompt_complete",

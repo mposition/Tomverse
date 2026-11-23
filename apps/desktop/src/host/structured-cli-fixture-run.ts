@@ -137,7 +137,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
       if (force || exit !== 0) return { status: "unknown" as const };
     }
     publish(outcome);
-    return { status: outcome.status };
+    return outcome.status === "blocked" ? { status: outcome.status, quota: outcome.quota } : { status: outcome.status };
   } catch {
     return { status: child?.pid ? "unknown" as const : signal.aborted ? "stopped" as const : "failed" as const };
   } finally {

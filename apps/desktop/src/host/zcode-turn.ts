@@ -42,6 +42,7 @@ const todoInput = z.object({ todos: z.array(z.object({
 })).max(maxNativePlanItems) });
 
 type Evidence = NativeRow["evidence"][number];
+type ZCodeStatus = "stopped" | "completed" | "failed";
 type Proposal = z.infer<typeof proposalSchema> & {
   digest: string; state: "proposed" | "scheduled" | "started" | "settled"; outcome?: boolean;
   evidence?: Evidence; analysis?: NativeAnalysis;
@@ -75,7 +76,7 @@ export async function observeZCodeTurn(
   const assignmentId = randomUUID();
   const activeRow = () => acceptedPlan ? [...rows.values()].find((row) =>
     !row.cancelled && row.nativeStatus === "in_progress" && row.nativeAssignment?.turnId === assignmentId) : undefined;
-  const snapshot = (status?: AcpTurn["status"]): AcpTurn => ({
+  const snapshot = (status?: ZCodeStatus): Exclude<AcpTurn, { status: "blocked" }> => ({
     session: session!, status, answer: !status && answer ? safeText(answer) : undefined,
     messages: status && answer ? [{ role: "assistant", text: safeText(answer) }] : [],
     plan: rows.size ? { activeId: streaming ? activeRow()?.id ?? null : null, analysis, items: [...rows.values()].map((row) => {
@@ -188,7 +189,7 @@ export async function observeZCodeTurn(
     if (input.signal.aborted) onCancel();
     let sendAccepted = false;
     let stopAccepted = false;
-    let terminal: "stopped" | "completed" | "failed" | undefined;
+    let terminal: ZCodeStatus | undefined;
     while (!terminal || stopSent && !stopAccepted || !sendAccepted) {
       const frame = await next();
       if (frame.method && Object.hasOwn(frame, "id")) {

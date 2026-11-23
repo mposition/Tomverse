@@ -12,13 +12,14 @@ import { bindProjectRoot } from "../src/host/project-root";
 const model = "fixture-model";
 const origin = "http://127.0.0.1:9222";
 
-function acpFixture(context: TestContext, provider: "qwen" | "moonshot", mode: "default" | "plan") {
+function acpFixture(context: TestContext, provider: "qwen" | "moonshot" | "xai", mode: "default" | "plan") {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const reader = createInterface({ input: stdin });
   context.after(() => { reader.close(); stdin.end(); stdout.end(); });
   const kimi = provider === "moonshot";
-  const version = kimi ? "2.7.2" : "0.28.4";
+  const grok = provider === "xai";
+  const version = grok ? "1.0.92" : kimi ? "2.7.2" : "0.28.4";
   const thread = "409ef18f-3153-415b-a4ec-e5379f6fcbcb";
   const sessionId = kimi ? `session_${thread}` : thread;
   const send = (frame: Frame) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
@@ -29,11 +30,16 @@ function acpFixture(context: TestContext, provider: "qwen" | "moonshot", mode: "
   ];
   const onRequest = (handle: (request: Frame) => void) => reader.on("line", (line) => {
     const request = JSON.parse(line) as Frame;
-    if (request.method === "initialize") send({ id: request.id, result: { protocolVersion: 1,
-      agentInfo: { name: kimi ? "Kimi Code CLI" : "qwen-code", version }, authMethods: [{ id: "openai" }] } });
+    if (request.method === "initialize") send({ id: request.id, result: { protocolVersion: 1, ...(grok ? {
+      agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { close: {} } },
+      authMethods: [{ id: "grok.com" }, { id: "xai.api_key" }],
+    } : { agentInfo: { name: kimi ? "Kimi Code CLI" : "qwen-code", version }, authMethods: [{ id: "openai" }] }) } });
     else if (request.method === "authenticate" || request.method === "session/close") send({ id: request.id, result: {} });
     else if (request.method === "session/new") send({ id: request.id, result: { sessionId,
-      modes: { currentModeId: mode }, ...(kimi ? { configOptions } : { models: {
+      modes: { currentModeId: mode }, ...(grok ? {
+        models: { currentModelId: model },
+        _meta: { "x.ai/sessionDetail": { sessionId, cwd: (request.params as { cwd: string }).cwd, currentModelId: model } },
+      } : kimi ? { configOptions } : { models: {
         currentModelId: model, availableModels: [{ modelId: model, _meta: { baseModelId: model, baseUrl: `${origin}/v1`,
           authType: "openai", envKey: "OPENAI_API_KEY" } }],
       } }) } });
@@ -41,6 +47,58 @@ function acpFixture(context: TestContext, provider: "qwen" | "moonshot", mode: "
   });
   return { stdin, stdout, version, sessionId, send, update, onRequest };
 }
+
+test("Grok uses the current terminal quota code and rejects rate-limit lookalikes", { timeout: 10_000 }, async (context) => {
+  const project = bindProjectRoot(await realpath(await mkdtemp(join(tmpdir(), "tomverse-acp-quota-"))));
+  context.after(() => rm(project.path, { recursive: true, force: true }));
+  const promptId = "672aa260-3e24-42aa-a6ae-74745adee40c";
+  const marker = "subscription:free-usage-exhausted";
+  const cases = [
+    { code: marker, reason: "rate_limit", status: "blocked" },
+    { code: "rate_limit_error", reason: "rate_limit", status: "failed" },
+    { code: marker, reason: "error", status: "failed" },
+  ];
+  for (const scenario of cases) {
+    const { stdin, stdout, version, sessionId, send, onRequest } = acpFixture(context, "xai", "default");
+    onRequest((request) => {
+      if (request.method !== "session/prompt") return;
+      send({ method: "_x.ai/session/prompt_complete",
+        params: { sessionId, promptId, agentResult: null, stopReason: scenario.reason } });
+      send({ id: request.id, error: { code: -32003, message: "Rate limited",
+        data: `API error (status 429 Too Many Requests): ${scenario.code}: Error detail may mention ${marker}.` } });
+    });
+    const result = await observeAcpTurn({ stdin, stdout }, { project, protectedRoots: [], connectionKey: "fixture-key",
+      version, clientVersion: "1.0.0", model, origin, prompt: "A fixture turn", mode: "ask", provider: "xai",
+      signal: new AbortController().signal }, () => undefined);
+    assert.equal(result.status, scenario.status);
+    assert.deepEqual(result.quota, scenario.status === "blocked" ? { source: "grok_build", reason: "grokFreeUsageExhausted",
+      threadId: sessionId, turnId: result.session.turnId, promptId } : undefined);
+    assert.deepEqual(result.messages, []);
+  }
+});
+
+test("Kimi leaves silent and unsuccessful compaction responses unconfirmed", { timeout: 10_000 }, async (context) => {
+  const project = bindProjectRoot(await realpath(await mkdtemp(join(tmpdir(), "tomverse-kimi-response-"))));
+  context.after(() => rm(project.path, { recursive: true, force: true }));
+  for (const [response, status] of [
+    [[], "unknown"],
+    [["Compacting conversation context…", "Compaction is blocked by the current turn; retry when the turn is idle.",
+      "Compaction cancelled."], "unknown"],
+    [["The provider response may describe a quota limit in ordinary prose."], "completed"],
+  ] as const) {
+    const { stdin, stdout, version, send, update, onRequest } = acpFixture(context, "moonshot", "default");
+    onRequest((request) => {
+      if (request.method !== "session/prompt") return;
+      for (const text of response) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      send({ id: request.id, result: { stopReason: "end_turn" } });
+    });
+    const result = await observeAcpTurn({ stdin, stdout }, { project, protectedRoots: [], connectionKey: "fixture-key",
+      version, clientVersion: "1.0.0", model, origin, prompt: "A fixture turn", mode: "ask", provider: "moonshot",
+      signal: new AbortController().signal }, () => undefined);
+    assert.equal(result.status, status);
+    assert.equal(result.quota, undefined);
+  }
+});
 
 for (const provider of ["qwen", "moonshot"] as const) test(
   `${provider} retains verified Task List rows and rejects invalid or late evidence`, { timeout: 5_000 }, async (context) => {

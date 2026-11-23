@@ -14,6 +14,7 @@ const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 type Provider = NativeFixtureProvider;
 const fixtureExecutions = { openai: codexFixtureExecution, anthropic: claudeFixtureExecution, qwen: qwenFixtureExecution, moonshot: kimiFixtureExecution, mistral: vibeFixtureExecution, deepseek: deepSeekFixtureExecution, zhipu: zCodeFixtureExecution, minimax: miniMaxFixtureExecution, xai: grokFixtureExecution, google: antigravityFixtureExecution };
 const historyPrefixes = { openai: "codex", anthropic: "claude", qwen: "qwen", moonshot: "kimi", mistral: "vibe", deepseek: "deepseek", zhipu: "zcode", minimax: "minimax", xai: "grok", google: "antigravity" };
+const quotaProviders = { codex: "openai", claude_code: "anthropic", grok_build: "xai" } as const;
 const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optional(), items: z.array(z.object({
   id: nativeId, segmentId: nativeId.optional(), title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
@@ -47,16 +48,17 @@ const checkpoint = z.object({
     item.threadId === session?.threadId && item.model === session.model && (item.provider ?? "openai") === provider &&
     (!item.reportedModel || (hasNativeUsage && item.reportedModel.source === (provider === "openai" ? "codex_reroute" : "claude_assistant")));
   if (nativeSession && (!matches(nativeSession) || !threadId.safeParse(nativeSession.threadId).success)) return false;
-  if ((status === "blocked") !== !!quota || (quota && (provider !== (quota.source === "codex" ? "openai" : "anthropic") ||
+  if ((status === "blocked") !== !!quota || (quota && (quotaProviders[quota.source] !== provider ||
       quota.threadId !== nativeSession?.threadId ||
       quota.turnId !== nativeSession.turnId))) return false;
-  if (continuation && (!quota || plan?.items.some((item) => item.evidence.some((record) => record.state === "unconfirmed")))) return false;
+  if (continuation && (!quota || quota.source === "grok_build" ||
+      plan?.items.some((item) => item.evidence.some((record) => record.state === "unconfirmed")))) return false;
   if (apiSource && (continuation || apiSource.provider !== provider ||
       (nativeSession && nativeSession.model !== apiSource.model))) return false;
   if (nativeRuns && (new Set(nativeRuns.map(({ session }) => session.turnId)).size !== nativeRuns.length ||
       !nativeRuns.every(({ session, usage, quota }) => matches(session) &&
         (!usage || (hasNativeUsage && usage.source === (provider === "openai" ? "codex_thread" : "claude_turn"))) &&
-        (!quota || hasNativeUsage && quota.source === (provider === "openai" ? "codex" : "claude_code") &&
+        (!quota || quotaProviders[quota.source] === provider &&
           quota.threadId === session.threadId && quota.turnId === session.turnId)))) return false;
   if (mode !== "agent" && changes?.length) return false;
   return !plan || plan.items.every((row) =>
@@ -163,7 +165,7 @@ export function listNativeHistory(home: string, root: string, provider: Provider
 
 export function canResumeNativeQuota(task: Task) {
   return task.status === "blocked" && task.savedLocally === true && !!task.nativeSession && !!task.quota &&
-    task.quota.source !== "tomverse_api" && task.quota.threadId === task.nativeSession.threadId &&
+    (task.quota.source === "codex" || task.quota.source === "claude_code") && task.quota.threadId === task.nativeSession.threadId &&
     task.quota.turnId === task.nativeSession.turnId && !task.pendingFollowUp &&
     !task.plan?.items.some((row) => row.evidence.some(({ state }) => state === "running" || state === "unconfirmed")) &&
     task.changes.every(({ current }) => current === "applied");
