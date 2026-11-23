@@ -5,6 +5,10 @@ const identifier = z.string().min(1).max(160).regex(/^[\w.:/@-]+$/);
 const model = identifier.nullable();
 const creditCap = z.int().positive().nullable();
 export const codeTransferScope = z.enum(["summary", "summary_and_changes"]);
+export const codeContinuation = z.object({
+  segmentId: z.uuid(), model: identifier, maximumKeyCreditCap: z.int().positive(), transfer: codeTransferScope,
+}).strict();
+export type CodeContinuation = z.infer<typeof codeContinuation>;
 const destination = z.discriminatedUnion("executionMode", [
   z.object({ executionMode: z.literal("tomverse_api"), model }).strict(),
   z.object({ executionMode: z.literal("provider_cli"), provider: cliProvider, model,

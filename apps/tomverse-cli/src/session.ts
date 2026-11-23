@@ -142,6 +142,7 @@ export type SessionState = {
     /** Full API base and non-secret credential identity for embedded hosts. */
     endpointBase?: string;
     keyIdentity?: string;
+    codeContinuation?: { segmentId: string; maximumKeyCreditCap: number };
     /** The key's public prefix: lookups are scoped to the key that sent a request. */
     keyPrefix: string;
     readOnly: boolean;
@@ -264,9 +265,10 @@ export class Journal {
     static create(
         home: string | null,
         init: Omit<SessionState, "schemaVersion" | "id" | "createdAt" | "updatedAt" | "usage" | "messages" | "compactions" | "generations" | "approvals" | "tools" | "changes" | "pendingApprovals" | "tasks" | "status">,
-        io: JournalIo = { writeFileAtomic }
+        io: JournalIo = { writeFileAtomic },
+        id = Journal.newId(),
     ) {
-        const id = Journal.newId();
+        if (!/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/.test(id)) throw new JournalError("Invalid session id.");
         const state: SessionState = {
             schemaVersion: SESSION_SCHEMA_VERSION,
             id,

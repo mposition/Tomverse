@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowUp, ChevronDown, Ellipsis, ExternalLink, File, Folder, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
@@ -10,6 +10,7 @@ import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/
 import { desktopChatCopy } from "../../../../locales/desktopChat";
 import { desktopCliAccountCopy } from "../../../../locales/desktopCliAccount";
 import { desktopCodeExecutionCopy } from "../../../../locales/desktopCodeExecution";
+import { desktopCodeContinuationCopy, desktopCodeQuotaCopy } from "../../../../locales/desktopCodeQuota";
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
 import { desktopFilesCopy } from "../../../../locales/desktopFiles";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
@@ -92,9 +93,12 @@ function CodeReferenceLabel({ reference, copy }: { reference: NonNullable<Task["
 function TaskConversation({ task, models, language, openSettings }: { task: Task; models: Model[]; language: Language; openSettings: () => void }) {
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
+  const continuation = task.continuation;
+  const continuationCopy = desktopCodeContinuationCopy[language];
+  const continued = continuation?.stage === "started";
   return <>
     <ol className="thread" aria-label={copy.taskConversation}>
-      {task.entries.map((entry, index) => <li className={`entry entry--${entry.role}`} key={index}>
+      {task.entries.map((entry, index) => <Fragment key={index}><li className={`entry entry--${entry.role}`}>
         {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} models={models} language={language} />
           : entry.role === "event"
           ? <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
@@ -104,7 +108,11 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
               {task.references.map((reference) => <li key={reference.path}><CodeReferenceLabel reference={reference} copy={copy} /></li>)}
             </ul>}
           </div>}
-      </li>)}
+      </li>
+      {index === 0 && continuation && <li className="entry code-continuation" role="status">
+        <strong>{continued ? continuationCopy.continued : continuationCopy[continuation.stage === "checking" ? "checking" : "unavailable"]}</strong>
+        {continued && <p>{continuationCopy.reason}</p>}
+      </li>}</Fragment>)}
       {task.status === "running" && task.streamingAnswer && <li className="entry entry--assistant">
         <AnswerMessage text={task.streamingAnswer} language={language} />
       </li>}
@@ -114,10 +122,18 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
       </li>}
     </ol>
     {task.status === "blocked" && task.quota && <CodeQuotaPanel quota={task.quota} language={language} openSettings={openSettings} />}
+    {continued && <details className="code-continuation-details">
+      <summary>{continuationCopy.details}</summary>
+      <p>Codex · {continuation.source.model}</p>
+      <p>{desktopCodeQuotaCopy[language].overageUnknown}</p>
+      <p>Tomverse API · {task.model ?? continuation.model}</p>
+      <p>{continuationCopy.approvedCap.replace("{credits}", continuation.maximumKeyCreditCap.toLocaleString(language))}</p>
+      {task.transmission.length > 0 && <TransmissionPanel records={task.transmission} language={language} />}
+    </details>}
     {(task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0) && <div className="evidence">
       {task.changes.length > 0 && <DiffPanel key={`changes-${task.id}`} changes={task.changes} language={language} />}
       <VerificationPanel key={`commands-${task.id}`} checks={task.checks} language={language} />
-      {task.transmission.length > 0 && <TransmissionPanel records={task.transmission} language={language} />}
+      {!continued && task.transmission.length > 0 && <TransmissionPanel records={task.transmission} language={language} />}
       {task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport language={language} />}
     </div>}
     <footer className="task-status" aria-live="polite">
@@ -540,7 +556,8 @@ function Desktop() {
           nearBottom.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 48;
         }}>
           <div className="content">
-            {task ? <TaskConversation task={task} models={models} language={language} openSettings={() => select("settings")} /> : <section className="welcome">
+            {task ? <TaskConversation task={task} models={task.continuation?.stage === "started" ? snapshot?.models ?? [] : models}
+              language={language} openSettings={() => select("settings")} /> : <section className="welcome">
               <h2>{copy.build}</h2>
               <div className="project-picker"><button type="button" className="soft" title={snapshot?.root ?? undefined} disabled={busy}
                 onClick={(event) => void openCodeProject(event.currentTarget)}>
@@ -604,7 +621,8 @@ function Desktop() {
               <div className="spacer" />
               <details className="model-menu">
                 <summary aria-label={copy.modelEffort}><Sparkles size={15} />
-                  <span>{selectedModel?.name ?? copy.modelsUnavailable}{effort === "default" || cliFixtureModel ? "" : ` · ${copy[effortLabels[effort]]}`}</span><ChevronDown size={14} />
+                  <span>{(busy && task?.continuation?.stage === "started" ? task.model : selectedModel?.name) ?? copy.modelsUnavailable}
+                    {effort === "default" || cliFixtureModel ? "" : ` · ${copy[effortLabels[effort]]}`}</span><ChevronDown size={14} />
                 </summary>
                 <div className="model-popover">
                   <label>{copy.model}<select aria-label={copy.model} value={selectedModel?.id ?? ""} disabled={busy || !models.length}

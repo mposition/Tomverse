@@ -25,6 +25,7 @@ export type FakeGatewayOptions = {
     models?: Array<Record<string, unknown>>;
     script: (body: any, index: number) => ScriptedReply | Promise<ScriptedReply>;
     routedModel?: string;
+    cappedContinuation?: { creditCap: number | null; beforeUsage?: () => Promise<void> };
 };
 
 export const DEFAULT_MODELS = [
@@ -103,11 +104,14 @@ export class FakeGateway {
         }
         if (url.pathname === "/api/code/v1/models") return this.json(res, 200, { object: "list", data: this.options.models ?? DEFAULT_MODELS });
         if (url.pathname === "/api/code/v1/usage") {
+            const continuation = this.options.cappedContinuation;
+            await continuation?.beforeUsage?.();
+            const cap = continuation ? continuation.creditCap : 500;
             return this.json(res, 200, {
                 object: "tomverse.usage",
-                key: { prefix: TEST_KEY.slice(0, 12), name: "test", credit_cap: 500, committed_credits: 0, held_credits: 0, remaining_cap_credits: 500, expires_at: null },
+                key: { prefix: TEST_KEY.slice(0, 12), name: "test", credit_cap: cap, committed_credits: 0, held_credits: 0, remaining_cap_credits: cap, expires_at: null },
                 requests: [...this.receipts.values()].reverse().slice(0, Number(url.searchParams.get("limit") ?? 50)).map((r) => this.receiptView(r)),
-            });
+            }, continuation ? { "x-tomverse-code-capped-continuation": "key-cap-v1" } : {});
         }
         if (url.pathname === "/api/code/v1/requests/status") {
             if (this.statusDelayMs) await new Promise<void>((resolve) => setTimeout(resolve, this.statusDelayMs));

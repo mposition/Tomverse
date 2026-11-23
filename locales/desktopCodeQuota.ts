@@ -92,3 +92,60 @@ export const desktopCodeQuotaCopy: Record<Language, typeof en> = {
     settings: "Abrir definições de execução",
   },
 };
+
+export const desktopCodeContinuationCopy: Record<Language, {
+  continued: string; reason: string; checking: string; unavailable: string; details: string; approvedCap: string;
+}> = {
+  en: {
+    continued: "Continuing with your saved settings.",
+    reason: "Codex reached its usage limit. Tomverse API is continuing the same task.",
+    checking: "Checking the approved Tomverse API connection.",
+    unavailable: "The task is paused. The approved API continuation could not start.",
+    details: "View execution and usage", approvedCap: "Approved limit · {credits} credits",
+  },
+  ko: {
+    continued: "저장한 설정에 따라 작업을 이어갑니다.",
+    reason: "Codex의 사용 한도에 도달해 Tomverse API로 같은 작업을 이어갑니다.",
+    checking: "승인된 Tomverse API 연결을 확인하고 있습니다.",
+    unavailable: "작업을 일시정지했습니다. 승인된 API 전환을 시작하지 못했습니다.",
+    details: "실행 경로와 사용 내역 보기", approvedCap: "승인 상한 · {credits} 크레딧",
+  },
+  zh: {
+    continued: "按已保存的设置继续任务。", reason: "Codex 已达到使用限额，Tomverse API 将继续同一任务。",
+    checking: "正在检查已批准的 Tomverse API 连接。", unavailable: "任务已暂停。未能启动已批准的 API 接续。",
+    details: "查看执行路径和用量", approvedCap: "已批准上限 · {credits} 积分",
+  },
+  "zh-Hant": {
+    continued: "依已儲存的設定繼續工作。", reason: "Codex 已達使用限額，Tomverse API 將繼續同一工作。",
+    checking: "正在檢查已核准的 Tomverse API 連線。", unavailable: "工作已暫停。無法啟動已核准的 API 接續。",
+    details: "查看執行路徑與用量", approvedCap: "已核准上限 · {credits} 點數",
+  },
+  fr: {
+    continued: "La tâche continue avec vos réglages enregistrés.",
+    reason: "Codex a atteint sa limite. L’API Tomverse poursuit la même tâche.",
+    checking: "Vérification de la connexion approuvée à l’API Tomverse.",
+    unavailable: "Tâche en pause. La reprise autorisée via l’API n’a pas démarré.",
+    details: "Voir l’exécution et l’utilisation", approvedCap: "Plafond approuvé · {credits} crédits",
+  },
+  de: {
+    continued: "Die Aufgabe wird mit deinen gespeicherten Einstellungen fortgesetzt.",
+    reason: "Codex hat sein Nutzungslimit erreicht. Die Tomverse API setzt die Aufgabe fort.",
+    checking: "Die genehmigte Verbindung zur Tomverse API wird geprüft.",
+    unavailable: "Die Aufgabe ist pausiert. Die genehmigte API-Fortsetzung konnte nicht starten.",
+    details: "Ausführung und Nutzung ansehen", approvedCap: "Genehmigtes Limit · {credits} Credits",
+  },
+  es: {
+    continued: "La tarea continúa con tus ajustes guardados.",
+    reason: "Codex alcanzó su límite de uso. La API de Tomverse continúa la misma tarea.",
+    checking: "Se está comprobando la conexión autorizada a la API de Tomverse.",
+    unavailable: "La tarea está en pausa. No se pudo iniciar la continuación autorizada por API.",
+    details: "Ver ejecución y uso", approvedCap: "Límite autorizado · {credits} créditos",
+  },
+  pt: {
+    continued: "A tarefa continua com as definições guardadas.",
+    reason: "O Codex atingiu o limite de utilização. A API do Tomverse continua a mesma tarefa.",
+    checking: "A verificar a ligação autorizada à API do Tomverse.",
+    unavailable: "A tarefa está em pausa. Não foi possível iniciar a continuação autorizada pela API.",
+    details: "Ver execução e utilização", approvedCap: "Limite autorizado · {credits} créditos",
+  },
+};

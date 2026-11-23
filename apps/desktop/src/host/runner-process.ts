@@ -32,11 +32,12 @@ let recovery: { requestId: string; abort: AbortController } | undefined;
 let transient: { journal: Journal; scopeHome: string } | undefined;
 const send = (event: WorkerEvent) => parent.postMessage(event);
 const supportsCodeApi = (model: CatalogModel) => model.tools && model.protocols.includes("chat_completions");
-const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway(
+const gatewayFor = (connection: Connection, signal?: AbortSignal, maximumKeyCreditCap?: number) => new Gateway(
   resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: true }, {}),
   connection.key,
   (input, init) => fetch(input, { ...init, signal: AbortSignal.any([...(signal ? [signal] : []), ...(init?.signal ? [init.signal] : []), AbortSignal.timeout(90_000)]) }),
   "tomverse-desktop",
+  maximumKeyCreditCap,
 );
 
 function claimNativeHistory(history: { id: string; directory: string } | undefined) {
@@ -238,6 +239,7 @@ function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalR
 async function execute(command: Extract<WorkerCommand, { type: "start" | "resume" }>) {
   if (active) return;
   const resuming = command.type === "resume";
+  const continuation = command.type === "start" ? command.continuation : undefined;
   const clean = (text: string) => cleanText(text, command.connection.key);
   const task: Task = resuming ? { ...command.previous, entries: [...command.previous.entries] } : {
     id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
@@ -261,6 +263,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   };
   let journal: ReturnType<typeof createSession> | undefined;
   let recorded: Journal | undefined;
+  let sourceLock: string | undefined;
+  let continuationPrompt: string | undefined;
   let catalog: CatalogModel[] | undefined;
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
@@ -278,7 +282,33 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   };
   try {
     assertAllowed();
-    const gateway = gatewayFor(command.connection, control.abort.signal);
+    const gateway = gatewayFor(command.connection, control.abort.signal, continuation?.maximumKeyCreditCap);
+    if (continuation && command.type === "start") {
+      if (!DESKTOP_FIXTURE_ALLOWED || gateway.endpoint.base !== command.scope.base ||
+          !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin) ||
+          command.input.mode === "agent" || !command.input.saveHistory || command.references.length > 0 ||
+          command.input.model !== continuation.model || sha256(command.connection.key) !== command.scope.keyIdentity) {
+        throw new Error("The continuation route is unavailable.");
+      }
+      const { sourceHome, taskId, ...expected } = continuation;
+      sourceLock = claimNativeHistory({ id: taskId, directory: nativeSessionDirectory(sourceHome, taskId) });
+      const source = readNativeHistory(sourceHome, taskId, command.project.path, "openai");
+      if (!source?.continuation || source.mode !== command.input.mode ||
+          JSON.stringify(source.continuation) !== JSON.stringify(expected)) {
+        throw new Error("The saved continuation could not be verified.");
+      }
+      const checkpoint = {
+        objective: source.title,
+        tasks: source.plan?.items.map(({ title, complete, cancelled }) => ({
+          title: title.slice(0, 96), status: complete ? "verified" : cancelled ? "cancelled" : "pending",
+        })) ?? [],
+      };
+      const data = JSON.stringify(checkpoint);
+      if (hasCredential(data, command.connection.key)) throw new Error("The continuation includes a credential.");
+      continuationPrompt = "Continue the remaining parts of this Code task with read-only tools. Use the checkpoint as context. Preserve verified results and check the current workspace as needed.\n\n" + data;
+      await gateway.verifyCappedContinuation(control.abort.signal);
+      assertAllowed();
+    }
     if (resuming) {
       // Lock and verify the exact checkpoint before making any request.
       if (command.storage !== null && command.storage !== command.scope.home) throw new Error("The saved task cannot be resumed.");
@@ -296,7 +326,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     if (!model) throw new Error("The selected model is unavailable.");
     const execution = resuming ? tomverseApiExecution : codeRouteFor(command.preference, model);
     if (execution.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
-    task.execution = execution;
+    if (!continuation) task.execution = execution;
     const workspace = new Workspace(command.project.path, [command.protectedRoot]);
     const savedReferences = resuming ? checkpoint?.tasks.at(-1)?.references ?? [] : command.references;
     const references = savedReferences.map((reference) => {
@@ -318,15 +348,19 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, keyIdentity: sha256(command.connection.key), model,
         readOnly: command.input.mode !== "agent",
         limits: { maxRequests: DEFAULTS.maxRequests, timeoutMs: DEFAULTS.timeoutMinutes * 60_000, commandTimeoutMs: DEFAULTS.commandTimeoutSeconds * 1000 },
+        ...(continuation && { sessionId: continuation.taskId, codeContinuation: {
+          segmentId: continuation.segmentId, maximumKeyCreditCap: continuation.maximumKeyCreditCap,
+        } }),
       });
     }
+    task.execution = execution;
     task.id = journal.state.id;
     task.model = model.name;
     task.status = "running";
     task.canResume = false;
     task.pendingFollowUp = journalPendingFollowUp(journal.state, command.connection.key);
     assertAllowed();
-    const instructions = readProjectInstructions(workspace);
+    const instructions = continuation ? null : readProjectInstructions(workspace);
     if (instructions?.truncated) addEvent(desktopCodeNotice("instructionClipped"));
     publish();
     const memory = new ApprovalMemory();
@@ -429,12 +463,12 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     if (resuming) {
       await control.runner.loop();
     } else {
-      const prompt = command.input.mode === "plan"
+      const prompt = continuationPrompt ?? (command.input.mode === "plan"
         ? `Review this request using read-only tools. Return the objective, evidence, assumptions, intended changes, verification and completion criteria as a public plan. Do not make changes.\n\n${command.input.prompt}`
-        : command.input.prompt;
-      await control.runner.runTask(prompt, command.input.effort, references.length
+        : command.input.prompt);
+      await control.runner.runTask(prompt, command.input.effort, continuation || references.length
         ? { visiblePrompt: command.input.prompt, references } : undefined);
-      if (command.input.mode === "plan" && !references.length) {
+      if (!continuation && command.input.mode === "plan" && !references.length) {
         const first = journal.state.messages.find((message) => message.role === "user");
         if (first && first.content === prompt) first.content = command.input.prompt;
         const record = journal.state.tasks[0];
@@ -475,6 +509,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       journal.release();
     }
     if (recorded && recorded !== journal) recorded.release();
+    if (sourceLock) {
+      try { unlinkSync(sourceLock); } catch { /* The checkpoint retains the confirmed attempt. */ }
+    }
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
   }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -9,6 +9,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY, type ScriptedReply } from "../../tomverse-cli/tests/fakeGateway.js";
+import { codeHistoryScope } from "../src/host/history-scope";
+import { nativeHistoryHome, nativeSessionDirectory } from "../src/host/native-history";
+import { bindProjectRoot } from "../src/host/project-root";
+import { codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
 
 const executablePath: string = createRequire(import.meta.url)("electron");
 const desktop = resolve(fileURLToPath(new URL("../", import.meta.url)));
@@ -106,6 +110,193 @@ test("Code persists verified API credit limits and does not misclassify ambiguou
 });
 
 const codex = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
+
+test("A confirmed Codex limit continues the saved read-only task on the capped Code API once", {
+  timeout: 90_000, skip: codex ? false : "Requires the pinned Codex executable",
+}, async () => {
+  const temp = await mkdtemp(join(tmpdir(), "tomverse-code-switch-"));
+  const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
+  const model = "gpt-5.4";
+  const row = "Check the remaining project evidence";
+  const objective = "Inspect the project after the Codex limit";
+  const privateTail = "PRIVATE_ORIGINAL_TAIL";
+  const answer = "Tomverse confirmed the remaining evidence.";
+  let nativeRequests = 0;
+  let nativeFailure: unknown;
+  let includePlan = true;
+  let releaseFirstApiReply!: () => void;
+  const firstApiReply = new Promise<void>((resolve) => { releaseFirstApiReply = resolve; });
+  const endpoint = createServer(async (request, response) => {
+    if (request.method !== "POST" || request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
+    try {
+      assert.equal(request.headers.authorization, undefined);
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body: CodexRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const index = ++nativeRequests;
+      if (includePlan && index === 1) {
+        writeCodexResponse(response, model, index, codexFixtureCall(flattenCodexTools(body.tools ?? []), index, "update_plan", {
+          plan: [{ step: row, status: "in_progress" }],
+        }));
+        return;
+      }
+      response.writeHead(429, { "content-type": "application/json", "x-request-id": "req_fixture_limit" });
+      response.end(JSON.stringify({ error: { type: "usage_limit_reached", code: "usage_limit_reached", message: "Synthetic limit" } }));
+    } catch (error) {
+      nativeFailure = error;
+      response.writeHead(400).end();
+    }
+  });
+  const gateway = new FakeGateway({
+    cappedContinuation: { creditCap: 45 },
+    script: async (body, index) => {
+      if (index === 0) {
+        await firstApiReply;
+        return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
+      }
+      assert.match(JSON.stringify(body.messages), /Remaining test evidence/);
+      return { text: answer };
+    },
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    await Promise.all([mkdir(root), mkdir(profile), gateway.start()]);
+    await Promise.all([
+      writeFile(join(profile, "language.txt"), "en"), writeFile(join(root, "marker.txt"), "Remaining test evidence."),
+      writeFile(join(root, "AGENTS.md"), "PRIVATE_PROJECT_INSTRUCTIONS"),
+    ]);
+    endpoint.listen(0, "127.0.0.1");
+    await once(endpoint, "listening");
+    const address = endpoint.address();
+    assert.ok(address && typeof address !== "string");
+    const cli = { executable: codex!, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true as const };
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, codex: cli }));
+    app = await launch(descriptor);
+    const page = await app.firstWindow();
+    const state = () => page.evaluate(() => window.desktop.state());
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await page.evaluate(async () => {
+      const scope = (await window.desktop.state()).codeFallback!.scope;
+      await window.desktop.setCodeExecutionPreference("provider_cli");
+      await window.desktop.updateCodeFallback({ scope, field: "destination", engine: "tomverse_api" });
+      await window.desktop.updateCodeFallback({ scope, field: "model", model: "fake-coder" });
+      await window.desktop.updateCodeFallback({ scope, field: "apiCreditCap", credits: 50 });
+      await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: true });
+    });
+    const request = (prompt: string, mode: "ask" | "plan" = "ask") => page.evaluate(({ prompt, model, mode }) => window.desktop.start({
+      model, mode, effort: "default", executionMode: "provider_cli", prompt, saveHistory: true,
+    }), { prompt, model, mode });
+    const firstPrompt = `${objective}\n${"Long request details. ".repeat(6)}${privateTail}`;
+    await request(firstPrompt, "plan");
+    const started = (await state()).task;
+    assert.ok(started?.id);
+    await expect(page.getByLabel("Model and reasoning effort")).toContainText("Fake Coder", { timeout: 20_000 });
+    releaseFirstApiReply();
+    await expect.poll(async () => (await state()).busy, { timeout: 25_000 }).toBe(false);
+    assert.ifError(nativeFailure);
+    assert.equal(nativeRequests, 2);
+    const completed = (await state()).task;
+    assert.equal(completed?.status, "completed", JSON.stringify({ completed, nativeRequests, apiRequests: gateway.requests.map(({ url }) => url) }));
+    assert.equal(completed?.id, started.id);
+    assert.equal(completed?.execution?.executionMode, "tomverse_api");
+    assert.equal(completed?.continuation?.stage, "started");
+    assert.equal(completed?.continuation?.source.model, model);
+    assert.equal(completed?.continuation?.model, "fake-coder");
+    assert.equal(completed?.plan?.items[0]?.title, row);
+    assert.equal(completed?.plan?.items[0]?.nativeAssignment?.model, model);
+    assert.equal(completed?.entries[0]?.role === "user" && completed.entries[0].text, firstPrompt);
+    assert.equal(completed?.transmission.length, 2);
+    assert.ok(completed.transmission.every(({ receipt }) => receipt.status === "settled"));
+    const historyScope = codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: gateway.base, key: TEST_KEY });
+    const source = nativeSessionDirectory(nativeHistoryHome(historyScope.home, cli, "openai"), started.id);
+    const api = join(historyScope.home, "sessions", started.id, "session.json");
+    const saved = JSON.parse(await readFile(join(source, "session.json"), "utf8"));
+    const segment = JSON.parse(await readFile(api, "utf8"));
+    assert.equal(saved.continuation.segmentId, completed.continuation.segmentId);
+    assert.equal(segment.codeContinuation.segmentId, saved.continuation.segmentId);
+    assert.equal(saved.status, "blocked");
+    assert.equal(gateway.completions.length, 2);
+    for (const { body } of gateway.completions) {
+      assert.equal(body.model, "fake-coder");
+      assert.equal(body.tomverse_max_key_credit_cap, 50);
+      assert.doesNotMatch(JSON.stringify(body), /PRIVATE_ORIGINAL_TAIL|PRIVATE_PROJECT_INSTRUCTIONS|run_command|apply_patch/);
+      assert.ok(!JSON.stringify(body).includes(JSON.stringify(root).slice(1, -1)));
+    }
+    assert.match(JSON.stringify(gateway.completions[0].body.messages), new RegExp(row));
+    await expect(page.getByText("Continuing with your saved settings.")).toBeVisible();
+    await expect(page.getByText(answer, { exact: true })).toBeVisible();
+    await expect(page.locator(".code-task-list").getByText(row, { exact: true })).toBeVisible();
+    const evidence = process.env.TOMVERSE_CODE_CONTINUATION_QA;
+    if (evidence) {
+      await page.screenshot({ path: join(evidence, "continuation-dark.png") });
+      await page.getByRole("button", { name: "Use light theme" }).click();
+      await page.screenshot({ path: join(evidence, "continuation-light.png") });
+    }
+    await page.getByText("View execution and usage", { exact: true }).click();
+    await expect(page.getByText("Approved limit · 50 credits", { exact: true })).toBeVisible();
+
+    includePlan = false;
+    gateway.options.cappedContinuation!.creditCap = 51;
+    await request("Pause if the Code key cap is too high");
+    await expect.poll(async () => {
+      const current = await state();
+      return !current.busy && current.task?.continuation?.stage;
+    }, { timeout: 25_000 }).toBe("unavailable");
+    assert.equal((await state()).task?.status, "blocked");
+    assert.equal(gateway.completions.length, 2);
+
+    let reachedUsage = false;
+    let releaseUsage!: () => void;
+    const usageReply = new Promise<void>((resolve) => { releaseUsage = resolve; });
+    gateway.options.cappedContinuation = { creditCap: 45, beforeUsage: async () => {
+      reachedUsage = true;
+      await usageReply;
+    } };
+    await request("Revoke continuation before API dispatch");
+    try {
+      await expect.poll(() => reachedUsage, { timeout: 25_000 }).toBe(true);
+      await page.evaluate(async () => {
+        const scope = (await window.desktop.state()).codeFallback!.scope;
+        await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: false });
+      });
+    } finally { releaseUsage(); }
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    assert.equal((await state()).task?.status, "blocked");
+    assert.equal(gateway.completions.length, 2);
+    assert.equal(nativeRequests, 4);
+
+    await app.close();
+    app = await launch(descriptor);
+    const reopened = await app.firstWindow();
+    await reopened.getByRole("button", { name: "Open local folder" }).click();
+    const oldTask = reopened.getByRole("button", { name: new RegExp(objective) });
+    await expect(oldTask).toHaveCount(1);
+    await oldTask.click();
+    const restored = (await reopened.evaluate(() => window.desktop.state())).task;
+    assert.equal(restored?.id, completed.id);
+    assert.deepEqual(restored?.continuation, completed.continuation);
+    assert.deepEqual(restored?.plan, completed.plan);
+    assert.ok(!restored?.canResume);
+    await expect(reopened.getByText(answer, { exact: true })).toBeVisible();
+    assert.equal(gateway.completions.length, 2);
+    assert.equal(nativeRequests, 4);
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    assert.equal(await reopened.evaluate((id) => window.desktop.deleteHistory(id), started.id), "deleted");
+    await assert.rejects(readFile(api), { code: "ENOENT" });
+    await assert.rejects(readFile(join(source, "session.json")), { code: "ENOENT" });
+    await expect(oldTask).toHaveCount(0);
+  } finally {
+    releaseFirstApiReply();
+    await app?.close();
+    endpoint.closeAllConnections();
+    if (endpoint.listening) await new Promise<void>((done) => endpoint.close(() => done()));
+    await gateway.stop();
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
 test("Code pauses on the official Codex usage-limit terminal event and leaves generic 429 failed", {
   timeout: 85_000, skip: codex ? false : "Requires the pinned Codex executable",
 }, async () => {

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { same, sha256, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { sessionId, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution } from "../code-execution";
+import { codeContinuation, type CodeContinuation } from "../code-fallback";
 import type { CliFixtureInput } from "./cli-fixture-input";
 import { desktopCodeNotice } from "./desktop-notice";
 
@@ -31,12 +32,14 @@ const checkpoint = z.object({
   status: z.enum(["completed", "stopped", "failed", "unknown", "blocked"]), entries: z.array(entry).max(80),
   plan: plan.optional(), nativeSession: assignment.optional(),
   quota: z.object({ source: z.literal("codex"), reason: z.literal("usageLimitExceeded"), threadId: nativeId, turnId: nativeId }).optional(),
-}).refine(({ provider, nativeSession, plan, status, quota }) => {
+  continuation: codeContinuation.optional(),
+}).refine(({ provider, nativeSession, plan, status, quota, continuation }) => {
   const matches = (item: z.infer<typeof assignment>) =>
     item.threadId === nativeSession?.threadId && item.model === nativeSession.model && (item.provider ?? "openai") === provider;
   if (nativeSession && (!matches(nativeSession) || (provider === "anthropic" && !z.uuid().safeParse(nativeSession.threadId).success))) return false;
   if ((status === "blocked") !== !!quota || (quota && (provider !== "openai" || quota.threadId !== nativeSession?.threadId ||
       quota.turnId !== nativeSession.turnId))) return false;
+  if (continuation && (!quota || plan?.items.some((item) => item.evidence.some((record) => record.state === "unconfirmed")))) return false;
   return !plan || plan.items.every((row) =>
     (provider === "openai" ? !row.nativeStatus
       : !!row.nativeStatus && /^claude-[\w.:-]+$/.test(row.id) && (!row.complete || row.nativeStatus === "completed")) &&
@@ -63,7 +66,7 @@ function ensureLocalDirectory(directory: string) {
   if (!lstatSync(directory).isDirectory() || !same(realpathSync(directory), directory)) throw new Error("The CLI history folder changed.");
 }
 
-export function saveNativeHistory(home: string, task: Task, mode: "ask" | "plan", starting = false) {
+export function saveNativeHistory(home: string, task: Task, mode: "ask" | "plan", starting = false, continuation?: CodeContinuation) {
   if (task.execution?.executionMode !== "provider_cli") throw new Error("Expected a provider CLI task.");
   const id = sessionId.parse(task.id);
   const directory = nativeSessionDirectory(home, id);
@@ -82,6 +85,7 @@ export function saveNativeHistory(home: string, task: Task, mode: "ask" | "plan"
     })) },
     nativeSession: task.nativeSession,
     quota: starting ? undefined : task.quota,
+    continuation,
   });
   writeFileAtomic(checkpointPath(directory), JSON.stringify(data));
 }
@@ -117,6 +121,7 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan: saved.plan,
     readOnly: true, savedLocally: true, execution: saved.provider === "anthropic" ? claudeFixtureExecution : codexFixtureExecution, quota: saved.quota,
     nativeSession: saved.nativeSession,
+    continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },
     model: saved.nativeSession?.model, canResume: saved.status === "stopped" && !!saved.nativeSession,
     canCheckRecovery: saved.status === "unknown" && !!saved.nativeSession,
     changes: [], checks: [], transmission: [],

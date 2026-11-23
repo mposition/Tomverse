@@ -242,11 +242,12 @@ export class Runner {
     private systemPrompt() {
         const { workspace, instructions } = this.options;
         const readOnly = this.journal.state.readOnly;
+        const continued = Boolean(this.journal.state.codeContinuation);
         const plan = this.journal.state.tasks.at(-1)?.plan;
         const shellNote = process.platform === "win32" ? "Windows; run_command `command` runs in Windows PowerShell" : `${process.platform}; run_command \`command\` runs in the user's shell`;
         return [
             `You are ${this.options.productName ?? "Tomverse CLI"}, a coding agent working in the user's folder through tools.`,
-            `Workspace root: ${workspace.root} (${shellNote}).`,
+            continued ? "Use project-relative file paths." : `Workspace root: ${workspace.root} (${shellNote}).`,
             readOnly
                 ? "This session is read-only: you can list, search and read files, but you cannot change files or run commands. Explain what you would change."
                 : "Change files only with apply_patch and run programs only with run_command. The user approves each patch and each command; if one is denied, do not ask for the same thing again -- explain or ask instead.",

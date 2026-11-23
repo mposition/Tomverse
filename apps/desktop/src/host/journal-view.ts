@@ -30,7 +30,7 @@ export function journalEntries(state: SessionState, key?: string): Entry[] {
   const entries = [...earlier, ...state.messages.slice(start).flatMap((message, index): Entry[] => {
     if (compacted && start + index === 0) return [];
     if (message.role !== "user" && message.role !== "assistant") return [];
-    const text = message.role === "user" && start + index === 0 && original?.references?.length
+    const text = message.role === "user" && start + index === 0 && original && (original.references?.length || state.codeContinuation)
       ? original.prompt : typeof message.content === "string"
       ? message.content
       : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
@@ -102,7 +102,7 @@ export function journalQuota(state: SessionState): CodeQuotaEvidence | undefined
 
 export function canResumeJournal(state: SessionState): boolean {
   const task = state.tasks.at(-1);
-  return !state.readOnly && task?.status === "cancelled" && journalStatus(state) === "stopped" &&
+  return !state.codeContinuation && !state.readOnly && task?.status === "cancelled" && journalStatus(state) === "stopped" &&
     task.requests < task.allowance && task.activeMs < task.timeAllowanceMs &&
     !state.pendingApprovals.length && state.pendingResendOf === undefined && state.generations.every((record) => record.closed) &&
     // An approval recorded before Stop may never have reached its tool. Do not carry it into a new run.

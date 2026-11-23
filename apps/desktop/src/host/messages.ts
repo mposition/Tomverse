@@ -3,6 +3,7 @@ import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
 import type { CodeExecutionMode } from "../code-execution";
+import type { CodeContinuation } from "../code-fallback";
 import type { CliFixtureInput } from "./cli-fixture-input";
 
 export type Connection = { endpoint: string; key: string };
@@ -13,7 +14,8 @@ type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixt
 export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
   | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
-    references: WorkspaceReference[]; preference: CodeExecutionMode }
+    references: WorkspaceReference[]; preference: CodeExecutionMode;
+    continuation?: CodeContinuation & { taskId: string; sourceHome: string } }
   | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string })
   | (NativeFixtureTask & { type: "start-claude-fixture" })
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task })

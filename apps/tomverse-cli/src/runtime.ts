@@ -34,6 +34,8 @@ export const createSession = (
         model: CatalogModel;
         readOnly: boolean;
         limits: SessionState["limits"];
+        sessionId?: string;
+        codeContinuation?: SessionState["codeContinuation"];
     },
     io?: JournalIo,
 ) =>
@@ -45,6 +47,7 @@ export const createSession = (
             endpointBase: options.endpoint.base,
             keyPrefix: options.keyPrefix,
             ...(options.keyIdentity ? { keyIdentity: options.keyIdentity } : {}),
+            ...(options.codeContinuation ? { codeContinuation: options.codeContinuation } : {}),
             readOnly: options.readOnly,
             model: {
                 requested: options.model.id,
@@ -56,6 +59,7 @@ export const createSession = (
             limits: options.limits,
         },
         io,
+        options.sessionId,
     );
 export const validateSession = (journal: Journal, endpoint: Endpoint, keyPrefix: string, catalog?: CatalogModel[]) => {
     const state = journal.state;

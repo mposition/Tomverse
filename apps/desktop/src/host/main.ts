@@ -13,7 +13,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
-import { codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
+import { codeFallbackModelAvailable, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
   type CodeFallbackSettings, type CodeFallbackUpdate } from "../code-fallback";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath, releaseArchiveName } from "./provider-cli-path";
@@ -153,7 +153,9 @@ let historyCursor: string | null = null;
 const historyStorage = new Map<string, string>();
 let pendingNativeHistory: {
   home: string; mode: "ask" | "plan"; previousTurn?: string; checkpointedTurn?: string; checkpointedPlan?: string;
+  approval?: NonNullable<Snapshot["codeFallback"]>;
 } | undefined;
+let activeContinuation: Task | undefined;
 let loginAttempt: AbortController | null = null;
 let browserSession: StoredDesktopSession | null = null;
 let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
@@ -242,7 +244,10 @@ function saveCodeFallback(change: CodeFallbackUpdate) {
   const current = state.codeFallback;
   if (!current || current.scope !== change.scope || closing || suspended) throw new Error("The Code settings account changed.");
   const next = updateCodeFallbackSettings(current.settings, change, state.codeExecutionPreference, state.models, state.codeFallbackCliModels);
-  if (next !== current.settings) writeCodeFallbackSettings(current.scope, next);
+  if (next !== current.settings) {
+    writeCodeFallbackSettings(current.scope, next);
+    if (activeContinuation) stop();
+  }
   broadcast();
 }
 
@@ -330,6 +335,7 @@ function setCodeExecutionPreference(mode: CodeExecutionMode) {
   if (current?.settings.automaticFrom) writeCodeFallbackSettings(current.scope, { ...current.settings, automaticFrom: null });
   writeFileAtomic(codeExecutionPreferencePath(), mode);
   state.codeExecutionPreference = mode;
+  if (activeContinuation) stop();
   broadcast();
 }
 
@@ -649,7 +655,10 @@ function startNativeTask(fixture: NonNullable<typeof cliRunFixture>, project: Pr
   };
   const history = home && id ? { id, directory: nativeSessionDirectory(home, id), previous } : undefined;
   if (home) saveNativeHistory(home, { ...task, nativeSession: undefined }, mode, true);
-  pendingNativeHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId } : undefined;
+  refreshCodeFallbackSettings();
+  const approval = nativeFixtureExecution.provider === "openai" && state.codeFallback?.settings.automaticFrom === "provider_cli"
+    ? state.codeFallback : undefined;
+  pendingNativeHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId, approval } : undefined;
   const command = { runId: randomUUID(), project, fixture, prompt, mode, history };
   startCliFixtureTask(task, nativeFixtureExecution.provider === "anthropic"
     ? { ...command, type: "start-claude-fixture" }
@@ -751,7 +760,10 @@ function onWorkerMessage(event: WorkerEvent) {
           event.task.nativeSession = undefined;
           event.task.canCheckRecovery = false;
         }
-        try { saveNativeHistory(pendingNativeHistory.home, event.task, pendingNativeHistory.mode); }
+        try {
+          saveNativeHistory(pendingNativeHistory.home, event.task, pendingNativeHistory.mode);
+          if (startCappedContinuation(pendingNativeHistory, event.task)) return;
+        }
         catch {
           event.task.canResume = false;
           event.task.canCheckRecovery = false;
@@ -759,6 +771,8 @@ function onWorkerMessage(event: WorkerEvent) {
         }
       }
       pendingNativeHistory = undefined;
+      if (activeContinuation && !discarded) event.task = continuationView(activeContinuation, event.task);
+      activeContinuation = undefined;
       state.task = discarded ? null : event.task;
       state.busy = false;
       runId = null;
@@ -770,11 +784,70 @@ function onWorkerMessage(event: WorkerEvent) {
       if (discarded && browserSession && !linkedCode && !fixture) void restoreCodeKey(browserSession);
       if (closing) app.quit();
     } else {
-      state.task = state.task?.status === "stopping" ? { ...event.task, status: "stopping", streamingAnswer: undefined } : event.task;
+      const task = activeContinuation ? continuationView(activeContinuation, event.task) : event.task;
+      state.task = state.task?.status === "stopping" ? { ...task, status: "stopping", streamingAnswer: undefined } : task;
       if (DESKTOP_FIXTURE_ALLOWED) checkpointNativeTurn(state.task);
     }
   }
   broadcast();
+}
+
+function startCappedContinuation(record: NonNullable<typeof pendingNativeHistory>, task: Task) {
+  const { approval } = record;
+  const project = projectRoot;
+  const connection = codeConnection();
+  const scope = currentHistoryScope();
+  const settings = approval?.settings;
+  const destination = settings?.destination;
+  if (!approval || approval !== state.codeFallback || approval.scope !== codeFallbackScope() || !worker ||
+      !connection || connection !== fixture || !project || !scope || currentNativeHistoryHome(scope) !== record.home ||
+      state.task?.status === "stopping" || state.codeExecutionPreference !== "provider_cli" || suspended || closing ||
+      signingOut || invalidatingSession || choosing || state.update.stage === "installing" ||
+      !task.id || task.root !== project.path || !task.readOnly || !task.savedLocally || task.status !== "blocked" ||
+      task.quota?.source !== "codex" || !task.nativeSession || task.changes.length || task.pendingFollowUp ||
+      task.plan?.items.some((row) => row.evidence.some((item) => item.state === "running" || item.state === "unconfirmed")) ||
+      destination?.executionMode !== "tomverse_api" || !destination.model || !settings?.apiCreditCap ||
+      !codeFallbackModelAvailable(destination, state.models, state.codeFallbackCliModels)) return false;
+  assertProjectRoot(project);
+  const segmentId = randomUUID();
+  const continuation = codeContinuation.parse({ segmentId, model: destination.model,
+    maximumKeyCreditCap: settings.apiCreditCap, transfer: settings.transfer });
+  saveNativeHistory(record.home, task, record.mode, false, continuation);
+  const saved = readNativeHistory(record.home, task.id, project.path, "openai");
+  if (saved?.continuation?.segmentId !== segmentId) return false;
+  const view = { ...continuation, source: task.nativeSession, stage: "checking" as const };
+  const source: Task = { ...restoredNativeTask(saved), continuation: view };
+  try {
+    send({ type: "start", runId: segmentId, project, scope, protectedRoot: app.getPath("userData"), connection,
+      input: { prompt: task.title, model: continuation.model, mode: record.mode, effort: task.effort ?? "default", saveHistory: true },
+      references: [], preference: "tomverse_api", continuation: { ...continuation, taskId: task.id, sourceHome: record.home } });
+  } catch {
+    task.continuation = { ...view, stage: "unavailable" };
+    return false;
+  }
+  pendingNativeHistory = undefined;
+  activeContinuation = source;
+  runId = segmentId;
+  pending = null;
+  dismissApproval();
+  state.task = { ...source, status: "starting" };
+  broadcast();
+  return true;
+}
+
+function continuationView(source: Task, api: Task): Task {
+  const continuation = source.continuation;
+  if (!continuation) return api;
+  if (api.execution?.executionMode !== "tomverse_api") {
+    return { ...source, continuation: { ...continuation, stage: "unavailable" } };
+  }
+  const plan = source.plan && api.plan ? {
+    activeId: api.plan.activeId ? `api:${api.plan.activeId}` : null,
+    items: [...source.plan.items, ...api.plan.items.map((row) => ({ ...row, id: `api:${row.id}` }))],
+  } : api.plan ?? source.plan;
+  const apiEntries = api.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !source.plan));
+  const entries = [...source.entries, ...apiEntries];
+  return { ...api, title: source.title, entries, plan, continuation: { ...continuation, stage: "started" } };
 }
 
 function checkpointNativeTurn(task: Task, force = false) {
@@ -813,10 +886,12 @@ function bootWorker() {
       state.task.status = "unknown";
       state.task.streamingAnswer = undefined;
       state.task.pendingFollowUp = undefined;
+      if (state.task.continuation?.stage === "checking") state.task.continuation.stage = "unavailable";
       state.task.entries.push(desktopCodeNotice("processExited"));
       if (DESKTOP_FIXTURE_ALLOWED) checkpointNativeTurn(state.task, true);
     }
     pendingNativeHistory = undefined;
+    activeContinuation = undefined;
     runId = null;
     discardedRunId = null;
     state.busy = false;
@@ -947,6 +1022,12 @@ function nativeHistoryRecord(id: string) {
   return saved && { storage, scope, project, sessionId: id, saved };
 }
 
+function continuationSource(id: string, scope: NonNullable<ReturnType<typeof currentHistoryScope>>) {
+  const storage = currentNativeHistoryHome(scope);
+  const saved = storage && readNativeHistory(storage, id, scope.root, "openai");
+  return storage && saved && saved.continuation ? { storage, saved } : null;
+}
+
 function selectedRecord() {
   const task = state.task;
   if (task?.savedLocally !== false) return historyRecord(task?.id);
@@ -1006,6 +1087,14 @@ function loadHistory(id: string) {
     canResume: record.storage === record.scope.home && canResumeJournal(saved),
     pendingFollowUp: journalPendingFollowUp(saved, key),
   };
+  if (DESKTOP_FIXTURE_ALLOWED && saved.codeContinuation) {
+    const source = continuationSource(id, record.scope)?.saved;
+    if (source?.continuation?.segmentId === saved.codeContinuation.segmentId &&
+        source.continuation.maximumKeyCreditCap === saved.codeContinuation.maximumKeyCreditCap &&
+        source.continuation.model === saved.model.requested) {
+      state.task = continuationView(restoredNativeTask(source), state.task);
+    }
+  }
   broadcast();
 }
 
@@ -1157,6 +1246,8 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
   if (!record || !owner || !runtime || task?.id !== taskId || task.savedLocally === false ||
       state.busy || pendingMutation || recoveryCheckPending() || confirmingMutation || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
   const { project, scope, storage } = record;
+  const source = DESKTOP_FIXTURE_ALLOWED && !native ? continuationSource(taskId, scope) : null;
+  const sourceIdentity = source && pathIdentity(nativeSessionDirectory(source.storage, taskId), "directory");
   confirmingMutation = true;
   try {
     const directoryIdentity = pathIdentity(join(storage, "sessions", taskId), "directory");
@@ -1192,6 +1283,13 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
       }
     }
     if (historyRecord(taskId)?.storage !== storage) return "unavailable";
+    if (DESKTOP_FIXTURE_ALLOWED && source) {
+      if (!sourceIdentity || currentNativeHistoryHome(scope) !== source.storage ||
+          pathIdentity(join(storage, "sessions", taskId), "directory") !== directoryIdentity) return "unavailable";
+      assertProjectRoot(project);
+      deleteSession(source.storage, taskId, (directory) => pathIdentity(directory, "directory") === sourceIdentity &&
+        readNativeHistory(source.storage, taskId, project.path, "openai")?.continuation?.segmentId === source.saved.continuation?.segmentId);
+    }
     return await runRecordedMutation(runtime, {
       type: "delete-history", requestId: randomUUID(), ...record, directoryIdentity, protectedRoot: app.getPath("userData"),
     }, (event) => {
