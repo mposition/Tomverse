@@ -19,7 +19,7 @@ import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, code
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath, releaseArchiveName, supportsCliPath } from "./provider-cli-path";
 import { probeIsolatedClaudeAccount } from "./claude-account";
-import { probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
+import { probeIsolatedAcpAccount, probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
 import {
   chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, desktopTextProduct, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
@@ -463,9 +463,12 @@ async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "pro
 
 async function checkCliAccount(provider: CliProvider) {
   if (!supportsIsolatedCliAccount(provider)) return unknownCliAccount;
-  return checkVerifiedCli(provider, "account", () => unknownCliAccount, (file, signal, version) => provider === "openai"
-    ? probeIsolatedCodexAccount(file, { client: app.getVersion(), executable: version }, signal)
-    : probeIsolatedClaudeAccount(file, signal, version));
+  return checkVerifiedCli(provider, "account", () => unknownCliAccount, (file, signal, version) => {
+    const versions = { client: app.getVersion(), executable: version };
+    if (provider === "openai") return probeIsolatedCodexAccount(file, versions, signal);
+    if (provider === "anthropic") return probeIsolatedClaudeAccount(file, signal, version);
+    return probeIsolatedAcpAccount(provider, file, versions, signal);
+  });
 }
 
 async function checkCliProtocol(provider: CliProvider): Promise<CliProtocolCheck> {

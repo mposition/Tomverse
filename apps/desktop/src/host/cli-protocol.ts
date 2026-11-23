@@ -8,14 +8,18 @@ import { isAbsolute, join, normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
-import { unknownCliAccount, type CliAccount, type CliProtocolCheck, type CliProtocolModel, type CliProtocolProvider } from "../code-execution";
+import { unknownCliAccount, type CliAccount, type CliProtocolCheck, type CliProtocolModel, type CliProtocolProvider,
+  type IsolatedAcpAccountProvider } from "../code-execution";
 import { releaseArchiveName, stageCliArchive, stageCliExecutable } from "./provider-cli-path";
 import { stageMiniMaxRuntime } from "./minimax-runtime";
 import { stageZCodeRuntime } from "./zcode-runtime";
 
 const maxOutputBytes = 256 * 1024;
 export type Frame = Record<string, unknown>;
-type ProtocolIo = { send: (frame: Frame) => void; read: (match: (frame: Frame) => boolean) => Promise<Frame> };
+type ProtocolIo = {
+  send: (frame: Frame) => void;
+  read: (match: (frame: Frame) => boolean, acceptError?: boolean) => Promise<Frame>;
+};
 type VerifiedProtocol = Extract<CliProtocolCheck, { status: "verified" }>;
 type Versions = { client: string; executable: string };
 type AcpProvider = Exclude<CliProtocolProvider, "openai" | "anthropic" | "zhipu">;
@@ -41,6 +45,8 @@ const acpInit = z.object({ jsonrpc: z.literal("2.0"), result: z.object({
   authMethods: z.array(z.object({ id })).max(32).optional(),
   agentCapabilities: z.object({ loadSession: z.boolean().optional() }).optional(),
 }) });
+const acpAuthenticationRequired = z.object({ jsonrpc: z.literal("2.0"), result: z.never().optional(),
+  error: z.object({ code: z.literal(-32000) }) });
 const grokMcpUpdate = z.object({
   jsonrpc: z.literal("2.0"), method: z.literal("_x.ai/mcp/servers_updated"),
   params: z.object({ mcpServers: z.tuple([]) }),
@@ -166,6 +172,18 @@ async function inspectAcp(io: ProtocolIo, provider: AcpProvider, versions: Versi
   return { status: "verified", protocol: "acp", protocolVersion, models: null };
 }
 
+async function inspectIsolatedAcpAccount(io: ProtocolIo, provider: IsolatedAcpAccountProvider,
+    profile: string, versions: Versions): Promise<CliAccount> {
+  const { authMethods } = await initializeAcp(io, provider, versions);
+  if (!authMethods?.length) return unknownCliAccount;
+  const id = randomUUID();
+  io.send({ jsonrpc: "2.0", id, method: "session/new", params: { cwd: profile, mcpServers: [] } });
+  const response = await io.read((message) => message.id === id, true);
+  return acpAuthenticationRequired.safeParse(response).success
+    ? { status: "signInRequired", billingSource: "unknown" }
+    : unknownCliAccount;
+}
+
 async function inspectZCode(io: ProtocolIo): Promise<VerifiedProtocol> {
   const requestId = randomUUID();
   io.send({ method: "session/list", id: requestId, params: { limit: 1 } });
@@ -211,7 +229,7 @@ async function observeCliProcess<T>(child: ChildProcessByStdio<Writable, Readabl
   const incoming = readCliFrames(child.stdout);
   const io: ProtocolIo = {
     send: (frame) => { child.stdin.write(`${JSON.stringify(frame)}\n`); },
-    async read(match) {
+    async read(match, acceptError = false) {
       while (true) {
         const next = await incoming.next();
         if (next.done) throw new Error("The CLI closed before completing its handshake.");
@@ -220,7 +238,7 @@ async function observeCliProcess<T>(child: ChildProcessByStdio<Writable, Readabl
           throw new Error("The CLI requested an action during its connection check.");
         }
         if (match(message)) {
-          if (Object.hasOwn(message, "error")) throw new Error("The CLI reported a protocol error.");
+          if (!acceptError && Object.hasOwn(message, "error")) throw new Error("The CLI reported a protocol error.");
           return message;
         }
         if (Object.hasOwn(message, "id") || message.type === "control_response") throw new Error("The CLI returned an unexpected response.");
@@ -377,6 +395,14 @@ export function probeIsolatedCliProtocol(provider: CliProtocolProvider, file: st
 export function probeIsolatedCodexAccount(file: string, versions: Versions, cancel: AbortSignal): Promise<CliAccount> {
   return runIsolatedProbe<CliAccount>("openai", file, versions.executable, cancel,
     (child, profile, signal) => observeCliProcess(child, "openai", signal, (io) => inspectIsolatedCodexAccount(io, profile, versions.client)),
+    () => unknownCliAccount, true);
+}
+
+export function probeIsolatedAcpAccount(provider: IsolatedAcpAccountProvider, file: string, versions: Versions,
+    cancel: AbortSignal): Promise<CliAccount> {
+  return runIsolatedProbe<CliAccount>(provider, file, versions.executable, cancel,
+    (child, profile, signal) => observeCliProcess(child, provider, signal,
+      (io) => inspectIsolatedAcpAccount(io, provider, profile, versions)),
     () => unknownCliAccount, true);
 }
 

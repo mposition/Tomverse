@@ -185,7 +185,7 @@ test("Official CLI paths, sign-in guides and isolated account checks stay tied t
       assert.deepEqual(await stored(), expected);
       const account = page.locator(".provider-cli-account");
       const checkSignIn = page.getByRole("button", { name: "Check isolated sign-in", exact: true });
-      if (fixtureAccountChecks && (entry.id === "openai" || entry.id === "anthropic")) {
+      if (fixtureAccountChecks && ["openai", "anthropic", "qwen", "moonshot", "mistral"].includes(entry.id)) {
         await checkSignIn.click();
         await expect(account.getByText("Sign-in required", { exact: true })).toBeVisible({ timeout: 45_000 });
         if (entry.id === "openai") await expect(account.getByText("Commercial integration approval required")).toBeVisible();
