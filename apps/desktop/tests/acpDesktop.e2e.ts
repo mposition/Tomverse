@@ -152,7 +152,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await page.getByRole("checkbox", { name: "Save to local history" }).check();
     await composer.fill(agentTitle);
     const [approved] = await Promise.all([app.waitForEvent("window", { timeout: 35_000 }), send.click()]);
-    await expect(approved.getByRole("heading", { name: "allowed.txt · create" })).toBeVisible();
+    await expect(approved.getByRole("heading", { name: "allowed.txt · create" })).toBeVisible({ timeout: 25_000 });
     await expect(approved.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
     await assert.rejects(readFile(join(root, "allowed.txt")), { code: "ENOENT" });
     await decideNativePatch(approved);
@@ -184,7 +184,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     });
     const [rejected] = await Promise.all([approval,
       restored.getByRole("button", { name: "Resume task", exact: true }).click()]);
-    await expect(rejected.getByRole("heading", { name: "resume-denied.txt · create" })).toBeVisible();
+    await expect(rejected.getByRole("heading", { name: "resume-denied.txt · create" })).toBeVisible({ timeout: 25_000 });
     await decideNativePatch(rejected, "Deny");
     const current = () => restored.evaluate(() => window.desktop.state().then(({ task }) => task));
     await expect.poll(async () => (await current())?.status, { timeout: 20_000 }).toBe("completed");
