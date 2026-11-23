@@ -251,7 +251,7 @@ export async function unpackCliArchive(provider: CliProtocolProvider, file: stri
   const systemRoot = process.env.SystemRoot ?? "";
   if (windows && !isAbsolute(systemRoot)) throw new Error("Windows system tools are unavailable.");
   const tar = windows ? join(systemRoot, "System32", "tar.exe") : "/usr/bin/tar";
-  const wheelOnLinux = !windows && archiveName.endsWith(".whl");
+  const wheelOnLinux = process.platform === "linux" && archiveName.endsWith(".whl");
   const env = isolatedCliEnvironment(commandEnv(), profile);
   const distribution = join(profile, "distribution");
   await mkdir(distribution, { mode: 0o700 });
@@ -326,9 +326,15 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
     }
     case "deepseek": {
       const distribution = await unpackCliArchive(provider, file, profile, version, signal);
-      const filename = process.platform === "win32" ? "deepseek-harness-sdk-runtime-win-x64.exe" : "deepseek-harness-sdk-runtime-linux-x64";
+      const mac = process.platform === "darwin";
+      const target = mac ? `macos-${process.arch}` : process.platform === "linux" ? "linux-x64" : "win-x64.exe";
+      const filename = `deepseek-harness-sdk-runtime-${target}`;
       const executable = join(distribution, "deepseek_harness_runtime", "runtime", filename);
-      if (process.platform !== "win32") await Promise.all([chmod(executable, 0o700), chmod(`${executable}-rg`, 0o700)]);
+      if (process.platform !== "win32") {
+        const executables = [executable, `${executable}-rg`];
+        if (mac) executables.push(`${executable}-spawn-helper`);
+        await Promise.all(executables.map((path) => chmod(path, 0o700)));
+      }
       return { executable, args: ["--profile", "acp"], env: { ...env,
         DSH_HOME: profile, DSH_TELEMETRY_DISABLED: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
       } };

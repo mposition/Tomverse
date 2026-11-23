@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import { cliUsesInstallationFolder, cliUsesReleaseArchive, type CliProvider } from "../src/code-execution";
 import { cancelWindowsDialog } from "./windows-accessibility";
 
 const executablePath: string = createRequire(import.meta.url)("electron");
@@ -39,7 +40,8 @@ test("Development CLIs check typed and selected paths and persist the requested 
     await expect(page.locator(".provider-cli-list li")).toHaveCount(10);
     await expect(page.getByText("DeepSeek Harness · Preview")).toBeVisible();
     await expect(page.getByText("Cursor")).toHaveCount(0);
-    const supportedCount = process.arch !== "x64" ? 0 : process.platform === "win32" ? 10 : process.platform === "linux" ? 7 : 0;
+    const supportedCount = process.platform === "darwin" && (process.arch === "arm64" || process.arch === "x64") ? 8
+      : process.arch !== "x64" ? 0 : process.platform === "win32" ? 10 : process.platform === "linux" ? 7 : 0;
     await expect(page.getByText("Unsupported on this platform", { exact: true })).toHaveCount(10 - supportedCount);
     if (!supportedCount) {
       await expect(page.getByRole("button", { name: "Codex · Set path" })).toBeDisabled();
@@ -117,6 +119,87 @@ test("Development CLIs check typed and selected paths and persist the requested 
     await expect(restored.getByLabel("Executable file location")).toHaveValue("");
     assert.deepEqual(await stored(), { anthropic: claude });
     assert.ok((await stat(second)).isFile());
+  } finally {
+    await app?.close();
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+const pathMatrix = process.env.TOMVERSE_DESKTOP_CLI_PATH_CASES;
+
+test("Official CLI paths can be replaced and disconnected independently", {
+  timeout: 240_000, skip: pathMatrix ? false : "Requires local official CLI release paths",
+}, async () => {
+  assert.ok(pathMatrix);
+  const cases = JSON.parse(await readFile(pathMatrix, "utf8")) as Array<{
+    id: CliProvider; name: string; path: string; pathLabel: string; version: string; verifiedLabel: string;
+  }>;
+  assert.ok(cases.length && new Set(cases.map(({ id }) => id)).size === cases.length);
+  const tmp = await mkdtemp(join(tmpdir(), "tomverse-cli-path-matrix-"));
+  const profile = join(tmp, "profile");
+  const launch = () => electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 30_000 });
+  const stored = async () => JSON.parse(await readFile(join(profile, "provider-cli-paths.json"), "utf8"));
+  const expected: Partial<Record<CliProvider, string>> = {};
+  let app: ElectronApplication | undefined;
+  try {
+    await mkdir(profile);
+    await writeFile(join(profile, "language.txt"), "en");
+    app = await launch();
+    const page = await app.firstWindow();
+    await openClis(page);
+    for (const entry of cases) {
+      const directory = cliUsesInstallationFolder(entry.id);
+      const archive = cliUsesReleaseArchive(entry.id);
+      const alternate = join(tmp, "경로 with spaces", entry.id, basename(entry.path));
+      await mkdir(join(tmp, "경로 with spaces", entry.id), { recursive: true });
+      if (directory) await symlink(entry.path, alternate, process.platform === "win32" ? "junction" : "dir");
+      else await link(entry.path, alternate);
+      await page.getByRole("button", { name: `${entry.name} · Set path`, exact: true }).click();
+      const input = page.getByLabel(entry.pathLabel, { exact: true });
+      const save = page.getByRole("button", { name: "Check and save", exact: true });
+      const verified = page.getByRole("status").filter({ hasText: `${entry.verifiedLabel} · ${entry.version}` });
+      await input.fill(alternate);
+      await save.click();
+      await expect(verified).toBeVisible({ timeout: 30_000 });
+      expected[entry.id] = alternate;
+      assert.deepEqual(await stored(), expected);
+      const options = { selected: entry.path, title: entry.pathLabel, kind: directory ? "openDirectory" as const : "openFile" as const,
+        extension: archive ? extname(entry.path).slice(1) : undefined };
+      await app.evaluate(({ dialog }, { selected, title, kind, extension }) => {
+        dialog.showOpenDialog = async (first: Electron.BaseWindow | Electron.OpenDialogOptions, second?: Electron.OpenDialogOptions) => {
+          const actual = second ?? first as Electron.OpenDialogOptions;
+          return {
+            canceled: actual.title !== title || !actual.properties?.includes(kind) ||
+              Boolean(extension && actual.filters?.[0]?.extensions[0] !== extension),
+            filePaths: [selected], bookmarks: [],
+          };
+        };
+      }, options);
+      await page.getByRole("button", { name: "Browse", exact: true }).click();
+      await expect(input).toHaveValue(entry.path);
+      assert.deepEqual(await stored(), expected);
+      await save.click();
+      await expect(verified).toBeVisible({ timeout: 30_000 });
+      expected[entry.id] = entry.path;
+      assert.deepEqual(await stored(), expected);
+      await page.getByRole("button", { name: "Development CLIs", exact: true }).last().click();
+    }
+    await app.close();
+    app = await launch();
+    const restored = await app.firstWindow();
+    await openClis(restored);
+    await expect(restored.getByText("Check required", { exact: true })).toHaveCount(cases.length);
+    for (const entry of cases) {
+      await restored.getByRole("button", { name: `${entry.name} · Change path`, exact: true }).click();
+      const input = restored.getByLabel(entry.pathLabel, { exact: true });
+      await expect(input).toHaveValue(entry.path);
+      await restored.getByRole("button", { name: "Disconnect", exact: true }).click();
+      await expect(input).toHaveValue("");
+      delete expected[entry.id];
+      assert.deepEqual(await stored(), expected);
+      assert.equal((await stat(entry.path)).isDirectory(), cliUsesInstallationFolder(entry.id));
+      await restored.getByRole("button", { name: "Development CLIs", exact: true }).last().click();
+    }
   } finally {
     await app?.close();
     await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

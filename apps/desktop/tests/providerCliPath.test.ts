@@ -3,7 +3,7 @@ import { access, chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { inspectCliPath, releaseArchiveName, stageCliArchive } from "../src/host/provider-cli-path";
+import { inspectCliPath, releaseArchiveName, stageCliArchive, supportsCliPath } from "../src/host/provider-cli-path";
 
 const windows = process.platform === "win32";
 const codex = windows ? "codex.exe" : "codex";
@@ -15,7 +15,7 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
     await mkdir(directory);
     const file = join(directory, codex);
     assert.deepEqual(await inspectCliPath("openai", codex), { status: "invalidPath" });
-    if (process.arch !== "x64" || (!windows && process.platform !== "linux")) {
+    if (!supportsCliPath("openai")) {
       assert.deepEqual(await inspectCliPath("openai", file), { status: "unsupportedPlatform" });
       return;
     }
@@ -61,6 +61,14 @@ test("CLI path checks use only the selected file and leave unknown binaries unve
       const alias = join(root, codex);
       await symlink(file, alias);
       assert.deepEqual(await inspectCliPath("openai", alias), { status: "versionUnverified" });
+      if (process.platform === "darwin") {
+        const wrongMachine = Buffer.alloc(64);
+        wrongMachine.writeUInt32LE(0xfeedfacf, 0);
+        wrongMachine.writeUInt32LE(process.arch === "arm64" ? 0x01000007 : 0x0100000c, 4);
+        wrongMachine.writeUInt32LE(2, 12);
+        await writeFile(file, wrongMachine);
+        assert.deepEqual(await inspectCliPath("openai", alias), { status: "wrongFile" });
+      }
       await chmod(file, 0o644);
       assert.deepEqual(await inspectCliPath("openai", alias), { status: "wrongFile" });
     }
