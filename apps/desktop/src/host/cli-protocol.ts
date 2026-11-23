@@ -49,6 +49,7 @@ const acpInit = z.object({ jsonrpc: z.literal("2.0"), result: z.object({
   protocolVersion: z.literal(1),
   agentInfo: z.object({ name, version: name }).optional(),
   authMethods: z.array(z.object({ id })).max(32).optional(),
+  _meta: z.unknown().optional(),
   agentCapabilities: z.object({ loadSession: z.boolean().optional(),
     mcpCapabilities: z.object({ http: z.boolean().optional() }).optional(),
     sessionCapabilities: z.object({ close: z.object({}).optional(), resume: z.object({}).optional() }).optional(),
@@ -88,11 +89,15 @@ export async function* readCliFrames(stream: Readable, outputLimit = maxOutputBy
   if (buffer.trim()) throw new Error("The CLI protocol ended with an incomplete message.");
 }
 
+function normalizeProfile(path: string) {
+  const normalized = normalize(path);
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
 export async function initializeCodex(io: ProtocolIo, profile: string, version: string, dynamicTools = false) {
   io.send({ method: "initialize", id: 1, params: { clientInfo: { name: "tomverse_desktop", title: "Tomverse Desktop", version },
     ...(dynamicTools && { capabilities: { experimentalApi: true } }) } });
   const init = codexInit.parse((await io.read((message) => message.id === 1)).result);
-  const normalizeProfile = (path: string) => process.platform === "win32" ? normalize(path).toLowerCase() : normalize(path);
   if (normalizeProfile(init.codexHome) !== normalizeProfile(profile)) throw new Error("Codex did not use the isolated profile.");
   io.send({ method: "initialized" });
 }
@@ -181,9 +186,22 @@ async function inspectAcp(io: ProtocolIo, provider: AcpProvider, versions: Versi
   return { status: "verified", protocol: "acp", protocolVersion, models: null };
 }
 
-async function inspectIsolatedAcpAccount(io: ProtocolIo, provider: IsolatedAcpAccountProvider,
+export async function inspectIsolatedAcpAccount(io: ProtocolIo, provider: IsolatedAcpAccountProvider,
     profile: string, versions: Versions): Promise<CliAccount> {
-  const { authMethods } = await initializeAcp(io, provider, versions);
+  const { authMethods, _meta } = await initializeAcp(io, provider, versions);
+  if (provider === "xai") {
+    // Grok advertises cached and API-key methods only when configured. An interactive method alone needs sign-in.
+    const metadata = z.object({
+      grokShell: z.literal(true), agentVersion: name, currentWorkingDirectory: z.string().min(1).max(4096),
+      defaultAuthMethodId: z.null(),
+    }).safeParse(_meta);
+    if (authMethods?.length === 1 && authMethods[0].id === "grok.com" && metadata.success &&
+        metadata.data.agentVersion === versions.executable &&
+        normalizeProfile(metadata.data.currentWorkingDirectory) === normalizeProfile(profile)) {
+      return { status: "signInRequired", billingSource: "unknown" };
+    }
+    return unknownCliAccount;
+  }
   if (!authMethods?.length) return unknownCliAccount;
   const id = randomUUID();
   io.send({ jsonrpc: "2.0", id, method: "session/new", params: { cwd: profile, mcpServers: [] } });
