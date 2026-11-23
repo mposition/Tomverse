@@ -19,6 +19,13 @@ npm run desktop:typecheck
 npm run desktop:test:e2e
 ```
 
+On Windows, the end-to-end test command runs Electron and native dialogs on a separate Windows desktop. The same launcher supports individual test files.
+
+```powershell
+cd apps/desktop
+node scripts/run-on-test-desktop.mjs --import tsx --test tests/desktop.e2e.ts
+```
+
 For the Desktop and mobile device-auth database regression suite, set `TEST_DATABASE_URL` to a dedicated, disposable loopback PostgreSQL database with a test marker in its name. Run `npm run desktop:test:db` to apply migrations, check for schema drift, and run the integration tests. The tests reset fixture tables in that database.
 
 The package verifier checks the app archive, fixture exclusion, license notices, and runtime payload. For macOS it checks the architecture of the bundled executables and the app's files and framework links. On Windows it also starts the packaged executable with a temporary profile to check the native window, taskbar icon, and Code worker.
