@@ -489,6 +489,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   let sourceLock: string | undefined;
   let sourceEdits: Journal | undefined;
   let continuationPrompt: string | undefined;
+  let quotaInstructionSaved = false;
   let catalog: CatalogModel[] | undefined;
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
@@ -558,6 +559,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       await gateway.verifyCappedContinuation(control.abort.signal);
       assertAllowed();
     }
+    if (afterQuota) {
+      const signal = AbortSignal.any([control.abort.signal, AbortSignal.timeout(8_000)]);
+      await verifyRefusedRequest(gatewayFor(command.connection, signal), afterQuota.refusedRequestId);
+      assertAllowed();
+    }
     catalog = await gateway.models();
     assertAllowed();
     if (sourceEdits) verifiedContinuationEdits(sourceEdits);
@@ -581,16 +587,13 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     if (resuming) {
       if (!recorded) throw new Error("The saved task cannot be resumed.");
       validateSession(recorded, gateway.endpoint, gateway.keyPrefix);
-      if (afterQuota) {
+      if (afterQuota && recorded.state.codeContinuation) {
         const signal = AbortSignal.any([control.abort.signal, AbortSignal.timeout(8_000)]);
-        if (recorded.state.codeContinuation) {
-          if (!DESKTOP_FIXTURE_ALLOWED || !Number.isSafeInteger(savedCap) || !savedCap || savedCap <= 0 ||
-              !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin)) {
-            throw new Error("The capped continuation route is unavailable.");
-          }
-          await gateway.verifyCappedContinuation(signal);
+        if (!DESKTOP_FIXTURE_ALLOWED || !Number.isSafeInteger(savedCap) || !savedCap || savedCap <= 0 ||
+            !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin)) {
+          throw new Error("The capped continuation route is unavailable.");
         }
-        await verifyRefusedRequest(gatewayFor(command.connection, signal), afterQuota.refusedRequestId);
+        await gateway.verifyCappedContinuation(signal);
         assertAllowed();
       }
       journal = recorded;
@@ -719,6 +722,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     };
     if (resuming) {
       await control.runner.loop(afterQuota && { text: afterQuota.text, confirmed: () => {
+        quotaInstructionSaved = true;
         send({ type: "follow-up-queued", runId: command.runId, requestId: afterQuota.requestId, queued: true });
       } });
     } else {
@@ -742,14 +746,15 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
     }
   } catch (error) {
-    task.status = !journal && afterQuota ? "blocked" : !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
+    task.status = afterQuota && !quotaInstructionSaved && !journal?.broken ? "blocked"
+      : !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
     addEvent(desktopCodeNotice(error instanceof SessionLockedError ? "workspaceBusy"
       : task.status === "unknown" ? "runUnknown" : control.cancelled ? "runStoppedEarly" : "runtimeFailed"));
   } finally {
     control.queueFollowUp = undefined;
     clearTimeout(streamTimer);
     if (journal) {
-      if (!control.cancelled && journal.state.generations.length) {
+      if (!control.cancelled && (!afterQuota || quotaInstructionSaved) && journal.state.generations.length) {
         // Receipt reads may fail or lag while the server settles. Finish with the evidence available.
         const receiptSignal = AbortSignal.any([control.abort.signal, AbortSignal.timeout(3_000)]);
         await sessionCost(gatewayFor(command.connection, receiptSignal), journal, catalog).catch(() => undefined);

@@ -103,11 +103,13 @@ test("Code persists verified API credit limits and does not misclassify ambiguou
     const send = reopened.getByRole("button", { name: "Send follow-up instruction" });
     await composer.fill(prompt);
     gateway.revoked = true;
+    const beforeResume = gateway.requests.length;
     await send.click();
     await expect(reopened.getByRole("alert")).toBeVisible();
     await expect(composer).toHaveValue(prompt);
     assert.equal((await reopenedState()).task?.status, "blocked");
     assert.equal(gateway.completions.length, cases.length);
+    assert.match(gateway.requests[beforeResume]?.url ?? "", /\/requests\/status\?request_id=/);
 
     gateway.revoked = false;
     gateway.options.script = (body) => {
