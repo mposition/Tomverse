@@ -9,20 +9,21 @@ import type { CliFixtureInput } from "./cli-fixture-input";
 export type Connection = { endpoint: string; key: string };
 export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot; scope: HistoryScope };
 type RecordedItem = RecordedSession & { recordId: string };
-type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string; mode: "ask" | "plan";
+type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string;
   history?: { id: string; directory: string; previous?: Task } };
 export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
   | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
     references: WorkspaceReference[]; preference: CodeExecutionMode;
     continuation?: CodeContinuation & { taskId: string; sourceHome: string } }
-  | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string })
-  | (NativeFixtureTask & { type: "start-claude-fixture" })
+  | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string; mode: "ask" | "plan" | "agent"; protectedRoot: string; connectionKey: string })
+  | (NativeFixtureTask & { type: "start-claude-fixture"; mode: "ask" | "plan" })
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task })
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "follow-up"; runId: string; requestId: string; text: string }
   | { type: "stop"; runId: string }
   | (RecordedItem & { type: "read-change" })
+  | { type: "read-native-change"; requestId: string; taskId: string; recordId: string; sourceHome: string; project: ProjectRoot }
   | (RecordedItem & { type: "read-command" })
   | (RecordedSession & { type: "check-recovery"; connection: Connection })
   | { type: "check-native-recovery"; requestId: string; storage: string; sessionId: string; project: ProjectRoot;

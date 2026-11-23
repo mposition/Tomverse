@@ -15,7 +15,7 @@ const plan = z.object({ activeId: z.null(), items: z.array(z.object({
   id: nativeId, title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
   nativeStatus: z.enum(["pending", "in_progress", "completed"]).optional(),
-  evidence: z.array(z.object({ tool: z.enum(["run_command", "read_file"]), state: z.enum(["succeeded", "failed", "unconfirmed"]),
+  evidence: z.array(z.object({ tool: z.enum(["run_command", "read_file", "apply_patch"]), state: z.enum(["succeeded", "failed", "unconfirmed"]),
     assignment, nativeItemId: nativeId.optional(), nativeCallId: nativeId.optional(), nativeReadBinding: z.string().regex(/^[0-9a-f]{64}$/).optional() })).max(64),
 }).refine((row) => {
   const start = row.evidenceStart ?? 0;
@@ -28,23 +28,26 @@ const plan = z.object({ activeId: z.null(), items: z.array(z.object({
 const entry = z.union([z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000) }), z.object({ role: z.literal("plan") })]);
 const checkpoint = z.object({
   provider: z.enum(["openai", "anthropic"]).default("openai"),
-  version: z.literal(1), id: sessionId, root: z.string().max(4096), title: z.string().max(80), mode: z.enum(["ask", "plan"]),
+  version: z.literal(1), id: sessionId, root: z.string().max(4096), title: z.string().max(80), mode: z.enum(["ask", "plan", "agent"]),
   status: z.enum(["completed", "stopped", "failed", "unknown", "blocked"]), entries: z.array(entry).max(80),
   plan: plan.optional(), nativeSession: assignment.optional(),
   quota: z.object({ source: z.literal("codex"), reason: z.literal("usageLimitExceeded"), threadId: nativeId, turnId: nativeId }).optional(),
   continuation: codeContinuation.optional(),
-}).refine(({ provider, nativeSession, plan, status, quota, continuation }) => {
+  changes: z.array(z.object({ id: nativeId, path: z.string().min(1).max(2048), kind: z.enum(["create", "update", "delete"]),
+    current: z.enum(["applied", "writing", "failed", "undone", "not_attempted"]) })).max(1200).optional(),
+}).refine(({ provider, mode, nativeSession, plan, status, quota, continuation, changes }) => {
   const matches = (item: z.infer<typeof assignment>) =>
     item.threadId === nativeSession?.threadId && item.model === nativeSession.model && (item.provider ?? "openai") === provider;
   if (nativeSession && (!matches(nativeSession) || (provider === "anthropic" && !z.uuid().safeParse(nativeSession.threadId).success))) return false;
   if ((status === "blocked") !== !!quota || (quota && (provider !== "openai" || quota.threadId !== nativeSession?.threadId ||
       quota.turnId !== nativeSession.turnId))) return false;
   if (continuation && (!quota || plan?.items.some((item) => item.evidence.some((record) => record.state === "unconfirmed")))) return false;
+  if ((mode === "agent" && provider !== "openai") || (mode !== "agent" && changes?.length)) return false;
   return !plan || plan.items.every((row) =>
     (provider === "openai" ? !row.nativeStatus
       : !!row.nativeStatus && /^claude-[\w.:-]+$/.test(row.id) && (!row.complete || row.nativeStatus === "completed")) &&
     (!nativeSession || !row.nativeAssignment || matches(row.nativeAssignment)) &&
-    row.evidence.every((item) => item.tool === (provider === "openai" ? "run_command" : "read_file") &&
+    row.evidence.every((item) => (item.tool === (provider === "openai" ? "run_command" : "read_file") || (mode === "agent" && item.tool === "apply_patch")) &&
       (!nativeSession || matches(item.assignment)) &&
       (provider === "openai" || (!!item.nativeItemId && (status !== "stopped" || item.state !== "unconfirmed")))));
 });
@@ -66,7 +69,7 @@ function ensureLocalDirectory(directory: string) {
   if (!lstatSync(directory).isDirectory() || !same(realpathSync(directory), directory)) throw new Error("The CLI history folder changed.");
 }
 
-export function saveNativeHistory(home: string, task: Task, mode: "ask" | "plan", starting = false, continuation?: CodeContinuation) {
+export function saveNativeHistory(home: string, task: Task, mode: "ask" | "plan" | "agent", starting = false, continuation?: CodeContinuation) {
   if (task.execution?.executionMode !== "provider_cli") throw new Error("Expected a provider CLI task.");
   const id = sessionId.parse(task.id);
   const directory = nativeSessionDirectory(home, id);
@@ -86,6 +89,7 @@ export function saveNativeHistory(home: string, task: Task, mode: "ask" | "plan"
     nativeSession: task.nativeSession,
     quota: starting ? undefined : task.quota,
     continuation,
+    changes: mode === "agent" ? task.changes : undefined,
   });
   writeFileAtomic(checkpointPath(directory), JSON.stringify(data));
 }
@@ -119,11 +123,11 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
   if (saved.status === "failed") entries.push(desktopCodeNotice("runtimeFailed"));
   return {
     id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan: saved.plan,
-    readOnly: true, savedLocally: true, execution: saved.provider === "anthropic" ? claudeFixtureExecution : codexFixtureExecution, quota: saved.quota,
+    readOnly: saved.mode !== "agent", savedLocally: true, execution: saved.provider === "anthropic" ? claudeFixtureExecution : codexFixtureExecution, quota: saved.quota,
     nativeSession: saved.nativeSession,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },
-    model: saved.nativeSession?.model, canResume: saved.status === "stopped" && !!saved.nativeSession,
-    canCheckRecovery: saved.status === "unknown" && !!saved.nativeSession,
-    changes: [], checks: [], transmission: [],
+    model: saved.nativeSession?.model, canResume: saved.mode !== "agent" && saved.status === "stopped" && !!saved.nativeSession,
+    canCheckRecovery: saved.mode !== "agent" && saved.status === "unknown" && !!saved.nativeSession,
+    changes: saved.changes ?? [], checks: [], transmission: [],
   };
 }

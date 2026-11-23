@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
+
+const executablePath: string = createRequire(import.meta.url)("electron");
+const desktop = resolve(fileURLToPath(new URL("../", import.meta.url)));
+const executable = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
+
+async function allowOnce(page: Page) {
+  const button = page.getByRole("button", { name: "Allow once", exact: true });
+  await expect(button).toBeEnabled();
+  try { await button.click(); }
+  catch (error) { if (!page.isClosed()) throw error; }
+}
+
+test("Approved Codex edits survive quota continuation and later API edits require their own approval", {
+  timeout: 110_000, skip: executable ? false : "Requires the pinned Codex executable",
+}, async () => {
+  const temp = await mkdtemp(join(tmpdir(), "tomverse-codex-agent-"));
+  const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
+  const model = "gpt-5.4";
+  const objective = "Make and verify the approved edits";
+  const originalEdit = "Native changes stay in place.\n";
+  const newEdit = "A separately approved API change.\n";
+  let sourceFile = "source.txt";
+  let calls = 0;
+  let fixtureError: unknown;
+  const endpoint = createServer(async (request, response) => {
+    if (request.method !== "POST" || request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
+    try {
+      assert.equal(request.headers.authorization, undefined);
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body: CodexRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const index = ++calls;
+      const tools = flattenCodexTools(body.tools ?? []);
+      const plan = (status: "in_progress" | "completed") =>
+        codexFixtureCall(tools, index, "update_plan", { plan: [{ step: "Record the approved Codex edit", status }] });
+      const phase = (index - 1) % 4;
+      if (phase === 0) writeCodexResponse(response, model, index, plan("in_progress"));
+      else if (phase === 1) writeCodexResponse(response, model, index, codexFixtureCall(tools, index, "desktop_apply_patch", {
+        edits: [{ path: sourceFile, action: "create", content: originalEdit }], explanation: "Record the approved Codex edit.",
+      }));
+      else if (phase === 2) {
+        assert.match(JSON.stringify(body.input), /approved Desktop patch was verified on disk/);
+        assert.equal(await readFile(join(root, sourceFile), "utf8"), originalEdit);
+        writeCodexResponse(response, model, index, plan("completed"));
+      } else {
+        response.writeHead(429, { "content-type": "application/json", "x-request-id": "req_fixture_limit" });
+        response.end(JSON.stringify({ error: { type: "usage_limit_reached", code: "usage_limit_reached", message: "Synthetic limit" } }));
+      }
+    } catch (error) {
+      fixtureError = error;
+      response.writeHead(400).end();
+    }
+  });
+  const gateway = new FakeGateway({
+    cappedContinuation: { creditCap: 45 },
+    script: (body, index) => {
+      assert.equal(body.tomverse_max_key_credit_cap, 50);
+      assert.equal(body.model, "fake-coder");
+      if (index === 0) {
+        const messages = JSON.stringify(body.messages);
+        assert.match(messages, /source\.txt/);
+        assert.doesNotMatch(messages, /Native changes stay in place|approved Desktop patch was verified/);
+        return { toolCalls: [{ name: "read_file", args: { path: "source.txt" } }] };
+      }
+      if (index === 1) {
+        assert.match(JSON.stringify(body.messages), /Native changes stay in place/);
+        return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "next.txt", action: "create", content: newEdit }] } }] };
+      }
+      if (index === 2) return { text: "Both file changes are recorded." };
+      assert.equal(index, 3);
+      const messages = JSON.stringify(body.messages);
+      assert.match(messages, /completedEdits/);
+      assert.doesNotMatch(messages, /summary-only\.txt|Native changes stay in place/);
+      return { text: "The summary is sufficient." };
+    },
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    await Promise.all([mkdir(root), mkdir(profile), gateway.start()]);
+    await writeFile(join(profile, "language.txt"), "en");
+    endpoint.listen(0, "127.0.0.1");
+    await once(endpoint, "listening");
+    const address = endpoint.address();
+    assert.ok(address && typeof address !== "string");
+    await writeFile(descriptor, JSON.stringify({
+      root, profile, endpoint: gateway.base, key: TEST_KEY,
+      codex: { executable, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}`,
+        allowSavedHistory: true, allowFileEdits: true },
+    }));
+    const launch = () => electron.launch({ executablePath, args: [desktop, "--desktop-fixture", descriptor], timeout: 20_000 });
+    app = await launch();
+    const page = await app.firstWindow();
+    const state = () => page.evaluate(() => window.desktop.state());
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await page.evaluate(async () => {
+      const scope = (await window.desktop.state()).codeFallback!.scope;
+      await window.desktop.setCodeExecutionPreference("provider_cli");
+      await window.desktop.updateCodeFallback({ scope, field: "destination", engine: "tomverse_api" });
+      await window.desktop.updateCodeFallback({ scope, field: "model", model: "fake-coder" });
+      await window.desktop.updateCodeFallback({ scope, field: "apiCreditCap", credits: 50 });
+      await window.desktop.updateCodeFallback({ scope, field: "transfer", transfer: "summary_and_changes" });
+      await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: true });
+    });
+    const start = (prompt: string, saveHistory = true) => page.evaluate(({ prompt, model, saveHistory }) => window.desktop.start({
+      model, mode: "agent", effort: "default", executionMode: "provider_cli", prompt, saveHistory,
+    }), { prompt, model, saveHistory });
+    assert.ok(!(await page.getByLabel("Code mode").locator('option[value="agent"]').isDisabled()));
+    await assert.rejects(start("File edits need saved history", false));
+    const [native] = await Promise.all([app.waitForEvent("window", { timeout: 23_000 }), start(objective)]);
+    const original = (await state()).task;
+    assert.ok(original?.id);
+    await expect(native.getByRole("heading", { name: "source.txt · create" })).toBeVisible();
+    await expect(native.getByRole("button", { name: "Allow for this run", exact: true })).toHaveCount(0);
+    await assert.rejects(readFile(join(root, "source.txt")), { code: "ENOENT" });
+    const [api] = await Promise.all([
+      app.waitForEvent("window", { timeout: 25_000 }), allowOnce(native),
+    ]);
+    assert.ifError(fixtureError);
+    assert.equal(calls, 4);
+    assert.equal((await state()).task?.id, original.id);
+    await expect(api.getByRole("heading", { name: "next.txt · create" })).toBeVisible();
+    assert.equal(await readFile(join(root, "source.txt"), "utf8"), originalEdit);
+    await assert.rejects(readFile(join(root, "next.txt")), { code: "ENOENT" });
+    await allowOnce(api);
+    await expect.poll(async () => (await state()).task?.status).toBe("completed");
+    assert.equal(await readFile(join(root, "next.txt"), "utf8"), newEdit);
+    assert.equal(await readFile(join(root, "source.txt"), "utf8"), originalEdit);
+    const completed = (await state()).task;
+    const nativeRow = completed?.plan?.items[0];
+    assert.equal(nativeRow?.complete, true);
+    assert.equal(nativeRow?.evidence[0]?.tool, "apply_patch");
+    assert.equal(nativeRow?.nativeAssignment?.model, model);
+    assert.deepEqual(completed?.changes.map(({ path }) => path), ["source.txt", "next.txt"]);
+    assert.equal(gateway.completions.length, 3);
+    const sourceChange = completed?.changes[0]?.id;
+    assert.ok(sourceChange);
+    const readDiff = () => page.evaluate((id) => window.desktop.readChange(id), sourceChange);
+    assert.match((await readDiff())?.text ?? "", /Native changes stay in place/);
+    assert.equal((await readDiff())?.canUndo, false);
+
+    sourceFile = "drift.txt";
+    gateway.options.cappedContinuation = { creditCap: 45, beforeUsage: async () => {
+      await writeFile(join(root, "drift.txt"), "Changed by another editor.\n");
+    } };
+    const [second] = await Promise.all([app.waitForEvent("window", { timeout: 23_000 }), start("Pause if an editor replaces the verified edit")]);
+    await allowOnce(second);
+    await expect.poll(async () => (await state()).task?.continuation?.stage, { timeout: 25_000 }).toBe("unavailable");
+    assert.equal((await state()).task?.status, "blocked");
+    assert.equal(gateway.completions.length, 3);
+    assert.equal(await readFile(join(root, "drift.txt"), "utf8"), "Changed by another editor.\n");
+
+    sourceFile = "summary-only.txt";
+    gateway.options.cappedContinuation = { creditCap: 45 };
+    await page.evaluate(async () => {
+      const scope = (await window.desktop.state()).codeFallback!.scope;
+      await window.desktop.updateCodeFallback({ scope, field: "transfer", transfer: "summary" });
+      await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: true });
+    });
+    const [summary] = await Promise.all([app.waitForEvent("window", { timeout: 23_000 }), start("Continue with the summary scope")]);
+    await allowOnce(summary);
+    await expect.poll(async () => (await state()).task?.status, { timeout: 25_000 }).toBe("completed");
+    await expect(page.getByText("The summary is sufficient.", { exact: true })).toBeVisible();
+    assert.equal(await readFile(join(root, "summary-only.txt"), "utf8"), originalEdit);
+
+    await app.close();
+    app = await launch();
+    const reopened = await app.firstWindow();
+    await reopened.getByRole("button", { name: "Open local folder" }).click();
+    await reopened.getByRole("button", { name: objective, exact: true }).click();
+    const retrieved = await reopened.evaluate(() => window.desktop.state().then(({ task }) => task));
+    assert.equal(retrieved?.id, original.id);
+    assert.deepEqual(retrieved?.changes, completed?.changes);
+    assert.deepEqual(retrieved?.plan, completed?.plan);
+    assert.match((await reopened.evaluate((id) => window.desktop.readChange(id), sourceChange))?.text ?? "", /Native changes stay in place/);
+    assert.equal(calls, 12);
+    assert.equal(gateway.completions.length, 4);
+  } finally {
+    await app?.close();
+    endpoint.closeAllConnections();
+    if (endpoint.listening) await new Promise<void>((done) => endpoint.close(() => done()));
+    await gateway.stop();
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});

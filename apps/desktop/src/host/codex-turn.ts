@@ -46,9 +46,15 @@ const rerouted = binding.extend({ fromModel: modelId, toModel: modelId });
 const steerReceipt = z.object({ turnId: id });
 const followUpInput = z.object({ clientId: z.uuid(), text: z.string().trim().min(1).max(24_000) });
 const deliveredInput = z.object({ content: z.tuple([z.object({ type: z.literal("text"), text: z.string() })]) });
+const desktopPatchCall = binding.extend({ callId: id, tool: z.literal("desktop_apply_patch"), namespace: z.null().nullish(),
+  arguments: z.unknown() });
+export type CodexPatchTool = {
+  spec: { type: "function"; name: "desktop_apply_patch"; description: string; inputSchema: unknown };
+  invoke: (callId: string, args: unknown, signal: AbortSignal) => Promise<{ success: boolean; text: string }>;
+};
 
 type Assignment = CodeNativeAssignment;
-type ReadEvidence = { id: string; result: "running" | "succeeded" | "failed" | "unconfirmed"; model: Assignment };
+type ReadEvidence = { id: string; result: "running" | "succeeded" | "failed" | "unconfirmed"; model: Assignment; tool?: "apply_patch" };
 export type CodexPlanRow = {
   id: string;
   title: string;
@@ -156,14 +162,14 @@ export async function inspectCodexSavedTurn(child: CodexStdio, input: CodexConne
 
 export async function observeCodexFixtureTurn(
   child: CodexStdio,
-  input: CodexConnection & { model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high"; history?: { previous?: CodexPreviousTurn } },
+  input: CodexConnection & { model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high"; history?: { previous?: CodexPreviousTurn }; patchTool?: CodexPatchTool },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady?: (steer: CodexSteer) => void,
 ): Promise<CodexTurnObservation> {
   const io = codexMessages(child);
   const { early, send, next, reply } = io;
   input.signal.throwIfAborted();
-  await initializeCodex({ send, read: reply }, input.profile, input.version);
+  await initializeCodex({ send, read: reply }, input.profile, input.version, !!input.patchTool);
   const previous = input.history?.previous;
   if (previous) {
     const savedStatus = await readLatestCodexTurn(io, input.root, previous);
@@ -175,6 +181,8 @@ export async function observeCodexFixtureTurn(
     sandbox: "read-only", approvalPolicy: "never",
     ...(previous ? { threadId: previous.threadId, excludeTurns: true } : { ephemeral: !input.history }),
     ...(input.planOnly ? { developerInstructions: "Inspect the workspace read-only. Publish an ordered plan and stop before implementation." } : {}),
+    ...(input.patchTool && { dynamicTools: [input.patchTool.spec],
+      developerInstructions: "Use desktop_apply_patch for file changes after planning. It requires approval for each proposed diff." }),
   } });
   const thread = threadResponse.parse((await reply((frame) => frame.id === 2)).result);
   if (!samePath(input.root, thread.cwd) || !samePath(input.root, thread.thread.cwd) || thread.model !== input.model ||
@@ -196,6 +204,7 @@ export async function observeCodexFixtureTurn(
   let usageLimitExceeded = false;
   let rows: Row[] = [];
   const reads = new Map<string, StartedRead>();
+  const patches = new Map<string, ReadEvidence>();
   const messages: CodexTurnObservation["messages"] = [];
   const assistantIds = new Set<string>();
   let preview: { id: string; text: string } | undefined;
@@ -291,6 +300,21 @@ export async function observeCodexFixtureTurn(
           continue;
         }
         const target = binding.safeParse(frame.params);
+        if (frame.method === "item/tool/call" && input.patchTool && (typeof frame.id === "string" || typeof frame.id === "number")) {
+          const request = desktopPatchCall.parse(frame.params);
+          if (!matchesTurn(request) || patches.has(request.callId) || patches.size >= 24) {
+            throw new Error("Codex sent an unexpected Desktop patch request.");
+          }
+          const evidence: ReadEvidence = { id: request.callId, model: assignment(), tool: "apply_patch", result: "running" };
+          patches.set(request.callId, evidence);
+          rows.find(({ phase }) => phase === "inProgress")?.evidence.push(evidence);
+          publishState();
+          const result = await input.patchTool.invoke(request.callId, request.arguments, input.signal);
+          evidence.result = result.success ? "succeeded" : "failed";
+          send({ id: frame.id, result: { success: result.success, contentItems: [{ type: "inputText", text: result.text }] } });
+          publishState();
+          continue;
+        }
         if ((frame.method === "item/commandExecution/requestApproval" || frame.method === "item/fileChange/requestApproval") &&
             target.success && matchesTurn(target.data) && (typeof frame.id === "number" || typeof frame.id === "string") && !declined.has(frame.id)) {
           declined.add(frame.id);

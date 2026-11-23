@@ -16,6 +16,7 @@ import { assertProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
 import { nativeSessionDirectory, readNativeHistory } from "./native-history";
 import { matchesHistory } from "./history-scope";
+import { codexPatches, openCodexEdits, verifiedCodexEdits } from "./codex-patches";
 
 const parent = process.parentPort;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
@@ -57,7 +58,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   const task: Task = {
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
     entries: previous?.entries ?? entries,
-    execution: codexFixtureExecution, readOnly: true, savedLocally: !!command.history, changes: [], checks: [], transmission: [],
+    execution: codexFixtureExecution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
     nativeSession: previous?.nativeSession, plan: previous?.plan, model: previous?.model,
   };
   if (recovery) {
@@ -72,13 +73,39 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   const previousPlanPosition = previous?.entries.findIndex(({ role }) => role === "plan") ?? -1;
   let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
   let lock: string | undefined;
+  let patches: ReturnType<typeof codexPatches> | undefined;
   let quota: Task["quota"];
   try {
     lock = claimNativeHistory(command.history);
+    if (command.mode === "agent") {
+      if (!command.fixture.allowFileEdits || !command.history || previous) throw new Error("This Codex task cannot edit files.");
+      patches = codexPatches({
+        ...command.history, project: command.project, protectedRoot: command.protectedRoot, model: command.fixture.model,
+        connectionKey: command.connectionKey, signal: control.abort.signal,
+        approve: async (view, signal) => {
+          signal.throwIfAborted();
+          const request = { ...describeApproval(view, new ApprovalMemory()), canRemember: false };
+          task.status = "approval";
+          send({ type: "task", runId: command.runId, task });
+          const action = await new Promise<Decision["action"]>((resolve) => {
+            const cancel = () => settle("deny");
+            const settle = (choice: Decision["action"]) => {
+              signal.removeEventListener("abort", cancel);
+              resolve(choice);
+            };
+            control.approval = { id: request.id, canRemember: false, settle };
+            signal.addEventListener("abort", cancel, { once: true });
+            send({ type: "approval", runId: command.runId, request });
+          });
+          control.approval = undefined;
+          return action === "once" && !signal.aborted;
+        },
+      });
+    }
     const { runCodexFixture } = await import("./codex-fixture-run");
     const previousTurn = previous?.nativeSession && { ...previous.nativeSession, status: "interrupted" as const };
     task.status = await runCodexFixture(command.fixture, { project: command.project, prompt: command.prompt,
-      mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal,
+      mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal, patchTool: patches?.tool,
       history: command.history && { home: join(command.history.directory, "profile"), previous: previousTurn },
     }, (observation) => {
       task.status = control.cancelled ? "stopping" : "running";
@@ -86,6 +113,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       quota = observation.usageLimitExceeded ? { source: "codex", reason: "usageLimitExceeded",
         threadId: observation.session.threadId, turnId: observation.session.turnId } : undefined;
       task.model = observation.session.model;
+      if (patches) task.changes = journalChanges(patches.journal.state);
       task.entries = [...entries, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
       task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
       task.pendingFollowUp = observation.pendingFollowUp && cleanText(observation.pendingFollowUp);
@@ -96,7 +124,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
           id: row.id, title: cleanText(row.title), complete: row.state === "completed", cancelled: row.state === "cancelled",
           completionUnverified: row.state === "unverified", nativeAssignment: row.assignment,
           evidenceStart: row.evidenceStart,
-          evidence: row.evidence.map((entry) => ({ tool: "run_command", state: entry.result, assignment: entry.model, nativeItemId: entry.id })),
+          evidence: row.evidence.map((entry) => ({ tool: entry.tool ?? "run_command", state: entry.result, assignment: entry.model, nativeItemId: entry.id })),
         }));
         const updated = new Map(items.map((row) => [row.id, row]));
         const previousRows = previous?.plan?.items ?? [];
@@ -127,12 +155,20 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   } catch {
     task.status = task.nativeSession ? "unknown" : "failed";
   } finally {
+    if (patches) {
+      task.changes = journalChanges(patches.journal.state);
+      if (task.status === "blocked") {
+        try { verifiedCodexEdits(patches.journal); }
+        catch { task.status = "unknown"; }
+      }
+      patches.journal.release();
+    }
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     task.quota = task.status === "blocked" ? quota : undefined;
-    task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
-    task.canCheckRecovery = task.savedLocally && task.status === "unknown" && !!task.nativeSession;
+    task.canResume = task.readOnly && task.savedLocally && task.status === "stopped" && !!task.nativeSession;
+    task.canCheckRecovery = task.readOnly && task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !task.nativeSession) task.entries.push(desktopCodeNotice("runtimeFailed"));
     active = undefined;
@@ -264,6 +300,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   let journal: ReturnType<typeof createSession> | undefined;
   let recorded: Journal | undefined;
   let sourceLock: string | undefined;
+  let sourceEdits: Journal | undefined;
   let continuationPrompt: string | undefined;
   let catalog: CatalogModel[] | undefined;
   let partial = "";
@@ -286,26 +323,32 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     if (continuation && command.type === "start") {
       if (!DESKTOP_FIXTURE_ALLOWED || gateway.endpoint.base !== command.scope.base ||
           !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin) ||
-          command.input.mode === "agent" || !command.input.saveHistory || command.references.length > 0 ||
+          !command.input.saveHistory || command.references.length > 0 ||
           command.input.model !== continuation.model || sha256(command.connection.key) !== command.scope.keyIdentity) {
         throw new Error("The continuation route is unavailable.");
       }
       const { sourceHome, taskId, ...expected } = continuation;
-      sourceLock = claimNativeHistory({ id: taskId, directory: nativeSessionDirectory(sourceHome, taskId) });
+      const directory = nativeSessionDirectory(sourceHome, taskId);
+      sourceLock = claimNativeHistory({ id: taskId, directory });
       const source = readNativeHistory(sourceHome, taskId, command.project.path, "openai");
       if (!source?.continuation || source.mode !== command.input.mode ||
           JSON.stringify(source.continuation) !== JSON.stringify(expected)) {
         throw new Error("The saved continuation could not be verified.");
       }
+      if (source.mode === "agent") sourceEdits = openCodexEdits(directory, taskId, command.project);
+      const edits = sourceEdits ? verifiedCodexEdits(sourceEdits) : [];
       const checkpoint = {
         objective: source.title,
         tasks: source.plan?.items.map(({ title, complete, cancelled }) => ({
           title: title.slice(0, 96), status: complete ? "verified" : cancelled ? "cancelled" : "pending",
         })) ?? [],
+        ...(expected.transfer === "summary_and_changes" ? { edits } : { completedEdits: edits.length }),
       };
       const data = JSON.stringify(checkpoint);
       if (hasCredential(data, command.connection.key)) throw new Error("The continuation includes a credential.");
-      continuationPrompt = "Continue the remaining parts of this Code task with read-only tools. Use the checkpoint as context. Preserve verified results and check the current workspace as needed.\n\n" + data;
+      continuationPrompt = `Continue the remaining parts of this Code task. ${source.mode === "agent"
+        ? "Inspect the current workspace before proposing any additional change. New modifications require fresh user approval."
+        : "Use read-only tools and check the current workspace as needed."} Preserve verified results and avoid repeating finished changes.\n\n` + data;
       await gateway.verifyCappedContinuation(control.abort.signal);
       assertAllowed();
     }
@@ -320,6 +363,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     }
     catalog = await gateway.models();
     assertAllowed();
+    if (sourceEdits) verifiedCodexEdits(sourceEdits);
     const checkpoint = recorded?.state;
     const modelId = resuming ? checkpoint?.model.pinned ?? checkpoint?.model.requested : command.input.model;
     const model = catalog.find((item) => item.id === modelId && supportsCodeApi(item));
@@ -466,6 +510,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       const prompt = continuationPrompt ?? (command.input.mode === "plan"
         ? `Review this request using read-only tools. Return the objective, evidence, assumptions, intended changes, verification and completion criteria as a public plan. Do not make changes.\n\n${command.input.prompt}`
         : command.input.prompt);
+      if (sourceEdits) verifiedCodexEdits(sourceEdits);
       await control.runner.runTask(prompt, command.input.effort, continuation || references.length
         ? { visiblePrompt: command.input.prompt, references } : undefined);
       if (!continuation && command.input.mode === "plan" && !references.length) {
@@ -509,6 +554,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       journal.release();
     }
     if (recorded && recorded !== journal) recorded.release();
+    sourceEdits?.release();
     if (sourceLock) {
       try { unlinkSync(sourceLock); } catch { /* The checkpoint retains the confirmed attempt. */ }
     }
@@ -637,7 +683,7 @@ function readRecorded<T>(command: Extract<WorkerCommand, { type: "read-change" |
   }
 }
 
-function readRecordedChange(journal: Journal, id: string): ChangeInspection | null {
+function readRecordedChange(journal: Journal, id: string, undoAvailable = true): ChangeInspection | null {
   const change = journal.state.changes.find((item) => item.changeId === id);
   if (!change) return null;
   const { current } = viewChange(journal, change);
@@ -646,7 +692,7 @@ function readRecordedChange(journal: Journal, id: string): ChangeInspection | nu
     try { text = cleanText(renderChange(journal, change)); }
     catch { /* The saved diff may be unavailable on an older record. */ }
   }
-  return { current, text, canUndo: journalStatus(journal.state) !== "unknown" && canUndoChange(journal, change) };
+  return { current, text, canUndo: undoAvailable && journalStatus(journal.state) !== "unknown" && canUndoChange(journal, change) };
 }
 
 function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change" }>): WorkerEvent {
@@ -703,6 +749,17 @@ function deleteRecordedHistory(command: Extract<WorkerCommand, { type: "delete-h
 parent.on("message", ({ data }: { data: WorkerCommand }) => {
   if (data.type === "read-change") {
     send({ type: "change-diff", requestId: data.requestId, inspection: readRecorded(data, (journal) => readRecordedChange(journal, data.recordId)) });
+  } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "read-native-change") {
+    let journal: Journal | undefined;
+    let inspection: ChangeInspection | null = null;
+    try {
+      if (!active && readNativeHistory(data.sourceHome, data.taskId, data.project.path, "openai")?.mode === "agent") {
+        journal = openCodexEdits(nativeSessionDirectory(data.sourceHome, data.taskId), data.taskId, data.project);
+        inspection = readRecordedChange(journal, data.recordId, false);
+      }
+    } catch { /* A moved or unreadable record has no verified diff. */ }
+    finally { journal?.release(); }
+    send({ type: "change-diff", requestId: data.requestId, inspection });
   } else if (data.type === "read-command") {
     send({ type: "command-detail", requestId: data.requestId, inspection: readRecorded(data, (journal) => journalCommand(journal.state, data.recordId)) });
   } else if (data.type === "check-recovery" || (DESKTOP_FIXTURE_ALLOWED && data.type === "check-native-recovery")) {

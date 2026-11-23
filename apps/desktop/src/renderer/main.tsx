@@ -302,7 +302,8 @@ function Desktop() {
   const nativeTask = task?.nativeSession;
   const followUpTarget = nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
   const canFollowUp = snapshot?.busy && followUpTarget && task?.status === "running" && !task.pendingFollowUp && !codeHandoff && !codeReferences.length;
-  const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length
+  const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length &&
+    (codeMode !== "agent" || (snapshot?.codexFixtureEdits && saveNativeHistory))
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
   const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy ? canFollowUp && prompt.trim() : canStartCode);
   const handoffSource = account?.stage === "connected" && !nativeImages && (snapshot?.localFixture || snapshot?.codeKey.stage === "connected")
@@ -609,7 +610,7 @@ function Desktop() {
                 </div>
               </details>}
               <select aria-label={copy.codeMode} value={codeMode} disabled={busy} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
-                <option value="agent" disabled={!!cliFixtureModel}>{copy.agent}</option><option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
+                <option value="agent" disabled={!!cliFixtureModel && !snapshot?.codexFixtureEdits}>{copy.agent}</option><option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
               </select>
               <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>
               <label className="code-retention">

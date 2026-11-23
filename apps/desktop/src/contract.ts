@@ -165,6 +165,7 @@ export type Snapshot = {
   cliAuthFixture: boolean;
   cliProtocolFixture: boolean;
   codexFixtureModel?: string;
+  codexFixtureEdits?: true;
   cliFixtureHistory?: true;
   claudeFixtureModel?: string;
   account: AccountState;

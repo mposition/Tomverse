@@ -9,7 +9,7 @@ import { same } from "../../../tomverse-cli/src/workspace.js";
 import type { CodeNativeAssignment, RunStatus } from "../contract";
 import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
 import { codexFixtureProvider, inspectCodexSavedTurn, observeCodexFixtureTurn,
-  type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
+  type CodexPatchTool, type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
 
@@ -85,7 +85,9 @@ async function withCodexFixture<T>(
     child.stdin.on("error", () => undefined);
     abort.addEventListener("abort", onCancel, { once: true });
     if (abort.aborted) onCancel();
-    const value = await observe(child, home, abort);
+    const childExited = new AbortController();
+    child.once("exit", () => childExited.abort());
+    const value = await observe(child, home, AbortSignal.any([abort, childExited.signal]));
     child.stdout.resume();
     child.stdin.end();
     const exit = await Promise.race([closed, delay(5_000, closingDeadline, { ref: false })]);
@@ -108,7 +110,7 @@ async function withCodexFixture<T>(
 
 export async function runCodexFixture(
   fixture: CliFixtureInput,
-  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; clientVersion: string; signal: AbortSignal;
+  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan" | "agent"; clientVersion: string; signal: AbortSignal; patchTool?: CodexPatchTool;
     history?: { home: string; previous?: CodexPreviousTurn } },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady: (steer: CodexSteer) => void,
@@ -117,7 +119,7 @@ export async function runCodexFixture(
     project: input.project, signal: input.signal, history: input.history && { home: input.history.home, existing: !!input.history.previous },
   }, (child, profile, signal) => observeCodexFixtureTurn(child, {
     profile, root: input.project.path, model: fixture.model, version: input.clientVersion, prompt: input.prompt, signal,
-    planOnly: input.mode === "plan", history: input.history,
+    planOnly: input.mode === "plan", history: input.history, patchTool: input.patchTool,
   }, publish, steeringReady));
   if (run.status !== "confirmed") return run.status;
   if (run.value.hasUnconfirmedCommand) return "unknown";

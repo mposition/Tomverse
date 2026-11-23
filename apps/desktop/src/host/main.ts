@@ -128,7 +128,7 @@ let discardedRunId: string | null = null;
 let pendingFollowUp: { requestId: string; resolve: (queued: boolean) => void } | null = null;
 type InspectionEvent = Extract<WorkerEvent, { type: "change-diff" | "command-detail" | "recovery-detail" }>;
 type InspectionRequest = { type: "read-change" | "read-command"; recordId: string } | { type: "check-recovery" };
-type InspectionCommand = Extract<WorkerCommand, { type: InspectionRequest["type"] | "check-native-recovery" }>;
+type InspectionCommand = Extract<WorkerCommand, { type: InspectionRequest["type"] | "check-native-recovery" | "read-native-change" }>;
 type MutationEvent = Extract<WorkerEvent, { type: "change-undone" | "history-deleted" }>;
 type MutationRequest = Extract<WorkerCommand, { type: "undo-change" | "delete-history" }>;
 let pendingInspection: { id: string; type: InspectionCommand["type"]; settle: (event: InspectionEvent | null) => void } | null = null;
@@ -152,7 +152,7 @@ const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
 const historyStorage = new Map<string, string>();
 let pendingNativeHistory: {
-  home: string; mode: "ask" | "plan"; previousTurn?: string; checkpointedTurn?: string; checkpointedPlan?: string;
+  home: string; mode: "ask" | "plan" | "agent"; previousTurn?: string; checkpointedTurn?: string; checkpointedPlan?: string;
   approval?: NonNullable<Snapshot["codeFallback"]>;
 } | undefined;
 let activeContinuation: Task | undefined;
@@ -184,6 +184,7 @@ const state: Snapshot = {
   cliAuthFixture: !app.isPackaged && DESKTOP_CLI_AUTH_FIXTURE_ALLOWED,
   cliProtocolFixture: !app.isPackaged && DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED,
   codexFixtureModel: codexRunFixture?.model,
+  codexFixtureEdits: codexRunFixture?.allowFileEdits,
   cliFixtureHistory: cliRunFixture?.allowSavedHistory,
   claudeFixtureModel: claudeRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
@@ -645,13 +646,17 @@ function stop() {
   broadcast();
 }
 
-function startNativeTask(fixture: NonNullable<typeof cliRunFixture>, project: ProjectRoot, mode: "ask" | "plan", prompt: string,
+function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project: ProjectRoot, mode: "ask" | "plan" | "agent", prompt: string,
   home: string | null, previous?: Task) {
+  if (mode === "agent" && (nativeFixtureExecution.provider !== "openai" || !cliFixture.allowFileEdits || !home || previous ||
+      !fixture || codeConnection() !== fixture)) {
+    throw new Error("File edits require the isolated Codex fixture and saved history.");
+  }
   const id = previous?.id ?? (home ? Journal.newId() : null);
   const text = cleanText(prompt, codeConnection()?.key);
   const task: Task = previous ? { ...previous, status: "starting", canResume: false } : {
     id, root: project.path, title: text.slice(0, 80), status: "starting", entries: [{ role: "user", text }],
-    execution: nativeFixtureExecution, changes: [], checks: [], transmission: [], readOnly: true, savedLocally: !!home,
+    execution: nativeFixtureExecution, changes: [], checks: [], transmission: [], readOnly: mode !== "agent", savedLocally: !!home,
   };
   const history = home && id ? { id, directory: nativeSessionDirectory(home, id), previous } : undefined;
   if (home) saveNativeHistory(home, { ...task, nativeSession: undefined }, mode, true);
@@ -659,10 +664,13 @@ function startNativeTask(fixture: NonNullable<typeof cliRunFixture>, project: Pr
   const approval = nativeFixtureExecution.provider === "openai" && state.codeFallback?.settings.automaticFrom === "provider_cli"
     ? state.codeFallback : undefined;
   pendingNativeHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId, approval } : undefined;
-  const command = { runId: randomUUID(), project, fixture, prompt, mode, history };
-  startCliFixtureTask(task, nativeFixtureExecution.provider === "anthropic"
-    ? { ...command, type: "start-claude-fixture" }
-    : { ...command, type: "start-codex-fixture", clientVersion: app.getVersion() });
+  const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history };
+  if (nativeFixtureExecution.provider === "anthropic" && mode !== "agent") {
+    startCliFixtureTask(task, { ...command, mode, type: "start-claude-fixture" });
+  } else {
+    startCliFixtureTask(task, { ...command, mode, type: "start-codex-fixture", clientVersion: app.getVersion(),
+      protectedRoot: app.getPath("userData"), connectionKey: fixture?.key ?? "" });
+  }
 }
 
 function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type: "start-codex-fixture" | "start-claude-fixture" }>) {
@@ -803,8 +811,9 @@ function startCappedContinuation(record: NonNullable<typeof pendingNativeHistory
       !connection || connection !== fixture || !project || !scope || currentNativeHistoryHome(scope) !== record.home ||
       state.task?.status === "stopping" || state.codeExecutionPreference !== "provider_cli" || suspended || closing ||
       signingOut || invalidatingSession || choosing || state.update.stage === "installing" ||
-      !task.id || task.root !== project.path || !task.readOnly || !task.savedLocally || task.status !== "blocked" ||
-      task.quota?.source !== "codex" || !task.nativeSession || task.changes.length || task.pendingFollowUp ||
+      !task.id || task.root !== project.path || !task.savedLocally || task.status !== "blocked" ||
+      task.quota?.source !== "codex" || !task.nativeSession || task.pendingFollowUp ||
+      (record.mode === "agent" ? !codexRunFixture?.allowFileEdits || task.readOnly : !task.readOnly || task.changes.length > 0) ||
       task.plan?.items.some((row) => row.evidence.some((item) => item.state === "running" || item.state === "unconfirmed")) ||
       destination?.executionMode !== "tomverse_api" || !destination.model || !settings?.apiCreditCap ||
       !codeFallbackModelAvailable(destination, state.models, state.codeFallbackCliModels)) return false;
@@ -847,7 +856,9 @@ function continuationView(source: Task, api: Task): Task {
   } : api.plan ?? source.plan;
   const apiEntries = api.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !source.plan));
   const entries = [...source.entries, ...apiEntries];
-  return { ...api, title: source.title, entries, plan, continuation: { ...continuation, stage: "started" } };
+  return { ...api, title: source.title, entries, plan, changes: [
+    ...source.changes.map((change) => ({ ...change, id: `codex:${change.id}` })), ...api.changes,
+  ], continuation: { ...continuation, stage: "started" } };
 }
 
 function checkpointNativeTurn(task: Task, force = false) {
@@ -898,7 +909,7 @@ function bootWorker() {
     refreshHistory();
     if (state.task?.status === "unknown") {
       const native = DESKTOP_FIXTURE_ALLOWED && state.task.id ? nativeHistoryRecord(state.task.id) : null;
-      state.task.canCheckRecovery = !!native?.saved.nativeSession || Boolean(historyRecord(state.task.id));
+      state.task.canCheckRecovery = !!(native?.saved.mode !== "agent" && native?.saved.nativeSession) || Boolean(historyRecord(state.task.id));
     }
     if (closing) app.quit();
     else if (canRestartWorker) {
@@ -1958,7 +1969,8 @@ function registerIpc() {
     }
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
       const home = draft.saveHistory === true ? currentNativeHistoryHome(scope) : null;
-      if (executionMode !== "provider_cli" || draft.model !== cliRunFixture.model || draft.mode === "agent" || draft.effort !== "default" ||
+      if (executionMode !== "provider_cli" || draft.model !== cliRunFixture.model || draft.effort !== "default" ||
+          (draft.mode === "agent" && (!codexRunFixture?.allowFileEdits || !home)) ||
           handoffId || draft.referenceIds?.length || (draft.saveHistory !== false && !home) || !draft.prompt ||
           (connection && hasCredential(draft.prompt, connection.key))) {
         throw new Error("The CLI fixture requires a read-only request and a supported history preference.");
@@ -2026,7 +2038,7 @@ function registerIpc() {
         state.update.stage === "installing" || choosing || confirmingMutation) return false;
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture?.allowSavedHistory && task.execution?.executionMode === "provider_cli") {
       const native = nativeHistoryRecord(session);
-      if (!native?.saved.nativeSession || native.saved.status !== "stopped" || state.codeExecutionPreference !== "provider_cli" ||
+      if (!native?.saved.nativeSession || native.saved.mode === "agent" || native.saved.status !== "stopped" || state.codeExecutionPreference !== "provider_cli" ||
           native.saved.provider !== task.execution.provider || native.saved.nativeSession.model !== cliRunFixture.model ||
           native.saved.nativeSession.turnId !== task.nativeSession?.turnId ||
           native.saved.nativeSession.threadId !== task.nativeSession.threadId) return false;
@@ -2049,8 +2061,20 @@ function registerIpc() {
   main("desktop:more-history", () => { refreshHistory(true); broadcast(); });
   main("desktop:read-change", (value) => {
     const id = z.string().min(1).max(128).parse(value);
-    return state.task?.changes.some((change) => change.id === id)
-      ? readSelectedRecord({ type: "read-change", recordId: id }, (event) => event.type === "change-diff" ? event.inspection : null) : null;
+    const task = state.task;
+    if (!task?.changes.some((change) => change.id === id)) return null;
+    const read = (event: InspectionEvent) => event.type === "change-diff" ? event.inspection : null;
+    if (DESKTOP_FIXTURE_ALLOWED && task.id && projectRoot &&
+        (id.startsWith("codex:") || (task.execution?.executionMode === "provider_cli" && task.execution.provider === "openai"))) {
+      const project = projectRoot;
+      const scope = currentHistoryScope();
+      const source = id.startsWith("codex:") && scope ? continuationSource(task.id, scope) : nativeHistoryRecord(task.id);
+      if (!source || source.saved.mode !== "agent") return null;
+      return requestInspection({ type: "read-native-change", requestId: randomUUID(), taskId: task.id, project,
+        recordId: id.replace(/^codex:/, ""), sourceHome: source.storage }, (event) =>
+        state.task === task && projectRoot === project && currentHistoryScope()?.home === scope?.home ? read(event) : null);
+    }
+    return readSelectedRecord({ type: "read-change", recordId: id }, read);
   });
   main("desktop:read-command", (value) => {
     const id = z.string().regex(/^command-\d{1,8}$/).parse(value);

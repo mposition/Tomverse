@@ -72,8 +72,9 @@ export async function* readCliFrames(stream: Readable, outputLimit = maxOutputBy
   if (buffer.trim()) throw new Error("The CLI protocol ended with an incomplete message.");
 }
 
-export async function initializeCodex(io: ProtocolIo, profile: string, version: string) {
-  io.send({ method: "initialize", id: 1, params: { clientInfo: { name: "tomverse_desktop", title: "Tomverse Desktop", version } } });
+export async function initializeCodex(io: ProtocolIo, profile: string, version: string, dynamicTools = false) {
+  io.send({ method: "initialize", id: 1, params: { clientInfo: { name: "tomverse_desktop", title: "Tomverse Desktop", version },
+    ...(dynamicTools && { capabilities: { experimentalApi: true } }) } });
   const init = codexInit.parse((await io.read((message) => message.id === 1)).result);
   const normalizeProfile = (path: string) => process.platform === "win32" ? normalize(path).toLowerCase() : normalize(path);
   if (normalizeProfile(init.codexHome) !== normalizeProfile(profile)) throw new Error("Codex did not use the isolated profile.");
