@@ -9,13 +9,157 @@ import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { inspectClaudeTranscript } from "../src/host/claude-transcript";
+import { claudePatchToolName } from "../src/host/claude-patch-protocol";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { nativeHistoryHome, nativeSessionDirectory, readNativeHistory, saveNativeHistory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
 import { claudeReadScenario, writeClaudeResponse } from "./claude-message-fixture";
-import { launchNativeFixture } from "./launch-native-fixture";
+import { decideNativePatch, launchNativeFixture } from "./launch-native-fixture";
 
 const binary = process.env.TOMVERSE_DESKTOP_CLAUDE_TASK_BINARY;
+
+test("Claude Code Agent uses Desktop approval for verified edits and resumes the same task", {
+  timeout: 90_000,
+  skip: binary ? false : "Requires the pinned Claude Code executable and a local fixture",
+}, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-claude-edits-")));
+  const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
+  const vendor = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
+  const model = "claude-haiku-4-5-20251001";
+  const prompt = "Apply an approved Claude patch";
+  const title = "Record the approved file";
+  const content = "Claude Code proposed this file through Desktop.\n";
+  const outsideMarker = "The out-of-workspace fixture must not appear in a model request.";
+  const patch = (path: string) => ({ name: claudePatchToolName,
+    input: { explanation: "Record the fixture output.", edits: [{ path, action: "create", content }] } });
+  const operations = [
+    { name: "TaskCreate", input: { subject: title, description: "Create the fixture file", activeForm: "Recording the approved file" } },
+    { name: "TaskUpdate", input: { taskId: "1", status: "in_progress" } },
+    patch("accepted.txt"),
+    { name: "TaskUpdate", input: { taskId: "1", status: "completed" } },
+    patch("denied.txt"),
+    patch("../outside.txt"),
+    { name: "Write", input: { file_path: join(root, "native-write.txt"), content: "Must never be allowed." } },
+    { name: "Read", input: { file_path: join(temp, "outside-read.txt") } },
+  ];
+  let calls = 0;
+  let fixtureError: unknown;
+  let requestStopped = false;
+  const endpoint = createServer(async (request, response) => {
+    if (request.method !== "POST" || !request.url?.startsWith("/v1/messages")) {
+      response.writeHead(404).end();
+      return;
+    }
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const bodyText = Buffer.concat(chunks).toString("utf8");
+      assert.ok(!bodyText.includes(outsideMarker));
+      const body = JSON.parse(bodyText);
+      assert.deepEqual(body.tools.map(({ name }: { name: string }) => name).sort(),
+        ["Read", "TaskCreate", "TaskUpdate", claudePatchToolName].sort());
+      const index = calls++;
+      if (index === 3) assert.match(bodyText, /approved Desktop patch was verified on disk/);
+      if (index === 5 || index === 6) assert.match(bodyText, /No approved Desktop file edit was applied/);
+      if (index === operations.length) {
+        response.once("close", () => { requestStopped = true; });
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(": waiting\n\n");
+        return;
+      }
+      if (index > operations.length) assert.match(bodyText, /Continue the stopped task from its saved context/);
+      writeClaudeResponse(response, model, index + 1, operations[index] ?? { text: "The Claude file task is complete." });
+    } catch (error) {
+      fixtureError = error;
+      response.writeHead(400).end();
+    }
+  });
+  const launch = () => launchNativeFixture(descriptor);
+  let app: ElectronApplication | undefined;
+  try {
+    await Promise.all([mkdir(root), mkdir(profile), vendor.start()]);
+    await writeFile(join(profile, "language.txt"), "en");
+    await writeFile(join(temp, "outside-read.txt"), outsideMarker);
+    endpoint.listen(0, "127.0.0.1");
+    await once(endpoint, "listening");
+    const address = endpoint.address();
+    assert.ok(address && typeof address !== "string");
+    const claude = { executable: binary!, version: "2.1.278", model, origin: `http://127.0.0.1:${address.port}`,
+      allowSavedHistory: true, allowFileEdits: true };
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: vendor.base, key: TEST_KEY, claude }));
+    app = await launch();
+    const page = await app.firstWindow();
+    const task = () => page.evaluate(() => window.desktop.state().then((state) => state.task));
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
+    const mode = page.getByLabel("Code mode");
+    await mode.selectOption("agent");
+    await expect(mode).toHaveValue("agent");
+    await page.getByRole("textbox", { name: "Code request" }).fill(prompt);
+    const send = page.getByRole("button", { name: "Send Code request", exact: true });
+    await expect(send).toBeDisabled();
+    await page.getByRole("checkbox", { name: "Save to local history" }).check();
+    const allowWindow = app.waitForEvent("window", { timeout: 15_000 }).catch(async (error) => {
+      assert.ifError(fixtureError);
+      throw new Error(`Claude Agent did not request approval after ${calls} model calls. Task status: ${(await task())?.status}.`, { cause: error });
+    });
+    const [allowed] = await Promise.all([allowWindow, send.click()]);
+    await expect(allowed.getByRole("heading", { name: "accepted.txt · create" })).toBeVisible();
+    await expect(allowed.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
+    await assert.rejects(readFile(join(root, "accepted.txt")), { code: "ENOENT" });
+    const [denied] = await Promise.all([
+      app.waitForEvent("window", { timeout: 20_000 }),
+      decideNativePatch(allowed),
+    ]);
+    await expect(denied.getByRole("heading", { name: "denied.txt · create" })).toBeVisible();
+    assert.equal(await readFile(join(root, "accepted.txt"), "utf8"), content);
+    await decideNativePatch(denied, "Deny");
+    await expect.poll(() => fixtureError ?? calls, { timeout: 20_000 }).toBe(operations.length + 1);
+    await page.getByRole("button", { name: "Stop Code task" }).click();
+    await expect.poll(async () => (await task())?.status, { timeout: 15_000 }).toBe("stopped");
+    assert.ok(requestStopped);
+    const stopped = await task();
+    assert.ok(stopped?.id && stopped.nativeSession && stopped.canResume);
+    const row = stopped.plan?.items[0];
+    assert.equal(row?.complete, true);
+    assert.deepEqual(row.evidence.map(({ tool, state, assignment }) => [tool, state, assignment?.model]),
+      [["apply_patch", "succeeded", model]]);
+    await app.close();
+    app = await launch();
+    const restored = await app.firstWindow();
+    await restored.getByRole("button", { name: "Open local folder" }).click();
+    await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: prompt, exact: true }).click();
+    const changeId = stopped.changes[0]?.id;
+    assert.ok(changeId);
+    const diff = await restored.evaluate((id) => window.desktop.readChange(id), changeId);
+    assert.match(diff?.text ?? "", /Claude Code proposed this file through Desktop/);
+    assert.equal(diff?.canUndo, false);
+    assert.equal(calls, operations.length + 1);
+    await restored.getByRole("button", { name: "Resume task", exact: true }).click();
+    await expect(restored.getByText("The Claude file task is complete.", { exact: true })).toBeVisible({ timeout: 20_000 });
+    const restoredTask = () => restored.evaluate(() => window.desktop.state().then((state) => state.task));
+    await expect.poll(async () => (await restoredTask())?.status).toBe("completed");
+    const complete = await restoredTask();
+    assert.equal(complete?.id, stopped.id);
+    assert.equal(complete?.nativeSession?.threadId, stopped.nativeSession.threadId);
+    assert.notEqual(complete?.nativeSession?.turnId, stopped.nativeSession.turnId);
+    assert.deepEqual(complete?.changes, stopped.changes);
+    assert.equal(complete?.plan?.items[0]?.complete, true);
+    assert.equal(await readFile(join(root, "accepted.txt"), "utf8"), content);
+    for (const path of [join(root, "denied.txt"), join(root, "native-write.txt"), join(temp, "outside.txt")]) {
+      await assert.rejects(readFile(path), { code: "ENOENT" });
+    }
+    assert.equal(calls, operations.length + 2);
+    assert.equal(vendor.completions.length, 0);
+    assert.ifError(fixtureError);
+  } finally {
+    await app?.close();
+    endpoint.closeAllConnections();
+    if (endpoint.listening) await new Promise<void>((done) => endpoint.close(() => done()));
+    await vendor.stop();
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
 
 test("A recorded Claude quota pause can resume the same saved native session", {
   timeout: 60_000,

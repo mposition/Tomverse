@@ -18,7 +18,7 @@ import { desktopCodeNotice } from "./desktop-notice";
 import { apiCliDirectory, canResumeNativeQuota, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, recordNativeRun, restoredNativeTask, retiredHistoryDirectory,
   saveNativeCheckpoint, stagedNativeDirectory } from "./native-history";
 import { matchesHistory } from "./history-scope";
-import { codexPatches, openCodexEdits, verifiedContinuationEdits } from "./codex-patches";
+import { nativePatches, openNativeEdits, verifiedContinuationEdits } from "./native-patches";
 
 const parent = process.parentPort;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
@@ -153,7 +153,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   let quotaResume: ReturnType<typeof readNativeQuotaResume> | undefined;
   let quotaSubmitted = false;
   let quotaProgress: string | undefined;
-  let patches: ReturnType<typeof codexPatches> | undefined;
+  let patches: ReturnType<typeof nativePatches> | undefined;
   let quota: Task["quota"];
   try {
     unlockProject = lockProject(command.project);
@@ -222,27 +222,10 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     }
     if (command.mode === "agent") {
       if (!command.fixture.allowFileEdits || !command.history || (previous && !quotaResume)) throw new Error("This Codex task cannot edit files.");
-      patches = codexPatches({
+      patches = nativePatches({
         ...command.history, project: command.project, protectedRoots: protectedRoots(command.protectedRoot), model: command.fixture.model,
         connectionKey: command.connectionKey, signal: control.abort.signal, resume: !!quotaResume,
-        approve: async (view, signal) => {
-          signal.throwIfAborted();
-          const request = { ...describeApproval(view, new ApprovalMemory()), canRemember: false };
-          task.status = "approval";
-          send({ type: "task", runId: command.runId, task });
-          const action = await new Promise<Decision["action"]>((resolve) => {
-            const cancel = () => settle("deny");
-            const settle = (choice: Decision["action"]) => {
-              signal.removeEventListener("abort", cancel);
-              resolve(choice);
-            };
-            control.approval = { id: request.id, canRemember: false, settle };
-            signal.addEventListener("abort", cancel, { once: true });
-            send({ type: "approval", runId: command.runId, request });
-          });
-          control.approval = undefined;
-          return action === "once" && !signal.aborted;
-        },
+        approve: (view, signal) => approveNativePatch(view, signal, control, task),
       });
     }
     const { runCodexFixture } = await import("./codex-fixture-run");
@@ -363,7 +346,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
     entries: previous?.entries ?? entries, plan: previous?.plan, model: previous?.model, nativeSession: previous?.nativeSession,
     effort: previous?.effort ?? "default", nativeRuns: previous?.nativeRuns,
-    execution: claudeFixtureExecution, readOnly: true, savedLocally: !!command.history, changes: [], checks: [], transmission: [],
+    execution: claudeFixtureExecution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
   };
   if (recovery) {
     task.status = "failed";
@@ -381,28 +364,43 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   let quotaResume: ReturnType<typeof readNativeQuotaResume> | undefined;
   let quotaSubmitted = false;
   let quotaProgress: string | undefined;
+  let patches: ReturnType<typeof nativePatches> | undefined;
   try {
     unlockProject = lockProject(command.project);
     lock = claimNativeHistory(command.history);
     quotaResume = command.afterQuota ? readNativeQuotaResume(command) : undefined;
     const resume = quotaResume;
+    if (command.mode === "agent") {
+      if (!command.fixture.allowFileEdits || !command.history || (previous && !resume && previous.status !== "stopped")) {
+        throw new Error("This Claude Code task cannot edit files.");
+      }
+      patches = nativePatches({
+        ...command.history, project: command.project, protectedRoots: protectedRoots(command.protectedRoot), model: command.fixture.model,
+        connectionKey: command.connectionKey, signal: control.abort.signal, resume: !!previous,
+        approve: (view, signal) => approveNativePatch(view, signal, control, task),
+      });
+    }
     const { runClaudeFixture } = await import("./claude-fixture-run");
     const result = await runClaudeFixture(command.fixture, {
-      project: command.project, prompt: command.prompt, mode: command.mode, signal: control.abort.signal,
-      beforeStart: resume ? async (signal) => {
-        await gatewayFor(resume.afterQuota.connection, signal).models();
+      project: command.project, prompt: command.prompt, mode: command.mode, signal: control.abort.signal, patchTool: patches?.tool,
+      beforeStart: previous ? async (signal) => {
+        if (resume) await gatewayFor(resume.afterQuota.connection, signal).models();
         signal.throwIfAborted();
         assertProjectRoot(command.project);
-        recordNativeQuotaFollowUp(command, task, entries);
-        quotaSubmitted = true;
+        if (patches) verifiedContinuationEdits(patches.journal);
+        if (resume) {
+          recordNativeQuotaFollowUp(command, task, entries);
+          quotaSubmitted = true;
+        }
       } : undefined,
       history: command.history && { home: join(command.history.directory, "profile"),
         previous: previous?.nativeSession && { session: previous.nativeSession, plan: previous.plan } },
     }, (observation) => {
-      task.status = control.cancelled ? "stopping" : "running";
+      task.status = control.cancelled ? "stopping" : control.approval ? "approval" : "running";
       task.nativeSession = observation.session;
       recordNativeRun(task, observation.usage);
       task.model = observation.session.model;
+      if (patches) task.changes = journalChanges(patches.journal.state);
       task.entries = [...entries, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
       task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
       task.pendingFollowUp = observation.pendingFollowUp && cleanText(observation.pendingFollowUp);
@@ -428,6 +426,14 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
     task.status = task.nativeSession ? "unknown" : "failed";
     if (error instanceof SessionLockedError) task.entries.push(desktopCodeNotice("workspaceBusy"));
   } finally {
+    if (patches) {
+      task.changes = journalChanges(patches.journal.state);
+      if (task.status === "blocked" || task.status === "stopped") {
+        try { verifiedContinuationEdits(patches.journal); }
+        catch { task.status = "unknown"; task.quota = undefined; }
+      }
+      patches.journal.release();
+    }
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     recordNativeRun(task);
@@ -444,6 +450,25 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
   }
+}
+
+async function approveNativePatch(view: ApprovalView, signal: AbortSignal, control: ActiveRun, task: Task) {
+  signal.throwIfAborted();
+  const request = { ...describeApproval(view, new ApprovalMemory()), canRemember: false };
+  task.status = "approval";
+  send({ type: "task", runId: control.runId, task });
+  const action = await new Promise<Decision["action"]>((resolve) => {
+    const cancel = () => settle("deny");
+    const settle = (choice: Decision["action"]) => {
+      signal.removeEventListener("abort", cancel);
+      resolve(choice);
+    };
+    control.approval = { id: request.id, canRemember: false, settle };
+    signal.addEventListener("abort", cancel, { once: true });
+    send({ type: "approval", runId: control.runId, request });
+  });
+  control.approval = undefined;
+  return action === "once" && !signal.aborted;
 }
 
 function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalRequest {
@@ -552,7 +577,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
           JSON.stringify(source.continuation) !== JSON.stringify(expected)) {
         throw new Error("The saved continuation could not be verified.");
       }
-      if (source.mode === "agent") sourceEdits = openCodexEdits(directory, taskId, command.project);
+      if (source.mode === "agent") sourceEdits = openNativeEdits(directory, taskId, command.project);
       const edits = sourceEdits ? verifiedContinuationEdits(sourceEdits) : [];
       const checkpoint = {
         objective: source.title,
@@ -838,8 +863,8 @@ async function checkNativeRecovery(command: Extract<WorkerCommand, { type: "chec
     assertProjectRoot(command.project);
     const notes: string[] = [];
     let changes: Task["changes"] | undefined;
-    if (saved.mode === "agent" && command.provider === "openai" && command.fixture.allowFileEdits) {
-      const edits = openCodexEdits(directory, saved.id, command.project);
+    if (saved.mode === "agent" && command.fixture.allowFileEdits) {
+      const edits = openNativeEdits(directory, saved.id, command.project);
       try {
         notes.push(...reconcile(edits).map((note) => cleanText(note)));
         if (edits.broken) throw edits.broken;
@@ -1131,8 +1156,8 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     let journal: Journal | undefined;
     let inspection: ChangeInspection | null = null;
     try {
-      if (!active && readNativeCheckpoint(data.directory, data.taskId, data.project.path, "openai")?.mode === "agent") {
-        journal = openCodexEdits(data.directory, data.taskId, data.project);
+      if (!active && readNativeCheckpoint(data.directory, data.taskId, data.project.path, data.provider)?.mode === "agent") {
+        journal = openNativeEdits(data.directory, data.taskId, data.project);
         inspection = readRecordedChange(journal, data.recordId, false);
       }
     } catch { /* A moved or unreadable record has no verified diff. */ }

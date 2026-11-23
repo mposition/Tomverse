@@ -10,7 +10,9 @@ import { killTree } from "../../../tomverse-cli/src/commands.js";
 import type { CodeNativeAssignment, CodeTaskPlan, RunStatus } from "../contract";
 import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
 import { assertLocalClaudeDirectory, findClaudeTranscript } from "./claude-transcript";
+import { claudePatchServer, claudePatchToolName } from "./claude-patch-protocol";
 import { claudeReadOnlyTools, observeClaudeFixtureTurn, type ClaudeTurnObservation } from "./claude-turn";
+import type { NativePatchTool } from "./native-patches";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
 import { spawnNativeFixture } from "./spawn-native-fixture";
@@ -21,8 +23,8 @@ type ClosedClaudeRun = { status: Extract<RunStatus, "completed" | "stopped" | "f
   { status: "blocked"; quota: NonNullable<ClaudeTurnObservation["quota"]> };
 
 export async function runClaudeFixture(fixtureInput: CliFixtureInput,
-  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; signal: AbortSignal; history?: { home: string; previous?: SavedContext };
-    beforeStart?: (signal: AbortSignal) => Promise<void> },
+  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal; history?: { home: string; previous?: SavedContext };
+    beforeStart?: (signal: AbortSignal) => Promise<void>; patchTool?: NativePatchTool },
   publish: (observation: ClaudeTurnObservation) => void,
   registerFollowUp?: Parameters<typeof observeClaudeFixtureTurn>[3],
 ): Promise<ClosedClaudeRun> {
@@ -39,6 +41,10 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
   const onCancel = () => { cancelTimer ??= setTimeout(forceClose, 6_000); };
   try {
     const fixture = cliFixtureInput.parse(fixtureInput);
+    const agent = input.mode === "agent";
+    if (agent ? !fixture.allowFileEdits || !input.history || !input.patchTool : input.patchTool) {
+      throw new Error("Invalid Claude Code fixture edit scope.");
+    }
     signal.throwIfAborted();
     const temp = await realpath(tmpdir());
     const project = relative(temp, input.project.path);
@@ -68,14 +74,17 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     signal.throwIfAborted();
     assertProjectRoot(input.project);
     // The pinned CLI omits TaskCreate and TaskUpdate in bare mode.
+    const mcpServers = agent ? { [claudePatchServer]: { type: "sdk", name: claudePatchServer } } : {};
     const args = [
       "--print", "--restricted", "--input-format", "stream-json", "--output-format", "stream-json",
-      "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-mode", "plan", "--permission-prompts", "none",
-      "--tools", claudeReadOnlyTools.join(","), "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+      "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-mode", agent ? "default" : "plan", "--permission-prompts", "none",
+      "--tools", claudeReadOnlyTools.join(","), "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers }),
       "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--disable-slash-commands",
       "--model", fixture.model, "--max-turns", "12", previous ? "--resume" : "--session-id", sessionId,
     ];
     if (!history) args.push("--no-session-persistence");
+    if (agent) args.push("--allowedTools", claudePatchToolName, "--append-system-prompt",
+      "Propose workspace-relative file edits through the Desktop patch tool. Desktop requires approval for each patch. Respect any denial.");
     if (input.mode === "plan") args.push("--append-system-prompt", "Inspect the workspace read-only, publish an ordered task list, and stop before implementation.");
     child = spawnNativeFixture(executable, args, {
       cwd: input.project.path,
@@ -94,7 +103,7 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     signal.addEventListener("abort", onCancel, { once: true });
     if (signal.aborted) onCancel();
     const result = await observeClaudeFixtureTurn(child, { project: input.project, sessionId, turnId: randomUUID(),
-      model: fixture.model, prompt: input.prompt, signal, previousPlan: previous?.plan }, publish, registerFollowUp);
+      model: fixture.model, prompt: input.prompt, signal, previousPlan: previous?.plan, patchTool: input.patchTool }, publish, registerFollowUp);
     child.stdout.resume();
     child.stdin.end();
     const exit = await Promise.race([closed, delay(5_000, closingDeadline, { ref: false })]);

@@ -53,7 +53,7 @@ const checkpoint = z.object({
         (!usage || usage.source === (provider === "openai" ? "codex_thread" : "claude_turn")) &&
         (!quota || quota.source === (provider === "openai" ? "codex" : "claude_code") &&
           quota.threadId === session.threadId && quota.turnId === session.turnId)))) return false;
-  if ((mode === "agent" && provider !== "openai") || (mode !== "agent" && changes?.length)) return false;
+  if (mode !== "agent" && changes?.length) return false;
   return !plan || plan.items.every((row) =>
     (!row.segmentId || !nativeSession || row.segmentId === (apiSource?.segmentId ?? nativeSession.threadId)) &&
     (provider === "openai" ? !row.nativeStatus
@@ -183,7 +183,8 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     readOnly: saved.mode !== "agent", savedLocally: true, execution: saved.provider === "anthropic" ? claudeFixtureExecution : codexFixtureExecution, quota: saved.quota,
     nativeSession: saved.nativeSession, nativeRuns: saved.nativeRuns, effort: saved.effort,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },
-    model: saved.nativeSession?.model, canResume: saved.mode !== "agent" && saved.status === "stopped" && !!saved.nativeSession,
+    model: saved.nativeSession?.model, canResume: (saved.mode !== "agent" || saved.provider === "anthropic") &&
+      saved.status === "stopped" && !!saved.nativeSession,
     canCheckRecovery: saved.status === "unknown" && !!saved.nativeSession,
     changes: saved.changes ?? [], checks: [], transmission: [],
   };

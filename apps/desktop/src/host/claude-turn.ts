@@ -7,17 +7,20 @@ import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
 import { MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeNativeUsage, type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
 import { initializeClaude, readCliFrames, type Frame } from "./cli-protocol";
 import { bindClaudeRead, claudeReadInput, claudeReadReceipt } from "./claude-read";
+import { claudeId as id, claudePatchProtocol, claudePatchServer, claudePatchToolName, type ClaudePatchProposal } from "./claude-patch-protocol";
+import type { NativePatchTool } from "./native-patches";
 import type { ProjectRoot } from "./project-root";
 
 export const claudeReadOnlyTools = ["Read", "TaskCreate", "TaskUpdate"] as const;
-const id = z.string().regex(/^[\w.:-]{1,160}$/);
 const title = z.string().trim().min(1).max(160);
 const phase = z.enum(["pending", "in_progress", "completed"]);
 const initFrame = z.object({
-  cwd: z.string(), model: id, permissionMode: z.literal("plan"), tools: z.array(z.enum(claudeReadOnlyTools)).length(3),
-  mcp_servers: z.array(z.never()).length(0), slash_commands: z.array(z.never()).length(0),
+  cwd: z.string(), model: id, permissionMode: z.enum(["plan", "default"]),
+  tools: z.array(z.enum([...claudeReadOnlyTools, claudePatchToolName])).max(4),
+  mcp_servers: z.array(z.object({ name: z.literal(claudePatchServer), status: z.literal("connected"), source: z.literal("sdk") })).max(1),
+  slash_commands: z.array(z.never()).length(0),
   capabilities: z.array(z.string()).max(32).optional(),
-}).refine(({ tools }) => new Set(tools).size === claudeReadOnlyTools.length);
+});
 const block = z.object({ type: z.string() }).passthrough();
 const assistantFrame = z.object({ uuid: id, message: z.object({ model: id, content: z.array(block).max(24) }) });
 const toolUse = z.object({ id, name: id, input: z.unknown() });
@@ -56,12 +59,14 @@ const limitNotice = z.object({
 const maxAnswer = 24_000;
 const displayText = (text: string) => safeText(text.slice(0, maxAnswer)).slice(0, maxAnswer);
 const phaseOrder = { pending: 0, in_progress: 1, completed: 2 };
-type Read = { id: string; state: "running" | "succeeded" | "failed"; assignment: CodeNativeAssignment; call?: string; binding?: string };
-type Row = { id: string; title: string; phase: z.infer<typeof phase>; assignment?: CodeNativeAssignment; reads: Read[]; evidenceStart: number };
+type Evidence = { id: string; tool: "read_file" | "apply_patch"; state: "running" | "succeeded" | "failed";
+  assignment: CodeNativeAssignment; call?: string; binding?: string };
+type Row = { id: string; title: string; phase: z.infer<typeof phase>; assignment?: CodeNativeAssignment; evidence: Evidence[]; evidenceStart: number };
 type Proposal =
   | { type: "create"; title: string }
   | { type: "update"; change: z.infer<typeof requestedUpdate> }
-  | { type: "read"; item: Read }
+  | { type: "read"; item: Evidence }
+  | ({ type: "patch"; item: Evidence } & ClaudePatchProposal)
   | { type: "unsupported" };
 
 type ClaudeQuota = Extract<CodeQuotaEvidence, { source: "claude_code" }>;
@@ -74,7 +79,8 @@ type FollowUp = z.infer<typeof instruction> & {
 };
 
 export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin: Writable },
-  input: { project: ProjectRoot; sessionId: string; turnId: string; model: string; prompt: string; signal: AbortSignal; previousPlan?: CodeTaskPlan },
+  input: { project: ProjectRoot; sessionId: string; turnId: string; model: string; prompt: string; signal: AbortSignal;
+    previousPlan?: CodeTaskPlan; patchTool?: NativePatchTool },
   publish: (observation: ClaudeTurnObservation) => void,
   registerFollowUp?: (queue: QueueFollowUp) => void,
 ): Promise<ClaudeTurnObservation> {
@@ -85,7 +91,13 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
   const rows = new Map<string, Row>();
   const pending = new Map<string, Proposal>();
   const used = new Set<string>();
-  const previousReads = new Set<string>();
+  const previousEvidence = new Set<string>();
+  const permissionMode = input.patchTool ? "default" : "plan";
+  const expectedTools = input.patchTool ? [...claudeReadOnlyTools, claudePatchToolName] as const : claudeReadOnlyTools;
+  const patchProtocol = input.patchTool && claudePatchProtocol(input.patchTool, send, input.signal, (toolId) => {
+    const proposal = pending.get(toolId);
+    return proposal?.type === "patch" ? proposal : undefined;
+  }, (error) => child.stdout.destroy(error));
   const messages: ClaudeTurnObservation["messages"] = [];
   const assistantFrames = new Set<string>();
   const limitEvents = new Set<string>();
@@ -105,15 +117,17 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
   for (const item of input.previousPlan?.items ?? []) {
     const taskId = item.id.slice("claude-".length);
     if (!item.nativeStatus || !item.id.startsWith("claude-") || rows.has(taskId)) throw new Error("Invalid saved Claude task.");
-    const reads: Read[] = item.evidence.map(({ state, nativeItemId, assignment, nativeCallId, nativeReadBinding }) => {
+    const evidence: Evidence[] = item.evidence.map(({ tool, state, nativeItemId, assignment, nativeCallId, nativeReadBinding }) => {
       if ((state !== "succeeded" && state !== "failed") || !nativeItemId || !assignment || !("threadId" in assignment) ||
           assignment.threadId !== input.sessionId || assignment.model !== input.model || assignment.provider !== "anthropic" ||
-          previousReads.has(nativeItemId)) throw new Error("Invalid saved Claude task evidence.");
-      previousReads.add(nativeItemId);
-      return { id: nativeItemId, state, assignment, call: nativeCallId, binding: nativeReadBinding };
+          previousEvidence.has(nativeItemId) || (tool !== "read_file" && !(input.patchTool && tool === "apply_patch"))) {
+        throw new Error("Invalid saved Claude task evidence.");
+      }
+      previousEvidence.add(nativeItemId);
+      return { id: nativeItemId, tool, state, assignment, call: nativeCallId, binding: nativeReadBinding };
     });
-    rows.set(taskId, { id: item.id, title: item.title, phase: item.nativeStatus, assignment: item.nativeAssignment, reads,
-      evidenceStart: item.nativeStatus === "completed" ? item.evidenceStart ?? 0 : reads.length });
+    rows.set(taskId, { id: item.id, title: item.title, phase: item.nativeStatus, assignment: item.nativeAssignment, evidence,
+      evidenceStart: item.nativeStatus === "completed" ? item.evidenceStart ?? 0 : evidence.length });
   }
   const activeRow = () => {
     const active = [...rows.values()].filter((row) => row.phase === "in_progress");
@@ -127,12 +141,12 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     plan: rows.size ? {
       activeId: status === "running" ? activeRow()?.id ?? null : null,
       items: [...rows.values()].map((row) => {
-        const currentReads = row.reads.slice(row.evidenceStart);
-        const complete = row.phase === "completed" && currentReads.length > 0 && currentReads.every(({ state }) => state === "succeeded");
+        const current = row.evidence.slice(row.evidenceStart);
+        const complete = row.phase === "completed" && current.length > 0 && current.every(({ state }) => state === "succeeded");
         return { id: row.id, title: row.title, nativeAssignment: row.assignment, nativeStatus: row.phase, complete, evidenceStart: row.evidenceStart,
           cancelled: status === "interrupted" && row.phase !== "completed", completionUnverified: row.phase === "completed" && !complete,
-          evidence: row.reads.map((read) => ({ tool: "read_file", state: status !== "running" && read.state === "running" ? "unconfirmed" : read.state,
-            assignment: read.assignment, nativeItemId: read.id, nativeCallId: read.call, nativeReadBinding: read.binding })),
+          evidence: row.evidence.map((item) => ({ tool: item.tool, state: status !== "running" && item.state === "running" ? "unconfirmed" : item.state,
+            assignment: item.assignment, nativeItemId: item.id, nativeCallId: item.call, nativeReadBinding: item.binding })),
         };
       }),
     } : undefined,
@@ -156,10 +170,18 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     for (const row of rows.values()) {
       if (row.phase !== "in_progress") continue;
       row.assignment = session;
-      row.evidenceStart = row.reads.length;
+      row.evidenceStart = row.evidence.length;
     }
     messages.push({ role: "user", text: displayText(delivered.text) });
     delivered.resolve(true);
+  };
+  const track = (item: Evidence) => {
+    const row = activeRow();
+    if (row) {
+      if (row.evidence.length >= 64) throw new Error("Claude Code exceeded the task evidence limit.");
+      row.evidence.push(item);
+    }
+    return item;
   };
   const propose = (use: z.infer<typeof toolUse>, call: string): Proposal => {
     if (use.name === "TaskCreate") {
@@ -171,19 +193,24 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     } else if (use.name === "Read") {
       const requested = claudeReadInput.safeParse(use.input);
       if (requested.success) {
-        const item: Read = { id: use.id, state: "running", assignment: session, call,
-          binding: bindClaudeRead(workspace, input.project, requested.data.file_path) };
-        const row = activeRow();
-        if (row) {
-          if (row.reads.length >= 64) throw new Error("Claude Code exceeded the task evidence limit.");
-          row.reads.push(item);
-        }
+        const item = track({ id: use.id, tool: "read_file", state: "running", assignment: session, call,
+          binding: bindClaudeRead(workspace, input.project, requested.data.file_path) });
         return { type: "read", item };
       }
+    } else if (patchProtocol && use.name === claudePatchToolName) {
+      return { type: "patch", input: use.input,
+        item: track({ id: use.id, tool: "apply_patch", state: "running", assignment: session, call }) };
     }
     return { type: "unsupported" };
   };
   const applyReceipt = (proposal: Proposal, receipt: unknown, rejected: boolean) => {
+    if (proposal.type === "patch") {
+      if (!proposal.result ? !rejected || proposal.dispatched : proposal.result.success === rejected) {
+        throw new Error("Claude Code reported an unconfirmed Desktop patch result.");
+      }
+      proposal.item.state = rejected ? "failed" : "succeeded";
+      return;
+    }
     if (rejected) {
       if (proposal.type === "read") proposal.item.state = "failed";
       return;
@@ -204,7 +231,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
       if (!confirmed.success || safeLine(confirmed.data.task.subject) !== proposal.title || rows.has(confirmed.data.task.id)) return;
       if (rows.size >= 24) throw new Error("Claude Code exceeded the fixture task limit.");
       const taskId = confirmed.data.task.id;
-      rows.set(taskId, { id: `claude-${taskId}`, title: proposal.title, phase: "pending", reads: [], evidenceStart: 0 });
+      rows.set(taskId, { id: `claude-${taskId}`, title: proposal.title, phase: "pending", evidence: [], evidenceStart: 0 });
       return;
     }
     const confirmed = updatedTask.safeParse(receipt);
@@ -216,7 +243,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     const revised = canRevise && row.assignment?.turnId !== session.turnId;
     const rename = change.subject && updatedFields.includes("subject") ? safeLine(change.subject) : undefined;
     const reset = () => {
-      row.evidenceStart = row.reads.length;
+      row.evidenceStart = row.evidence.length;
       row.assignment = session;
     };
     if (rename && rename !== row.title) {
@@ -237,10 +264,15 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
 
   input.signal.throwIfAborted();
   await initializeClaude({ send, read: async (match) => {
-    const next = await incoming.next();
-    if (next.done || !match(next.value)) throw new Error("Claude Code did not initialize the fixture.");
-    return next.value;
-  } });
+    for (;;) {
+      const next = await incoming.next();
+      if (next.done) break;
+      if (match(next.value)) return next.value;
+      if (!patchProtocol || next.value.type !== "control_request") break;
+      patchProtocol.receive(next.value);
+    }
+    throw new Error("Claude Code did not initialize the fixture.");
+  } }, permissionMode);
   input.signal.throwIfAborted();
   sendInstruction(input.turnId, instruction.parse({ id: input.turnId, text: input.prompt }).text);
   registerFollowUp?.((requestId, text) => {
@@ -267,7 +299,11 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         }
         continue;
       }
-      if (frame.type === "control_request") throw new Error("A Claude Code fixture requested an unexpected approval.");
+      if (frame.type === "control_request" || frame.type === "control_cancel_request") {
+        if (!patchProtocol) throw new Error("A Claude Code fixture requested an unexpected approval.");
+        patchProtocol.receive(frame);
+        continue;
+      }
       if (frame.session_id !== input.sessionId || frame.parent_tool_use_id || frame.agent_id) continue;
       if (frame.type === "command_lifecycle") {
         if (followUp && frame.command_uuid === followUp.id) {
@@ -278,12 +314,14 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         }
         continue;
       }
-      if (frame.type === "system" && frame.permissionMode && frame.permissionMode !== "plan") {
+      if (frame.type === "system" && frame.permissionMode && frame.permissionMode !== permissionMode) {
         throw new Error("Claude Code changed its permission mode.");
       }
       if (frame.type === "system" && frame.subtype === "init") {
         const init = initFrame.parse(frame);
-        if ((initialized && !(nextTurn && followUp?.started)) || init.model !== input.model ||
+        if ((initialized && !(nextTurn && followUp?.started)) || init.model !== input.model || init.permissionMode !== permissionMode ||
+            init.tools.length !== expectedTools.length || !expectedTools.every((tool) => init.tools.includes(tool)) ||
+            init.mcp_servers.length !== (patchProtocol ? 1 : 0) ||
             !same(normalize(init.cwd), normalize(input.project.path))) {
           throw new Error("Claude Code initialized an unexpected workspace.");
         }
@@ -295,7 +333,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
           init.capabilities.includes("msg_lifecycle_v1");
         confirmFollowUp();
       } else if (!initialized || (nextTurn && !input.signal.aborted)) {
-        throw new Error("Claude Code did not confirm a read-only session before execution.");
+        throw new Error("Claude Code did not confirm the fixture session before execution.");
       } else if (frame.type === "rate_limit_event") {
         const rejected = subscriptionLimit.safeParse(frame);
         if (rejected.success && frame.isReplay !== true) {
@@ -347,7 +385,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
             if (messages.length < 32) messages.push({ role: "assistant", text: displayText(content.text) });
           } else if (content.type === "tool_use") {
             const use = toolUse.parse(content);
-            if (used.has(use.id) || previousReads.has(use.id)) continue;
+            if (used.has(use.id) || previousEvidence.has(use.id)) continue;
             if (used.size >= 64) throw new Error("Claude Code exceeded its fixture tool limit.");
             used.add(use.id);
             pending.set(use.id, propose(use, data.uuid));
@@ -366,8 +404,8 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         const [receipt] = parsed.data.message.content;
         const proposal = pending.get(receipt.tool_use_id);
         if (!proposal) continue;
-        pending.delete(receipt.tool_use_id);
         applyReceipt(proposal, parsed.data.tool_use_result, receipt.is_error === true);
+        pending.delete(receipt.tool_use_id);
       } else if (frame.type === "result") {
         const result = resultFrame.parse(frame);
         if (interruptAcknowledged && ["interrupted", "aborted_streaming", "aborted_tools"].includes(result.terminal_reason ?? "")) {
@@ -409,5 +447,6 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     clearTimeout(previewTimer);
     input.signal.removeEventListener("abort", interrupt);
     followUp?.resolve(false);
+    await patchProtocol?.close();
   }
 }

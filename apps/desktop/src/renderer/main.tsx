@@ -307,7 +307,7 @@ function Desktop() {
   const models: Model[] = cliFixtureModel ? [{ id: cliFixtureModel, name: cliFixtureModel, provider: cliFixture.provider, efforts: [] }] : snapshot?.models ?? [];
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
   const codeRoute = codeRouteFor(snapshot?.codeExecutionPreference ?? "tomverse_api", selectedModel);
-  const codeMode = cliFixtureModel && mode === "agent" ? "ask" : mode;
+  const codeMode = cliFixtureModel && mode === "agent" && !snapshot?.nativeFixtureEdits ? "ask" : mode;
   const update = snapshot?.update;
   const account = snapshot?.account;
   const nativeChat = surface === "chat" && account?.stage === "connected";
@@ -334,7 +334,7 @@ function Desktop() {
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" : pausedByQuota && task.canResumeAfterQuota) &&
     !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
   const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length &&
-    (codeMode !== "agent" || (snapshot?.codexFixtureEdits && saveNativeHistory))
+    (codeMode !== "agent" || (snapshot?.nativeFixtureEdits && saveNativeHistory))
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
   const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy || pausedByQuota ? canFollowUp && prompt.trim() : canStartCode);
   const handoffSource = account?.stage === "connected" && !nativeImages && (snapshot?.localFixture || snapshot?.codeKey.stage === "connected")
@@ -703,7 +703,7 @@ function Desktop() {
                 </div>
               </details>}
               <select aria-label={copy.codeMode} value={codeMode} disabled={busy || pausedByQuota} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
-                <option value="agent" disabled={!!cliFixtureModel && !snapshot?.codexFixtureEdits}>{copy.agent}</option><option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
+                <option value="agent" disabled={!!cliFixtureModel && !snapshot?.nativeFixtureEdits}>{copy.agent}</option><option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
               </select>
               <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>
               <label className="code-retention">

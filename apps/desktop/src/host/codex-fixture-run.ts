@@ -9,7 +9,8 @@ import { same } from "../../../tomverse-cli/src/workspace.js";
 import type { CodeNativeAssignment, RunStatus } from "../contract";
 import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
 import { codexFixtureProvider, inspectCodexSavedTurn, observeCodexFixtureTurn,
-  type CodexPatchTool, type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
+  type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
+import type { NativePatchTool } from "./native-patches";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
 import { spawnNativeFixture } from "./spawn-native-fixture";
@@ -111,7 +112,7 @@ async function withCodexFixture<T>(
 
 export async function runCodexFixture(
   fixture: CliFixtureInput,
-  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan" | "agent"; clientVersion: string; signal: AbortSignal; patchTool?: CodexPatchTool;
+  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan" | "agent"; clientVersion: string; signal: AbortSignal; patchTool?: NativePatchTool;
     effort?: "low" | "high"; history?: { home: string; previous?: CodexPreviousTurn }; verifyDestination?: true; verifySource?: (signal: AbortSignal) => Promise<void> },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady: (steer: CodexSteer) => void,

@@ -5,20 +5,25 @@ import { DEFAULTS, Journal, Workspace, canonicalDigest, resolveEndpoint, same, v
 import { createTools, patchSchema, planPatchCall, type ToolContext } from "../../../tomverse-cli/src/tools.js";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { hasCredential } from "./journal-view";
-import type { CodexPatchTool } from "./codex-turn";
+export const nativePatchName = "desktop_apply_patch";
+
+export type NativePatchTool = {
+  spec: { type: "function"; name: typeof nativePatchName; description: string; inputSchema: unknown };
+  invoke: (callId: string, args: unknown, signal: AbortSignal) => Promise<{ success: boolean; text: string }>;
+};
 
 const editsHome = (source: string) => join(source, "edits");
 const resultSchema = z.object({ status: z.enum(["ok", "partial", "error", "unknown", "denied"]) });
 
-export function openCodexEdits(source: string, taskId: string, project: ProjectRoot) {
+export function openNativeEdits(source: string, taskId: string, project: ProjectRoot) {
   const home = editsHome(source);
   const location = join(home, "sessions", taskId);
   assertProjectRoot(project);
-  if (!lstatSync(location).isDirectory() || !same(realpathSync(location), location)) throw new Error("The Codex edit record moved.");
+  if (!lstatSync(location).isDirectory() || !same(realpathSync(location), location)) throw new Error("The native edit record moved.");
   const journal = Journal.open(home, taskId);
   if (journal.state.id === taskId && same(journal.state.workspace.root, project.path) && !journal.state.readOnly) return journal;
   journal.release();
-  throw new Error("The Codex edit record belongs to another task.");
+  throw new Error("The native edit record belongs to another task.");
 }
 
 export function verifiedContinuationEdits(journal: Journal) {
@@ -41,7 +46,7 @@ export function verifiedContinuationEdits(journal: Journal) {
   });
 }
 
-export function codexPatches(input: {
+export function nativePatches(input: {
   directory: string; id: string; project: ProjectRoot; protectedRoots: string[]; model: string; connectionKey: string;
   signal: AbortSignal; resume?: boolean; approve: (view: ApprovalView, signal: AbortSignal) => Promise<boolean>;
 }) {
@@ -52,14 +57,14 @@ export function codexPatches(input: {
   }
   const workspace = new Workspace(input.project.path, input.protectedRoots);
   const endpoint = resolveEndpoint({}, {});
-  const journal = input.resume ? openCodexEdits(input.directory, input.id, input.project) : Journal.create(home, {
+  const journal = input.resume ? openNativeEdits(input.directory, input.id, input.project) : Journal.create(home, {
     workspace: { root: workspace.root }, endpointOrigin: endpoint.origin, endpointBase: endpoint.base,
-    keyPrefix: "codex-fixture", readOnly: false,
+    keyPrefix: "native-fixture", readOnly: false,
     model: { requested: input.model, pinned: input.model, pinnedFrom: "user", contextWindowTokens: 0, maxOutputTokens: 0 },
     limits: { maxRequests: 0, timeoutMs: DEFAULTS.timeoutMinutes * 60_000, commandTimeoutMs: 0 },
   }, undefined, input.id);
-  const tool: CodexPatchTool = {
-    spec: { type: "function", name: "desktop_apply_patch", description: "Propose specific file edits in this project for Desktop approval.",
+  const tool: NativePatchTool = {
+    spec: { type: "function", name: nativePatchName, description: "Propose specific file edits in this project for Desktop approval.",
       inputSchema: z.toJSONSchema(patchSchema) },
     invoke: async (toolCallId, raw, nativeSignal) => {
       const signal = AbortSignal.any([input.signal, nativeSignal]);

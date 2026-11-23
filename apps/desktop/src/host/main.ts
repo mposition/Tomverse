@@ -194,7 +194,7 @@ const state: Snapshot = {
   cliAuthFixture: !app.isPackaged && DESKTOP_CLI_AUTH_FIXTURE_ALLOWED,
   cliProtocolFixture: !app.isPackaged && DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED,
   codexFixtureModel: codexRunFixture?.model,
-  codexFixtureEdits: codexRunFixture?.allowFileEdits,
+  nativeFixtureEdits: cliRunFixture?.allowFileEdits,
   cliFixtureHistory: cliRunFixture?.allowSavedHistory,
   claudeFixtureModel: claudeRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
@@ -664,9 +664,10 @@ function stop() {
 
 function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project: ProjectRoot, mode: "ask" | "plan" | "agent", prompt: string,
   home: string | null, previous?: Task) {
-  if (mode === "agent" && (nativeFixtureExecution.provider !== "openai" || !cliFixture.allowFileEdits || !home || previous ||
+  if (mode === "agent" && (!cliFixture.allowFileEdits || !home ||
+      (previous && (nativeFixtureExecution.provider !== "anthropic" || previous.status !== "stopped")) ||
       !fixture || codeConnection() !== fixture)) {
-    throw new Error("File edits require the isolated Codex fixture and saved history.");
+    throw new Error("File edits require an isolated CLI fixture and saved history.");
   }
   const id = previous?.id ?? (home ? Journal.newId() : null);
   const text = cleanText(prompt, codeConnection()?.key);
@@ -680,12 +681,12 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   const approval = state.codeFallback?.settings.automaticFrom === "provider_cli"
     ? state.codeFallback : undefined;
   pendingNativeHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId, approval } : undefined;
-  const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history };
-  if (nativeFixtureExecution.provider === "anthropic" && mode !== "agent") {
+  const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history,
+    protectedRoot: app.getPath("userData"), connectionKey: fixture?.key ?? "" };
+  if (nativeFixtureExecution.provider === "anthropic") {
     startCliFixtureTask(task, { ...command, mode, type: "start-claude-fixture" });
   } else {
-    startCliFixtureTask(task, { ...command, mode, type: "start-codex-fixture", clientVersion: app.getVersion(),
-      protectedRoot: app.getPath("userData"), connectionKey: fixture?.key ?? "" });
+    startCliFixtureTask(task, { ...command, mode, type: "start-codex-fixture", clientVersion: app.getVersion() });
   }
 }
 
@@ -1294,7 +1295,7 @@ function resumeNativeQuotaTask(task: Task, text: string, connection: Connection)
   const saved = standalone?.saved ?? readNativeCheckpoint(directory, id, scope.root, "openai");
   if (!saved?.nativeSession || saved.provider !== nativeFixtureExecution.provider || saved.nativeSession.model !== fixtureInput.model ||
       saved.nativeSession.threadId !== nativeSession.threadId || saved.nativeSession.turnId !== nativeSession.turnId ||
-      (saved.mode === "agent" && !codexRunFixture?.allowFileEdits)) return false;
+      (saved.mode === "agent" && !fixtureInput.allowFileEdits)) return false;
   const previous = restoredNativeTask(saved);
   if (!previous.canResumeAfterQuota) return false;
   const source = saved.apiSource;
@@ -1308,6 +1309,7 @@ function resumeNativeQuotaTask(task: Task, text: string, connection: Connection)
     const command = {
       runId: randomUUID(), project, fixture: fixtureInput, prompt: text,
       history: { id, directory, previous }, afterQuota: { requestId, connection },
+      protectedRoot: app.getPath("userData"), connectionKey: connection.key,
     };
     pendingFollowUp = { requestId, resolve };
     pendingNativeHistory = undefined;
@@ -1315,11 +1317,11 @@ function resumeNativeQuotaTask(task: Task, text: string, connection: Connection)
       ...api, cliContinuation: { ...source, sourceModel: api.model, stage: "started" },
     };
     const starting: Task = { ...task, status: "starting", canResumeAfterQuota: false };
-    if (saved.provider === "anthropic" && saved.mode !== "agent") {
+    if (saved.provider === "anthropic") {
       startCliFixtureTask(starting, { ...command, mode: saved.mode, type: "start-claude-fixture" });
     } else {
       startCliFixtureTask(starting, { ...command, mode: saved.mode, type: "start-codex-fixture",
-        clientVersion: app.getVersion(), protectedRoot: app.getPath("userData"), connectionKey: connection.key,
+        clientVersion: app.getVersion(),
         ...(source ? { apiSource: { ...source, scope, connection } } : {}),
       });
     }
@@ -2197,11 +2199,14 @@ function registerIpc() {
     }
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
       const home = draft.saveHistory === true ? currentNativeHistoryHome(scope) : null;
+      if (draft.mode === "agent" && !cliRunFixture.allowFileEdits) {
+        throw new Error("The CLI fixture requires a read-only request.");
+      }
       if (executionMode !== "provider_cli" || draft.model !== cliRunFixture.model || draft.effort !== "default" ||
-          (draft.mode === "agent" && (!codexRunFixture?.allowFileEdits || !home)) ||
+          (draft.mode === "agent" && !home) ||
           handoffId || draft.referenceIds?.length || (draft.saveHistory !== false && !home) || !draft.prompt ||
           (connection && hasCredential(draft.prompt, connection.key))) {
-        throw new Error("The CLI fixture requires a read-only request and a supported history preference.");
+        throw new Error("The CLI fixture requires a supported request and history preference.");
       }
       assertProjectRoot(project);
       startNativeTask(cliRunFixture, project, draft.mode, draft.prompt, home);
@@ -2272,7 +2277,8 @@ function registerIpc() {
         state.update.stage === "installing" || choosing || confirmingMutation) return false;
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture?.allowSavedHistory && task.execution?.executionMode === "provider_cli") {
       const native = nativeHistoryRecord(session);
-      if (!native?.saved.nativeSession || native.saved.mode === "agent" || native.saved.status !== "stopped" || state.codeExecutionPreference !== "provider_cli" ||
+      if (!native?.saved.nativeSession || (native.saved.mode === "agent" && (native.saved.provider !== "anthropic" || !cliRunFixture.allowFileEdits)) ||
+          native.saved.status !== "stopped" || state.codeExecutionPreference !== "provider_cli" ||
           native.saved.provider !== task.execution.provider || native.saved.nativeSession.model !== cliRunFixture.model ||
           native.saved.nativeSession.turnId !== task.nativeSession?.turnId ||
           native.saved.nativeSession.threadId !== task.nativeSession.threadId) return false;
@@ -2300,11 +2306,12 @@ function registerIpc() {
     const read = (event: InspectionEvent) => event.type === "change-diff" ? event.inspection : null;
     const codexChange = id.startsWith("codex:");
     if (DESKTOP_FIXTURE_ALLOWED && task.id && projectRoot &&
-        (codexChange || (!task.cliContinuation && task.execution?.executionMode === "provider_cli" && task.execution.provider === "openai"))) {
+        (codexChange || (!task.cliContinuation && task.execution?.executionMode === "provider_cli" && !task.readOnly))) {
       const project = projectRoot;
       const scope = currentHistoryScope();
       if (!scope) return null;
       let directory: string;
+      let provider: "openai" | "anthropic" = "openai";
       if (task.cliContinuation) {
         directory = apiCliDirectory(scope.home, task.id);
         const saved = readNativeCheckpoint(directory, task.id, project.path, "openai");
@@ -2317,9 +2324,10 @@ function registerIpc() {
         const source = nativeHistoryRecord(task.id);
         if (source?.saved.mode !== "agent") return null;
         directory = nativeSessionDirectory(source.storage, task.id);
+        provider = source.saved.provider;
       }
       return requestInspection({ type: "read-native-change", requestId: randomUUID(), taskId: task.id, project,
-        recordId: id.replace(/^codex:/, ""), directory }, (event) =>
+        recordId: id.replace(/^codex:/, ""), directory, provider }, (event) =>
         state.task === task && projectRoot === project && currentHistoryScope()?.home === scope.home ? read(event) : null);
     }
     return readSelectedRecord({ type: "read-change", recordId: id }, read);

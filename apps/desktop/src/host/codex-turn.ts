@@ -49,10 +49,7 @@ const followUpInput = z.object({ clientId: z.uuid(), text: z.string().trim().min
 const deliveredInput = z.object({ content: z.tuple([z.object({ type: z.literal("text"), text: z.string() })]) });
 const desktopPatchCall = binding.extend({ callId: id, tool: z.literal("desktop_apply_patch"), namespace: z.null().nullish(),
   arguments: z.unknown() });
-export type CodexPatchTool = {
-  spec: { type: "function"; name: "desktop_apply_patch"; description: string; inputSchema: unknown };
-  invoke: (callId: string, args: unknown, signal: AbortSignal) => Promise<{ success: boolean; text: string }>;
-};
+type NativePatchTool = import("./native-patches").NativePatchTool;
 
 type Assignment = CodeNativeAssignment;
 type ReadEvidence = { id: string; result: "running" | "succeeded" | "failed" | "unconfirmed"; model: Assignment; tool?: "apply_patch" };
@@ -165,7 +162,7 @@ export async function inspectCodexSavedTurn(child: CodexStdio, input: CodexConne
 export async function observeCodexFixtureTurn(
   child: CodexStdio,
   input: CodexConnection & { model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high";
-    history?: { previous?: CodexPreviousTurn }; patchTool?: CodexPatchTool; verifyDestination?: true; verifySource?: (signal: AbortSignal) => Promise<void> },
+    history?: { previous?: CodexPreviousTurn }; patchTool?: NativePatchTool; verifyDestination?: true; verifySource?: (signal: AbortSignal) => Promise<void> },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady?: (steer: CodexSteer) => void,
 ): Promise<CodexTurnObservation> {

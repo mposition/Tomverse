@@ -4,16 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { Journal } from "../../tomverse-cli/src/runtime.js";
-import { codexPatches, verifiedContinuationEdits } from "../src/host/codex-patches";
+import { nativePatches, verifiedContinuationEdits } from "../src/host/native-patches";
 import { bindProjectRoot } from "../src/host/project-root";
 
-async function setup(context: TestContext, approve: Parameters<typeof codexPatches>[0]["approve"]) {
+async function setup(context: TestContext, approve: Parameters<typeof nativePatches>[0]["approve"]) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-codex-patch-")));
   const root = join(temp, "workspace");
   const directory = join(temp, "profile");
   await Promise.all([mkdir(root), mkdir(directory)]);
   const controller = new AbortController();
-  const patch = codexPatches({
+  const patch = nativePatches({
     directory, project: bindProjectRoot(root), protectedRoots: [directory], id: Journal.newId(), model: "codex-fixture",
     connectionKey: "tvk_abcdefgh_fixture_key_for_patch_test", signal: controller.signal, approve,
   });

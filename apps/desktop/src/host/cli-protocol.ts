@@ -32,7 +32,7 @@ const codexModels = z.object({
   nextCursor: z.string().max(4096).nullable(),
 });
 const claudeControl = z.object({ subtype: z.literal("success"), request_id: z.string(), response: z.object({
-  current_permission_mode: z.literal("plan"),
+  current_permission_mode: z.enum(["plan", "default"]),
   models: z.array(z.object({ value: id, displayName: name, supportedEffortLevels: z.array(effort).max(12).optional() })).max(64),
 }) });
 const acpInit = z.object({ jsonrpc: z.literal("2.0"), result: z.object({
@@ -114,12 +114,14 @@ export async function verifyCodexLoopbackDestination(io: ProtocolIo, model: stri
   throw new Error("The CLI fallback model is unavailable.");
 }
 
-export async function initializeClaude(io: ProtocolIo) {
+export async function initializeClaude(io: ProtocolIo, permissionMode: "plan" | "default" = "plan") {
   const requestId = randomUUID();
   io.send({ type: "control_request", request_id: requestId, request: { subtype: "initialize" } });
   const message = await io.read((frame) => frame.type === "control_response");
   const reply = claudeControl.parse(message.response);
-  if (reply.request_id !== requestId) throw new Error("Claude Code returned an unrelated control response.");
+  if (reply.request_id !== requestId || reply.response.current_permission_mode !== permissionMode) {
+    throw new Error("Claude Code returned an unexpected initialization response.");
+  }
   return reply.response;
 }
 

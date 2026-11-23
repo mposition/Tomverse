@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { expect, type ElectronApplication, type Page } from "@playwright/test";
+import { expect, type ElectronApplication } from "@playwright/test";
 import { pathIdentity } from "../../tomverse-cli/src/patch.js";
 import { claimLock } from "../../tomverse-cli/src/session.js";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
@@ -13,16 +13,9 @@ import { codeHistoryScope } from "../src/host/history-scope";
 import { nativeHistoryHome, nativeSessionDirectory, retiredHistoryDirectory, stagedNativeDirectory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
-import { launchNativeFixture } from "./launch-native-fixture";
+import { decideNativePatch as decidePatch, launchNativeFixture } from "./launch-native-fixture";
 
 const executable = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
-
-async function decidePatch(page: Page, name: "Allow once" | "Deny" = "Allow once") {
-  const button = page.getByRole("button", { name, exact: true });
-  await expect(button).toBeEnabled();
-  try { await button.click(); }
-  catch (error) { if (!page.isClosed()) throw error; }
-}
 
 test("Codex honors patch decisions and carries verified edits across quota continuation", {
   timeout: 130_000, skip: executable ? false : "Requires the pinned Codex executable",

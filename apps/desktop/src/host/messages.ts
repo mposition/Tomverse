@@ -10,6 +10,7 @@ export type Connection = { endpoint: string; key: string };
 export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot; scope: HistoryScope };
 type RecordedItem = RecordedSession & { recordId: string };
 type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string;
+  mode: "ask" | "plan" | "agent"; protectedRoot: string; connectionKey: string;
   history?: { id: string; directory: string; previous?: Task };
   afterQuota?: { requestId: string; connection: Connection } };
 export type WorkerCommand =
@@ -17,9 +18,9 @@ export type WorkerCommand =
   | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
     references: WorkspaceReference[]; preference: CodeExecutionMode;
     continuation?: CodeContinuation & { taskId: string; sourceHome: string; sourceProvider: "openai" | "anthropic" } }
-  | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string; mode: "ask" | "plan" | "agent"; protectedRoot: string; connectionKey: string;
+  | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string;
     apiSource?: CodeCliContinuation & { scope: HistoryScope; connection: Connection } })
-  | (NativeFixtureTask & { type: "start-claude-fixture"; mode: "ask" | "plan" })
+  | (NativeFixtureTask & { type: "start-claude-fixture" })
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task;
     afterQuota?: { requestId: string; refusedRequestId: string; text: string;
       continuation?: { segmentId: string; maximumKeyCreditCap: number } } })
@@ -27,7 +28,8 @@ export type WorkerCommand =
   | { type: "follow-up"; runId: string; requestId: string; text: string }
   | { type: "stop"; runId: string }
   | (RecordedItem & { type: "read-change" })
-  | { type: "read-native-change"; requestId: string; taskId: string; recordId: string; directory: string; project: ProjectRoot }
+  | { type: "read-native-change"; requestId: string; taskId: string; recordId: string; directory: string; project: ProjectRoot;
+    provider: "openai" | "anthropic" }
   | (RecordedItem & { type: "read-command" })
   | (RecordedSession & { type: "check-recovery"; connection: Connection })
   | { type: "check-native-recovery"; requestId: string; directory: string; sessionId: string;
