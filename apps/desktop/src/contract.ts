@@ -11,6 +11,7 @@ import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
 import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
   type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type tomverseApiExecution } from "./code-execution";
+import type { CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
 
 type DesktopDetail = keyof typeof desktopNativeCopy.en;
 
@@ -152,6 +153,8 @@ export type Snapshot = {
   update: UpdateState;
   codeNotifications: { available: boolean; enabled: boolean };
   codeExecutionPreference: CodeExecutionMode;
+  codeFallback: { scope: string; settings: CodeFallbackSettings } | null;
+  codeFallbackCliModels: CodeFallbackCliModels;
   cliPaths: CliPaths;
   cliAuthFixture: boolean;
   cliProtocolFixture: boolean;
@@ -181,6 +184,7 @@ export type DesktopApi = {
   state(): Promise<Snapshot>;
   setLanguage(language: Language): Promise<void>;
   setCodeExecutionPreference(mode: CodeExecutionMode): Promise<void>;
+  updateCodeFallback(input: CodeFallbackUpdate): Promise<void>;
   chooseCliPath(provider?: CliProvider): Promise<string | null>;
   saveCliPath(input: { provider: CliProvider; path: string }): Promise<CliPathCheck>;
   removeCliPath(provider: CliProvider): Promise<void>;

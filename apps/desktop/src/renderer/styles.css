@@ -91,12 +91,17 @@ pre, code { font-family: var(--font-code); }
 .welcome p, .settings p { margin-block: 20px; color: var(--muted); }
 .desktop-language { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 20px; }
 .desktop-language select { min-height: 36px; max-width: 100%; padding-inline: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.execution-settings { max-width: 760px; margin-bottom: 24px; }
+.execution-settings { max-width: 760px; margin: 32px auto 24px max(0px, calc((100% - 760px) / 2 - 33px)); }
 .execution-settings h2 { font-size: 28px; line-height: 1.5; }
 .execution-settings > p { margin-block: 8px 16px; }
-.execution-setting-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-block: 20px; border-bottom: 1px solid var(--line); }
+.execution-setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(132px, 17.37%); align-items: center; gap: 12px; min-height: 90px; padding-block: 20px; border-bottom: 1px solid var(--line); }
 .execution-setting-row small { display: block; margin-top: 4px; color: var(--muted); }
-.execution-setting-row select { min-height: 36px; padding-inline: 10px; border-radius: 8px; background: var(--raised); }
+.execution-setting-control, .execution-cap, .execution-cap > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.execution-setting-control select, .execution-cap input { min-height: 36px; padding-inline: 10px; border: 1px solid transparent; border-radius: 8px; background: var(--raised); max-width: 100%; }
+.execution-cap input { width: 8ch; border: 1px solid transparent; }
+.execution-cap [aria-invalid="true"] { border-color: currentColor; }
+.execution-transfer { display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 8px; margin: 12px 0; padding: 12px; }
+.execution-transfer label { display: flex; align-items: center; gap: 8px; }
 .settings-navigation { display: grid; gap: 4px; width: 100%; }
 .settings-navigation button { min-height: 32px; padding: 4px 10px; border-left: 2px solid transparent; border-radius: 6px; text-align: start; }
 .settings-navigation button:hover, .settings-navigation button[aria-current] { background: var(--raised); }

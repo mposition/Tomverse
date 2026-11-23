@@ -13,6 +13,8 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
+import { codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
+  type CodeFallbackSettings, type CodeFallbackUpdate } from "../code-fallback";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath, releaseArchiveName } from "./provider-cli-path";
 import { probeIsolatedClaudeAccount, unknownCliAccount } from "./claude-account";
@@ -172,6 +174,10 @@ const state: Snapshot = {
   localFixture: fixture !== null, version: app.getVersion(), language: null, update: { stage: "unavailable" },
   codeNotifications: { available: false, enabled: false },
   codeExecutionPreference: "tomverse_api",
+  codeFallback: null,
+  codeFallbackCliModels: DESKTOP_FIXTURE_ALLOWED && cliRunFixture ? {
+    [nativeFixtureExecution.provider]: { version: cliRunFixture.version, models: [{ id: cliRunFixture.model, name: cliRunFixture.model }] },
+  } : {},
   cliPaths: {},
   cliAuthFixture: !app.isPackaged && DESKTOP_CLI_AUTH_FIXTURE_ALLOWED,
   cliProtocolFixture: !app.isPackaged && DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED,
@@ -185,6 +191,7 @@ const state: Snapshot = {
 const updates = () => configureUpdates(() => state.busy || !!pendingMutation || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
 const codeNotificationsPath = () => join(app.getPath("userData"), "code-notifications.txt");
 const codeExecutionPreferencePath = () => join(app.getPath("userData"), "code-execution-preference.txt");
+const codeFallbackFile = (scope: string) => join(app.getPath("userData"), `code-fallback-${scope}.json`);
 const cliPathsFile = () => join(app.getPath("userData"), "provider-cli-paths.json");
 const storedCliPaths = z.partialRecord(cliProvider, cliFilePath);
 const languagePath = () => join(app.getPath("userData"), "language.txt");
@@ -202,6 +209,41 @@ const codeKeyVault = (accountId: string) => createCodeKeyVault(join(app.getPath(
 function codeConnection() {
   if (linkedCode && linkedCode.accountId === browserSession?.accountId) return linkedCode.connection;
   return fixture;
+}
+
+function codeFallbackScope() {
+  const connection = codeConnection();
+  if (!connection || signingOut || invalidatingSession) return null;
+  const owner = linkedCode?.connection === connection ? linkedCode.accountId : "fixture";
+  return createHash("sha256").update(JSON.stringify([owner, connection.endpoint, connection.key])).digest("hex");
+}
+
+function refreshCodeFallbackSettings() {
+  const scope = codeFallbackScope();
+  if (!scope) {
+    state.codeFallback = null;
+    return;
+  }
+  if (state.codeFallback?.scope === scope) return;
+  let settings = defaultCodeFallbackSettings;
+  try {
+    settings = codeFallbackSettings.parse(JSON.parse(readFileSync(codeFallbackFile(scope), "utf8")));
+  } catch { /* New or invalid settings start with automatic fallback off. */ }
+  state.codeFallback = { scope, settings };
+}
+
+function writeCodeFallbackSettings(scope: string, settings: CodeFallbackSettings) {
+  writeFileAtomic(codeFallbackFile(scope), JSON.stringify(codeFallbackSettings.parse(settings)));
+  state.codeFallback = { scope, settings };
+}
+
+function saveCodeFallback(change: CodeFallbackUpdate) {
+  refreshCodeFallbackSettings();
+  const current = state.codeFallback;
+  if (!current || current.scope !== change.scope || closing || suspended) throw new Error("The Code settings account changed.");
+  const next = updateCodeFallbackSettings(current.settings, change, state.codeExecutionPreference, state.models, state.codeFallbackCliModels);
+  if (next !== current.settings) writeCodeFallbackSettings(current.scope, next);
+  broadcast();
 }
 
 function workspaceNamespace() {
@@ -252,6 +294,7 @@ function refreshHistory(more = false) {
 }
 
 function broadcast() {
+  refreshCodeFallbackSettings();
   state.draftNamespace = workspaceNamespace();
   state.handoff = currentHandoff();
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -282,6 +325,9 @@ function loadCodeExecutionPreference() {
 
 function setCodeExecutionPreference(mode: CodeExecutionMode) {
   if (state.codeExecutionPreference === mode) return;
+  refreshCodeFallbackSettings();
+  const current = state.codeFallback;
+  if (current?.settings.automaticFrom) writeCodeFallbackSettings(current.scope, { ...current.settings, automaticFrom: null });
   writeFileAtomic(codeExecutionPreferencePath(), mode);
   state.codeExecutionPreference = mode;
   broadcast();
@@ -336,8 +382,10 @@ async function saveCliPath({ provider, path }: z.infer<typeof cliPathInput>) {
     const result = inspection.status === "pathVerified" ? { status: inspection.status, version: inspection.version } : inspection;
     if (closing) return { status: "checkFailed" } as const;
     if (result.status === "pathVerified" || result.status === "versionUnverified") {
+      delete state.codeFallbackCliModels[provider];
       writeCliPaths({ ...state.cliPaths, [provider]: { path, ...result } });
     } else if (state.cliPaths[provider]?.path === path) {
+      delete state.codeFallbackCliModels[provider];
       state.cliPaths = { ...state.cliPaths, [provider]: { path, status: "checkRequired" } };
       broadcast();
     }
@@ -352,6 +400,7 @@ function removeCliPath(provider: CliProvider) {
   if (!state.cliPaths[provider]) return;
   const paths = { ...state.cliPaths };
   delete paths[provider];
+  delete state.codeFallbackCliModels[provider];
   writeCliPaths(paths);
 }
 
@@ -367,6 +416,7 @@ async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "pro
     const inspection = await inspectCliPath(provider, saved.path, controller.signal);
     if (controller.signal.aborted || closing) return blocked("cancelled");
     if (inspection.status !== "pathVerified" || inspection.version !== saved.version) {
+      delete state.codeFallbackCliModels[provider];
       state.cliPaths = { ...state.cliPaths, [provider]: { path: saved.path, status: "checkRequired" } };
       broadcast();
       return blocked("unavailable");
@@ -385,9 +435,16 @@ async function checkCliAccount(provider: CliProvider) {
 
 async function checkCliProtocol(provider: CliProvider): Promise<CliProtocolCheck> {
   if (!isCliProtocolProvider(provider)) return { status: "unavailable" };
-  return checkVerifiedCli(provider, "protocol", (status): CliProtocolCheck => ({ status }),
-    (executable, signal, executableVersion) => probeIsolatedCliProtocol(provider, executable,
-      { client: app.getVersion(), executable: executableVersion }, signal));
+  return checkVerifiedCli(provider, "protocol", (status): CliProtocolCheck => ({ status }), async (executable, signal, executableVersion) => {
+    const result = await probeIsolatedCliProtocol(provider, executable, { client: app.getVersion(), executable: executableVersion }, signal);
+    if (!closing && !signal.aborted) {
+      if (result.status === "verified" && result.models?.length) {
+        state.codeFallbackCliModels[provider] = { version: executableVersion, models: result.models };
+      } else delete state.codeFallbackCliModels[provider];
+      broadcast();
+    }
+    return result;
+  });
 }
 
 async function openCliAuthGuide(provider: CliProvider) {
@@ -1762,9 +1819,13 @@ function registerIpc() {
     trusted(event, mainWindow, shellUrl);
     return action(input);
   });
-  main("desktop:state", () => ({ ...state, handoff: currentHandoff() }));
+  main("desktop:state", () => {
+    refreshCodeFallbackSettings();
+    return { ...state, handoff: currentHandoff() };
+  });
   main("desktop:language", (value) => setLanguage(z.enum(SUPPORTED_LANGUAGES).parse(value)));
   main("desktop:code-execution-preference", (value) => setCodeExecutionPreference(codeExecutionMode.parse(value)));
+  main("desktop:update-code-fallback", (value) => saveCodeFallback(codeFallbackUpdate.parse(value)));
   main("desktop:choose-cli-path", (value) => chooseCliPath(cliProvider.optional().parse(value)));
   main("desktop:save-cli-path", (value) => saveCliPath(cliPathInput.parse(value)));
   main("desktop:remove-cli-path", (value) => removeCliPath(cliProvider.parse(value)));

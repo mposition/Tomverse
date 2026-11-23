@@ -20,7 +20,8 @@ import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type Model, type StartInput, type Task, type WebDestination } from "../contract";
-import { claudeFixtureExecution, codexFixtureExecution, codeExecutionMode, codeRouteFor, type CliProvider } from "../code-execution";
+import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, type CliProvider } from "../code-execution";
+import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
 import { EventEntry, EventLogExport } from "./EventLog";
@@ -646,25 +647,8 @@ function Desktop() {
           ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} provider={cliSettings === "list" ? undefined : cliSettings}
             goTo={setCliSettings} authFixture={snapshot.cliAuthFixture} protocolFixture={snapshot.cliProtocolFixture} />
           : <section className="settings">
-          <section className="execution-settings">
-            <h2>{executionCopy.heading}</h2>
-            <p>{executionCopy.nextTasks}</p>
-            <div className="execution-setting-row">
-              <div>
-                <label htmlFor="desktop-code-execution">{executionCopy.preference}</label>
-                <small id="desktop-code-execution-info">{executionCopy.description}</small>
-              </div>
-              <select id="desktop-code-execution" aria-describedby="desktop-code-execution-info"
-                value={snapshot?.codeExecutionPreference ?? "tomverse_api"} disabled={!snapshot} onChange={(event) => {
-                  const next = codeExecutionMode.safeParse(event.currentTarget.value);
-                  if (next.success) void act(() => window.desktop.setCodeExecutionPreference(next.data));
-                }}>
-                <option value="tomverse_api">Tomverse API</option>
-                <option value="provider_cli">{executionCopy.providerCli}</option>
-              </select>
-            </div>
-            {notice === "actionFailed" && <p role="alert">{copy.actionFailed}</p>}
-          </section>
+          <CodeExecutionSettings key={snapshot?.codeFallback?.scope ?? "disconnected"} snapshot={snapshot} language={language}
+            actionFailed={notice === "actionFailed"} act={act} />
           {!historyOpen && <button className="soft settings-cli-entry" type="button" disabled={!snapshot} onClick={() => setCliSettings("list")}>{cliCopy.heading}</button>}
           <label className="desktop-language">{common.language}
             <select value={language} disabled={!snapshot} onChange={(event) => {
