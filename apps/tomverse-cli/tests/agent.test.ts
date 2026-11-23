@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { FakeGateway, fixtureWorkAnalysis, TEST_KEY, toolResultsSinceUser } from "./fakeGateway.js";
-import { makeRepo, makeRunner, scriptedPrompter } from "./helpers.js";
+import { captureOutput, makeRepo, makeRunner, scriptedPrompter } from "./helpers.js";
 import type { ApprovalView } from "../src/agent.js";
 
 /** The scripted model of a small bug fix: read, patch, run the test, report. */
@@ -129,6 +129,35 @@ test("Desktop Agent keeps analysis read-only and only offers approved actions af
         assert.equal(journal.state.tasks[0]?.plan?.analysis?.verifiedFacts[0], "sum.js subtracts the two inputs.");
         assert.match(readFileSync(join(root, "sum.js"), "utf8"), /a \+ b/);
         assert.equal(gateway.completions.length, 4);
+    } finally {
+        await gateway.stop();
+    }
+});
+
+test("Desktop Agent can inspect an ambiguous request and ask before choosing work", async () => {
+    const gateway = await new FakeGateway({
+        script(body, index) {
+            assert.deepEqual(body.tools.map((tool: any) => tool.function.name).sort(),
+                ["list_files", "read_file", "search_text", "update_task_plan"]);
+            assert.match(body.messages[0].content, /ask a focused question and wait/);
+            if (index === 0) return { toolCalls: [{ name: "read_file", args: { path: "sum.js" } }] };
+            assert.match(JSON.stringify(toolResultsSinceUser(body)), /return a - b/);
+            return { text: "Should the function add the inputs or keep subtracting?" };
+        },
+    }).start();
+    try {
+        const root = makeRepo();
+        const seen: ApprovalView[] = [];
+        const captured = captureOutput();
+        const { runner, journal } = await makeRunner(gateway, root,
+            { taskPlan: "agent", output: captured.output, prompter: scriptedPrompter([], seen) });
+        assert.equal(await runner.runTask("The result looks wrong. Can you check it?"), "success");
+        assert.match(captured.out.join(""), /Should the function add the inputs or keep subtracting\?/);
+        assert.equal(gateway.completions.length, 2);
+        assert.equal(journal.state.tasks[0]?.plan, undefined);
+        assert.equal(journal.state.tools.length, 0);
+        assert.equal(seen.length, 0);
+        assert.match(readFileSync(join(root, "sum.js"), "utf8"), /return a - b/);
     } finally {
         await gateway.stop();
     }

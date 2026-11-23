@@ -209,8 +209,12 @@ export class Runner {
                     options.assertAllowed?.();
                     this.controller.signal.throwIfAborted();
                     const task = this.currentTask();
+                    const revision = task.plan?.revision ?? 0;
+                    if (options.taskPlan === "plan" && (input.activeId !== null || input.completeId !== undefined)) {
+                        return { status: "error", error: "Plan mode only publishes proposed items. Use activeId null and omit completeId.", revision };
+                    }
                     if (!input.analysis && !task.plan?.analysis) {
-                        return { status: "error", error: "Include the public analysis with the plan.", revision: task.plan?.revision ?? 0 };
+                        return { status: "error", error: "Include the public analysis with the plan.", revision };
                     }
                     const redact = (text: string) => this.options.redactText?.(text) ?? text;
                     const items = input.items.map((item) => ({ ...item, title: redact(item.title) }));
@@ -272,8 +276,8 @@ export class Runner {
             "Files that can hold credentials (.env, keys, .git internals) cannot be read; do not ask for them.",
             "When the task is done, say briefly what changed and what you ran, with the result.",
             ...(this.options.taskPlan ? [
-                "For work that needs implementation or verification, first inspect relevant workspace files with read-only tools. Clarify ambiguous scope or state any reasonable assumptions. Briefly publish the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text and the update_task_plan analysis. Keep facts separate from unverified assumptions. Then show the ordered work items. A simple answer does not need a work plan.",
-                this.options.taskPlan === "plan" ? "Publish the proposed items with activeId null and stop after planning."
+                "For work that needs implementation or verification, first inspect relevant workspace files with read-only tools. If uncertainty remains about the requested outcome or files to change after that inspection, ask a focused question and wait. State any other reasonable assumptions. Briefly publish the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text and the update_task_plan analysis. Keep facts separate from unverified assumptions. Then show the ordered work items. A simple answer does not need a work plan.",
+                this.options.taskPlan === "plan" ? "Publish the proposed items with activeId null and without completeId, then stop after planning."
                     : "Select the active item before the tools that support it. Update the same plan as your work changes. Request completion only when the goal of that item was met and the supporting tools succeeded. Keep task titles free of raw input, secrets and hidden reasoning.",
                 ...(plan ? [`The saved plan revision is ${plan.revision}. When the user sends a follow-up, account for it in this plan and collect fresh evidence for open items.`] : []),
             ] : []),
@@ -297,7 +301,7 @@ export class Runner {
     }
 
     private observePlanCall(call: string, name: string, awaitingApproval = false) {
-        if (!this.options.taskPlan) return;
+        if (this.options.taskPlan !== "agent") return;
         const plan = this.currentTask().plan;
         if (!plan) return;
         const generation = this.journal.state.generations.findLast((row) => row.purpose === "agent");
@@ -311,7 +315,7 @@ export class Runner {
     }
 
     private observePlanResult(call: string, state: Parameters<typeof settlePlanEvidence>[2]) {
-        if (!this.options.taskPlan) return;
+        if (this.options.taskPlan !== "agent") return;
         const plan = this.currentTask().plan;
         if (plan && settlePlanEvidence(plan, call, state)) this.publishPlan();
     }

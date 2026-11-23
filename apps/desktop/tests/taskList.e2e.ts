@@ -36,6 +36,7 @@ if (first) setInterval(() => {}, 1000);
     toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId, analysis: workAnalysis } }],
   });
   let runStep = 0;
+  let planStep = 0;
   let resumeStep = 0;
   const resumeInstruction = "Confirm the command result after resuming";
   const gateway = await new FakeGateway({
@@ -62,7 +63,13 @@ if (first) setInterval(() => {}, 1000);
       }
       if (JSON.stringify(prompt).includes("Plan a read-only change")) {
         assert.ok(!body.tools?.some((entry: { function?: { name?: string } }) => ["apply_patch", "run_command"].includes(entry.function?.name ?? "")));
-        return tools.length ? { text: "Here is the proposed work." } : update(0, rows, null);
+        switch (planStep++) {
+          case 0: return update(0, rows, "inspect");
+          case 1: return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
+          case 2: return update(1, rows, null, "inspect");
+          case 3: return update(0, rows, null);
+          default: return { text: "Here is the proposed work." };
+        }
       }
       switch (runStep++) {
         case 0: return { text: "I will confirm search behavior first.", ...update(0, rows.slice(0, 2), "inspect") };
@@ -173,6 +180,14 @@ if (first) setInterval(() => {}, 1000);
     await expect(page.getByText("Here is the proposed work.")).toBeVisible();
     await expect(analysis).toContainText(fixtureWorkAnalysis.objective);
     await expect(list.getByText("0/3 complete")).toBeVisible();
+    await expect(list.locator('[data-status="pending"]')).toHaveCount(3);
+    const planned = (await page.evaluate(() => window.desktop.state())).task!;
+    assert.equal(planned.plan?.activeId, null);
+    assert.ok(planned.plan?.items.every((row) => !row.complete && row.evidence.length === 0));
+    const planTranscript = JSON.stringify(gateway.completions.at(-1)?.body.messages);
+    assert.match(planTranscript, /Search behavior fixture/);
+    assert.equal(planTranscript.match(/Plan mode only publishes proposed items/g)?.length, 2);
+    assert.equal(application.windows().length, 1);
 
     await page.getByRole("button", { name: "New task", exact: true }).click();
     await page.getByLabel("Code mode").selectOption("agent");

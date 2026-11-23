@@ -61,15 +61,17 @@ export function journalPendingFollowUp(state: SessionState, key?: string): strin
   return latest && latest.messageIndex === undefined ? cleanText(latest.text, key) : undefined;
 }
 
-export function journalPlan(state: SessionState, key?: string): CodeTaskPlan | undefined {
+export function journalPlan(state: Pick<SessionState, "tasks" | "generations" | "id" | "codeContinuation" | "codeMode" | "readOnly">,
+  key?: string): CodeTaskPlan | undefined {
   const plan = taskPlanSchema.safeParse(state.tasks.at(-1)?.plan);
   if (!plan.success) return undefined;
+  const proposedOnly = (state.codeMode ?? (state.readOnly ? "plan" : "agent")) === "plan";
   const generations = new Map(state.generations.map((generation) => [generation.seq, generation]));
-  return { activeId: plan.data.activeId, analysis: cleanPlanAnalysis(plan.data.analysis, key), items: plan.data.items.map((item) => ({
-    id: item.id, title: cleanText(item.title, key), complete: item.complete && !item.cancelled && canComplete(item.evidence, item.evidenceStart),
+  return { activeId: proposedOnly ? null : plan.data.activeId, analysis: cleanPlanAnalysis(plan.data.analysis, key), items: plan.data.items.map((item) => ({
+    id: item.id, title: cleanText(item.title, key), complete: !proposedOnly && item.complete && !item.cancelled && canComplete(item.evidence, item.evidenceStart),
     segmentId: state.codeContinuation?.segmentId ?? state.id,
-    evidenceStart: item.evidenceStart,
-    cancelled: item.cancelled, evidence: item.evidence.map(({ tool, state, assignment }) => {
+    evidenceStart: proposedOnly ? undefined : item.evidenceStart,
+    cancelled: item.cancelled, evidence: proposedOnly ? [] : item.evidence.map(({ tool, state, assignment }) => {
       const generation = assignment && generations.get(assignment.requestSeq);
       const actual = generation && reportedGenerationModel(generation);
       return { tool, state,
