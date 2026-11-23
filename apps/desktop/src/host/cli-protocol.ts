@@ -17,6 +17,7 @@ import { stageZCodeRuntime } from "./zcode-runtime";
 const maxOutputBytes = 256 * 1024;
 export const vibeProbeSettings = [
   'default_approval_policy = "ask"', 'enabled_agents = ["ask"]', "enable_auto_approve = false", 'outside_workdir = "deny"',
+  "enable_subagents = false", "enable_background_processes = false",
   "enable_connectors = false", "enable_telemetry = false", "enable_update_checks = false", "enable_notifications = false",
   "enable_pr_monitoring = false", "",
 ].join("\n");
@@ -351,7 +352,7 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
       } };
     case "mistral": {
       const distribution = await unpackCliArchive(provider, file, profile, version, signal);
-      await writeFile(join(profile, "config.toml"), vibeProbeSettings);
+      await writeFile(join(profile, "config.toml"), vibeProbeSettings + 'enabled_tools = ["read_file"]\n');
       const executable = join(distribution, process.platform === "win32" ? "vibe-acp.exe" : "vibe-acp");
       return { executable, args: [], env: { ...env,
         VIBE_HOME: profile, PYTHONNOUSERSITE: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
