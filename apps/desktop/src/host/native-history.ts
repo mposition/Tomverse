@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { same, sha256, writeFileAtomic, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { sessionId, type Task } from "../contract";
@@ -67,6 +67,8 @@ export function nativeHistoryHome(apiHistoryHome: string, fixture: CliFixtureInp
 export const nativeSessionDirectory = (home: string, id: string) => join(home, "sessions", sessionId.parse(id));
 export const apiCliDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "cli");
 export const stagedNativeDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "native-source");
+export const retiredHistoryDirectory = (directory: string, identity: string) =>
+  join(dirname(directory), `.deleted-${basename(directory)}.${identity.replace(":", "-")}`);
 const checkpointPath = (directory: string) => join(directory, "session.json");
 const limit = 8 * 1024 * 1024;
 

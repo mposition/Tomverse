@@ -3,14 +3,16 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import { pathIdentity } from "../../tomverse-cli/src/patch.js";
+import { claimLock } from "../../tomverse-cli/src/session.js";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
-import { nativeHistoryHome, nativeSessionDirectory, stagedNativeDirectory } from "../src/host/native-history";
+import { nativeHistoryHome, nativeSessionDirectory, retiredHistoryDirectory, stagedNativeDirectory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
 
@@ -174,16 +176,43 @@ test("Approved Codex edits survive quota continuation and later API edits requir
     await expect.poll(async () => (await state()).task?.status, { timeout: 25_000 }).toBe("completed");
     await expect(page.getByText("The summary is sufficient.", { exact: true })).toBeVisible();
     assert.equal(await readFile(join(root, "summary-only.txt"), "utf8"), originalEdit);
+    const summaryId = (await state()).task?.id;
+    assert.ok(summaryId);
 
+    const formerProcessId = await app.evaluate(() => process.pid);
     await app.close();
     const scope = codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: gateway.base, key: TEST_KEY });
-    const source = nativeSessionDirectory(nativeHistoryHome(scope.home, codex, "openai"), original.id);
+    const sourceHome = nativeHistoryHome(scope.home, codex, "openai");
+    const source = nativeSessionDirectory(sourceHome, original.id);
     const staged = stagedNativeDirectory(scope.home, original.id);
     // Persist the directory layout left by an interrupted deletion before its commit.
     await rename(source, staged);
+
+    // Reproduce a committed deletion that is still waiting for physical cleanup.
+    const summaryDirectory = nativeSessionDirectory(scope.home, summaryId);
+    const identity = pathIdentity(summaryDirectory, "directory");
+    assert.ok(identity);
+    const retired = retiredHistoryDirectory(summaryDirectory, identity);
+    await rename(nativeSessionDirectory(sourceHome, summaryId), stagedNativeDirectory(scope.home, summaryId));
+    claimLock(join(summaryDirectory, "lock"), summaryId);
+    await rename(summaryDirectory, retired);
+    const unrelated = retiredHistoryDirectory(summaryDirectory, "0:0");
+    await mkdir(unrelated);
+    await writeFile(join(unrelated, "keep.txt"), "Unrelated directory.");
+    app = await launch();
+    const pending = await app.firstWindow();
+    await pending.getByRole("button", { name: "Open local folder" }).click();
+    await expect.poll(() => pending.evaluate(async () => (await window.desktop.state()).models.map(({ id }) => id))).toContain("fake-coder");
+    await expect(pending.getByRole("button", { name: "Continue with the summary scope", exact: true })).toHaveCount(0);
+    assert.ok(await readFile(join(retired, "session.json")));
+    await writeFile(join(retired, "lock"), JSON.stringify({ pid: formerProcessId, host: hostname(), at: new Date().toISOString() }));
+    await app.close();
+
     app = await launch();
     const reopened = await app.firstWindow();
     await reopened.getByRole("button", { name: "Open local folder" }).click();
+    await expect.poll(() => pathIdentity(retired, "directory")).toBeNull();
+    assert.equal(await readFile(join(unrelated, "keep.txt"), "utf8"), "Unrelated directory.");
     await reopened.getByRole("button", { name: objective, exact: true }).click();
     const retrieved = await reopened.evaluate(() => window.desktop.state().then(({ task }) => task));
     assert.equal(retrieved?.id, original.id);

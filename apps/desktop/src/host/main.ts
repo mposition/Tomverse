@@ -1008,6 +1008,7 @@ function bootWorker() {
     if (browserSession && !linkedCode && !fixture) void restoreCodeKey(browserSession);
     broadcast();
   });
+  if (DESKTOP_FIXTURE_ALLOWED && fixture) send({ type: "clean-deleted-history", protectedRoot: app.getPath("userData") });
   requestCodeCatalog();
 }
 
@@ -1390,7 +1391,7 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
         deleteSession(storage, taskId, (directory) => {
           assertProjectRoot(project);
           verified = directory === nativeSessionDirectory(storage, taskId) && pathIdentity(directory, "directory") === directoryIdentity &&
-            !existsSync(nativeSessionDirectory(scope.home, taskId)) &&
+            pathIdentity(nativeSessionDirectory(scope.home, taskId), "directory") === null &&
             !!readNativeHistory(storage, taskId, project.path, native.saved.provider);
           return verified;
         });

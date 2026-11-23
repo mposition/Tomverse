@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, type Dirent } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import {
@@ -8,14 +8,14 @@ import {
 } from "../../../tomverse-cli/src/runtime.js";
 import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
-import type { ApprovalRequest, ChangeInspection, CodeNativeRecoverySummary, Decision, Task } from "../contract";
+import { sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
 import { canContinueApiQuota, canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
-import { apiCliDirectory, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, restoredNativeTask, saveNativeCheckpoint,
-  stagedNativeDirectory } from "./native-history";
+import { apiCliDirectory, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, restoredNativeTask, retiredHistoryDirectory,
+  saveNativeCheckpoint, stagedNativeDirectory } from "./native-history";
 import { matchesHistory } from "./history-scope";
 import { codexPatches, openCodexEdits, verifiedContinuationEdits } from "./codex-patches";
 
@@ -824,6 +824,58 @@ function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change
 
 type DeleteRecordedHistory = Extract<WorkerCommand, { type: "delete-history" }>;
 
+function assertHistoryDirectory(directory: string, identity: string) {
+  if (!same(realpathSync(directory), directory) || pathIdentity(directory, "directory") !== identity) {
+    throw new Error("The history directory changed.");
+  }
+}
+
+function releaseHistoryLock(directory: string, identity: string) {
+  try {
+    assertHistoryDirectory(directory, identity);
+    unlinkSync(join(directory, "lock"));
+  } catch { /* A committed deletion can have removed the lock and its directory. */ }
+}
+
+function removeRetiredHistory(directory: string, identity: string) {
+  assertHistoryDirectory(directory, identity);
+  rmSync(directory, { recursive: true, maxRetries: 5, retryDelay: 100 });
+}
+
+function cleanDeletedHistory(profile: string) {
+  try {
+    const code = join(realpathSync(profile), "code");
+    if (!same(realpathSync(code), code)) return;
+    for (const scope of readdirSync(code, { withFileTypes: true })) {
+      if (!scope.isDirectory() || !/^[0-9a-f]{64}$/.test(scope.name)) continue;
+      const sessions = join(code, scope.name, "sessions");
+      let entries: Dirent[];
+      try {
+        if (!same(realpathSync(sessions), sessions)) continue;
+        entries = readdirSync(sessions, { withFileTypes: true });
+      } catch { continue; }
+      for (const entry of entries) {
+        const match = /^\.deleted-(.+)\.(\d+)-(\d+)$/.exec(entry.name);
+        const id = taskIdSchema.safeParse(match?.[1]);
+        if (!entry.isDirectory() || !match || !id.success) continue;
+        const directory = join(sessions, entry.name);
+        const identity = `${match[2]}:${match[3]}`;
+        try {
+          assertHistoryDirectory(directory, identity);
+          claimLock(join(directory, "lock"), id.data);
+          try { removeRetiredHistory(directory, identity); }
+          finally { releaseHistoryLock(directory, identity); }
+        } catch { /* A live deletion or an inaccessible folder can be checked at the next startup. */ }
+      }
+    }
+  } catch { /* A profile without local Code history has no pending deletions. */ }
+}
+
+function hasSplitHistory(code: string, id: string) {
+  return readdirSync(code).some((namespace) =>
+    /^(codex|claude)-[0-9a-f]{64}$/.test(namespace) && pathIdentity(nativeSessionDirectory(join(code, namespace), id), "directory") !== null);
+}
+
 function deletePairedHistory(command: DeleteRecordedHistory, home: string, markVerified: () => void) {
   const { nativeSource: source, sessionId, scope } = command;
   if (!source || command.storage !== scope.home) throw new Error("The continuation source is unavailable.");
@@ -834,30 +886,19 @@ function deletePairedHistory(command: DeleteRecordedHistory, home: string, markV
   const original = nativeSessionDirectory(join(dirname(home), namespace), sessionId);
   const staged = stagedNativeDirectory(home, sessionId);
   const api = nativeSessionDirectory(home, sessionId);
-  const assertDirectory = (directory: string, identity: string) => {
-    if (!same(realpathSync(directory), directory) || pathIdentity(directory, "directory") !== identity) {
-      throw new Error("The history directory changed.");
-    }
-  };
   let apiPath = api;
   let sourcePath = same(source.directory, staged) ? staged : original;
   if (!same(sourcePath, source.directory)) throw new Error("The continuation source changed.");
-  assertDirectory(apiPath, command.directoryIdentity);
+  assertHistoryDirectory(apiPath, command.directoryIdentity);
   claimLock(join(apiPath, "lock"), sessionId);
   let sourceLocked = false;
-  const release = (directory: string, identity: string) => {
-    try {
-      assertDirectory(directory, identity);
-      unlinkSync(join(directory, "lock"));
-    } catch { /* A committed deletion can have removed the lock and its directory. */ }
-  };
   try {
-    assertDirectory(sourcePath, source.identity);
+    assertHistoryDirectory(sourcePath, source.identity);
     claimLock(join(sourcePath, "lock"), sessionId);
     sourceLocked = true;
     assertProjectRoot(command.project);
-    assertDirectory(apiPath, command.directoryIdentity);
-    assertDirectory(sourcePath, source.identity);
+    assertHistoryDirectory(apiPath, command.directoryIdentity);
+    assertHistoryDirectory(sourcePath, source.identity);
     const otherSourcePath = sourcePath === staged ? original : staged;
     if (pathIdentity(otherSourcePath, "directory")) throw new Error("The continuation has more than one source directory.");
     const saved = Journal.read(apiPath);
@@ -873,18 +914,18 @@ function deletePairedHistory(command: DeleteRecordedHistory, home: string, markV
       sourcePath = staged;
     }
     assertProjectRoot(command.project);
-    assertDirectory(apiPath, command.directoryIdentity);
-    assertDirectory(sourcePath, source.identity);
-    const removed = join(dirname(apiPath), `.deleted-${sessionId}-${randomUUID()}`);
+    assertHistoryDirectory(apiPath, command.directoryIdentity);
+    assertHistoryDirectory(sourcePath, source.identity);
+    const removed = retiredHistoryDirectory(apiPath, command.directoryIdentity);
+    if (pathIdentity(removed, "directory")) throw new Error("A deletion is already pending.");
     // One rename removes both histories from their live namespace.
     renameSync(apiPath, removed);
     apiPath = removed;
     sourcePath = join(removed, basename(staged));
-    assertDirectory(apiPath, command.directoryIdentity);
-    rmSync(apiPath, { recursive: true, maxRetries: 5, retryDelay: 100 });
+    removeRetiredHistory(apiPath, command.directoryIdentity);
   } finally {
-    if (sourceLocked) release(sourcePath, source.identity);
-    release(apiPath, command.directoryIdentity);
+    if (sourceLocked) releaseHistoryLock(sourcePath, source.identity);
+    releaseHistoryLock(apiPath, command.directoryIdentity);
   }
 }
 
@@ -913,7 +954,8 @@ function deleteRecordedHistory(command: DeleteRecordedHistory): WorkerEvent {
       assertProjectRoot(command.project);
       let saved: Journal["state"] | undefined;
       try { saved = Journal.read(directory); } catch { /* The scoped primary folder can contain a damaged checkpoint. */ }
-      if (saved?.codeContinuation || pathIdentity(stagedNativeDirectory(home, sessionId), "directory")) return false;
+      if (pathIdentity(stagedNativeDirectory(home, sessionId), "directory") ||
+          (saved?.codeContinuation && hasSplitHistory(dirname(home), sessionId))) return false;
       verified = saved ? saved.id === sessionId && matchesHistory(saved, scope, storage)
         : storage === scope.home && (existsSync(join(directory, "session.json")) || existsSync(join(directory, "session.prev.json")));
       return verified;
@@ -927,7 +969,9 @@ function deleteRecordedHistory(command: DeleteRecordedHistory): WorkerEvent {
 }
 
 parent.on("message", ({ data }: { data: WorkerCommand }) => {
-  if (data.type === "read-change") {
+  if (DESKTOP_FIXTURE_ALLOWED && data.type === "clean-deleted-history") {
+    cleanDeletedHistory(data.protectedRoot);
+  } else if (data.type === "read-change") {
     send({ type: "change-diff", requestId: data.requestId, inspection: readRecorded(data, (journal) => readRecordedChange(journal, data.recordId)) });
   } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "read-native-change") {
     let journal: Journal | undefined;
