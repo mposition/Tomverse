@@ -3,17 +3,17 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { same, sha256, writeFileAtomic, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { taskAnalysisSchema } from "../../../tomverse-cli/src/task-plan.js";
-import { codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, kimiNativeSessionId, zCodeNativeSessionId, MAX_CODE_NATIVE_RUNS, sessionId, startInput,
+import { codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, kimiNativeSessionId, zCodeNativeSessionId, miniMaxNativeSessionId, MAX_CODE_NATIVE_RUNS, sessionId, startInput,
   type CodeNativeRunEvidence, type CodeNativeUsage, type Task } from "../contract";
-import { claudeFixtureExecution, codexFixtureExecution, kimiFixtureExecution, nativeFixtureProvider, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, type NativeFixtureProvider } from "../code-execution";
+import { claudeFixtureExecution, codexFixtureExecution, kimiFixtureExecution, nativeFixtureProvider, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, type NativeFixtureProvider } from "../code-execution";
 import { codeCliContinuation, codeContinuation, type CodeCliContinuation, type CodeContinuation } from "../code-fallback";
 import type { CliFixtureInput } from "./cli-fixture-input";
 import { desktopCodeNotice } from "./desktop-notice";
 
 const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 type Provider = NativeFixtureProvider;
-const fixtureExecutions = { openai: codexFixtureExecution, anthropic: claudeFixtureExecution, qwen: qwenFixtureExecution, moonshot: kimiFixtureExecution, mistral: vibeFixtureExecution, deepseek: deepSeekFixtureExecution, zhipu: zCodeFixtureExecution };
-const historyPrefixes = { openai: "codex", anthropic: "claude", qwen: "qwen", moonshot: "kimi", mistral: "vibe", deepseek: "deepseek", zhipu: "zcode" };
+const fixtureExecutions = { openai: codexFixtureExecution, anthropic: claudeFixtureExecution, qwen: qwenFixtureExecution, moonshot: kimiFixtureExecution, mistral: vibeFixtureExecution, deepseek: deepSeekFixtureExecution, zhipu: zCodeFixtureExecution, minimax: miniMaxFixtureExecution };
+const historyPrefixes = { openai: "codex", anthropic: "claude", qwen: "qwen", moonshot: "kimi", mistral: "vibe", deepseek: "deepseek", zhipu: "zcode", minimax: "minimax" };
 const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optional(), items: z.array(z.object({
   id: nativeId, segmentId: nativeId.optional(), title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
@@ -42,7 +42,7 @@ const checkpoint = z.object({
 }).refine(({ provider, mode, nativeSession, nativeRuns, plan, status, quota, continuation, apiSource, changes }) => {
   const session = nativeSession ?? nativeRuns?.at(-1)?.session;
   const hasNativeUsage = provider === "openai" || provider === "anthropic";
-  const threadId = provider === "moonshot" ? kimiNativeSessionId : provider === "openai" ? nativeId : provider === "mistral" ? z.guid() : provider === "zhipu" ? zCodeNativeSessionId : z.uuid();
+  const threadId = provider === "moonshot" ? kimiNativeSessionId : provider === "openai" ? nativeId : provider === "mistral" ? z.guid() : provider === "zhipu" ? zCodeNativeSessionId : provider === "minimax" ? miniMaxNativeSessionId : z.uuid();
   const matches = (item: z.infer<typeof assignment>) =>
     item.threadId === session?.threadId && item.model === session.model && (item.provider ?? "openai") === provider &&
     (!item.reportedModel || (hasNativeUsage && item.reportedModel.source === (provider === "openai" ? "codex_reroute" : "claude_assistant")));
@@ -71,6 +71,8 @@ const checkpoint = z.object({
 
 export function nativeHistoryHome(apiHistoryHome: string, fixture: CliFixtureInput, provider: Provider) {
   const scope = sha256(JSON.stringify([apiHistoryHome, fixture.executable, fixture.version, fixture.model, fixture.origin]));
+  // MiniMax adds long SQLite backup filenames inside the session profile on Windows.
+  if (provider === "minimax") return join(dirname(apiHistoryHome), "m-" + Buffer.from(scope, "hex").toString("base64url"));
   return join(dirname(apiHistoryHome), `${historyPrefixes[provider]}-${scope}`);
 }
 

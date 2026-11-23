@@ -8,9 +8,10 @@ import type { TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { patchSchema, readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { kimiNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
+import { kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
 import { initializeAcp, readCliFrames, type Frame } from "./cli-protocol";
 import { hasCredential } from "./journal-view";
+import { miniMaxFixtureModelSelection, miniMaxFixtureRoute, miniMaxFixtureVariant } from "./minimax-fixture";
 import type { NativePatchTool } from "./native-patches";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { acpEdits, acpRpcId, kimiWriteInput } from "./acp-edits";
@@ -52,6 +53,13 @@ const deepSeekEffect = callUpdate.pick({ toolCallId: true, status: true }).exten
 const deepSeekTodoInput = z.object({ todos: z.array(z.object({
   content: z.string().trim().min(1).max(1600), status: phase,
 })).max(maxPlanItems) });
+const miniMaxSession = mcpOptions.extend({ sessionId: miniMaxNativeSessionId.optional(), modes: z.object({
+  currentModeId: z.literal("default"),
+}) });
+const miniMaxTool = deepSeekEffect.extend({ rawOutput: z.unknown().optional() });
+const miniMaxTodos = z.object({ todos: z.array(z.object({ content: z.string().trim().min(1).max(1600),
+  status: z.enum(["pending", "in_progress", "completed", "cancelled"]), priority: z.enum(["low", "medium", "high"]),
+})).max(maxPlanItems) });
 const kimiArgsChunk = z.object({ content: z.tuple([z.object({ type: z.literal("content"),
   content: z.object({ type: z.literal("text"), text: z.string().max(256 * 1024) }) })]) });
 const kimiStart = z.object({ title: z.enum(["Read", "Write"]), kind: z.enum(["read", "edit"]) });
@@ -59,6 +67,10 @@ const kimiPath = z.object({ path: z.string().max(4096) });
 const readInput = z.object({ path: z.string().min(1).max(4096), line: z.int().min(1).max(10_000_000).nullish(),
   limit: z.int().min(1).max(10_000).nullish() });
 const stop = z.object({ stopReason: z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]) });
+const miniMaxResult = z.object({ _meta: z.object({ "minimax-code/turn": z.object({ model: z.object({
+  providerId: z.literal(miniMaxFixtureRoute), modelId: z.string(), variant: z.literal(miniMaxFixtureVariant),
+  providerSource: z.literal("custom_provider"), protocol: z.literal("openai-completions"),
+}) }) }) });
 type Evidence = Row["evidence"][number];
 type Call = { tool: "read_file" | "apply_patch"; evidence: Evidence; path?: string; read: boolean;
   proposed?: z.infer<typeof kimiWriteInput>; confirmed?: boolean; analysis?: ActiveAnalysis;
@@ -70,7 +82,7 @@ type QueueFollowUp = (text: string) => Promise<boolean>;
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;
   model: string; origin: string; prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal;
   previous?: { session: CodeNativeAssignment; plan?: CodeTaskPlan }; patchTool?: NativePatchTool;
-  beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" | "deepseek" };
+  beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" | "deepseek" | "minimax" };
 
 export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable }, input: TurnInput,
   publish: (turn: AcpTurn) => void, registerFollowUp?: (queue: QueueFollowUp) => void) {
@@ -81,7 +93,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const kimi = input.provider === "moonshot";
   const vibe = input.provider === "mistral";
   const deepSeek = input.provider === "deepseek";
-  const usesMcp = vibe || deepSeek;
+  const miniMax = input.provider === "minimax";
+  const usesMcp = vibe || deepSeek || miniMax;
+  const mcpReadName = vibe ? vibeReadFunction : deepSeekReadFunction;
+  const mcpPatchName = vibe ? vibePatchFunction : deepSeekPatchFunction;
   const samePath = (first: string, second: string) => same(normalize(first), normalize(second));
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
   const request = (id: number, method: string, params: Frame) => send({ id, method, params });
@@ -90,6 +105,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const mcpCalls = new EventEmitter();
   const todoIds = new Set<string>();
   const deepSeekTodos = new Map<string, PlanItem[]>();
+  const miniMaxNames = new Map<string, string>();
+  const miniMaxTodoDigests = new Map<string, string>();
   const previousRows = input.previous?.plan?.items ?? [];
   const previousCallIds = new Set(previousRows.flatMap(({ evidence }) => evidence.map(({ nativeItemId }) => nativeItemId)));
   let activeAnalysis: ActiveAnalysis | undefined;
@@ -109,8 +126,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   let answer = "";
   let streaming = false;
   let promptId = 6;
-  // Kimi's native plan mode uses a private plan file. Desktop publishes the plan via TodoList with read-only tools.
-  const expectedMode = vibe ? "ask" : kimi || input.mode === "agent" ? "default" : "plan";
+  // Desktop presents Kimi and MiniMax plans from Todo updates with read-only workspace tools.
+  const expectedMode = vibe ? "ask" : kimi || miniMax || input.mode === "agent" ? "default" : "plan";
   let modelId: string | undefined;
   let modeConfirmed = false;
   function checkKimiModel(options: z.infer<typeof kimiOptions>["configOptions"]) {
@@ -120,9 +137,11 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   }
   function checkMcpModel(options: z.infer<typeof mcpOptions>["configOptions"]) {
     const models = options.filter(({ id }) => id === "model");
-    const expected = deepSeek ? JSON.stringify(["deepseek-official", input.model]) : input.model;
+    const expected = miniMax ? miniMaxFixtureModelSelection(input.model) :
+      deepSeek ? JSON.stringify(["deepseek-official", input.model]) : input.model;
     return models.length === 1 && models[0]?.currentValue === expected &&
-      (!deepSeek || options.length === 2 && options.find(({ id }) => id === "reasoning_effort")?.currentValue === "off");
+      (!deepSeek || options.length === 2 && options.find(({ id }) => id === "reasoning_effort")?.currentValue === "off") &&
+      (!miniMax || options.find(({ id }) => id === "permissionMode")?.currentValue === "default");
   }
   const activeRow = () => {
     if (!planAccepted) return undefined;
@@ -142,7 +161,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       }),
     } : undefined,
   });
-  const hasInFlightTools = () => edits.pending() || deepSeekTodos.size > 0 ||
+  const hasInFlightTools = () => edits.pending() || deepSeekTodos.size > 0 || miniMaxTodoDigests.size > 0 ||
     [...calls.values()].some(({ evidence }) => evidence.state === "running");
   const onCancel = () => {
     if (cancelRequested || !streaming) return;
@@ -160,8 +179,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     publish(snapshot());
   };
   const updatePlan = (entries: PlanItem[]) => {
-    const prefix = deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
-    const next = reconcileNativeRows(rows, entries, session, { prefix, titleKey: kimi || deepSeek });
+    const prefix = miniMax ? "minimax" : deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
+    const next = reconcileNativeRows(rows, entries, session, { prefix, titleKey: kimi || deepSeek || miniMax });
     if (!next) {
       rejectPlan();
       return;
@@ -178,8 +197,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   };
   const observeMcpFile = ({ toolCallId, status, rawInput }: z.infer<typeof deepSeekEffect>, name?: string) => {
     const call = calls.get(toolCallId);
-    const read = name === (deepSeek ? deepSeekReadFunction : vibeReadFunction);
-    if (!call && !read && name !== (deepSeek ? deepSeekPatchFunction : vibePatchFunction)) return;
+    const read = name === mcpReadName;
+    if (!call && !read && name !== mcpPatchName) return;
     if (!call && status === "in_progress" && !followUp && !signal.aborted) {
       const proposal = (read ? nativeReadInput : patchSchema).safeParse(rawInput);
       if (!proposal.success) return;
@@ -209,6 +228,36 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     todoIds.add(id);
   };
   const observeMcpEffect = (update: Record<string, unknown>) => {
+    if (miniMax) {
+      const parsed = miniMaxTool.safeParse(update);
+      if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
+      const item = parsed.data;
+      if (update.sessionUpdate === "tool_call" &&
+          (item.title === mcpReadName || item.title === mcpPatchName || item.title === "todowrite")) {
+        if (miniMaxNames.size >= 64 || miniMaxNames.has(item.toolCallId)) throw new Error("MiniMax Code repeated or exceeded its tool call range.");
+        miniMaxNames.set(item.toolCallId, item.title);
+      }
+      const name = miniMaxNames.get(item.toolCallId);
+      if (name !== "todowrite") {
+        observeMcpFile(item, name);
+        return;
+      }
+      if (item.status === "in_progress" && !todoIds.has(item.toolCallId)) {
+        markTodo(item.toolCallId);
+        const proposed = miniMaxTodos.safeParse(item.rawInput);
+        if (proposed.success) miniMaxTodoDigests.set(item.toolCallId, canonicalDigest(proposed.data));
+        else rejectPlan();
+      } else if (item.status === "completed" || item.status === "failed") {
+        const digest = miniMaxTodoDigests.get(item.toolCallId);
+        miniMaxTodoDigests.delete(item.toolCallId);
+        if (!digest || item.status !== "completed" || followUp || signal.aborted) return;
+        const output = z.object({ details: miniMaxTodos }).safeParse(item.rawOutput);
+        if (output.success && canonicalDigest(output.data.details) === digest) {
+          updatePlan(output.data.details.todos.flatMap(({ content, status }) => status === "cancelled" ? [] : [{ content, status }]));
+        } else rejectPlan();
+      }
+      return;
+    }
     if (deepSeek) {
       const parsed = deepSeekEffect.safeParse(update);
       if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
@@ -260,7 +309,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     const { update } = z.object({ sessionId: z.literal(session.threadId), update: z.record(z.string(), z.unknown()) }).parse(frame.params);
     if (update.sessionUpdate === "current_mode_update" || update.sessionUpdate === "config_option_update") {
       if (usesMcp) {
-        const unchanged = update.sessionUpdate === "current_mode_update" ? vibe && update.currentModeId === "ask" :
+        const unchanged = update.sessionUpdate === "current_mode_update" ? (vibe || miniMax) && update.currentModeId === expectedMode :
           checkMcpModel(mcpOptions.parse(update).configOptions);
         if (!unchanged) throw new Error("The ACP agent changed the approved session configuration.");
         return;
@@ -410,6 +459,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         !initialize.agentCapabilities.sessionCapabilities?.close || !initialize.agentCapabilities.sessionCapabilities.resume)) {
       throw new Error("DeepSeek Harness changed its isolated session capabilities.");
     }
+    if (miniMax && ((initialize.authMethods?.length ?? 0) !== 0 || initialize.agentCapabilities?.mcpCapabilities?.http !== true ||
+        !initialize.agentCapabilities.sessionCapabilities?.close || input.previous && initialize.agentCapabilities.loadSession !== true)) {
+      throw new Error("MiniMax Code changed its isolated session capabilities.");
+    }
     if (!kimi && !usesMcp) {
       if (input.previous && initialize.agentCapabilities?.loadSession !== true) throw new Error("Qwen Code cannot load the saved session.");
       if (initialize.authMethods?.length !== 1 || initialize.authMethods[0]?.id !== "openai") {
@@ -434,13 +487,13 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         ready = frame.result;
         break;
       }
-      if ((!previous && !vibe) || Object.hasOwn(frame, "id") || frame.method !== "session/update") {
+      if ((!previous && !vibe && !miniMax) || Object.hasOwn(frame, "id") || frame.method !== "session/update") {
         throw new Error("Unexpected ACP session startup frame.");
       }
-      if (vibe) {
-        const startup = z.object({ sessionId: z.guid(), update: z.record(z.string(), z.unknown()) }).parse(frame.params);
+      if (vibe || miniMax) {
+        const startup = z.object({ sessionId: miniMax ? miniMaxNativeSessionId : z.guid(), update: z.record(z.string(), z.unknown()) }).parse(frame.params);
         startupThreadId ??= startup.sessionId;
-        if (startupThreadId !== startup.sessionId) throw new Error("Vibe changed the session ID during startup.");
+        if (startupThreadId !== startup.sessionId) throw new Error("The ACP agent changed the session ID during startup.");
       } else notification(frame);
     }
     let threadId: string;
@@ -450,6 +503,12 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       threadId = z.guid().parse(state.sessionId ?? previous?.session.threadId);
       if (!checkMcpModel(state.configOptions) || (startupThreadId && startupThreadId !== threadId)) {
         throw new Error("Vibe did not confirm the scoped model and session.");
+      }
+    } else if (miniMax) {
+      const state = miniMaxSession.parse(ready);
+      threadId = miniMaxNativeSessionId.parse(state.sessionId ?? previous?.session.threadId);
+      if (!checkMcpModel(state.configOptions) || startupThreadId && startupThreadId !== threadId) {
+        throw new Error("MiniMax Code did not confirm the scoped model and session.");
       }
     } else if (deepSeek) {
       const state = deepSeekSession.parse(ready);
@@ -495,9 +554,9 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       const editInstruction = "A simple answer does not need a task list. Before proposing an edit, publish the analysis in the active work item as described and mark the row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming or receiving a new instruction. Every edit needs Desktop approval.";
       const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
         input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
-      const workspaceInstruction = usesMcp ? `Use ${deepSeek ? deepSeekReadFunction : nativeReadName} to inspect files in this workspace. ` +
-        `Use the ${deepSeek ? "todo_write" : "todo"} tool for task updates. ` +
-        (input.mode === "agent" ? `Submit file edits only through ${deepSeek ? deepSeekPatchFunction : "desktop_apply_patch"} after confirming a workspace read. ` : "") : "";
+      const workspaceInstruction = usesMcp ? `Use ${vibe ? nativeReadName : mcpReadName} to inspect files in this workspace. ` +
+        `Use the ${miniMax ? "todowrite" : deepSeek ? "todo_write" : "todo"} tool for task updates. ` +
+        (input.mode === "agent" ? `Submit file edits only through ${vibe ? "desktop_apply_patch" : mcpPatchName} after confirming a workspace read. ` : "") : "";
       const prompt = instruction || workspaceInstruction ? `${text}\n\nDesktop instructions:\n${workspaceInstruction}${instruction ?? ""}` : text;
       streaming = true;
       cancelRequested = false;
@@ -523,6 +582,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       const frame = await next();
       if (frame.id === promptId && !frame.method) {
         const { stopReason } = stop.parse(frame.result);
+        if (miniMax && stopReason === "end_turn" &&
+            miniMaxResult.parse(frame.result)._meta["minimax-code/turn"].model.modelId !== input.model) {
+          throw new Error("MiniMax Code returned a different execution model.");
+        }
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
@@ -534,8 +597,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           const instruction = followUp;
           for (const id of calls.keys()) previousCallIds.add(id);
           for (const id of todoIds) previousCallIds.add(id);
+          for (const id of miniMaxNames.keys()) previousCallIds.add(id);
           calls.clear();
           todoIds.clear();
+          miniMaxNames.clear();
           for (const [id, row] of rows) {
             if (completedNativeRow(row) || row.cancelled) continue;
             rows.set(id, { ...row, nativeStatus: "pending", evidenceStart: row.evidence.length, nativeAssignment: undefined });

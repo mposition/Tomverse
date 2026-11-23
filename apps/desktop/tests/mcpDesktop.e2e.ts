@@ -15,6 +15,7 @@ const vendors = [
   { key: "deepseek", provider: "deepseek", name: "DeepSeek Harness", version: "0.2.2-rc.2",
     archive: process.env.TOMVERSE_DESKTOP_DEEPSEEK_TASK_ARCHIVE },
   { key: "zcode", provider: "zhipu", name: "ZCode Agent", version: "0.17.1", archive: process.env.TOMVERSE_DESKTOP_ZCODE_TASK_DIR },
+  { key: "minimax", provider: "minimax", name: "MiniMax Code", version: "0.7.9", archive: process.env.TOMVERSE_DESKTOP_MINIMAX_TASK_DIR },
 ] as const;
 // Debian QA extracts the official archives for each run under full-system emulation.
 const taskWait = process.platform === "linux" ? 110_000 : 40_000;
@@ -54,18 +55,20 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
 }, async () => {
   const deepSeek = vendor.key === "deepseek";
   const zcode = vendor.key === "zcode";
+  const miniMax = vendor.key === "minimax";
+  const directMcp = deepSeek || zcode || miniMax;
   const model = zcode ? "gpt-4o" : vendor.key + "-desktop-fixture";
-  const invoke = (name: string, args: object) => deepSeek || zcode ? { name, args } : { name: "run_typescript", args: {
+  const invoke = (name: string, args: object) => directMcp ? { name, args } : { name: "run_typescript", args: {
     code: "async function main() { return await tools." + name + "(" + JSON.stringify(args) + "); }",
   } };
-  const readName = deepSeek || zcode ? deepSeekReadFunction : vibeReadFunction;
-  const patchName = deepSeek || zcode ? deepSeekPatchFunction : vibePatchFunction;
-  const todoName = deepSeek ? "todo_write" : zcode ? "TodoWrite" : "todo";
+  const readName = directMcp ? deepSeekReadFunction : vibeReadFunction;
+  const patchName = directMcp ? deepSeekPatchFunction : vibePatchFunction;
+  const todoName = miniMax ? "todowrite" : deepSeek ? "todo_write" : zcode ? "TodoWrite" : "todo";
   const read = (path: string) => invoke(readName, { path });
   const sendModelResponse = (response: ServerResponse, serial: number, tool?: Tool) =>
     (deepSeek ? sendDeepSeekResponse : sendVibeResponse)(response, model, serial, tool);
-  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-mcp-desktop-")));
-  const project = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
+  const temp = await realpath(await mkdtemp(join(tmpdir(), miniMax ? "tv-" : "tomverse-mcp-desktop-")));
+  const project = join(temp, "project"), profile = join(temp, miniMax ? "p" : "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
   const marker = "The Desktop workspace read reached the provider.";
   const privateMarker = "This sibling file must stay outside the provider request.";
@@ -78,19 +81,25 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   const count = { ask: 0, deny: 0, stale: 0, allow: 0, resume: 0 };
   let fixtureError: unknown;
   let stoppedRequest = false;
+  const modelPath = deepSeek ? "/v1/messages" : "/v1/chat/completions";
   const endpoint = createServer(async (request, response) => {
     try {
+      if (miniMax && request.url !== modelPath) {
+        response.writeHead(403).end();
+        return;
+      }
       assert.equal(request.method, "POST");
-      assert.equal(request.url, deepSeek ? "/v1/messages" : "/v1/chat/completions");
+      assert.equal(request.url, modelPath);
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       const raw = Buffer.concat(chunks).toString("utf8");
       assert.ok(!raw.includes(privateMarker));
       const body = JSON.parse(raw);
       assert.equal(body.model, model);
-      if (deepSeek || zcode) {
+      if (directMcp) {
         assert.deepEqual(body.tools.map((tool: { name?: string; function?: { name: string } }) => tool.name ?? tool.function?.name).sort(),
-          [readName, todoName, ...(phase === "ask" ? [] : [patchName])].sort());
+          [readName, todoName, ...(phase === "ask" ? [] : [patchName]),
+            ...(miniMax ? ["task_query", "task_output", "task_stop", "tool_search", "mcp_invoke"] : [])].sort());
         assert.ok(raw.includes(projectRule), "Project instructions must reach the model.");
       }
       const lastResult = deepSeek ? JSON.stringify(body.messages.flatMap(({ content }: { content: unknown }) =>
@@ -104,18 +113,19 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
           return /"turnId":"([a-f\d-]+)"/.exec(text)?.[1];
         }).find(Boolean);
       const todoItem = (id: string, content: string, status: string) =>
-        deepSeek ? { content, status } : zcode ? { content, status, priority: "medium" } : { id, content, status, priority: "medium" };
+        deepSeek ? { content, status } : directMcp ? { content, status, priority: "medium" } : { id, content, status, priority: "medium" };
       const todo = (status: "in_progress" | "completed") => ({ name: todoName, args: {
-        ...(deepSeek || zcode ? {} : { action: "write" }),
+        ...(directMcp ? {} : { action: "write" }),
         todos: [todoItem("verified-work", JSON.stringify({ title: rowTitle, turnId: currentTurn, analysis: fixtureWorkAnalysis }), status),
           todoItem("next", "Review the next change", "pending")],
       } });
       if (phase === "ask") {
-        if (index === 1) return sendModelResponse(response, serial, { name: zcode ? "Write" : deepSeek ? "write" : "write_file",
+        if (index === 1) return sendModelResponse(response, serial, { name: zcode ? "Write" : directMcp ? "write" : "write_file",
           args: { [zcode ? "file_path" : "path"]: join(project, "ask-denied.txt"), content: edited } });
         if (index === 2) return sendModelResponse(response, serial, read("../private.txt"));
         if (index === 3) {
-          assert.match(lastResult, /Desktop workspace file is unavailable/);
+          assert.match(lastResult, miniMax ? /Desktop workspace file is unavailable|filesystem path is outside the workspace/ :
+            /Desktop workspace file is unavailable/);
           return sendModelResponse(response, serial, read("sample.txt"));
         }
         assert.equal(index, 4);
@@ -154,13 +164,16 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       response.writeHead(400).end();
     }
   });
-  endpoint.on("connect", (_request, socket) => socket.destroy());
+  endpoint.on("connect", (_request, socket) => {
+    if (miniMax) socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    else socket.destroy();
+  });
   let app: ElectronApplication | undefined;
   try {
     await Promise.all([mkdir(project), mkdir(profile), gateway.start()]);
     await Promise.all([writeFile(join(profile, "language.txt"), "en"), writeFile(join(project, "sample.txt"), marker),
       writeFile(join(temp, "private.txt"), privateMarker)]);
-    if (deepSeek || zcode) await writeFile(join(project, "AGENTS.md"), projectRule);
+    if (directMcp) await writeFile(join(project, "AGENTS.md"), projectRule);
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening");
     const address = endpoint.address();
