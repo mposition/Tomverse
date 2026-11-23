@@ -32,7 +32,8 @@ export type WorkerCommand =
     provider: "openai" | "anthropic"; fixture: CliFixtureInput; clientVersion: string }
   | { type: "cancel-recovery"; requestId: string }
   | { type: "discard-transient"; sessionId: string }
-  | (RecordedSession & { type: "delete-history"; storage: string; protectedRoot: string; directoryIdentity: string })
+  | (RecordedSession & { type: "delete-history"; storage: string; protectedRoot: string; directoryIdentity: string;
+    nativeSource?: { home: string; provider: "openai" | "anthropic"; directory: string; identity: string } })
   | (RecordedItem & { type: "undo-change" });
 
 export type WorkerEvent =

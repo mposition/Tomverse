@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -9,6 +9,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { codeHistoryScope } from "../src/host/history-scope";
+import { nativeHistoryHome, nativeSessionDirectory, stagedNativeDirectory } from "../src/host/native-history";
+import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
 
 const executablePath: string = createRequire(import.meta.url)("electron");
@@ -94,11 +97,9 @@ test("Approved Codex edits survive quota continuation and later API edits requir
     await once(endpoint, "listening");
     const address = endpoint.address();
     assert.ok(address && typeof address !== "string");
-    await writeFile(descriptor, JSON.stringify({
-      root, profile, endpoint: gateway.base, key: TEST_KEY,
-      codex: { executable, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}`,
-        allowSavedHistory: true, allowFileEdits: true },
-    }));
+    const codex = { executable: executable!, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}`,
+      allowSavedHistory: true as const, allowFileEdits: true as const };
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, codex }));
     const launch = () => electron.launch({ executablePath, args: [desktop, "--desktop-fixture", descriptor], timeout: 20_000 });
     app = await launch();
     const page = await app.firstWindow();
@@ -175,6 +176,11 @@ test("Approved Codex edits survive quota continuation and later API edits requir
     assert.equal(await readFile(join(root, "summary-only.txt"), "utf8"), originalEdit);
 
     await app.close();
+    const scope = codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: gateway.base, key: TEST_KEY });
+    const source = nativeSessionDirectory(nativeHistoryHome(scope.home, codex, "openai"), original.id);
+    const staged = stagedNativeDirectory(scope.home, original.id);
+    // Persist the directory layout left by an interrupted deletion before its commit.
+    await rename(source, staged);
     app = await launch();
     const reopened = await app.firstWindow();
     await reopened.getByRole("button", { name: "Open local folder" }).click();
@@ -184,6 +190,15 @@ test("Approved Codex edits survive quota continuation and later API edits requir
     assert.deepEqual(retrieved?.changes, completed?.changes);
     assert.deepEqual(retrieved?.plan, completed?.plan);
     assert.match((await reopened.evaluate((id) => window.desktop.readChange(id), sourceChange))?.text ?? "", /Native changes stay in place/);
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    assert.equal(await reopened.evaluate((id) => window.desktop.deleteHistory(id), original.id), "deleted");
+    await expect(reopened.getByRole("button", { name: objective, exact: true })).toHaveCount(0);
+    await assert.rejects(readdir(nativeSessionDirectory(scope.home, original.id)), { code: "ENOENT" });
+    await assert.rejects(readdir(source), { code: "ENOENT" });
+    assert.equal(await readFile(join(root, "source.txt"), "utf8"), originalEdit);
+    assert.equal(await readFile(join(root, "next.txt"), "utf8"), newEdit);
     assert.equal(calls, 12);
     assert.equal(gateway.completions.length, 4);
   } finally {

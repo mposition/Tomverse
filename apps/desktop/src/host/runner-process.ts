@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, readProjectInstructions,
   reconcile, renderChange, resolveEndpoint, same, sessionCost, sha256, undoChange, validateSession, viewChange,
@@ -14,7 +14,8 @@ import { canContinueApiQuota, canResumeJournal, cleanText, hasCredential, journa
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
-import { apiCliDirectory, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, restoredNativeTask, saveNativeCheckpoint } from "./native-history";
+import { apiCliDirectory, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, restoredNativeTask, saveNativeCheckpoint,
+  stagedNativeDirectory } from "./native-history";
 import { matchesHistory } from "./history-scope";
 import { codexPatches, openCodexEdits, verifiedContinuationEdits } from "./codex-patches";
 
@@ -821,10 +822,77 @@ function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change
   }
 }
 
-function deleteRecordedHistory(command: Extract<WorkerCommand, { type: "delete-history" }>): WorkerEvent {
+type DeleteRecordedHistory = Extract<WorkerCommand, { type: "delete-history" }>;
+
+function deletePairedHistory(command: DeleteRecordedHistory, home: string, markVerified: () => void) {
+  const { nativeSource: source, sessionId, scope } = command;
+  if (!source || command.storage !== scope.home) throw new Error("The continuation source is unavailable.");
+  const prefix = source.provider === "openai" ? "codex-" : "claude-";
+  const namespace = basename(source.home);
+  if (!namespace.startsWith(prefix) || !/^[0-9a-f]{64}$/.test(namespace.slice(prefix.length)) ||
+      !same(source.home, join(dirname(scope.home), namespace))) throw new Error("The continuation source is outside its scope.");
+  const original = nativeSessionDirectory(join(dirname(home), namespace), sessionId);
+  const staged = stagedNativeDirectory(home, sessionId);
+  const api = nativeSessionDirectory(home, sessionId);
+  const assertDirectory = (directory: string, identity: string) => {
+    if (!same(realpathSync(directory), directory) || pathIdentity(directory, "directory") !== identity) {
+      throw new Error("The history directory changed.");
+    }
+  };
+  let apiPath = api;
+  let sourcePath = same(source.directory, staged) ? staged : original;
+  if (!same(sourcePath, source.directory)) throw new Error("The continuation source changed.");
+  assertDirectory(apiPath, command.directoryIdentity);
+  claimLock(join(apiPath, "lock"), sessionId);
+  let sourceLocked = false;
+  const release = (directory: string, identity: string) => {
+    try {
+      assertDirectory(directory, identity);
+      unlinkSync(join(directory, "lock"));
+    } catch { /* A committed deletion can have removed the lock and its directory. */ }
+  };
+  try {
+    assertDirectory(sourcePath, source.identity);
+    claimLock(join(sourcePath, "lock"), sessionId);
+    sourceLocked = true;
+    assertProjectRoot(command.project);
+    assertDirectory(apiPath, command.directoryIdentity);
+    assertDirectory(sourcePath, source.identity);
+    const otherSourcePath = sourcePath === staged ? original : staged;
+    if (pathIdentity(otherSourcePath, "directory")) throw new Error("The continuation has more than one source directory.");
+    const saved = Journal.read(apiPath);
+    const native = readNativeCheckpoint(sourcePath, sessionId, scope.root, source.provider);
+    if (saved.id !== sessionId || !matchesHistory(saved, scope, command.storage) || !matchesNativeContinuation(native, saved)) {
+      throw new Error("The two checkpoints no longer describe the same continuation.");
+    }
+    markVerified();
+
+    // If interrupted here, the source remains readable from inside the API record.
+    if (sourcePath === original) {
+      renameSync(original, staged);
+      sourcePath = staged;
+    }
+    assertProjectRoot(command.project);
+    assertDirectory(apiPath, command.directoryIdentity);
+    assertDirectory(sourcePath, source.identity);
+    const removed = join(dirname(apiPath), `.deleted-${sessionId}-${randomUUID()}`);
+    // One rename removes both histories from their live namespace.
+    renameSync(apiPath, removed);
+    apiPath = removed;
+    sourcePath = join(removed, basename(staged));
+    assertDirectory(apiPath, command.directoryIdentity);
+    rmSync(apiPath, { recursive: true, maxRetries: 5, retryDelay: 100 });
+  } finally {
+    if (sourceLocked) release(sourcePath, source.identity);
+    release(apiPath, command.directoryIdentity);
+  }
+}
+
+function deleteRecordedHistory(command: DeleteRecordedHistory): WorkerEvent {
   const reply = { type: "history-deleted", requestId: command.requestId } as const;
   if (active || recovery) return { ...reply, result: "unavailable" };
   let verified = false;
+  let unlockProject: (() => void) | undefined;
   try {
     assertProjectRoot(command.project);
     const { storage, scope, sessionId, protectedRoot } = command;
@@ -835,11 +903,17 @@ function deleteRecordedHistory(command: Extract<WorkerCommand, { type: "delete-h
     const expectedDirectory = join(home, "sessions", sessionId);
     if (!same(realpathSync(expectedDirectory), expectedDirectory)) return { ...reply, result: "unavailable" };
 
+    unlockProject = lockProject(command.project);
+    if (DESKTOP_FIXTURE_ALLOWED && command.nativeSource) {
+      deletePairedHistory(command, home, () => { verified = true; });
+      return { ...reply, result: "deleted" };
+    }
     deleteSession(home, sessionId, (directory) => {
       if (!same(directory, expectedDirectory) || pathIdentity(directory, "directory") !== command.directoryIdentity) return false;
       assertProjectRoot(command.project);
       let saved: Journal["state"] | undefined;
       try { saved = Journal.read(directory); } catch { /* The scoped primary folder can contain a damaged checkpoint. */ }
+      if (saved?.codeContinuation || pathIdentity(stagedNativeDirectory(home, sessionId), "directory")) return false;
       verified = saved ? saved.id === sessionId && matchesHistory(saved, scope, storage)
         : storage === scope.home && (existsSync(join(directory, "session.json")) || existsSync(join(directory, "session.prev.json")));
       return verified;
@@ -847,6 +921,8 @@ function deleteRecordedHistory(command: Extract<WorkerCommand, { type: "delete-h
     return { ...reply, result: "deleted" };
   } catch (error) {
     return { ...reply, result: error instanceof SessionLockedError ? "locked" : verified ? "unconfirmed" : "unavailable" };
+  } finally {
+    unlockProject?.();
   }
 }
 

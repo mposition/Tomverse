@@ -27,11 +27,11 @@ import {
 import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput } from "./cli-fixture-input";
-import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, readNativeCheckpoint, readNativeHistory,
-  restoredNativeTask, saveApiCliHistory, saveNativeHistory } from "./native-history";
+import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
+  restoredNativeTask, saveApiCliHistory, saveNativeHistory, stagedNativeDirectory } from "./native-history";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
-import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
+import { assertProjectRoot, bindProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { configureUpdates } from "./updates";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
 import {
@@ -274,6 +274,8 @@ function currentNativeHistoryHome(scope = currentHistoryScope()) {
   return DESKTOP_FIXTURE_ALLOWED && cliRunFixture?.allowSavedHistory && scope
     ? nativeHistoryHome(scope.home, cliRunFixture, nativeFixtureExecution.provider) : null;
 }
+
+const codeProjectLocks = () => join(app.getPath("appData"), "Tomverse Desktop Workspace Locks");
 
 function refreshHistory(more = false) {
   if (more && historyCursor === null) return;
@@ -960,7 +962,7 @@ function bootWorker() {
     value !== undefined && /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(name),
   )) as Record<string, string>;
   const child = utilityProcess.fork(join(__dirname, "runner-process.cjs"), [], {
-    env: { ...env, TOMVERSE_DESKTOP_PROJECT_LOCKS: join(app.getPath("appData"), "Tomverse Desktop Workspace Locks") },
+    env: { ...env, TOMVERSE_DESKTOP_PROJECT_LOCKS: codeProjectLocks() },
     stdio: "ignore", serviceName: "Tomverse Code Runtime",
   });
   worker = child;
@@ -1121,9 +1123,15 @@ function nativeHistoryRecord(id: string) {
 }
 
 function continuationSource(id: string, scope: NonNullable<ReturnType<typeof currentHistoryScope>>) {
-  const storage = currentNativeHistoryHome(scope);
-  const saved = storage && readNativeHistory(storage, id, scope.root, nativeFixtureExecution.provider);
-  return storage && saved && saved.continuation ? { storage, saved } : null;
+  const home = currentNativeHistoryHome(scope);
+  if (!home) return null;
+  const original = nativeSessionDirectory(home, id);
+  const staged = stagedNativeDirectory(scope.home, id);
+  if (existsSync(original) && existsSync(staged)) return null;
+  const directory = existsSync(staged) ? staged : original;
+  const provider = nativeFixtureExecution.provider;
+  const saved = readNativeCheckpoint(directory, id, scope.root, provider);
+  return saved?.continuation ? { home, directory, provider, saved } : null;
 }
 
 function selectedRecord() {
@@ -1188,9 +1196,7 @@ function readTaskHistory(id: string): Task | null {
   };
   if (DESKTOP_FIXTURE_ALLOWED && saved.codeContinuation) {
     const source = continuationSource(id, record.scope)?.saved;
-    if (source?.continuation?.segmentId === saved.codeContinuation.segmentId &&
-        source.continuation.maximumKeyCreditCap === saved.codeContinuation.maximumKeyCreditCap &&
-        source.continuation.model === saved.model.requested) {
+    if (source && matchesNativeContinuation(source, saved)) {
       return continuationView(restoredNativeTask(source), task);
     }
   } else if (DESKTOP_FIXTURE_ALLOWED && task.quota?.source === "tomverse_api" && codexRunFixture?.allowSavedHistory &&
@@ -1359,10 +1365,10 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
   if (!record || !owner || !runtime || task?.id !== taskId || task.savedLocally === false ||
       state.busy || pendingMutation || recoveryCheckPending() || confirmingMutation || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
   const { project, scope, storage } = record;
-  const source = DESKTOP_FIXTURE_ALLOWED && !native ? continuationSource(taskId, scope) : null;
-  const sourceIdentity = source && pathIdentity(nativeSessionDirectory(source.storage, taskId), "directory");
   confirmingMutation = true;
   try {
+    const source = DESKTOP_FIXTURE_ALLOWED && !native ? continuationSource(taskId, scope) : null;
+    const sourceIdentity = source && pathIdentity(source.directory, "directory");
     const directoryIdentity = pathIdentity(join(storage, "sessions", taskId), "directory");
     if (!directoryIdentity) return "unavailable";
     const copy = nativeCopy();
@@ -1378,10 +1384,13 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
     if (DESKTOP_FIXTURE_ALLOWED && native) {
       if (currentNativeHistoryHome() !== storage || !nativeHistoryRecord(taskId)) return "unavailable";
       let verified = false;
+      let unlockProject: (() => void) | undefined;
       try {
-        assertProjectRoot(project);
+        unlockProject = claimCodeProject(project, codeProjectLocks());
         deleteSession(storage, taskId, (directory) => {
+          assertProjectRoot(project);
           verified = directory === nativeSessionDirectory(storage, taskId) && pathIdentity(directory, "directory") === directoryIdentity &&
+            !existsSync(nativeSessionDirectory(scope.home, taskId)) &&
             !!readNativeHistory(storage, taskId, project.path, native.saved.provider);
           return verified;
         });
@@ -1393,18 +1402,15 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
         refreshHistory();
         broadcast();
         return verified ? "unconfirmed" : "unavailable";
+      } finally {
+        unlockProject?.();
       }
     }
     if (historyRecord(taskId)?.storage !== storage) return "unavailable";
-    if (DESKTOP_FIXTURE_ALLOWED && source) {
-      if (!sourceIdentity || currentNativeHistoryHome(scope) !== source.storage ||
-          pathIdentity(join(storage, "sessions", taskId), "directory") !== directoryIdentity) return "unavailable";
-      assertProjectRoot(project);
-      deleteSession(source.storage, taskId, (directory) => pathIdentity(directory, "directory") === sourceIdentity &&
-        readNativeHistory(source.storage, taskId, project.path, source.saved.provider)?.continuation?.segmentId === source.saved.continuation?.segmentId);
-    }
+    if (source && (!sourceIdentity || currentNativeHistoryHome(scope) !== source.home)) return "unavailable";
     return await runRecordedMutation(runtime, {
       type: "delete-history", requestId: randomUUID(), ...record, directoryIdentity, protectedRoot: app.getPath("userData"),
+      ...(source && sourceIdentity ? { nativeSource: { home: source.home, provider: source.provider, directory: source.directory, identity: sourceIdentity } } : {}),
     }, (event) => {
       const result = event?.type === "history-deleted" ? event.result : "unconfirmed";
       if (!session.aborted && projectRoot === project && currentHistoryScope()?.home === scope.home) {
@@ -2182,8 +2188,12 @@ function registerIpc() {
         directory = apiCliDirectory(scope.home, task.id);
         const saved = readNativeCheckpoint(directory, task.id, project.path, "openai");
         if (saved?.mode !== "agent" || saved.apiSource?.segmentId !== task.cliContinuation.segmentId) return null;
+      } else if (codexChange) {
+        const source = continuationSource(task.id, scope);
+        if (source?.saved.mode !== "agent" || source.saved.continuation?.segmentId !== task.continuation?.segmentId) return null;
+        directory = source.directory;
       } else {
-        const source = codexChange ? continuationSource(task.id, scope) : nativeHistoryRecord(task.id);
+        const source = nativeHistoryRecord(task.id);
         if (source?.saved.mode !== "agent") return null;
         directory = nativeSessionDirectory(source.storage, task.id);
       }

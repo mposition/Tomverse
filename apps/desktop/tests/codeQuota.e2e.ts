@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
+import { claimLock, Journal } from "../../tomverse-cli/src/session.js";
 import { FakeGateway, TEST_KEY, type ScriptedReply } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { nativeHistoryHome, nativeSessionDirectory } from "../src/host/native-history";
@@ -283,9 +284,37 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
     });
-    assert.equal(await reopened.evaluate((id) => window.desktop.deleteHistory(id), started.id), "deleted");
+    const taskId = started.id;
+    const removeTask = () => reopened.evaluate((id) => window.desktop.deleteHistory(id), taskId);
+    const apiBytes = await readFile(api);
+    const sourceCheckpoint = join(source, "session.json");
+    const sourceBytes = await readFile(sourceCheckpoint);
+    const lease = Journal.open(historyScope.home, taskId);
+    try {
+      assert.equal(await removeTask(), "locked");
+      assert.deepEqual(await readFile(api), apiBytes);
+      assert.deepEqual(await readFile(sourceCheckpoint), sourceBytes);
+    } finally { lease.release(); }
+
+    const nativeLock = join(source, "lock");
+    claimLock(nativeLock, taskId);
+    try {
+      assert.equal(await removeTask(), "locked");
+      assert.deepEqual(await readFile(api), apiBytes);
+      assert.deepEqual(await readFile(sourceCheckpoint), sourceBytes);
+    } finally { await unlink(nativeLock); }
+
+    const changedSource = JSON.stringify({ ...saved, continuation: { ...saved.continuation, maximumKeyCreditCap: 49 } });
+    await writeFile(sourceCheckpoint, changedSource);
+    assert.equal(await removeTask(), "unavailable");
+    assert.deepEqual(await readFile(api), apiBytes);
+    assert.equal(await readFile(sourceCheckpoint, "utf8"), changedSource);
+    await writeFile(sourceCheckpoint, sourceBytes);
+
+    assert.equal(await removeTask(), "deleted");
     await assert.rejects(readFile(api), { code: "ENOENT" });
-    await assert.rejects(readFile(join(source, "session.json")), { code: "ENOENT" });
+    await assert.rejects(readFile(sourceCheckpoint), { code: "ENOENT" });
+    assert.ok(!(await readdir(join(historyScope.home, "sessions"))).some((name) => name.includes(taskId)));
     await expect(oldTask).toHaveCount(0);
   } finally {
     releaseFirstApiReply();

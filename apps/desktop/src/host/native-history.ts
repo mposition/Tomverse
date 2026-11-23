@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { same, sha256, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
+import { same, sha256, writeFileAtomic, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { sessionId, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution } from "../code-execution";
 import { codeCliContinuation, codeContinuation, type CodeCliContinuation, type CodeContinuation } from "../code-fallback";
@@ -66,6 +66,7 @@ export function nativeHistoryHome(apiHistoryHome: string, fixture: CliFixtureInp
 
 export const nativeSessionDirectory = (home: string, id: string) => join(home, "sessions", sessionId.parse(id));
 export const apiCliDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "cli");
+export const stagedNativeDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "native-source");
 const checkpointPath = (directory: string) => join(directory, "session.json");
 const limit = 8 * 1024 * 1024;
 
@@ -124,6 +125,13 @@ export function readNativeCheckpoint(directory: string, id: string, root: string
     const result = checkpoint.parse(JSON.parse(readFileSync(path, "utf8")));
     return result.id === id && result.root === root && result.provider === provider ? result : null;
   } catch { return null; }
+}
+
+export function matchesNativeContinuation(native: ReturnType<typeof readNativeCheckpoint>, api: SessionState) {
+  return !!native?.continuation && !!api.codeContinuation &&
+    native.continuation.segmentId === api.codeContinuation.segmentId &&
+    native.continuation.maximumKeyCreditCap === api.codeContinuation.maximumKeyCreditCap &&
+    native.continuation.model === api.model.requested;
 }
 
 export function listNativeHistory(home: string, root: string, provider: Provider) {
