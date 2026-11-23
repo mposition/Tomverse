@@ -14,7 +14,7 @@ import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChec
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
-import { codexSessionDirectory, readCodexHistory } from "./codex-history";
+import { nativeSessionDirectory, readNativeHistory } from "./native-history";
 import { matchesHistory } from "./history-scope";
 
 const parent = process.parentPort;
@@ -38,6 +38,14 @@ const gatewayFor = (connection: Connection, signal?: AbortSignal) => new Gateway
   (input, init) => fetch(input, { ...init, signal: AbortSignal.any([...(signal ? [signal] : []), ...(init?.signal ? [init.signal] : []), AbortSignal.timeout(90_000)]) }),
   "tomverse-desktop",
 );
+
+function claimNativeHistory(history: { id: string; directory: string } | undefined) {
+  if (!history) return undefined;
+  if (!same(realpathSync(history.directory), history.directory)) throw new Error("The CLI history folder changed.");
+  const lock = join(history.directory, "lock");
+  claimLock(lock, history.id);
+  return lock;
+}
 
 async function executeCodexFixture(command: Extract<WorkerCommand, { type: "start-codex-fixture" }>) {
   if (active) return;
@@ -64,12 +72,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
   let lock: string | undefined;
   try {
-    if (command.history) {
-      const lockPath = join(command.history.directory, "lock");
-      if (!same(realpathSync(command.history.directory), command.history.directory)) throw new Error("The Codex history folder changed.");
-      claimLock(lockPath, command.history.id);
-      lock = lockPath;
-    }
+    lock = claimNativeHistory(command.history);
     const { runCodexFixture } = await import("./codex-fixture-run");
     const previousTurn = previous?.nativeSession && { ...previous.nativeSession, status: "interrupted" as const };
     task.status = await runCodexFixture(command.fixture, { project: command.project, prompt: command.prompt,
@@ -144,10 +147,14 @@ async function followUp(data: Extract<WorkerCommand, { type: "follow-up" }>) {
 async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "start-claude-fixture" }>) {
   if (active) return;
   const prompt = cleanText(command.prompt);
-  const user = { role: "user" as const, text: prompt };
+  const previous = command.history?.previous;
+  const entries: Task["entries"] = previous
+    ? previous.entries.filter(({ role }) => role !== "plan" && role !== "event")
+    : [{ role: "user", text: prompt }];
   const task: Task = {
-    id: null, root: command.project.path, title: prompt.slice(0, 80), status: "starting", entries: [user],
-    execution: claudeFixtureExecution, readOnly: true, savedLocally: false, changes: [], checks: [], transmission: [],
+    id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
+    entries: previous?.entries ?? entries, plan: previous?.plan, model: previous?.model, nativeSession: previous?.nativeSession,
+    execution: claudeFixtureExecution, readOnly: true, savedLocally: !!command.history, changes: [], checks: [], transmission: [],
   };
   if (recovery) {
     task.status = "failed";
@@ -158,16 +165,21 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   const control: ActiveRun = { runId: command.runId, cancelled: false, abort: new AbortController() };
   active = control;
   transient = undefined;
-  let planPosition: number | undefined;
+  const previousPlanPosition = previous?.entries.findIndex(({ role }) => role === "plan") ?? -1;
+  let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
+  let lock: string | undefined;
   try {
+    lock = claimNativeHistory(command.history);
     const { runClaudeFixture } = await import("./claude-fixture-run");
     task.status = await runClaudeFixture(command.fixture, {
       project: command.project, prompt: command.prompt, mode: command.mode, signal: control.abort.signal,
+      history: command.history && { home: join(command.history.directory, "profile"),
+        previous: previous?.nativeSession && { session: previous.nativeSession, plan: previous.plan } },
     }, (observation) => {
       task.status = control.cancelled ? "stopping" : "running";
       task.nativeSession = observation.session;
       task.model = observation.session.model;
-      task.entries = [user, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
+      task.entries = [...entries, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
       task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
       task.pendingFollowUp = observation.pendingFollowUp && cleanText(observation.pendingFollowUp);
       if (observation.plan) {
@@ -186,8 +198,10 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   } catch {
     task.status = task.nativeSession ? "unknown" : "failed";
   } finally {
+    try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
+    task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed") task.entries.push(desktopCodeNotice("runtimeFailed"));
     active = undefined;
@@ -473,12 +487,12 @@ function openRecordedSession(command: Omit<RecordedSession, "requestId">): Journ
 
 async function checkCodexRecovery(command: Extract<WorkerCommand, { type: "check-codex-recovery" }>, signal: AbortSignal): Promise<WorkerEvent> {
   const reply = { type: "recovery-detail", requestId: command.requestId } as const;
-  const directory = codexSessionDirectory(command.storage, command.sessionId);
+  const directory = nativeSessionDirectory(command.storage, command.sessionId);
   if (!same(realpathSync(directory), directory) || !command.fixture.allowSavedHistory) return { ...reply, recovery: { status: "unavailable" } };
   const lock = join(directory, "lock");
   claimLock(lock, command.sessionId);
   try {
-    const saved = readCodexHistory(command.storage, command.sessionId, command.project.path);
+    const saved = readNativeHistory(command.storage, command.sessionId, command.project.path, "openai");
     if (saved?.status !== "unknown" || !saved.nativeSession) return { ...reply, recovery: { status: "unavailable" } };
     const session = saved.nativeSession;
     const { inspectCodexFixtureHistory } = await import("./codex-fixture-run");

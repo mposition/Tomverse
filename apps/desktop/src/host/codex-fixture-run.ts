@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { killTree } from "../../../tomverse-cli/src/commands.js";
 import { same } from "../../../tomverse-cli/src/workspace.js";
 import type { CodeNativeAssignment, RunStatus } from "../contract";
-import { codexFixtureInput, type CodexFixtureInput } from "./codex-fixture-input";
+import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
 import { codexFixtureProvider, inspectCodexSavedTurn, observeCodexFixtureTurn,
   type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
@@ -20,7 +20,7 @@ const closingDeadline = Symbol("closing-deadline");
 type FixtureResult<T> = { status: "confirmed"; value: T } | { status: "stopped" | "failed" | "unknown" };
 
 async function withCodexFixture<T>(
-  fixtureInput: CodexFixtureInput,
+  fixtureInput: CliFixtureInput,
   input: { project: ProjectRoot; signal: AbortSignal; inspection?: true; history?: { home: string; existing: boolean } },
   observe: (child: Process, home: string, signal: AbortSignal) => Promise<T>,
 ): Promise<FixtureResult<T>> {
@@ -39,7 +39,7 @@ async function withCodexFixture<T>(
     else cancelTimer ??= setTimeout(forceClose, 8_000);
   };
   try {
-    const fixture = codexFixtureInput.parse(fixtureInput);
+    const fixture = cliFixtureInput.parse(fixtureInput);
     abort.throwIfAborted();
     const temp = await realpath(tmpdir());
     const project = relative(temp, input.project.path);
@@ -107,7 +107,7 @@ async function withCodexFixture<T>(
 }
 
 export async function runCodexFixture(
-  fixture: CodexFixtureInput,
+  fixture: CliFixtureInput,
   input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; clientVersion: string; signal: AbortSignal;
     history?: { home: string; previous?: CodexPreviousTurn } },
   publish: (observation: CodexTurnObservation) => void,
@@ -125,7 +125,7 @@ export async function runCodexFixture(
   return run.value.status === "completed" ? "completed" : "failed";
 }
 
-export async function inspectCodexFixtureHistory(fixture: CodexFixtureInput,
+export async function inspectCodexFixtureHistory(fixture: CliFixtureInput,
   input: { project: ProjectRoot; clientVersion: string; signal: AbortSignal; home: string; session: CodeNativeAssignment }) {
   if (input.session.model !== fixture.model) return null;
   const result = await withCodexFixture(fixture, {

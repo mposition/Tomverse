@@ -8,13 +8,16 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { codeHistoryScope } from "../src/host/history-scope";
+import { nativeHistoryHome, readNativeHistory } from "../src/host/native-history";
+import { bindProjectRoot } from "../src/host/project-root";
 import { claudeReadScenario } from "./claude-message-fixture";
 
 const executablePath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CLAUDE_TASK_BINARY;
 
-test("Desktop tracks restricted Claude Code work, follow-up delivery, fresh evidence and queued instruction cancellation", {
+test("Desktop tracks, steers, stops and resumes a saved Claude Code task", {
   timeout: 135_000,
   skip: binary ? false : "Requires the pinned Claude Code executable and a development fixture",
 }, async () => {
@@ -30,7 +33,9 @@ test("Desktop tracks restricted Claude Code work, follow-up delivery, fresh evid
   const rest = new Promise<void>((resolve) => { finish = resolve; });
   let releaseRecheck!: () => void;
   const recheck = new Promise<void>((resolve) => { releaseRecheck = resolve; });
-  const scenario = claudeReadScenario({ inside, outside, denied }, rest, { read: revisedFile, ready: recheck });
+  let releaseStop!: () => void;
+  const stopReady = new Promise<void>((resolve) => { releaseStop = resolve; });
+  const scenario = claudeReadScenario({ inside, outside, denied }, rest, { read: revisedFile, ready: recheck, stopReady });
   const { endpoint, model, marker, outsideMarker, inspect, scope, first, answer } = scenario;
   let app: ElectronApplication | undefined;
   try {
@@ -42,8 +47,8 @@ test("Desktop tracks restricted Claude Code work, follow-up delivery, fresh evid
     const address = endpoint.address();
     assert.ok(address && typeof address !== "string");
     const descriptor = join(temp, "fixture.json");
-    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: vendor.base, key: TEST_KEY,
-      claude: { executable: binary, version: "2.1.278", model, origin: `http://127.0.0.1:${address.port}` } }));
+    const claude = { executable: binary!, version: "2.1.278", model, origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true as const };
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: vendor.base, key: TEST_KEY, claude }));
     app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
     const page = await app.firstWindow();
     const state = () => page.evaluate(() => window.desktop.state());
@@ -55,7 +60,8 @@ test("Desktop tracks restricted Claude Code work, follow-up delivery, fresh evid
     const mode = page.getByLabel("Code mode");
     await expect(mode).toHaveValue("ask");
     assert.equal(await mode.locator('option[value="agent"]').isDisabled(), true);
-    await expect(page.getByRole("checkbox", { name: "Save to local history" })).toBeDisabled();
+    const saveHistory = page.getByRole("checkbox", { name: "Save to local history" });
+    await expect(saveHistory).not.toBeChecked();
     await assert.rejects(page.evaluate((model) => window.desktop.start({
       model, prompt: "Reject a Claude write-capable session", mode: "agent", effort: "default",
       executionMode: "provider_cli", saveHistory: false,
@@ -120,6 +126,8 @@ test("Desktop tracks restricted Claude Code work, follow-up delivery, fresh evid
     assert.equal(completed.plan?.items[1]?.completionUnverified, true);
     assert.deepEqual(completed.transmission, []);
     assert.equal(completed.execution?.billingSource, "unknown");
+    assert.equal(completed.savedLocally, false);
+    assert.deepEqual((await state()).history, []);
     assert.equal(await readFile(inside, "utf8"), marker);
     assert.equal(await readFile(outside, "utf8"), outsideMarker);
     await assert.rejects(readFile(denied), { code: "ENOENT" });
@@ -132,9 +140,16 @@ test("Desktop tracks restricted Claude Code work, follow-up delivery, fresh evid
       await page.getByRole("button", { name: "Use light theme" }).click();
       await list.screenshot({ path: join(artifact, "claude-task-list-light.png") });
     }
-    await composer.fill("Prepare a plan and stop while waiting");
+    await saveHistory.check();
+    await composer.fill(scenario.savedPrompt);
     await page.getByRole("button", { name: "Send Code request", exact: true }).click();
     await expect.poll(() => scenario.requests, { timeout: 30_000 }).toBe(17);
+    await composer.fill(scenario.savedInstruction);
+    await steer.click();
+    await expect(queued).toBeVisible();
+    releaseStop();
+    await expect.poll(() => scenario.requests, { timeout: 30_000 }).toBe(19);
+    await expect(composer).toBeEmpty();
     await composer.fill(scenario.cancelled);
     await steer.click();
     await expect(queued).toBeVisible();
@@ -145,7 +160,41 @@ test("Desktop tracks restricted Claude Code work, follow-up delivery, fresh evid
     await expect(composer).toHaveValue(scenario.cancelled);
     await expect(queued).toHaveCount(0);
     assert.equal((await state()).task?.entries.some((entry) => entry.role === "user" && entry.text === scenario.cancelled), false);
-    assert.equal(scenario.requests, 17);
+    assert.equal(scenario.requests, 19);
+    const saved = (await state()).task;
+    assert.ok(saved?.id && saved.nativeSession && saved.canResume);
+    assert.equal(saved.plan?.items[0]?.nativeStatus, "in_progress");
+    assert.equal(saved.plan?.items[0]?.evidence[0]?.state, "succeeded");
+    const store = nativeHistoryHome(codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: vendor.base, key: TEST_KEY }).home, claude, "anthropic");
+    assert.equal(readNativeHistory(store, saved.id, root, "openai"), null);
+    const savedCheckpoint = readNativeHistory(store, saved.id, root, "anthropic");
+    assert.deepEqual(savedCheckpoint?.nativeSession, saved.nativeSession);
+    await app.close();
+    app = undefined;
+    app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+    const restored = await app.firstWindow();
+    const restoredState = () => restored.evaluate(() => window.desktop.state());
+    await restored.getByRole("button", { name: "Open local folder" }).click();
+    await expect(restored.getByRole("checkbox", { name: "Save to local history" })).not.toBeChecked();
+    assert.equal(await restored.evaluate((id) => window.desktop.resume(id), saved.id), false);
+    await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: scenario.savedPrompt, exact: true }).click();
+    const prior = (await restoredState()).task;
+    assert.equal(prior?.id, saved.id);
+    assert.deepEqual(prior?.nativeSession, saved.nativeSession);
+    assert.deepEqual(prior?.plan, JSON.parse(JSON.stringify(saved.plan)));
+    assert.equal(scenario.requests, 19);
+    await expect(restored.getByText(scenario.savedInstruction, { exact: true })).toHaveCount(1);
+    await restored.getByRole("button", { name: "Resume task", exact: true }).click();
+    await expect(restored.getByText(scenario.continuedAnswer, { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await restoredState()).task?.status).toBe("completed");
+    const continued = (await restoredState()).task;
+    assert.equal(continued?.id, saved.id);
+    assert.equal(continued.nativeSession?.threadId, saved.nativeSession.threadId);
+    assert.notEqual(continued.nativeSession?.turnId, saved.nativeSession.turnId);
+    assert.deepEqual(continued.plan?.items.map(({ id, complete, evidenceStart, evidence }) => ({ id, complete, evidenceStart,
+      reads: evidence.map(({ state }) => state) })), [{ id: "claude-1", complete: true, evidenceStart: 1, reads: ["succeeded", "succeeded"] }]);
+    await expect(restored.getByText(scenario.savedInstruction, { exact: true })).toHaveCount(1);
+    assert.equal(scenario.requests, 22);
     assert.equal(vendor.completions.length, 0);
     assert.equal(scenario.error, undefined);
   } catch (error) {
@@ -159,6 +208,7 @@ test("Desktop tracks restricted Claude Code work, follow-up delivery, fresh evid
   } finally {
     finish();
     releaseRecheck();
+    releaseStop();
     if (app) await app.close();
     endpoint.closeAllConnections();
     await new Promise<void>((resolve) => endpoint.close(() => resolve()));

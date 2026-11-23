@@ -3,18 +3,19 @@ import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
 import type { CodeExecutionMode } from "../code-execution";
-import type { CliFixtureInput, CodexFixtureInput } from "./codex-fixture-input";
+import type { CliFixtureInput } from "./cli-fixture-input";
 
 export type Connection = { endpoint: string; key: string };
 export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot; scope: HistoryScope };
 type RecordedItem = RecordedSession & { recordId: string };
+type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string; mode: "ask" | "plan";
+  history?: { id: string; directory: string; previous?: Task } };
 export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
   | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
     references: WorkspaceReference[]; preference: CodeExecutionMode }
-  | { type: "start-codex-fixture"; runId: string; project: ProjectRoot; fixture: CodexFixtureInput; prompt: string; mode: "ask" | "plan"; clientVersion: string;
-    history?: { id: string; directory: string; previous?: Task } }
-  | { type: "start-claude-fixture"; runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string; mode: "ask" | "plan" }
+  | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string })
+  | (NativeFixtureTask & { type: "start-claude-fixture" })
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task })
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "follow-up"; runId: string; requestId: string; text: string }
@@ -23,7 +24,7 @@ export type WorkerCommand =
   | (RecordedItem & { type: "read-command" })
   | (RecordedSession & { type: "check-recovery"; connection: Connection })
   | { type: "check-codex-recovery"; requestId: string; storage: string; sessionId: string; project: ProjectRoot;
-    fixture: CodexFixtureInput; clientVersion: string }
+    fixture: CliFixtureInput; clientVersion: string }
   | { type: "cancel-recovery"; requestId: string }
   | { type: "discard-transient"; sessionId: string }
   | (RecordedSession & { type: "delete-history"; storage: string; protectedRoot: string; directoryIdentity: string })

@@ -394,7 +394,7 @@ function Desktop() {
     nearBottom.current = true;
     await act(async () => {
       await window.desktop.start({ prompt, model: selectedModel.id, mode: codeMode, effort: cliFixtureModel ? "default" : effort,
-        saveHistory: cliFixtureModel ? !!snapshot?.codexFixtureHistory && saveNativeHistory : saveHistory, handoffId: codeHandoff?.id, executionMode,
+        saveHistory: cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory, handoffId: codeHandoff?.id, executionMode,
         referenceIds: codeReferences.map(({ id }) => id) });
       changeDraft("");
       setSaveHistory(true);
@@ -594,8 +594,8 @@ function Desktop() {
               </select>
               <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>
               <label className="code-retention">
-                <input type="checkbox" checked={cliFixtureModel ? !!snapshot?.codexFixtureHistory && saveNativeHistory : saveHistory}
-                  disabled={busy || (!!cliFixtureModel && !snapshot?.codexFixtureHistory)}
+                <input type="checkbox" checked={cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory}
+                  disabled={busy || (!!cliFixtureModel && !snapshot?.cliFixtureHistory)}
                   onChange={(event) => (cliFixtureModel ? setSaveNativeHistory : changeSaveHistory)(event.currentTarget.checked)} />
                 {copy.saveHistory}
               </label>

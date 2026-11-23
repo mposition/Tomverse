@@ -62,6 +62,7 @@ export type CodeNativeAssignment = z.infer<typeof nativeTurn> & { model: string;
 export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
   items: Array<Omit<TaskPlan["items"][number], "evidence"> & {
     nativeAssignment?: CodeNativeAssignment;
+    nativeStatus?: "pending" | "in_progress" | "completed";
     completionUnverified?: boolean;
     evidence: Array<Omit<TaskPlanEvidence, "callId" | "assignment"> & {
       assignment?: TaskPlanEvidence["assignment"] | CodeNativeAssignment;
@@ -153,7 +154,7 @@ export type Snapshot = {
   cliAuthFixture: boolean;
   cliProtocolFixture: boolean;
   codexFixtureModel?: string;
-  codexFixtureHistory?: true;
+  cliFixtureHistory?: true;
   claudeFixtureModel?: string;
   account: AccountState;
   capabilities: {

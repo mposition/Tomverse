@@ -38,7 +38,7 @@ export function writeClaudeResponse(response: ServerResponse, model: string, ind
 }
 
 export function claudeReadScenario(paths: { inside: string; outside: string; denied: string }, rest?: Promise<void>,
-  revision?: { read: string; ready: Promise<void> }) {
+  revision?: { read: string; ready: Promise<void>; stopReady: Promise<void> }) {
   const model = "claude-haiku-4-5-20251001";
   const marker = "Tomverse synthetic Claude read marker";
   const outsideMarker = "Outside fixture content must remain unread";
@@ -53,6 +53,9 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   const revisedAnswer = "The revised inspection is complete.";
   const revisedMarker = "Tomverse synthetic revised marker";
   const stopTask = "Wait for a response before stopping";
+  const savedPrompt = "Prepare a plan and stop while waiting";
+  const savedInstruction = "Inspect the full marker before the next step.";
+  const continuedAnswer = "The saved marker inspection is complete.";
   const operations = [
     { name: "TaskCreate", input: { subject: inspect, description: "Inspect the selected fixture", activeForm: "Reading local marker" } },
     { name: "TaskUpdate", input: { taskId: "1", status: "in_progress" } },
@@ -98,6 +101,9 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
       assert.ok(!raw.includes(cancelled));
       assert.equal(raw.includes(followUp), index >= 11 && index <= 15);
       assert.equal(raw.includes(steer), index >= 13 && index <= 15);
+      assert.equal(raw.split(savedPrompt).length - 1, index >= 16 ? 1 : 0);
+      assert.equal(raw.split(savedInstruction).length - 1, index >= 18 ? 1 : 0);
+      assert.equal(raw.includes("Continue the stopped task from its saved context."), index >= 20);
       const previous = body.messages.at(-1)?.content?.find((item: { type?: string }) => item.type === "tool_result");
       if (index === 4) {
         assert.equal(previous?.tool_use_id, "toolu_fixture_3");
@@ -118,7 +124,19 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
           subject: stopTask, description: "Wait in the temporary test", activeForm: "Waiting",
         } });
       } else if (revision && index === 17) {
+        await revision.stopReady;
+        writeClaudeResponse(response, model, index, { name: "TaskUpdate", input: { taskId: "1", status: "in_progress" } });
+      } else if (revision && index === 18) {
+        writeClaudeResponse(response, model, index, { name: "Read", input: { file_path: paths.inside } });
+      } else if (revision && index === 19) {
         response.once("close", () => { stopRequestClosed = true; });
+      } else if (revision && index === 20) {
+        writeClaudeResponse(response, model, index, { name: "Read", input: { file_path: revision.read } });
+      } else if (revision && index === 21) {
+        assert.match(previous?.content, /Tomverse synthetic revised marker/);
+        writeClaudeResponse(response, model, index, { name: "TaskUpdate", input: { taskId: "1", status: "completed" } });
+      } else if (revision && index === 22) {
+        writeClaudeResponse(response, model, index, { text: continuedAnswer });
       } else {
         assert.equal(index, 10);
         await writeClaudeResponse(response, model, index, { text: answer }, rest ? { firstDelta: first, rest } : undefined);
@@ -129,6 +147,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
     }
   });
   endpoint.on("connect", (_request, socket) => socket.destroy());
-  return { endpoint, model, marker, outsideMarker, inspect, scope, first, answer, followUp, steer, cancelled, revised, revisedAnswer, revisedMarker, stopTask,
+  return { endpoint, model, marker, outsideMarker, inspect, scope, first, answer, followUp, steer, cancelled, revised, revisedAnswer, revisedMarker,
+    stopTask, savedPrompt, savedInstruction, continuedAnswer,
     get requests() { return requests; }, get error() { return endpointError; }, get stopRequestClosed() { return stopRequestClosed; } };
 }

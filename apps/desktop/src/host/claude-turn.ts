@@ -60,7 +60,7 @@ type FollowUp = z.infer<typeof instruction> & {
 };
 
 export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin: Writable },
-  input: { project: ProjectRoot; sessionId: string; turnId: string; model: string; prompt: string; signal: AbortSignal },
+  input: { project: ProjectRoot; sessionId: string; turnId: string; model: string; prompt: string; signal: AbortSignal; previousPlan?: CodeTaskPlan },
   publish: (observation: ClaudeTurnObservation) => void,
   registerFollowUp?: (queue: QueueFollowUp) => void,
 ): Promise<ClaudeTurnObservation> {
@@ -71,6 +71,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
   const rows = new Map<string, Row>();
   const pending = new Map<string, Proposal>();
   const used = new Set<string>();
+  const previousReads = new Set<string>();
   const messages: ClaudeTurnObservation["messages"] = [];
   const assistantFrames = new Set<string>();
   const commands = new Set([input.turnId]);
@@ -84,6 +85,19 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
   let publicStream = false;
   let interruptId: string | undefined;
   let interruptAcknowledged = false;
+  for (const item of input.previousPlan?.items ?? []) {
+    const taskId = item.id.slice("claude-".length);
+    if (!item.nativeStatus || !item.id.startsWith("claude-") || rows.has(taskId)) throw new Error("Invalid saved Claude task.");
+    const reads: Read[] = item.evidence.map(({ state, nativeItemId, assignment }) => {
+      if ((state !== "succeeded" && state !== "failed") || !nativeItemId || !assignment || !("threadId" in assignment) ||
+          assignment.threadId !== input.sessionId || assignment.model !== input.model || assignment.provider !== "anthropic" ||
+          previousReads.has(nativeItemId)) throw new Error("Invalid saved Claude task evidence.");
+      previousReads.add(nativeItemId);
+      return { id: nativeItemId, state, assignment };
+    });
+    rows.set(taskId, { id: item.id, title: item.title, phase: item.nativeStatus, assignment: item.nativeAssignment, reads,
+      evidenceStart: item.nativeStatus === "completed" ? item.evidenceStart ?? 0 : reads.length });
+  }
   const activeRow = () => {
     const active = [...rows.values()].filter((row) => row.phase === "in_progress");
     return active.length === 1 ? active[0] : undefined;
@@ -98,7 +112,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
       items: [...rows.values()].map((row) => {
         const currentReads = row.reads.slice(row.evidenceStart);
         const complete = row.phase === "completed" && currentReads.length > 0 && currentReads.every(({ state }) => state === "succeeded");
-        return { id: row.id, title: row.title, nativeAssignment: row.assignment, complete, evidenceStart: row.evidenceStart,
+        return { id: row.id, title: row.title, nativeAssignment: row.assignment, nativeStatus: row.phase, complete, evidenceStart: row.evidenceStart,
           cancelled: status === "interrupted" && row.phase !== "completed", completionUnverified: row.phase === "completed" && !complete,
           evidence: row.reads.map((read) => ({ tool: "read_file", state: status !== "running" && read.state === "running" ? "unconfirmed" : read.state,
             assignment: read.assignment, nativeItemId: read.id })),
@@ -147,7 +161,11 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
       const requested = readInput.safeParse(use.input);
       if (requested.success) {
         const item: Read = { id: use.id, state: "running", assignment: session };
-        activeRow()?.reads.push(item);
+        const row = activeRow();
+        if (row) {
+          if (row.reads.length >= 64) throw new Error("Claude Code exceeded the task evidence limit.");
+          row.reads.push(item);
+        }
         return { type: "read", item, file: fileBinding(requested.data.file_path) };
       }
     }
@@ -182,7 +200,8 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     const row = rows.get(change.taskId);
     if (!confirmed.success || confirmed.data.taskId !== change.taskId || !row) return;
     const { updatedFields, statusChange } = confirmed.data;
-    const revised = session.turnId !== input.turnId && row.assignment?.turnId !== session.turnId;
+    const canRevise = !!input.previousPlan || session.turnId !== input.turnId;
+    const revised = canRevise && row.assignment?.turnId !== session.turnId;
     const rename = change.subject && updatedFields.includes("subject") ? safeLine(change.subject) : undefined;
     const reset = () => {
       row.evidenceStart = row.reads.length;
@@ -193,7 +212,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
       reset();
     }
     if (change.status && updatedFields.includes("status") && statusChange?.from === row.phase && statusChange.to === change.status &&
-        (phaseOrder[change.status] >= phaseOrder[row.phase] || session.turnId !== input.turnId)) {
+        (phaseOrder[change.status] >= phaseOrder[row.phase] || canRevise)) {
       if (phaseOrder[change.status] < phaseOrder[row.phase] || revised) reset();
       row.phase = change.status;
       if (row.phase === "in_progress") row.assignment = session;
@@ -258,6 +277,8 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         }
         initialized = true;
         nextTurn = false;
+        const priorActive = activeRow();
+        if (input.previousPlan && priorActive) priorActive.assignment = session;
         followUpSupported = !!init.capabilities?.includes("interrupt_cancel_queued_v1") &&
           init.capabilities.includes("msg_lifecycle_v1");
         confirmFollowUp();
@@ -291,7 +312,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
             if (messages.length < 32) messages.push({ role: "assistant", text: displayText(content.text) });
           } else if (content.type === "tool_use") {
             const use = toolUse.parse(content);
-            if (used.has(use.id)) continue;
+            if (used.has(use.id) || previousReads.has(use.id)) continue;
             if (used.size >= 64) throw new Error("Claude Code exceeded its fixture tool limit.");
             used.add(use.id);
             pending.set(use.id, propose(use));

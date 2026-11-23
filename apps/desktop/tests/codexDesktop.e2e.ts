@@ -9,7 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
-import { codexHistoryHome, codexSessionDirectory } from "../src/host/codex-history";
+import { nativeHistoryHome, nativeSessionDirectory } from "../src/host/native-history";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
@@ -263,11 +263,15 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
     const saved = (await reopened.evaluate(() => window.desktop.state())).task;
     assert.ok(saved?.id && saved.nativeSession && saved.canResume);
     const savedId = saved.id;
-    const store = codexHistoryHome(codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: vendor.base, key: TEST_KEY }).home, codex);
-    savedDirectory = codexSessionDirectory(store, savedId);
+    const store = nativeHistoryHome(codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: vendor.base, key: TEST_KEY }).home, codex, "openai");
+    savedDirectory = nativeSessionDirectory(store, savedId);
     assert.ok((await stat(join(savedDirectory, "profile"))).isDirectory());
     await app.close();
     app = undefined;
+    const checkpointPath = join(savedDirectory, "session.json");
+    const legacyCheckpoint = JSON.parse(await readFile(checkpointPath, "utf8"));
+    delete legacyCheckpoint.provider;
+    await writeFile(checkpointPath, JSON.stringify(legacyCheckpoint));
     app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
     const restoredApp = await app.firstWindow();
     const restoredState = () => restoredApp.evaluate(() => window.desktop.state());
@@ -309,7 +313,7 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
     const interrupted = (await restoredState()).task;
     assert.ok(interrupted?.id && interrupted.nativeSession);
     const crashId = interrupted.id;
-    const beforeCrash = JSON.parse(await readFile(join(codexSessionDirectory(store, crashId), "session.json"), "utf8"));
+    const beforeCrash = JSON.parse(await readFile(join(nativeSessionDirectory(store, crashId), "session.json"), "utf8"));
     assert.equal(beforeCrash.status, "unknown");
     assert.deepEqual(beforeCrash.nativeSession, interrupted.nativeSession);
     await app.evaluate(({ app }) => {

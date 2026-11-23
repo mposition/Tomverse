@@ -5,8 +5,7 @@ export const cliFixtureInput = z.object({
   version: z.string().regex(/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/).max(48),
   model: z.string().regex(/^[\w.:-]{1,160}$/),
   origin: z.url().regex(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/),
+  allowSavedHistory: z.literal(true).optional(),
 }).strict();
 
-export const codexFixtureInput = cliFixtureInput.extend({ allowSavedHistory: z.literal(true).optional() });
 export type CliFixtureInput = z.infer<typeof cliFixtureInput>;
-export type CodexFixtureInput = z.infer<typeof codexFixtureInput>;
