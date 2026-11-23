@@ -91,7 +91,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   let session: CodeNativeAssignment;
   let answer = "";
   let streaming = false;
-  const expectedMode = input.mode === "agent" || (kimi && input.mode === "ask") ? "default" : "plan";
+  // Kimi's native plan mode uses a private plan file. Desktop publishes the plan via TodoList with read-only tools.
+  const expectedMode = kimi || input.mode === "agent" ? "default" : "plan";
   let modelId: string | undefined;
   let modeConfirmed = false;
   function checkKimiModel(options: z.infer<typeof kimiOptions>["configOptions"]) {

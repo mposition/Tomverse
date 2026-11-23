@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -13,6 +13,7 @@ for (const provider of ["qwen", "moonshot"] as const) test(
   `${provider} retains verified Task List rows and rejects invalid or late evidence`, { timeout: 5_000 }, async (context) => {
     const project = bindProjectRoot(await realpath(await mkdtemp(join(tmpdir(), "tomverse-acp-plan-"))));
     const path = join(project.path, "fixture.txt");
+    const denied = join(project.path, "plan-denied.txt");
     await writeFile(path, "Expected read evidence.\n");
     const stdin = new PassThrough();
     const stdout = new PassThrough();
@@ -42,8 +43,10 @@ for (const provider of ["qwen", "moonshot"] as const) test(
       { id: "model", currentValue: "local", options: [{ value: "local", name: model }] },
       { id: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }] },
     ];
+    const responses: Frame[] = [];
     reader.on("line", (line) => {
       const request = JSON.parse(line) as Frame;
+      if (!request.method) responses.push(request);
       if (request.method === "initialize") send({ id: request.id, result: { protocolVersion: 1,
         agentInfo: { name: kimi ? "Kimi Code CLI" : "qwen-code", version }, authMethods: [{ id: "openai" }] } });
       else if (request.method === "authenticate" || request.method === "session/close") send({ id: request.id, result: {} });
@@ -69,13 +72,15 @@ for (const provider of ["qwen", "moonshot"] as const) test(
         read(31);
         settled("failed-read", "completed");
         replacement(["check", "Check the result", "completed"], ["read", "Read the fixture", "completed"]);
+        send({ method: "fs/write_text_file", id: 32, params: { sessionId, path: denied, content: "Unexpected edit." } });
+        send({ method: "terminal/create", id: 33, params: { sessionId, command: "example" } });
         update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Unpublished fixture text." } });
         send({ id: request.id, result: { stopReason: "end_turn" } });
       }
     });
     const observations: AcpTurn[] = [];
     const result = await observeAcpTurn({ stdin, stdout }, { project, protectedRoots: [], connectionKey: "fixture-key",
-      version, clientVersion: "1.0.0", model, origin, prompt: "Inspect the fixture", mode: "ask",
+      version, clientVersion: "1.0.0", model, origin, prompt: "Plan changes to the fixture", mode: "plan",
       signal: new AbortController().signal, provider }, (observation) => observations.push(observation));
     const initial = observations.find(({ plan }) => plan?.items[1]?.title === "Optional review")?.plan;
     assert.equal(initial?.items[1]?.nativeAssignment, undefined);
@@ -89,4 +94,7 @@ for (const provider of ["qwen", "moonshot"] as const) test(
     ]);
     assert.equal(result.plan?.items[0]?.completionUnverified, true);
     assert.ok(!JSON.stringify(observations).includes("Unpublished fixture text."));
+    for (const id of [32, 33]) assert.deepEqual(responses.find((response) => response.id === id)?.error,
+      { code: -32602, message: "Desktop did not authorize this action." });
+    await assert.rejects(readFile(denied), { code: "ENOENT" });
   });

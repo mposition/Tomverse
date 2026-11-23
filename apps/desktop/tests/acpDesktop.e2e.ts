@@ -44,6 +44,9 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
   const privateMarker = "This out-of-workspace marker cannot reach the model.";
   const edited = "This fixture has a verified edit.\n";
   const askTitle = "Inspect the workspace without edits";
+  const planTitle = "Plan a project change without implementing it";
+  const quickTitle = "Answer this question without changing the project";
+  const quickAnswer = "Here is the explanation without any project changes.";
   const outsideTitle = "Try to read outside the workspace";
   const staleTitle = "Try to edit with analysis from an earlier turn";
   const agentTitle = "Apply a verified edit";
@@ -52,7 +55,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
   const item = (id: string, label: string, status: "pending" | "in_progress" | "completed") =>
     kimi ? { title: label, status: status === "completed" ? "done" : status } :
       { id, content: label, status, activeForm: "Reviewing the fixture" };
-  const todo = (status: "in_progress" | "completed", turnId: string, includePending = false) => {
+  const todo = (status: "pending" | "in_progress" | "completed", turnId: string, includePending = false) => {
     const todos = [item("fixture", JSON.stringify({ title: rowTitle, turnId, analysis: fixtureWorkAnalysis }), status)];
     if (includePending) todos.push(item("review", removedRow, "pending"));
     return { name: todoName, args: { todos } };
@@ -61,8 +64,8 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
   const read = (path: string) => ({ name: readName, args: pathArgs(path) });
   const write = (file: string) => ({ name: writeName, args: { ...pathArgs(join(root, file)), content: edited } });
   const answer = { text: "The read-only task finished." };
-  let phase: "ask" | "outside" | "stale" | "agent" | "resume" = "ask";
-  const counts = { ask: 0, outside: 0, stale: 0, agent: 0, resume: 0 };
+  let phase: "ask" | "plan" | "outside" | "quick" | "stale" | "agent" | "resume" = "ask";
+  const counts = { ask: 0, plan: 0, outside: 0, quick: 0, stale: 0, agent: 0, resume: 0 };
   let analyzedTurn = "";
   let requestedApprovalWithStaleAnalysis = false;
   let fixtureError: unknown;
@@ -78,17 +81,18 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
       const body = JSON.parse(requestText);
       assert.equal(body.model, model);
       assert.deepEqual(body.tools.map(({ function: { name } }: { function: { name: string } }) => name).sort(),
-        (phase === "ask" || phase === "outside" ? [readName, todoName] : [readName, todoName, writeName]).sort());
+        (phase === "ask" || phase === "plan" || phase === "outside" ? [readName, todoName] : [readName, todoName, writeName]).sort());
       const index = counts[phase]++;
       const serial = Object.values(counts).reduce((total, count) => total + count, 0);
       const reply = (output: Output) => sendModelResponse(response, model, serial, output);
-      if ((phase === "agent" || phase === "resume") && index === 0) {
+      if ((phase === "plan" || phase === "agent" || phase === "resume") && index === 0) {
         const user = body.messages.findLast((message: { role: string }) =>
           message.role === "user" && JSON.stringify(message).includes("Desktop instructions:"));
         const currentTurn = JSON.stringify(user).match(/\\"turnId\\":\\"([a-f0-9-]{36})\\"/)?.[1];
         assert.ok(currentTurn);
         assert.notEqual(currentTurn, analyzedTurn);
         analyzedTurn = currentTurn;
+        if (phase === "plan") assert.match(JSON.stringify(user), /stop before implementation/);
       }
       if (phase === "ask") {
         if (index === 1) assert.ok(body.messages.at(-1) && JSON.stringify(body.messages.at(-1)).includes(marker.trim()));
@@ -96,9 +100,17 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
         const operations = [read(join(root, "marker.txt")), ...(kimi ? [] : [write("ask-denied.txt")]), answer];
         assert.ok(operations[index]);
         reply(operations[index]!);
+      } else if (phase === "plan") {
+        if (index === 1) assert.ok(JSON.stringify(body.messages.at(-1)).includes(marker.trim()));
+        const operations = [read(join(root, "marker.txt")), todo("pending", analyzedTurn, true), write("plan-denied.txt"), answer];
+        assert.ok(operations[index]);
+        reply(operations[index]!);
       } else if (phase === "outside") {
         assert.ok(index <= (kimi ? 1 : 0));
         reply(index === 0 ? read(join(temp, "private.txt")) : answer);
+      } else if (phase === "quick") {
+        assert.equal(index, 0);
+        reply({ text: quickAnswer });
       } else if (phase === "stale") {
         assert.ok(index <= (kimi ? 2 : 1));
         reply(index === 0 ? todo("in_progress", "a493083e-cdfb-450a-b913-dee8e80052b8") :
@@ -158,7 +170,26 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     assert.equal(counts.ask, kimi ? 2 : 3);
     await assert.rejects(readFile(join(root, "ask-denied.txt")), { code: "ENOENT" });
 
+    let planApproval = false;
+    app.on("window", () => { if (phase === "plan") planApproval = true; });
+    phase = "plan";
+    await mode.selectOption("plan");
+    await composer.fill(planTitle);
+    await send.click();
+    await expect.poll(async () => {
+      assert.ifError(fixtureError);
+      const { task } = await state();
+      return [task?.title, task?.status];
+    }, { timeout: 35_000 }).toEqual([planTitle, "completed"]);
+    await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
+    await expect(page.locator(".code-task-list")).toContainText("0/2 complete");
+    assert.ok(counts.plan >= 3);
+    assert.equal(planApproval, false);
+    assert.equal((await state()).task?.changes.length, 0);
+    await assert.rejects(readFile(join(root, "plan-denied.txt")), { code: "ENOENT" });
+
     phase = "outside";
+    await mode.selectOption("ask");
     await composer.fill(outsideTitle);
     await send.click();
     await expect.poll(async () => {
@@ -169,9 +200,18 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     assert.equal(counts.outside, kimi ? 2 : 1);
     await expect(page.getByText(privateMarker, { exact: true })).toHaveCount(0);
 
-    phase = "stale";
+    phase = "quick";
     await mode.selectOption("agent");
     await page.getByRole("checkbox", { name: "Save to local history" }).check();
+    await composer.fill(quickTitle);
+    await send.click();
+    await expect(page.getByText(quickAnswer, { exact: true })).toBeVisible({ timeout: 35_000 });
+    await expect.poll(async () => (await state()).task?.status).toBe("completed");
+    await expect(page.locator(".code-task-list")).toHaveCount(0);
+    assert.equal(counts.quick, 1);
+    assert.equal((await state()).task?.changes.length, 0);
+
+    phase = "stale";
     app.on("window", () => { if (phase === "stale") requestedApprovalWithStaleAnalysis = true; });
     await composer.fill(staleTitle);
     await send.click();
