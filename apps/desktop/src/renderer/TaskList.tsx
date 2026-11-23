@@ -2,6 +2,7 @@ import type { Language } from "../../../../lib/language";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { desktopTaskListCopy } from "../../../../locales/desktopTaskList";
 import type { CodeTaskPlan, Model, RunStatus, Task } from "../contract";
+import { providerClis } from "../code-execution";
 import lightCheck from "./task-list-icons/light-check.svg?no-inline";
 import lightCircle from "./task-list-icons/light-circle.svg?no-inline";
 import darkCheck from "./task-list-icons/dark-check.svg?no-inline";
@@ -39,7 +40,7 @@ export function TaskList({ plan, run, taskId, effort, models, language }: {
     const reported = native?.reportedModel ?? record?.reportedModel;
     return <>
       {assignment && <>{modelLabel(assignment)}{native
-        ? <> · {native.provider === "anthropic" ? "Claude Code" : "Codex"} · <code>{native.threadId} / {native.turnId}</code></>
+        ? <> · {providerClis[native.provider ?? "openai"]} · <code>{native.threadId} / {native.turnId}</code></>
         : "requestSeq" in assignment && ` · #${assignment.requestSeq}`} · </>}
       {reported ? <>{copy.actualModel} {"previousModel" in reported && reported.previousModel && `${reported.previousModel} → `}
         {native ? reported.model : modelName(reported.model)} ({sources[reported.source]})</> : copy.unknownModel}

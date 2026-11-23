@@ -131,7 +131,8 @@ const endTool = (ctx: ToolContext, toolCallId: string, state: "completed" | "fai
     return output;
 };
 
-const readFileTool = (ctx: ToolContext, input: { path: string; startLine?: number; endLine?: number }) => {
+export const readFileTool = (ctx: Pick<ToolContext, "workspace" | "readByteLimit" | "redactText">,
+    input: { path: string; startLine?: number; endLine?: number }) => {
     const resolved = ctx.workspace.resolve(input.path, "read");
     if (!resolved.exists) return { status: "error", error: `${resolved.relative} does not exist.` };
     const stat = statSync(resolved.absolute);

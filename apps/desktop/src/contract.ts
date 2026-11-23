@@ -11,7 +11,8 @@ import type { ApiQuotaReason } from "../../tomverse-cli/src/quota-refusal";
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
 import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
-  type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type tomverseApiExecution } from "./code-execution";
+  type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type qwenFixtureExecution,
+  type tomverseApiExecution } from "./code-execution";
 import type { CodeCliContinuation, CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
 
 type DesktopDetail = keyof typeof desktopNativeCopy.en;
@@ -66,7 +67,7 @@ export type RunStatus = "starting" | "running" | "approval" | "stopping" | "comp
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 export type Entry = { role: "user" | "assistant"; text: string } | { role: "plan" } | CodeEventEntry;
 export const codeNativeAssignment = nativeTurn.extend({
-  model: nativeId, provider: z.literal("anthropic").optional(), reportedModel: codeNativeReportedModel.optional(),
+  model: nativeId, provider: z.enum(["anthropic", "qwen"]).optional(), reportedModel: codeNativeReportedModel.optional(),
 });
 export type CodeNativeAssignment = z.infer<typeof codeNativeAssignment>;
 export type CodeTaskPlan = Pick<TaskPlan, "activeId"> & {
@@ -147,7 +148,7 @@ export type Task = {
   effort?: StartInput["effort"];
   actual?: StartInput["effort"];
   model?: string;
-  execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution;
+  execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution | typeof qwenFixtureExecution;
   nativeSession?: CodeNativeAssignment;
   nativeRuns?: CodeNativeRunEvidence[];
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
@@ -204,6 +205,7 @@ export type Snapshot = {
   nativeFixtureEdits?: true;
   cliFixtureHistory?: true;
   claudeFixtureModel?: string;
+  qwenFixtureModel?: string;
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];

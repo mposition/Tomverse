@@ -39,6 +39,7 @@ const acpInit = z.object({ jsonrpc: z.literal("2.0"), result: z.object({
   protocolVersion: z.literal(1),
   agentInfo: z.object({ name, version: name }).optional(),
   authMethods: z.array(z.object({ id })).max(32).optional(),
+  agentCapabilities: z.object({ loadSession: z.boolean().optional() }).optional(),
 }) });
 const grokMcpUpdate = z.object({
   jsonrpc: z.literal("2.0"), method: z.literal("_x.ai/mcp/servers_updated"),
@@ -131,9 +132,10 @@ async function inspectClaude(io: ProtocolIo): Promise<VerifiedProtocol> {
   return { status: "verified", protocol: "claude_control", models: uniqueModels(models), catalogComplete: true };
 }
 
-async function inspectAcp(io: ProtocolIo, provider: AcpProvider, versions: Versions): Promise<VerifiedProtocol> {
+export async function initializeAcp(io: ProtocolIo, provider: AcpProvider, versions: Versions,
+  clientCapabilities: { fs?: { readTextFile: true; writeTextFile: true } } = {}) {
   io.send({ jsonrpc: "2.0", method: "initialize", id: 1, params: {
-    protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "tomverse-desktop", title: "Tomverse Desktop", version: versions.client },
+    protocolVersion: 1, clientCapabilities, clientInfo: { name: "tomverse-desktop", title: "Tomverse Desktop", version: versions.client },
   } });
   const { result } = acpInit.parse(await io.read((message) => message.id === 1));
   // The pinned DeepSeek release reports the bridge version in its handshake.
@@ -145,8 +147,12 @@ async function inspectAcp(io: ProtocolIo, provider: AcpProvider, versions: Versi
   if (!expectedAgent) {
     throw new Error("The ACP agent identity did not match the verified CLI.");
   }
-  // Account-specific model options are returned during session setup.
-  return { status: "verified", protocol: "acp", protocolVersion: result.protocolVersion, models: null };
+  return result;
+}
+
+async function inspectAcp(io: ProtocolIo, provider: AcpProvider, versions: Versions): Promise<VerifiedProtocol> {
+  const { protocolVersion } = await initializeAcp(io, provider, versions);
+  return { status: "verified", protocol: "acp", protocolVersion, models: null };
 }
 
 async function inspectZCode(io: ProtocolIo): Promise<VerifiedProtocol> {
@@ -229,13 +235,13 @@ export async function inspectCliProcess(child: ChildProcessByStdio<Writable, Rea
   }
 }
 
-function isolatedCliEnvironment(env: NodeJS.ProcessEnv, profile: string) {
+export function isolatedCliEnvironment(env: NodeJS.ProcessEnv, profile: string) {
   return commandEnv([], { SystemRoot: env.SystemRoot, WINDIR: env.WINDIR, ComSpec: env.ComSpec, OS: env.OS,
     PROCESSOR_ARCHITECTURE: env.PROCESSOR_ARCHITECTURE, PATH: profile, HOME: profile, USERPROFILE: profile,
     APPDATA: profile, LOCALAPPDATA: profile, TEMP: profile, TMP: profile, TMPDIR: profile });
 }
 
-async function unpackCliArchive(provider: CliProtocolProvider, file: string, profile: string, version: string, signal: AbortSignal) {
+export async function unpackCliArchive(provider: CliProtocolProvider, file: string, profile: string, version: string, signal: AbortSignal) {
   const archiveName = releaseArchiveName(provider);
   if (!archiveName) throw new Error("No verified CLI archive for this platform.");
   const archive = join(profile, archiveName);
@@ -258,6 +264,12 @@ async function unpackCliArchive(provider: CliProtocolProvider, file: string, pro
   const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
   if (code !== 0 || signal.aborted) throw new Error("CLI archive extraction did not complete.");
   return distribution;
+}
+
+export async function stageQwenRelease(file: string, directory: string, version: string, signal: AbortSignal) {
+  const root = join(await unpackCliArchive("qwen", file, directory, version, signal), "qwen-code");
+  return { executable: process.platform === "win32" ? join(root, "node", "node.exe") : join(root, "node", "bin", "node"),
+    entry: join(root, "lib", "cli-entry.js") };
 }
 
 async function protocolLaunch(provider: CliProtocolProvider, file: string, profile: string, base: string,
@@ -283,15 +295,14 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
         ...env, GROK_HOME: profile, GROK_TELEMETRY_ENABLED: "false",
       } };
     case "qwen": {
-      const root = join(await unpackCliArchive(provider, file, profile, version, signal), "qwen-code");
+      const { executable, entry } = await stageQwenRelease(file, profile, version, signal);
       const config = join(profile, "config");
       await mkdir(config);
       await writeFile(join(config, "settings.json"), JSON.stringify({
         general: { enableAutoUpdate: false, batchAutoCollect: false },
         telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false },
       }));
-      const executable = process.platform === "win32" ? join(root, "node", "node.exe") : join(root, "node", "bin", "node");
-      return { executable, args: [join(root, "lib", "cli-entry.js"), "--acp", "--bare", "--approval-mode", "plan"],
+      return { executable, args: [entry, "--acp", "--bare", "--approval-mode", "plan"],
         env: { ...env, QWEN_HOME: config, QWEN_USAGE_STATISTICS_ENABLED: "false" } };
     }
     case "moonshot":

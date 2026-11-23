@@ -2,7 +2,7 @@ import type { ApprovalRequest, Change, ChangeInspection, CodeNativeAssignment, C
 import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
-import type { CodeExecutionMode } from "../code-execution";
+import type { CodeExecutionMode, NativeFixtureProvider } from "../code-execution";
 import type { CodeCliContinuation, CodeContinuation } from "../code-fallback";
 import type { CliFixtureInput } from "./cli-fixture-input";
 
@@ -21,6 +21,7 @@ export type WorkerCommand =
   | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string;
     apiSource?: CodeCliContinuation & { scope: HistoryScope; connection: Connection } })
   | (NativeFixtureTask & { type: "start-claude-fixture" })
+  | (Omit<NativeFixtureTask, "afterQuota"> & { type: "start-qwen-fixture"; clientVersion: string })
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task;
     afterQuota?: { requestId: string; refusedRequestId: string; text: string;
       continuation?: { segmentId: string; maximumKeyCreditCap: number } } })
@@ -29,7 +30,7 @@ export type WorkerCommand =
   | { type: "stop"; runId: string }
   | (RecordedItem & { type: "read-change" })
   | { type: "read-native-change"; requestId: string; taskId: string; recordId: string; directory: string; project: ProjectRoot;
-    provider: "openai" | "anthropic" }
+    provider: NativeFixtureProvider }
   | (RecordedItem & { type: "read-command" })
   | (RecordedSession & { type: "check-recovery"; connection: Connection })
   | { type: "check-native-recovery"; requestId: string; directory: string; sessionId: string;
@@ -39,7 +40,7 @@ export type WorkerCommand =
   | { type: "discard-transient"; sessionId: string }
   | { type: "clean-deleted-history"; protectedRoot: string }
   | (RecordedSession & { type: "delete-history"; storage: string; protectedRoot: string; directoryIdentity: string;
-    nativeSource?: { home: string; provider: "openai" | "anthropic"; directory: string; identity: string } })
+    nativeSource?: { home: string; provider: NativeFixtureProvider; directory: string; identity: string } })
   | (RecordedItem & { type: "undo-change" });
 
 export type WorkerEvent =

@@ -9,7 +9,7 @@ import {
 import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
-import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
+import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, qwenFixtureExecution, tomverseApiExecution } from "../code-execution";
 import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand,
   journalApiUsage, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
@@ -19,6 +19,7 @@ import { apiCliDirectory, canResumeNativeQuota, matchesNativeContinuation, nativ
   saveNativeCheckpoint, stagedNativeDirectory } from "./native-history";
 import { matchesHistory } from "./history-scope";
 import { nativePatches, openNativeEdits, verifiedContinuationEdits } from "./native-patches";
+import type { ClaudeTurnObservation } from "./claude-turn";
 
 const parent = process.parentPort;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
@@ -335,8 +336,9 @@ async function followUp(data: Extract<WorkerCommand, { type: "follow-up" }>) {
   send({ type: "follow-up-queued", runId: data.runId, requestId: data.requestId, queued });
 }
 
-async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "start-claude-fixture" }>) {
+async function executeStructuredFixture(command: Extract<WorkerCommand, { type: "start-claude-fixture" | "start-qwen-fixture" }>) {
   if (active) return;
+  const qwen = command.type === "start-qwen-fixture";
   const prompt = cleanText(command.prompt);
   const previous = command.history?.previous;
   const entries: Task["entries"] = previous
@@ -346,7 +348,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
     entries: previous?.entries ?? entries, plan: previous?.plan, model: previous?.model, nativeSession: previous?.nativeSession,
     effort: previous?.effort ?? "default", nativeRuns: previous?.nativeRuns,
-    execution: claudeFixtureExecution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
+    execution: qwen ? qwenFixtureExecution : claudeFixtureExecution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
   };
   if (recovery) {
     task.status = "failed";
@@ -368,11 +370,11 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   try {
     unlockProject = lockProject(command.project);
     lock = claimNativeHistory(command.history);
-    quotaResume = command.afterQuota ? readNativeQuotaResume(command) : undefined;
+    quotaResume = !qwen && command.afterQuota ? readNativeQuotaResume(command) : undefined;
     const resume = quotaResume;
     if (command.mode === "agent") {
       if (!command.fixture.allowFileEdits || !command.history || (previous && !resume && previous.status !== "stopped")) {
-        throw new Error("This Claude Code task cannot edit files.");
+        throw new Error("This CLI task cannot edit files.");
       }
       patches = nativePatches({
         ...command.history, project: command.project, protectedRoots: protectedRoots(command.protectedRoot), model: command.fixture.model,
@@ -380,22 +382,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
         approve: (view, signal) => approveNativePatch(view, signal, control, task),
       });
     }
-    const { runClaudeFixture } = await import("./claude-fixture-run");
-    const result = await runClaudeFixture(command.fixture, {
-      project: command.project, prompt: command.prompt, mode: command.mode, signal: control.abort.signal, patchTool: patches?.tool,
-      beforeStart: previous ? async (signal) => {
-        if (resume) await gatewayFor(resume.afterQuota.connection, signal).models();
-        signal.throwIfAborted();
-        assertProjectRoot(command.project);
-        if (patches) verifiedContinuationEdits(patches.journal);
-        if (resume) {
-          recordNativeQuotaFollowUp(command, task, entries);
-          quotaSubmitted = true;
-        }
-      } : undefined,
-      history: command.history && { home: join(command.history.directory, "profile"),
-        previous: previous?.nativeSession && { session: previous.nativeSession, plan: previous.plan } },
-    }, (observation) => {
+    const publish = (observation: ClaudeTurnObservation) => {
       task.status = control.cancelled ? "stopping" : control.approval ? "approval" : "running";
       task.nativeSession = observation.session;
       recordNativeRun(task, observation.usage);
@@ -413,13 +400,39 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
       }
       if (quotaSubmitted && quotaResume) quotaProgress = checkpointNativeQuotaProgress(task, quotaResume, quotaProgress);
       send({ type: "task", runId: command.runId, task });
-    }, (steer) => {
-      control.queueFollowUp = (text, requestId) => {
-        if (control.cancelled) return false;
-        assertProjectRoot(command.project);
-        return steer(requestId, text);
-      };
-    });
+    };
+    const prior = previous?.nativeSession && { session: previous.nativeSession, plan: previous.plan };
+    const profile = command.history && join(command.history.directory, "profile");
+    const input = { project: command.project, prompt: command.prompt, mode: command.mode,
+      signal: control.abort.signal, patchTool: patches?.tool };
+    const beforeStart = previous ? async (signal: AbortSignal) => {
+      if (resume) await gatewayFor(resume.afterQuota.connection, signal).models();
+      signal.throwIfAborted();
+      assertProjectRoot(command.project);
+      if (patches) verifiedContinuationEdits(patches.journal);
+      if (resume && !qwen) {
+        recordNativeQuotaFollowUp(command, task, entries);
+        quotaSubmitted = true;
+      }
+    } : undefined;
+    const result = qwen
+      ? await import("./qwen-fixture-run").then(({ runQwenFixture }) => runQwenFixture(command.fixture, {
+        ...input, retainedProfile: profile, previous: prior, beforeStart, clientVersion: command.clientVersion,
+        protectedRoots: protectedRoots(command.protectedRoot), connectionKey: command.connectionKey,
+      }, ({ status, session, plan, answer }) => publish({
+        status: status === "stopped" ? "interrupted" : status ?? "running", session, plan,
+        messages: status && answer ? [{ role: "assistant", text: answer }] : [],
+        streamingAnswer: status ? undefined : answer,
+      })))
+      : await import("./claude-fixture-run").then(({ runClaudeFixture }) => runClaudeFixture(command.fixture, {
+        ...input, beforeStart, history: profile ? { home: profile, previous: prior } : undefined,
+      }, publish, (steer) => {
+        control.queueFollowUp = (text, requestId) => {
+          if (control.cancelled) return false;
+          assertProjectRoot(command.project);
+          return steer(requestId, text);
+        };
+      }));
     task.status = result.status;
     if (result.status === "blocked") task.quota = result.quota;
   } catch (error) {
@@ -437,12 +450,12 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     recordNativeRun(task);
-    if (command.afterQuota) finishNativeQuotaFollowUp(task, previous, quotaResume, quotaSubmitted);
+    if (!qwen && command.afterQuota) finishNativeQuotaFollowUp(task, previous, quotaResume, quotaSubmitted);
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
     task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
     task.canResumeAfterQuota = canResumeNativeQuota(task);
-    task.canCheckRecovery = task.savedLocally && task.status === "unknown" && !!task.nativeSession;
+    task.canCheckRecovery = !qwen && task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !task.entries.some((entry) => entry.role === "event" && entry.notice === "workspaceBusy")) {
       task.entries.push(desktopCodeNotice("runtimeFailed"));
@@ -1185,8 +1198,8 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     void execute(data);
   } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "start-codex-fixture") {
     void executeCodexFixture(data);
-  } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "start-claude-fixture") {
-    void executeClaudeFixture(data);
+  } else if (DESKTOP_FIXTURE_ALLOWED && (data.type === "start-claude-fixture" || data.type === "start-qwen-fixture")) {
+    void executeStructuredFixture(data);
   } else if (data.type === "follow-up") {
     void followUp(data);
   } else if (data.type === "stop" && active?.runId === data.runId) {

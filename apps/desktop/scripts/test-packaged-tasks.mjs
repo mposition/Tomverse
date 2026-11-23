@@ -35,7 +35,8 @@ try {
     missingFixtureRejected: true, executableSha256: await sha256File(executable), archiveSha256: await sha256File(archive) }));
 
   execFileSync(process.execPath, ["scripts/run-on-test-desktop.mjs", "--import", "tsx", "--test", "--test-concurrency=1",
-    "tests/apiCliAgentContinuation.e2e.ts", "tests/claudeDesktop.e2e.ts", "tests/codexDesktop.e2e.ts", "tests/codexEdits.e2e.ts"], {
+    "tests/apiCliAgentContinuation.e2e.ts", "tests/claudeDesktop.e2e.ts", "tests/codexDesktop.e2e.ts", "tests/codexEdits.e2e.ts",
+    ...(process.env.TOMVERSE_DESKTOP_QWEN_TASK_BINARY ? ["tests/qwenDesktop.e2e.ts"] : [])], {
     stdio: "inherit", windowsHide: true, env: { ...process.env, TOMVERSE_DESKTOP_TASK_QA_EXECUTABLE: executable },
   });
 } finally {

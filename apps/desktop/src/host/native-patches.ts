@@ -9,7 +9,8 @@ export const nativePatchName = "desktop_apply_patch";
 
 export type NativePatchTool = {
   spec: { type: "function"; name: typeof nativePatchName; description: string; inputSchema: unknown };
-  invoke: (callId: string, args: unknown, signal: AbortSignal) => Promise<{ success: boolean; text: string }>;
+  invoke: (callId: string, args: unknown, signal: AbortSignal, waitForWrite?: (view: ApprovalView, signal: AbortSignal) => Promise<boolean>) =>
+    Promise<{ success: boolean; text: string }>;
 };
 
 const editsHome = (source: string) => join(source, "edits");
@@ -66,7 +67,7 @@ export function nativePatches(input: {
   const tool: NativePatchTool = {
     spec: { type: "function", name: nativePatchName, description: "Propose specific file edits in this project for Desktop approval.",
       inputSchema: z.toJSONSchema(patchSchema) },
-    invoke: async (toolCallId, raw, nativeSignal) => {
+    invoke: async (toolCallId, raw, nativeSignal, waitForWrite) => {
       const signal = AbortSignal.any([input.signal, nativeSignal]);
       const reject = { success: false, text: "No approved Desktop file edit was applied." };
       const parsed = patchSchema.safeParse(raw);
@@ -77,9 +78,10 @@ export function nativePatches(input: {
       catch { return reject; }
       if ([parsed.data.explanation, ...patch.flatMap(({ path, beforeText, afterText }) => [path, beforeText, afterText])]
         .some((value) => value && hasCredential(value, input.connectionKey))) return reject;
-      const approved = await input.approve({ approvalId: toolCallId, toolCallId, toolName: "apply_patch", input: parsed.data,
-        explanation: parsed.data.explanation, patch, root: workspace.root }, signal);
-      if (signal.aborted || !approved) return reject;
+      const approval: ApprovalView = { approvalId: toolCallId, toolCallId, toolName: "apply_patch", input: parsed.data,
+        explanation: parsed.data.explanation, patch, root: workspace.root };
+      const approved = await input.approve(approval, signal);
+      if (signal.aborted || !approved || (waitForWrite && !await waitForWrite(approval, signal)) || signal.aborted) return reject;
       assertProjectRoot(input.project);
       journal.state.approvals.push({
         approvalId: toolCallId, toolCallId, toolName: "apply_patch", inputDigest: canonicalDigest(parsed.data), decision: "approved", decidedAt: new Date().toISOString(),
