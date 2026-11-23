@@ -52,15 +52,19 @@ const cases = [
     ],
   },
 ] as const;
-const taskWait = process.platform === "linux" ? 100_000 : 30_000;
+const linux = process.platform === "linux";
+const taskWait = linux ? 100_000 : 30_000;
 
-for (const vendor of cases) test(`${vendor.name} classifies only confirmed native quota and keeps the failed task history`, {
+for (const vendor of cases) test(linux && vendor.key === "zcode"
+  ? "ZCode Coding Plan keeps a rejected plan connection out of quota and fallback"
+  : `${vendor.name} classifies only confirmed native quota and keeps the task history`, {
   timeout: 5 * taskWait, skip: !vendor.executable,
 }, async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-quota-qa-")));
   const project = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "An unexpected fallback ran." }) });
   const codingPlan = vendor.key === "zcode";
+  const requiresSignedPlanTransport = linux && codingPlan;
   let fault: (typeof cases)[number]["faults"][number] | undefined;
   let modelRequests = 0;
   let app: ElectronApplication | undefined;
@@ -111,9 +115,12 @@ for (const vendor of cases) test(`${vendor.name} classifies only confirmed nativ
     const composer = page.getByRole("textbox", { name: "Code request" });
     const send = page.getByRole("button", { name: "Send Code request", exact: true });
     const quota = page.getByRole("region", { name: "Code paused at a usage limit" });
-    for (const scenario of vendor.faults) {
+    const faults = requiresSignedPlanTransport ? [vendor.faults[4]] : vendor.faults;
+    for (const scenario of faults) {
       fault = scenario;
       const before = modelRequests;
+      // The pinned Linux release refuses the HTTP Coding Plan connection before reaching the model.
+      const expected = requiresSignedPlanTransport ? "failed" : scenario.expected;
       if ((await snapshot()).task?.status === "blocked") {
         await page.getByRole("button", { name: "New task", exact: true }).click();
       }
@@ -124,12 +131,16 @@ for (const vendor of cases) test(`${vendor.name} classifies only confirmed nativ
       await expect.poll(async () => {
         const task = (await snapshot()).task;
         return [task?.title, task?.status];
-      }, { timeout: taskWait }).toEqual([scenario.title, scenario.expected]);
+      }, { timeout: taskWait }).toEqual([scenario.title, expected]);
       const { task } = await snapshot();
-      assert.ok(modelRequests > before);
+      if (requiresSignedPlanTransport) {
+        assert.equal(modelRequests, before);
+        assert.equal(task?.nativeSession?.provider, "zhipu");
+        assert.equal(task?.nativeSession?.model, zCodePlanFixtureModel);
+      } else assert.ok(modelRequests > before, `No CLI model request for ${scenario.title}`);
       assert.equal(task?.continuation, undefined);
       assert.equal(task?.canResumeAfterQuota, false);
-      if (scenario.expected === "blocked") {
+      if (expected === "blocked") {
         if (codingPlan) {
           assert.equal(task?.quota?.source, "zcode");
           assert.equal(task?.quota.providerCode, scenario.code);
