@@ -4,6 +4,7 @@ import { lstat, mkdir, open, opendir, realpath, writeFile } from "node:fs/promis
 import { dirname, join, relative, sep } from "node:path";
 
 export const miniMaxVersion = "0.7.9";
+export const miniMaxRegion = "en";
 const windows = process.platform === "win32";
 const target = `${process.platform}-${process.arch}`;
 type Release = { nodeBytes: number; nodeSha256: string; files: number; bytes: number; fileLimit: number; sha256: string };

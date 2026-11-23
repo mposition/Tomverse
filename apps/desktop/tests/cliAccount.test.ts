@@ -60,3 +60,31 @@ test("Grok requires explicit signed-out metadata from the verified profile and s
   assert.deepEqual(await probe({ ...metadata, defaultAuthMethodId: "cached_token" }, [loginMethod, { id: "cached_token" }]), unknownCliAccount);
   assert.deepEqual(await probe(metadata, [loginMethod, { id: "xai.api_key" }]), unknownCliAccount);
 });
+
+test("MiniMax classifies only the pinned agent's explicit session-start sign-in requirement", async () => {
+  const versions = { client: "0.1.74", executable: "0.7.9" };
+  const profile = resolve("isolated-minimax-profile");
+  const loginRequired = { code: -32000, message: "Authentication required: Run `mcode login` and try again." };
+  async function probe(outcome: { error?: { code: number; message: string }; result?: object }) {
+    const requests: Frame[] = [];
+    const result = await inspectIsolatedAcpAccount({
+      send: (frame) => requests.push(frame),
+      read: async (match) => {
+        const reply = requests.length === 1
+          ? { jsonrpc: "2.0", id: 1, result: { protocolVersion: 1, agentInfo: { name: "minimax-code", version: versions.executable } } }
+          : { jsonrpc: "2.0", id: requests[1].id, ...outcome };
+        assert.ok(match(reply));
+        return reply;
+      },
+    }, "minimax", profile, versions);
+    assert.deepEqual(requests.map(({ method }) => method), ["initialize", "session/new"]);
+    assert.deepEqual(requests[1].params, { cwd: profile, mcpServers: [] });
+    return result;
+  }
+
+  assert.deepEqual(await probe({ error: loginRequired }), { status: "signInRequired", billingSource: "unknown" });
+  assert.deepEqual(await probe({ error: { ...loginRequired, message: "Authentication required" } }), unknownCliAccount);
+  assert.deepEqual(await probe({ error: { ...loginRequired, code: -32603 } }), unknownCliAccount);
+  assert.deepEqual(await probe({ error: loginRequired, result: { sessionId: "fixture" } }), unknownCliAccount);
+  assert.deepEqual(await probe({ result: { sessionId: "fixture" } }), unknownCliAccount);
+});

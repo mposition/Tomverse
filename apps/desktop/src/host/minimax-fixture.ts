@@ -2,7 +2,7 @@ import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { same } from "../../../tomverse-cli/src/workspace.js";
 import type { CliFixtureInput } from "./cli-fixture-input";
-import { miniMaxVersion, stageMiniMaxRuntime } from "./minimax-runtime";
+import { miniMaxRegion, miniMaxVersion, stageMiniMaxRuntime } from "./minimax-runtime";
 
 const provider = "desktop-fixture";
 export const miniMaxFixtureRoute = "custom_provider:" + provider;
@@ -35,5 +35,5 @@ export async function miniMaxLaunch(fixture: CliFixtureInput, directory: string,
   } else await writeFile(path, config, { mode: 0o600, flag: "wx" });
   const { executable, entry } = await stageMiniMaxRuntime(fixture.executable, join(directory, "distribution"), signal);
   return { executable, args: ["--no-global-search-paths", entry, "acp"],
-    env: { MINIMAX_DATA_DIR: profile, DO_NOT_TRACK: "1" } };
+    env: { MINIMAX_DATA_DIR: profile, MAVIS_REGION: miniMaxRegion, DO_NOT_TRACK: "1" } };
 }

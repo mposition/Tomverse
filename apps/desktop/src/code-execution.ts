@@ -35,12 +35,12 @@ export type CliPaths = Partial<Record<CliProvider, SavedCliPath>>;
 export type CliBillingSource = "provider_subscription" | "provider_api" | "unknown";
 export type CliAccount =
   | { status: "signedIn"; billingSource: CliBillingSource }
-  | { status: "signInRequired" | "signInExpired" | "accountUnknown"; billingSource: "unknown" };
+  | { status: "signInRequired" | "signInExpired" | "accountUnknown" | "networkBlocked"; billingSource: "unknown" };
 export const unknownCliAccount = { status: "accountUnknown", billingSource: "unknown" } as const satisfies CliAccount;
-export type IsolatedAcpAccountProvider = "google" | "xai" | "qwen" | "moonshot" | "mistral";
+export type IsolatedAcpAccountProvider = "google" | "xai" | "qwen" | "moonshot" | "mistral" | "minimax";
 export const supportsIsolatedCliAccount = (provider: CliProvider): provider is "openai" | "anthropic" | IsolatedAcpAccountProvider =>
   provider === "openai" || provider === "anthropic" || provider === "google" || provider === "xai" ||
-  provider === "qwen" || provider === "moonshot" || provider === "mistral";
+  provider === "qwen" || provider === "moonshot" || provider === "mistral" || provider === "minimax";
 
 const cliProtocolProviders = ["openai", "anthropic", "google", "xai", "qwen", "moonshot", "mistral", "minimax", "deepseek", "zhipu"] as const satisfies readonly CliProvider[];
 export const cliUsesReleaseArchive = (provider: CliProvider) => provider === "qwen" || provider === "mistral" || provider === "deepseek";

@@ -11,7 +11,7 @@ import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import { unknownCliAccount, type CliAccount, type CliProtocolCheck, type CliProtocolModel, type CliProtocolProvider,
   type IsolatedAcpAccountProvider } from "../code-execution";
 import { releaseArchiveName, stageCliArchive, stageCliExecutable } from "./provider-cli-path";
-import { stageMiniMaxRuntime } from "./minimax-runtime";
+import { miniMaxRegion, stageMiniMaxRuntime } from "./minimax-runtime";
 import { stageZCodeRuntime } from "./zcode-runtime";
 
 const maxOutputBytes = 256 * 1024;
@@ -202,11 +202,16 @@ export async function inspectIsolatedAcpAccount(io: ProtocolIo, provider: Isolat
     }
     return unknownCliAccount;
   }
-  if (!authMethods?.length) return unknownCliAccount;
+  if (!authMethods?.length && provider !== "minimax") return unknownCliAccount;
   const id = randomUUID();
   io.send({ jsonrpc: "2.0", id, method: "session/new", params: { cwd: profile, mcpServers: [] } });
   const response = await io.read((message) => message.id === id, true);
-  return acpAuthenticationRequired.safeParse(response).success
+  const authRequired = provider === "minimax" ? acpAuthenticationRequired.extend({
+    error: acpAuthenticationRequired.shape.error.extend({
+      message: z.literal("Authentication required: Run `mcode login` and try again."),
+    }),
+  }) : acpAuthenticationRequired;
+  return authRequired.safeParse(response).success
     ? { status: "signInRequired", billingSource: "unknown" }
     : unknownCliAccount;
 }
@@ -399,7 +404,7 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
     case "minimax": {
       const { executable, entry } = await stageMiniMaxRuntime(file, join(profile, "distribution"), signal);
       return { executable, args: ["--no-global-search-paths", entry, "acp"], env: { ...env,
-        MINIMAX_DATA_DIR: profile, DO_NOT_TRACK: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
+        MINIMAX_DATA_DIR: profile, MAVIS_REGION: miniMaxRegion, DO_NOT_TRACK: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
       } };
     }
     case "deepseek": {
@@ -438,7 +443,8 @@ export function probeIsolatedAcpAccount(provider: IsolatedAcpAccountProvider, fi
   return runIsolatedProbe<CliAccount>(provider, file, versions.executable, cancel,
     (child, profile, signal) => observeCliProcess(child, provider, signal,
       (io) => inspectIsolatedAcpAccount(io, provider, profile, versions)),
-    () => unknownCliAccount, true);
+    (networkBlocked) => provider === "minimax" && networkBlocked && !cancel.aborted
+      ? { status: "networkBlocked", billingSource: "unknown" } : unknownCliAccount, true);
 }
 
 async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, version: string, cancel: AbortSignal,
@@ -452,8 +458,10 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
     if (provider !== "anthropic" || request.method !== "HEAD" || request.url !== "/api/hello") networkBlocked = true;
     response.writeHead(404).end();
   });
-  endpoint.on("connect", (_request, socket) => {
-    networkBlocked = true;
+  endpoint.on("connect", (request, socket) => {
+    // The pinned global MiniMax CLI checks its public catalog before answering the local sign-in query.
+    const miniMaxCatalog = interceptAccountTraffic && provider === "minimax" && request.url === "models.dev:443";
+    if (!miniMaxCatalog) networkBlocked = true;
     socket.destroy();
   });
   const stagedRelease = releaseArchiveName(provider) || provider === "openai" || provider === "anthropic" ||
