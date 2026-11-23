@@ -50,7 +50,7 @@ export type CliProtocolModel = { id: string; name: string; efforts: string[] };
 export type CliProtocolCheck =
   | { status: "verified"; protocol: "codex_app_server" | "claude_control"; models: CliProtocolModel[]; catalogComplete: boolean }
   | { status: "verified"; protocol: "acp" | "zcode_protocol"; protocolVersion: 1; models: null }
-  | { status: "unavailable" | "failed" | "cancelled" };
+  | { status: "unavailable" | "failed" | "networkBlocked" | "cancelled" };
 
 export const codeProviders = {
   ...providerClis,

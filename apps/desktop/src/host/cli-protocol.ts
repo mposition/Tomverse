@@ -371,7 +371,7 @@ export function probeIsolatedCliProtocol(provider: CliProtocolProvider, file: st
     cancel: AbortSignal): Promise<CliProtocolCheck> {
   return runIsolatedProbe<CliProtocolCheck>(provider, file, versions.executable, cancel,
     (child, profile, signal) => inspectCliProcess(child, provider, profile, versions, signal),
-    () => ({ status: cancel.aborted ? "cancelled" : "failed" }));
+    (networkBlocked) => ({ status: cancel.aborted ? "cancelled" : networkBlocked ? "networkBlocked" : "failed" }));
 }
 
 export function probeIsolatedCodexAccount(file: string, versions: Versions, cancel: AbortSignal): Promise<CliAccount> {
@@ -382,17 +382,17 @@ export function probeIsolatedCodexAccount(file: string, versions: Versions, canc
 
 async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, version: string, cancel: AbortSignal,
     inspect: (child: ChildProcessByStdio<Writable, Readable, null>, profile: string, signal: AbortSignal) => Promise<T>,
-    failure: () => T, interceptAccountTraffic = false): Promise<T> {
-  if (cancel.aborted) return failure();
+    failure: (networkBlocked: boolean) => T, interceptAccountTraffic = false): Promise<T> {
+  if (cancel.aborted) return failure(false);
   const directory = await mkdtemp(join(tmpdir(), "tomverse-cli-protocol-"));
-  let unexpectedRequest = false;
+  let networkBlocked = false;
   // Give each provider a closed local API destination during the handshake.
   const endpoint = createServer((request, response) => {
-    if (provider !== "anthropic" || request.method !== "HEAD" || request.url !== "/api/hello") unexpectedRequest = true;
+    if (provider !== "anthropic" || request.method !== "HEAD" || request.url !== "/api/hello") networkBlocked = true;
     response.writeHead(404).end();
   });
   endpoint.on("connect", (_request, socket) => {
-    unexpectedRequest = true;
+    networkBlocked = true;
     socket.destroy();
   });
   const stagedRelease = releaseArchiveName(provider) || provider === "openai" || provider === "anthropic" || provider === "minimax" || provider === "zhipu";
@@ -403,7 +403,7 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening", { signal });
     const address = endpoint.address();
-    if (!address || typeof address === "string") return failure();
+    if (!address || typeof address === "string") return failure(false);
     const origin = `http://127.0.0.1:${address.port}`;
     const { executable, args, env } = await protocolLaunch(provider, file, profile, origin, version, signal);
     const child = spawn(executable, args, {
@@ -411,9 +411,9 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
       env: interceptAccountTraffic ? { ...env, HTTP_PROXY: origin, HTTPS_PROXY: origin, ALL_PROXY: origin, NO_PROXY: "127.0.0.1" } : env,
     });
     const result = await inspect(child, profile, signal);
-    return unexpectedRequest ? failure() : result;
+    return networkBlocked ? failure(true) : result;
   } catch {
-    return failure();
+    return failure(networkBlocked);
   } finally {
     await new Promise<void>((resolve) => {
       endpoint.close(() => resolve());
