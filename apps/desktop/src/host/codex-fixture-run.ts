@@ -10,6 +10,8 @@ import type { CodeNativeAssignment, RunStatus } from "../contract";
 import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
 import { codexFixtureProvider, inspectCodexSavedTurn, observeCodexFixtureTurn,
   type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
+import { startCodexWorkspace, type CodexWorkspace } from "./codex-workspace";
+import { nativeListName, nativeReadName } from "./native-mcp-server";
 import type { NativePatchTool } from "./native-patches";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
@@ -18,19 +20,22 @@ import { spawnNativeFixture } from "./spawn-native-fixture";
 type Process = ChildProcessByStdio<Writable, Readable, null>;
 const stillRunning = (child: Process) => child.exitCode === null && child.signalCode === null;
 const closingDeadline = Symbol("closing-deadline");
+const workspaceToken = "TOMVERSE_CODEX_WORKSPACE_TOKEN";
 
 type FixtureResult<T> = { status: "confirmed"; value: T } | { status: "stopped" | "failed" | "unknown" };
 
 async function withCodexFixture<T>(
   fixtureInput: CliFixtureInput,
-  input: { project: ProjectRoot; signal: AbortSignal; inspection?: true; history?: { home: string; existing: boolean } },
-  observe: (child: Process, home: string, signal: AbortSignal) => Promise<T>,
+  input: { project: ProjectRoot; signal: AbortSignal; inspection?: true; history?: { home: string; existing: boolean };
+    readWorkspace?: { protectedRoots: string[]; connectionKey: string } },
+  observe: (child: Process, home: string, signal: AbortSignal, workspace?: CodexWorkspace) => Promise<T>,
 ): Promise<FixtureResult<T>> {
   let directory: string | undefined;
   let child: Process | undefined;
   let closed: Promise<number | null> | undefined;
   let force: Promise<unknown> | undefined;
   let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+  let workspace: CodexWorkspace | undefined;
   const abort = AbortSignal.any([input.signal, AbortSignal.timeout(input.inspection ? 45_000 : 90_000)]);
   const forceClose = () => {
     if (child && stillRunning(child)) force ??= killTree(child).catch(() => child?.kill("SIGKILL"));
@@ -75,12 +80,21 @@ async function withCodexFixture<T>(
     }
     abort.throwIfAborted();
     assertProjectRoot(input.project);
-    child = spawnNativeFixture(executable, ["app-server", "--listen", "stdio://", "--disable", "remote_control"], {
+    if (input.readWorkspace) workspace = await startCodexWorkspace({ ...input.readWorkspace, project: input.project, signal: abort });
+    const readConfig = workspace ? ["--disable", "shell_tool", "--disable", "shell_snapshot",
+      "-c", `mcp_servers.desktop.url=${JSON.stringify(workspace.descriptor.url)}`,
+      "-c", `mcp_servers.desktop.bearer_token_env_var=${JSON.stringify(workspaceToken)}`,
+      "-c", `mcp_servers.desktop.enabled_tools=${JSON.stringify([nativeListName, nativeReadName])}`,
+      "-c", `mcp_servers.desktop.tools.${nativeListName}.approval_mode="approve"`,
+      "-c", `mcp_servers.desktop.tools.${nativeReadName}.approval_mode="approve"`,
+      "-c", "mcp_servers.desktop.required=true"] : [];
+    child = spawnNativeFixture(executable, ["app-server", "--listen", "stdio://", "--disable", "remote_control", ...readConfig], {
       cwd: input.project.path,
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
         PATH: process.platform === "win32" ? directory : "/usr/bin:/bin", HOME: directory, CODEX_HOME: home, USERPROFILE: directory,
         APPDATA: directory, LOCALAPPDATA: directory, TEMP: toolTemp, TMP: toolTemp, TMPDIR: toolTemp,
-        HTTP_PROXY: fixture.origin, HTTPS_PROXY: fixture.origin, ALL_PROXY: fixture.origin, NO_PROXY: "127.0.0.1" },
+        HTTP_PROXY: fixture.origin, HTTPS_PROXY: fixture.origin, ALL_PROXY: fixture.origin, NO_PROXY: "127.0.0.1",
+        ...(workspace && { [workspaceToken]: workspace.descriptor.headers[0]!.value.slice("Bearer ".length) }) },
     });
     closed = new Promise((resolve) => child!.once("close", resolve));
     child.on("error", () => undefined);
@@ -88,7 +102,7 @@ async function withCodexFixture<T>(
     if (abort.aborted) onCancel();
     const childExited = new AbortController();
     child.once("exit", () => childExited.abort());
-    const value = await observe(child, home, AbortSignal.any([abort, childExited.signal]));
+    const value = await observe(child, home, AbortSignal.any([abort, childExited.signal]), workspace);
     child.stdout.resume();
     child.stdin.end();
     const exit = await Promise.race([closed, delay(5_000, closingDeadline, { ref: false })]);
@@ -105,6 +119,7 @@ async function withCodexFixture<T>(
       child?.stdin.destroy();
       child?.stdout.destroy();
     }
+    await workspace?.close().catch(() => undefined);
     if (directory && exited) await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
   }
 }
@@ -112,16 +127,20 @@ async function withCodexFixture<T>(
 export async function runCodexFixture(
   fixture: CliFixtureInput,
   input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan" | "agent"; clientVersion: string; signal: AbortSignal; patchTool?: NativePatchTool;
+    protectedRoots?: string[]; connectionKey?: string;
     effort?: "low" | "high"; history?: { home: string; previous?: CodexPreviousTurn }; verifyDestination?: true; verifySource?: (signal: AbortSignal) => Promise<void> },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady: (steer: CodexSteer) => void,
 ): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown" | "blocked">> {
+  if (input.mode !== "ask" && (!input.protectedRoots || !input.connectionKey)) return "failed";
   const run = await withCodexFixture(fixture, {
     project: input.project, signal: input.signal, history: input.history && { home: input.history.home, existing: !!input.history.previous },
-  }, (child, profile, signal) => observeCodexFixtureTurn(child, {
+    readWorkspace: input.mode !== "ask" && input.protectedRoots && input.connectionKey
+      ? { protectedRoots: input.protectedRoots, connectionKey: input.connectionKey } : undefined,
+  }, (child, profile, signal, workspace) => observeCodexFixtureTurn(child, {
     profile, root: input.project.path, model: fixture.model, version: input.clientVersion, prompt: input.prompt, signal,
     planOnly: input.mode === "plan", history: input.history, patchTool: input.patchTool, effort: input.effort,
-    verifyDestination: input.verifyDestination, verifySource: input.verifySource,
+    verifyDestination: input.verifyDestination, verifySource: input.verifySource, workspace,
   }, publish, steeringReady));
   if (run.status !== "confirmed") return run.status;
   if (run.value.hasUnconfirmedCommand) return "unknown";

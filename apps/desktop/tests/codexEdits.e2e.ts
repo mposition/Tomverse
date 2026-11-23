@@ -40,6 +40,7 @@ test("Codex honors patch decisions and carries verified edits across quota conti
       const body: CodexRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const index = ++calls;
       const tools = flattenCodexTools(body.tools ?? []);
+      assert.ok(!tools.some(({ name }) => ["exec_command", "shell_command", "shell", "write_stdin"].includes(name)));
       if (index === 1) {
         writeCodexResponse(response, model, index, codexFixtureCall(tools, index, "desktop_apply_patch", {
           edits: [{ path: "before-analysis.txt", action: "create", content: "This proposal must never reach approval." }],

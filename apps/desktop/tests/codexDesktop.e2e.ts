@@ -29,11 +29,14 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
   const revisedTitle = "Verify keyboard navigation";
   const firstDelta = "The revised Codex plan";
   const finalAnswer = `${firstDelta} is ready.`;
+  const workspaceMarker = "Search fixture available through the Desktop workspace reader.";
   const stopDelta = "An unfinished answer";
   const savedPrompt = "Inspect the project and save this task";
   const continuedAnswer = "The saved Codex task continued.";
   const crashPrompt = "Inspect the project until the Code runtime exits";
   const requests: CodexRequest[] = [];
+  let requestedListing = false;
+  let waitingToRevise = false;
   let requestError: unknown;
   let savedDirectory: string | undefined;
   const held = new Set<number>();
@@ -59,8 +62,24 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
         parts.push(chunk);
       }
       const body: CodexRequest = JSON.parse(Buffer.concat(parts).toString());
-      const index = requests.push(body);
       assert.equal(body.model, model);
+      const tools = flattenCodexTools(body.tools ?? []);
+      if (!requestedListing) {
+        requestedListing = true;
+        assert.ok(!tools.some(({ name }) => ["exec_command", "shell_command", "shell", "write_stdin", "desktop_apply_patch"].includes(name)));
+        writeCodexResponse(response, model, 100, codexFixtureCall(tools, 100, "desktop_list_files", {}));
+        return;
+      }
+      if (requests.length === 2 && !waitingToRevise) {
+        waitingToRevise = true;
+        await currentResponse;
+        writeCodexResponse(response, model, 101, codexFixtureCall(tools, 101, "update_plan", { plan: [
+          { step: "Inspect search behavior", status: "completed" }, { step: "Check keyboard search", status: "pending" },
+        ] }));
+        return;
+      }
+      const index = requests.push(body);
+      if (index <= 4) assert.ok(!tools.some(({ name }) => ["exec_command", "shell_command", "shell", "write_stdin"].includes(name)));
       const plan = (firstStatus: string, secondTitle = "Check keyboard search", secondStatus = "pending") =>
         codexFixtureCall(flattenCodexTools(body.tools ?? []), index, "update_plan", {
           plan: [
@@ -68,10 +87,15 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
             { step: secondTitle, status: secondStatus },
           ],
         });
-      if (index === 1) writeCodexResponse(response, model, index, plan("in_progress"));
+      if (index === 1) {
+        const outputs = JSON.stringify(body.input?.filter(({ type }) => type === "function_call_output"));
+        assert.match(outputs, /marker\.txt/);
+        assert.doesNotMatch(outputs, /\.env/);
+        writeCodexResponse(response, model, index, codexFixtureCall(tools, index, "desktop_read_file", { path: "marker.txt" }));
+      }
       else if (index === 2) {
-        await currentResponse;
-        writeCodexResponse(response, model, index, plan("completed"));
+        assert.ok(body.input?.some(({ type, output }) => type === "function_call_output" && JSON.stringify(output).includes(workspaceMarker)));
+        writeCodexResponse(response, model, index, plan("in_progress"));
       } else if (index === 3) {
         assert.ok(JSON.stringify(body.input).includes(followUp));
         writeCodexResponse(response, model, index, plan("completed", revisedTitle, "in_progress"));
@@ -111,6 +135,8 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
   try {
     await Promise.all([mkdir(root), mkdir(profile), vendor.start()]);
     await writeFile(join(profile, "language.txt"), "en");
+    await writeFile(join(root, "marker.txt"), workspaceMarker);
+    await writeFile(join(root, ".env"), "FIXTURE_ONLY=dummy\n");
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening");
     const address = endpoint.address();
@@ -144,7 +170,8 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
     await mode.selectOption("plan");
     await request.fill("Inspect the search plan only");
     await send.click();
-    await expect.poll(() => requests.length, { timeout: 30_000 }).toBe(2);
+    await expect.poll(() => waitingToRevise, { timeout: 30_000 }).toBe(true);
+    await expect(page.locator('.code-task-list [data-status="pending"]')).toHaveCount(2);
     const inFlight = (await state()).task?.nativeSession;
     assert.ok(inFlight);
     assert.equal(await page.evaluate(({ threadId }) => window.desktop.followUp({ threadId, turnId: "stale-turn" }, "Foreign turn"), inFlight), false);
@@ -172,8 +199,9 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
     const revisedRow = list.locator(".code-task-list-item").filter({ hasText: revisedTitle });
     await expect(list.getByText(revisedTitle, { exact: true })).toBeVisible();
     await expect(list.getByText("0/3 complete", { exact: true })).toBeVisible();
-    await expect(planRow).toContainText("Completion unverified");
-    await expect(revisedRow).toContainText(model);
+    await expect(planRow).toHaveAttribute("data-status", "pending");
+    await expect(revisedRow).toHaveAttribute("data-status", "pending");
+    await expect(revisedRow).toContainText("Awaiting assignment");
     await expect(list.locator('[data-status="cancelled"]')).toContainText("Check keyboard search");
     const planTask = (await state()).task!;
     assert.ok(planTask.nativeSession?.threadId && planTask.nativeSession.turnId);

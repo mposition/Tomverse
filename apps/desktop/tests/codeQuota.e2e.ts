@@ -239,7 +239,8 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
     assert.equal(completed?.continuation?.source.model, model);
     assert.equal(completed?.continuation?.model, "fake-coder");
     assert.equal(completed?.plan?.items[0]?.title, row);
-    assert.equal(completed?.plan?.items[0]?.nativeAssignment?.model, model);
+    assert.equal(completed?.plan?.items[0]?.nativeAssignment, undefined);
+    assert.equal(completed?.nativeRuns?.at(-1)?.session.model, model);
     assert.equal(completed?.entries[0]?.role === "user" && completed.entries[0].text, firstPrompt);
     assert.equal(completed?.transmission.length, 2);
     assert.ok(completed.transmission.every(({ receipt }) => receipt.status === "settled"));

@@ -20,7 +20,7 @@ const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optiona
   id: nativeId, segmentId: nativeId.optional(), title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
   nativeStatus: z.enum(["pending", "in_progress", "completed"]).optional(),
-  evidence: z.array(z.object({ tool: z.enum(["run_command", "read_file", "apply_patch"]), state: z.enum(["succeeded", "failed", "unconfirmed"]),
+  evidence: z.array(z.object({ tool: z.enum(["run_command", "read_file", "list_files", "apply_patch"]), state: z.enum(["succeeded", "failed", "unconfirmed"]),
     assignment, nativeItemId: nativeId.optional(), nativeCallId: nativeId.optional(), nativeReadBinding: z.string().regex(/^[0-9a-f]{64}$/).optional() })).max(64),
 }).refine((row) => {
   const start = row.evidenceStart ?? 0;
@@ -68,7 +68,7 @@ const checkpoint = z.object({
     (provider === "openai" ? !row.nativeStatus
       : !!row.nativeStatus && row.id.startsWith(`${historyPrefixes[provider]}-`) && (!row.complete || row.nativeStatus === "completed")) &&
     (!nativeSession || !row.nativeAssignment || matches(row.nativeAssignment)) &&
-    row.evidence.every((item) => (item.tool === (provider === "openai" ? "run_command" : "read_file") || (mode === "agent" && item.tool === "apply_patch")) &&
+    row.evidence.every((item) => (item.tool === "read_file" || (provider === "openai" && (item.tool === "run_command" || item.tool === "list_files")) || (mode === "agent" && item.tool === "apply_patch")) &&
       (!nativeSession || matches(item.assignment)) &&
       (provider === "openai" || (!!item.nativeItemId && (status !== "stopped" || item.state !== "unconfirmed")))));
 });

@@ -6,6 +6,7 @@ import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
 import { parseTaskAnalysis, type TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import type { CodeNativeAssignment, CodeNativeUsage } from "../contract";
 import { initializeCodex, readCliFrames, verifyCodexLoopbackDestination, type Frame } from "./cli-protocol";
+import type { CodexWorkspace } from "./codex-workspace";
 
 export const codexFixtureProvider = "tomverse_fixture";
 
@@ -53,7 +54,7 @@ const desktopPatchCall = binding.extend({ callId: id, tool: z.literal("desktop_a
 type NativePatchTool = import("./native-patches").NativePatchTool;
 
 type Assignment = CodeNativeAssignment;
-type ReadEvidence = { id: string; result: "running" | "succeeded" | "failed" | "unconfirmed"; model: Assignment; tool?: "apply_patch" };
+type ReadEvidence = { id: string; result: "running" | "succeeded" | "failed" | "unconfirmed"; model: Assignment; tool?: "apply_patch" | "read_file" | "list_files" };
 export type CodexPlanRow = {
   id: string;
   title: string;
@@ -90,6 +91,7 @@ const rowId = (text: string) => `codex-${createHash("sha256").update(text).diges
 const samePath = (a: string, b: string) => process.platform === "win32" ? normalize(a).toLowerCase() === normalize(b).toLowerCase() : normalize(a) === normalize(b);
 const codexAnalysisSummary = "Inspect relevant project files read-only first. Provide the public analysis as a JSON string in update_plan explanation with objective, verifiedFacts (array of strings), assumptions (array of strings), scope, verification, and completion.";
 const codexAnalysisInstruction = `${codexAnalysisSummary} A simple answer does not require a plan. Mark the next work item in_progress. Publish fresh analysis after a new user instruction. Then use desktop_apply_patch to propose edits for Desktop approval.`;
+const codexWorkspaceInstruction = "Inspect project files using the Desktop workspace MCP list and read tools. If inspection leaves the requested outcome or change scope unclear, ask a focused question and wait.";
 const missingCodexAnalysis = "No Desktop file edit was applied. Publish the read-only analysis in update_plan and select an active item before proposing a patch.";
 
 const verified = (row: Row) => {
@@ -168,7 +170,8 @@ export async function inspectCodexSavedTurn(child: CodexStdio, input: CodexConne
 export async function observeCodexFixtureTurn(
   child: CodexStdio,
   input: CodexConnection & { model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high";
-    history?: { previous?: CodexPreviousTurn }; patchTool?: NativePatchTool; verifyDestination?: true; verifySource?: (signal: AbortSignal) => Promise<void> },
+    history?: { previous?: CodexPreviousTurn }; patchTool?: NativePatchTool; verifyDestination?: true; verifySource?: (signal: AbortSignal) => Promise<void>;
+    workspace?: CodexWorkspace },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady?: (steer: CodexSteer) => void,
 ): Promise<CodexTurnObservation> {
@@ -184,12 +187,14 @@ export async function observeCodexFixtureTurn(
     if (savedStatus !== previous.status) throw new Error("Codex saved turn did not match the last confirmed status.");
   }
   input.signal.throwIfAborted();
+  const instructions = input.planOnly ? `${codexAnalysisSummary} Publish pending work items and stop before implementation.`
+    : input.patchTool ? codexAnalysisInstruction : undefined;
   send({ id: 2, method: previous ? "thread/resume" : "thread/start", params: {
     cwd: input.root, model: modelId.parse(input.model), modelProvider: codexFixtureProvider,
     sandbox: "read-only", approvalPolicy: "never",
     ...(previous ? { threadId: previous.threadId, excludeTurns: true } : { ephemeral: !input.history }),
-    ...(input.planOnly ? { developerInstructions: `${codexAnalysisSummary} Publish an ordered plan and stop before implementation.` } : {}),
-    ...(!input.planOnly && input.patchTool && { dynamicTools: [input.patchTool.spec], developerInstructions: codexAnalysisInstruction }),
+    ...(instructions && { developerInstructions: input.workspace ? `${codexWorkspaceInstruction} ${instructions}` : instructions }),
+    ...(!previous && !input.planOnly && input.patchTool && { dynamicTools: [input.patchTool.spec] }),
   } });
   const thread = threadResponse.parse((await reply((frame) => frame.id === 2)).result);
   if (!samePath(input.root, thread.cwd) || !samePath(input.root, thread.thread.cwd) || thread.model !== input.model ||
@@ -215,6 +220,7 @@ export async function observeCodexFixtureTurn(
   let analysis: TaskAnalysis | undefined;
   let rows: Row[] = [];
   const reads = new Map<string, StartedRead>();
+  const workspaceReads = new Map<string, ReadEvidence>();
   const patches = new Map<string, ReadEvidence>();
   const messages: CodexTurnObservation["messages"] = [];
   const assistantIds = new Set<string>();
@@ -267,6 +273,7 @@ export async function observeCodexFixtureTurn(
     if (followUp?.accepted && followUp.delivered) {
       pendingSteer = undefined;
       analysis = undefined;
+      input.workspace?.clear();
       messages.push({ role: "user", text: safeText(followUp.text) });
       for (const row of rows) {
         if (row.phase === "cancelled" || verified(row)) continue;
@@ -345,7 +352,7 @@ export async function observeCodexFixtureTurn(
         const parsed = planUpdate.safeParse(frame.params);
         if (!parsed.success || !matchesTurn(parsed.data)) continue;
         const previous = new Map(rows.map((row) => [row.title, row]));
-        const received = parsed.data.plan.map(({ step, status: phase }) => ({ title: safeLine(step).trim(), phase }));
+        const received = parsed.data.plan.map(({ step, status }) => ({ title: safeLine(step).trim(), phase: input.planOnly ? "pending" as const : status }));
         const titles = new Set(received.map(({ title }) => title));
         if (titles.has("") || titles.size !== received.length || received.some(({ title, phase }) => {
           const existing = previous.get(title);
@@ -389,6 +396,19 @@ export async function observeCodexFixtureTurn(
         if (!parsed.success || !matchesTurn(parsed.data)) continue;
         const item = parsed.data.item;
         if (item.type === "fileChange") throw new Error("Codex reported a file edit during a read-only turn.");
+        if (item.type === "mcpToolCall" && input.workspace && !pendingSteer && !input.signal.aborted) {
+          if (frame.method === "item/started" && workspaceReads.has(item.id)) continue;
+          const read = input.workspace.observe(item, frame.method === "item/started");
+          if (read?.state === "running") {
+            if (workspaceReads.size >= 64) throw new Error("Too many Codex workspace reads to verify the turn.");
+            const evidence: ReadEvidence = { id: read.id, model: assignment(), tool: read.tool, result: "running" };
+            workspaceReads.set(read.id, evidence);
+            rows.find(({ phase }) => phase === "inProgress")?.evidence.push(evidence);
+          } else if (read) {
+            const evidence = workspaceReads.get(read.id);
+            if (evidence?.result === "running") evidence.result = read.state;
+          }
+        }
         if (item.type === "agentMessage" && frame.method === "item/started" && !preview && !assistantIds.has(item.id) && assistantIds.size < 16) {
           preview = { id: item.id, text: "" };
         } else if (item.type === "agentMessage" && frame.method === "item/completed") {
@@ -407,6 +427,7 @@ export async function observeCodexFixtureTurn(
           continue;
         }
         if (item.type === "commandExecution") {
+          if (input.workspace) throw new Error("Codex reported a command during a workspace inspection.");
           const command = commandItem.safeParse(item);
           if (!command.success) {
             hasUnconfirmedCommand = true;
@@ -440,6 +461,9 @@ export async function observeCodexFixtureTurn(
             evidence.result = "unconfirmed";
           }
         }
+        for (const evidence of workspaceReads.values()) {
+          if (evidence.result === "running") evidence.result = "unconfirmed";
+        }
         if (status === "interrupted") for (const row of rows) if (row.phase !== "completed") row.phase = "cancelled";
       } else {
         continue;
@@ -448,6 +472,7 @@ export async function observeCodexFixtureTurn(
     }
     return observation();
   } finally {
+    input.workspace?.clear();
     clearTimeout(streamTimer);
     input.signal.removeEventListener("abort", interrupt);
     if (status === "running") status = "failed";

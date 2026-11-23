@@ -11,6 +11,7 @@ import { maxNativePlanItems, nativePlanPhase } from "./native-task-rows";
 
 const serverName = "desktop";
 export const nativeReadName = "desktop_read_file";
+export const nativeListName = "desktop_list_files";
 export const nativeTaskListName = "desktop_update_tasks";
 export const vibeReadFunction = "mcp_" + serverName + "." + nativeReadName;
 export const vibePatchFunction = "mcp_" + serverName + "." + nativePatchName;
@@ -18,13 +19,14 @@ export const deepSeekReadFunction = "mcp__" + serverName + "__" + nativeReadName
 export const deepSeekPatchFunction = "mcp__" + serverName + "__" + nativePatchName;
 export const nativeReadInput = z.object({ path: z.string().min(1).max(4096),
   startLine: z.int().min(1).max(10_000_000).optional(), endLine: z.int().min(1).max(10_000_000).optional() }).strict();
+export const nativeListInput = z.object({ path: z.string().min(1).max(4096).optional() }).strict();
 export const nativeTaskListInput = z.object({ items: z.array(z.object({
   id: z.string().regex(/^[\w.:-]{1,145}$/u), content: z.string().trim().min(1).max(1600), status: nativePlanPhase,
 }).strict()).max(maxNativePlanItems) }).strict().refine(({ items }) =>
   new Set(items.map(({ id }) => id)).size === items.length &&
   items.filter(({ status }) => status === "in_progress").length <= 1);
 
-type ToolName = typeof nativeReadName | typeof nativePatchName | typeof nativeTaskListName;
+type ToolName = typeof nativeReadName | typeof nativeListName | typeof nativePatchName | typeof nativeTaskListName;
 type NativeMcpProposal = { id: string; input: unknown; canApply: () => boolean };
 
 const rejected = { content: [{ type: "text" as const, text: "No approved Desktop file edit was applied." }], isError: true };
@@ -34,6 +36,7 @@ export async function startNativeMcpServer(
   tools: {
     patch?: NativePatchTool;
     read?: (id: string, args: z.infer<typeof nativeReadInput>, signal: AbortSignal) => string;
+    list?: (id: string, args: z.infer<typeof nativeListInput>, signal: AbortSignal) => Promise<string>;
     onPatchResult?: (id: string, success: boolean) => void;
     acceptTaskList?: (id: string) => void;
   },
@@ -77,12 +80,27 @@ export async function startNativeMcpServer(
     const read = tools.read;
     if (read) server.registerTool(nativeReadName, {
       description: "Read a file in the current Desktop workspace.", inputSchema: nativeReadInput,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     }, async (args, extra) => {
       const requestSignal = AbortSignal.any([lifetimeSignal, disconnect.signal, extra.signal]);
       try {
         const proposal = await claim(args, requestSignal, nativeReadName);
         if (!proposal) return readRejected;
         return { content: [{ type: "text", text: read(proposal.id, args, requestSignal) }] };
+      } catch {
+        return readRejected;
+      }
+    });
+    const list = tools.list;
+    if (list) server.registerTool(nativeListName, {
+      description: "List files under a directory in the current Desktop workspace.", inputSchema: nativeListInput,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    }, async (args, extra) => {
+      const requestSignal = AbortSignal.any([lifetimeSignal, disconnect.signal, extra.signal]);
+      try {
+        const proposal = await claim(args, requestSignal, nativeListName);
+        if (!proposal) return readRejected;
+        return { content: [{ type: "text", text: await list(proposal.id, args, requestSignal) }] };
       } catch {
         return readRejected;
       }
