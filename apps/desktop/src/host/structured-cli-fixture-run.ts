@@ -65,7 +65,9 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   const temp = await realpath(tmpdir());
   assertProjectRoot(input.project);
   assertDisposableProject(temp, input.project.path, configurationDirectory);
-  const directory = await mkdtemp(join(temp, "tomverse-acp-release-"));
+  // ZCode uses a Unix socket with a generated filename under TMPDIR.
+  const runtimeTemp = zcode && process.platform !== "win32" ? await realpath("/tmp") : temp;
+  const directory = await mkdtemp(join(runtimeTemp, "tomverse-acp-release-"));
   const profile = input.retainedProfile ?? join(directory, "profile");
   let child: ReturnType<typeof spawnNativeFixture> | undefined;
   let closed: Promise<number | null> | undefined;
@@ -77,7 +79,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   };
   const cancel = () => { timer ??= setTimeout(forceClose, 6_000); };
   try {
-    const profilePath = relative(temp, profile);
+    const profilePath = relative(input.retainedProfile ? temp : directory, profile);
     if (!profilePath || profilePath.startsWith("..") || isAbsolute(profilePath) || !same(await realpath(dirname(profile)), dirname(profile))) {
       throw new Error("The ACP fixture profile changed.");
     }

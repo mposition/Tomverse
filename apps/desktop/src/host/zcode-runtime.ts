@@ -6,12 +6,13 @@ import { basename, dirname, join } from "node:path";
 export const zCodeVersion = "0.17.1";
 const windows = process.platform === "win32";
 const mac = process.platform === "darwin";
+const linux = process.platform === "linux" && process.arch === "x64";
 const macReleases = {
   arm64: { bytes: 265_507_977, digest: "4adce3f8cd5a75d87fa11ad9a0ba76d6adf66d4e9f6abb14fccf9c179a7489d3", snapshot: "arm64" },
   x64: { bytes: 272_165_323, digest: "6a6f78910c4375e1ce9489e27f84d56dd03d79eddeb772d4ae8359c366221204", snapshot: "x86_64" },
 };
 const macRelease = mac && (process.arch === "arm64" || process.arch === "x64") ? macReleases[process.arch] : undefined;
-export const zCodeRuntimeSupported = Boolean(macRelease) || (windows && process.arch === "x64");
+export const zCodeRuntimeSupported = Boolean(macRelease) || linux || (windows && process.arch === "x64");
 const cliEntry = "resources/glm/zcode.cjs";
 const providerConfig = "resources/config/provider/zcode-builtin.json";
 const macEntry = "Contents/Resources/glm/zcode.cjs";
@@ -31,7 +32,7 @@ const frameworkLocales = ["en", "en_FEMININE", "en_GB", "en_GB_FEMININE", "en_GB
   "en_MASCULINE", "en_NEUTER", "zh_CN", "zh_CN_FEMININE", "zh_CN_MASCULINE", "zh_CN_NEUTER"];
 
 // Files extracted from the publisher's checksum-verified ZCode 3.18.2 Windows x64 release.
-const runtimeFiles = [
+const windowsRuntimeFiles = [
   ["ZCode.exe", 246_332_312, "c94539a947f41ad9535763f44c4b21ae84c0b253f602eb450782d7fca3fd26ec"],
   ["ffmpeg.dll", 3_125_656, "da610de6269c3a5877d2aee39bcf8c8c4500fc3cb8b8449d17f51fd29614eb5e"],
   ["icudtl.dat", 10_875_024, "da53f0b69843aaa43315f0f210a67e4a874b0be338f3dae08ff57b8afe76ab0d"],
@@ -40,6 +41,18 @@ const runtimeFiles = [
   [cliEntry, 15_634_742, "c6942c037a4c86df7d4ca3b195c2dc3c594cc490fbde0b77ee835c881651aadb"],
   [providerConfig, 261_659, "ef3d64656cb5281cce292b77ef12e96b5251582cfb00cdf9eb08e3d4565abb69"],
 ] as const;
+
+// Files extracted from the publisher's ZCode 3.18.2 Linux x64 Debian package.
+const linuxRuntimeFiles = [
+  ["zcode", 228_605_256, "10a14d05c6ff4f94075cfb3eeb6ed6571be33ebcc08cbd675b5ce9ff84706564"],
+  ["libffmpeg.so", 2_801_752, "c4c805e46f957356f6b80be31999459e5f07e8b0c351221544ad43a16c980638"],
+  ["icudtl.dat", 10_875_024, "da53f0b69843aaa43315f0f210a67e4a874b0be338f3dae08ff57b8afe76ab0d"],
+  ["snapshot_blob.bin", 368_768, "318358a565b6799c7cd42f4647a68d07c326aea80171d5b451af8f14d1bc345f"],
+  ["v8_context_snapshot.bin", 742_200, "f7ce43b3433a5c36621b09b24fb1b49823dcad925c089ebe60f09aa780941aa1"],
+  [cliEntry, 15_675_386, "08726b5ef69e1e9072828baa4656713cb3aac93bb096938681278c5600312b2c"],
+  [providerConfig, 253_163, "2af7b0cac658e9507413f5b1f5f9754e17c18fd29745522592d8b6ae699030ab"],
+] as const;
+const portableExecutable = linux ? "zcode" : "ZCode.exe";
 
 async function copyRuntimeFile(source: string, limit: number, output: string | undefined, executable: boolean, signal?: AbortSignal) {
   signal?.throwIfAborted();
@@ -113,9 +126,10 @@ export async function verifyZCodeRuntime(root: string, options: { destination?: 
   const { destination, signal } = options;
   if (destination) await mkdir(destination, { mode: 0o700 });
   if (macRelease) return verifyMacRuntime(root, destination, macRelease, signal);
-  for (const [name, size, digest] of runtimeFiles) {
+  for (const [name, size, digest] of linux ? linuxRuntimeFiles : windowsRuntimeFiles) {
     const output = destination && join(destination, basename(name));
-    const verified = await copyRuntimeFile(join(root, name), size, output, false, signal);
+    const executable = linux && (name === portableExecutable || name === "libffmpeg.so");
+    const verified = await copyRuntimeFile(join(root, name), size, output, executable, signal);
     if (verified.bytes !== size || verified.digest !== digest) throw new Error("The ZCode runtime file did not match its release.");
   }
 }
@@ -125,6 +139,6 @@ export async function stageZCodeRuntime(root: string, destination: string, signa
   if (macRelease) await mkdir(destination, { mode: 0o700 });
   await verifyZCodeRuntime(root, { destination: app, signal });
   if (macRelease) return { executable: join(app, macExecutable), entry: join(app, macEntry), config: join(app, macConfig) };
-  return { executable: join(destination, "ZCode.exe"), entry: join(destination, basename(cliEntry)),
+  return { executable: join(destination, portableExecutable), entry: join(destination, basename(cliEntry)),
     config: join(destination, basename(providerConfig)) };
 }
