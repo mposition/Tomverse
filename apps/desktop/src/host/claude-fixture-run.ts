@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +13,7 @@ import { assertLocalClaudeDirectory, findClaudeTranscript } from "./claude-trans
 import { claudeReadOnlyTools, observeClaudeFixtureTurn, type ClaudeTurnObservation } from "./claude-turn";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
+import { spawnNativeFixture } from "./spawn-native-fixture";
 
 const closingDeadline = Symbol("closing-deadline");
 type SavedContext = { session: CodeNativeAssignment; plan?: CodeTaskPlan };
@@ -76,8 +77,8 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     ];
     if (!history) args.push("--no-session-persistence");
     if (input.mode === "plan") args.push("--append-system-prompt", "Inspect the workspace read-only, publish an ordered task list, and stop before implementation.");
-    child = spawn(executable, args, {
-      cwd: input.project.path, detached: process.platform !== "win32", windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+    child = spawnNativeFixture(executable, args, {
+      cwd: input.project.path,
       env: {
         SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: directory,
         HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: toolTemp, TMP: toolTemp, TMPDIR: toolTemp,

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -12,6 +12,7 @@ import { codexFixtureProvider, inspectCodexSavedTurn, observeCodexFixtureTurn,
   type CodexPatchTool, type CodexPreviousTurn, type CodexSteer, type CodexTurnObservation } from "./codex-turn";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { stageCliExecutable } from "./provider-cli-path";
+import { spawnNativeFixture } from "./spawn-native-fixture";
 
 type Process = ChildProcessByStdio<Writable, Readable, null>;
 const stillRunning = (child: Process) => child.exitCode === null && child.signalCode === null;
@@ -73,8 +74,8 @@ async function withCodexFixture<T>(
     }
     abort.throwIfAborted();
     assertProjectRoot(input.project);
-    child = spawn(executable, ["app-server", "--listen", "stdio://", "--disable", "remote_control"], {
-      cwd: input.project.path, detached: process.platform !== "win32", windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+    child = spawnNativeFixture(executable, ["app-server", "--listen", "stdio://", "--disable", "remote_control"], {
+      cwd: input.project.path,
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
         PATH: process.platform === "win32" ? directory : "/usr/bin:/bin", HOME: directory, CODEX_HOME: home, USERPROFILE: directory,
         APPDATA: directory, LOCALAPPDATA: directory, TEMP: toolTemp, TMP: toolTemp, TMPDIR: toolTemp,
