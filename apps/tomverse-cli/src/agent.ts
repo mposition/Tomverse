@@ -5,6 +5,7 @@ import { safeLine, type Output } from "./display.js";
 import { catalogProviderFor, reportedGenerationModel, requestTransmission } from "./transmission.js";
 import { resetActivePlanEvidence, settlePlanEvidence, startPlanEvidence, taskPlanInput, toolPlanOutcome, updateTaskPlan } from "./task-plan.js";
 import { JournalError, canonicalDigest, type GenerationRecord, type Journal, type PendingApproval } from "./session.js";
+import { confirmedApiQuota, quotaResetAt } from "./quota-refusal.js";
 import { createTools, planCommandCall, planPatchCall, type ToolContext } from "./tools.js";
 import type { RememberedRule } from "./approvals.js";
 import type { CommandPlan } from "./commands.js";
@@ -467,8 +468,11 @@ export class Runner {
                 }
                 // Compaction is model time too: it counts against the task's active time and runs only within what is left.
                 const compactStarted = Date.now();
-                await this.maybeCompact(false, timeAllowance - task.activeMs);
+                const compaction = await this.maybeCompact(false, timeAllowance - task.activeMs);
                 task.activeMs += Date.now() - compactStarted;
+                if (compaction === "failed" && confirmedApiQuota(journal.state.generations.at(-1))) {
+                    return this.finish("error", "A confirmed API credit limit stopped the task.");
+                }
                 if (task.activeMs >= timeAllowance) continue;
                 // Any request whose answer is not in the history (a compaction
                 // or a step that broke off, here or before a restart): never
@@ -637,7 +641,7 @@ export class Runner {
         const message = this.describe(error);
         const httpStatus = record?.httpStatus ?? 0;
         if (record && httpStatus >= 400 && status && status >= 400) {
-            record.error = { kind: "http", message, ...(apiCode(error) ? { code: apiCode(error)! } : {}) };
+            record.error = httpRefusal(error, message);
             record.closed = await this.resolvedAfterFailure(record);
             this.journal.commit();
             options.output.info(`The API refused the request: ${message}`);
@@ -903,6 +907,7 @@ export class Runner {
             journal.state.lastError = `compaction failed: ${this.describe(error)}`;
             journal.state.compactionFailedForTask = journal.state.tasks.length;
             const record = journal.state.generations.slice(attemptStart).at(-1);
+            if (record && (record.httpStatus ?? 0) >= 400) record.error = httpRefusal(error, this.describe(error));
             if (record && !(await this.resolvedAfterFailure(record))) {
                 // Its outcome and cost are unknown; the caller asks before any further request.
                 options.output.info(this.unknownReport(record));
@@ -942,3 +947,16 @@ const apiCode = (error: unknown): string | undefined => {
         return undefined;
     }
 };
+
+function httpRefusal(error: unknown, message: string): NonNullable<GenerationRecord["error"]> {
+    const code = apiCode(error);
+    let resetAt: string | undefined;
+    const body = (error as { responseBody?: unknown })?.responseBody;
+    if (typeof body === "string" && body.length <= 65_536) {
+        try {
+            const parsed = JSON.parse(body) as { tomverse?: { resetAt?: unknown } };
+            resetAt = quotaResetAt(parsed?.tomverse?.resetAt);
+        } catch { /* A refusal without a structured reset still records the error. */ }
+    }
+    return { kind: "http", message, ...(typeof code === "string" ? { code } : {}), ...(resetAt ? { resetAt } : {}) };
+}

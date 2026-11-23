@@ -263,6 +263,9 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .send { width: 36px; height: 36px; display: grid; place-items: center; color: #fff; background: var(--action); border-radius: 11px; }
 .stop { background: var(--raised); }
 .notice { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+.code-quota { display: grid; justify-items: start; gap: 12px; margin-block: 18px; font-size: 13px; }
+.code-quota p + p { margin-top: 4px; }
+.code-quota-details { display: flex; flex-wrap: wrap; column-gap: 14px; color: var(--muted); font-size: 12px; }
 .account-web-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .offline-notice { margin: 0; padding: 8px 16px; color: var(--muted); background: var(--raised); font-size: 12px; }
 .approval { height: 100dvh; display: flex; flex-direction: column; gap: 12px; padding: 20px; }

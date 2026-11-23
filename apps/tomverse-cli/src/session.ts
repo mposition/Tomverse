@@ -56,7 +56,7 @@ export type GenerationRecord = {
     catalogProvider?: string;
     appliedEffort?: import("./effort.js").Effort;
     transmission?: import("./transmission.js").RequestTransmission;
-    error?: { kind: string; code?: string; message: string };
+    error?: { kind: string; code?: string; message: string; resetAt?: string };
     receipt?: Receipt | null;
     lookup?: "found" | "not_found";
     lookupAt?: string;

@@ -112,7 +112,7 @@ export async function runCodexFixture(
     history?: { home: string; previous?: CodexPreviousTurn } },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady: (steer: CodexSteer) => void,
-): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown">> {
+): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown" | "blocked">> {
   const run = await withCodexFixture(fixture, {
     project: input.project, signal: input.signal, history: input.history && { home: input.history.home, existing: !!input.history.previous },
   }, (child, profile, signal) => observeCodexFixtureTurn(child, {
@@ -121,6 +121,7 @@ export async function runCodexFixture(
   }, publish, steeringReady));
   if (run.status !== "confirmed") return run.status;
   if (run.value.hasUnconfirmedCommand) return "unknown";
+  if (run.value.usageLimitExceeded) return "blocked";
   if (run.value.status === "interrupted") return "stopped";
   return run.value.status === "completed" ? "completed" : "failed";
 }

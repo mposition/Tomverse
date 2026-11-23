@@ -10,7 +10,7 @@ import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, CodeNativeRecoverySummary, Decision, Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
-import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalStatus, journalTransmission } from "./journal-view";
+import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
@@ -71,6 +71,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   const previousPlanPosition = previous?.entries.findIndex(({ role }) => role === "plan") ?? -1;
   let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
   let lock: string | undefined;
+  let quota: Task["quota"];
   try {
     lock = claimNativeHistory(command.history);
     const { runCodexFixture } = await import("./codex-fixture-run");
@@ -81,6 +82,8 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     }, (observation) => {
       task.status = control.cancelled ? "stopping" : "running";
       task.nativeSession = observation.session;
+      quota = observation.usageLimitExceeded ? { source: "codex", reason: "usageLimitExceeded",
+        threadId: observation.session.threadId, turnId: observation.session.turnId } : undefined;
       task.model = observation.session.model;
       task.entries = [...entries, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
       task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
@@ -126,6 +129,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
+    task.quota = task.status === "blocked" ? quota : undefined;
     task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
     task.canCheckRecovery = task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
@@ -461,6 +465,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
       task.plan = journalPlan(journal.state, command.connection.key);
       task.pendingFollowUp = journalPendingFollowUp(journal.state, command.connection.key);
+      if (task.status === "blocked" || task.status === "failed") {
+        task.status = journal.broken ? "unknown" : journalStatus(journal.state);
+        task.quota = task.status === "blocked" ? journalQuota(journal.state) : undefined;
+      }
       task.canCheckRecovery = task.status === "unknown" || undefined;
       task.canResume = (!journal.broken && canResumeJournal(journal.state)) || undefined;
       if (!journal.persisted) transient = { journal, scopeHome: command.scope.home };

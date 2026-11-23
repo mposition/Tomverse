@@ -24,7 +24,7 @@ import {
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalReferences, journalStatus, journalTransmission } from "./journal-view";
+import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput } from "./cli-fixture-input";
 import { nativeHistoryHome, nativeSessionDirectory, listNativeHistory, readNativeHistory, restoredNativeTask, saveNativeHistory } from "./native-history";
@@ -1001,6 +1001,7 @@ function loadHistory(id: string) {
     status, entries, plan: journalPlan(saved, key), model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: status === "unknown", savedLocally: true,
     execution: tomverseApiExecution,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
+    quota: journalQuota(saved),
     transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),
     canResume: record.storage === record.scope.home && canResumeJournal(saved),
     pendingFollowUp: journalPendingFollowUp(saved, key),

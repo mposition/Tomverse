@@ -7,6 +7,7 @@ import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, Im
 import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contract";
 import type { WorkspaceReference } from "../../tomverse-cli/src/runtime";
 import type { TaskPlan, TaskPlanEvidence } from "../../tomverse-cli/src/task-plan";
+import type { ApiQuotaReason } from "../../tomverse-cli/src/quota-refusal";
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
 import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
@@ -81,6 +82,9 @@ export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavaila
 export type CodeNativeRecoverySummary = { turn: "running" | "completed" | "stopped" | "failed" | "unconfirmed"; passed: number; failed: number; unconfirmed: number };
 export type RecoveryResult = { status: "checked"; notes: string[]; native?: CodeNativeRecoverySummary } | { status: "locked" | "unavailable" };
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
+export type CodeQuotaEvidence =
+  | { source: "tomverse_api"; reason: ApiQuotaReason; requestId: string; resetAt?: string }
+  | { source: "codex"; reason: "usageLimitExceeded"; threadId: string; turnId: string };
 export type CommandInspection = {
   command?: { file: string; args: string[]; cwd: string; envNames: string[]; timeoutMs: number; mode: "argv" | "shell" };
   stdout: string;
@@ -115,6 +119,7 @@ export type Task = {
   model?: string;
   execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution;
   nativeSession?: CodeNativeAssignment;
+  quota?: CodeQuotaEvidence;
   changes: Change[];
   checks: Verification[];
   transmission: Transmission[];

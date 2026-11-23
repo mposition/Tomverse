@@ -83,6 +83,27 @@ test("a compaction cut off by the network stops before any further paid request"
         }
     ));
 
+test("a confirmed credit refusal during compaction pauses before the next model step", () =>
+    withGateway(
+        (body) => {
+            if (/Summarize this session so far/.test(lastUserText(body))) {
+                return { fault: "http", status: 429, code: "key_credit_cap_reached" };
+            }
+            return toolResultsSinceUser(body).length < 3
+                ? { toolCalls: [{ name: "read_file", args: { path: "big.txt" } }] } : { text: "done" };
+        },
+        async (gateway) => {
+            const repo = makeRepo({ "big.txt": "가나다 const value = 1; ".repeat(200) });
+            const { runner, journal } = await makeRunner(gateway, repo, { prompter: null, model: "fake-small", contextWindow: 9_000 });
+            assert.equal(await runner.runTask("Read big.txt a few times"), "error");
+            const record = journal.state.generations.at(-1);
+            assert.equal(record?.purpose, "compact");
+            assert.equal(record.error?.code, "key_credit_cap_reached");
+            assert.equal(record.closed, true);
+            assert.equal(gateway.completions.length, journal.state.generations.length);
+        }
+    ));
+
 test("the key leaves the process environment as soon as it is read, so no helper process can inherit it", async () => {
     const env: NodeJS.ProcessEnv = { TOMVERSE_API_KEY: `tvk_abcdefgh_${"B".repeat(43)}`, PATH: "/bin" };
     assert.equal(await readKey(env), `tvk_abcdefgh_${"B".repeat(43)}`);

@@ -32,7 +32,8 @@ const threadResponse = z.object({
   thread: threadIdentity,
 });
 const turnResponse = z.object({ turn: z.object({ id, status: z.literal("inProgress") }) });
-const turnEnd = z.object({ threadId: id, turn: z.object({ id, status: z.enum(["completed", "interrupted", "failed"]) }) });
+const turnEnd = z.object({ threadId: id, turn: z.object({ id, status: z.enum(["completed", "interrupted", "failed"]),
+  error: z.object({ codexErrorInfo: z.unknown().optional() }).nullish() }) });
 const itemUpdate = binding.extend({ item: z.object({ id, type: z.string() }).passthrough() });
 const commandItem = z.object({
   command: z.string().min(1).max(4096), cwd: z.string(), source: z.enum(["agent", "unifiedExecStartup"]).optional(),
@@ -64,6 +65,7 @@ export type CodexTurnObservation = {
   threadEffort?: string;
   requestedEffort?: "low" | "high";
   hasUnconfirmedCommand?: true;
+  usageLimitExceeded?: true;
   rows: CodexPlanRow[];
   messages: Array<{ role: "user" | "assistant"; text: string }>;
   streamingAnswer?: string;
@@ -191,6 +193,7 @@ export async function observeCodexFixtureTurn(
   let currentModel = session.model;
   let status: CodexTurnObservation["status"] = "running";
   let hasUnconfirmedCommand: true | undefined;
+  let usageLimitExceeded = false;
   let rows: Row[] = [];
   const reads = new Map<string, StartedRead>();
   const messages: CodexTurnObservation["messages"] = [];
@@ -205,6 +208,7 @@ export async function observeCodexFixtureTurn(
   const assignment = () => ({ ...session, model: currentModel });
   const observation = (): CodexTurnObservation => ({
     status, session, threadEffort: thread.reasoningEffort ?? undefined, requestedEffort: input.effort, hasUnconfirmedCommand,
+    usageLimitExceeded: usageLimitExceeded && !hasUnconfirmedCommand ? true : undefined,
     messages: [...messages],
     streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? answerText(preview.text) : undefined,
     pendingFollowUp: pendingSteer?.accepted ? safeText(pendingSteer.text) : undefined,
@@ -374,6 +378,8 @@ export async function observeCodexFixtureTurn(
         const result = turnEnd.safeParse(frame.params);
         if (!result.success || result.data.threadId !== session.threadId || result.data.turn.id !== session.turnId) continue;
         status = result.data.turn.status;
+        usageLimitExceeded = status === "failed" && !input.signal.aborted && !pendingSteer &&
+          result.data.turn.error?.codexErrorInfo === "usageLimitExceeded";
         pendingSteer?.resolve(false);
         pendingSteer = undefined;
         for (const { evidence } of reads.values()) {

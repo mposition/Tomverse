@@ -1,7 +1,8 @@
-import { codeReferenceKind, codeReferencePath, MAX_CODE_REFERENCES, type Change, type CommandInspection, type Entry, type RunStatus,
+import { codeReferenceKind, codeReferencePath, MAX_CODE_REFERENCES, type Change, type CodeQuotaEvidence, type CommandInspection, type Entry, type RunStatus,
   type CodeTaskPlan, type Transmission, type Verification } from "../contract";
 import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { isEffort } from "../../../tomverse-cli/src/effort.js";
+import { confirmedApiQuota } from "../../../tomverse-cli/src/quota-refusal.js";
 import { reportedGenerationModel } from "../../../tomverse-cli/src/transmission.js";
 import { canComplete, taskPlanSchema } from "../../../tomverse-cli/src/task-plan.js";
 
@@ -84,11 +85,19 @@ export function journalStatus(state: SessionState): RunStatus {
     case "completed": return "completed";
     case "cancelled": return "stopped";
     case "unknown_outcome": return "unknown";
-    case "error": return "failed";
+    case "error": return journalQuota(state) ? "blocked" : "failed";
     case "idle":
     case "running": return "unknown";
     default: return "blocked";
   }
+}
+
+export function journalQuota(state: SessionState): CodeQuotaEvidence | undefined {
+  if (state.status !== "error" || state.pendingApprovals.length || state.pendingResendOf !== undefined ||
+      state.changes.some(({ state }) => state === "writing") || state.tools.some(hasUnconfirmedToolOutcome) ||
+      state.generations.some(({ closed }) => closed !== true)) return undefined;
+  const quota = confirmedApiQuota(state.generations.at(-1));
+  return quota && { source: "tomverse_api", ...quota };
 }
 
 export function canResumeJournal(state: SessionState): boolean {

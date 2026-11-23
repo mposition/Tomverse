@@ -25,7 +25,7 @@ import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
 import { EventEntry, EventLogExport } from "./EventLog";
-import { BlockedPanel } from "./BlockedPanel";
+import { BlockedPanel, CodeQuotaPanel } from "./BlockedPanel";
 import { TransmissionPanel } from "./TransmissionPanel";
 import { VerificationPanel } from "./VerificationPanel";
 import { TaskList } from "./TaskList";
@@ -89,7 +89,7 @@ function CodeReferenceLabel({ reference, copy }: { reference: NonNullable<Task["
   return <><Icon size={14} aria-hidden="true" /><span title={reference.path}>{path}</span></>;
 }
 
-function TaskConversation({ task, models, language }: { task: Task; models: Model[]; language: Language }) {
+function TaskConversation({ task, models, language, openSettings }: { task: Task; models: Model[]; language: Language; openSettings: () => void }) {
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
   return <>
@@ -113,6 +113,7 @@ function TaskConversation({ task, models, language }: { task: Task; models: Mode
         <small className="pending-follow-up" role="status">{copy.queuedFollowUp}</small>
       </li>}
     </ol>
+    {task.status === "blocked" && task.quota && <CodeQuotaPanel quota={task.quota} language={language} openSettings={openSettings} />}
     {(task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0) && <div className="evidence">
       {task.changes.length > 0 && <DiffPanel key={`changes-${task.id}`} changes={task.changes} language={language} />}
       <VerificationPanel key={`commands-${task.id}`} checks={task.checks} language={language} />
@@ -539,7 +540,7 @@ function Desktop() {
           nearBottom.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 48;
         }}>
           <div className="content">
-            {task ? <TaskConversation task={task} models={models} language={language} /> : <section className="welcome">
+            {task ? <TaskConversation task={task} models={models} language={language} openSettings={() => select("settings")} /> : <section className="welcome">
               <h2>{copy.build}</h2>
               <div className="project-picker"><button type="button" className="soft" title={snapshot?.root ?? undefined} disabled={busy}
                 onClick={(event) => void openCodeProject(event.currentTarget)}>

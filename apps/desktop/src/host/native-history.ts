@@ -28,12 +28,15 @@ const entry = z.union([z.object({ role: z.enum(["user", "assistant"]), text: z.s
 const checkpoint = z.object({
   provider: z.enum(["openai", "anthropic"]).default("openai"),
   version: z.literal(1), id: sessionId, root: z.string().max(4096), title: z.string().max(80), mode: z.enum(["ask", "plan"]),
-  status: z.enum(["completed", "stopped", "failed", "unknown"]), entries: z.array(entry).max(80),
+  status: z.enum(["completed", "stopped", "failed", "unknown", "blocked"]), entries: z.array(entry).max(80),
   plan: plan.optional(), nativeSession: assignment.optional(),
-}).refine(({ provider, nativeSession, plan, status }) => {
+  quota: z.object({ source: z.literal("codex"), reason: z.literal("usageLimitExceeded"), threadId: nativeId, turnId: nativeId }).optional(),
+}).refine(({ provider, nativeSession, plan, status, quota }) => {
   const matches = (item: z.infer<typeof assignment>) =>
     item.threadId === nativeSession?.threadId && item.model === nativeSession.model && (item.provider ?? "openai") === provider;
   if (nativeSession && (!matches(nativeSession) || (provider === "anthropic" && !z.uuid().safeParse(nativeSession.threadId).success))) return false;
+  if ((status === "blocked") !== !!quota || (quota && (provider !== "openai" || quota.threadId !== nativeSession?.threadId ||
+      quota.turnId !== nativeSession.turnId))) return false;
   return !plan || plan.items.every((row) =>
     (provider === "openai" ? !row.nativeStatus
       : !!row.nativeStatus && /^claude-[\w.:-]+$/.test(row.id) && (!row.complete || row.nativeStatus === "completed")) &&
@@ -78,6 +81,7 @@ export function saveNativeHistory(home: string, task: Task, mode: "ask" | "plan"
       ...(starting && !row.complete && !row.cancelled ? { completionUnverified: true } : {}),
     })) },
     nativeSession: task.nativeSession,
+    quota: starting ? undefined : task.quota,
   });
   writeFileAtomic(checkpointPath(directory), JSON.stringify(data));
 }
@@ -111,7 +115,7 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
   if (saved.status === "failed") entries.push(desktopCodeNotice("runtimeFailed"));
   return {
     id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan: saved.plan,
-    readOnly: true, savedLocally: true, execution: saved.provider === "anthropic" ? claudeFixtureExecution : codexFixtureExecution,
+    readOnly: true, savedLocally: true, execution: saved.provider === "anthropic" ? claudeFixtureExecution : codexFixtureExecution, quota: saved.quota,
     nativeSession: saved.nativeSession,
     model: saved.nativeSession?.model, canResume: saved.status === "stopped" && !!saved.nativeSession,
     canCheckRecovery: saved.status === "unknown" && !!saved.nativeSession,

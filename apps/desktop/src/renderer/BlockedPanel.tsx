@@ -2,11 +2,29 @@ import { useState } from "react";
 import type { Language } from "../../../../lib/language";
 import { desktopEvidenceCopy } from "../../../../locales/desktopEvidence";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
-import type { RecoveryResult, RunStatus, Task } from "../contract";
+import { desktopCodeQuotaCopy } from "../../../../locales/desktopCodeQuota";
+import type { CodeQuotaEvidence, RecoveryResult, RunStatus, Task } from "../contract";
 
 const guidance: Partial<Record<RunStatus, keyof typeof desktopEvidenceCopy.en>> = {
   blocked: "blockedGuide", failed: "failedGuide", unknown: "unknownGuide",
 };
+
+export function CodeQuotaPanel({ quota, language, openSettings }: { quota: CodeQuotaEvidence; language: Language; openSettings: () => void }) {
+  const copy = desktopCodeQuotaCopy[language];
+  const resetAt = quota.source === "tomverse_api" ? quota.resetAt : undefined;
+  const reset = resetAt && Number.isFinite(Date.parse(resetAt))
+    ? copy.reset.replace("{time}", new Date(resetAt).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" }))
+    : copy.resetUnknown;
+  return <section className="code-quota" aria-label={copy.paused}>
+    <div role="status">
+      <p><strong>{copy.paused}</strong></p>
+      <p>{copy[quota.reason]}</p>
+      <p className="code-quota-details"><span>{reset}</span><span>{copy.remainingUnknown}</span>
+        {quota.source === "codex" && <span>{copy.overageUnknown}</span>}</p>
+    </div>
+    <button className="soft" type="button" onClick={openSettings}>{copy.settings}</button>
+  </section>;
+}
 
 export function BlockedPanel({ task, language }: { task: Task; language: Language }) {
   const [checking, setChecking] = useState(false);
@@ -18,6 +36,7 @@ export function BlockedPanel({ task, language }: { task: Task; language: Languag
   const native = task.execution?.executionMode === "provider_cli" ? task.execution : undefined;
   const recovery = result?.status === "checked" ? result.native : undefined;
   const id = task.id;
+  if (task.status === "blocked" && task.quota) return null;
   if (id && task.status === "stopped" && task.canResume) {
     const resume = async () => {
       setResumeFailed(false);
