@@ -426,6 +426,7 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
     const result = cliTask
       ? await import("./structured-cli-fixture-run").then(({ runStructuredCliFixture }) => runStructuredCliFixture(command.fixture, {
         ...input, retainedProfile: profile, previous: prior, beforeStart, clientVersion: command.clientVersion,
+        deepSeekStartupParent: projectLocks && dirname(projectLocks),
         protectedRoots: protectedRoots(command.protectedRoot), connectionKey: command.connectionKey, provider: command.provider,
         beforeFollowUp: () => {
           if (patches) verifiedContinuationEdits(patches.journal);

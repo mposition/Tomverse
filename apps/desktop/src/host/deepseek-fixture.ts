@@ -1,5 +1,5 @@
-import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { isAbsolute, join, parse } from "node:path";
 import { same } from "../../../tomverse-cli/src/workspace.js";
 import type { CliFixtureInput } from "./cli-fixture-input";
 import { stageDeepSeekRelease } from "./cli-protocol";
@@ -10,6 +10,20 @@ const disabledPlugins = [
   "tool-subagent-fork", "tool-workflow", "tool-goal", "tool-web", "tool-executor-ptc", "deepseek-account", "llm-pi-ai",
   "mcp-resources",
 ];
+
+export async function deepSeekStartupDirectory(project: string, parent?: string) {
+  if (process.platform !== "win32") return;
+  const systemRoot = process.env.SystemRoot;
+  if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("The Windows system drive is unavailable.");
+  const systemDrive = parse(systemRoot).root;
+  if (same(parse(project).root, systemDrive)) return;
+  // The pinned Windows CLI locates a bundled native module using its startup drive.
+  const base = parent && isAbsolute(parent) ? await realpath(parent) : undefined;
+  if (!base || !same(parse(base).root, systemDrive) || !(await lstat(base)).isDirectory()) {
+    throw new Error("DeepSeek Harness requires a startup directory on the Windows system drive.");
+  }
+  return mkdtemp(join(base, "tomverse-deepseek-start-"));
+}
 
 export async function deepSeekLaunch(fixture: CliFixtureInput, staging: string, profile: string, resume: boolean, signal: AbortSignal) {
   const path = join(profile, "cordis.patch.yml");

@@ -12,6 +12,7 @@ import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/t
 import { antigravityModel, antigravityPatchFunction, antigravityReadFunction, antigravityTaskListFunction } from "../src/host/antigravity-fixture";
 import { grokPatchFunction, grokReadFunction } from "../src/host/grok-fixture";
 import { deepSeekPatchFunction, deepSeekReadFunction, vibePatchFunction, vibeReadFunction } from "../src/host/native-mcp-server";
+import { sendDeepSeekResponse } from "./deepseek-response-fixture";
 import { decideNativePatch, launchNativeFixture, removeNativeFixtureDirectory } from "./launch-native-fixture";
 
 const vendors = [
@@ -85,22 +86,6 @@ function sendVibeResponse(response: ServerResponse, model: string, index: number
     usage: { prompt_tokens: 21, completion_tokens: 4, total_tokens: 25 } }) + "\n\n");
   response.end("data: [DONE]\n\n");
 }
-function sendDeepSeekResponse(response: ServerResponse, model: string, index: number, tool?: Tool) {
-  const send = (type: string, fields: object = {}) =>
-    response.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...fields }) + "\n\n");
-  response.writeHead(200, { "content-type": "text/event-stream" });
-  send("message_start", { message: { id: "msg_" + index, type: "message", role: "assistant", content: [], model,
-    stop_reason: null, stop_sequence: null, usage: { input_tokens: 14, output_tokens: 0 } } });
-  send("content_block_start", { index: 0, content_block: tool
-    ? { type: "tool_use", id: "toolu_" + index, name: tool.name, input: {} } : { type: "text", text: "" } });
-  send("content_block_delta", { index: 0, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.args) }
-    : { type: "text_delta", text: "The workspace task finished." } });
-  send("content_block_stop", { index: 0 });
-  send("message_delta", { delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } });
-  send("message_stop");
-  response.end();
-}
-
 for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop approval and restores the verified task`, {
   timeout: 5 * taskWait + 20_000, skip: vendor.archive ? false : `Requires the pinned ${vendor.name} release`,
 }, async () => {
@@ -338,6 +323,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     await send.click();
     await awaitTask("completed");
     assert.equal((await task())?.nativeSession?.provider, vendor.provider);
+    assert.equal((await task())?.root, project);
     await assert.rejects(readFile(join(project, "ask-denied.txt")), { code: "ENOENT" });
     if (antigravity) {
       phase = "plan";

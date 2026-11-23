@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,7 +9,7 @@ import { cliFixtureInput, qwenFixtureInput, qwenSubscriptionBaseUrl, qwenSubscri
   type CliFixtureInput, type QwenFixtureInput } from "./cli-fixture-input";
 import { isolatedCliEnvironment, stageQwenRelease, unpackCliArchive, vibeProbeSettings } from "./cli-protocol";
 import { antigravityLaunch } from "./antigravity-fixture";
-import { deepSeekLaunch } from "./deepseek-fixture";
+import { deepSeekLaunch, deepSeekStartupDirectory } from "./deepseek-fixture";
 import { grokLaunch } from "./grok-fixture";
 import { miniMaxLaunch } from "./minimax-fixture";
 import { assertProjectRoot } from "./project-root";
@@ -49,6 +49,7 @@ function assertDisposableProject(temp: string, project: string, configurationDir
 export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   input: Omit<Parameters<typeof observeAcpTurn>[1], "origin" | "version" | "model" | "provider" | "qwenSubscription"> & {
     provider: Parameters<typeof observeAcpTurn>[1]["provider"] | "zhipu";
+    deepSeekStartupParent?: string;
     retainedProfile?: string; beforeStart?: (signal: AbortSignal) => Promise<void>;
   },
   publish: Parameters<typeof observeAcpTurn>[2],
@@ -81,6 +82,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   const directory = await mkdtemp(join(runtimeTemp, "tomverse-acp-release-"));
   const retainedProfile = qwenSubscription ? undefined : input.retainedProfile;
   const profile = retainedProfile ?? join(directory, "profile");
+  let startupDirectory: string | undefined;
   let child: ReturnType<typeof spawnNativeFixture> | undefined;
   let closed: Promise<number | null> | undefined;
   let force: Promise<unknown> | undefined;
@@ -109,13 +111,16 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
       kimi ? await kimiLaunch(fixture, directory, profile, agent, signal) :
         await qwenLaunch(fixture, directory, profile, temp, agent, signal));
     await input.beforeStart?.(signal);
+    startupDirectory = deepSeek ? await deepSeekStartupDirectory(input.project.path, input.deepSeekStartupParent) : undefined;
     signal.throwIfAborted();
     assertProjectRoot(input.project);
     assertDisposableProject(temp, input.project.path, configurationDirectory);
     const launch = (proxy?: string) => {
       const override = proxy ? { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, ZCODE_HTTP_PROXY: proxy,
         ZCODE_NO_PROXY: "127.0.0.1", ZCODE_HTTP_TIMEOUT: "4500" } : {};
-      const launched = spawnNativeFixture(executable, args, { cwd: input.project.path, env: { ...environment, ...env, ...override } });
+      const launched = spawnNativeFixture(executable, args, {
+        cwd: startupDirectory ?? input.project.path, env: { ...environment, ...env, ...override },
+      });
       child = launched;
       closed = new Promise((resolve) => launched.once("close", resolve));
       launched.on("error", () => undefined);
@@ -124,7 +129,8 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
       return launched;
     };
     const turn = { ...input,
-      protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, configurationDirectory)],
+      protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, configurationDirectory),
+        ...(startupDirectory ? [startupDirectory] : [])],
       model: fixture.model, origin: fixture.origin, version: fixture.version, signal };
     const outcome = input.provider === "zhipu" ? await observeZCodeTurn(launch, { ...turn, codingPlanRevision: zCodeRuntime?.codingPlanRevision }, publish) :
       await observeAcpTurn(launch(), { ...turn, provider: input.provider, qwenSubscription }, publish, registerFollowUp);
@@ -152,6 +158,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
     await forceClose();
     if (!closed || await Promise.race([closed.then(() => true), delay(5_000, false, { ref: false })])) {
       await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
+      if (startupDirectory) await rmdir(startupDirectory).catch(() => undefined);
     } else {
       child?.stdin.destroy();
       child?.stdout.destroy();

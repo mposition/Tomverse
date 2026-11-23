@@ -8,6 +8,7 @@ import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { zCodePlanFixtureModel } from "../src/host/cli-fixture-input";
+import { sendDeepSeekResponse } from "./deepseek-response-fixture";
 import { launchNativeFixture, removeNativeFixtureDirectory } from "./launch-native-fixture";
 
 const cases = [
@@ -59,6 +60,17 @@ const cases = [
     ],
   },
   {
+    key: "deepseek", name: "DeepSeek Harness", version: "0.2.2-rc.2", executable: process.env.TOMVERSE_DESKTOP_DEEPSEEK_TASK_ARCHIVE,
+    faults: [
+      { title: "Leave the empty DeepSeek turn unconfirmed", http: 200, text: "", expected: "unknown" },
+      { title: "Report a DeepSeek payment error without quota evidence", http: 402, code: "insufficient_quota",
+        message: "Insufficient Balance", expected: "failed" },
+      { title: "Report a DeepSeek permission error", http: 403, code: "permission_error",
+        message: "The provider refused the request.", expected: "failed" },
+      { title: "Complete with a DeepSeek answer", http: 200, text: "DeepSeek returned an answer.", expected: "completed" },
+    ],
+  },
+  {
     key: "zcode", name: "ZCode Coding Plan", version: "0.17.1", executable: process.env.TOMVERSE_DESKTOP_ZCODE_TASK_DIR,
     faults: [
       { title: "Report a ZCode request rate limit", http: 429, code: "1302",
@@ -101,6 +113,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
   const project = join(temp, "project"), profile = join(temp, miniMax ? "p" : "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "An unexpected fallback ran." }) });
   const codingPlan = vendor.key === "zcode";
+  const deepSeek = vendor.key === "deepseek";
   const model = codingPlan ? zCodePlanFixtureModel : "quota-desktop-fixture";
   const requiresSignedPlanTransport = linux && codingPlan;
   let fault: (typeof cases)[number]["faults"][number] | undefined;
@@ -108,7 +121,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
   let modelRequests = 0;
   let app: ElectronApplication | undefined;
   const endpoint = createServer(async (request, response) => {
-    const route = codingPlan ? "/v1/messages" : "/v1/chat/completions";
+    const route = codingPlan || deepSeek ? "/v1/messages" : "/v1/chat/completions";
     if (request.method !== "POST" || request.url !== route || !fault) {
       response.writeHead(403).end();
       return;
@@ -118,6 +131,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
     await once(request, "end");
     modelRequests++;
     if (current.http === 200) {
+      if (deepSeek) return sendDeepSeekResponse(response, model, modelRequests, current.text);
       if (!retryBeforeSuccess) return sendCompletion(response, model, current.text);
       retryBeforeSuccess = false;
       return response.writeHead(429, { "content-type": "application/json", "retry-after": "0" }).end(JSON.stringify({
@@ -182,6 +196,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
         return [task?.title, task?.status];
       }, { timeout: taskWait }).toEqual([scenario.title, expected]);
       const { task } = await snapshot();
+      assert.equal(task?.root, project);
       if (requiresSignedPlanTransport) {
         assert.equal(modelRequests, before);
         assert.equal(task?.nativeSession?.provider, "zhipu");
