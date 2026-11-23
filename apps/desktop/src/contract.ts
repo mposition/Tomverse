@@ -128,6 +128,7 @@ export type Task = {
   transmission: Transmission[];
   canCheckRecovery?: boolean;
   canResume?: boolean;
+  canResumeAfterQuota?: boolean;
   pendingFollowUp?: string;
   unreadable?: true;
   savedLocally?: boolean;

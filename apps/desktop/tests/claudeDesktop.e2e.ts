@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,13 +12,90 @@ import { _electron as electron, expect, type ElectronApplication } from "@playwr
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { inspectClaudeTranscript } from "../src/host/claude-transcript";
 import { codeHistoryScope } from "../src/host/history-scope";
-import { nativeHistoryHome, nativeSessionDirectory, readNativeHistory } from "../src/host/native-history";
+import { nativeHistoryHome, nativeSessionDirectory, readNativeHistory, saveNativeHistory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
-import { claudeReadScenario } from "./claude-message-fixture";
+import { claudeReadScenario, writeClaudeResponse } from "./claude-message-fixture";
 
 const executablePath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CLAUDE_TASK_BINARY;
+
+test("A recorded Claude quota pause can resume the same saved native session", {
+  timeout: 60_000,
+  skip: binary ? false : "Requires the pinned Claude Code executable and a development fixture",
+}, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-claude-quota-resume-")));
+  const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
+  const vendor = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
+  const model = "claude-haiku-4-5-20251001";
+  const title = "Check the saved Claude task";
+  const followUp = "Resume the same Claude task after the usage limit clears.";
+  const requests: string[] = [];
+  const endpoint = createServer(async (request, response) => {
+    if (request.method !== "POST" || !request.url?.startsWith("/v1/messages")) {
+      response.writeHead(404).end();
+      return;
+    }
+    const body: Buffer[] = [];
+    for await (const chunk of request) body.push(chunk);
+    requests.push(Buffer.concat(body).toString("utf8"));
+    writeClaudeResponse(response, model, requests.length, { text: requests.length === 1 ? "Initial Claude answer." : "The same Claude task is complete." });
+  });
+  const launch = () => electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+  let app: ElectronApplication | undefined;
+  try {
+    await Promise.all([mkdir(root), mkdir(profile), vendor.start()]);
+    await writeFile(join(profile, "language.txt"), "en");
+    endpoint.listen(0, "127.0.0.1");
+    await once(endpoint, "listening");
+    const address = endpoint.address();
+    assert.ok(address && typeof address !== "string");
+    const claude = { executable: binary!, version: "2.1.278", model, origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true as const };
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: vendor.base, key: TEST_KEY, claude }));
+    app = await launch();
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await page.evaluate(async ({ model, prompt }) => {
+      await window.desktop.setCodeExecutionPreference("provider_cli");
+      await window.desktop.start({ model, mode: "ask", effort: "default", executionMode: "provider_cli", prompt, saveHistory: true });
+    }, { model, prompt: title });
+    await expect.poll(() => page.evaluate(() => window.desktop.state().then(({ task }) => task?.status)), { timeout: 25_000 }).toBe("completed");
+    const initial = await page.evaluate(() => window.desktop.state().then(({ task }) => task));
+    assert.ok(initial?.id && initial.nativeSession);
+    await app.close();
+    app = undefined;
+    // The vendor account refusal is seeded. The session and the resumed turn use the pinned CLI.
+    const scope = codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: vendor.base, key: TEST_KEY });
+    const home = nativeHistoryHome(scope.home, claude, "anthropic");
+    saveNativeHistory(home, { ...initial, status: "blocked", quota: { source: "claude_code", reason: "credits_required",
+      eventId: randomUUID(), threadId: initial.nativeSession.threadId, turnId: initial.nativeSession.turnId } }, "ask");
+
+    app = await launch();
+    const restored = await app.firstWindow();
+    await restored.getByRole("button", { name: "Open local folder" }).click();
+    await restored.getByRole("button", { name: title, exact: true }).click();
+    await expect(restored.getByRole("region", { name: "Code paused at a usage limit" })).toBeVisible();
+    assert.equal(requests.length, 1);
+    await restored.getByRole("textbox", { name: "Code request" }).fill(followUp);
+    await restored.getByRole("button", { name: "Send follow-up instruction" }).click();
+    await expect(restored.getByText("The same Claude task is complete.", { exact: true })).toBeVisible({ timeout: 25_000 });
+    await expect.poll(() => restored.evaluate(() => window.desktop.state().then(({ task }) => task?.status))).toBe("completed");
+    const final = readNativeHistory(home, initial.id, root, "anthropic");
+    assert.equal(final?.id, initial.id);
+    assert.equal(final?.nativeSession?.threadId, initial.nativeSession.threadId);
+    assert.notEqual(final?.nativeSession?.turnId, initial.nativeSession.turnId);
+    assert.equal(final?.entries.filter((entry) => entry.role === "user" && entry.text === followUp).length, 1);
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1]?.includes(title) && requests[1]?.includes(followUp));
+    assert.equal(vendor.completions.length, 0);
+  } finally {
+    await app?.close();
+    endpoint.closeAllConnections();
+    if (endpoint.listening) await new Promise<void>((done) => endpoint.close(() => done()));
+    await vendor.stop();
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
 
 test("Desktop resumes saved Claude Code work and inspects uncertain reads without repeating it", {
   timeout: 135_000,

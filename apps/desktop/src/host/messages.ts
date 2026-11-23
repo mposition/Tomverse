@@ -10,7 +10,8 @@ export type Connection = { endpoint: string; key: string };
 export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot; scope: HistoryScope };
 type RecordedItem = RecordedSession & { recordId: string };
 type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string;
-  history?: { id: string; directory: string; previous?: Task } };
+  history?: { id: string; directory: string; previous?: Task };
+  afterQuota?: { requestId: string; connection: Connection } };
 export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
   | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
@@ -19,7 +20,9 @@ export type WorkerCommand =
   | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string; mode: "ask" | "plan" | "agent"; protectedRoot: string; connectionKey: string;
     apiSource?: CodeCliContinuation & { scope: HistoryScope; connection: Connection } })
   | (NativeFixtureTask & { type: "start-claude-fixture"; mode: "ask" | "plan" })
-  | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task })
+  | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task;
+    afterQuota?: { requestId: string; refusedRequestId: string; text: string;
+      continuation?: { segmentId: string; maximumKeyCreditCap: number } } })
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "follow-up"; runId: string; requestId: string; text: string }
   | { type: "stop"; runId: string }

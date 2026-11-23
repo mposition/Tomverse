@@ -147,11 +147,19 @@ export function listNativeHistory(home: string, root: string, provider: Provider
   } catch { return []; }
 }
 
+export function canResumeNativeQuota(task: Task) {
+  return task.status === "blocked" && task.savedLocally === true && !!task.nativeSession && !!task.quota &&
+    task.quota.source !== "tomverse_api" && task.quota.threadId === task.nativeSession.threadId &&
+    task.quota.turnId === task.nativeSession.turnId && !task.pendingFollowUp &&
+    !task.plan?.items.some((row) => row.evidence.some(({ state }) => state === "running" || state === "unconfirmed")) &&
+    task.changes.every(({ current }) => current === "applied");
+}
+
 export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
   const entries: Task["entries"] = [...saved.entries];
   if (saved.status === "unknown") entries.push(desktopCodeNotice("runUnknown"));
   if (saved.status === "failed") entries.push(desktopCodeNotice("runtimeFailed"));
-  return {
+  const task: Task = {
     id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan: saved.plan,
     readOnly: saved.mode !== "agent", savedLocally: true, execution: saved.provider === "anthropic" ? claudeFixtureExecution : codexFixtureExecution, quota: saved.quota,
     nativeSession: saved.nativeSession,
@@ -160,4 +168,6 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     canCheckRecovery: saved.status === "unknown" && !!saved.nativeSession,
     changes: saved.changes ?? [], checks: [], transmission: [],
   };
+  task.canResumeAfterQuota = canResumeNativeQuota(task);
+  return task;
 }

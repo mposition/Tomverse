@@ -95,6 +95,32 @@ test("Code persists verified API credit limits and does not misclassify ambiguou
     await reopened.getByRole("button", { name: cases[0].prompt }).click();
     await expect(reopened.getByRole("region", { name: "Code paused at a usage limit" })).toBeVisible();
     assert.equal(gateway.completions.length, cases.length);
+    const reopenedState = () => reopened.evaluate(() => window.desktop.state());
+    const paused = (await reopenedState()).task;
+    assert.ok(paused?.id && paused.canResumeAfterQuota);
+    const prompt = "Continue here after the account limit resets.";
+    const composer = reopened.getByRole("textbox", { name: "Code request" });
+    const send = reopened.getByRole("button", { name: "Send follow-up instruction" });
+    await composer.fill(prompt);
+    gateway.revoked = true;
+    await send.click();
+    await expect(reopened.getByRole("alert")).toBeVisible();
+    await expect(composer).toHaveValue(prompt);
+    assert.equal((await reopenedState()).task?.status, "blocked");
+    assert.equal(gateway.completions.length, cases.length);
+
+    gateway.revoked = false;
+    gateway.options.script = (body) => {
+      assert.equal(body.model, "fake-coder");
+      assert.deepEqual(body.messages.filter(({ role }: { role: string }) => role === "user").map(({ content }: { content: string }) => content),
+        [cases[0].prompt, prompt]);
+      return { text: "The original API task is complete." };
+    };
+    await send.click();
+    await expect(reopened.getByText("The original API task is complete.", { exact: true })).toBeVisible();
+    await expect.poll(async () => (await reopenedState()).task?.status).toBe("completed");
+    assert.equal((await reopenedState()).task?.id, paused.id);
+    assert.equal(gateway.completions.length, cases.length + 1);
   } catch (error) {
     const artifact = process.env.TOMVERSE_CODE_QUOTA_QA;
     const page = app?.windows()[0];
@@ -301,6 +327,31 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
     const reopenedPause = await reopened.evaluate(() => window.desktop.state().then(({ task }) => task));
     assert.equal(reopenedPause?.id, bothBlocked.id);
     assert.deepEqual(reopenedPause?.quota, bothBlocked.quota);
+    assert.equal(gateway.completions.length, 3);
+    assert.equal(nativeRequests, 5);
+    const resumePrompt = "Continue the work from its existing capped API segment.";
+    const composer = reopened.getByRole("textbox", { name: "Code request" });
+    const send = reopened.getByRole("button", { name: "Send follow-up instruction" });
+    await composer.fill(resumePrompt);
+    gateway.options.cappedContinuation = { creditCap: 51 };
+    await send.click();
+    await expect(reopened.getByRole("alert")).toBeVisible();
+    await expect(composer).toHaveValue(resumePrompt);
+    assert.equal(gateway.completions.length, 3);
+    assert.equal(nativeRequests, 5);
+    gateway.options.cappedContinuation = { creditCap: 45 };
+    gateway.options.script = (body) => {
+      assert.equal(body.model, "fake-coder");
+      assert.equal(body.tomverse_max_key_credit_cap, 50);
+      assert.match(JSON.stringify(body.messages), new RegExp(resumePrompt));
+      return { text: "The capped API segment completed the task." };
+    };
+    await send.click();
+    await expect(reopened.getByText("The capped API segment completed the task.", { exact: true })).toBeVisible();
+    await expect.poll(() => reopened.evaluate(() => window.desktop.state().then(({ task }) => task?.status))).toBe("completed");
+    const resumed = await reopened.evaluate(() => window.desktop.state().then(({ task }) => task));
+    assert.equal(resumed?.id, bothBlocked.id);
+    assert.equal(resumed?.continuation?.segmentId, bothBlocked.continuation?.segmentId);
     const oldTask = reopened.getByRole("button", { name: new RegExp(objective) });
     await expect(oldTask).toHaveCount(1);
     await oldTask.click();
@@ -310,7 +361,7 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
     assert.deepEqual(restored?.plan, completed.plan);
     assert.ok(!restored?.canResume);
     await expect(reopened.getByText(answer, { exact: true })).toBeVisible();
-    assert.equal(gateway.completions.length, 3);
+    assert.equal(gateway.completions.length, 4);
     assert.equal(nativeRequests, 5);
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
@@ -360,14 +411,19 @@ test("A confirmed Codex limit continues the saved read-only task on the capped C
 test("Code pauses on the official Codex usage-limit terminal event and leaves generic 429 failed", {
   timeout: 85_000, skip: codex ? false : "Requires the pinned Codex executable",
 }, async () => {
-  const temp = await mkdtemp(join(tmpdir(), "tomverse-code-native-quota-"));
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-code-native-quota-")));
   const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
   const vendor = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse generation" }) });
   let requests = 0;
+  const model = "gpt-5";
   const endpoint = createServer(async (request, response) => {
     for await (const chunk of request) void chunk;
     if (request.method !== "POST" || request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
     const count = ++requests;
+    if (count === 3) {
+      writeCodexResponse(response, model, count, codexFixtureAnswer(count, "The saved Codex task is complete."));
+      return;
+    }
     const code = count === 1 ? "usage_limit_reached" : "rate_limit_exceeded";
     response.writeHead(429, { "content-type": "application/json", "x-request-id": "req_fixture_limit" });
     response.end(JSON.stringify({ error: { type: code, code, message: "Synthetic limit", resets_at: 1_800_000_000 } }));
@@ -380,9 +436,9 @@ test("Code pauses on the official Codex usage-limit terminal event and leaves ge
     await once(endpoint, "listening");
     const address = endpoint.address();
     assert.ok(address && typeof address !== "string");
-    const model = "gpt-5";
+    const fixture = { executable: codex!, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true as const };
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: vendor.base, key: TEST_KEY,
-      codex: { executable: codex, version: "0.171.0-alpha.13", model, origin: `http://127.0.0.1:${address.port}`, allowSavedHistory: true } }));
+      codex: fixture }));
     app = await launch(descriptor);
     const page = await app.firstWindow();
     const state = () => page.evaluate(() => window.desktop.state());
@@ -398,6 +454,7 @@ test("Code pauses on the official Codex usage-limit terminal event and leaves ge
     await expect(pause.getByText("Reset time unavailable")).toBeVisible();
     const codexTask = (await state()).task;
     assert.equal(codexTask?.quota?.source, "codex");
+    assert.ok(codexTask.id);
     assert.equal(codexTask.quota.turnId, codexTask.nativeSession?.turnId);
     assert.equal(requests, 1);
     await request("Handle the Codex transient rate error");
@@ -407,6 +464,29 @@ test("Code pauses on the official Codex usage-limit terminal event and leaves ge
     await page.getByRole("button", { name: "Wait for the confirmed Codex quota" }).click();
     await expect(pause).toBeVisible();
     assert.equal(requests, 2);
+    const followUp = "Resume the original saved Codex task.";
+    const composer = page.getByRole("textbox", { name: "Code request" });
+    const send = page.getByRole("button", { name: "Send follow-up instruction" });
+    await composer.fill(followUp);
+    const history = codeHistoryScope(profile, null, bindProjectRoot(root), { endpoint: vendor.base, key: TEST_KEY });
+    const folder = nativeSessionDirectory(nativeHistoryHome(history.home, fixture, "openai"), codexTask.id);
+    const checkpoint = join(folder, "session.json");
+    const saved = await readFile(checkpoint);
+    const lock = join(folder, "lock");
+    claimLock(lock, codexTask.id);
+    try {
+      await send.click();
+      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(composer).toHaveValue(followUp);
+      assert.deepEqual(await readFile(checkpoint), saved);
+      assert.equal(requests, 2);
+    } finally { await unlink(lock); }
+    await send.click();
+    await expect(page.getByText("The saved Codex task is complete.", { exact: true })).toBeVisible({ timeout: 25_000 });
+    const resumed = (await state()).task;
+    assert.equal(resumed?.id, codexTask.id);
+    assert.equal(resumed?.nativeSession?.threadId, codexTask.nativeSession?.threadId);
+    assert.equal(requests, 3);
     assert.equal(vendor.completions.length, 0);
   } finally {
     await app?.close();

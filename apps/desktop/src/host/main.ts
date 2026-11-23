@@ -24,7 +24,7 @@ import {
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus, journalTransmission } from "./journal-view";
+import { canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput } from "./cli-fixture-input";
 import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
@@ -696,6 +696,11 @@ function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type:
     runId = null;
     state.busy = false;
     pendingNativeHistory = undefined;
+    if (command.afterQuota && pendingFollowUp?.requestId === command.afterQuota.requestId) {
+      pendingFollowUp.resolve(false);
+      pendingFollowUp = null;
+      activeCliContinuation = undefined;
+    }
     task.status = "unknown";
     task.nativeSession = undefined;
     task.entries = [...task.entries, desktopCodeNotice("runUnknown")];
@@ -1160,10 +1165,10 @@ function loadHistory(id: string) {
   broadcast();
 }
 
-function readTaskHistory(id: string): Task | null {
+function readTaskHistory(id: string, apiOnly = false): Task | null {
   if (!projectRoot) return null;
   try { assertProjectRoot(projectRoot); } catch { return null; }
-  if (DESKTOP_FIXTURE_ALLOWED) {
+  if (DESKTOP_FIXTURE_ALLOWED && !apiOnly) {
     const native = nativeHistoryRecord(id);
     if (native) {
       return restoredNativeTask(native.saved);
@@ -1196,13 +1201,16 @@ function readTaskHistory(id: string): Task | null {
     quota: journalQuota(saved),
     transmission, readOnly: saved.readOnly, references: journalReferences(saved, key),
     canResume: record.storage === record.scope.home && canResumeJournal(saved),
+    canResumeAfterQuota: record.storage === record.scope.home && canResumeQuotaJournal(saved),
     pendingFollowUp: journalPendingFollowUp(saved, key),
   };
+  if (apiOnly) return task;
   if (DESKTOP_FIXTURE_ALLOWED && saved.codeContinuation) {
     const source = continuationSource(id, record.scope)?.saved;
     if (source && matchesNativeContinuation(source, saved)) {
       return continuationView(restoredNativeTask(source), task);
     }
+    task.canResumeAfterQuota = false;
   } else if (DESKTOP_FIXTURE_ALLOWED && task.quota?.source === "tomverse_api" && codexRunFixture?.allowSavedHistory &&
       record.storage === record.scope.home) {
     const cli = readNativeCheckpoint(apiCliDirectory(record.storage, id), id, record.scope.root, "openai");
@@ -1212,6 +1220,96 @@ function readTaskHistory(id: string): Task | null {
     }
   }
   return task;
+}
+
+function resumeQuotaTask(id: string, text: string) {
+  const task = state.task;
+  const connection = codeConnection();
+  if (!task?.canResumeAfterQuota || task.id !== id || task.status !== "blocked" || !connection || !worker ||
+      state.busy || pendingMutation || pendingFollowUp || confirmingMutation || recoveryCheckPending() || signingOut ||
+      invalidatingSession || linkAttempt || suspended || closing || state.update.stage === "installing" || choosing ||
+      hasCredential(text, connection.key)) return false;
+  if (DESKTOP_FIXTURE_ALLOWED && task.execution?.executionMode === "provider_cli") {
+    return resumeNativeQuotaTask(task, text, connection);
+  }
+  const record = historyRecord(id);
+  const saved = readTaskHistory(id, true);
+  const quota = saved?.quota;
+  if (!record || record.storage !== record.scope.home || !saved?.canResumeAfterQuota ||
+      task.execution?.executionMode !== "tomverse_api" || task.quota?.source !== "tomverse_api" ||
+      quota?.source !== "tomverse_api" || quota.requestId !== task.quota.requestId) return false;
+  const continuation = task.continuation;
+  const source = continuation ? continuationSource(id, record.scope)?.saved : undefined;
+  if (continuation && (!source?.continuation || source.continuation.segmentId !== continuation.segmentId ||
+      source.continuation.model !== continuation.model || source.continuation.maximumKeyCreditCap !== continuation.maximumKeyCreditCap)) return false;
+  assertProjectRoot(record.project);
+  return new Promise<boolean>((resolve) => {
+    const requestId = randomUUID();
+    runId = randomUUID();
+    pendingFollowUp = { requestId, resolve };
+    activeContinuation = source && restoredNativeTask(source);
+    state.busy = true;
+    state.task = { ...task, status: "starting", canResumeAfterQuota: false };
+    try {
+      send({ ...record, type: "resume", runId, protectedRoot: app.getPath("userData"), connection,
+        previous: saved, afterQuota: { requestId, refusedRequestId: quota.requestId, text,
+          ...(continuation ? { continuation: { segmentId: continuation.segmentId, maximumKeyCreditCap: continuation.maximumKeyCreditCap } } : {}) } });
+    } catch {
+      runId = null;
+      pendingFollowUp = null;
+      activeContinuation = undefined;
+      state.busy = false;
+      state.task = task;
+      resolve(false);
+    }
+    broadcast();
+  });
+}
+
+function resumeNativeQuotaTask(task: Task, text: string, connection: Connection) {
+  const { id, nativeSession } = task;
+  const fixtureInput = cliRunFixture;
+  const scope = currentHistoryScope();
+  const project = projectRoot;
+  if (!id || !nativeSession || !fixtureInput?.allowSavedHistory || connection !== fixture || !scope || !project) return false;
+  const standalone = task.cliContinuation ? null : nativeHistoryRecord(id);
+  const apiRecord = task.cliContinuation ? historyRecord(id) : null;
+  const api = apiRecord?.storage === scope.home ? readTaskHistory(id, true) : null;
+  const directory = standalone ? nativeSessionDirectory(standalone.storage, id) : api && apiCliDirectory(scope.home, id);
+  if (!directory) return false;
+  const saved = standalone?.saved ?? readNativeCheckpoint(directory, id, scope.root, "openai");
+  if (!saved?.nativeSession || saved.provider !== nativeFixtureExecution.provider || saved.nativeSession.model !== fixtureInput.model ||
+      saved.nativeSession.threadId !== nativeSession.threadId || saved.nativeSession.turnId !== nativeSession.turnId ||
+      (saved.mode === "agent" && !codexRunFixture?.allowFileEdits)) return false;
+  const previous = restoredNativeTask(saved);
+  if (!previous.canResumeAfterQuota) return false;
+  const source = saved.apiSource;
+  if (source && (!api || api.quota?.source !== "tomverse_api" || api.quota.requestId !== source.requestId ||
+      source.model !== fixtureInput.model || source.version !== fixtureInput.version ||
+      task.cliContinuation?.segmentId !== source.segmentId)) return false;
+  if (!source && !standalone) return false;
+  assertProjectRoot(project);
+  return new Promise<boolean>((resolve) => {
+    const requestId = randomUUID();
+    const command = {
+      runId: randomUUID(), project, fixture: fixtureInput, prompt: text,
+      history: { id, directory, previous }, afterQuota: { requestId, connection },
+    };
+    pendingFollowUp = { requestId, resolve };
+    pendingNativeHistory = undefined;
+    if (source && api) activeCliContinuation = {
+      ...api, cliContinuation: { ...source, sourceModel: api.model, stage: "started" },
+    };
+    const starting: Task = { ...task, status: "starting", canResumeAfterQuota: false };
+    if (saved.provider === "anthropic" && saved.mode !== "agent") {
+      startCliFixtureTask(starting, { ...command, mode: saved.mode, type: "start-claude-fixture" });
+    } else {
+      startCliFixtureTask(starting, { ...command, mode: saved.mode, type: "start-codex-fixture",
+        clientVersion: app.getVersion(), protectedRoot: app.getPath("userData"), connectionKey: connection.key,
+        ...(source ? { apiSource: { ...source, scope, connection } } : {}),
+      });
+    }
+  });
 }
 
 function recoveryCheckPending() {
@@ -2126,6 +2224,7 @@ function registerIpc() {
   main("desktop:follow-up", (value) => {
     const { id, text } = followUpInput.parse(value);
     const task = state.task;
+    if (typeof id === "string" && task?.status === "blocked") return resumeQuotaTask(id, text);
     const connection = codeConnection();
     const activeRunId = runId;
     const matchesTask = typeof id === "string" ? task?.id === id && task.execution?.executionMode === "tomverse_api"

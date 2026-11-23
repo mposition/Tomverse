@@ -103,24 +103,36 @@ export function journalQuota(state: SessionState): CodeQuotaEvidence | undefined
 export function canContinueApiQuota(state: SessionState, requestId: string, readOnly: boolean): boolean {
   const quota = journalQuota(state);
   return state.readOnly === readOnly && !state.codeContinuation && (!readOnly || !state.changes.length) && !journalPendingFollowUp(state) &&
-    quota?.source === "tomverse_api" && quota.requestId === requestId &&
-    state.generations.every((generation) => {
-      if (confirmedApiQuota(generation)) return true;
-      const { receipt } = generation;
-      return generation.lookup === "found" && !!receipt && receipt.requestId === generation.requestId &&
-        (receipt.status === "settled" || receipt.status === "released") &&
-        typeof receipt.chargedCredits === "number" && Number.isFinite(receipt.chargedCredits) && receipt.chargedCredits >= 0;
-    });
+    quota?.source === "tomverse_api" && quota.requestId === requestId && receiptsReconciled(state);
 }
 
-export function canResumeJournal(state: SessionState): boolean {
+function receiptsReconciled(state: SessionState): boolean {
+  return state.generations.every((generation) => {
+    if (confirmedApiQuota(generation)) return true;
+    const { receipt } = generation;
+    return generation.lookup === "found" && !!receipt && receipt.requestId === generation.requestId &&
+      (receipt.status === "settled" || receipt.status === "released") &&
+      typeof receipt.chargedCredits === "number" && Number.isFinite(receipt.chargedCredits) && receipt.chargedCredits >= 0;
+  });
+}
+
+function canRunSavedTask(state: SessionState): boolean {
   const task = state.tasks.at(-1);
-  return !state.codeContinuation && !state.readOnly && task?.status === "cancelled" && journalStatus(state) === "stopped" &&
-    task.requests < task.allowance && task.activeMs < task.timeAllowanceMs &&
+  return !!task && task.requests < task.allowance && task.activeMs < task.timeAllowanceMs &&
     !state.pendingApprovals.length && state.pendingResendOf === undefined && state.generations.every((record) => record.closed) &&
     // An approval recorded before Stop may never have reached its tool. Do not carry it into a new run.
     state.approvals.every((approval) => approval.decision !== "approved" || state.tools.some((tool) =>
       tool.toolCallId === approval.toolCallId && tool.toolName === approval.toolName && tool.inputDigest === approval.inputDigest));
+}
+
+export function canResumeJournal(state: SessionState): boolean {
+  return !state.codeContinuation && !state.readOnly && state.tasks.at(-1)?.status === "cancelled" &&
+    journalStatus(state) === "stopped" && canRunSavedTask(state);
+}
+
+export function canResumeQuotaJournal(state: SessionState): boolean {
+  return state.tasks.at(-1)?.status === "error" && !!journalQuota(state) && !journalPendingFollowUp(state) &&
+    canRunSavedTask(state) && receiptsReconciled(state);
 }
 
 export function journalChanges(state: SessionState): Change[] {

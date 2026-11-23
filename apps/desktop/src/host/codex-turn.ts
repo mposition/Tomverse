@@ -64,7 +64,7 @@ export type CodexPlanRow = {
   evidence: ReadEvidence[];
 };
 export type CodexSteer = (clientId: string, text: string) => Promise<boolean>;
-export type CodexPreviousTurn = { threadId: string; turnId: string; status: "completed" | "interrupted" };
+export type CodexPreviousTurn = { threadId: string; turnId: string; status: "completed" | "interrupted" | "failed" };
 export type CodexTurnObservation = {
   status: "running" | "completed" | "interrupted" | "failed";
   session: Assignment;

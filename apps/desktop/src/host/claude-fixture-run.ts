@@ -20,7 +20,8 @@ type ClosedClaudeRun = { status: Extract<RunStatus, "completed" | "stopped" | "f
   { status: "blocked"; quota: NonNullable<ClaudeTurnObservation["quota"]> };
 
 export async function runClaudeFixture(fixtureInput: CliFixtureInput,
-  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; signal: AbortSignal; history?: { home: string; previous?: SavedContext } },
+  input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; signal: AbortSignal; history?: { home: string; previous?: SavedContext };
+    beforeStart?: (signal: AbortSignal) => Promise<void> },
   publish: (observation: ClaudeTurnObservation) => void,
   registerFollowUp?: Parameters<typeof observeClaudeFixtureTurn>[3],
 ): Promise<ClosedClaudeRun> {
@@ -62,6 +63,7 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     const toolTemp = join(directory, "temp");
     await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(toolTemp, { mode: 0o700 })]);
     const executable = await stageCliExecutable("anthropic", fixture.executable, directory, fixture.version, signal);
+    if (input.beforeStart) await input.beforeStart(signal);
     signal.throwIfAborted();
     assertProjectRoot(input.project);
     // The pinned CLI omits TaskCreate and TaskUpdate in bare mode.

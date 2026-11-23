@@ -313,12 +313,14 @@ function Desktop() {
   const handoff = snapshot?.handoff;
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
   const nativeTask = task?.nativeSession;
-  const followUpTarget = nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
-  const canFollowUp = snapshot?.busy && followUpTarget && task?.status === "running" && !task.pendingFollowUp && !codeHandoff && !codeReferences.length;
+  const pausedByQuota = task?.status === "blocked" && !!task.quota;
+  const followUpTarget = !pausedByQuota && nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
+  const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" : pausedByQuota && task.canResumeAfterQuota) &&
+    !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
   const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length &&
     (codeMode !== "agent" || (snapshot?.codexFixtureEdits && saveNativeHistory))
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
-  const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy ? canFollowUp && prompt.trim() : canStartCode);
+  const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy || pausedByQuota ? canFollowUp && prompt.trim() : canStartCode);
   const handoffSource = account?.stage === "connected" && !nativeImages && (snapshot?.localFixture || snapshot?.codeKey.stage === "connected")
     ? nativeChat && chat.conversation ? "chat" : surface === "code" && snapshot?.capabilities?.chatWrite && task?.id ? "code" : null : null;
   const selectedExcerpt = useHandoffSelection(handoffSource, handoffSource === "chat" ? chat.conversation?.id : task?.id);
@@ -408,7 +410,7 @@ function Desktop() {
   async function send(event: FormEvent) {
     event.preventDefault();
     if (!canSendCode) return;
-    if (snapshot?.busy && followUpTarget) {
+    if (canFollowUp && followUpTarget) {
       const submitted = prompt;
       const namespace = previousNamespace.current;
       setRequesting(true);
@@ -588,8 +590,10 @@ function Desktop() {
         <div className="composer-slot">
           {alertText && <p className="notice" role="alert">{alertText}</p>}
           {historyDraft && !busy && <p className="notice">{copy.newHistoryRequest}</p>}
-          {!busy && selectedModel && <p className="notice" role="status">
-            {cliFixtureModel ? executionCopy.cliFixture.replace("{cli}", cliFixture.cli) : codeRoute.executionMode === "tomverse_api" ? "Tomverse API" : codeRoute.executionMode === "provider_cli"
+          {!busy && (selectedModel || pausedByQuota) && <p className="notice" role="status">
+            {pausedByQuota && task.execution
+              ? task.execution.executionMode === "provider_cli" ? executionCopy.cliFixture.replace("{cli}", task.execution.cli) : "Tomverse API"
+              : cliFixtureModel ? executionCopy.cliFixture.replace("{cli}", cliFixture.cli) : codeRoute.executionMode === "tomverse_api" ? "Tomverse API" : codeRoute.executionMode === "provider_cli"
               ? codeRoute.provider === "openai" ? `${codeRoute.cli} · ${desktopCliAccountCopy[language].codexApproval}`
                 : executionCopy.cliUnavailable.replace("{cli}", () => codeRoute.cli) : executionCopy.apiRequired}
           </p>}
@@ -616,36 +620,36 @@ function Desktop() {
               {snapshot?.draftNamespace && !cliFixtureModel && <details className="model-menu code-attach-menu">
                 <summary className="icon" aria-label={copy.attachReferences}><Plus size={18} /></summary>
                 <div className="model-popover">
-                  <button className="soft" type="button" disabled={busy || codeReferences.length >= MAX_CODE_REFERENCES}
+                  <button className="soft" type="button" disabled={busy || pausedByQuota || codeReferences.length >= MAX_CODE_REFERENCES}
                     onClick={(event) => void attachCodeReferences("file", event.currentTarget)}><File size={15} /> {copy.attachFiles}</button>
-                  <button className="soft" type="button" disabled={busy || codeReferences.length >= MAX_CODE_REFERENCES}
+                  <button className="soft" type="button" disabled={busy || pausedByQuota || codeReferences.length >= MAX_CODE_REFERENCES}
                     onClick={(event) => void attachCodeReferences("folder", event.currentTarget)}><Folder size={15} /> {copy.attachFolders}</button>
                 </div>
               </details>}
-              <select aria-label={copy.codeMode} value={codeMode} disabled={busy} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
+              <select aria-label={copy.codeMode} value={codeMode} disabled={busy || pausedByQuota} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
                 <option value="agent" disabled={!!cliFixtureModel && !snapshot?.codexFixtureEdits}>{copy.agent}</option><option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
               </select>
               <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>
               <label className="code-retention">
                 <input type="checkbox" checked={cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory}
-                  disabled={busy || (!!cliFixtureModel && !snapshot?.cliFixtureHistory)}
+                  disabled={busy || pausedByQuota || (!!cliFixtureModel && !snapshot?.cliFixtureHistory)}
                   onChange={(event) => (cliFixtureModel ? setSaveNativeHistory : changeSaveHistory)(event.currentTarget.checked)} />
                 {copy.saveHistory}
               </label>
               <div className="spacer" />
               <details className="model-menu">
                 <summary aria-label={copy.modelEffort}><Sparkles size={15} />
-                  <span>{(busy && (task?.continuation?.stage === "started" || task?.cliContinuation?.stage === "started")
-                    ? task.model : selectedModel?.name) ?? copy.modelsUnavailable}
-                    {effort === "default" || cliFixtureModel ? "" : ` · ${copy[effortLabels[effort]]}`}</span><ChevronDown size={14} />
+                  <span>{(pausedByQuota || busy && (task?.continuation?.stage === "started" || task?.cliContinuation?.stage === "started")
+                    ? task?.model : selectedModel?.name) ?? copy.modelsUnavailable}
+                    {!pausedByQuota && effort !== "default" && !cliFixtureModel ? ` · ${copy[effortLabels[effort]]}` : ""}</span><ChevronDown size={14} />
                 </summary>
                 <div className="model-popover">
-                  <label>{copy.model}<select aria-label={copy.model} value={selectedModel?.id ?? ""} disabled={busy || !models.length}
+                  <label>{copy.model}<select aria-label={copy.model} value={selectedModel?.id ?? ""} disabled={busy || pausedByQuota || !models.length}
                     onChange={(event) => setModelId(event.currentTarget.value)}>
                     {!models.length && <option value="">{copy.noConnectedModels}</option>}
                     {models.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                   </select></label>
-                  <label>{copy.reasoningEffort}<select aria-label={copy.reasoningEffort} value={cliFixtureModel ? "default" : effort} disabled={busy || !!cliFixtureModel}
+                  <label>{copy.reasoningEffort}<select aria-label={copy.reasoningEffort} value={cliFixtureModel ? "default" : effort} disabled={busy || pausedByQuota || !!cliFixtureModel}
                     onChange={(event) => setEffort(event.currentTarget.value as StartInput["effort"])}>
                     {Object.entries(effortLabels).map(([value, key]) => <option value={value} key={value}>{copy[key]}</option>)}
                   </select></label>
@@ -653,7 +657,7 @@ function Desktop() {
                     <small>{copy.effortFallback}</small>}
                 </div>
               </details>
-              <button className="send" type="submit" aria-label={snapshot?.busy ? copy.sendFollowUp : copy.sendCode}
+              <button className="send" type="submit" aria-label={snapshot?.busy || pausedByQuota ? copy.sendFollowUp : copy.sendCode}
                 disabled={!canSendCode}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
             </div>

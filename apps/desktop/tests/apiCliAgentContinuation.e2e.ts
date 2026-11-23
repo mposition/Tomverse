@@ -31,6 +31,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
   const taskTitle = "Make and verify the source edit";
   const sourceBytes = "Verified API edit bytes.\n";
   const destinationBytes = "Separately approved Codex edit.\n";
+  const resumedBytes = "Freshly approved edit after the limit.\n";
   const answer = "Agent continuation is complete.";
   const sourceRow = "Apply the verified API edit";
   const cliRow = "Write the approved remaining change";
@@ -40,7 +41,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
   let sourceStep = 0;
   let receiptReads = 0;
   let lastRefusal = false;
-  let scenario: "changes" | "drift" | "summary" = "changes";
+  let scenario: "changes" | "resume" | "drift" | "summary" = "changes";
   let endpointError: unknown;
   const gateway = new FakeGateway({
     cappedContinuation: { creditCap: 50, beforeUsage: async () => {
@@ -74,10 +75,22 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
       const plan = (status: "in_progress" | "completed") =>
         codexFixtureCall(tools, index, "update_plan", { plan: [{ step: cliRow, status }] });
       if (scenario === "summary") {
-        assert.equal(index, 5);
+        assert.equal(index, 7);
         assert.match(payload, /completedEdits.*1/);
         assert.doesNotMatch(payload, /api-summary\.txt|Verified API edit bytes/);
         writeCodexResponse(response, model, index, codexFixtureAnswer(index, "The edit count is sufficient."));
+      } else if (scenario === "resume") {
+        assert.match(payload, /Continue from the verified edit and add the remaining file/);
+        if (index === 5) {
+          writeCodexResponse(response, model, index, codexFixtureCall(tools, index, "desktop_apply_patch", {
+            edits: [{ path: "cli-resumed.txt", action: "create", content: resumedBytes }],
+            explanation: "Apply the separately approved follow-up.",
+          }));
+        } else {
+          assert.equal(index, 6);
+          assert.match(payload, /approved Desktop patch was verified/);
+          writeCodexResponse(response, model, index, codexFixtureAnswer(index, answer));
+        }
       } else if (index === 1) {
         assert.equal(scenario, "changes");
         assert.match(payload, /api-source\.txt/);
@@ -94,7 +107,8 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
         writeCodexResponse(response, model, index, plan("completed"));
       } else {
         assert.equal(index, 4);
-        writeCodexResponse(response, model, index, codexFixtureAnswer(index, answer));
+        response.writeHead(429, { "content-type": "application/json", "x-request-id": "req_fixture_limit" });
+        response.end(JSON.stringify({ error: { type: "usage_limit_reached", code: "usage_limit_reached", message: "Synthetic limit" } }));
       }
     } catch (error) {
       endpointError = error;
@@ -143,7 +157,19 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     assert.equal(await readFile(join(root, "api-source.txt"), "utf8"), sourceBytes);
     await assert.rejects(readFile(join(root, "cli-destination.txt")), { code: "ENOENT" });
     await allow(destination, "Allow once");
+    await expect.poll(async () => (await state()).task?.quota?.source, { timeout: 20_000 }).toBe("codex");
+    const paused = (await state()).task;
+    assert.ok(paused?.canResumeAfterQuota);
+    assert.equal(await readFile(join(root, "cli-destination.txt"), "utf8"), destinationBytes);
+    scenario = "resume";
+    await page.getByRole("textbox", { name: "Code request" }).fill("Continue from the verified edit and add the remaining file.");
+    const [resumedApproval] = await Promise.all([app.waitForEvent("window", { timeout: 25_000 }),
+      page.getByRole("button", { name: "Send follow-up instruction" }).click()]);
+    await expect(resumedApproval.getByRole("heading", { name: "cli-resumed.txt · create" })).toBeVisible();
+    await assert.rejects(readFile(join(root, "cli-resumed.txt")), { code: "ENOENT" });
+    await allow(resumedApproval, "Allow once");
     await expect.poll(async () => (await state()).task?.status).toBe("completed");
+    assert.equal(await readFile(join(root, "cli-resumed.txt"), "utf8"), resumedBytes);
     assert.equal(await readFile(join(root, "cli-destination.txt"), "utf8"), destinationBytes);
     const finished = (await state()).task;
     assert.ok(finished?.cliContinuation?.stage === "started");
@@ -151,7 +177,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     assert.deepEqual(finished.plan?.items.map(({ title, complete }) => [title, complete]), [[sourceRow, true], [cliRow, true]]);
     assert.equal(finished.transmission.filter(({ receipt }) => receipt.status === "settled").length, 3);
     assert.equal(gateway.completions.length, 4);
-    assert.equal(destinationRequests, 4);
+    assert.equal(destinationRequests, 6);
     assert.ifError(endpointError);
 
     scenario = "drift";
@@ -163,7 +189,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     await expect.poll(async () => (await state()).task?.cliContinuation?.stage).toBe("unavailable");
     assert.equal((await state()).task?.status, "blocked");
     assert.match(await readFile(join(root, sourceFile), "utf8"), /An editor changed/);
-    assert.equal(destinationRequests, 4);
+    assert.equal(destinationRequests, 6);
 
     scenario = "summary";
     sourceFile = "api-summary.txt";
@@ -178,7 +204,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     await allow(summary, "Allow once");
     await expect(page.getByText("The edit count is sufficient.", { exact: true })).toBeVisible({ timeout: 20_000 });
     await expect.poll(async () => (await state()).task?.status).toBe("completed");
-    assert.equal(destinationRequests, 5);
+    assert.equal(destinationRequests, 7);
     assert.ifError(endpointError);
 
     await app.close();
@@ -206,7 +232,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     assert.equal(await readFile(join(root, "cli-destination.txt"), "utf8"), destinationBytes);
     const undone = await reopened.evaluate(() => window.desktop.state().then(({ task }) => task));
     assert.equal(undone?.changes[1]?.id, cliChange.id);
-    assert.equal(destinationRequests, 5);
+    assert.equal(destinationRequests, 7);
     assert.equal(gateway.completions.length, 12);
   } finally {
     await app?.close();

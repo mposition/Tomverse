@@ -28,8 +28,11 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
   const privateTail = "PRIVATE_ORIGINAL_REQUEST_TAIL";
   const marker = "PRIVATE_API_FILE_RECEIPT";
   const answer = "Codex continued the inspection.";
+  const resumePrompt = "Resume the saved Codex turn after the limit clears.";
+  const resumedAnswer = "Codex finished the same task.";
   const rows = [{ id: "read", title: "Check the marker" }, { id: "report", title: "Report remaining findings" }];
-  let phase: "settled" | "held" | "generic" | "revoked" | "key_revoked" | "late_stop" | "both_blocked" | "source_recovered" = "settled";
+  let phase: "settled" | "held" | "generic" | "revoked" | "key_revoked" | "late_stop" | "both_blocked" |
+    "source_recovered" | "manual_resume" = "settled";
   let step = 0;
   let receiptReads = 0;
   let keyReceiptReads = 0;
@@ -55,7 +58,7 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
       }
     } },
     script: (_body, index) => {
-      if (phase === "source_recovered") return { text: "The original API route is available again." };
+      if (phase === "source_recovered" || phase === "manual_resume") return { text: "The original API route is available again." };
       if (phase === "generic") return { fault: "http", status: 429, code: "rate_limit_exceeded" };
       if (phase === "key_revoked" || phase === "late_stop" || phase === "both_blocked") {
         return { fault: "http", status: 429, code: "key_credit_cap_reached", releasedReceipt: true };
@@ -87,6 +90,11 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
       const raw = Buffer.concat(chunks).toString("utf8");
       assert.equal(request.headers.authorization, undefined);
       assert.equal(JSON.parse(raw).model, model);
+      if (phase === "manual_resume") {
+        assert.ok(raw.includes(resumePrompt));
+        writeCodexResponse(response, model, codexRequests, codexFixtureAnswer(codexRequests, resumedAnswer));
+        return;
+      }
       assert.match(raw, /Continue the unfinished work from this checkpoint/);
       if (phase === "key_revoked" || phase === "late_stop") {
         writeCodexResponse(response, model, codexRequests, codexFixtureAnswer(codexRequests, "This request should have been blocked."));
@@ -227,6 +235,28 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
     const reopenedPause = await restored.evaluate(() => window.desktop.state().then(({ task }) => task));
     assert.equal(reopenedPause?.id, paused.id);
     assert.deepEqual(reopenedPause?.quota, paused.quota);
+    assert.equal(gateway.completions.length, 16);
+    assert.equal(codexRequests, 2);
+    const composer = restored.getByRole("textbox", { name: "Code request" });
+    const send = restored.getByRole("button", { name: "Send follow-up instruction" });
+    await composer.fill(resumePrompt);
+    gateway.revoked = true;
+    await send.click();
+    await expect(restored.getByRole("alert")).toBeVisible();
+    await expect(composer).toHaveValue(resumePrompt);
+    assert.equal(codexRequests, 2);
+    gateway.revoked = false;
+    phase = "manual_resume";
+    await send.click();
+    await expect(restored.getByText(resumedAnswer, { exact: true })).toBeVisible({ timeout: 25_000 });
+    await expect.poll(() => restored.evaluate(() => window.desktop.state().then(({ task }) => task?.status))).toBe("completed");
+    const resumed = await restored.evaluate(() => window.desktop.state().then(({ task }) => task));
+    assert.equal(resumed?.id, paused.id);
+    assert.equal(resumed?.cliContinuation?.segmentId, paused.cliContinuation?.segmentId);
+    assert.equal(resumed?.nativeSession?.threadId, paused.nativeSession?.threadId);
+    assert.notEqual(resumed?.nativeSession?.turnId, paused.nativeSession?.turnId);
+    assert.equal(gateway.completions.length, 16);
+    assert.equal(codexRequests, 3);
     await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: new RegExp(heading) }).click();
     await expect(restored.getByText(answer, { exact: true })).toBeVisible();
     const task = await restored.evaluate(() => window.desktop.state().then(({ task }) => task));
@@ -234,7 +264,7 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
     assert.deepEqual(task?.nativeSession, finished.nativeSession);
     assert.equal(task?.transmission.filter(({ receipt }) => receipt.status === "settled").length, 3);
     assert.equal(gateway.completions.length, 16);
-    assert.equal(codexRequests, 2);
+    assert.equal(codexRequests, 3);
     await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
     assert.equal(await restored.evaluate((id) => window.desktop.deleteHistory(id), finished.id), "deleted");
     await assert.rejects(access(nativeSessionDirectory(scope.home, finished.id)), { code: "ENOENT" });

@@ -10,11 +10,12 @@ import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
-import { canContinueApiQuota, canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus, journalTransmission } from "./journal-view";
+import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand,
+  journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
-import { apiCliDirectory, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, restoredNativeTask, retiredHistoryDirectory,
+import { apiCliDirectory, canResumeNativeQuota, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, restoredNativeTask, retiredHistoryDirectory,
   saveNativeCheckpoint, stagedNativeDirectory } from "./native-history";
 import { matchesHistory } from "./history-scope";
 import { codexPatches, openCodexEdits, verifiedContinuationEdits } from "./codex-patches";
@@ -56,6 +57,71 @@ function claimNativeHistory(history: { id: string; directory: string } | undefin
   return lock;
 }
 
+async function verifyRefusedRequest(gateway: Gateway, requestId: string) {
+  const receipt = await gateway.requestStatus({ requestId });
+  if (receipt.found && (receipt.receipt.requestId !== requestId || receipt.receipt.status !== "released" ||
+      receipt.receipt.chargedCredits !== 0)) throw new Error("The API refusal is not settled.");
+  return receipt;
+}
+
+type NativeCommand = Extract<WorkerCommand, { type: "start-codex-fixture" | "start-claude-fixture" }>;
+
+function readNativeQuotaResume(command: NativeCommand) {
+  const { history, afterQuota } = command;
+  const previous = history?.previous;
+  const provider = command.type === "start-codex-fixture" ? "openai" : "anthropic";
+  if (!history || !afterQuota || !previous?.nativeSession || hasCredential(command.prompt, afterQuota.connection.key)) {
+    throw new Error("The saved native task cannot be resumed.");
+  }
+  const saved = readNativeCheckpoint(history.directory, history.id, command.project.path, provider);
+  if (!saved || saved.mode !== command.mode || !saved.nativeSession || !canResumeNativeQuota(restoredNativeTask(saved)) ||
+      saved.nativeSession.model !== command.fixture.model || saved.nativeSession.threadId !== previous.nativeSession.threadId ||
+      saved.nativeSession.turnId !== previous.nativeSession.turnId) throw new Error("The saved native quota pause changed.");
+  return { history, saved, afterQuota };
+}
+
+function recordNativeQuotaFollowUp(command: NativeCommand, task: Task, entries: Task["entries"]) {
+  const { history, saved, afterQuota } = readNativeQuotaResume(command);
+  const entry = { role: "user" as const, text: cleanText(command.prompt, afterQuota.connection.key) };
+  const conversation = [...task.entries, entry];
+  saveNativeCheckpoint(history.directory, { ...task, entries: conversation, nativeSession: undefined }, saved.mode, true, undefined, saved.apiSource);
+  task.entries = conversation;
+  entries.push(entry);
+  send({ type: "follow-up-queued", runId: command.runId, requestId: afterQuota.requestId, queued: true });
+}
+
+function finishNativeQuotaFollowUp(task: Task, previous: Task | undefined,
+  resume: ReturnType<typeof readNativeQuotaResume> | undefined, submitted: boolean) {
+  if (!submitted) {
+    if (previous) Object.assign(task, previous);
+    return;
+  }
+  if (!resume) return;
+  if (task.nativeSession?.turnId === previous?.nativeSession?.turnId) {
+    task.nativeSession = undefined;
+    task.status = "unknown";
+    task.quota = undefined;
+  }
+  try {
+    const { history, saved } = resume;
+    saveNativeCheckpoint(history.directory, task, saved.mode, false, undefined, saved.apiSource);
+  } catch {
+    task.status = "unknown";
+    task.quota = undefined;
+  }
+}
+
+function checkpointNativeQuotaProgress(task: Task, resume: ReturnType<typeof readNativeQuotaResume>, last: string | undefined) {
+  const latest = JSON.stringify([task.nativeSession, task.plan, task.changes]);
+  if (!task.nativeSession || latest === last) return last;
+  try {
+    saveNativeCheckpoint(resume.history.directory, task, resume.saved.mode, true, undefined, resume.saved.apiSource);
+    return latest;
+  } catch {
+    return last;
+  }
+}
+
 async function executeCodexFixture(command: Extract<WorkerCommand, { type: "start-codex-fixture" }>) {
   if (active) return;
   const prompt = cleanText(command.prompt);
@@ -84,36 +150,36 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   let sourceJournal: Journal | undefined;
   let verifySource: ((signal: AbortSignal) => Promise<void>) | undefined;
   let sourceCheckOutcome: "stopped" | "failed" | undefined;
+  let quotaResume: ReturnType<typeof readNativeQuotaResume> | undefined;
+  let quotaSubmitted = false;
+  let quotaProgress: string | undefined;
   let patches: ReturnType<typeof codexPatches> | undefined;
   let quota: Task["quota"];
   try {
     unlockProject = lockProject(command.project);
     lock = claimNativeHistory(command.history);
+    quotaResume = command.afterQuota ? readNativeQuotaResume(command) : undefined;
+    if (quotaResume && !!quotaResume.saved.apiSource !== !!command.apiSource) throw new Error("The continuation history changed.");
     let inputPrompt = command.prompt;
     if (command.apiSource) {
       const { scope, connection, ...source } = command.apiSource;
       const history = command.history;
       const gateway = gatewayFor(connection, AbortSignal.any([control.abort.signal, AbortSignal.timeout(5_000)]));
-      if (!DESKTOP_FIXTURE_ALLOWED || !history || !command.fixture.allowSavedHistory || (command.mode === "agent" && !command.fixture.allowFileEdits) || previous ||
-          source.segmentId !== command.runId || source.model !== command.fixture.model || source.version !== command.fixture.version ||
+      if (!DESKTOP_FIXTURE_ALLOWED || !history || !command.fixture.allowSavedHistory || (command.mode === "agent" && !command.fixture.allowFileEdits) ||
+          (!quotaResume && (previous || source.segmentId !== command.runId)) ||
+          source.model !== command.fixture.model || source.version !== command.fixture.version ||
           scope.root !== command.project.path || scope.base !== gateway.endpoint.base || sha256(connection.key) !== scope.keyIdentity ||
           !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin)) throw new Error("The CLI continuation is unavailable.");
       const directory = apiCliDirectory(scope.home, history.id);
       const saved = readNativeCheckpoint(directory, history.id, command.project.path, "openai");
       if (history.directory !== directory || !saved?.apiSource || saved.mode !== command.mode ||
-          saved.nativeSession || JSON.stringify(saved.apiSource) !== JSON.stringify(source)) throw new Error("The CLI checkpoint changed.");
+          (!quotaResume && saved.nativeSession) || JSON.stringify(saved.apiSource) !== JSON.stringify(source)) throw new Error("The CLI checkpoint changed.");
       sourceJournal = openRecordedSession({ scope, project: command.project, sessionId: history.id, storage: scope.home });
       if (!sourceJournal || sourceJournal.state.id !== history.id) throw new Error("The API checkpoint is unavailable.");
       const terminal = sourceJournal.state.generations.at(-1);
       if (terminal?.requestId !== source.requestId) throw new Error("The API refusal changed.");
-      const verifyRefusal = async (connectionGateway: Gateway) => {
-        const receipt = await connectionGateway.requestStatus({ requestId: source.requestId });
-        if (receipt.found && (receipt.receipt.requestId !== source.requestId || receipt.receipt.status !== "released" ||
-            receipt.receipt.chargedCredits !== 0)) throw new Error("The API refusal is not settled.");
-        return receipt;
-      };
       await sessionCost(gateway, sourceJournal);
-      const refusal = await verifyRefusal(gateway);
+      const refusal = await verifyRefusedRequest(gateway, source.requestId);
       control.abort.signal.throwIfAborted();
       assertProjectRoot(command.project);
       terminal.lookup = refusal.found ? "found" : "not_found";
@@ -129,7 +195,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       const edits = readOnly ? [] : verifiedContinuationEdits(verified);
       verifySource = async (signal) => {
         try {
-          await verifyRefusal(gatewayFor(connection, AbortSignal.any([signal, AbortSignal.timeout(5_000)])));
+          await verifyRefusedRequest(gatewayFor(connection, AbortSignal.any([signal, AbortSignal.timeout(5_000)])), source.requestId);
           signal.throwIfAborted();
           assertProjectRoot(command.project);
           if (!readOnly) verifiedContinuationEdits(verified);
@@ -148,14 +214,16 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       };
       const summary = JSON.stringify(checkpoint);
       if (hasCredential(summary, connection.key)) throw new Error("The checkpoint includes a credential.");
-      inputPrompt = `Continue the unfinished work from this checkpoint using read-only tools${readOnly
-        ? "." : " to inspect the current workspace first. New file edits require fresh Desktop approval."} Preserve verified results.\n\n` + summary;
+      if (!quotaResume) {
+        inputPrompt = `Continue the unfinished work from this checkpoint using read-only tools${readOnly
+          ? "." : " to inspect the current workspace first. New file edits require fresh Desktop approval."} Preserve verified results.\n\n` + summary;
+      }
     }
     if (command.mode === "agent") {
-      if (!command.fixture.allowFileEdits || !command.history || previous) throw new Error("This Codex task cannot edit files.");
+      if (!command.fixture.allowFileEdits || !command.history || (previous && !quotaResume)) throw new Error("This Codex task cannot edit files.");
       patches = codexPatches({
         ...command.history, project: command.project, protectedRoots: protectedRoots(command.protectedRoot), model: command.fixture.model,
-        connectionKey: command.connectionKey, signal: control.abort.signal,
+        connectionKey: command.connectionKey, signal: control.abort.signal, resume: !!quotaResume,
         approve: async (view, signal) => {
           signal.throwIfAborted();
           const request = { ...describeApproval(view, new ApprovalMemory()), canRemember: false };
@@ -177,10 +245,20 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       });
     }
     const { runCodexFixture } = await import("./codex-fixture-run");
-    const previousTurn = previous?.nativeSession && { ...previous.nativeSession, status: "interrupted" as const };
+    const previousTurn = previous?.nativeSession && { ...previous.nativeSession, status: quotaResume ? "failed" as const : "interrupted" as const };
+    const resume = quotaResume;
+    const beforeTurn = resume ? async (signal: AbortSignal) => {
+      if (verifySource) await verifySource(signal);
+      else await gatewayFor(resume.afterQuota.connection, signal).models();
+      signal.throwIfAborted();
+      assertProjectRoot(command.project);
+      if (patches) verifiedContinuationEdits(patches.journal);
+      recordNativeQuotaFollowUp(command, task, entries);
+      quotaSubmitted = true;
+    } : verifySource;
     const result = await runCodexFixture(command.fixture, { project: command.project, prompt: inputPrompt,
       mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal, patchTool: patches?.tool,
-      verifyDestination: command.apiSource && true, verifySource,
+      verifyDestination: command.apiSource && true, verifySource: beforeTurn,
       history: command.history && { home: join(command.history.directory, "profile"), previous: previousTurn },
     }, (observation) => {
       task.status = control.cancelled ? "stopping" : "running";
@@ -219,6 +297,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
           items: [...retained, ...items.filter(({ id }) => !known.has(id))],
         };
       }
+      if (quotaSubmitted && quotaResume) quotaProgress = checkpointNativeQuotaProgress(task, quotaResume, quotaProgress);
       send({ type: "task", runId: command.runId, task });
     }, (steer) => {
       control.queueFollowUp = (text, requestId) => {
@@ -240,13 +319,15 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       }
       patches.journal.release();
     }
-    sourceJournal?.release();
-    try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
-    unlockProject?.();
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     task.quota = task.status === "blocked" ? quota : undefined;
+    if (command.afterQuota) finishNativeQuotaFollowUp(task, previous, quotaResume, quotaSubmitted);
+    sourceJournal?.release();
+    try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
+    unlockProject?.();
     task.canResume = task.readOnly && task.savedLocally && task.status === "stopped" && !!task.nativeSession;
+    task.canResumeAfterQuota = canResumeNativeQuota(task);
     task.canCheckRecovery = task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !task.nativeSession && !task.entries.some((entry) => entry.role === "event" && entry.notice === "workspaceBusy")) {
@@ -291,12 +372,24 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
   let unlockProject: (() => void) | undefined;
   let lock: string | undefined;
+  let quotaResume: ReturnType<typeof readNativeQuotaResume> | undefined;
+  let quotaSubmitted = false;
+  let quotaProgress: string | undefined;
   try {
     unlockProject = lockProject(command.project);
     lock = claimNativeHistory(command.history);
+    quotaResume = command.afterQuota ? readNativeQuotaResume(command) : undefined;
+    const resume = quotaResume;
     const { runClaudeFixture } = await import("./claude-fixture-run");
     const result = await runClaudeFixture(command.fixture, {
       project: command.project, prompt: command.prompt, mode: command.mode, signal: control.abort.signal,
+      beforeStart: resume ? async (signal) => {
+        await gatewayFor(resume.afterQuota.connection, signal).models();
+        signal.throwIfAborted();
+        assertProjectRoot(command.project);
+        recordNativeQuotaFollowUp(command, task, entries);
+        quotaSubmitted = true;
+      } : undefined,
       history: command.history && { home: join(command.history.directory, "profile"),
         previous: previous?.nativeSession && { session: previous.nativeSession, plan: previous.plan } },
     }, (observation) => {
@@ -311,6 +404,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
         planPosition ??= task.entries.length;
         task.entries.splice(planPosition, 0, { role: "plan" });
       }
+      if (quotaSubmitted && quotaResume) quotaProgress = checkpointNativeQuotaProgress(task, quotaResume, quotaProgress);
       send({ type: "task", runId: command.runId, task });
     }, (steer) => {
       control.queueFollowUp = (text, requestId) => {
@@ -325,11 +419,13 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
     task.status = task.nativeSession ? "unknown" : "failed";
     if (error instanceof SessionLockedError) task.entries.push(desktopCodeNotice("workspaceBusy"));
   } finally {
-    try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
-    unlockProject?.();
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
+    if (command.afterQuota) finishNativeQuotaFollowUp(task, previous, quotaResume, quotaSubmitted);
+    try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
+    unlockProject?.();
     task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
+    task.canResumeAfterQuota = canResumeNativeQuota(task);
     task.canCheckRecovery = task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !task.entries.some((entry) => entry.role === "event" && entry.notice === "workspaceBusy")) {
@@ -365,6 +461,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   if (active) return;
   const resuming = command.type === "resume";
   const continuation = command.type === "start" ? command.continuation : undefined;
+  const afterQuota = resuming ? command.afterQuota : undefined;
   const clean = (text: string) => cleanText(text, command.connection.key);
   const task: Task = resuming ? { ...command.previous, entries: [...command.previous.entries] } : {
     id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
@@ -410,7 +507,25 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   try {
     assertAllowed();
     unlockProject = lockProject(command.project);
-    const gateway = gatewayFor(command.connection, control.abort.signal, continuation?.maximumKeyCreditCap);
+    if (resuming) {
+      if ((command.storage !== null && command.storage !== command.scope.home) ||
+          sha256(command.connection.key) !== command.scope.keyIdentity) throw new Error("The saved task cannot be resumed.");
+      recorded = openRecordedSession(command);
+      if (!recorded || recorded.broken || recorded.state.id !== command.sessionId) throw new Error("The saved task cannot be resumed.");
+      if (afterQuota) {
+        const quota = journalQuota(recorded.state);
+        const savedContinuation = recorded.state.codeContinuation;
+        if (!recorded.persisted || !canResumeQuotaJournal(recorded.state) || quota?.source !== "tomverse_api" ||
+            quota.requestId !== afterQuota.refusedRequestId || hasCredential(afterQuota.text, command.connection.key) ||
+            savedContinuation?.segmentId !== afterQuota.continuation?.segmentId ||
+            savedContinuation?.maximumKeyCreditCap !== afterQuota.continuation?.maximumKeyCreditCap) {
+          throw new Error("The saved quota pause cannot be resumed.");
+        }
+      } else if (!canResumeJournal(recorded.state)) throw new Error("The saved task cannot be resumed.");
+    }
+    const savedCap = recorded?.state.codeContinuation?.maximumKeyCreditCap;
+    const gateway = gatewayFor(command.connection, control.abort.signal, continuation?.maximumKeyCreditCap ?? savedCap);
+    if (resuming && gateway.endpoint.base !== command.scope.base) throw new Error("The saved task cannot be resumed.");
     if (continuation && command.type === "start") {
       if (!DESKTOP_FIXTURE_ALLOWED || gateway.endpoint.base !== command.scope.base ||
           !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin) ||
@@ -443,15 +558,6 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       await gateway.verifyCappedContinuation(control.abort.signal);
       assertAllowed();
     }
-    if (resuming) {
-      // Lock and verify the exact checkpoint before making any request.
-      if (command.storage !== null && command.storage !== command.scope.home) throw new Error("The saved task cannot be resumed.");
-      recorded = openRecordedSession(command);
-      if (!recorded || recorded.state.id !== command.sessionId || !canResumeJournal(recorded.state) ||
-          sha256(command.connection.key) !== command.scope.keyIdentity || gateway.endpoint.base !== command.scope.base) {
-        throw new Error("The saved task cannot be resumed.");
-      }
-    }
     catalog = await gateway.models();
     assertAllowed();
     if (sourceEdits) verifiedContinuationEdits(sourceEdits);
@@ -475,6 +581,18 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     if (resuming) {
       if (!recorded) throw new Error("The saved task cannot be resumed.");
       validateSession(recorded, gateway.endpoint, gateway.keyPrefix);
+      if (afterQuota) {
+        const signal = AbortSignal.any([control.abort.signal, AbortSignal.timeout(8_000)]);
+        if (recorded.state.codeContinuation) {
+          if (!DESKTOP_FIXTURE_ALLOWED || !Number.isSafeInteger(savedCap) || !savedCap || savedCap <= 0 ||
+              !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin)) {
+            throw new Error("The capped continuation route is unavailable.");
+          }
+          await gateway.verifyCappedContinuation(signal);
+        }
+        await verifyRefusedRequest(gatewayFor(command.connection, signal), afterQuota.refusedRequestId);
+        assertAllowed();
+      }
       journal = recorded;
     } else {
       const storage = task.savedLocally ? command.scope.home : null;
@@ -482,6 +600,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       journal = createSession(storage, {
         root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, keyIdentity: sha256(command.connection.key), model,
         readOnly: command.input.mode !== "agent",
+        codeMode: command.input.mode,
         limits: { maxRequests: DEFAULTS.maxRequests, timeoutMs: DEFAULTS.timeoutMinutes * 60_000, commandTimeoutMs: DEFAULTS.commandTimeoutSeconds * 1000 },
         ...(continuation && { sessionId: continuation.taskId, codeContinuation: {
           segmentId: continuation.segmentId, maximumKeyCreditCap: continuation.maximumKeyCreditCap,
@@ -492,10 +611,12 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     task.id = journal.state.id;
     task.model = model.name;
     task.status = "running";
+    task.quota = undefined;
     task.canResume = false;
+    task.canResumeAfterQuota = false;
     task.pendingFollowUp = journalPendingFollowUp(journal.state, command.connection.key);
     assertAllowed();
-    const instructions = continuation ? null : readProjectInstructions(workspace);
+    const instructions = continuation || savedCap !== undefined ? null : readProjectInstructions(workspace);
     if (instructions?.truncated) addEvent(desktopCodeNotice("instructionClipped"));
     publish();
     const memory = new ApprovalMemory();
@@ -550,11 +671,12 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         }
       },
     };
+    const mode = journal.state.codeMode ?? (journal.state.readOnly ? journal.state.tasks.at(-1)?.plan ? "plan" : "ask" : "agent");
     control.runner = new Runner({
       gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [],
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
       assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
-      taskPlan: resuming ? "agent" : command.input.mode === "ask" ? undefined : command.input.mode,
+      taskPlan: mode === "ask" ? undefined : mode,
       prompter: {
         confirm: async () => false,
         approve: async (view) => {
@@ -596,7 +718,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       return true;
     };
     if (resuming) {
-      await control.runner.loop();
+      await control.runner.loop(afterQuota && { text: afterQuota.text, confirmed: () => {
+        send({ type: "follow-up-queued", runId: command.runId, requestId: afterQuota.requestId, queued: true });
+      } });
     } else {
       const prompt = continuationPrompt ?? (command.input.mode === "plan"
         ? `Review this request using read-only tools. Return the objective, evidence, assumptions, intended changes, verification and completion criteria as a public plan. Do not make changes.\n\n${command.input.prompt}`
@@ -618,7 +742,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
     }
   } catch (error) {
-    task.status = !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
+    task.status = !journal && afterQuota ? "blocked" : !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
     addEvent(desktopCodeNotice(error instanceof SessionLockedError ? "workspaceBusy"
       : task.status === "unknown" ? "runUnknown" : control.cancelled ? "runStoppedEarly" : "runtimeFailed"));
   } finally {
@@ -642,6 +766,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       }
       task.canCheckRecovery = task.status === "unknown" || undefined;
       task.canResume = (!journal.broken && canResumeJournal(journal.state)) || undefined;
+      task.canResumeAfterQuota = (journal.persisted && !journal.broken && canResumeQuotaJournal(journal.state)) || undefined;
       if (!journal.persisted) transient = { journal, scopeHome: command.scope.home };
       journal.release();
     }

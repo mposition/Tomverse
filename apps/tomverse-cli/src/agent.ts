@@ -441,7 +441,7 @@ export class Runner {
     }
 
     /** Continues the current task: limits, compaction, one step at a time. */
-    async loop(): Promise<Outcome> {
+    async loop(followUp?: { text: string; confirmed: () => void }): Promise<Outcome> {
         const { journal, options } = this;
         const task = this.currentTask();
         this.assertEffort(task.effort ?? "default");
@@ -449,7 +449,9 @@ export class Runner {
         journal.state.status = "running";
         task.status = "running";
         delete task.endedAt;
+        if (followUp) (task.followUps ??= []).push({ text: followUp.text });
         journal.commit();
+        followUp?.confirmed();
         try {
             for (;;) {
                 if (this.controller.signal.aborted) return this.finish("cancelled");

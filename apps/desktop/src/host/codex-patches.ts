@@ -43,14 +43,16 @@ export function verifiedContinuationEdits(journal: Journal) {
 
 export function codexPatches(input: {
   directory: string; id: string; project: ProjectRoot; protectedRoots: string[]; model: string; connectionKey: string;
-  signal: AbortSignal; approve: (view: ApprovalView, signal: AbortSignal) => Promise<boolean>;
+  signal: AbortSignal; resume?: boolean; approve: (view: ApprovalView, signal: AbortSignal) => Promise<boolean>;
 }) {
   assertProjectRoot(input.project);
   const home = editsHome(input.directory);
-  if (existsSync(home) || !same(realpathSync(input.directory), input.directory)) throw new Error("The native edit record already exists.");
+  if ((!input.resume && existsSync(home)) || !same(realpathSync(input.directory), input.directory)) {
+    throw new Error("The native edit record already exists or moved.");
+  }
   const workspace = new Workspace(input.project.path, input.protectedRoots);
   const endpoint = resolveEndpoint({}, {});
-  const journal = Journal.create(home, {
+  const journal = input.resume ? openCodexEdits(input.directory, input.id, input.project) : Journal.create(home, {
     workspace: { root: workspace.root }, endpointOrigin: endpoint.origin, endpointBase: endpoint.base,
     keyPrefix: "codex-fixture", readOnly: false,
     model: { requested: input.model, pinned: input.model, pinnedFrom: "user", contextWindowTokens: 0, maxOutputTokens: 0 },
