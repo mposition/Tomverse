@@ -9,7 +9,7 @@ import {
 import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
-import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, qwenFixtureExecution, tomverseApiExecution } from "../code-execution";
+import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution } from "../code-execution";
 import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand,
   journalApiUsage, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
@@ -336,9 +336,10 @@ async function followUp(data: Extract<WorkerCommand, { type: "follow-up" }>) {
   send({ type: "follow-up-queued", runId: data.runId, requestId: data.requestId, queued });
 }
 
-async function executeStructuredFixture(command: Extract<WorkerCommand, { type: "start-claude-fixture" | "start-qwen-fixture" }>) {
+async function executeStructuredFixture(command: Extract<WorkerCommand, { type: "start-claude-fixture" | "start-acp-fixture" }>) {
   if (active) return;
-  const qwen = command.type === "start-qwen-fixture";
+  const acp = command.type === "start-acp-fixture";
+  const execution = acp ? (command.provider === "moonshot" ? kimiFixtureExecution : qwenFixtureExecution) : claudeFixtureExecution;
   const prompt = cleanText(command.prompt);
   const previous = command.history?.previous;
   const entries: Task["entries"] = previous
@@ -348,7 +349,7 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
     id: command.history?.id ?? null, root: command.project.path, title: previous?.title ?? prompt.slice(0, 80), status: "starting",
     entries: previous?.entries ?? entries, plan: previous?.plan, model: previous?.model, nativeSession: previous?.nativeSession,
     effort: previous?.effort ?? "default", nativeRuns: previous?.nativeRuns,
-    execution: qwen ? qwenFixtureExecution : claudeFixtureExecution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
+    execution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
   };
   if (recovery) {
     task.status = "failed";
@@ -370,7 +371,7 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
   try {
     unlockProject = lockProject(command.project);
     lock = claimNativeHistory(command.history);
-    quotaResume = !qwen && command.afterQuota ? readNativeQuotaResume(command) : undefined;
+    quotaResume = !acp && command.afterQuota ? readNativeQuotaResume(command) : undefined;
     const resume = quotaResume;
     if (command.mode === "agent") {
       if (!command.fixture.allowFileEdits || !command.history || (previous && !resume && previous.status !== "stopped")) {
@@ -410,15 +411,15 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
       signal.throwIfAborted();
       assertProjectRoot(command.project);
       if (patches) verifiedContinuationEdits(patches.journal);
-      if (resume && !qwen) {
+      if (resume && !acp) {
         recordNativeQuotaFollowUp(command, task, entries);
         quotaSubmitted = true;
       }
     } : undefined;
-    const result = qwen
-      ? await import("./qwen-fixture-run").then(({ runQwenFixture }) => runQwenFixture(command.fixture, {
+    const result = acp
+      ? await import("./acp-fixture-run").then(({ runAcpFixture }) => runAcpFixture(command.fixture, {
         ...input, retainedProfile: profile, previous: prior, beforeStart, clientVersion: command.clientVersion,
-        protectedRoots: protectedRoots(command.protectedRoot), connectionKey: command.connectionKey,
+        protectedRoots: protectedRoots(command.protectedRoot), connectionKey: command.connectionKey, provider: command.provider,
       }, ({ status, session, plan, answer }) => publish({
         status: status === "stopped" ? "interrupted" : status ?? "running", session, plan,
         messages: status && answer ? [{ role: "assistant", text: answer }] : [],
@@ -450,12 +451,12 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     recordNativeRun(task);
-    if (!qwen && command.afterQuota) finishNativeQuotaFollowUp(task, previous, quotaResume, quotaSubmitted);
+    if (!acp && command.afterQuota) finishNativeQuotaFollowUp(task, previous, quotaResume, quotaSubmitted);
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
     task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
     task.canResumeAfterQuota = canResumeNativeQuota(task);
-    task.canCheckRecovery = !qwen && task.savedLocally && task.status === "unknown" && !!task.nativeSession;
+    task.canCheckRecovery = !acp && task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !task.entries.some((entry) => entry.role === "event" && entry.notice === "workspaceBusy")) {
       task.entries.push(desktopCodeNotice("runtimeFailed"));
@@ -1198,7 +1199,7 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     void execute(data);
   } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "start-codex-fixture") {
     void executeCodexFixture(data);
-  } else if (DESKTOP_FIXTURE_ALLOWED && (data.type === "start-claude-fixture" || data.type === "start-qwen-fixture")) {
+  } else if (DESKTOP_FIXTURE_ALLOWED && (data.type === "start-claude-fixture" || data.type === "start-acp-fixture")) {
     void executeStructuredFixture(data);
   } else if (data.type === "follow-up") {
     void followUp(data);

@@ -9,11 +9,9 @@ import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { decideNativePatch, launchNativeFixture } from "./launch-native-fixture";
 
-const archive = process.env.TOMVERSE_DESKTOP_QWEN_TASK_BINARY;
-const model = "qwen-desktop-fixture";
 type Output = { name: string; args: object } | { text: string };
 
-function sendQwenResponse(response: ServerResponse, index: number, output: Output) {
+function sendModelResponse(response: ServerResponse, model: string, index: number, output: Output) {
   const chunk = { id: `chatcmpl-${index}`, object: "chat.completion.chunk", created: 1, model };
   const send = (delta: object, finish_reason: string | null = null) =>
     response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
@@ -26,22 +24,36 @@ function sendQwenResponse(response: ServerResponse, index: number, output: Outpu
   response.end("data: [DONE]\n\n");
 }
 
-test("Qwen Code uses the ACP file boundary and resumes a stopped native task", {
-  timeout: 150_000, skip: archive ? false : "Requires the pinned official Qwen Code archive",
+const vendors = [
+  { key: "qwen", provider: "qwen", name: "Qwen Code", version: "0.28.4", executable: process.env.TOMVERSE_DESKTOP_QWEN_TASK_BINARY },
+  { key: "kimi", provider: "moonshot", name: "Kimi Code", version: "2.7.2", executable: process.env.TOMVERSE_DESKTOP_KIMI_TASK_BINARY },
+] as const;
+
+for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary and resumes a stopped native task`, {
+  timeout: 180_000, skip: vendor.executable ? false : `Requires the pinned official ${vendor.name} artifact`,
 }, async () => {
-  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-qwen-desktop-")));
+  const kimi = vendor.key === "kimi";
+  const model = `${vendor.key}-desktop-fixture`;
+  const readName = kimi ? "Read" : "read_file";
+  const writeName = kimi ? "Write" : "write_file";
+  const todoName = kimi ? "TodoList" : "todo_write";
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-acp-desktop-")));
   const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
-  const marker = "The scoped Qwen fixture was read.\n";
+  const marker = "The scoped fixture was read.\n";
   const privateMarker = "This out-of-workspace marker cannot reach the model.";
-  const edited = "This Qwen fixture has a verified edit.\n";
-  const askTitle = "Inspect the Qwen workspace without edits";
-  const outsideTitle = "Try to read outside the Qwen workspace";
-  const agentTitle = "Apply a verified Qwen edit";
+  const edited = "This fixture has a verified edit.\n";
+  const askTitle = "Inspect the workspace without edits";
+  const outsideTitle = "Try to read outside the workspace";
+  const agentTitle = "Apply a verified edit";
   const rowTitle = "Save the scoped fixture";
-  const todo = (status: "in_progress" | "completed") => ({ name: "todo_write",
-    args: { todos: [{ id: "fixture", content: rowTitle, status, activeForm: "Saving the fixture" }] } });
-  const write = (file: string) => ({ name: "write_file", args: { file_path: join(root, file), content: edited } });
+  const todo = (status: "in_progress" | "completed") => ({ name: todoName,
+    args: { todos: [kimi ? { title: rowTitle, status: status === "completed" ? "done" : status } :
+      { id: "fixture", content: rowTitle, status, activeForm: "Saving the fixture" }] } });
+  const pathArgs = (path: string) => kimi ? { path } : { file_path: path };
+  const read = (path: string) => ({ name: readName, args: pathArgs(path) });
+  const write = (file: string) => ({ name: writeName, args: { ...pathArgs(join(root, file)), content: edited } });
+  const answer = { text: "The read-only task finished." };
   let phase: "ask" | "outside" | "agent" | "resume" = "ask";
   const counts = { ask: 0, outside: 0, agent: 0, resume: 0 };
   let fixtureError: unknown;
@@ -57,21 +69,21 @@ test("Qwen Code uses the ACP file boundary and resumes a stopped native task", {
       const body = JSON.parse(requestText);
       assert.equal(body.model, model);
       assert.deepEqual(body.tools.map(({ function: { name } }: { function: { name: string } }) => name).sort(),
-        phase === "ask" || phase === "outside" ? ["read_file", "todo_write"] : ["read_file", "todo_write", "write_file"]);
+        (phase === "ask" || phase === "outside" ? [readName, todoName] : [readName, todoName, writeName]).sort());
       const index = counts[phase]++;
       const serial = counts.ask + counts.outside + counts.agent + counts.resume;
+      const reply = (output: Output) => sendModelResponse(response, model, serial, output);
       if (phase === "ask") {
         if (index === 1) assert.ok(body.messages.at(-1) && JSON.stringify(body.messages.at(-1)).includes(marker.trim()));
         if (index === 2) assert.match(requestText, /not listed in the active core tools allowlist/);
-        const operations = [{ name: "read_file", args: { file_path: join(root, "marker.txt") } },
-          write("ask-denied.txt"), { text: "Qwen finished the read-only task." }];
+        const operations = [read(join(root, "marker.txt")), ...(kimi ? [] : [write("ask-denied.txt")]), answer];
         assert.ok(operations[index]);
-        sendQwenResponse(response, serial, operations[index]!);
+        reply(operations[index]!);
       } else if (phase === "outside") {
-        assert.equal(index, 0);
-        sendQwenResponse(response, serial, { name: "read_file", args: { file_path: join(temp, "private.txt") } });
+        assert.ok(index <= (kimi ? 1 : 0));
+        reply(index === 0 ? read(join(temp, "private.txt")) : answer);
       } else if (phase === "agent") {
-        if (index === 2) assert.match(requestText, /Successfully created and wrote to new file/);
+        if (index === 2) assert.match(requestText, kimi ? /Wrote \d+ bytes/ : /Successfully created and wrote to new file/);
         if (index === 3) {
           response.once("close", () => { requestClosed = true; });
           response.writeHead(200, { "content-type": "text/event-stream" });
@@ -79,12 +91,14 @@ test("Qwen Code uses the ACP file boundary and resumes a stopped native task", {
         } else {
           const operations = [todo("in_progress"), write("allowed.txt"), todo("completed")];
           assert.ok(operations[index]);
-          sendQwenResponse(response, serial, operations[index]!);
+          reply(operations[index]!);
         }
       } else {
-        assert.equal(index, 0);
-        assert.ok(requestText.includes(agentTitle) && requestText.includes("Continue the stopped task from its saved context"));
-        sendQwenResponse(response, serial, write("resume-denied.txt"));
+        assert.ok(index <= (kimi ? 1 : 0));
+        if (index === 0) {
+          assert.ok(requestText.includes(agentTitle) && requestText.includes("Continue the stopped task from its saved context"));
+          reply(write("resume-denied.txt"));
+        } else reply({ text: "The unapproved edit was skipped." });
       }
     } catch (error) {
       fixtureError = error;
@@ -101,9 +115,9 @@ test("Qwen Code uses the ACP file boundary and resumes a stopped native task", {
     await once(endpoint, "listening");
     const address = endpoint.address();
     assert.ok(address && typeof address !== "string");
-    const qwen = { executable: archive, version: "0.28.4", model, origin: `http://127.0.0.1:${address.port}`,
+    const fixture = { executable: vendor.executable, version: vendor.version, model, origin: `http://127.0.0.1:${address.port}`,
       allowSavedHistory: true, allowFileEdits: true };
-    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, qwen }));
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, [vendor.key]: fixture }));
     app = await launchNativeFixture(descriptor);
     const page = await app.firstWindow();
     const state = () => page.evaluate(() => window.desktop.state());
@@ -117,9 +131,9 @@ test("Qwen Code uses the ACP file boundary and resumes a stopped native task", {
     await send.click();
     await expect.poll(async () => (await state()).task?.status, { timeout: 35_000 }).toBe("completed");
     assert.ifError(fixtureError);
-    await expect(page.getByText("Qwen finished the read-only task.", { exact: true })).toBeVisible();
-    assert.equal((await state()).task?.nativeSession?.provider, "qwen");
-    assert.equal(counts.ask, 3);
+    await expect(page.getByText(answer.text, { exact: true })).toBeVisible();
+    assert.equal((await state()).task?.nativeSession?.provider, vendor.provider);
+    assert.equal(counts.ask, kimi ? 2 : 3);
     await assert.rejects(readFile(join(root, "ask-denied.txt")), { code: "ENOENT" });
 
     phase = "outside";
@@ -130,7 +144,7 @@ test("Qwen Code uses the ACP file boundary and resumes a stopped native task", {
       return [task?.title, task?.status];
     }, { timeout: 35_000 }).toEqual([outsideTitle, "completed"]);
     assert.ifError(fixtureError);
-    assert.equal(counts.outside, 1);
+    assert.equal(counts.outside, kimi ? 2 : 1);
     await expect(page.getByText(privateMarker, { exact: true })).toHaveCount(0);
 
     phase = "agent";
@@ -166,7 +180,7 @@ test("Qwen Code uses the ACP file boundary and resumes a stopped native task", {
     assert.match(diff?.text ?? "", /verified edit/);
     const approval = app.waitForEvent("window", { timeout: 35_000 }).catch((error) => {
       assert.ifError(fixtureError);
-      throw new Error(`The resumed Qwen task did not request approval after ${counts.resume} model requests.`, { cause: error });
+      throw new Error(`The resumed ${vendor.name} task did not request approval after ${counts.resume} model requests.`, { cause: error });
     });
     const [rejected] = await Promise.all([approval,
       restored.getByRole("button", { name: "Resume task", exact: true }).click()]);
@@ -179,7 +193,7 @@ test("Qwen Code uses the ACP file boundary and resumes a stopped native task", {
     assert.equal(final?.nativeSession?.threadId, stopped.nativeSession.threadId);
     assert.notEqual(final?.nativeSession?.turnId, stopped.nativeSession.turnId);
     assert.deepEqual(final?.changes, stopped.changes);
-    assert.equal(counts.resume, 1);
+    assert.equal(counts.resume, kimi ? 2 : 1);
     assert.equal(gateway.completions.length, 0);
     assert.ifError(fixtureError);
     await assert.rejects(readFile(join(root, "resume-denied.txt")), { code: "ENOENT" });

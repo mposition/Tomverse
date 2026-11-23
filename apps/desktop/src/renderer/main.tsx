@@ -21,7 +21,7 @@ import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type Model, type StartInput, type Task } from "../contract";
-import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, providerClis, qwenFixtureExecution, type CliProvider } from "../code-execution";
+import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, type CliProvider } from "../code-execution";
 import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
@@ -302,9 +302,10 @@ function Desktop() {
   const select = (next: Surface) => { setSurface(next); setSettingsView(null); setImagesOpen(false); setNotice(null); setHandoffNotice(null); };
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
-  const cliFixture = snapshot?.qwenFixtureModel ? qwenFixtureExecution : snapshot?.claudeFixtureModel ? claudeFixtureExecution : codexFixtureExecution;
+  const cliFixture = snapshot?.kimiFixtureModel ? kimiFixtureExecution : snapshot?.qwenFixtureModel ? qwenFixtureExecution :
+    snapshot?.claudeFixtureModel ? claudeFixtureExecution : codexFixtureExecution;
   const cliFixtureModel = snapshot?.codeExecutionPreference === "provider_cli"
-    ? snapshot.qwenFixtureModel ?? snapshot.claudeFixtureModel ?? snapshot.codexFixtureModel : undefined;
+    ? snapshot.kimiFixtureModel ?? snapshot.qwenFixtureModel ?? snapshot.claudeFixtureModel ?? snapshot.codexFixtureModel : undefined;
   const models: Model[] = cliFixtureModel ? [{ id: cliFixtureModel, name: cliFixtureModel, provider: cliFixture.provider, efforts: [] }] : snapshot?.models ?? [];
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
   const codeRoute = codeRouteFor(snapshot?.codeExecutionPreference ?? "tomverse_api", selectedModel);
@@ -333,7 +334,7 @@ function Desktop() {
   const composerEffort = taskSelectionLocked ? task.effort ?? "default" : cliFixtureModel ? "default" : effort;
   const followUpTarget = !pausedByQuota && nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" : pausedByQuota && task.canResumeAfterQuota) &&
-    nativeTask?.provider !== "qwen" && !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
+    nativeTask?.provider !== "qwen" && nativeTask?.provider !== "moonshot" && !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
   const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length &&
     (codeMode !== "agent" || (snapshot?.nativeFixtureEdits && saveNativeHistory))
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";

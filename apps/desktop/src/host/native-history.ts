@@ -2,17 +2,17 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { same, sha256, writeFileAtomic, type SessionState } from "../../../tomverse-cli/src/runtime.js";
-import { codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, MAX_CODE_NATIVE_RUNS, sessionId, startInput,
+import { codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, kimiNativeSessionId, MAX_CODE_NATIVE_RUNS, sessionId, startInput,
   type CodeNativeRunEvidence, type CodeNativeUsage, type Task } from "../contract";
-import { claudeFixtureExecution, codexFixtureExecution, nativeFixtureProvider, qwenFixtureExecution, type NativeFixtureProvider } from "../code-execution";
+import { claudeFixtureExecution, codexFixtureExecution, kimiFixtureExecution, nativeFixtureProvider, qwenFixtureExecution, type NativeFixtureProvider } from "../code-execution";
 import { codeCliContinuation, codeContinuation, type CodeCliContinuation, type CodeContinuation } from "../code-fallback";
 import type { CliFixtureInput } from "./cli-fixture-input";
 import { desktopCodeNotice } from "./desktop-notice";
 
 const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 type Provider = NativeFixtureProvider;
-const fixtureExecutions = { openai: codexFixtureExecution, anthropic: claudeFixtureExecution, qwen: qwenFixtureExecution };
-const historyPrefixes = { openai: "codex", anthropic: "claude", qwen: "qwen" };
+const fixtureExecutions = { openai: codexFixtureExecution, anthropic: claudeFixtureExecution, qwen: qwenFixtureExecution, moonshot: kimiFixtureExecution };
+const historyPrefixes = { openai: "codex", anthropic: "claude", qwen: "qwen", moonshot: "kimi" };
 const plan = z.object({ activeId: z.null(), items: z.array(z.object({
   id: nativeId, segmentId: nativeId.optional(), title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
   completionUnverified: z.boolean().optional(), nativeAssignment: assignment.optional(), evidenceStart: z.number().int().min(0).max(64).optional(),
@@ -40,10 +40,12 @@ const checkpoint = z.object({
     current: z.enum(["applied", "writing", "failed", "undone", "not_attempted"]) })).max(1200).optional(),
 }).refine(({ provider, mode, nativeSession, nativeRuns, plan, status, quota, continuation, apiSource, changes }) => {
   const session = nativeSession ?? nativeRuns?.at(-1)?.session;
+  const hasNativeUsage = provider === "openai" || provider === "anthropic";
+  const threadId = provider === "moonshot" ? kimiNativeSessionId : provider === "openai" ? nativeId : z.uuid();
   const matches = (item: z.infer<typeof assignment>) =>
     item.threadId === session?.threadId && item.model === session.model && (item.provider ?? "openai") === provider &&
-    (!item.reportedModel || (provider !== "qwen" && item.reportedModel.source === (provider === "openai" ? "codex_reroute" : "claude_assistant")));
-  if (nativeSession && (!matches(nativeSession) || (provider !== "openai" && !z.uuid().safeParse(nativeSession.threadId).success))) return false;
+    (!item.reportedModel || (hasNativeUsage && item.reportedModel.source === (provider === "openai" ? "codex_reroute" : "claude_assistant")));
+  if (nativeSession && (!matches(nativeSession) || !threadId.safeParse(nativeSession.threadId).success)) return false;
   if ((status === "blocked") !== !!quota || (quota && (provider !== (quota.source === "codex" ? "openai" : "anthropic") ||
       quota.threadId !== nativeSession?.threadId ||
       quota.turnId !== nativeSession.turnId))) return false;
@@ -52,8 +54,8 @@ const checkpoint = z.object({
       (nativeSession && nativeSession.model !== apiSource.model))) return false;
   if (nativeRuns && (new Set(nativeRuns.map(({ session }) => session.turnId)).size !== nativeRuns.length ||
       !nativeRuns.every(({ session, usage, quota }) => matches(session) &&
-        (!usage || (provider !== "qwen" && usage.source === (provider === "openai" ? "codex_thread" : "claude_turn"))) &&
-        (!quota || quota.source === (provider === "openai" ? "codex" : "claude_code") &&
+        (!usage || (hasNativeUsage && usage.source === (provider === "openai" ? "codex_thread" : "claude_turn"))) &&
+        (!quota || hasNativeUsage && quota.source === (provider === "openai" ? "codex" : "claude_code") &&
           quota.threadId === session.threadId && quota.turnId === session.turnId)))) return false;
   if (mode !== "agent" && changes?.length) return false;
   return !plan || plan.items.every((row) =>
@@ -187,7 +189,7 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },
     model: saved.nativeSession?.model, canResume: (saved.mode !== "agent" || saved.provider !== "openai") &&
       saved.status === "stopped" && !!saved.nativeSession,
-    canCheckRecovery: saved.provider !== "qwen" && saved.status === "unknown" && !!saved.nativeSession,
+    canCheckRecovery: (saved.provider === "openai" || saved.provider === "anthropic") && saved.status === "unknown" && !!saved.nativeSession,
     changes: saved.changes ?? [], checks: [], transmission: [],
   };
   recordNativeRun(task);

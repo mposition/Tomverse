@@ -11,7 +11,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, qwenFixtureExecution, tomverseApiExecution,
+import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution,
   type NativeFixtureProvider,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
@@ -101,7 +101,8 @@ const fixtureSchema = z.object({
   codex: cliFixtureInput.optional(),
   claude: cliFixtureInput.optional(),
   qwen: cliFixtureInput.optional(),
-}).strict().refine(({ codex, claude, qwen }) => [codex, claude, qwen].filter(Boolean).length <= 1);
+  kimi: cliFixtureInput.optional(),
+}).strict().refine(({ codex, claude, qwen, kimi }) => [codex, claude, qwen, kimi].filter(Boolean).length <= 1);
 
 protocol.registerSchemesAsPrivileged([{ scheme: "tomverse", privileges: { standard: true, secure: true } }]);
 if (!app.isPackaged) app.setName(desktopName);
@@ -111,8 +112,11 @@ const fixture = DESKTOP_FIXTURE_ALLOWED && (!app.isPackaged || packagedTaskQa) ?
 const codexRunFixture = fixture?.codex;
 const claudeRunFixture = fixture?.claude;
 const qwenRunFixture = fixture?.qwen;
-const cliRunFixture = codexRunFixture ?? claudeRunFixture ?? qwenRunFixture;
-const nativeFixtureExecution = qwenRunFixture ? qwenFixtureExecution : claudeRunFixture ? claudeFixtureExecution : codexFixtureExecution;
+const kimiRunFixture = fixture?.kimi;
+const quotaRunFixture = codexRunFixture ?? claudeRunFixture;
+const cliRunFixture = quotaRunFixture ?? qwenRunFixture ?? kimiRunFixture;
+const nativeFixtureExecution = kimiRunFixture ? kimiFixtureExecution : qwenRunFixture ? qwenFixtureExecution :
+  claudeRunFixture ? claudeFixtureExecution : codexFixtureExecution;
 
 function readFixture() {
   const index = process.argv.indexOf("--desktop-fixture");
@@ -189,8 +193,8 @@ const state: Snapshot = {
   codeNotifications: { available: false, enabled: false },
   codeExecutionPreference: "tomverse_api",
   codeFallback: null,
-  codeFallbackCliModels: DESKTOP_FIXTURE_ALLOWED && cliRunFixture && !qwenRunFixture ? {
-    [nativeFixtureExecution.provider]: { version: cliRunFixture.version, models: [{ id: cliRunFixture.model, name: cliRunFixture.model }] },
+  codeFallbackCliModels: DESKTOP_FIXTURE_ALLOWED && quotaRunFixture ? {
+    [nativeFixtureExecution.provider]: { version: quotaRunFixture.version, models: [{ id: quotaRunFixture.model, name: quotaRunFixture.model }] },
   } : {},
   cliPaths: {},
   supportedCliPaths: cliProviders.filter(supportsCliPath),
@@ -201,6 +205,7 @@ const state: Snapshot = {
   cliFixtureHistory: cliRunFixture?.allowSavedHistory,
   claudeFixtureModel: claudeRunFixture?.model,
   qwenFixtureModel: qwenRunFixture?.model,
+  kimiFixtureModel: kimiRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
@@ -687,8 +692,9 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   pendingNativeHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId, approval } : undefined;
   const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history,
     protectedRoot: app.getPath("userData"), connectionKey: fixture?.key ?? "" };
-  if (nativeFixtureExecution.provider === "qwen") {
-    startCliFixtureTask(task, { ...command, mode, type: "start-qwen-fixture", clientVersion: app.getVersion() });
+  const provider = nativeFixtureExecution.provider;
+  if (provider === "qwen" || provider === "moonshot") {
+    startCliFixtureTask(task, { ...command, mode, type: "start-acp-fixture", provider, clientVersion: app.getVersion() });
   } else if (nativeFixtureExecution.provider === "anthropic") {
     startCliFixtureTask(task, { ...command, mode, type: "start-claude-fixture" });
   } else {
@@ -696,7 +702,7 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   }
 }
 
-function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type: "start-codex-fixture" | "start-claude-fixture" | "start-qwen-fixture" }>) {
+function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type: "start-codex-fixture" | "start-claude-fixture" | "start-acp-fixture" }>) {
   discardTransientTask(state.task);
   state.task = task;
   runId = command.runId;
@@ -708,7 +714,7 @@ function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type:
     runId = null;
     state.busy = false;
     pendingNativeHistory = undefined;
-    if (command.type !== "start-qwen-fixture" && command.afterQuota && pendingFollowUp?.requestId === command.afterQuota.requestId) {
+    if (command.type !== "start-acp-fixture" && command.afterQuota && pendingFollowUp?.requestId === command.afterQuota.requestId) {
       pendingFollowUp.resolve(false);
       pendingFollowUp = null;
       activeCliContinuation = undefined;
@@ -901,7 +907,7 @@ function startCappedContinuation(record: NonNullable<typeof pendingNativeHistory
   const settings = approval?.settings;
   const destination = settings?.destination;
   const provider = nativeFixtureExecution.provider;
-  if (provider === "qwen" || !approval || approval !== state.codeFallback || approval.scope !== codeFallbackScope() || !worker ||
+  if ((provider !== "openai" && provider !== "anthropic") || !approval || approval !== state.codeFallback || approval.scope !== codeFallbackScope() || !worker ||
       !connection || connection !== fixture || !project || !scope || currentNativeHistoryHome(scope) !== record.home ||
       state.task?.status === "stopping" || state.codeExecutionPreference !== "provider_cli" || suspended || closing ||
       signingOut || invalidatingSession || choosing || state.update.stage === "installing" ||
@@ -1299,7 +1305,8 @@ function resumeNativeQuotaTask(task: Task, text: string, connection: Connection)
   const directory = standalone ? nativeSessionDirectory(standalone.storage, id) : api && apiCliDirectory(scope.home, id);
   if (!directory) return false;
   const saved = standalone?.saved ?? readNativeCheckpoint(directory, id, scope.root, "openai");
-  if (!saved?.nativeSession || saved.provider === "qwen" || saved.provider !== nativeFixtureExecution.provider || saved.nativeSession.model !== fixtureInput.model ||
+  if (!saved?.nativeSession || (saved.provider !== "openai" && saved.provider !== "anthropic") ||
+      saved.provider !== nativeFixtureExecution.provider || saved.nativeSession.model !== fixtureInput.model ||
       saved.nativeSession.threadId !== nativeSession.threadId || saved.nativeSession.turnId !== nativeSession.turnId ||
       (saved.mode === "agent" && !fixtureInput.allowFileEdits)) return false;
   const previous = restoredNativeTask(saved);
