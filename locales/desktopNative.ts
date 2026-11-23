@@ -65,6 +65,7 @@ const en = {
   runUnknown: "The run ended before its final state could be confirmed. Review the task evidence and the workspace before retrying.",
   runStoppedEarly: "Stopped before tool execution.",
   runtimeFailed: "The Code runtime could not start the task.",
+  workspaceBusy: "Another Code operation is using this project. Try again when it finishes.",
 };
 
 export const desktopNativeCopy: Record<Language, typeof en> = {
@@ -134,6 +135,7 @@ export const desktopNativeCopy: Record<Language, typeof en> = {
     runUnknown: "최종 상태를 확인하기 전에 실행이 끝났습니다. 다시 시도하기 전에 작업 기록과 작업 공간을 확인하세요.",
     runStoppedEarly: "도구를 실행하기 전에 중지됐습니다.",
     runtimeFailed: "Code 런타임이 작업을 시작하지 못했습니다.",
+    workspaceBusy: "다른 Code 작업이 이 프로젝트를 사용 중입니다. 완료된 후 다시 시도하세요.",
   },
   zh: {
     cancel: "取消",
@@ -200,6 +202,7 @@ export const desktopNativeCopy: Record<Language, typeof en> = {
     runUnknown: "运行在最终状态确认前结束。请先检查任务记录和工作区，再重试。",
     runStoppedEarly: "在执行工具前停止。",
     runtimeFailed: "Code 运行环境未能启动任务。",
+    workspaceBusy: "其他 Code 操作正在使用此项目，请在该操作完成后重试。",
   },
   "zh-Hant": {
     cancel: "取消",
@@ -266,6 +269,7 @@ export const desktopNativeCopy: Record<Language, typeof en> = {
     runUnknown: "執行在確認最終狀態前結束。請先檢查任務記錄與工作區，再重試。",
     runStoppedEarly: "在執行工具前停止。",
     runtimeFailed: "Code 執行環境未能啟動任務。",
+    workspaceBusy: "其他 Code 操作正在使用此專案，請在該操作完成後重試。",
   },
   fr: {
     cancel: "Annuler",
@@ -332,6 +336,7 @@ export const desktopNativeCopy: Record<Language, typeof en> = {
     runUnknown: "L’exécution s’est arrêtée avant confirmation de son état final. Vérifiez les traces de la tâche et l’espace de travail avant de réessayer.",
     runStoppedEarly: "Arrêt avant l’exécution des outils.",
     runtimeFailed: "Code n’a pas pu démarrer la tâche.",
+    workspaceBusy: "Une autre opération Code utilise ce projet. Réessayez une fois qu’elle est terminée.",
   },
   de: {
     cancel: "Abbrechen",
@@ -398,6 +403,7 @@ export const desktopNativeCopy: Record<Language, typeof en> = {
     runUnknown: "Der Lauf endete, bevor sein Endzustand bestätigt war. Prüfe den Arbeitsbereich und die Aufgabennachweise vor einem erneuten Versuch.",
     runStoppedEarly: "Vor der Ausführung von Werkzeugen gestoppt.",
     runtimeFailed: "Code konnte die Aufgabe nicht starten.",
+    workspaceBusy: "Ein anderer Code-Vorgang verwendet dieses Projekt. Versuche es erneut, sobald er abgeschlossen ist.",
   },
   es: {
     cancel: "Cancelar",
@@ -464,6 +470,7 @@ export const desktopNativeCopy: Record<Language, typeof en> = {
     runUnknown: "La ejecución terminó antes de confirmar su estado final. Revisa las pruebas de la tarea y el espacio de trabajo antes de reintentar.",
     runStoppedEarly: "Se detuvo antes de ejecutar herramientas.",
     runtimeFailed: "Code no pudo iniciar la tarea.",
+    workspaceBusy: "Otra operación de Code está usando este proyecto. Vuelve a intentarlo cuando termine.",
   },
   pt: {
     cancel: "Cancelar",
@@ -530,5 +537,6 @@ export const desktopNativeCopy: Record<Language, typeof en> = {
     runUnknown: "A execução terminou antes de o estado final ser confirmado. Verifique os dados da tarefa e o espaço de trabalho antes de tentar novamente.",
     runStoppedEarly: "Interrompida antes de executar ferramentas.",
     runtimeFailed: "O Code não conseguiu iniciar a tarefa.",
+    workspaceBusy: "Outra operação do Code está a usar este projeto. Tente novamente quando terminar.",
   },
 };

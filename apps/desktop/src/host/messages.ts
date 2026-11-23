@@ -1,4 +1,4 @@
-import type { ApprovalRequest, Change, ChangeInspection, CommandInspection, Decision, DeleteHistoryResult, Model, RecoveryResult, StartInput, Task, UndoChangeResult } from "../contract";
+import type { ApprovalRequest, Change, ChangeInspection, CodeNativeAssignment, CommandInspection, Decision, DeleteHistoryResult, Model, RecoveryResult, StartInput, Task, UndoChangeResult } from "../contract";
 import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
@@ -27,7 +27,8 @@ export type WorkerCommand =
   | { type: "read-native-change"; requestId: string; taskId: string; recordId: string; directory: string; project: ProjectRoot }
   | (RecordedItem & { type: "read-command" })
   | (RecordedSession & { type: "check-recovery"; connection: Connection })
-  | { type: "check-native-recovery"; requestId: string; storage: string; sessionId: string; project: ProjectRoot;
+  | { type: "check-native-recovery"; requestId: string; directory: string; sessionId: string;
+    segmentId?: string; session: CodeNativeAssignment; project: ProjectRoot;
     provider: "openai" | "anthropic"; fixture: CliFixtureInput; clientVersion: string }
   | { type: "cancel-recovery"; requestId: string }
   | { type: "discard-transient"; sessionId: string }
@@ -42,8 +43,7 @@ export type WorkerEvent =
   | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }
   | { type: "finished"; runId: string; task: Task }
   | { type: "change-diff"; requestId: string; inspection: ChangeInspection | null }
-  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "actual">;
-    nativePlan?: Task["plan"] }
+  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "actual"> }
   | { type: "command-detail"; requestId: string; inspection: CommandInspection | null }
   | { type: "history-deleted"; requestId: string; result: DeleteHistoryResult }
   | { type: "change-undone"; requestId: string; result: UndoChangeResult; changes?: Change[] };

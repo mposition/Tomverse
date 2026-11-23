@@ -14,7 +14,7 @@ async function setup(context: TestContext, approve: Parameters<typeof codexPatch
   await Promise.all([mkdir(root), mkdir(directory)]);
   const controller = new AbortController();
   const patch = codexPatches({
-    directory, project: bindProjectRoot(root), protectedRoot: directory, id: Journal.newId(), model: "codex-fixture",
+    directory, project: bindProjectRoot(root), protectedRoots: [directory], id: Journal.newId(), model: "codex-fixture",
     connectionKey: "tvk_abcdefgh_fixture_key_for_patch_test", signal: controller.signal, approve,
   });
   context.after(async () => { patch.journal.release(); await rm(temp, { recursive: true, force: true }); });

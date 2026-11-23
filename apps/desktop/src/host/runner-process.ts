@@ -12,9 +12,9 @@ import type { ApprovalRequest, ChangeInspection, CodeNativeRecoverySummary, Deci
 import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
 import { canContinueApiQuota, canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
-import { assertProjectRoot } from "./project-root";
+import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
-import { apiCliDirectory, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory } from "./native-history";
+import { apiCliDirectory, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, restoredNativeTask, saveNativeCheckpoint } from "./native-history";
 import { matchesHistory } from "./history-scope";
 import { codexPatches, openCodexEdits, verifiedContinuationEdits } from "./codex-patches";
 
@@ -33,6 +33,12 @@ let recovery: { requestId: string; abort: AbortController } | undefined;
 let transient: { journal: Journal; scopeHome: string } | undefined;
 const send = (event: WorkerEvent) => parent.postMessage(event);
 const supportsCodeApi = (model: CatalogModel) => model.tools && model.protocols.includes("chat_completions");
+const projectLocks = process.env.TOMVERSE_DESKTOP_PROJECT_LOCKS;
+function lockProject(project: ProjectRoot) {
+  if (!projectLocks) throw new Error("The Code workspace lock location is unavailable.");
+  return claimCodeProject(project, projectLocks);
+}
+const protectedRoots = (root: string) => projectLocks ? [root, projectLocks] : [root];
 const gatewayFor = (connection: Connection, signal?: AbortSignal, maximumKeyCreditCap?: number) => new Gateway(
   resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: true }, {}),
   connection.key,
@@ -72,12 +78,14 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   transient = undefined;
   const previousPlanPosition = previous?.entries.findIndex(({ role }) => role === "plan") ?? -1;
   let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
+  let unlockProject: (() => void) | undefined;
   let lock: string | undefined;
   let sourceJournal: Journal | undefined;
   let verifySource: (() => void) | undefined;
   let patches: ReturnType<typeof codexPatches> | undefined;
   let quota: Task["quota"];
   try {
+    unlockProject = lockProject(command.project);
     lock = claimNativeHistory(command.history);
     let inputPrompt = command.prompt;
     if (command.apiSource) {
@@ -132,7 +140,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     if (command.mode === "agent") {
       if (!command.fixture.allowFileEdits || !command.history || previous) throw new Error("This Codex task cannot edit files.");
       patches = codexPatches({
-        ...command.history, project: command.project, protectedRoot: command.protectedRoot, model: command.fixture.model,
+        ...command.history, project: command.project, protectedRoots: protectedRoots(command.protectedRoot), model: command.fixture.model,
         connectionKey: command.connectionKey, signal: control.abort.signal,
         approve: async (view, signal) => {
           signal.throwIfAborted();
@@ -205,8 +213,9 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
         return steer(requestId, text);
       };
     });
-  } catch {
+  } catch (error) {
     task.status = task.nativeSession ? "unknown" : "failed";
+    if (error instanceof SessionLockedError) task.entries.push(desktopCodeNotice("workspaceBusy"));
   } finally {
     if (patches) {
       task.changes = journalChanges(patches.journal.state);
@@ -218,13 +227,16 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     }
     sourceJournal?.release();
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
+    unlockProject?.();
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     task.quota = task.status === "blocked" ? quota : undefined;
     task.canResume = task.readOnly && task.savedLocally && task.status === "stopped" && !!task.nativeSession;
-    task.canCheckRecovery = task.readOnly && task.savedLocally && task.status === "unknown" && !!task.nativeSession;
+    task.canCheckRecovery = task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
-    if (task.status === "failed" && !task.nativeSession) task.entries.push(desktopCodeNotice("runtimeFailed"));
+    if (task.status === "failed" && !task.nativeSession && !task.entries.some((entry) => entry.role === "event" && entry.notice === "workspaceBusy")) {
+      task.entries.push(desktopCodeNotice("runtimeFailed"));
+    }
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
   }
@@ -262,8 +274,10 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   transient = undefined;
   const previousPlanPosition = previous?.entries.findIndex(({ role }) => role === "plan") ?? -1;
   let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
+  let unlockProject: (() => void) | undefined;
   let lock: string | undefined;
   try {
+    unlockProject = lockProject(command.project);
     lock = claimNativeHistory(command.history);
     const { runClaudeFixture } = await import("./claude-fixture-run");
     const result = await runClaudeFixture(command.fixture, {
@@ -292,16 +306,20 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
     });
     task.status = result.status;
     if (result.status === "blocked") task.quota = result.quota;
-  } catch {
+  } catch (error) {
     task.status = task.nativeSession ? "unknown" : "failed";
+    if (error instanceof SessionLockedError) task.entries.push(desktopCodeNotice("workspaceBusy"));
   } finally {
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
+    unlockProject?.();
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;
     task.canResume = task.savedLocally && task.status === "stopped" && !!task.nativeSession;
     task.canCheckRecovery = task.savedLocally && task.status === "unknown" && !!task.nativeSession;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
-    if (task.status === "failed") task.entries.push(desktopCodeNotice("runtimeFailed"));
+    if (task.status === "failed" && !task.entries.some((entry) => entry.role === "event" && entry.notice === "workspaceBusy")) {
+      task.entries.push(desktopCodeNotice("runtimeFailed"));
+    }
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
   }
@@ -355,6 +373,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   };
   let journal: ReturnType<typeof createSession> | undefined;
   let recorded: Journal | undefined;
+  let unlockProject: (() => void) | undefined;
   let sourceLock: string | undefined;
   let sourceEdits: Journal | undefined;
   let continuationPrompt: string | undefined;
@@ -375,6 +394,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   };
   try {
     assertAllowed();
+    unlockProject = lockProject(command.project);
     const gateway = gatewayFor(command.connection, control.abort.signal, continuation?.maximumKeyCreditCap);
     if (continuation && command.type === "start") {
       if (!DESKTOP_FIXTURE_ALLOWED || gateway.endpoint.base !== command.scope.base ||
@@ -427,7 +447,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     const execution = resuming ? tomverseApiExecution : codeRouteFor(command.preference, model);
     if (execution.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
     if (!continuation) task.execution = execution;
-    const workspace = new Workspace(command.project.path, [command.protectedRoot]);
+    const workspace = new Workspace(command.project.path, protectedRoots(command.protectedRoot));
     const savedReferences = resuming ? checkpoint?.tasks.at(-1)?.references ?? [] : command.references;
     const references = savedReferences.map((reference) => {
       const current = workspace.reference(reference.path);
@@ -582,9 +602,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     if (!task.entries.some((entry) => entry.role === "assistant")) {
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
     }
-  } catch {
+  } catch (error) {
     task.status = !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
-    addEvent(desktopCodeNotice(task.status === "unknown" ? "runUnknown" : control.cancelled ? "runStoppedEarly" : "runtimeFailed"));
+    addEvent(desktopCodeNotice(error instanceof SessionLockedError ? "workspaceBusy"
+      : task.status === "unknown" ? "runUnknown" : control.cancelled ? "runStoppedEarly" : "runtimeFailed"));
   } finally {
     control.queueFollowUp = undefined;
     clearTimeout(streamTimer);
@@ -614,6 +635,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     if (sourceLock) {
       try { unlinkSync(sourceLock); } catch { /* The checkpoint retains the confirmed attempt. */ }
     }
+    unlockProject?.();
     active = undefined;
     send({ type: "finished", runId: command.runId, task });
   }
@@ -635,13 +657,15 @@ function openRecordedSession(command: Omit<RecordedSession, "requestId">): Journ
 
 async function checkNativeRecovery(command: Extract<WorkerCommand, { type: "check-native-recovery" }>, signal: AbortSignal): Promise<WorkerEvent> {
   const reply = { type: "recovery-detail", requestId: command.requestId } as const;
-  const directory = nativeSessionDirectory(command.storage, command.sessionId);
+  const { directory } = command;
   if (!same(realpathSync(directory), directory) || !command.fixture.allowSavedHistory) return { ...reply, recovery: { status: "unavailable" } };
   const lock = join(directory, "lock");
   claimLock(lock, command.sessionId);
   try {
-    const saved = readNativeHistory(command.storage, command.sessionId, command.project.path, command.provider);
-    if (saved?.status !== "unknown" || !saved.nativeSession || saved.nativeSession.model !== command.fixture.model) {
+    const saved = readNativeCheckpoint(directory, command.sessionId, command.project.path, command.provider);
+    if (saved?.status !== "unknown" || !saved.nativeSession || saved.nativeSession.model !== command.fixture.model ||
+        saved.nativeSession.threadId !== command.session.threadId || saved.nativeSession.turnId !== command.session.turnId ||
+        saved.apiSource?.segmentId !== command.segmentId || (saved.apiSource && saved.apiSource.version !== command.fixture.version)) {
       return { ...reply, recovery: { status: "unavailable" } };
     }
     const session = saved.nativeSession;
@@ -657,13 +681,25 @@ async function checkNativeRecovery(command: Extract<WorkerCommand, { type: "chec
       }));
     signal.throwIfAborted();
     assertProjectRoot(command.project);
-    if (!observed) return { ...reply, recovery: { status: "unavailable" } };
+    const notes: string[] = [];
+    let changes: Task["changes"] | undefined;
+    if (saved.mode === "agent" && command.provider === "openai" && command.fixture.allowFileEdits) {
+      const edits = openCodexEdits(directory, saved.id, command.project);
+      try {
+        notes.push(...reconcile(edits).map((note) => cleanText(note)));
+        if (edits.broken) throw edits.broken;
+        changes = journalChanges(edits.state);
+      } finally {
+        edits.release();
+      }
+    }
+    if (!observed && !changes) return { ...reply, recovery: { status: "unavailable" } };
 
-    const { commands, status } = observed;
+    const { commands, status } = observed ?? { commands: new Map<string, "succeeded" | "failed" | "unconfirmed">(), status: "unconfirmed" };
     let changed = false;
     const rows = saved.plan?.items.map((row) => ({ ...row, evidence: row.evidence.map((entry) => {
       const { nativeItemId, assignment } = entry;
-      if (!nativeItemId || assignment.threadId !== session.threadId || assignment.turnId !== session.turnId) return entry;
+      if (entry.tool === "apply_patch" || !nativeItemId || assignment.threadId !== session.threadId || assignment.turnId !== session.turnId) return entry;
       const state = commands.get(nativeItemId) ?? "unconfirmed";
       if (!commands.has(nativeItemId)) commands.set(nativeItemId, state);
       if (state === "unconfirmed" || entry.state !== "unconfirmed") return entry;
@@ -679,7 +715,14 @@ async function checkNativeRecovery(command: Extract<WorkerCommand, { type: "chec
       else if (outcome === "failed") native.failed++;
       else native.unconfirmed++;
     }
-    return { ...reply, recovery: { status: "checked", notes: [], native }, nativePlan: changed && rows ? { activeId: null, items: rows } : undefined };
+    if (changed || changes) {
+      const task = restoredNativeTask(saved);
+      signal.throwIfAborted();
+      assertProjectRoot(command.project);
+      saveNativeCheckpoint(directory, { ...task, changes: changes ?? task.changes,
+        plan: changed && rows ? { activeId: null, items: rows } : task.plan }, saved.mode, false, saved.continuation, saved.apiSource);
+    }
+    return { ...reply, recovery: { status: "checked", notes, native } };
   } finally {
     unlinkSync(lock);
   }
@@ -691,8 +734,9 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
   const abort = new AbortController();
   recovery = { requestId: command.requestId, abort };
   let journal: Journal | undefined;
+  let unlockProject: (() => void) | undefined;
   try {
-    assertProjectRoot(command.project);
+    unlockProject = lockProject(command.project);
     if (command.type === "check-native-recovery") {
       return DESKTOP_FIXTURE_ALLOWED ? await checkNativeRecovery(command, abort.signal) : { ...reply, recovery: { status: "unavailable" } };
     }
@@ -722,6 +766,7 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
     return { ...reply, recovery: { status: error instanceof SessionLockedError ? "locked" : "unavailable" } };
   } finally {
     journal?.release();
+    unlockProject?.();
     recovery = undefined;
   }
 }
@@ -755,8 +800,10 @@ function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change
   const reply = { type: "change-undone", requestId: command.requestId } as const;
   if (active || recovery) return { ...reply, result: "unavailable" };
   let journal: Journal | undefined;
+  let unlockProject: (() => void) | undefined;
   let undoStarted = false;
   try {
+    unlockProject = lockProject(command.project);
     journal = openRecordedSession(command);
     if (!journal || journalStatus(journal.state) === "unknown") {
       return { ...reply, result: "unavailable" };
@@ -770,6 +817,7 @@ function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change
     return { ...reply, result: error instanceof UndoError ? "conflict" : "unconfirmed" };
   } finally {
     journal?.release();
+    unlockProject?.();
   }
 }
 

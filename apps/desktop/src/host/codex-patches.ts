@@ -42,13 +42,13 @@ export function verifiedContinuationEdits(journal: Journal) {
 }
 
 export function codexPatches(input: {
-  directory: string; id: string; project: ProjectRoot; protectedRoot: string; model: string; connectionKey: string;
+  directory: string; id: string; project: ProjectRoot; protectedRoots: string[]; model: string; connectionKey: string;
   signal: AbortSignal; approve: (view: ApprovalView, signal: AbortSignal) => Promise<boolean>;
 }) {
   assertProjectRoot(input.project);
   const home = editsHome(input.directory);
   if (existsSync(home) || !same(realpathSync(input.directory), input.directory)) throw new Error("The native edit record already exists.");
-  const workspace = new Workspace(input.project.path, [input.protectedRoot]);
+  const workspace = new Workspace(input.project.path, input.protectedRoots);
   const endpoint = resolveEndpoint({}, {});
   const journal = Journal.create(home, {
     workspace: { root: workspace.root }, endpointOrigin: endpoint.origin, endpointBase: endpoint.base,

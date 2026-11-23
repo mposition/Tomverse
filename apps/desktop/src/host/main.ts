@@ -287,7 +287,8 @@ function refreshHistory(more = false) {
       historyStorage.set(id, storage);
       const cli = DESKTOP_FIXTURE_ALLOWED && readable && status === "error" && storage === scope.home && codexRunFixture?.allowSavedHistory
         ? readNativeCheckpoint(apiCliDirectory(storage, id), id, scope.root, "openai") : null;
-      rows.push(readable ? { id, title: cleanText(firstTask, key), status: cli?.apiSource && cli.nativeSession ? cli.status : status }
+      rows.push(readable ? { id, title: cleanText(firstTask, key),
+        status: cli?.apiSource && (cli.nativeSession || cli.status === "unknown") ? cli.status : status }
         : { id, title: desktopNativeCopy.en.unreadableTask, status, unreadable: true });
     }
   }
@@ -858,7 +859,8 @@ function cliContinuationView(api: Task, cli: Task): Task {
   const transmission = cli.transmission.length ? cli.transmission : api.transmission;
   if (!cli.nativeSession) {
     const waiting = cli.status === "starting" || cli.status === "running" || cli.status === "stopping";
-    return { ...api, status: waiting ? cli.status : api.status, transmission,
+    return { ...api, status: waiting || cli.status === "unknown" ? cli.status : api.status, transmission,
+      canResume: false, canCheckRecovery: false,
       cliContinuation: { ...source, stage: waiting ? "checking" : "unavailable" } };
   }
   const plan = api.plan ? {
@@ -868,7 +870,7 @@ function cliContinuationView(api: Task, cli: Task): Task {
   return { ...cli, title: api.title, plan, effort: api.effort, transmission, checks: [...api.checks, ...cli.checks],
     changes: [...api.changes, ...cli.changes.map((change) => ({ ...change, id: `codex:${change.id}` }))],
     entries: [...api.entries, ...cli.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !api.plan))],
-    canResume: false, canCheckRecovery: false, cliContinuation: { ...source, stage: "started" } };
+    canResume: false, cliContinuation: { ...source, stage: "started" } };
 }
 
 function startCappedContinuation(record: NonNullable<typeof pendingNativeHistory>, task: Task) {
@@ -944,7 +946,7 @@ function checkpointNativeTurn(task: Task, force = false) {
   const record = pendingNativeHistory;
   const turn = task.nativeSession?.turnId;
   if (!record || !task.id || !turn || turn === record.previousTurn) return;
-  const plan = task.nativeSession?.provider === "anthropic" ? JSON.stringify(task.plan) : undefined;
+  const plan = JSON.stringify([task.plan, task.changes]);
   if (!force && turn === record.checkpointedTurn && plan === record.checkpointedPlan) return;
   try {
     savePendingNativeHistory(record, task, true);
@@ -958,7 +960,8 @@ function bootWorker() {
     value !== undefined && /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(name),
   )) as Record<string, string>;
   const child = utilityProcess.fork(join(__dirname, "runner-process.cjs"), [], {
-    env, stdio: "ignore", serviceName: "Tomverse Code Runtime",
+    env: { ...env, TOMVERSE_DESKTOP_PROJECT_LOCKS: join(app.getPath("appData"), "Tomverse Desktop Workspace Locks") },
+    stdio: "ignore", serviceName: "Tomverse Code Runtime",
   });
   worker = child;
   child.on("message", onWorkerMessage);
@@ -972,13 +975,15 @@ function bootWorker() {
     pending = null;
     dismissApproval();
     state.models = [];
-    if (runId && state.task) {
-      state.task.status = "unknown";
-      state.task.streamingAnswer = undefined;
-      state.task.pendingFollowUp = undefined;
-      if (state.task.continuation?.stage === "checking") state.task.continuation.stage = "unavailable";
-      state.task.entries.push(desktopCodeNotice("processExited"));
-      if (DESKTOP_FIXTURE_ALLOWED && !activeCliContinuation) checkpointNativeTurn(state.task, true);
+    const interrupted = runId ? state.task : null;
+    if (interrupted) {
+      interrupted.status = "unknown";
+      interrupted.streamingAnswer = undefined;
+      interrupted.pendingFollowUp = undefined;
+      interrupted.canResume = false;
+      if (interrupted.continuation?.stage === "checking") interrupted.continuation.stage = "unavailable";
+      if (interrupted.cliContinuation?.stage === "checking") interrupted.cliContinuation.stage = "unavailable";
+      if (DESKTOP_FIXTURE_ALLOWED && !activeCliContinuation) checkpointNativeTurn(interrupted, true);
     }
     pendingNativeHistory = undefined;
     activeContinuation = undefined;
@@ -988,9 +993,10 @@ function bootWorker() {
     discardedRunId = null;
     state.busy = false;
     refreshHistory();
-    if (state.task?.status === "unknown") {
-      const native = DESKTOP_FIXTURE_ALLOWED && state.task.id ? nativeHistoryRecord(state.task.id) : null;
-      state.task.canCheckRecovery = !!(native?.saved.mode !== "agent" && native?.saved.nativeSession) || Boolean(historyRecord(state.task.id));
+    if (interrupted) {
+      const restored = interrupted.id && interrupted.savedLocally ? readTaskHistory(interrupted.id) : null;
+      state.task = restored ?? { ...interrupted, canCheckRecovery: false };
+      state.task.entries.push(desktopCodeNotice("processExited"));
     }
     if (closing) app.quit();
     else if (canRestartWorker) {
@@ -1135,41 +1141,42 @@ function discardTransientTask(task: Task | null) {
 
 function loadHistory(id: string) {
   if (state.busy || pendingMutation || !state.history.some((row) => row.id === id)) return;
+  const task = readTaskHistory(id);
+  if (!task) return;
+  discardTransientTask(state.task);
+  state.task = task;
+  broadcast();
+}
+
+function readTaskHistory(id: string): Task | null {
+  if (!projectRoot) return null;
+  try { assertProjectRoot(projectRoot); } catch { return null; }
   if (DESKTOP_FIXTURE_ALLOWED) {
     const native = nativeHistoryRecord(id);
     if (native) {
-      assertProjectRoot(native.project);
-      discardTransientTask(state.task);
-      state.task = restoredNativeTask(native.saved);
-      broadcast();
-      return;
+      return restoredNativeTask(native.saved);
     }
   }
   const record = historyRecord(id);
-  if (!record) return;
-  assertProjectRoot(record.project);
+  if (!record) return null;
   let saved: ReturnType<typeof Journal.read>;
   try {
     saved = Journal.read(join(record.storage, "sessions", id));
   } catch {
-    if (record.storage !== record.scope.home) return;
-    discardTransientTask(state.task);
-    state.task = {
+    if (record.storage !== record.scope.home) return null;
+    return {
       id, root: record.project.path, title: desktopNativeCopy.en.unreadableTask, unreadable: true, status: "unknown", savedLocally: true, entries: [
         desktopCodeNotice("unreadableCheckpoint"),
       ], changes: [], checks: [], transmission: [],
     };
-    broadcast();
-    return;
   }
-  if (saved.id !== id || !matchesHistory(saved, record.scope, record.storage)) return;
+  if (saved.id !== id || !matchesHistory(saved, record.scope, record.storage)) return null;
   const key = codeConnection()?.key;
   const entries = journalEntries(saved, key);
   const transmission = journalTransmission(saved, key);
   const actual = transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
   const status = journalStatus(saved);
-  discardTransientTask(state.task);
-  state.task = {
+  const task: Task = {
     id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task", key),
     status, entries, plan: journalPlan(saved, key), model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: status === "unknown", savedLocally: true,
     execution: tomverseApiExecution,
@@ -1184,17 +1191,17 @@ function loadHistory(id: string) {
     if (source?.continuation?.segmentId === saved.codeContinuation.segmentId &&
         source.continuation.maximumKeyCreditCap === saved.codeContinuation.maximumKeyCreditCap &&
         source.continuation.model === saved.model.requested) {
-      state.task = continuationView(restoredNativeTask(source), state.task);
+      return continuationView(restoredNativeTask(source), task);
     }
-  } else if (DESKTOP_FIXTURE_ALLOWED && state.task.quota?.source === "tomverse_api" && codexRunFixture?.allowSavedHistory &&
+  } else if (DESKTOP_FIXTURE_ALLOWED && task.quota?.source === "tomverse_api" && codexRunFixture?.allowSavedHistory &&
       record.storage === record.scope.home) {
     const cli = readNativeCheckpoint(apiCliDirectory(record.storage, id), id, record.scope.root, "openai");
-    if (cli?.apiSource?.requestId === state.task.quota.requestId) {
-      state.task = cliContinuationView({ ...state.task,
-        cliContinuation: { ...cli.apiSource, sourceModel: state.task.model, stage: "unavailable" } }, restoredNativeTask(cli));
+    if (cli?.apiSource?.requestId === task.quota.requestId) {
+      return cliContinuationView({ ...task,
+        cliContinuation: { ...cli.apiSource, sourceModel: task.model, stage: "unavailable" } }, restoredNativeTask(cli));
     }
   }
-  broadcast();
+  return task;
 }
 
 function recoveryCheckPending() {
@@ -1240,23 +1247,27 @@ async function checkSelectedRecovery(taskId: string): Promise<RecoveryResult> {
   const task = state.task;
   if (task?.id !== taskId || !task.canCheckRecovery) return { status: "unavailable" };
   if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture?.allowSavedHistory && task.execution?.executionMode === "provider_cli") {
-    const native = nativeHistoryRecord(taskId);
-    const session = native?.saved.nativeSession;
-    if (!native || !session || native.saved.provider !== task.execution.provider || native.saved.status !== "unknown" ||
-        session.threadId !== task.nativeSession?.threadId || session.turnId !== task.nativeSession.turnId ||
+    const project = projectRoot;
+    const scope = currentHistoryScope();
+    const session = task.nativeSession;
+    const provider = task.execution.provider;
+    if (!project || !scope || !session || (provider !== "openai" && provider !== "anthropic") ||
         suspended || confirmingMutation || choosing) return { status: "unavailable" };
+    const segmentId = task.cliContinuation?.segmentId;
+    const ordinary = !segmentId ? nativeHistoryRecord(taskId) : null;
+    const directory = segmentId && historyRecord(taskId)?.storage === scope.home ? apiCliDirectory(scope.home, taskId)
+      : ordinary && nativeSessionDirectory(ordinary.storage, taskId);
+    if (!directory) return { status: "unavailable" };
     const result = await requestInspection({
-      type: "check-native-recovery", requestId: randomUUID(), storage: native.storage, sessionId: taskId,
-      project: native.project, provider: native.saved.provider, fixture: cliRunFixture, clientVersion: app.getVersion(),
+      type: "check-native-recovery", requestId: randomUUID(), directory, sessionId: taskId, segmentId,
+      project, provider, session, fixture: cliRunFixture, clientVersion: app.getVersion(),
     }, (event) => {
-      if (state.task !== task || projectRoot !== native.project || currentNativeHistoryHome() !== native.storage ||
+      if (state.task !== task || projectRoot !== project || currentHistoryScope()?.home !== scope.home ||
           suspended || closing || signingOut || event.type !== "recovery-detail") return null;
-      if (event.nativePlan) {
-        const latest = nativeHistoryRecord(taskId)?.saved;
-        if (latest?.status !== "unknown" || latest.nativeSession?.threadId !== session.threadId || latest.nativeSession.turnId !== session.turnId) return null;
-        const updated = { ...task, plan: event.nativePlan };
-        try { saveNativeHistory(native.storage, updated, latest.mode); }
-        catch { return null; }
+      if (event.recovery.status === "checked") {
+        const updated = readTaskHistory(taskId);
+        if (updated?.status !== "unknown" || updated.nativeSession?.turnId !== session.turnId ||
+            updated.nativeSession.threadId !== session.threadId || updated.cliContinuation?.segmentId !== segmentId) return null;
         state.task = updated;
         broadcast();
       }
@@ -1267,7 +1278,9 @@ async function checkSelectedRecovery(taskId: string): Promise<RecoveryResult> {
   const recovery = await readSelectedRecord({ type: "check-recovery" }, (event) => {
     if (event.type !== "recovery-detail" || state.task !== task) return null;
     if (event.evidence) {
-      Object.assign(task, event.evidence);
+      const restored = task.continuation ? readTaskHistory(taskId) : null;
+      if (restored && restored.continuation?.segmentId === task.continuation?.segmentId) state.task = restored;
+      else Object.assign(task, event.evidence);
       broadcast();
     }
     return event.recovery;

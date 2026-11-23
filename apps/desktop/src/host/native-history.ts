@@ -85,7 +85,7 @@ export function saveApiCliHistory(directory: string, task: Task, mode: "ask" | "
   saveNativeCheckpoint(directory, task, mode, starting, undefined, source);
 }
 
-function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" | "plan" | "agent", starting: boolean,
+export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" | "plan" | "agent", starting: boolean,
   continuation?: CodeContinuation, apiSource?: CodeCliContinuation) {
   if (task.execution?.executionMode !== "provider_cli") throw new Error("Expected a provider CLI task.");
   const id = sessionId.parse(task.id);
@@ -147,7 +147,7 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     nativeSession: saved.nativeSession,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },
     model: saved.nativeSession?.model, canResume: saved.mode !== "agent" && saved.status === "stopped" && !!saved.nativeSession,
-    canCheckRecovery: saved.mode !== "agent" && saved.status === "unknown" && !!saved.nativeSession,
+    canCheckRecovery: saved.status === "unknown" && !!saved.nativeSession,
     changes: saved.changes ?? [], checks: [], transmission: [],
   };
 }
