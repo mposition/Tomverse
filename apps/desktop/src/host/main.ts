@@ -196,6 +196,7 @@ const state: Snapshot = {
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
   codeKey: { stage: "missing" },
+  codeCatalog: "unavailable",
 };
 const updates = () => configureUpdates(() => state.busy || !!pendingMutation || chatWriting || savingGenerated || suspended || closing, (update) => { state.update = update; broadcast(); });
 const codeNotificationsPath = () => join(app.getPath("userData"), "code-notifications.txt");
@@ -760,15 +761,12 @@ function onWorkerMessage(event: WorkerEvent) {
     if (pendingMutation?.id === event.requestId) pendingMutation.settle(event);
     return;
   }
-  if (event.type === "catalog") {
+  if (event.type === "catalog" || event.type === "catalog-failed") {
     if (event.requestId !== catalogRequest) return;
+    catalogRequest = null;
     canRestartWorker = true;
-    state.models = event.models;
-  } else if (event.type === "catalog-failed") {
-    if (event.requestId !== catalogRequest) return;
-    canRestartWorker = true;
-    state.models = [];
-    if (state.codeKey.stage === "connected") state.codeKey = { ...state.codeKey, detail: "codeCatalogFailure" };
+    state.models = event.type === "catalog" ? event.models : [];
+    state.codeCatalog = event.type === "catalog" ? "ready" : "failed";
   } else if (event.runId === runId) {
     const discarded = event.runId === discardedRunId;
     if (discarded && event.type !== "finished") return;
@@ -985,7 +983,9 @@ function bootWorker() {
     pendingMutation?.settle(null);
     pending = null;
     dismissApproval();
+    catalogRequest = null;
     state.models = [];
+    state.codeCatalog = codeConnection() ? "failed" : "unavailable";
     const interrupted = runId ? state.task : null;
     if (interrupted) {
       interrupted.status = "unknown";
@@ -1025,7 +1025,16 @@ function requestCodeCatalog() {
   const connection = codeConnection();
   state.models = [];
   catalogRequest = worker && connection ? randomUUID() : null;
+  state.codeCatalog = catalogRequest ? "loading" : connection ? "failed" : "unavailable";
   if (catalogRequest && connection) send({ type: "catalog", requestId: catalogRequest, connection });
+}
+
+function retryCodeCatalog() {
+  if (!codeConnection() || state.busy || state.codeCatalog === "loading" || state.models.length ||
+      signingOut || invalidatingSession || linkAttempt || suspended || closing || state.update.stage === "installing") return;
+  if (worker) requestCodeCatalog();
+  else bootWorker();
+  broadcast();
 }
 
 async function chooseRoot() {
@@ -1569,7 +1578,7 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage,
     draftNamespace: createHash("sha256").update(saved.accountId).digest("hex") };
   if (!linkedCode && !fixture) void restoreCodeKey(saved);
-  else if (fixture && !catalogRequest) requestCodeCatalog();
+  else if (fixture && state.codeCatalog === "unavailable") requestCodeCatalog();
   void refreshDesktopCapabilities(saved);
   scheduleSessionCheck(Math.max(0, Math.min(15_000, saved.expiresAt - Date.now() - 30_000)));
 }
@@ -2160,6 +2169,7 @@ function registerIpc() {
   main("desktop:cancel-cli-protocol", () => { if (cliInspection?.kind === "protocol") cliInspection.controller.abort(); });
   main("desktop:open-cli-auth-guide", (value) => openCliAuthGuide(cliProvider.parse(value)));
   main("desktop:choose-root", chooseRoot);
+  main("desktop:retry-code-catalog", retryCodeCatalog);
   main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));
   main("desktop:remove-handoff", (value) => removeWorkspaceHandoff(z.uuid().parse(value)));
   main("desktop:choose-code-references", (value) => chooseCodeReferences(codeReferenceKind.parse(value)));

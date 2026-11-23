@@ -208,6 +208,8 @@ function Desktop() {
   const nearBottom = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
   const historyToggle = useRef<HTMLButtonElement>(null);
+  const historySearchToggle = useRef<HTMLButtonElement>(null);
+  const connectionHeading = useRef<"desktop-account" | "desktop-code-key" | null>(null);
   const previousNamespace = useRef<string | null>(null);
   const previousAccount = useRef<string | undefined>(undefined);
   const previousCodeKey = useRef<string | undefined>(undefined);
@@ -245,6 +247,12 @@ function Desktop() {
   }, []);
   useEffect(() => applyTheme(theme), [theme]);
   useLayoutEffect(() => applyLanguage(language), [language]);
+  useLayoutEffect(() => {
+    if (surface === "settings" && connectionHeading.current) {
+      document.getElementById(connectionHeading.current)?.focus();
+      connectionHeading.current = null;
+    }
+  }, [surface]);
   const savedLanguage = snapshot?.language;
   useEffect(() => {
     if (savedLanguage === null && legacyLanguage !== "en") {
@@ -338,6 +346,43 @@ function Desktop() {
     else void chat.open(null).then(() => chat.setDraft(reference));
   }
   const codeKey = snapshot?.codeKey;
+  const codeCatalog = snapshot?.codeCatalog;
+  const historyFilter = search.trim().toLowerCase();
+  const visibleCodeHistory = surface === "code" ? snapshot?.history
+    .map((entry) => ({ ...entry, title: entry.unreadable ? native.unreadableTask : entry.title || copy.codeTask }))
+    .filter(({ title }) => title.toLowerCase().includes(historyFilter)) ?? [] : [];
+  const catalogUnavailable = codeCatalog === "failed" || (codeCatalog === "ready" && !selectedModel);
+  const canReloadCatalog = !busy && online && !cliFixtureModel && catalogUnavailable &&
+    (snapshot?.localFixture || codeKey?.stage === "connected");
+  const needsCodeConnection = snapshot && !snapshot.localFixture && codeKey?.stage === "missing" && !selectedModel;
+  const needsCodeProject = !busy && online && selectedModel && !snapshot?.root;
+  let codeStatus = "";
+  if (!busy && snapshot && online) {
+    if (pausedByQuota && task.execution) {
+      codeStatus = task.execution.executionMode === "provider_cli"
+        ? executionCopy.cliFixture.replace("{cli}", task.execution.cli) : "Tomverse API";
+    } else if (selectedModel) {
+      if (cliFixtureModel) codeStatus = executionCopy.cliFixture.replace("{cli}", cliFixture.cli);
+      else if (codeRoute.executionMode === "tomverse_api") codeStatus = "Tomverse API";
+      else if (codeRoute.executionMode !== "provider_cli") codeStatus = executionCopy.apiRequired;
+      else if (codeRoute.provider === "openai") codeStatus = `${codeRoute.cli} · ${desktopCliAccountCopy[language].codexApproval}`;
+      else codeStatus = executionCopy.cliUnavailable.replace("{cli}", codeRoute.cli);
+    } else if (needsCodeConnection) {
+      codeStatus = account?.stage === "unavailable" ? copy.codeLinkUnavailable
+        : account?.stage === "connected" ? (codeKey.detail ? native[codeKey.detail] : copy.codeKeyRequired)
+        : account?.stage === "restoring" ? controls.restoring
+        : account?.stage === "waiting" ? controls.continueSignin : copy.signInForCode;
+    } else if (codeKey?.stage === "checking") codeStatus = controls.checkingKey;
+    else if (codeCatalog === "loading") codeStatus = copy.loadingCodeModels;
+    else if (codeCatalog === "failed") codeStatus = native.codeCatalogFailure;
+    else if (codeCatalog === "ready") codeStatus = copy.noConnectedModels;
+  }
+
+  function closeCodeHistorySearch() {
+    setSearchOpen(false);
+    setSearch("");
+    historySearchToggle.current?.focus();
+  }
 
   async function act(action: () => Promise<unknown>) {
     setNotice(null);
@@ -481,8 +526,9 @@ function Desktop() {
     }}>
       <div className="history-header">
         <h1>{names[surface]}</h1>
-        {surface === "code" && <button className="icon" type="button" aria-label={copy.searchHistory} aria-expanded={searchOpen}
-          onClick={() => setSearchOpen(!searchOpen)}><Search size={18} /></button>}
+        {surface === "code" && <button ref={historySearchToggle} className="icon" type="button" aria-label={copy.searchHistory} aria-expanded={searchOpen}
+          aria-controls={searchOpen ? "code-history-filter" : undefined}
+          onClick={() => searchOpen ? closeCodeHistorySearch() : setSearchOpen(true)}><Search size={18} /></button>}
         {nativeChat && !nativeImages && <ChatHistorySearch chat={chat} />}
         {nativeReview && !nativeImages && <ChatHistorySearch chat={review} />}
       </div>
@@ -502,17 +548,23 @@ function Desktop() {
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
           setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
         }}><Plus size={14} /> {copy.newTask}</button>
-        {searchOpen && <input className="history-search" aria-label={copy.filterHistory} autoFocus value={search}
-          onChange={(event) => setSearch(event.currentTarget.value)} />}
+        {searchOpen && <input id="code-history-filter" className="history-search" aria-label={copy.filterHistory} autoFocus value={search}
+          onChange={(event) => setSearch(event.currentTarget.value)} onKeyDown={(event) => {
+            if (event.key !== "Escape" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            event.preventDefault();
+            closeCodeHistorySearch();
+          }} />}
         <div className="projects">
           {snapshot?.project && <details open>
             <summary><Folder size={16} /> <span>{snapshot.project}</span></summary>
+            {visibleCodeHistory.length === 0 && <p className="notice" role="status">
+              {historyFilter ? copy.noHistoryMatches : copy.emptyCodeHistory}
+            </p>}
             <ul>
-              {snapshot.history.map((entry) => ({ ...entry, title: entry.unreadable ? native.unreadableTask : entry.title }))
-                .filter((entry) => entry.title.toLowerCase().includes(search.toLowerCase())).map((entry) => <li key={entry.id}>
+              {visibleCodeHistory.map((entry) => <li key={entry.id}>
                 <button type="button" disabled={busy} aria-current={task?.id === entry.id ? "page" : undefined} title={entry.title}
                   onClick={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}>
-                  <span>{entry.title || copy.codeTask}</span>
+                  <span>{entry.title}</span>
                 </button>
               </li>)}
             </ul>
@@ -575,7 +627,7 @@ function Desktop() {
       {handoffNotice && <p className="offline-notice" role="alert">
         {filesCopy[handoffNotice].replace("{limit}", MAX_HANDOFF_EXCERPT_CHARACTERS.toLocaleString(language))}
       </p>}
-      {!online && (surface === "code" || nativeChat || nativeReview) && <p className="offline-notice" role="status">
+      {!online && (surface === "code" || nativeChat || nativeReview) && <p id="desktop-offline" className="offline-notice" role="status">
         {copy.offline}
       </p>}
       {surface === "code" ? <>
@@ -592,26 +644,31 @@ function Desktop() {
                 <Folder size={19} /> {snapshot?.project ?? copy.openFolder} <ChevronDown size={14} /></button>
                 {snapshot?.project && <span>{copy.localProject}</span>}
               </div>
-              {!snapshot?.localFixture && codeKey?.stage !== "connected" && (
-                account?.stage === "unavailable" ? <p>{copy.codeLinkUnavailable}</p>
-                  : <button className="soft" type="button" onClick={() => select("settings")}>{copy.connectCodeKey}</button>
-              )}
             </section>}
           </div>
         </div>
         <div className="composer-slot">
           {alertText && <p className="notice" role="alert">{alertText}</p>}
           {historyDraft && !busy && <p className="notice">{copy.newHistoryRequest}</p>}
-          {!busy && (selectedModel || pausedByQuota) && <p className="notice" role="status">
-            {pausedByQuota && task.execution
-              ? task.execution.executionMode === "provider_cli" ? executionCopy.cliFixture.replace("{cli}", task.execution.cli) : "Tomverse API"
-              : cliFixtureModel ? executionCopy.cliFixture.replace("{cli}", cliFixture.cli) : codeRoute.executionMode === "tomverse_api" ? "Tomverse API" : codeRoute.executionMode === "provider_cli"
-              ? codeRoute.provider === "openai" ? `${codeRoute.cli} · ${desktopCliAccountCopy[language].codexApproval}`
-                : executionCopy.cliUnavailable.replace("{cli}", () => codeRoute.cli) : executionCopy.apiRequired}
-          </p>}
+          <div className="code-readiness">
+            <span id="code-readiness" role="status">{needsCodeProject ? copy.chooseProjectToSend : codeStatus}</span>
+            {needsCodeProject && <span>{codeStatus}</span>}
+            {canReloadCatalog && <button className="soft" type="button" onClick={() => {
+              composer.current?.focus();
+              void act(() => window.desktop.retryCodeCatalog());
+            }}>{copy.reloadCodeModels}</button>}
+            {!busy && online && needsCodeConnection && account?.stage !== "unavailable" &&
+              <button className="soft" type="button" onClick={() => {
+                connectionHeading.current = account?.stage === "connected" ? "desktop-code-key" : "desktop-account";
+                select("settings");
+              }}>
+                {account?.stage === "connected" ? copy.connectCodeKey : controls.account}
+              </button>}
+          </div>
           <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
             {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
-            <textarea ref={composer} aria-label={copy.codeRequest} placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
+            <textarea ref={composer} aria-label={copy.codeRequest} aria-describedby={online ? "code-readiness" : "desktop-offline"}
+              placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
               onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
@@ -649,7 +706,7 @@ function Desktop() {
                 {copy.saveHistory}
               </label>
               <div className="spacer" />
-              <details className="model-menu">
+              {(composerModelId || !catalogUnavailable) && <details className="model-menu">
                 <summary aria-label={copy.modelEffort}><Sparkles size={15} />
                   <span>{composerModelName}
                     {composerEffort !== "default" && ` · ${copy[effortLabels[composerEffort]]}`}</span><ChevronDown size={14} />
@@ -668,7 +725,7 @@ function Desktop() {
                   {!taskSelectionLocked && !cliFixtureModel && effort !== "default" && selectedModel && selectedModel.id !== "smart-adaptive" && !selectedModel.efforts.includes(effort) &&
                     <small>{copy.effortFallback}</small>}
                 </div>
-              </details>
+              </details>}
               <button className="send" type="submit" aria-label={snapshot?.busy || pausedByQuota ? copy.sendFollowUp : copy.sendCode}
                 disabled={!canSendCode}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
@@ -714,7 +771,7 @@ function Desktop() {
               {SUPPORTED_LANGUAGES.map((option) => <option key={option} value={option} lang={option}>{languageNames[option]}</option>)}
             </select>
           </label>
-          <h2>{controls.account}</h2>
+          <h2 id="desktop-account" tabIndex={-1}>{controls.account}</h2>
           {account?.detail && <p role="status">{native[account.detail]}</p>}
           {account?.stage === "connected" ? <>
             <p role="status">{controls.connectedAs.replace("{account}", () => account.label)}</p>
@@ -761,10 +818,11 @@ function Desktop() {
           {busy && update?.stage === "ready" && <p>{controls.restartWait}</p>}
           <p><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> {controls.openAccount}</button></p>
           {account?.stage === "connected" && <section>
-            <h2>{controls.codeKey}</h2>
+            <h2 id="desktop-code-key" tabIndex={-1}>{controls.codeKey}</h2>
             {codeKey?.stage === "connected" && <p>{(codeKey.storage === "session" ? controls.sessionKey : controls.connectedAs)
               .replace("{account}", () => codeKey.prefix)}</p>}
             {codeKey?.detail && <p role="status">{native[codeKey.detail]}</p>}
+            {codeCatalog === "failed" && <p role="status">{native.codeCatalogFailure}</p>}
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("keys"))}>
               <ExternalLink size={16} /> {controls.apiKeySettings}
             </button>

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { Language } from "../../../../lib/language";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopCliAccountCopy } from "../../../../locales/desktopCliAccount";
@@ -17,13 +17,23 @@ export function ProviderCliSettings({ language, paths, provider, goTo, authFixtu
   protocolFixture: boolean;
 }) {
   const copy = desktopProviderCliCopy[language];
+  const list = useRef<HTMLUListElement>(null);
+  const returnTo = useRef<CliProvider | null>(null);
+  useLayoutEffect(() => {
+    if (provider || !returnTo.current) return;
+    list.current?.querySelector<HTMLButtonElement>(`[data-cli-provider="${returnTo.current}"]`)?.focus();
+    returnTo.current = null;
+  }, [provider]);
   if (provider) return <CliConnection key={provider} provider={provider} saved={paths[provider]} copy={copy}
     accountCopy={desktopCliAccountCopy[language]} protocolCopy={desktopCliProtocolCopy[language]}
-    authFixture={authFixture} protocolFixture={protocolFixture} onBack={() => goTo("list")} />;
+    authFixture={authFixture} protocolFixture={protocolFixture} onBack={() => {
+      returnTo.current = provider;
+      goTo("list");
+    }} />;
   return <section className="settings provider-cli-settings">
     <h2>{copy.heading}</h2>
     <p>{copy.intro}</p>
-    <ul className="provider-cli-list">
+    <ul className="provider-cli-list" ref={list}>
       {cliProviders.map((id) => {
         const saved = paths[id];
         const name = providerClis[id];
@@ -31,7 +41,8 @@ export function ProviderCliSettings({ language, paths, provider, goTo, authFixtu
         return <li key={id}>
           <span>{name}{id === "deepseek" && ` · ${copy.preview}`}</span>
           <small>{saved ? copy[saved.status] : copy.unconfigured}</small>
-          <button className="soft" type="button" aria-label={`${name} · ${action}`} onClick={() => goTo(id)}>{action}</button>
+          <button className="soft" type="button" data-cli-provider={id} aria-label={`${name} · ${action}`}
+            onClick={() => goTo(id)}>{action}</button>
         </li>;
       })}
     </ul>
@@ -48,6 +59,8 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
   protocolFixture: boolean;
   onBack: () => void;
 }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => heading.current?.focus(), []);
   const [path, setPath] = useState(saved?.path ?? "");
   const [pending, setPending] = useState<"browse" | "save" | "remove" | "account" | "guide" | "protocol" | null>(null);
   const [feedback, setFeedback] = useState<CliPathCheck | null>(null);
@@ -63,6 +76,8 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
   const pathLabel = installation ? copy.installationFolder : archive ? copy.releaseArchive : copy.path;
   const pathDetails = provider === "zhipu" ? copy.zCodeInstallationDetails
     : installation ? copy.miniMaxInstallationDetails : archive ? copy.releaseArchiveDetails : copy.details;
+  const invalidPath = result?.status === "invalidPath" || result?.status === "fileMissing" ||
+    result?.status === "wrongFile" || result?.status === "windowsShim";
   let resultText = result ? copy[result.status] : "";
   if (installation && result?.status === "pathVerified") resultText = copy.installationVerified;
   if ((archive || installation) && (result?.status === "wrongFile" || result?.status === "windowsShim")) resultText = pathDetails;
@@ -92,11 +107,12 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
   }
 
   return <section className="settings provider-cli-settings">
-    <h2>{providerClis[provider]}{provider === "deepseek" && ` · ${copy.preview}`}</h2>
-    <p>{pathDetails}</p>
+    <h2 ref={heading} tabIndex={-1}>{providerClis[provider]}{provider === "deepseek" && ` · ${copy.preview}`}</h2>
+    <p id="provider-cli-path-help">{pathDetails}</p>
     <form className="provider-cli-connection" onSubmit={check}>
       <label htmlFor="provider-cli-path">{pathLabel}</label>
-      <input id="provider-cli-path" aria-describedby="provider-cli-result" value={path} maxLength={4096} disabled={busy} spellCheck={false} onChange={(event) => {
+      <input id="provider-cli-path" aria-invalid={invalidPath} aria-describedby="provider-cli-path-help provider-cli-result"
+        value={path} maxLength={4096} disabled={busy} spellCheck={false} onChange={(event) => {
         setPath(event.currentTarget.value);
         setFeedback(null);
         resetChecks();
@@ -152,13 +168,18 @@ function CliConnection({ provider, saved, copy, accountCopy, protocolCopy, authF
     </div>
     {protocol && <div className="provider-cli-result">
       <span role="status">{protocolCopy[protocol.status]}</span>
-      {protocol.status === "verified" && (protocol.models === null ? <p>{protocolCopy.access}</p> : <details className="provider-cli-models">
-        <summary>{protocolCopy.catalog} ({protocol.models.length}{protocol.catalogComplete ? "" : "+"})</summary>
+      {protocol.status === "verified" && <>
         <p>{protocolCopy.access}</p>
-        <ul>{protocol.models.map((model) => <li key={model.id}>
-          {model.name}{model.efforts.length > 0 && <small>{model.efforts.join(", ")}</small>}
-        </li>)}</ul>
-      </details>)}
+        {protocol.models !== null && <>
+          {!protocol.catalogComplete && <p>{protocolCopy.partial}</p>}
+          {protocol.models.length === 0 ? <p>{protocolCopy.empty}</p> : <details className="provider-cli-models">
+            <summary>{protocolCopy.catalog} ({protocol.models.length}{protocol.catalogComplete ? "" : "+"})</summary>
+            <ul>{protocol.models.map((model) => <li key={model.id}>
+              {model.name}{model.efforts.length > 0 && <small>{model.efforts.join(", ")}</small>}
+            </li>)}</ul>
+          </details>}
+        </>}
+      </>}
     </div>}
   </section>;
 }

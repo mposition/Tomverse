@@ -183,6 +183,7 @@ export type Snapshot = {
   draftNamespace: string | null;
   handoff: WorkspaceHandoff | null;
   models: Model[];
+  codeCatalog: "unavailable" | "loading" | "ready" | "failed";
   task: Task | null;
   history: TaskSummary[];
   moreHistory: boolean;
@@ -235,6 +236,7 @@ export type DesktopApi = {
   cancelCliProtocolCheck(): Promise<void>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   chooseRoot(): Promise<boolean>;
+  retryCodeCatalog(): Promise<void>;
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;
   removeCodeReference(id: string): Promise<void>;
   newTask(): Promise<void>;

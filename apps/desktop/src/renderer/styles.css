@@ -268,6 +268,8 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .send { width: 36px; height: 36px; display: grid; place-items: center; color: #fff; background: var(--action); border-radius: 11px; }
 .stop { background: var(--raised); }
 .notice { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+.code-readiness { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--muted); font-size: 12px; }
+.code-readiness:has(:not(:empty)) { margin-bottom: 8px; }
 .code-quota { display: grid; justify-items: start; gap: 12px; margin-block: 18px; font-size: 13px; }
 .code-quota p + p { margin-top: 4px; }
 .code-quota-details { display: flex; flex-wrap: wrap; column-gap: 14px; color: var(--muted); font-size: 12px; }
@@ -318,6 +320,8 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
   .rail-settings { flex: none; }
   .composer-slot { padding-bottom: 6px; }
   .composer { padding-block: 8px; }
+  .code-readiness .soft { min-height: 28px; padding-block: 4px; }
+  .composer-slot .composer textarea { max-height: max(42px, 16dvh); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .rail-tool, .soft, .icon { transition: background-color 140ms ease; }

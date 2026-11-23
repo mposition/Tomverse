@@ -18,7 +18,9 @@ test("Code saves its execution preference and only sends requests through the sh
   const descriptor = join(tmp, "fixture.json");
   const providerModel = { ...DEFAULT_MODELS[0], id: "api-only", tomverse: { ...DEFAULT_MODELS[0]!.tomverse, name: "API-only fixture", provider: "groq" } };
   const imageModel = { ...DEFAULT_MODELS[0], id: "image-only", tomverse: { ...DEFAULT_MODELS[0]!.tomverse, provider: "bfl", protocols: ["images"] } };
-  const gateway = new FakeGateway({ models: [...DEFAULT_MODELS, providerModel, imageModel], script: () => ({ text: "Route verified." }) });
+  const catalog: Array<Record<string, unknown>> = [];
+  const gateway = new FakeGateway({ models: catalog, script: () => ({ text: "Route verified." }) });
+  gateway.revoked = true;
   let app: ElectronApplication | undefined;
   const launch = () => electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
   try {
@@ -34,7 +36,38 @@ test("Code saves its execution preference and only sends requests through the sh
     const request = page.getByRole("textbox", { name: "Code request", exact: true });
     const settings = page.getByRole("button", { name: "Desktop settings" });
     const preference = page.getByLabel("Preferred execution mode");
+    const reload = page.getByRole("button", { name: "Reload Code models" });
+    await expect(request).toHaveAccessibleDescription(/Code models could not load/);
+    await request.fill("Check the selected route");
+    await expect(send).toBeDisabled();
+    const appWindow = await app.browserWindow(page);
+    const bounds = await appWindow.evaluate((current) => {
+      const original = current.getBounds();
+      current.setSize(690, 560);
+      current.webContents.setZoomFactor(2);
+      return original;
+    });
+    await expect(reload).toBeInViewport({ ratio: 1 });
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await appWindow.evaluate((current, original) => {
+      current.webContents.setZoomFactor(1);
+      current.setBounds(original);
+    }, bounds);
+    gateway.revoked = false;
+    await reload.press("Enter");
+    await expect(request).toBeFocused();
+    await expect(request).toHaveAccessibleDescription("No connected models");
+    await expect(send).toBeDisabled();
+    catalog.push(...DEFAULT_MODELS, providerModel, imageModel);
+    await reload.press("Enter");
+    await expect(request).toHaveAccessibleDescription("Open a project folder to send a Code request.");
+    await expect(send).toBeDisabled();
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/models").length, 3);
+    assert.equal(gateway.completions.length, 0);
+
+    await page.getByRole("button", { name: "Show history", exact: true }).click();
     await page.getByRole("button", { name: "Open local folder" }).click();
+    await expect(page.getByText("No saved tasks in this project yet.")).toBeVisible();
     await settings.click();
     await expect(preference).toHaveValue("tomverse_api");
     await preference.selectOption("provider_cli");
@@ -61,6 +94,22 @@ test("Code saves its execution preference and only sends requests through the sh
     await expect.poll(async () => (await state()).task?.status).toBe("completed");
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["api-only"]);
     assert.deepEqual((await state()).task?.execution, { executionMode: "tomverse_api", billingSource: "tomverse_credits" });
+
+    const search = page.getByRole("button", { name: "Search history" });
+    const filter = page.getByRole("textbox", { name: "Filter task history" });
+    const savedTask = page.getByRole("button", { name: "Check the selected route", exact: true });
+    await search.press("Enter");
+    await expect(filter).toBeFocused();
+    await filter.fill("no matching task");
+    await expect(savedTask).toHaveCount(0);
+    await expect(page.getByText("No matches in loaded task history.")).toBeVisible();
+    await filter.press("Escape");
+    await expect(search).toBeFocused();
+    await expect(search).toHaveAttribute("aria-expanded", "false");
+    await expect(savedTask).toBeVisible();
+    await search.press("Enter");
+    await expect(filter).toHaveValue("");
+    await filter.press("Escape");
 
     providerModel.tomverse.provider = "openai";
     await request.fill("Check a changed catalog provider");

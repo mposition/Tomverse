@@ -39,7 +39,8 @@ test("Development CLIs check typed and selected paths and persist the requested 
     await expect(page.locator(".provider-cli-list li")).toHaveCount(10);
     await expect(page.getByText("DeepSeek Harness · Preview")).toBeVisible();
     await expect(page.getByText("Cursor")).toHaveCount(0);
-    await page.getByRole("button", { name: "Codex · Set path" }).click();
+    await page.getByRole("button", { name: "Codex · Set path" }).press("Enter");
+    await expect(page.getByRole("heading", { name: "Codex", exact: true })).toBeFocused();
     await expect(page.getByText("Commercial integration approval required")).toBeVisible();
     await expect(page.getByText("Unknown", { exact: true })).toBeVisible();
     assert.deepEqual(await page.evaluate(() => window.desktop.checkCliAccount("openai")),
@@ -65,6 +66,8 @@ test("Development CLIs check typed and selected paths and persist the requested 
     await path.fill(join(tmp, "missing", filename));
     await save.click();
     await expect(page.getByText("The selected file could not be found.")).toBeVisible();
+    await expect(path).toHaveAttribute("aria-invalid", "true");
+    await expect(path).toHaveAccessibleDescription(/The selected file could not be found\./);
     assert.deepEqual(await stored(), { openai: first });
 
     if (process.platform === "win32") {
@@ -80,11 +83,13 @@ test("Development CLIs check typed and selected paths and persist the requested 
     }, second);
     await browse.click();
     await expect(path).toHaveValue(second);
+    await expect(path).toHaveAttribute("aria-invalid", "false");
     assert.deepEqual(await stored(), { openai: first });
     await save.click();
     await expect(page.getByRole("status").filter({ hasText: "Version unverified" })).toBeVisible();
     assert.deepEqual(await stored(), { openai: second });
     await page.getByRole("button", { name: "Development CLIs", exact: true }).last().click();
+    await expect(page.getByRole("button", { name: "Codex · Change path" })).toBeFocused();
     await page.getByRole("button", { name: "Claude Code · Set path" }).click();
     await path.fill(claude);
     await save.click();

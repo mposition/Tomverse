@@ -28,6 +28,7 @@ if (trustedWindow) {
       return () => ipcRenderer.removeListener("desktop:changed", onState);
     },
     chooseRoot: () => ipcRenderer.invoke("desktop:choose-root"),
+    retryCodeCatalog: () => ipcRenderer.invoke("desktop:retry-code-catalog"),
     chooseCodeReferences: (kind: Parameters<DesktopApi["chooseCodeReferences"]>[0]) => ipcRenderer.invoke("desktop:choose-code-references", kind),
     removeCodeReference: (id: string) => ipcRenderer.invoke("desktop:remove-code-reference", id),
     newTask: () => ipcRenderer.invoke("desktop:new-task"),
