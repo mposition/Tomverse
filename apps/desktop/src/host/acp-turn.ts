@@ -763,7 +763,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
-        const unconfirmedTurn = (kimi || miniMax || vibe) && stopReason === "end_turn" &&
+        const unconfirmedTurn = (kimi || miniMax || vibe || deepSeek) && stopReason === "end_turn" &&
           (!answer.trim() || kimi && answer === kimiFailedCompaction) &&
           !(planAccepted && rows.size) && ![...calls.values()].some(({ evidence }) => evidence.state === "succeeded");
         const exhaustedPrompt = grok && !signal.aborted && !followUp && grokLimitedPrompt &&
