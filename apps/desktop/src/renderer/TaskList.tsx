@@ -12,20 +12,22 @@ type Row = CodeTaskPlan["items"][number];
 type Assignment = NonNullable<Row["evidence"][number]["assignment"]>;
 type RowStatus = "completed" | "cancelled" | "approval" | "unconfirmed" | "running" | "blocked" | "pending";
 
-function rowStatus(row: Row, activeId: CodeTaskPlan["activeId"], run: RunStatus, last: Row["evidence"][number] | undefined): RowStatus {
+function rowStatus(row: Row, activeId: CodeTaskPlan["activeId"], run: RunStatus,
+  last: Row["evidence"][number] | undefined, waitingForNativeApproval: boolean): RowStatus {
   if (row.complete) return "completed";
   if (row.cancelled || run === "stopped") return "cancelled";
   if (row.evidence.some((entry) => entry.state === "unconfirmed") ||
       run === "unknown" && (last?.state === "approval" || last?.state === "running" || row.id === activeId)) return "unconfirmed";
-  if (last?.state === "approval") return "approval";
+  if (last?.state === "approval" || waitingForNativeApproval) return "approval";
   if (row.completionUnverified || last?.state === "failed" || last?.state === "denied") return "blocked";
   if (row.id === activeId && (run === "running" || run === "approval" || run === "stopping")) return "running";
   if (!last) return "pending";
   return "blocked";
 }
 
-export function TaskList({ plan, run, taskId, effort, models, language }: {
+export function TaskList({ plan, run, taskId, effort, models, language, pendingNativeApproval }: {
   plan: CodeTaskPlan; run: RunStatus; taskId: Task["id"]; effort: Task["effort"]; models: Model[]; language: Language;
+  pendingNativeApproval?: Task["pendingNativeApproval"];
 }) {
   const copy = desktopTaskListCopy(language);
   const shell = desktopShellCopy[language];
@@ -57,12 +59,16 @@ export function TaskList({ plan, run, taskId, effort, models, language }: {
     succeeded: shell.completed, running: shell.running, approval: shell.approval,
     unconfirmed: shell.unconfirmed, failed: shell.failed, denied: shell.stopped,
   };
+  const waitingForApproval = (entry: Row["evidence"][number]) => run === "approval" && !!pendingNativeApproval &&
+    entry.state === "running" && entry.nativeItemId === pendingNativeApproval.callId &&
+    entry.assignment && "turnId" in entry.assignment && entry.assignment.turnId === pendingNativeApproval.turnId;
   return <details className="code-task-list" open>
     <summary><span>{copy.title}</span><small aria-live="polite">{progress}</small></summary>
     <ol>
       {plan.items.map((row) => {
-        const latest = row.evidence.length > (row.evidenceStart ?? 0) ? row.evidence.at(-1) : undefined;
-        const status = rowStatus(row, plan.activeId, run, latest);
+        const currentEvidence = row.evidence.slice(row.evidenceStart ?? 0);
+        const latest = currentEvidence.at(-1);
+        const status = rowStatus(row, plan.activeId, run, latest, currentEvidence.some(waitingForApproval));
         const assignment = row.nativeAssignment ?? latest?.assignment;
         const segmentId = row.segmentId ?? (assignment && "threadId" in assignment ? assignment.threadId : undefined);
         const lastReported = latest?.assignment && "threadId" in latest.assignment ? latest.assignment.reportedModel : undefined;
@@ -86,7 +92,7 @@ export function TaskList({ plan, run, taskId, effort, models, language }: {
               {row.nativeAssignment && (!latest || row.nativeAssignment.reportedModel?.model !== lastReported?.model) &&
                 <li>{execution(row.nativeAssignment)}</li>}
               {row.evidence.map((entry, index) => <li key={index}>
-                {entry.tool} · {toolStates[entry.state]} · {execution(entry.assignment, entry)}
+                {entry.tool} · {waitingForApproval(entry) ? shell.approval : toolStates[entry.state]} · {execution(entry.assignment, entry)}
               </li>)}
             </ul>
           </details> : <div className="code-task-list-row">{contents}</div>}

@@ -127,6 +127,7 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
     });
     const [allowed] = await Promise.all([allowWindow, send.click()]);
     await expect(allowed.getByRole("heading", { name: "accepted.txt · create" })).toBeVisible();
+    await expect(page.locator(".code-task-list-item").filter({ hasText: title })).toHaveAttribute("data-status", "approval");
     const analysis = page.getByRole("region", { name: "Request analysis" });
     await expect(analysis).toContainText(title);
     await expect(allowed.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);

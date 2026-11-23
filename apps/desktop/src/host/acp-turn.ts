@@ -16,8 +16,9 @@ import { acpEdits, acpRpcId, kimiWriteInput } from "./acp-edits";
 
 const shortId = z.string().regex(/^[\w.:-]{1,160}$/);
 const phase = z.enum(["pending", "in_progress", "completed"]);
+const maxPlanItems = 24;
 const plan = z.object({ entries: z.array(z.object({ content: z.string().trim().min(1).max(1600), status: phase,
-  _meta: z.object({ qwenTodo: z.object({ id: z.string().regex(/^[\w.:-]{1,155}$/) }) }).optional() })).max(24) });
+  _meta: z.object({ qwenTodo: z.object({ id: z.string().regex(/^[\w.:-]{1,155}$/) }) }).optional() })).max(maxPlanItems) });
 const analyzedEntry = z.object({ title: z.string().trim().min(1).max(160), turnId: z.uuid(), analysis: taskAnalysisSchema }).strict();
 function readAnalyzedEntry(content: string) {
   if (content.startsWith("{")) {
@@ -51,6 +52,12 @@ type Evidence = Row["evidence"][number];
 type ActiveAnalysis = { rowId: string; content: string; summary: TaskAnalysis };
 type Call = { tool: "read_file" | "apply_patch"; evidence: Evidence; path?: string; read: boolean;
   proposed?: z.infer<typeof kimiWriteInput>; confirmed?: boolean; analysis?: ActiveAnalysis };
+function completedRow(row: Row) {
+  const current = row.evidence.slice(row.evidenceStart ?? 0);
+  return !row.cancelled && row.nativeStatus === "completed" && current.length > 0 &&
+    current.every(({ state }) => state === "succeeded") &&
+    !row.evidence.some(({ state }) => state === "running" || state === "unconfirmed");
+}
 export type AcpTurn = { session: CodeNativeAssignment; plan?: CodeTaskPlan; answer?: string;
   status?: "stopped" | "completed" | "failed" };
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;
@@ -69,6 +76,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const request = (id: number, method: string, params: Frame) => send({ id, method, params });
   const refuse = (id: z.infer<typeof acpRpcId>) => send({ id, error: { code: -32602, message: "Desktop did not authorize this action." } });
   const calls = new Map<string, Call>();
+  const previousRows = input.previous?.plan?.items ?? [];
+  const previousCallIds = new Set(previousRows.flatMap(({ evidence }) => evidence.map(({ nativeItemId }) => nativeItemId)));
   let activeAnalysis: ActiveAnalysis | undefined;
   let analysis: TaskAnalysis | undefined;
   const edits = acpEdits(workspace, input.patchTool, signal, (id, result) => send({ id, result }), refuse,
@@ -77,7 +86,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       return !!activeAnalysis && call?.tool === "apply_patch" && call.analysis === activeAnalysis && call.evidence.state === "running";
     },
     kimi ? (id) => calls.get(id)?.proposed : undefined);
-  const rows = new Map<string, Row>();
+  let rows = new Map(previousRows.map((row) => [row.id, row]));
+  let planAccepted = false;
   let session: CodeNativeAssignment;
   let answer = "";
   let streaming = false;
@@ -90,17 +100,17 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       option.options[0]?.value === "local" && option.options[0].name === input.model;
   }
   const activeRow = () => {
-    const active = [...rows.values()].filter((row) => row.nativeStatus === "in_progress");
+    if (!planAccepted) return undefined;
+    const active = [...rows.values()].filter((row) => !row.cancelled && row.nativeStatus === "in_progress" &&
+      row.nativeAssignment?.turnId === session.turnId);
     return active.length === 1 ? active[0] : undefined;
   };
   const snapshot = (cancelled = false): AcpTurn => ({
     session, answer: answer ? safeText(answer) : undefined,
     plan: rows.size ? { activeId: streaming ? activeRow()?.id ?? null : null, analysis,
       items: [...rows.values()].map((row) => {
-        const current = row.evidence.slice(row.evidenceStart ?? 0);
-        const complete = row.nativeStatus === "completed" && current.length > 0 &&
-          current.every(({ state }) => state === "succeeded");
-        return { ...row, complete, cancelled: cancelled && row.nativeStatus !== "completed",
+        const complete = completedRow(row);
+        return { ...row, complete, cancelled: row.cancelled || (cancelled && row.nativeStatus !== "completed"),
           completionUnverified: row.nativeStatus === "completed" && !complete,
           evidence: row.evidence.map((record) => !streaming && record.state === "running" ? { ...record, state: "unconfirmed" } : { ...record }) };
       }),
@@ -111,6 +121,11 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     const result = await incoming.next();
     if (result.done || result.value.jsonrpc !== "2.0") throw new Error("The ACP connection closed or changed its protocol.");
     return result.value;
+  };
+  const rejectPlan = () => {
+    planAccepted = false;
+    activeAnalysis = undefined;
+    publish(snapshot());
   };
   const notification = (frame: Frame) => {
     if (!kimi && (frame.method === "qwen/notify/session/last-user-prompt" || frame.method === "qwen/notify/session/title-update" ||
@@ -147,27 +162,53 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       if (content.success && !signal.aborted) answer += content.data.text.slice(0, Math.max(0, 24_000 - answer.length));
       publish(snapshot());
     } else if (update.sessionUpdate === "plan") {
-      const { entries } = plan.parse(update);
-      const old = new Map(rows);
+      const parsed = plan.safeParse(update);
+      if (!parsed.success || parsed.data.entries.filter(({ status }) => status === "in_progress").length > 1) {
+        rejectPlan();
+        return;
+      }
+      const updated = new Map<string, Row>();
       let firstAnalysis: TaskAnalysis | undefined;
       let currentAnalysis: ActiveAnalysis | undefined;
-      rows.clear();
-      for (const { content, status, _meta } of entries) {
+      for (const { content, status, _meta } of parsed.data.entries) {
         const analyzed = readAnalyzedEntry(content);
         const label = analyzed?.title ?? content;
         const id = kimi ? `kimi-${sha256(label).slice(0, 32)}` : `qwen-${_meta?.qwenTodo.id ?? ""}`;
-        if (rows.has(id) || (!kimi && !_meta)) throw new Error("The ACP plan did not supply unique row identities.");
-        const title = safeLine(label);
-        if (analyzed?.turnId === session.turnId) {
+        const title = safeLine(label).trim();
+        if (!title || updated.has(id) || (!kimi && !_meta)) {
+          rejectPlan();
+          return;
+        }
+        const previous = rows.get(id);
+        const freshAnalysis = analyzed?.turnId === session.turnId;
+        const currentAssignment = previous?.nativeAssignment?.turnId === session.turnId;
+        const reopeningSavedRow = status === "in_progress" && freshAnalysis && !currentAssignment;
+        if (previous?.nativeStatus === "completed" && !previous.cancelled && previous.title === title &&
+            status !== "completed" && !reopeningSavedRow) {
+          updated.set(id, previous);
+          continue;
+        }
+        if (freshAnalysis) {
           firstAnalysis ??= analyzed.analysis;
           if (status === "in_progress") currentAnalysis = { rowId: id, content, summary: analyzed.analysis };
         }
-        const previous = old.get(id);
-        const retain = previous?.title === title && (previous.nativeStatus !== "completed" || status === "completed");
-        const row = retain ? previous : { id, title, segmentId: session.threadId, evidence: [],
-          nativeAssignment: session, complete: false, cancelled: false };
-        rows.set(id, { ...row, nativeStatus: status });
+        const evidence = previous?.evidence ?? [];
+        const freshWork = previous && (previous.cancelled || previous.title !== title ||
+          (status === "in_progress" && (!currentAssignment || previous.nativeStatus === "completed")) ||
+          (status === "pending" && previous.nativeStatus === "in_progress"));
+        updated.set(id, { id, title, segmentId: session.threadId, nativeStatus: status, evidence,
+          nativeAssignment: status === "in_progress" ? session : !freshWork ? previous?.nativeAssignment : undefined,
+          evidenceStart: freshWork ? evidence.length : previous?.evidenceStart, complete: false, cancelled: false });
       }
+      for (const [id, row] of rows) {
+        if (!updated.has(id)) updated.set(id, { ...row, cancelled: !completedRow(row) });
+      }
+      if (updated.size > maxPlanItems) {
+        rejectPlan();
+        return;
+      }
+      rows = updated;
+      planAccepted = true;
       if (activeRow()?.id !== currentAnalysis?.rowId) currentAnalysis = undefined;
       analysis = currentAnalysis?.summary ?? firstAnalysis ?? analysis;
       if (activeAnalysis?.rowId !== currentAnalysis?.rowId || activeAnalysis?.content !== currentAnalysis?.content) {
@@ -175,7 +216,9 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       }
       publish(snapshot());
     } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      const item = callUpdate.parse(update);
+      const parsed = callUpdate.safeParse(update);
+      if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
+      const item = parsed.data;
       let call = calls.get(item.toolCallId);
       const nativeStart = kimi ? kimiStart.safeParse(update) : undefined;
       const name = nativeStart?.success ? nativeStart.data.title === "Read" ? "read_file" : "write_file" : item._meta?.toolName;
@@ -189,7 +232,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         call = { tool, evidence, read: false, analysis };
         calls.set(item.toolCallId, call);
       }
-      if (call) {
+      if (call?.evidence.state === "running") {
         if (kimi) {
           const receivedPath = kimiPath.safeParse(update.rawInput);
           if (receivedPath.success) call.path ??= receivedPath.data.path;
@@ -307,10 +350,6 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       request(5, "session/set_mode", { sessionId: threadId, modeId: expectedMode });
       await acknowledge(5);
       if (!modeConfirmed) throw new Error("Kimi Code did not confirm the approved session mode.");
-    }
-    for (const row of previous?.plan?.items ?? []) {
-      rows.set(row.id, row.nativeStatus === "completed" ? row :
-        { ...row, evidenceStart: row.evidence.length, nativeAssignment: session });
     }
     signal.throwIfAborted();
     assertProjectRoot(input.project);

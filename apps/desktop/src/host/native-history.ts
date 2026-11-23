@@ -183,8 +183,11 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
   const entries: Task["entries"] = [...saved.entries];
   if (saved.status === "unknown") entries.push(desktopCodeNotice("runUnknown"));
   if (saved.status === "failed") entries.push(desktopCodeNotice("runtimeFailed"));
+  const acp = saved.provider === "qwen" || saved.provider === "moonshot";
+  const plan = acp && saved.plan ? { ...saved.plan, items: saved.plan.items.map((row) =>
+    row.nativeStatus === "pending" && !row.evidence.length ? { ...row, nativeAssignment: undefined } : row) } : saved.plan;
   const task: Task = {
-    id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan: saved.plan,
+    id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan,
     readOnly: saved.mode !== "agent", savedLocally: true, execution: fixtureExecutions[saved.provider], quota: saved.quota,
     nativeSession: saved.nativeSession, nativeRuns: saved.nativeRuns, effort: saved.effort,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },

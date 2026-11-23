@@ -248,7 +248,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       verifyDestination: command.apiSource && true, verifySource: beforeTurn,
       history: command.history && { home: join(command.history.directory, "profile"), previous: previousTurn },
     }, (observation) => {
-      task.status = control.cancelled ? "stopping" : "running";
+      task.status = control.cancelled ? "stopping" : control.approval ? "approval" : "running";
       task.nativeSession = observation.session;
       recordNativeRun(task, observation.usage);
       quota = observation.usageLimitExceeded ? { source: "codex", reason: "usageLimitExceeded",
@@ -477,6 +477,7 @@ async function approveNativePatch(view: ApprovalView, signal: AbortSignal, contr
   signal.throwIfAborted();
   const request = { ...describeApproval(view, new ApprovalMemory()), canRemember: false };
   task.status = "approval";
+  if (task.nativeSession) task.pendingNativeApproval = { callId: view.toolCallId, turnId: task.nativeSession.turnId };
   send({ type: "task", runId: control.runId, task });
   const action = await new Promise<Decision["action"]>((resolve) => {
     const cancel = () => settle("deny");
@@ -489,6 +490,7 @@ async function approveNativePatch(view: ApprovalView, signal: AbortSignal, contr
     send({ type: "approval", runId: control.runId, request });
   });
   control.approval = undefined;
+  task.pendingNativeApproval = undefined;
   return action === "once" && !signal.aborted;
 }
 

@@ -48,10 +48,14 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
   const staleTitle = "Try to edit with analysis from an earlier turn";
   const agentTitle = "Apply a verified edit";
   const rowTitle = "Save the scoped fixture";
-  const todo = (status: "in_progress" | "completed", turnId: string) => {
-    const label = JSON.stringify({ title: rowTitle, turnId, analysis: fixtureWorkAnalysis });
-    return { name: todoName, args: { todos: [kimi ? { title: label, status: status === "completed" ? "done" : status } :
-      { id: "fixture", content: label, status, activeForm: "Saving the fixture" }] } };
+  const removedRow = "Review the optional follow-up";
+  const item = (id: string, label: string, status: "pending" | "in_progress" | "completed") =>
+    kimi ? { title: label, status: status === "completed" ? "done" : status } :
+      { id, content: label, status, activeForm: "Reviewing the fixture" };
+  const todo = (status: "in_progress" | "completed", turnId: string, includePending = false) => {
+    const todos = [item("fixture", JSON.stringify({ title: rowTitle, turnId, analysis: fixtureWorkAnalysis }), status)];
+    if (includePending) todos.push(item("review", removedRow, "pending"));
+    return { name: todoName, args: { todos } };
   };
   const pathArgs = (path: string) => kimi ? { path } : { file_path: path };
   const read = (path: string) => ({ name: readName, args: pathArgs(path) });
@@ -106,7 +110,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
           response.writeHead(200, { "content-type": "text/event-stream" });
           response.write(": waiting\n\n");
         } else {
-          const operations = [todo("in_progress", analyzedTurn), write("allowed.txt"), todo("completed", analyzedTurn)];
+          const operations = [todo("in_progress", analyzedTurn, true), write("allowed.txt"), todo("completed", analyzedTurn)];
           assert.ok(operations[index]);
           reply(operations[index]!);
         }
@@ -191,6 +195,12 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     const [approved] = await Promise.all([initialApproval, send.click()]);
     await expect(approved.getByRole("heading", { name: "allowed.txt · create" })).toBeVisible({ timeout: 25_000 });
     await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
+    const pending = page.locator(".code-task-list-item").filter({ hasText: removedRow });
+    await expect(pending).toContainText("Awaiting assignment");
+    await expect(pending).toHaveAttribute("data-status", "pending");
+    const active = page.locator(".code-task-list-item").filter({ hasText: rowTitle });
+    await expect(active).toHaveAttribute("data-status", "approval");
+    await expect(active).toContainText("Waiting for approval");
     await expect(approved.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
     await assert.rejects(readFile(join(root, "allowed.txt")), { code: "ENOENT" });
     await decideNativePatch(approved);
@@ -201,9 +211,9 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     const stopped = (await state()).task;
     assert.ok(stopped?.id && stopped.nativeSession);
     assert.equal(await readFile(join(root, "allowed.txt"), "utf8"), edited);
-    assert.deepEqual(stopped.plan?.items.map(({ title, complete, nativeAssignment, evidence }) =>
-      [title, complete, nativeAssignment?.model, evidence.map(({ state }) => state)]),
-    [[rowTitle, true, model, ["succeeded"]]]);
+    assert.deepEqual(stopped.plan?.items.map(({ title, complete, cancelled, nativeAssignment, evidence }) =>
+      [title, complete, cancelled, nativeAssignment?.model, evidence.map(({ state }) => state)]),
+    [[rowTitle, true, false, model, ["succeeded"]], [removedRow, false, true, undefined, []]]);
     await app.close();
     app = undefined;
 
@@ -213,6 +223,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await restored.getByRole("button", { name: "Open local folder" }).click();
     await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: agentTitle, exact: true }).click();
     await expect(restored.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
+    await expect(restored.locator(".code-task-list-item").filter({ hasText: removedRow })).toHaveAttribute("data-status", "cancelled");
     const change = stopped.changes[0]?.id;
     assert.ok(change);
     const diff = await restored.evaluate((id) => window.desktop.readChange(id), change);
@@ -232,6 +243,12 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     assert.equal(final?.nativeSession?.threadId, stopped.nativeSession.threadId);
     assert.notEqual(final?.nativeSession?.turnId, stopped.nativeSession.turnId);
     assert.deepEqual(final?.changes, stopped.changes);
+    const reopened = final?.plan?.items[0];
+    assert.equal(reopened?.id, stopped.plan?.items[0]?.id);
+    assert.equal(reopened?.complete, false);
+    assert.equal(reopened?.evidenceStart, 1);
+    assert.deepEqual(reopened?.evidence.map(({ state, assignment }) => [state, assignment && "turnId" in assignment && assignment.turnId]),
+      [["succeeded", stopped.nativeSession.turnId], ["failed", final?.nativeSession?.turnId]]);
     assert.equal(counts.resume, kimi ? 3 : 2);
     assert.equal(gateway.completions.length, 0);
     assert.ifError(fixtureError);
