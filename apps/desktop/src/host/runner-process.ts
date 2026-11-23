@@ -20,6 +20,7 @@ import { apiCliDirectory, canResumeNativeQuota, matchesNativeContinuation, nativ
 import { matchesHistory } from "./history-scope";
 import { nativePatches, openNativeEdits, verifiedContinuationEdits } from "./native-patches";
 import type { ClaudeTurnObservation } from "./claude-turn";
+import { codeProcessLaunch } from "./code-process-launch";
 
 const parent = process.parentPort;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
@@ -743,7 +744,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     };
     const mode = journal.state.codeMode ?? (journal.state.readOnly ? journal.state.tasks.at(-1)?.plan ? "plan" : "ask" : "agent");
     control.runner = new Runner({
-      gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [],
+      gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [], launchCommand: codeProcessLaunch,
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
       assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
       taskPlan: mode === "ask" ? undefined : mode,

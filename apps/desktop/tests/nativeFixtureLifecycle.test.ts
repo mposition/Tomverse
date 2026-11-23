@@ -6,6 +6,8 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { planCommand, runCommand } from "../../tomverse-cli/src/commands.js";
+import { codeProcessLaunch } from "../src/host/code-process-launch";
 import { spawnNativeFixture } from "../src/host/spawn-native-fixture";
 
 const linuxOnly = { skip: process.platform !== "linux", timeout: 10_000 };
@@ -23,22 +25,29 @@ async function liveIdentity(pid: number) {
 if (process.argv[2] === "--fixture-worker") {
   const child = spawnNativeFixture(process.execPath, ["-e", process.argv[3]!], { cwd: process.cwd(), env: process.env });
   child.stdout.pipe(process.stdout);
+} else if (process.argv[2] === "--command-worker") {
+  const plan = planCommand({ argv: [process.execPath, "-e", process.argv[3]!] }, process.cwd(), 6_000);
+  await runCommand(plan, new AbortController().signal, (stream, text) => {
+    if (stream === "stdout") process.stdout.write(text);
+  }, [], codeProcessLaunch);
 } else {
-  test("the Linux fixture ends its CLI and session child when the Code worker exits", linuxOnly, async () => {
-    const cliScript = [
+  for (const [kind, flag] of [
+    ["native fixture", "--fixture-worker"], ["managed command", "--command-worker"],
+  ]) test(`the Linux ${kind} ends its process tree when the Code worker exits`, linuxOnly, async () => {
+    const commandScript = [
       'const { spawn } = require("node:child_process");',
       'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });',
       'console.log(JSON.stringify([process.pid, child.pid]));',
       'setInterval(() => {}, 1000);',
     ].join("\n");
-    const worker = spawn(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), "--fixture-worker", cliScript],
+    const worker = spawn(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), flag, commandScript],
       { stdio: ["ignore", "pipe", "inherit"] });
     const exited = once(worker, "exit");
     const output = createInterface({ input: worker.stdout, crlfDelay: Infinity });
     const observed = new Map<number, string>();
     try {
       const message = await Promise.race([once(output, "line", { signal: AbortSignal.timeout(4_000) }),
-        exited.then(() => { throw new Error("The Linux fixture worker exited before reporting its process tree."); })]);
+        exited.then(() => { throw new Error("The Linux Code worker exited before reporting its process tree."); })]);
       const pids = JSON.parse(message[0] as string) as number[];
       assert.equal(pids.length, 2);
       for (const pid of pids) {
@@ -76,6 +85,17 @@ if (process.argv[2] === "--fixture-worker") {
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
+  });
+
+  test("the Linux managed command forwards the approved arguments and keeps stdin closed", linuxOnly, async () => {
+    const script = 'process.stdin.on("end", () => { console.log(process.argv[1]); console.error("command stderr"); process.exitCode = 7; }); process.stdin.resume();';
+    const argument = 'one two $VALUE "quotes"; *';
+    const plan = planCommand({ argv: [process.execPath, "-e", script, argument] }, process.cwd(), 4_000);
+    const result = await runCommand(plan, new AbortController().signal, undefined, [], codeProcessLaunch);
+    assert.equal(result.exitCode, 7);
+    assert.equal(result.stdout, argument + "\n");
+    assert.equal(result.stderr, "command stderr\n");
+    assert.deepEqual(result.residualProcesses, []);
   });
 
   test("the fixture releases the protocol reader after an input pipe error", linuxOnly, async () => {

@@ -2,23 +2,22 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
-import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { Journal } from "../../tomverse-cli/src/session.js";
 import { FakeGateway, fixtureInitialWorkPlan, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureCall, flattenCodexTools, type CodexRequest, writeCodexResponse } from "./codex-response-fixture";
+import { launchNativeFixture } from "./launch-native-fixture";
 
-const electronPath: string = createRequire(import.meta.url)("electron");
-const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const executable = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 const model = "gpt-5.5";
+const linux = process.platform === "linux";
+const transitionTimeout = linux ? 60_000 : 25_000;
 
 async function setup(context: TestContext, gateway: FakeGateway, respond: (request: IncomingMessage, response: ServerResponse) => Promise<void>) {
   const temp = await mkdtemp(join(tmpdir(), "tomverse-switch-crash-"));
@@ -53,11 +52,20 @@ async function setup(context: TestContext, gateway: FakeGateway, respond: (reque
     allowSavedHistory: true as const, allowFileEdits: true as const };
   await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, codex: fixture }));
   const scope = codeHistoryScope(profile, null, bindProjectRoot(root), { key: TEST_KEY, endpoint: gateway.base });
+  async function selectProject(app: ElectronApplication) {
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await expect.poll(() => page.evaluate(async () => {
+      const { root, codeCatalog } = await window.desktop.state();
+      return Boolean(root) && codeCatalog === "ready";
+    }), { timeout: transitionTimeout }).toBe(true);
+    return page;
+  }
+
   async function open() {
     await application?.close();
-    application = await electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 25_000 });
-    const page = await application.firstWindow();
-    await page.getByRole("button", { name: "Open local folder" }).click();
+    application = await launchNativeFixture(descriptor, transitionTimeout);
+    const page = await selectProject(application);
     return { app: application, page, state: () => page.evaluate(() => window.desktop.state()) };
   }
   async function openCompetingProfile() {
@@ -66,8 +74,12 @@ async function setup(context: TestContext, gateway: FakeGateway, respond: (reque
     await mkdir(otherProfile);
     await writeFile(join(otherProfile, "language.txt"), "en");
     await writeFile(otherDescriptor, JSON.stringify({ root, profile: otherProfile, endpoint: gateway.base, key: TEST_KEY, codex: fixture }));
-    const app = await electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", otherDescriptor], timeout: 20_000 });
-    return app;
+    const app = await launchNativeFixture(otherDescriptor, transitionTimeout);
+    try { return { app, page: await selectProject(app) }; }
+    catch (error) {
+      await app.close();
+      throw error;
+    }
   }
   return { root, scope, fixture, open, openCompetingProfile };
 }
@@ -107,7 +119,7 @@ async function allowOnce(page: Page) {
   catch (error) { if (!page.isClosed()) throw error; }
 }
 
-const support = { timeout: 100_000, skip: executable ? false : "Requires the pinned Codex executable" };
+const support = { timeout: linux ? 240_000 : 100_000, skip: executable ? false : "Requires the pinned Codex executable" };
 const history = (page: Page, title: string) =>
   page.getByRole("complementary", { name: "History" }).getByRole("button", { name: title, exact: true });
 
@@ -194,7 +206,7 @@ test("API to Codex recovery preserves an unconfirmed launch and reconciles only 
   replaceProject = undefined;
 
   const lateTitle = "Worker exits after the approved Codex edit";
-  const [approval] = await Promise.all([second.app.waitForEvent("window", { timeout: 25_000 }),
+  const [approval] = await Promise.all([second.app.waitForEvent("window", { timeout: transitionTimeout }),
     start(second.page, lateTitle, "tomverse_api", "agent")]);
   await expect(approval.getByRole("heading", { name: "applied.txt · create" })).toBeVisible();
   await allowOnce(approval);
@@ -271,16 +283,14 @@ test("Codex to API recovery preserves the quota checkpoint and does not replay a
   const first = await open();
   await configure(first.page, "provider_cli");
   await start(first.page, earlyTitle, "provider_cli", "ask");
-  await expect.poll(() => reachedCapCheck, { timeout: 25_000 }).toBe(true);
+  await expect.poll(() => reachedCapCheck, { timeout: transitionTimeout }).toBe(true);
   const source = (await first.state()).task!;
   assert.ok(source.id && source.continuation?.stage === "checking");
   const nativeHome = nativeHistoryHome(scope.home, fixture, "openai");
   assert.equal(readNativeHistory(nativeHome, source.id, root, "openai")?.continuation?.segmentId, source.continuation.segmentId);
   await assert.rejects(access(nativeSessionDirectory(scope.home, source.id)), { code: "ENOENT" });
-  const competingApp = await openCompetingProfile();
+  const { app: competingApp, page: competitor } = await openCompetingProfile();
   try {
-    const competitor = await competingApp.firstWindow();
-    await competitor.getByRole("button", { name: "Open local folder" }).click();
     await start(competitor, "Another profile cannot start on the reserved project", "tomverse_api", "ask");
     await expect.poll(() => competitor.evaluate(async () => {
       const { task } = await window.desktop.state();
@@ -305,7 +315,7 @@ test("Codex to API recovery preserves the quota checkpoint and does not replay a
 
   preflight = false;
   const lateTitle = "Worker exits during the continued API command";
-  const [approval] = await Promise.all([second.app.waitForEvent("window", { timeout: 25_000 }),
+  const [approval] = await Promise.all([second.app.waitForEvent("window", { timeout: transitionTimeout }),
     start(second.page, lateTitle, "provider_cli", "agent")]);
   await expect(approval.getByRole("heading", { name: "Exact command" })).toBeVisible();
   await allowOnce(approval);

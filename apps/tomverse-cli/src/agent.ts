@@ -8,7 +8,7 @@ import { JournalError, canonicalDigest, type GenerationRecord, type Journal, typ
 import { confirmedApiQuota, quotaResetAt } from "./quota-refusal.js";
 import { createTools, planCommandCall, planPatchCall, READ_TOOLS, type ToolContext } from "./tools.js";
 import type { RememberedRule } from "./approvals.js";
-import type { CommandPlan } from "./commands.js";
+import type { CommandLaunch, CommandPlan } from "./commands.js";
 import type { PlannedEdit } from "./patch.js";
 import type { Workspace } from "./workspace.js";
 
@@ -65,6 +65,7 @@ export type RunnerOptions = {
     prompter: Prompter | null;
     catalog: CatalogModel[];
     commandEnv: string[];
+    launchCommand?: CommandLaunch;
     instructions: string | null;
     instructionsTruncated?: boolean;
     echoCommandOutput?: boolean;
@@ -183,6 +184,7 @@ export class Runner {
             journal: options.journal,
             commandTimeoutMs: options.journal.state.limits.commandTimeoutMs,
             commandEnv: options.commandEnv,
+            launchCommand: options.launchCommand,
             signal: () => this.controller.signal,
             trackExecution: (execution) => {
                 this.executions.add(execution);

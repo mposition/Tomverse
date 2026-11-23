@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
-import { commandEnv, planCommand, runCommand, CommandError, type CommandPlan } from "./commands.js";
+import { commandEnv, planCommand, runCommand, CommandError, type CommandLaunch, type CommandPlan } from "./commands.js";
 import { assertBoundFile, currentDigest, pathIdentity, planPatch, PatchError, removeFile, writeFileReplacing, type PatchEdit, type PlannedEdit } from "./patch.js";
 import { canonicalDigest, JournalError, sha256, type Journal } from "./session.js";
 import { PathError, type Workspace } from "./workspace.js";
@@ -32,6 +32,7 @@ export type ToolContext = {
     journal: Journal;
     commandTimeoutMs: number;
     commandEnv: string[];
+    launchCommand?: CommandLaunch;
     signal: () => AbortSignal;
     assertAllowed?: () => void;
     effectBlockReason?: () => string | undefined;
@@ -447,7 +448,7 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
             plan.envNames = envNames;
             startTool(ctx, "run_command", toolCallId, decision.digest, plan);
             ctx.onActivity(`run ${plan.display}`);
-            const execution = runCommand(plan, ctx.signal(), ctx.onCommandOutput, ctx.commandEnv).then((result) => {
+            const execution = runCommand(plan, ctx.signal(), ctx.onCommandOutput, ctx.commandEnv, ctx.launchCommand).then((result) => {
                 const output = {
                     status: result.spawnError ? "error" : result.cancelled ? "cancelled" : result.timedOut ? "timeout" : "ok",
                     exitCode: result.exitCode,

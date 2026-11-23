@@ -48,6 +48,8 @@ export type CommandResult = {
     spawnError?: string;
 };
 
+export type CommandLaunch = (file: string, args: readonly string[]) => { file: string; args: readonly string[] };
+
 export class CommandError extends Error {}
 
 const MAX_TIMEOUT_MS = 30 * 60_000;
@@ -281,7 +283,8 @@ const posixDescendants = async (pid: number): Promise<number[] | null> => {
     return out;
 };
 
-export const runCommand = (plan: CommandPlan, signal: AbortSignal, onOutput?: (stream: "stdout" | "stderr", text: string) => void, extraEnv: string[] = []) =>
+export const runCommand = (plan: CommandPlan, signal: AbortSignal, onOutput?: (stream: "stdout" | "stderr", text: string) => void,
+    extraEnv: string[] = [], launchCommand?: CommandLaunch) =>
     new Promise<CommandResult>((resolve) => {
         const started = Date.now();
         const stdout = new BoundedCapture();
@@ -293,7 +296,8 @@ export const runCommand = (plan: CommandPlan, signal: AbortSignal, onOutput?: (s
         let killing: Promise<void> | null = null;
         let child: ChildProcess;
         try {
-            child = spawn(plan.file, plan.args, {
+            const launch = launchCommand?.(plan.file, plan.args) ?? plan;
+            child = spawn(launch.file, launch.args, {
                 cwd: plan.cwd,
                 env: commandEnv(extraEnv),
                 stdio: ["ignore", "pipe", "pipe"],
