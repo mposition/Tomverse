@@ -63,6 +63,8 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
   onBack: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const browseButton = useRef<HTMLButtonElement>(null);
+  const restoreBrowseFocus = useRef(false);
   useLayoutEffect(() => heading.current?.focus(), []);
   const [path, setPath] = useState(saved?.path ?? "");
   const [pending, setPending] = useState<"browse" | "save" | "remove" | "account" | "guide" | "protocol" | null>(null);
@@ -70,6 +72,11 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
   const [account, setAccount] = useState<CliAccount | null>(null);
   const [protocol, setProtocol] = useState<CliProtocolCheck | null>(null);
   const busy = pending !== null;
+  useLayoutEffect(() => {
+    if (busy || !restoreBrowseFocus.current) return;
+    restoreBrowseFocus.current = false;
+    browseButton.current?.focus();
+  }, [busy]);
   const result = feedback ?? (saved?.path === path ? saved : undefined);
   const fixtureAvailable = supported && authFixture && supportsIsolatedCliAccount(provider);
   const protocolAvailable = supported && protocolFixture && isCliProtocolProvider(provider);
@@ -121,8 +128,8 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
         resetChecks();
       }} />
       <div className="provider-cli-actions">
-        <button className="soft" type="button" disabled={busy || !supported} onClick={() => void act("browse", async () => {
-          const chosen = await window.desktop.chooseCliPath(provider);
+        <button ref={browseButton} className="soft" type="button" disabled={busy || !supported} onClick={() => void act("browse", async () => {
+          const chosen = await window.desktop.chooseCliPath(provider).finally(() => { restoreBrowseFocus.current = true; });
           if (chosen === null) return;
           setPath(chosen);
           setFeedback(null);

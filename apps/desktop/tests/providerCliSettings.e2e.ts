@@ -9,8 +9,15 @@ import { _electron as electron, expect, type ElectronApplication, type Page } fr
 import { cliUsesInstallationFolder, cliUsesReleaseArchive, type CliProvider } from "../src/code-execution";
 import { cancelWindowsDialog } from "./windows-accessibility";
 
-const executablePath: string = createRequire(import.meta.url)("electron");
+const packagedExecutable = process.env.TOMVERSE_DESKTOP_CLI_SETTINGS_EXECUTABLE;
+const executablePath: string = packagedExecutable ?? createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
+
+function launchSettings(profile: string, timeout = 20_000) {
+  const args = [`--user-data-dir=${profile}`];
+  if (!packagedExecutable) args.unshift(desktopDir);
+  return electron.launch({ executablePath, args, chromiumSandbox: !!packagedExecutable, timeout });
+}
 
 async function openClis(page: Page) {
   await page.getByRole("button", { name: "Desktop settings", exact: true }).click();
@@ -27,7 +34,7 @@ test("Development CLIs check typed and selected paths and persist the requested 
   const second = join(secondFolder, filename);
   const claude = join(firstFolder, process.platform === "win32" ? "claude.exe" : "claude");
   const pathsFile = join(profile, "provider-cli-paths.json");
-  const launch = () => electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
+  const launch = () => launchSettings(profile);
   let app: ElectronApplication | undefined;
   try {
     await Promise.all([mkdir(profile), mkdir(firstFolder), mkdir(secondFolder)]);
@@ -40,10 +47,10 @@ test("Development CLIs check typed and selected paths and persist the requested 
     await expect(page.locator(".provider-cli-list li")).toHaveCount(10);
     await expect(page.getByText("DeepSeek Harness · Preview")).toBeVisible();
     await expect(page.getByText("Cursor")).toHaveCount(0);
-    const supportedCount = process.platform === "darwin" && (process.arch === "arm64" || process.arch === "x64") ? 10
-      : process.arch !== "x64" ? 0 : process.platform === "win32" ? 10 : process.platform === "linux" ? 8 : 0;
-    await expect(page.getByText("Unsupported on this platform", { exact: true })).toHaveCount(10 - supportedCount);
-    if (!supportedCount) {
+    const supported = (process.platform === "darwin" && process.arch === "arm64") ||
+      (process.arch === "x64" && ["darwin", "win32", "linux"].includes(process.platform));
+    await expect(page.getByText("Unsupported on this platform", { exact: true })).toHaveCount(supported ? 0 : 10);
+    if (!supported) {
       await expect(page.getByRole("button", { name: "Codex · Set path" })).toBeDisabled();
       assert.equal(await page.evaluate(() => window.desktop.chooseCliPath("openai")), null);
       assert.deepEqual(await page.evaluate((path) => window.desktop.saveCliPath({ provider: "openai", path }), first),
@@ -82,18 +89,20 @@ test("Development CLIs check typed and selected paths and persist the requested 
     assert.deepEqual(await stored(), { openai: first });
 
     if (process.platform === "win32") {
-      const click = browse.click();
+      const click = browse.press("Enter");
       await cancelWindowsDialog(app, "Executable file location", "Cancel");
       await click;
       await expect(browse).toBeEnabled();
+      await expect(browse).toBeFocused();
       await expect(path).toHaveValue(join(tmp, "missing", filename));
     }
 
     await app.evaluate(({ dialog }, target) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target], bookmarks: [] });
     }, second);
-    await browse.click();
+    await browse.press("Enter");
     await expect(path).toHaveValue(second);
+    await expect(browse).toBeFocused();
     await expect(path).toHaveAttribute("aria-invalid", "false");
     assert.deepEqual(await stored(), { openai: first });
     await save.click();
@@ -149,7 +158,7 @@ test("Official CLI paths, sign-in guides and isolated account checks stay tied t
   assert.ok(cases.length && new Set(cases.map(({ id }) => id)).size === cases.length);
   const tmp = await mkdtemp(join(tmpdir(), "tomverse-cli-path-matrix-"));
   const profile = join(tmp, "profile");
-  const launch = () => electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 30_000 });
+  const launch = () => launchSettings(profile, 30_000);
   const stored = async () => JSON.parse(await readFile(join(profile, "provider-cli-paths.json"), "utf8"));
   const expected: Partial<Record<CliProvider, string>> = {};
   let app: ElectronApplication | undefined;
@@ -169,8 +178,16 @@ test("Official CLI paths, sign-in guides and isolated account checks stay tied t
       const archive = cliUsesReleaseArchive(entry.id);
       const alternate = join(tmp, "경로 with spaces", entry.id, basename(entry.path));
       await mkdir(join(tmp, "경로 with spaces", entry.id), { recursive: true });
-      if (directory) await symlink(entry.path, alternate, process.platform === "win32" ? "junction" : "dir");
-      else await link(entry.path, alternate);
+      if (directory) {
+        await symlink(entry.path, alternate, process.platform === "win32" ? "junction" : "dir");
+      } else {
+        try {
+          await link(entry.path, alternate);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+          await copyFile(entry.path, alternate);
+        }
+      }
       await page.getByRole("button", { name: `${entry.name} · Set path`, exact: true }).click();
       const input = page.getByLabel(entry.pathLabel, { exact: true });
       const save = page.getByRole("button", { name: "Check and save", exact: true });
