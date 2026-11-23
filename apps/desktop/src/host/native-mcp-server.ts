@@ -7,17 +7,24 @@ import { z } from "zod";
 import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { patchSchema } from "../../../tomverse-cli/src/tools.js";
 import { nativePatchName, type NativePatchTool } from "./native-patches";
+import { maxNativePlanItems, nativePlanPhase } from "./native-task-rows";
 
 const serverName = "desktop";
 export const nativeReadName = "desktop_read_file";
+export const nativeTaskListName = "desktop_update_tasks";
 export const vibeReadFunction = "mcp_" + serverName + "." + nativeReadName;
 export const vibePatchFunction = "mcp_" + serverName + "." + nativePatchName;
 export const deepSeekReadFunction = "mcp__" + serverName + "__" + nativeReadName;
 export const deepSeekPatchFunction = "mcp__" + serverName + "__" + nativePatchName;
 export const nativeReadInput = z.object({ path: z.string().min(1).max(4096),
   startLine: z.int().min(1).max(10_000_000).optional(), endLine: z.int().min(1).max(10_000_000).optional() }).strict();
+export const nativeTaskListInput = z.object({ items: z.array(z.object({
+  id: z.string().regex(/^[\w.:-]{1,145}$/u), content: z.string().trim().min(1).max(1600), status: nativePlanPhase,
+}).strict()).max(maxNativePlanItems) }).strict().refine(({ items }) =>
+  new Set(items.map(({ id }) => id)).size === items.length &&
+  items.filter(({ status }) => status === "in_progress").length <= 1);
 
-type ToolName = typeof nativeReadName | typeof nativePatchName;
+type ToolName = typeof nativeReadName | typeof nativePatchName | typeof nativeTaskListName;
 type NativeMcpProposal = { id: string; input: unknown; canApply: () => boolean };
 
 const rejected = { content: [{ type: "text" as const, text: "No approved Desktop file edit was applied." }], isError: true };
@@ -28,6 +35,7 @@ export async function startNativeMcpServer(
     patch?: NativePatchTool;
     read?: (id: string, args: z.infer<typeof nativeReadInput>, signal: AbortSignal) => string;
     onPatchResult?: (id: string, success: boolean) => void;
+    acceptTaskList?: (id: string) => void;
   },
   signal: AbortSignal,
   proposalFor: (args: unknown, signal: AbortSignal, name: ToolName) => Promise<NativeMcpProposal | undefined>,
@@ -77,6 +85,20 @@ export async function startNativeMcpServer(
         return { content: [{ type: "text", text: read(proposal.id, args, requestSignal) }] };
       } catch {
         return readRejected;
+      }
+    });
+    const acceptTaskList = tools.acceptTaskList;
+    if (acceptTaskList) server.registerTool(nativeTaskListName, {
+      description: "Publish the current ordered task list and update the status of its items.", inputSchema: nativeTaskListInput,
+    }, async (args, extra) => {
+      const requestSignal = AbortSignal.any([lifetimeSignal, disconnect.signal, extra.signal]);
+      try {
+        const proposal = await claim(args, requestSignal, nativeTaskListName);
+        if (!proposal) throw new Error("No matching task list proposal.");
+        acceptTaskList(proposal.id);
+        return { content: [{ type: "text" as const, text: "Desktop received the task list." }] };
+      } catch {
+        return { content: [{ type: "text" as const, text: "Desktop rejected the task list." }], isError: true };
       }
     });
     const patch = tools.patch;

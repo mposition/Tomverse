@@ -10,6 +10,8 @@ import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
 import { kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
 import { initializeAcp, readCliFrames, type Frame } from "./cli-protocol";
+import { antigravityModel, antigravityOptions, antigravityPatchFunction, antigravityPayload, antigravityPermission,
+  antigravityReadFunction, antigravitySession, antigravityTaskListFunction, antigravityToolFrame } from "./antigravity-fixture";
 import { grokPatchFunction, grokPermission, grokReadFunction, grokResult, grokSession, grokTodoInput, grokTodoResult,
   grokToolFrame, grokUseTool, grokWorkspaceInstruction, isGrokAdvisoryFrame } from "./grok-fixture";
 import { hasCredential } from "./journal-view";
@@ -17,7 +19,7 @@ import { miniMaxFixtureModelSelection, miniMaxFixtureRoute, miniMaxFixtureVarian
 import type { NativePatchTool } from "./native-patches";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { acpEdits, acpRpcId, kimiWriteInput } from "./acp-edits";
-import { deepSeekPatchFunction, deepSeekReadFunction, nativeReadInput, nativeReadName, startNativeMcpServer,
+import { deepSeekPatchFunction, deepSeekReadFunction, nativeReadInput, nativeReadName, nativeTaskListInput, nativeTaskListName, startNativeMcpServer,
   vibePatchFunction, vibeReadFunction } from "./native-mcp-server";
 
 import { completedNativeRow, maxNativePlanItems as maxPlanItems, nativeAnalysisInstruction, nativePlanPhase as phase,
@@ -84,7 +86,7 @@ type QueueFollowUp = (text: string) => Promise<boolean>;
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;
   model: string; origin: string; prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal;
   previous?: { session: CodeNativeAssignment; plan?: CodeTaskPlan }; patchTool?: NativePatchTool;
-  beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" | "deepseek" | "minimax" | "xai" };
+  beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" | "deepseek" | "minimax" | "xai" | "google" };
 
 export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable }, input: TurnInput,
   publish: (turn: AcpTurn) => void, registerFollowUp?: (queue: QueueFollowUp) => void) {
@@ -97,9 +99,11 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const deepSeek = input.provider === "deepseek";
   const miniMax = input.provider === "minimax";
   const grok = input.provider === "xai";
-  const usesMcp = vibe || deepSeek || miniMax || grok;
-  const mcpReadName = grok ? grokReadFunction : vibe ? vibeReadFunction : deepSeekReadFunction;
-  const mcpPatchName = grok ? grokPatchFunction : vibe ? vibePatchFunction : deepSeekPatchFunction;
+  const antigravity = input.provider === "google";
+  const usesMcp = vibe || deepSeek || miniMax || grok || antigravity;
+  const requiresMcpGrant = grok || antigravity;
+  const mcpReadName = antigravity ? antigravityReadFunction : grok ? grokReadFunction : vibe ? vibeReadFunction : deepSeekReadFunction;
+  const mcpPatchName = antigravity ? antigravityPatchFunction : grok ? grokPatchFunction : vibe ? vibePatchFunction : deepSeekPatchFunction;
   const samePath = (first: string, second: string) => same(normalize(first), normalize(second));
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
   const request = (id: number, method: string, params: Frame) => send({ id, method, params });
@@ -111,7 +115,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const miniMaxNames = new Map<string, string>();
   const miniMaxTodoDigests = new Map<string, string>();
   const grokTodoRequests = new Map<string, z.infer<typeof grokTodoInput>>();
-  const grokGranted = new Set<string>();
+  const mcpGranted = new Set<string>();
+  const antigravityLists = new Map<string, { input: z.infer<typeof nativeTaskListInput>; digest: string; received?: boolean }>();
   const previousRows = input.previous?.plan?.items ?? [];
   const previousCallIds = new Set(previousRows.flatMap(({ evidence }) => evidence.map(({ nativeItemId }) => nativeItemId)));
   let activeAnalysis: ActiveAnalysis | undefined;
@@ -167,6 +172,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     } : undefined,
   });
   const hasInFlightTools = () => edits.pending() || deepSeekTodos.size > 0 || miniMaxTodoDigests.size > 0 || grokTodoRequests.size > 0 ||
+    antigravityLists.size > 0 ||
     [...calls.values()].some(({ evidence }) => evidence.state === "running");
   const onCancel = () => {
     if (cancelRequested || !streaming) return;
@@ -184,7 +190,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     publish(snapshot());
   };
   const updatePlan = (entries: PlanItem[]) => {
-    const prefix = grok ? "grok" : miniMax ? "minimax" : deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
+    const prefix = antigravity ? "antigravity" : grok ? "grok" : miniMax ? "minimax" : deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
     const next = reconcileNativeRows(rows, entries, session, { prefix, titleKey: kimi || deepSeek || miniMax });
     if (!next) {
       rejectPlan();
@@ -270,6 +276,35 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   };
   const observeMcpEffect = (update: Record<string, unknown>) => {
     if (grok) return observeGrokTool(update);
+    if (antigravity) {
+      const parsed = antigravityToolFrame.safeParse(update);
+      if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
+      const { toolCallId, name, status, rawInput } = parsed.data;
+      const args = antigravityPayload(rawInput);
+      if (name === antigravityTaskListFunction) {
+        if (input.mode === "ask" || followUp || signal.aborted) {
+          if (status === "completed" || status === "failed") antigravityLists.delete(toolCallId);
+          return;
+        }
+        if (update.sessionUpdate === "tool_call" && status === "in_progress" && !todoIds.has(toolCallId)) {
+          markTodo(toolCallId);
+          const list = nativeTaskListInput.safeParse(args);
+          if (list.success) antigravityLists.set(toolCallId, { input: list.data, digest: canonicalDigest(list.data) });
+          else rejectPlan();
+        } else if (status === "completed" || status === "failed") {
+          const list = antigravityLists.get(toolCallId);
+          antigravityLists.delete(toolCallId);
+          if (!list) return;
+          if (status === "completed" && list.received) updatePlan(list.input.items);
+          else rejectPlan();
+        }
+        return;
+      }
+      if (name !== mcpReadName && name !== mcpPatchName) return;
+      if (rawInput !== undefined && !args) throw new Error("Antigravity changed its file tool input.");
+      observeMcpFile({ toolCallId, status, rawInput: args }, name);
+      return;
+    }
     if (miniMax) {
       const parsed = miniMaxTool.safeParse(update);
       if (!parsed.success || previousCallIds.has(parsed.data.toolCallId)) return;
@@ -352,8 +387,9 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     const { update } = z.object({ sessionId: z.literal(session.threadId), update: z.record(z.string(), z.unknown()) }).parse(frame.params);
     if (update.sessionUpdate === "current_mode_update" || update.sessionUpdate === "config_option_update") {
       if (usesMcp) {
-        const unchanged = update.sessionUpdate === "current_mode_update" ? (vibe || miniMax) && update.currentModeId === expectedMode :
-          checkMcpModel(mcpOptions.parse(update).configOptions);
+        const unchanged = update.sessionUpdate === "current_mode_update" ?
+          (vibe || miniMax || antigravity) && update.currentModeId === (antigravity ? "default" : expectedMode) :
+          (antigravity ? antigravityOptions : checkMcpModel)(mcpOptions.parse(update).configOptions);
         if (!unchanged) throw new Error("The ACP agent changed the approved session configuration.");
         return;
       }
@@ -460,6 +496,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   try {
     if (usesMcp) mcpServer = await startNativeMcpServer({
       patch: input.patchTool,
+      acceptTaskList: antigravity && input.mode !== "ask" ? (id) => {
+        const proposal = antigravityLists.get(id);
+        if (proposal) proposal.received = true;
+      } : undefined,
       read: (id, args, requestSignal) => {
         const call = calls.get(id)?.mcp;
         if (!call) throw new Error("The ACP agent did not propose this read.");
@@ -474,8 +514,16 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (call) call.result = success;
       },
     }, signal, async (args, requestSignal, name) => {
-      const tool = name === nativeReadName ? "read_file" : "apply_patch";
       const digest = canonicalDigest(args);
+      if (name === nativeTaskListName) {
+        const current = [...antigravityLists.entries()].filter(([id, proposal]) => !proposal.received &&
+          proposal.digest === digest && mcpGranted.has(id));
+        if (current.length !== 1) return;
+        const [id, proposal] = current[0]!;
+        return { id, input: proposal.input, canApply: () => streaming && !followUp && !signal.aborted &&
+          antigravityLists.get(id) === proposal && !proposal.received };
+      }
+      const tool = name === nativeReadName ? "read_file" : "apply_patch";
       const wait = AbortSignal.any([requestSignal, AbortSignal.timeout(5_000)]);
       while (streaming && !followUp && !wait.aborted) {
         const matches = [...calls.entries()].filter(([, call]) => call.tool === tool && call.mcp?.digest === digest &&
@@ -484,7 +532,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (matches.length === 1) {
           const [id, call] = matches[0]!;
           return { id, input: call.mcp!.input, canApply: () => streaming && !followUp && !signal.aborted &&
-            call.evidence.state === "running" && (!grok || grokGranted.has(id)) &&
+            call.evidence.state === "running" && (!requiresMcpGrant || mcpGranted.has(id)) &&
             (tool === "read_file" || !!activeAnalysis && call.analysis === activeAnalysis &&
               [...calls.values()].some(({ tool, evidence }) => tool === "read_file" && evidence.state === "succeeded")) };
         }
@@ -512,20 +560,28 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         input.previous && initialize.agentCapabilities.loadSession !== true)) {
       throw new Error("Grok Build changed its isolated session capabilities.");
     }
+    if (antigravity && (!initialize.authMethods?.some(({ id }) => id === "gemini-api-key") ||
+        initialize.agentCapabilities?.mcpCapabilities?.http !== true ||
+        !initialize.agentCapabilities.sessionCapabilities?.resume || !initialize.agentCapabilities.sessionCapabilities.close)) {
+      throw new Error("Antigravity changed its isolated session capabilities.");
+    }
     if (!kimi && !usesMcp) {
       if (input.previous && initialize.agentCapabilities?.loadSession !== true) throw new Error("Qwen Code cannot load the saved session.");
       if (initialize.authMethods?.length !== 1 || initialize.authMethods[0]?.id !== "openai") {
         throw new Error("The Qwen Code loopback authentication method changed.");
       }
+    }
+    const authMethod = antigravity && !input.previous ? "gemini-api-key" : !kimi && !usesMcp ? "openai" : undefined;
+    if (authMethod) {
       signal.throwIfAborted();
-      request(2, "authenticate", { methodId: "openai" });
+      request(2, "authenticate", { methodId: authMethod });
       const auth = await next();
-      if (auth.id !== 2 || auth.method || auth.error || !auth.result) throw new Error("The Qwen Code loopback profile was not authenticated.");
+      if (auth.id !== 2 || auth.method || auth.error || !auth.result) throw new Error("The ACP loopback profile was not authenticated.");
     }
     signal.throwIfAborted();
     const previous = input.previous;
     if (previous) session = { ...previous.session, turnId: randomUUID() };
-    request(3, previous ? (kimi || deepSeek ? "session/resume" : "session/load") : "session/new", {
+    request(3, previous ? (kimi || deepSeek || antigravity ? "session/resume" : "session/load") : "session/new", {
       cwd: input.project.path, mcpServers: mcpServer ? [mcpServer.descriptor] : [],
       ...(previous && { sessionId: previous.session.threadId }) });
     let ready: unknown;
@@ -537,10 +593,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         break;
       }
       if (grok && !Object.hasOwn(frame, "id") && isGrokAdvisoryFrame(frame.method, frame.params, startupThreadId)) continue;
-      if ((!previous && !vibe && !miniMax && !grok) || Object.hasOwn(frame, "id") || frame.method !== "session/update") {
+      if ((!previous && !vibe && !miniMax && !grok && !antigravity) || Object.hasOwn(frame, "id") || frame.method !== "session/update") {
         throw new Error("Unexpected ACP session startup frame.");
       }
-      if (vibe || miniMax || grok) {
+      if (vibe || miniMax || grok || antigravity) {
         const startup = z.object({ sessionId: miniMax ? miniMaxNativeSessionId : z.guid(), update: z.record(z.string(), z.unknown()) }).parse(frame.params);
         startupThreadId ??= startup.sessionId;
         if (startupThreadId !== startup.sessionId) throw new Error("The ACP agent changed the session ID during startup.");
@@ -548,7 +604,13 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     }
     let threadId: string;
     let switchMode = false;
-    if (vibe) {
+    if (antigravity) {
+      const state = antigravitySession.parse(ready);
+      threadId = state.sessionId;
+      if (input.model !== antigravityModel || !antigravityOptions(state.configOptions) || startupThreadId && startupThreadId !== threadId) {
+        throw new Error("Antigravity did not confirm the scoped session and model.");
+      }
+    } else if (vibe) {
       const state = vibeSession.parse(ready);
       threadId = z.guid().parse(state.sessionId ?? previous?.session.threadId);
       if (!checkMcpModel(state.configOptions) || (startupThreadId && startupThreadId !== threadId)) {
@@ -613,7 +675,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       const editInstruction = "A simple answer does not need a task list. Before proposing an edit, publish the analysis in the active work item as described and mark the row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming or receiving a new instruction. Every edit needs Desktop approval.";
       const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
         input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
-      const workspaceInstruction = grok ? grokWorkspaceInstruction(input.mode === "agent") :
+      const workspaceInstruction = antigravity ? `Use ${antigravityReadFunction} to inspect files in this workspace. ` +
+        (input.mode === "ask" ? "" : `Publish and update task items with ${antigravityTaskListFunction}. `) +
+        (input.mode === "agent" ? `Submit file edits only through ${antigravityPatchFunction} after confirming a workspace read. ` : "") :
+        grok ? grokWorkspaceInstruction(input.mode === "agent") :
         usesMcp ? `Use ${vibe ? nativeReadName : mcpReadName} to inspect files in this workspace. ` +
         `Use the ${miniMax ? "todowrite" : deepSeek ? "todo_write" : "todo"} tool for task updates. ` +
         (input.mode === "agent" ? `Submit file edits only through ${vibe ? "desktop_apply_patch" : mcpPatchName} after confirming a workspace read. ` : "") : "";
@@ -650,6 +715,9 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           const { sessionId, modelId } = grokResult.parse(frame.result)._meta;
           if (sessionId !== threadId || modelId !== input.model) throw new Error("Grok Build returned a different session or execution model.");
         }
+        if (antigravity && stopReason === "end_turn") {
+          z.object({ usage: z.object({ inputTokens: z.int().positive() }) }).parse(frame.result);
+        }
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
@@ -665,7 +733,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           calls.clear();
           todoIds.clear();
           miniMaxNames.clear();
-          grokGranted.clear();
+          mcpGranted.clear();
           for (const [id, row] of rows) {
             if (completedNativeRow(row) || row.cancelled) continue;
             rows.set(id, { ...row, nativeStatus: "pending", evidenceStart: row.evidence.length, nativeAssignment: undefined });
@@ -705,19 +773,30 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       z.object({ sessionId: z.literal(threadId) }).parse(frame.params);
       if (usesMcp) {
         if (frame.method === "session/request_permission") {
+          const agyPermission = antigravity ? antigravityPermission.safeParse(frame.params) : undefined;
           const permission = grok ? grokPermission.safeParse(frame.params) : undefined;
-          if (permission?.success && streaming && !followUp && !signal.aborted) {
-            const { toolCall, options } = permission.data;
-            const { tool_name: name, tool_input: rawInput } = toolCall.rawInput;
-            const call = calls.get(toolCall.toolCallId);
-            const read = name === grokReadFunction;
-            const option = options.filter(({ kind }) => kind === "allow_once");
+          if (!followUp && streaming && !signal.aborted && (agyPermission?.success || permission?.success)) {
+            const request = agyPermission?.success ? agyPermission.data : permission?.data;
+            if (!request) throw new Error("The ACP permission request could not be validated.");
+            const agyCall = agyPermission?.success ? agyPermission.data.toolCall : undefined;
+            const grokCall = permission?.success ? permission.data.toolCall : undefined;
+            const toolId = request.toolCall.toolCallId;
+            const name = agyCall?.name ?? grokCall?.rawInput.tool_name;
+            const rawInput = agyCall ? antigravityPayload(agyCall.rawInput) : grokCall?.rawInput.tool_input;
+            const option = request.options.filter(({ kind }) => kind === "allow_once");
+            const call = calls.get(toolId);
+            const taskList = antigravityLists.get(toolId);
+            const read = name === mcpReadName;
+            const digest = rawInput === undefined ? undefined : canonicalDigest(rawInput);
+            const authorizedTool = (read || name === mcpPatchName) && call?.evidence.state === "running" &&
+              call.tool === (read ? "read_file" : "apply_patch") && call.mcp?.digest === digest &&
+              (read || !!activeAnalysis && call.analysis === activeAnalysis && !!input.patchTool);
+            const authorizedList = name === antigravityTaskListFunction && taskList &&
+              taskList.digest === digest && !taskList.received;
             // This allows transport to the Desktop MCP server. File writes still require Desktop approval.
-            if (option.length === 1 && toolCall._meta["x.ai/requestingSessionId"] === threadId &&
-                call?.evidence.state === "running" && call.tool === (read ? "read_file" : "apply_patch") &&
-                call.mcp?.digest === canonicalDigest(rawInput) && !grokGranted.has(toolCall.toolCallId) &&
-                (read || !!activeAnalysis && call.analysis === activeAnalysis && !!input.patchTool)) {
-              grokGranted.add(toolCall.toolCallId);
+            if (option.length === 1 && !mcpGranted.has(toolId) && digest !== undefined &&
+                (!grokCall || grokCall._meta["x.ai/requestingSessionId"] === threadId) && (authorizedTool || authorizedList)) {
+              mcpGranted.add(toolId);
               send({ id, result: { outcome: { outcome: "selected", optionId: option[0]!.optionId } } });
               continue;
             }

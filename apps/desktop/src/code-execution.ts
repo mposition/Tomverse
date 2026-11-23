@@ -77,7 +77,8 @@ export const deepSeekFixtureExecution = { executionMode: "provider_cli", provide
 export const zCodeFixtureExecution = { executionMode: "provider_cli", provider: "zhipu", cli: "ZCode Agent", billingSource: "unknown" } as const;
 export const miniMaxFixtureExecution = { executionMode: "provider_cli", provider: "minimax", cli: "MiniMax Code", billingSource: "unknown" } as const;
 export const grokFixtureExecution = { executionMode: "provider_cli", provider: "xai", cli: "Grok Build", billingSource: "unknown" } as const;
-export const nativeFixtureProvider = z.enum(["openai", "anthropic", "qwen", "moonshot", "mistral", "deepseek", "zhipu", "minimax", "xai"]);
+export const antigravityFixtureExecution = { executionMode: "provider_cli", provider: "google", cli: "Antigravity", billingSource: "unknown" } as const;
+export const nativeFixtureProvider = z.enum(["openai", "anthropic", "qwen", "moonshot", "mistral", "deepseek", "zhipu", "minimax", "xai", "google"]);
 export type NativeFixtureProvider = z.infer<typeof nativeFixtureProvider>;
 
 type CodeRoute = typeof tomverseApiExecution | { executionMode: "provider_cli"; provider: CliProvider; cli: string } | { executionMode: null };

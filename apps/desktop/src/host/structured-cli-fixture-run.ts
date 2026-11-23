@@ -7,6 +7,7 @@ import { killTree } from "../../../tomverse-cli/src/commands.js";
 import { same } from "../../../tomverse-cli/src/workspace.js";
 import { cliFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
 import { isolatedCliEnvironment, stageQwenRelease, unpackCliArchive, vibeProbeSettings } from "./cli-protocol";
+import { antigravityLaunch } from "./antigravity-fixture";
 import { deepSeekLaunch } from "./deepseek-fixture";
 import { grokLaunch } from "./grok-fixture";
 import { miniMaxLaunch } from "./minimax-fixture";
@@ -33,6 +34,7 @@ function assertDisposableProject(temp: string, project: string, configurationDir
     ".zcode": [".claude", ".agents", "zcode.json", ".zcode-plugin"],
     ".minimax": [".claude", ".agents", ".mcode", "mcode.yaml", "mcode.json"],
     ".grok": [".claude", ".claude.json", ".cursor", ".agents", ".envrc"],
+    ".gemini": [".agents", ".antigravity", ".claude", "mcp_config.json", "hooks.json", ".envrc"],
   } as Record<string, string[]>;
   const configuration = [".qwen", ".kimi-code", ".mcp.json", ".env", configurationDirectory,
     ...(extraConfiguration[configurationDirectory] ?? [])];
@@ -59,7 +61,8 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   const zcode = input.provider === "zhipu";
   const minimax = input.provider === "minimax";
   const grok = input.provider === "xai";
-  const configurationDirectory = grok ? ".grok" : minimax ? ".minimax" : zcode ? ".zcode" : deepSeek ? ".dsh" : vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen";
+  const antigravity = input.provider === "google";
+  const configurationDirectory = antigravity ? ".gemini" : grok ? ".grok" : minimax ? ".minimax" : zcode ? ".zcode" : deepSeek ? ".dsh" : vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen";
   if ((agent && (!fixture.allowFileEdits || !input.patchTool || !input.retainedProfile)) ||
       (!agent && input.patchTool) || (input.retainedProfile && !fixture.allowSavedHistory) || /^[\/!]/.test(input.prompt.trimStart())) {
     throw new Error("Invalid ACP fixture scope.");
@@ -92,6 +95,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
       HTTP_PROXY: fixture.origin, HTTPS_PROXY: fixture.origin, ALL_PROXY: fixture.origin, NO_PROXY: "127.0.0.1", NODE_USE_ENV_PROXY: "1",
     };
     const { executable, args, env } = zcode ? await zCodeLaunch(fixture, directory, profile, !!input.previous, signal) :
+      antigravity ? await antigravityLaunch(fixture, directory, profile, !!input.previous, signal) :
       grok ? await grokLaunch(fixture, directory, profile, !!input.previous, signal) :
       minimax ? await miniMaxLaunch(fixture, directory, profile, !!input.previous, signal) :
       deepSeek ? await deepSeekLaunch(fixture, directory, profile, !!input.previous, signal) :

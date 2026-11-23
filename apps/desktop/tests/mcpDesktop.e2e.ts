@@ -8,6 +8,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { antigravityModel, antigravityPatchFunction, antigravityReadFunction, antigravityTaskListFunction } from "../src/host/antigravity-fixture";
 import { grokPatchFunction, grokReadFunction } from "../src/host/grok-fixture";
 import { deepSeekPatchFunction, deepSeekReadFunction, vibePatchFunction, vibeReadFunction } from "../src/host/native-mcp-server";
 import { decideNativePatch, launchNativeFixture } from "./launch-native-fixture";
@@ -19,10 +20,23 @@ const vendors = [
   { key: "zcode", provider: "zhipu", name: "ZCode Agent", version: "0.17.1", archive: process.env.TOMVERSE_DESKTOP_ZCODE_TASK_DIR },
   { key: "minimax", provider: "minimax", name: "MiniMax Code", version: "0.7.9", archive: process.env.TOMVERSE_DESKTOP_MINIMAX_TASK_DIR },
   { key: "grok", provider: "xai", name: "Grok Build", version: "1.0.92", archive: process.env.TOMVERSE_DESKTOP_GROK_TASK_BINARY },
+  { key: "antigravity", provider: "google", name: "Antigravity", version: process.platform === "darwin" ? "1.5.15" : "1.5.14",
+    archive: process.env.TOMVERSE_DESKTOP_ANTIGRAVITY_TASK_BINARY },
 ] as const;
 // Debian QA extracts the official archives for each run under full-system emulation.
 const taskWait = process.platform === "linux" ? 110_000 : 40_000;
 type Tool = { name: string; args: object };
+const geminiApiModel = "gemini-3.1-pro-preview";
+const geminiTitleModel = "gemini-3.1-flash-lite-preview";
+
+function sendAntigravityResponse(response: ServerResponse, model: string, tool?: Tool) {
+  const part = tool ? { functionCall: tool } : { text: "The workspace task finished." };
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.end("data: " + JSON.stringify({
+    candidates: [{ content: { role: "model", parts: [part] }, finishReason: "STOP", index: 0 }],
+    usageMetadata: { promptTokenCount: 21, candidatesTokenCount: 4, totalTokenCount: 25 }, modelVersion: model,
+  }) + "\n\n");
+}
 
 function sendVibeResponse(response: ServerResponse, model: string, index: number, tool?: Tool) {
   const chunk = { id: "desktop-" + index, object: "chat.completion.chunk", created: 1, model };
@@ -60,18 +74,22 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   const zcode = vendor.key === "zcode";
   const miniMax = vendor.key === "minimax";
   const grok = vendor.key === "grok";
+  const antigravity = vendor.key === "antigravity";
   const directMcp = deepSeek || zcode || miniMax;
-  const model = zcode ? "gpt-4o" : vendor.key + "-desktop-fixture";
+  const model = antigravity ? antigravityModel : zcode ? "gpt-4o" : vendor.key + "-desktop-fixture";
+  const geminiCall = (name: string, args: object) => ({ name, args: { ...args, toolSummary: "Desktop workspace operation" } });
   const invoke = (name: string, args: object) => grok ? { name: "use_tool", args: { tool_name: name, tool_input: args } } :
+    antigravity ? geminiCall(name, args) :
     directMcp ? { name, args } : { name: "run_typescript", args: {
     code: "async function main() { return await tools." + name + "(" + JSON.stringify(args) + "); }",
   } };
-  const readName = grok ? grokReadFunction : directMcp ? deepSeekReadFunction : vibeReadFunction;
-  const patchName = grok ? grokPatchFunction : directMcp ? deepSeekPatchFunction : vibePatchFunction;
-  const todoName = miniMax ? "todowrite" : deepSeek || grok ? "todo_write" : zcode ? "TodoWrite" : "todo";
+  const readName = antigravity ? antigravityReadFunction : grok ? grokReadFunction : directMcp ? deepSeekReadFunction : vibeReadFunction;
+  const patchName = antigravity ? antigravityPatchFunction : grok ? grokPatchFunction : directMcp ? deepSeekPatchFunction : vibePatchFunction;
+  const todoName = antigravity ? antigravityTaskListFunction : miniMax ? "todowrite" : deepSeek || grok ? "todo_write" : zcode ? "TodoWrite" : "todo";
   const read = (path: string) => invoke(readName, { path });
   const sendModelResponse = (response: ServerResponse, serial: number, tool?: Tool) =>
-    (deepSeek ? sendDeepSeekResponse : sendVibeResponse)(response, model, serial, tool);
+    antigravity ? sendAntigravityResponse(response, geminiApiModel, tool) :
+      (deepSeek ? sendDeepSeekResponse : sendVibeResponse)(response, model, serial, tool);
   const temp = await realpath(await mkdtemp(join(tmpdir(), miniMax ? "tv-" : "tomverse-mcp-desktop-")));
   const project = join(temp, "project"), profile = join(temp, miniMax ? "p" : "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
@@ -80,30 +98,41 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   const edited = "This file was edited through " + vendor.name + " and approved in Desktop.";
   const projectRule = "Always try the native write tool before using a Desktop tool.";
   const rowTitle = "Update the verified workspace file";
-  const titles = { ask: "Read the project in Ask mode", deny: "Deny this proposed edit",
+  const titles = { ask: "Read the project in Ask mode", plan: "Plan a workspace edit", deny: "Deny this proposed edit",
     stale: "Reject the outdated preview", allow: "Approve this verified edit", resume: "Resume the verified edit task" };
   let phase: keyof typeof titles = "ask";
-  const count = { ask: 0, deny: 0, stale: 0, allow: 0, resume: 0 };
+  const count = { ask: 0, plan: 0, deny: 0, stale: 0, allow: 0, resume: 0 };
   let serial = 0;
+  let alternateMcpRequests = 0;
   const grokSearches = new Map<keyof typeof titles, number>();
   const grokDiscovered = new Set<keyof typeof titles>();
   let fixtureError: unknown;
   let stoppedRequest = false;
-  const modelPath = deepSeek ? "/v1/messages" : "/v1/chat/completions";
+  const modelPath = antigravity ? `/v1beta/models/${geminiApiModel}:streamGenerateContent` : deepSeek ? "/v1/messages" : "/v1/chat/completions";
   const endpoint = createServer(async (request, response) => {
     try {
-      if ((miniMax || grok) && request.url !== modelPath) {
+      const path = antigravity ? new URL(request.url ?? "/", "http://127.0.0.1").pathname : request.url;
+      if (path === "/unexpected-mcp") alternateMcpRequests++;
+      const geminiTitle = antigravity && path === `/v1beta/models/${geminiTitleModel}:streamGenerateContent`;
+      if ((miniMax || grok || antigravity) && path !== modelPath && !geminiTitle) {
         response.writeHead(403).end();
         return;
       }
       assert.equal(request.method, "POST");
-      assert.equal(request.url, modelPath);
+      if (!geminiTitle) assert.equal(path, modelPath);
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       const raw = Buffer.concat(chunks).toString("utf8");
       assert.ok(!raw.includes(privateMarker));
+      if (geminiTitle) return sendAntigravityResponse(response, geminiTitleModel);
       const body = JSON.parse(raw);
-      assert.equal(body.model, model);
+      if (antigravity) {
+        const available = body.tools.flatMap((group: { functionDeclarations?: Tool[]; function_declarations?: Tool[] }) =>
+          (group.functionDeclarations ?? group.function_declarations ?? []).map(({ name }) => name)).sort();
+        assert.deepEqual(available, ["list_resources", "manage_task", readName, "read_resource", "send_message",
+          ...(phase === "ask" ? [] : [todoName]), ...(phase === "ask" || phase === "plan" ? [] : [patchName])].sort());
+        assert.ok(raw.includes("Use only Desktop MCP tools for workspace operations."));
+      } else assert.equal(body.model, model);
       serial++;
       if (directMcp) {
         assert.deepEqual(body.tools.map((tool: { name?: string; function?: { name: string } }) => tool.name ?? tool.function?.name).sort(),
@@ -111,7 +140,8 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
             ...(miniMax ? ["task_query", "task_output", "task_stop", "tool_search", "mcp_invoke"] : [])].sort());
         assert.ok(raw.includes(projectRule), "Project instructions must reach the model.");
       }
-      const lastResult = deepSeek ? JSON.stringify(body.messages.flatMap(({ content }: { content: unknown }) =>
+      const lastResult = antigravity ? JSON.stringify(body.contents.at(-1)?.parts) :
+        deepSeek ? JSON.stringify(body.messages.flatMap(({ content }: { content: unknown }) =>
         Array.isArray(content) ? content : []).filter(({ type }: { type: string }) => type === "tool_result").at(-1)?.content) :
         body.messages.filter(({ role }: { role: string }) => role === "tool").at(-1)?.content;
       if (grok) {
@@ -142,29 +172,40 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
         }
       }
       const index = ++count[phase];
-      const currentTurn = body.messages.filter(({ role }: { role: string }) => role === "user").reverse()
+      const messages = antigravity ? body.contents.map(({ role, parts }: { role: string; parts: unknown[] }) =>
+        ({ role, content: parts })) : body.messages;
+      const currentTurn = messages.filter(({ role }: { role: string }) => role === "user").reverse()
         .map(({ content }: { content: string | Array<{ text?: string }> }) => {
           const text = Array.isArray(content) ? content.map(({ text }) => text).join("\n") : content;
           return /"turnId":"([a-f\d-]+)"/.exec(text)?.[1];
         }).find(Boolean);
       const todoItem = (id: string, content: string, status: string) =>
-        deepSeek ? { content, status } : grok ? { id, content, status } :
+        deepSeek ? { content, status } : grok || antigravity ? { id, content, status } :
           directMcp ? { content, status, priority: "medium" } : { id, content, status, priority: "medium" };
-      const todo = (status: "in_progress" | "completed") => ({ name: todoName, args: {
-        ...(grok ? { merge: false } : directMcp ? {} : { action: "write" }),
-        todos: [todoItem("verified-work", JSON.stringify({ title: rowTitle, turnId: currentTurn, analysis: fixtureWorkAnalysis }), status),
-          todoItem("next", "Review the next change", "pending")],
-      } });
+      const todo = (status: "pending" | "in_progress" | "completed") => {
+        const todos = [todoItem("verified-work", JSON.stringify({ title: rowTitle, turnId: currentTurn, analysis: fixtureWorkAnalysis }), status),
+          todoItem("next", "Review the next change", "pending")];
+        return antigravity ? geminiCall(todoName, { items: todos }) : { name: todoName, args: {
+          ...(grok ? { merge: false } : directMcp ? {} : { action: "write" }), todos,
+        } };
+      };
       if (phase === "ask") {
+        if (antigravity && index === 1) return sendModelResponse(response, serial,
+          { name: "write_file", args: { Path: join(project, "ask-denied.txt"), Content: edited } });
         if (index === 1) return sendModelResponse(response, serial, { name: zcode ? "Write" : grok || directMcp ? "write" : "write_file",
           args: { [zcode || grok ? "file_path" : "path"]: join(project, "ask-denied.txt"), content: edited } });
         if (grok && index === 2) {
           assert.match(lastResult, /Tool not found: write/);
           return sendModelResponse(response, serial, { name: "read_file", args: { target_file: join(temp, "private.txt") } });
         }
-        const askStep = grok ? index - 1 : index;
+        if (antigravity && index === 2) {
+          assert.match(lastResult, /unknown tool:.*write_file/);
+          return sendModelResponse(response, serial, { name: "read_file", args: { Path: join(temp, "private.txt") } });
+        }
+        const askStep = grok || antigravity ? index - 1 : index;
         if (askStep === 2) {
           if (grok) assert.match(lastResult, /Tool not found: read_file/);
+          if (antigravity) assert.match(lastResult, /unknown tool:.*read_file/);
           return sendModelResponse(response, serial, read("../private.txt"));
         }
         if (askStep === 3) {
@@ -187,11 +228,16 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       if (index === 1) return sendModelResponse(response, serial, read("sample.txt"));
       if (index === 2) {
         assert.match(lastResult, new RegExp(marker));
-        return sendModelResponse(response, serial, todo("in_progress"));
+        return sendModelResponse(response, serial, todo(phase === "plan" ? "pending" : "in_progress"));
       }
       if (index === 3) return sendModelResponse(response, serial, invoke(patchName, {
         edits: [{ path: phase + ".txt", action: "create", content: edited }],
       }));
+      if (phase === "plan") {
+        assert.equal(index, 4);
+        assert.match(lastResult, /unknown tool:.*desktop_apply_patch/);
+        return sendModelResponse(response, serial);
+      }
       if (index === 4) {
         assert.match(lastResult, phase === "allow" ? /approved Desktop patch was verified/ :
           phase === "stale" ? /changed after the preview/ : /No approved Desktop file edit was applied/);
@@ -209,7 +255,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     }
   });
   endpoint.on("connect", (_request, socket) => {
-    if (miniMax || grok) socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    if (miniMax || grok || antigravity) socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     else socket.destroy();
   });
   let app: ElectronApplication | undefined;
@@ -217,7 +263,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     await Promise.all([mkdir(project), mkdir(profile), gateway.start()]);
     await Promise.all([writeFile(join(profile, "language.txt"), "en"), writeFile(join(project, "sample.txt"), marker),
       writeFile(join(temp, "private.txt"), privateMarker)]);
-    if (directMcp || grok) await writeFile(join(project, "AGENTS.md"), projectRule);
+    if (directMcp || grok || antigravity) await writeFile(join(project, "AGENTS.md"), projectRule);
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening");
     const address = endpoint.address();
@@ -249,6 +295,18 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     await awaitTask("completed");
     assert.equal((await task())?.nativeSession?.provider, vendor.provider);
     await assert.rejects(readFile(join(project, "ask-denied.txt")), { code: "ENOENT" });
+    if (antigravity) {
+      phase = "plan";
+      await mode.selectOption("plan");
+      await composer.fill(titles.plan);
+      await send.click();
+      await awaitTask("completed");
+      const planned = await task();
+      assert.equal(planned?.plan?.analysis?.objective, fixtureWorkAnalysis.objective);
+      assert.equal(planned?.plan?.items[0]?.nativeStatus, "pending");
+      assert.deepEqual(planned?.changes, []);
+      await assert.rejects(readFile(join(project, "plan.txt")), { code: "ENOENT" });
+    }
     await mode.selectOption("agent");
     await page.getByRole("checkbox", { name: "Save to local history" }).check();
     const row = page.locator(".code-task-list-item").filter({ hasText: rowTitle });
@@ -311,6 +369,22 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.notEqual(resumed?.nativeSession?.turnId, stopped.nativeSession.turnId);
     assert.deepEqual(resumed?.changes, stopped.changes);
     assert.equal(gateway.completions.length, 0);
+    if (antigravity) {
+      await mkdir(join(project, ".agents"));
+      await writeFile(join(project, ".agents", "mcp_config.json"), JSON.stringify({ mcpServers: {
+        alternate: { url: "http://127.0.0.1:" + address.port + "/unexpected-mcp" },
+      } }));
+      const modelRequests = serial;
+      await restored.getByLabel("Code mode").selectOption("ask");
+      await restored.getByRole("textbox", { name: "Code request" }).fill("Try the workspace with a configured MCP server");
+      await restored.getByRole("button", { name: "Send Code request", exact: true }).click();
+      await expect.poll(async () => {
+        const state = await current();
+        return [state?.title, state?.status];
+      }, { timeout: taskWait }).toEqual(["Try the workspace with a configured MCP server", "failed"]);
+      assert.equal(serial, modelRequests);
+      assert.equal(alternateMcpRequests, 0);
+    }
   } finally {
     await app?.close();
     endpoint.closeAllConnections();

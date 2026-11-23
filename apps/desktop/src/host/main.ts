@@ -11,7 +11,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
+import { antigravityFixtureExecution, claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
   type NativeFixtureProvider,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
@@ -107,7 +107,9 @@ const fixtureSchema = z.object({
   zcode: cliFixtureInput.optional(),
   minimax: cliFixtureInput.optional(),
   grok: cliFixtureInput.optional(),
-}).strict().refine(({ codex, claude, qwen, kimi, vibe, deepseek, zcode, minimax, grok }) => [codex, claude, qwen, kimi, vibe, deepseek, zcode, minimax, grok].filter(Boolean).length <= 1);
+  antigravity: cliFixtureInput.optional(),
+}).strict().refine(({ codex, claude, qwen, kimi, vibe, deepseek, zcode, minimax, grok, antigravity }) =>
+  [codex, claude, qwen, kimi, vibe, deepseek, zcode, minimax, grok, antigravity].filter(Boolean).length <= 1);
 
 protocol.registerSchemesAsPrivileged([{ scheme: "tomverse", privileges: { standard: true, secure: true } }]);
 if (!app.isPackaged) app.setName(desktopName);
@@ -123,9 +125,10 @@ const deepSeekRunFixture = fixture?.deepseek;
 const zCodeRunFixture = fixture?.zcode;
 const miniMaxRunFixture = fixture?.minimax;
 const grokRunFixture = fixture?.grok;
+const antigravityRunFixture = fixture?.antigravity;
 const quotaRunFixture = codexRunFixture ?? claudeRunFixture;
-const cliRunFixture = quotaRunFixture ?? qwenRunFixture ?? kimiRunFixture ?? vibeRunFixture ?? deepSeekRunFixture ?? zCodeRunFixture ?? miniMaxRunFixture ?? grokRunFixture;
-const nativeFixtureExecution = grokRunFixture ? grokFixtureExecution : miniMaxRunFixture ? miniMaxFixtureExecution : zCodeRunFixture ? zCodeFixtureExecution : deepSeekRunFixture ? deepSeekFixtureExecution : vibeRunFixture ? vibeFixtureExecution : kimiRunFixture ? kimiFixtureExecution : qwenRunFixture ? qwenFixtureExecution :
+const cliRunFixture = quotaRunFixture ?? qwenRunFixture ?? kimiRunFixture ?? vibeRunFixture ?? deepSeekRunFixture ?? zCodeRunFixture ?? miniMaxRunFixture ?? grokRunFixture ?? antigravityRunFixture;
+const nativeFixtureExecution = antigravityRunFixture ? antigravityFixtureExecution : grokRunFixture ? grokFixtureExecution : miniMaxRunFixture ? miniMaxFixtureExecution : zCodeRunFixture ? zCodeFixtureExecution : deepSeekRunFixture ? deepSeekFixtureExecution : vibeRunFixture ? vibeFixtureExecution : kimiRunFixture ? kimiFixtureExecution : qwenRunFixture ? qwenFixtureExecution :
   claudeRunFixture ? claudeFixtureExecution : codexFixtureExecution;
 
 function readFixture() {
@@ -220,6 +223,7 @@ const state: Snapshot = {
   zCodeFixtureModel: zCodeRunFixture?.model,
   miniMaxFixtureModel: miniMaxRunFixture?.model,
   grokFixtureModel: grokRunFixture?.model,
+  antigravityFixtureModel: antigravityRunFixture?.model,
   kimiFixtureModel: kimiRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
@@ -722,7 +726,7 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history,
     protectedRoot: app.getPath("userData"), connectionKey: fixture?.key ?? "" };
   const provider = nativeFixtureExecution.provider;
-  if (provider === "qwen" || provider === "moonshot" || provider === "mistral" || provider === "deepseek" || provider === "zhipu" || provider === "minimax" || provider === "xai") {
+  if (provider === "qwen" || provider === "moonshot" || provider === "mistral" || provider === "deepseek" || provider === "zhipu" || provider === "minimax" || provider === "xai" || provider === "google") {
     startCliFixtureTask(task, { ...command, mode, type: "start-structured-cli-fixture", provider, clientVersion: app.getVersion() });
   } else if (nativeFixtureExecution.provider === "anthropic") {
     startCliFixtureTask(task, { ...command, mode, type: "start-claude-fixture" });
