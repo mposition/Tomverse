@@ -34,6 +34,7 @@ export type ToolContext = {
     commandEnv: string[];
     signal: () => AbortSignal;
     assertAllowed?: () => void;
+    effectBlockReason?: () => string | undefined;
     redactText?: (text: string) => string;
     /** Synchronous, idempotent guard: before backup and again immediately before disk mutation. */
     beforeWrite?: (edit: PlannedEdit, toolCallId: string) => void;
@@ -104,6 +105,8 @@ const gate = (ctx: ToolContext, toolName: string, toolCallId: string, input: unk
                     : { status: "unknown", error: `This ${toolName} call already started once and its outcome is unknown; it was not run again. Check the files or ask the user.` },
         };
     }
+    const blocked = ctx.effectBlockReason?.();
+    if (blocked) return { ok: false as const, result: { status: "denied", error: blocked } };
     // The latest decision for this call counts; an older approval never outlives a later denial.
     const approval = ctx.journal.state.approvals.findLast((a) => a.toolCallId === toolCallId && a.toolName === toolName);
     if (!approval || approval.decision !== "approved" || approval.inputDigest !== digest) {

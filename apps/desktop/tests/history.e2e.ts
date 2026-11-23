@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type Page } from "@playwright/test";
 import { Journal } from "../../tomverse-cli/src/session.js";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureInitialWorkPlan, fixtureNeedsWorkPlan, fixtureOperationResults, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { bindProjectRoot } from "../src/host/project-root";
 
@@ -31,8 +31,9 @@ test("Code deletes one confirmed local journal and keeps unsaved task evidence i
   const gateway = await new FakeGateway({
     script(body) {
       const conversation = JSON.stringify(body.messages);
-      const toolCount = body.messages.filter((message: { role: string }) => message.role === "tool").length;
+      const toolCount = fixtureOperationResults(body).length;
       if (conversation.includes("Active task")) return { fault: "hang" };
+      if (fixtureNeedsWorkPlan(body)) return fixtureInitialWorkPlan;
       if (conversation.includes("Saved change") && !toolCount) return { toolCalls: [{ name: "apply_patch", args: {
         edits: [{ action: "create", path: "kept.txt", content: "Project content survives removing the task record." }],
       } }] };

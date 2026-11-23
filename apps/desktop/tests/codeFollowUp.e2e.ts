@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect } from "@playwright/test";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 
 const electronPath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
@@ -28,13 +28,13 @@ test("Code queues a follow-up, checks revised work and preserves the conversatio
   const initialRows = [{ id: "inspect", title: "Inspect search" }, { id: "verify", title: "Verify search" }];
   const revisedRows = [initialRows[0]!, { id: "verify", title: "Verify keyboard search" }];
   const update = (revision: number, items: typeof initialRows, activeId: string | null, completeId?: string) => ({
-    toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId } }],
+    toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId, analysis: fixtureWorkAnalysis } }],
   });
   const read = (path: string) => ({ toolCalls: [{ name: "read_file", args: { path } }] });
   let releaseReply!: () => void;
   const heldReply = new Promise<void>((release) => { releaseReply = release; });
   const gateway = await new FakeGateway({
-    async script(_body, index) {
+    async script(body, index) {
       switch (index) {
         case 0: return update(0, initialRows, "inspect");
         case 1: return read("first.txt");
@@ -43,7 +43,10 @@ test("Code queues a follow-up, checks revised work and preserves the conversatio
         case 4:
           await heldReply;
           return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "stale.txt", action: "create", content: "Stale proposal" }] } }] };
-        case 5: return update(2, revisedRows, "verify");
+        case 5:
+          assert.deepEqual(body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort(),
+            ["list_files", "read_file", "search_text", "update_task_plan"]);
+          return update(2, revisedRows, "verify");
         case 6: return update(3, revisedRows, null, "verify");
         case 7: return read("keyboard.txt");
         case 8: return update(3, revisedRows, null, "verify");

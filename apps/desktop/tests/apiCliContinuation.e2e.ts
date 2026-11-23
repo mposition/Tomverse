@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { apiCliDirectory, nativeSessionDirectory, readNativeCheckpoint } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
@@ -64,7 +64,7 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
         return { fault: "http", status: 429, code: "key_credit_cap_reached", releasedReceipt: true };
       }
       switch (step++) {
-        case 0: return { toolCalls: [{ name: "update_task_plan", args: { revision: 0, items: rows, activeId: "read" } }] };
+        case 0: return { toolCalls: [{ name: "update_task_plan", args: { revision: 0, items: rows, analysis: fixtureWorkAnalysis, activeId: "read" } }] };
         case 1: return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
         case 2: return { toolCalls: [{ name: "update_task_plan", args: { revision: 1, items: rows, activeId: "report", completeId: "read" } }] };
         default: {

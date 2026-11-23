@@ -8,7 +8,7 @@ import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { pathIdentity } from "../../tomverse-cli/src/patch.js";
 import { claimLock } from "../../tomverse-cli/src/session.js";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureInitialWorkPlan, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { nativeHistoryHome, nativeSessionDirectory, retiredHistoryDirectory, stagedNativeDirectory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
@@ -79,10 +79,13 @@ test("Codex honors patch decisions and carries verified edits across quota conti
       }
       if (index === 1) {
         assert.match(JSON.stringify(body.messages), /Native changes stay in place/);
+        return fixtureInitialWorkPlan;
+      }
+      if (index === 2) {
         return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "next.txt", action: "create", content: newEdit }] } }] };
       }
-      if (index === 2) return { text: "Both file changes are recorded." };
-      assert.equal(index, 3);
+      if (index === 3) return { text: "Both file changes are recorded." };
+      assert.equal(index, 4);
       const messages = JSON.stringify(body.messages);
       assert.match(messages, /completedEdits/);
       assert.doesNotMatch(messages, /summary-only\.txt|Native changes stay in place/);
@@ -144,7 +147,7 @@ test("Codex honors patch decisions and carries verified edits across quota conti
     assert.equal(nativeRow?.evidence[0]?.tool, "apply_patch");
     assert.equal(nativeRow?.nativeAssignment?.model, model);
     assert.deepEqual(completed?.changes.map(({ path }) => path), ["source.txt", "next.txt"]);
-    assert.equal(gateway.completions.length, 3);
+    assert.equal(gateway.completions.length, 4);
     const sourceChange = completed?.changes[0]?.id;
     assert.ok(sourceChange);
     const readDiff = () => page.evaluate((id) => window.desktop.readChange(id), sourceChange);
@@ -159,7 +162,7 @@ test("Codex honors patch decisions and carries verified edits across quota conti
     await decidePatch(second);
     await expect.poll(async () => (await state()).task?.continuation?.stage, { timeout: 25_000 }).toBe("unavailable");
     assert.equal((await state()).task?.status, "blocked");
-    assert.equal(gateway.completions.length, 3);
+    assert.equal(gateway.completions.length, 4);
     assert.equal(await readFile(join(root, "drift.txt"), "utf8"), "Changed by another editor.\n");
 
     sourceFile = "summary-only.txt";
@@ -231,7 +234,7 @@ test("Codex honors patch decisions and carries verified edits across quota conti
     assert.equal(await readFile(join(root, "source.txt"), "utf8"), originalEdit);
     assert.equal(await readFile(join(root, "next.txt"), "utf8"), newEdit);
     assert.equal(calls, 12);
-    assert.equal(gateway.completions.length, 4);
+    assert.equal(gateway.completions.length, 5);
 
     refusePatch = true;
     sourceFile = "denied.txt";
@@ -250,7 +253,7 @@ test("Codex honors patch decisions and carries verified edits across quota conti
     assert.equal(declined?.plan?.items[0]?.complete, false);
     await assert.rejects(readFile(join(root, sourceFile)), { code: "ENOENT" });
     assert.equal(calls, 15);
-    assert.equal(gateway.completions.length, 4);
+    assert.equal(gateway.completions.length, 5);
     assert.ifError(fixtureError);
   } finally {
     await app?.close();

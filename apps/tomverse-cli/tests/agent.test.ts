@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { FakeGateway, TEST_KEY, toolResultsSinceUser } from "./fakeGateway.js";
+import { FakeGateway, fixtureWorkAnalysis, TEST_KEY, toolResultsSinceUser } from "./fakeGateway.js";
 import { makeRepo, makeRunner, scriptedPrompter } from "./helpers.js";
 import type { ApprovalView } from "../src/agent.js";
 
@@ -93,6 +93,42 @@ test("read-only sessions offer no write or command tool at all", async () => {
         const names = gateway.completions[0]!.body.tools.map((t: any) => t.function.name).sort();
         assert.deepEqual(names, ["list_files", "read_file", "search_text"]);
         assert.match(gateway.completions[0]!.body.messages[0].content, /read-only/);
+    } finally {
+        await gateway.stop();
+    }
+});
+
+test("Desktop Agent keeps analysis read-only and only offers approved actions after publishing a work plan", async () => {
+    const plannedPatch = { name: "apply_patch", args: {
+        edits: [{ path: "sum.js", action: "update", replacements: [{ old: "return a - b;", new: "return a + b;" }] }],
+    } };
+    const gateway = await new FakeGateway({
+        script(body, index) {
+            const toolNames = body.tools.map((tool: any) => tool.function.name);
+            if (index < 2) assert.deepEqual([...toolNames].sort(), ["list_files", "read_file", "search_text", "update_task_plan"]);
+            if (index === 0) return { toolCalls: [{ name: "read_file", args: { path: "sum.js" } }] };
+            if (index === 1) return { toolCalls: [{ name: "update_task_plan", args: {
+                revision: 0, items: [{ id: "fix", title: "Correct the sum result" }], activeId: "fix",
+                analysis: { ...fixtureWorkAnalysis, verifiedFacts: ["sum.js subtracts the two inputs."] },
+            } }, plannedPatch] };
+            if (index === 2) {
+                assert.ok(toolNames.includes("apply_patch"));
+                assert.match(JSON.stringify(body.messages), /read-only analysis|not available|not registered|denied|not found/i);
+                return { toolCalls: [plannedPatch] };
+            }
+            return { text: "The sum now adds its two inputs." };
+        },
+    }).start();
+    try {
+        const root = makeRepo();
+        const seen: ApprovalView[] = [];
+        const { runner, journal } = await makeRunner(gateway, root, { taskPlan: "agent", prompter: scriptedPrompter([true], seen) });
+        assert.equal(await runner.runTask("The sum is wrong. Inspect and correct it."), "success");
+        assert.equal(seen.length, 1);
+        assert.equal(journal.state.changes.length, 1);
+        assert.equal(journal.state.tasks[0]?.plan?.analysis?.verifiedFacts[0], "sum.js subtracts the two inputs.");
+        assert.match(readFileSync(join(root, "sum.js"), "utf8"), /a \+ b/);
+        assert.equal(gateway.completions.length, 4);
     } finally {
         await gateway.stop();
     }

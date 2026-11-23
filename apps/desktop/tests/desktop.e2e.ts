@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type Page } from "@playwright/test";
-import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { DEFAULT_MODELS, FakeGateway, fixtureInitialWorkPlan, fixtureNeedsWorkPlan, fixtureOperationResults, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { cancelWindowsDialog, expectWindowsAccessibleNames } from "./windows-accessibility";
 
 const require = createRequire(import.meta.url);
@@ -206,10 +206,11 @@ setTimeout(() => process.exit(0), 35000).unref();
   await writeFile(join(root, "AGENTS.md"), "Follow the fixture instructions.\n");
   const gateway = await new FakeGateway({
     script(body) {
-      const conversation = JSON.stringify(body.messages);
+      const conversation = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === "user"));
       if (conversation.includes("Cancel this request") || conversation.includes("Wait while the worker exits")) return { fault: "hang" };
+      if (fixtureNeedsWorkPlan(body)) return fixtureInitialWorkPlan;
       if (conversation.includes("Close while approval is pending")) return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "never-created.txt", action: "create", content: "Approval required." }] } }] };
-      const toolMessages = body.messages.filter((message: { role: string }) => message.role === "tool");
+      const toolMessages = fixtureOperationResults(body);
       if (conversation.includes("Remember edits within this run")) {
         const edit = [
           { path: "memo-one.txt", action: "create", content: "First approval." },
@@ -350,7 +351,7 @@ setTimeout(() => process.exit(0), 35000).unref();
     assert.match(await readFile(join(root, "sum.mjs"), "utf8"), /a \+ b/);
     await expect(page.getByText("Applied effort · High", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Apply the patch and run its check" })).toBeVisible();
-    await page.getByText("API requests · 4", { exact: true }).click();
+    await page.getByText("API requests · 5", { exact: true }).click();
     await expect(page.getByText("Command output · 2 results", { exact: true })).toBeVisible();
     const commandResults = page.getByText("Command results · 2", { exact: true });
     await commandResults.click();
@@ -563,6 +564,7 @@ setTimeout(() => process.exit(0), 35000).unref();
     await expect(fileDiff).toContainText("\\u{202e}");
     await expect(undoEdit).toHaveCount(0);
 
+    await page.getByLabel("Code mode").selectOption("agent");
     await composer.fill("Refuse hidden credential");
     await send.click();
     await expect(page.getByText("The protected edit was declined.", { exact: true })).toBeVisible();

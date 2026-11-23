@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
 import { Journal } from "../../tomverse-cli/src/session.js";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureInitialWorkPlan, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
@@ -251,7 +251,8 @@ test("Codex to API recovery preserves the quota checkpoint and does not replay a
       if (preflight) { reachedCapCheck = true; await holdCapCheck; }
     } },
     script: (_, index) => {
-      assert.equal(index, 0, "A recovery must not repeat a completion");
+      if (index === 0) return fixtureInitialWorkPlan;
+      assert.equal(index, 1, "A recovery must not repeat a completion");
       return { toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "invoke.mjs"] } }] };
     },
   });
@@ -328,6 +329,6 @@ test("Codex to API recovery preserves the quota checkpoint and does not replay a
   assert.equal((await third.state()).task?.status, "unknown");
   assert.equal(await third.page.evaluate((id) => window.desktop.resume(id), late.id), false);
   assert.equal(await readFile(invocationFile, "utf8"), "once\n");
-  assert.equal(gateway.completions.length, 1);
+  assert.equal(gateway.completions.length, 2);
   assert.equal(nativeRequests, 2);
 });

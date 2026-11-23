@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type Page } from "@playwright/test";
 import { Journal } from "../../tomverse-cli/src/session.js";
-import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { DEFAULT_MODELS, FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 
 const electronPath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
@@ -31,7 +31,7 @@ if (first) setInterval(() => {}, 1000);
     { id: "follow-up", title: "Review keyboard behavior" },
   ];
   const update = (revision: number, items: typeof rows, activeId: string | null, completeId?: string) => ({
-    toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId } }],
+    toolCalls: [{ name: "update_task_plan", args: { revision, items, activeId, completeId, analysis: fixtureWorkAnalysis } }],
   });
   let runStep = 0;
   let resumeStep = 0;

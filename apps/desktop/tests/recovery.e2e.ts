@@ -9,7 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect } from "@playwright/test";
 import { Journal, sha256 } from "../../tomverse-cli/src/session.js";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureInitialWorkPlan, fixtureNeedsWorkPlan, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { bindProjectRoot } from "../src/host/project-root";
 
@@ -33,6 +33,7 @@ setTimeout(() => {}, 2600);
       const conversation = JSON.stringify(body.messages);
       if (conversation.includes("Stream cut")) return { fault: "drop_mid_stream", text: "An interrupted answer." };
       if (conversation.includes("Status unavailable")) return { fault: "drop_unrecorded" };
+      if (fixtureNeedsWorkPlan(body)) return fixtureInitialWorkPlan;
       return { toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "checkpoint-command.mjs"] } }] };
     },
   }).start();
@@ -157,9 +158,9 @@ setTimeout(() => {}, 2600);
     await expect(recovery).toBeEnabled();
     await recovery.click();
     await expect(page.getByText(/run_command .* had started and its outcome is unknown/)).toBeVisible();
-    await expect(page.getByText("Outcome unconfirmed", { exact: true })).toBeVisible();
+    await expect(page.locator("footer").getByText("Outcome unconfirmed", { exact: true })).toBeVisible();
     assert.equal(await readFile(join(root, "invocations.txt"), "utf8"), "command ran\n");
-    assert.equal(gateway.completions.length, 3);
+    assert.equal(gateway.completions.length, 4);
     await expect.poll(() => {
       try { process.kill(commandPid, 0); return true; }
       catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return false; throw error; }
@@ -173,7 +174,7 @@ setTimeout(() => {}, 2600);
       .toHaveText("The saved checkpoint is unreadable. Check the session folder before retrying.");
     await expect(recovery).toHaveCount(0);
     assert.deepEqual(await readFile(join(streamDir, "session.prev.json")), previous);
-    assert.equal(gateway.completions.length, 3);
+    assert.equal(gateway.completions.length, 4);
 
     await rename(root, join(tmp, "old-project"));
     await mkdir(root);

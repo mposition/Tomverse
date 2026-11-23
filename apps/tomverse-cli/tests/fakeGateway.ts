@@ -21,6 +21,30 @@ export type ScriptedReply =
 
 export type Recorded = { method: string; url: string; headers: Record<string, string | string[] | undefined>; body: any };
 
+export const fixtureWorkAnalysis = {
+    objective: "Complete the requested work in the fixture project.",
+    verifiedFacts: ["The active workspace is the fixture project."],
+    assumptions: ["Changes are limited to the request."],
+    scope: "The files named in the request.",
+    verification: "Check the requested behavior in the fixture project.",
+    completion: "The requested behavior is verified.",
+};
+
+export const fixtureInitialWorkPlan: ScriptedReply = { toolCalls: [{ name: "update_task_plan", args: {
+    revision: 0, items: [{ id: "work", title: "Complete the fixture work" }], activeId: "work", analysis: fixtureWorkAnalysis,
+} }] };
+
+export function fixtureNeedsWorkPlan(body: any) {
+    const tools = body.tools?.map((tool: any) => tool.function.name) ?? [];
+    return tools.includes("update_task_plan") && !tools.includes("apply_patch");
+}
+
+export function fixtureOperationResults(body: any) {
+    const planCalls = new Set(body.messages.flatMap((message: any) => (message.tool_calls ?? [])
+        .filter((call: any) => call.function.name === "update_task_plan").map((call: any) => call.id)));
+    return body.messages.filter((message: any) => message.role === "tool" && !planCalls.has(message.tool_call_id));
+}
+
 export type FakeGatewayOptions = {
     models?: Array<Record<string, unknown>>;
     script: (body: any, index: number) => ScriptedReply | Promise<ScriptedReply>;

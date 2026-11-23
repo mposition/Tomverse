@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codexFixtureAnswer, codexFixtureCall, flattenCodexTools, writeCodexResponse, type CodexRequest } from "./codex-response-fixture";
 
 import { launchNativeFixture } from "./launch-native-fixture";
@@ -48,7 +48,7 @@ test("Agent continuation verifies prior API edits and requires fresh approval fo
     } },
     script: () => {
       switch (sourceStep++) {
-        case 0: return { toolCalls: [{ name: "update_task_plan", args: { revision: 0, items: rows, activeId: "first" } }] };
+        case 0: return { toolCalls: [{ name: "update_task_plan", args: { revision: 0, items: rows, analysis: fixtureWorkAnalysis, activeId: "first" } }] };
         case 1: return { appliedEffortHeader: "default",
           toolCalls: [{ name: "apply_patch", args: { edits: [{ path: sourceFile, action: "create", content: sourceBytes }] } }] };
         case 2: return { toolCalls: [{ name: "update_task_plan", args: { revision: 1, items: rows, activeId: null, completeId: "first" } }] };

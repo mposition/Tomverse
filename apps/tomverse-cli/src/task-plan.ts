@@ -5,11 +5,21 @@ const callId = z.string().min(1).max(160).regex(/^[\w.:-]+$/);
 const title = z.string().trim().min(1).max(160);
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1);
 const item = z.object({ id: itemId, title }).strict();
+const analysisText = z.string().trim().min(1).max(480);
+const analysisSummary = z.object({
+    objective: analysisText,
+    verifiedFacts: z.array(analysisText).max(6),
+    assumptions: z.array(analysisText).max(6),
+    scope: analysisText,
+    verification: analysisText,
+    completion: analysisText,
+}).strict();
 export const taskPlanInput = z.object({
     revision,
     items: z.array(item).min(1).max(12),
     activeId: itemId.nullable(),
     completeId: itemId.optional(),
+    analysis: analysisSummary.optional(),
 }).strict();
 
 const tool = z.enum(["list_files", "search_text", "read_file", "apply_patch", "run_command"]);
@@ -24,6 +34,7 @@ const itemState = item.extend({
 }).refine((row) => (row.evidenceStart ?? 0) <= row.evidence.length);
 export const taskPlanSchema = z.object({
     revision, firstCallId: callId, activeId: itemId.nullable(), items: z.array(itemState).min(1).max(12),
+    analysis: analysisSummary.optional(),
 }).strict().refine((plan) => {
     const ids = new Set(plan.items.map((row) => row.id));
     const calls = plan.items.flatMap((row) => row.evidence.map((entry) => entry.callId));
@@ -65,11 +76,15 @@ export function updateTaskPlan(current: TaskPlan | undefined, update: z.infer<ty
         }
     }
     if (items.length > 12) return { error: "The plan already contains twelve items.", revision };
-    return { plan: { revision: revision + 1, firstCallId: current?.firstCallId ?? toolCallId, activeId: update.activeId, items } };
+    const analysis = update.analysis ?? current?.analysis;
+    if (analysis && !analysisSummary.safeParse(analysis).success) return { error: "The public analysis is invalid.", revision };
+    return { plan: { revision: revision + 1, firstCallId: current?.firstCallId ?? toolCallId, activeId: update.activeId, items,
+        ...(analysis ? { analysis } : {}) } };
 }
 
 export function resetActivePlanEvidence(plan: TaskPlan) {
     plan.activeId = null;
+    delete plan.analysis;
     for (const row of plan.items) {
         if (!row.complete && !row.cancelled) row.evidenceStart = row.evidence.length;
     }

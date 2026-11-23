@@ -120,7 +120,7 @@ export type ChangeRecord = {
     undoneAt?: string;
 };
 
-export type PendingApproval = { approvalId: string; toolCallId: string; toolName: string; input: unknown };
+export type PendingApproval = { approvalId: string; toolCallId: string; toolName: string; input: unknown; blockedDuringAnalysis?: true };
 
 export type SessionStatus =
     | "idle"
