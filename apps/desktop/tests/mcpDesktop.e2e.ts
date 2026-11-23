@@ -147,6 +147,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       assert.ok(!raw.includes(privateMarker));
       if (geminiTitle) return sendAntigravityResponse(response, geminiTitleModel);
       const body = JSON.parse(raw);
+      if (deepSeek) assert.equal(Object.hasOwn(body, "dsh_session_log"), false, "The DeepSeek request included a native session log");
       if (antigravity) {
         const readOnly = phase === "ask" || phase === "crashStream";
         const available = body.tools.flatMap((group: { functionDeclarations?: Tool[]; function_declarations?: Tool[] }) =>

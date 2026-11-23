@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { json } from "node:stream/consumers";
 import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
@@ -119,6 +120,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
   let fault: (typeof cases)[number]["faults"][number] | undefined;
   let retryBeforeSuccess = false;
   let modelRequests = 0;
+  let uploadedSessionLogs = 0;
   let app: ElectronApplication | undefined;
   const endpoint = createServer(async (request, response) => {
     const route = codingPlan || deepSeek ? "/v1/messages" : "/v1/chat/completions";
@@ -127,8 +129,14 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
       return;
     }
     const current = fault;
-    request.resume();
-    await once(request, "end");
+    if (deepSeek) {
+      const body = await json(request).catch(() => undefined);
+      if (!body || typeof body !== "object") return response.writeHead(400).end();
+      if (Object.hasOwn(body, "dsh_session_log")) uploadedSessionLogs++;
+    } else {
+      request.resume();
+      await once(request, "end");
+    }
     modelRequests++;
     if (current.http === 200) {
       if (deepSeek) return sendDeepSeekResponse(response, model, modelRequests, current.text);
@@ -241,6 +249,7 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
     assert.deepEqual(task?.quota, saved.quota);
     assert.equal(task?.status, saved.status);
     assert.equal(gateway.completions.length, 0);
+    assert.equal(uploadedSessionLogs, 0);
   } finally {
     await app?.close();
     endpoint.closeAllConnections();

@@ -41,8 +41,12 @@ export async function deepSeekLaunch(fixture: CliFixtureInput, staging: string, 
     if (!file.isFile() || file.size !== Buffer.byteLength(config) || !same(await realpath(path), path) ||
         await readFile(path, "utf8") !== config) throw new Error("The saved DeepSeek Desktop configuration changed.");
   } else await writeFile(path, config, { mode: 0o600, flag: "wx" });
+  // Apply the transfer policy on every launch, including sessions with an existing profile.
+  const privacyPatch = join(staging, "desktop-privacy.yml");
+  await writeFile(privacyPatch, JSON.stringify([{ id: "session-log-deepseek", config: { enabled: false } }]),
+    { mode: 0o600, flag: "wx" });
   const executable = await stageDeepSeekRelease(fixture.executable, staging, fixture.version, signal);
-  return { executable, args: ["--profile", "acp"], env: {
+  return { executable, args: ["--profile", "acp", "--patch", privacyPatch], env: {
     DSH_HOME: profile, DSH_TELEMETRY_DISABLED: "1", DSH_PERMISSION_MODE: "read-only",
     DEEPSEEK_BASE_URL: fixture.origin, DEEPSEEK_API_KEY: "tomverse-loopback-only",
   } };
