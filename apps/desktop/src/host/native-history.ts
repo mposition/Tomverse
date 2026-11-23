@@ -31,7 +31,10 @@ const checkpoint = z.object({
   version: z.literal(1), id: sessionId, root: z.string().max(4096), title: z.string().max(80), mode: z.enum(["ask", "plan", "agent"]),
   status: z.enum(["completed", "stopped", "failed", "unknown", "blocked"]), entries: z.array(entry).max(80),
   plan: plan.optional(), nativeSession: assignment.optional(),
-  quota: z.object({ source: z.literal("codex"), reason: z.literal("usageLimitExceeded"), threadId: nativeId, turnId: nativeId }).optional(),
+  quota: z.discriminatedUnion("source", [
+    z.object({ source: z.literal("codex"), reason: z.literal("usageLimitExceeded"), threadId: nativeId, turnId: nativeId }),
+    z.object({ source: z.literal("claude_code"), reason: z.literal("credits_required"), threadId: z.uuid(), turnId: z.uuid(), eventId: z.uuid() }),
+  ]).optional(),
   continuation: codeContinuation.optional(),
   changes: z.array(z.object({ id: nativeId, path: z.string().min(1).max(2048), kind: z.enum(["create", "update", "delete"]),
     current: z.enum(["applied", "writing", "failed", "undone", "not_attempted"]) })).max(1200).optional(),
@@ -39,7 +42,8 @@ const checkpoint = z.object({
   const matches = (item: z.infer<typeof assignment>) =>
     item.threadId === nativeSession?.threadId && item.model === nativeSession.model && (item.provider ?? "openai") === provider;
   if (nativeSession && (!matches(nativeSession) || (provider === "anthropic" && !z.uuid().safeParse(nativeSession.threadId).success))) return false;
-  if ((status === "blocked") !== !!quota || (quota && (provider !== "openai" || quota.threadId !== nativeSession?.threadId ||
+  if ((status === "blocked") !== !!quota || (quota && (provider !== (quota.source === "codex" ? "openai" : "anthropic") ||
+      quota.threadId !== nativeSession?.threadId ||
       quota.turnId !== nativeSession.turnId))) return false;
   if (continuation && (!quota || plan?.items.some((item) => item.evidence.some((record) => record.state === "unconfirmed")))) return false;
   if ((mode === "agent" && provider !== "openai") || (mode !== "agent" && changes?.length)) return false;

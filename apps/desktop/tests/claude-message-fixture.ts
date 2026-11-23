@@ -76,6 +76,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
     { name: "TaskUpdate", input: { taskId: "1", status: "completed" } },
   ];
   let requests = 0;
+  let transientRetries = 0;
   let endpointError: unknown;
   let stopRequestClosed = false;
   let crashRequestClosed = false;
@@ -97,11 +98,18 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
       }
       const raw = Buffer.concat(parts).toString("utf8");
       const body = JSON.parse(raw);
-      const index = ++requests;
       assert.equal(body.model, model);
       assert.deepEqual(body.tools.map(({ name }: { name: string }) => name), ["Read", "TaskCreate", "TaskUpdate"]);
       assert.ok(!raw.includes(outsideMarker));
       assert.ok(!raw.includes(cancelled));
+      if (revision && requests === 15 && transientRetries === 0) {
+        assert.ok(raw.includes(savedPrompt));
+        transientRetries += 1;
+        response.writeHead(429, { "content-type": "application/json", "retry-after": "1", "request-id": "req_fixture_transient" });
+        response.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "Temporary rate limit." } }));
+        return;
+      }
+      const index = ++requests;
       assert.equal(raw.includes(followUp), index >= 11 && index <= 15);
       assert.equal(raw.includes(steer), index >= 13 && index <= 15);
       assert.equal(raw.split(savedPrompt).length - 1, index >= 16 && index <= 22 ? 1 : 0);
@@ -167,6 +175,7 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   endpoint.on("connect", (_request, socket) => socket.destroy());
   return { endpoint, model, marker, outsideMarker, inspect, scope, first, answer, followUp, steer, cancelled, revised, revisedAnswer, revisedMarker,
     stopTask, savedPrompt, savedInstruction, continuedAnswer, crashPrompt, crashTask,
-    get requests() { return requests; }, get error() { return endpointError; }, get stopRequestClosed() { return stopRequestClosed; },
+    get requests() { return requests; }, get transientRetries() { return transientRetries; },
+    get error() { return endpointError; }, get stopRequestClosed() { return stopRequestClosed; },
     get crashRequestClosed() { return crashRequestClosed; } };
 }

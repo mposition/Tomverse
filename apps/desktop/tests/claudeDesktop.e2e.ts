@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { inspectClaudeTranscript } from "../src/host/claude-transcript";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { nativeHistoryHome, nativeSessionDirectory, readNativeHistory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
@@ -55,6 +56,14 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     await page.getByRole("button", { name: "Open local folder" }).click();
     await page.getByRole("button", { name: "Desktop settings" }).click();
     await page.getByLabel("Preferred execution mode").selectOption("provider_cli");
+    await page.evaluate(async () => {
+      const scope = (await window.desktop.state()).codeFallback!.scope;
+      await window.desktop.updateCodeFallback({ scope, field: "destination", engine: "tomverse_api" });
+      await window.desktop.updateCodeFallback({ scope, field: "model", model: "fake-coder" });
+      await window.desktop.updateCodeFallback({ scope, field: "apiCreditCap", credits: 50 });
+      await window.desktop.updateCodeFallback({ scope, field: "automatic", enabled: true });
+    });
+    assert.equal((await state()).codeFallback?.settings.automaticFrom, "provider_cli");
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await expect(page.getByText("Claude Code · Local test", { exact: true })).toBeVisible();
     const mode = page.getByLabel("Code mode");
@@ -205,6 +214,19 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     const interruptedId = interrupted.id;
     await expect.poll(() => readNativeHistory(store, interruptedId, root, "anthropic")?.plan?.items[0]?.evidence.map(({ state }) => state))
       .toEqual(["succeeded", "failed"]);
+    const checkpoint = readNativeHistory(store, interruptedId, root, "anthropic");
+    assert.ok(checkpoint?.plan);
+    const unconfirmed = { ...checkpoint.plan, items: checkpoint.plan.items.map((row) => ({
+      ...row, evidence: row.evidence.map((read) => ({ ...read, state: "unconfirmed" as const })),
+    })) };
+    // The CLI can flush its transcript after sending the corresponding stream frames.
+    await expect.poll(async () => {
+      const receipts = await inspectClaudeTranscript({
+        profile: join(nativeSessionDirectory(store, interruptedId), "profile"), project: bindProjectRoot(root),
+        session: interrupted.nativeSession!, plan: unconfirmed, version: claude.version, signal: AbortSignal.timeout(2_000),
+      }).catch(() => undefined);
+      return receipts && [...receipts.values()];
+    }, { timeout: 12_000 }).toEqual(["succeeded", "failed"]);
     await app.evaluate(({ app }) => {
       const runtime = app.getAppMetrics().find((item) => item.type === "Utility" && (item.name === "Tomverse Code Runtime" || item.serviceName === "Tomverse Code Runtime"));
       if (!runtime) throw new Error("The fixture Code worker was not found");
@@ -222,8 +244,7 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     app = undefined;
 
     // Keep the observed call records and emulate a checkpoint that missed their receipts.
-    for (const read of reads) read.state = "unconfirmed";
-    await writeFile(join(nativeSessionDirectory(store, interruptedId), "session.json"), JSON.stringify(unknown));
+    await writeFile(join(nativeSessionDirectory(store, interruptedId), "session.json"), JSON.stringify({ ...unknown, plan: unconfirmed }));
     app = await electron.launch({ executablePath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
     const recovered = await app.firstWindow();
     await recovered.getByRole("button", { name: "Open local folder" }).click();
@@ -238,6 +259,7 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     assert.equal(await recovered.evaluate((id) => window.desktop.resume(id), interruptedId), false);
     await expect(recovered.getByRole("button", { name: "Resume task", exact: true })).toHaveCount(0);
     assert.equal(scenario.requests, 27);
+    assert.equal(scenario.transientRetries, 1);
     assert.equal(vendor.completions.length, 0);
     assert.equal(scenario.error, undefined);
   } catch (error) {

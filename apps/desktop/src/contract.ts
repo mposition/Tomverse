@@ -84,7 +84,8 @@ export type RecoveryResult = { status: "checked"; notes: string[]; native?: Code
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
 export type CodeQuotaEvidence =
   | { source: "tomverse_api"; reason: ApiQuotaReason; requestId: string; resetAt?: string }
-  | { source: "codex"; reason: "usageLimitExceeded"; threadId: string; turnId: string };
+  | { source: "codex"; reason: "usageLimitExceeded"; threadId: string; turnId: string }
+  | { source: "claude_code"; reason: "credits_required"; threadId: string; turnId: string; eventId: string };
 export type CommandInspection = {
   command?: { file: string; args: string[]; cwd: string; envNames: string[]; timeoutMs: number; mode: "argv" | "shell" };
   stdout: string;

@@ -661,7 +661,7 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   const history = home && id ? { id, directory: nativeSessionDirectory(home, id), previous } : undefined;
   if (home) saveNativeHistory(home, { ...task, nativeSession: undefined }, mode, true);
   refreshCodeFallbackSettings();
-  const approval = nativeFixtureExecution.provider === "openai" && state.codeFallback?.settings.automaticFrom === "provider_cli"
+  const approval = state.codeFallback?.settings.automaticFrom === "provider_cli"
     ? state.codeFallback : undefined;
   pendingNativeHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId, approval } : undefined;
   const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history };
@@ -807,12 +807,14 @@ function startCappedContinuation(record: NonNullable<typeof pendingNativeHistory
   const scope = currentHistoryScope();
   const settings = approval?.settings;
   const destination = settings?.destination;
+  const provider = nativeFixtureExecution.provider;
   if (!approval || approval !== state.codeFallback || approval.scope !== codeFallbackScope() || !worker ||
       !connection || connection !== fixture || !project || !scope || currentNativeHistoryHome(scope) !== record.home ||
       state.task?.status === "stopping" || state.codeExecutionPreference !== "provider_cli" || suspended || closing ||
       signingOut || invalidatingSession || choosing || state.update.stage === "installing" ||
       !task.id || task.root !== project.path || !task.savedLocally || task.status !== "blocked" ||
-      task.quota?.source !== "codex" || !task.nativeSession || task.pendingFollowUp ||
+      task.execution?.executionMode !== "provider_cli" || task.execution.provider !== provider ||
+      task.quota?.source !== (provider === "openai" ? "codex" : "claude_code") || !task.nativeSession || task.pendingFollowUp ||
       (record.mode === "agent" ? !codexRunFixture?.allowFileEdits || task.readOnly : !task.readOnly || task.changes.length > 0) ||
       task.plan?.items.some((row) => row.evidence.some((item) => item.state === "running" || item.state === "unconfirmed")) ||
       destination?.executionMode !== "tomverse_api" || !destination.model || !settings?.apiCreditCap ||
@@ -822,14 +824,15 @@ function startCappedContinuation(record: NonNullable<typeof pendingNativeHistory
   const continuation = codeContinuation.parse({ segmentId, model: destination.model,
     maximumKeyCreditCap: settings.apiCreditCap, transfer: settings.transfer });
   saveNativeHistory(record.home, task, record.mode, false, continuation);
-  const saved = readNativeHistory(record.home, task.id, project.path, "openai");
+  const saved = readNativeHistory(record.home, task.id, project.path, provider);
   if (saved?.continuation?.segmentId !== segmentId) return false;
   const view = { ...continuation, source: task.nativeSession, stage: "checking" as const };
   const source: Task = { ...restoredNativeTask(saved), continuation: view };
   try {
     send({ type: "start", runId: segmentId, project, scope, protectedRoot: app.getPath("userData"), connection,
       input: { prompt: task.title, model: continuation.model, mode: record.mode, effort: task.effort ?? "default", saveHistory: true },
-      references: [], preference: "tomverse_api", continuation: { ...continuation, taskId: task.id, sourceHome: record.home } });
+      references: [], preference: "tomverse_api",
+      continuation: { ...continuation, taskId: task.id, sourceHome: record.home, sourceProvider: provider } });
   } catch {
     task.continuation = { ...view, stage: "unavailable" };
     return false;
@@ -1035,7 +1038,7 @@ function nativeHistoryRecord(id: string) {
 
 function continuationSource(id: string, scope: NonNullable<ReturnType<typeof currentHistoryScope>>) {
   const storage = currentNativeHistoryHome(scope);
-  const saved = storage && readNativeHistory(storage, id, scope.root, "openai");
+  const saved = storage && readNativeHistory(storage, id, scope.root, nativeFixtureExecution.provider);
   return storage && saved && saved.continuation ? { storage, saved } : null;
 }
 
@@ -1299,7 +1302,7 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
           pathIdentity(join(storage, "sessions", taskId), "directory") !== directoryIdentity) return "unavailable";
       assertProjectRoot(project);
       deleteSession(source.storage, taskId, (directory) => pathIdentity(directory, "directory") === sourceIdentity &&
-        readNativeHistory(source.storage, taskId, project.path, "openai")?.continuation?.segmentId === source.saved.continuation?.segmentId);
+        readNativeHistory(source.storage, taskId, project.path, source.saved.provider)?.continuation?.segmentId === source.saved.continuation?.segmentId);
     }
     return await runRecordedMutation(runtime, {
       type: "delete-history", requestId: randomUUID(), ...record, directoryIdentity, protectedRoot: app.getPath("userData"),

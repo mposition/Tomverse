@@ -15,7 +15,7 @@ export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
   | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
     references: WorkspaceReference[]; preference: CodeExecutionMode;
-    continuation?: CodeContinuation & { taskId: string; sourceHome: string } }
+    continuation?: CodeContinuation & { taskId: string; sourceHome: string; sourceProvider: "openai" | "anthropic" } }
   | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string; mode: "ask" | "plan" | "agent"; protectedRoot: string; connectionKey: string })
   | (NativeFixtureTask & { type: "start-claude-fixture"; mode: "ask" | "plan" })
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task })

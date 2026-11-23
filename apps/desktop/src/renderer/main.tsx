@@ -21,7 +21,7 @@ import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type Model, type StartInput, type Task, type WebDestination } from "../contract";
-import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, type CliProvider } from "../code-execution";
+import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, providerClis, type CliProvider } from "../code-execution";
 import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
@@ -96,6 +96,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
   const continuation = task.continuation;
   const continuationCopy = desktopCodeContinuationCopy[language];
   const continued = continuation?.stage === "started";
+  const sourceCli = continuation && providerClis[continuation.source.provider ?? "openai"];
   return <>
     <ol className="thread" aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => <Fragment key={index}><li className={`entry entry--${entry.role}`}>
@@ -111,7 +112,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
       </li>
       {index === 0 && continuation && <li className="entry code-continuation" role="status">
         <strong>{continued ? continuationCopy.continued : continuationCopy[continuation.stage === "checking" ? "checking" : "unavailable"]}</strong>
-        {continued && <p>{continuationCopy.reason}</p>}
+        {continued && sourceCli && <p>{continuationCopy.reason.replace("{cli}", sourceCli)}</p>}
       </li>}</Fragment>)}
       {task.status === "running" && task.streamingAnswer && <li className="entry entry--assistant">
         <AnswerMessage text={task.streamingAnswer} language={language} />
@@ -124,7 +125,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
     {task.status === "blocked" && task.quota && <CodeQuotaPanel quota={task.quota} language={language} openSettings={openSettings} />}
     {continued && <details className="code-continuation-details">
       <summary>{continuationCopy.details}</summary>
-      <p>Codex · {continuation.source.model}</p>
+      <p>{sourceCli} · {continuation.source.model}</p>
       <p>{desktopCodeQuotaCopy[language].overageUnknown}</p>
       <p>Tomverse API · {task.model ?? continuation.model}</p>
       <p>{continuationCopy.approvedCap.replace("{credits}", continuation.maximumKeyCreditCap.toLocaleString(language))}</p>

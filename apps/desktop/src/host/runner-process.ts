@@ -212,7 +212,7 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
   try {
     lock = claimNativeHistory(command.history);
     const { runClaudeFixture } = await import("./claude-fixture-run");
-    task.status = await runClaudeFixture(command.fixture, {
+    const result = await runClaudeFixture(command.fixture, {
       project: command.project, prompt: command.prompt, mode: command.mode, signal: control.abort.signal,
       history: command.history && { home: join(command.history.directory, "profile"),
         previous: previous?.nativeSession && { session: previous.nativeSession, plan: previous.plan } },
@@ -236,6 +236,8 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
         return steer(requestId, text);
       };
     });
+    task.status = result.status;
+    if (result.status === "blocked") task.quota = result.quota;
   } catch {
     task.status = task.nativeSession ? "unknown" : "failed";
   } finally {
@@ -327,10 +329,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
           command.input.model !== continuation.model || sha256(command.connection.key) !== command.scope.keyIdentity) {
         throw new Error("The continuation route is unavailable.");
       }
-      const { sourceHome, taskId, ...expected } = continuation;
+      const { sourceHome, sourceProvider, taskId, ...expected } = continuation;
       const directory = nativeSessionDirectory(sourceHome, taskId);
       sourceLock = claimNativeHistory({ id: taskId, directory });
-      const source = readNativeHistory(sourceHome, taskId, command.project.path, "openai");
+      const source = readNativeHistory(sourceHome, taskId, command.project.path, sourceProvider);
       if (!source?.continuation || source.mode !== command.input.mode ||
           JSON.stringify(source.continuation) !== JSON.stringify(expected)) {
         throw new Error("The saved continuation could not be verified.");

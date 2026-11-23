@@ -4,7 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
+import { MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
 import { initializeClaude, readCliFrames, type Frame } from "./cli-protocol";
 import { bindClaudeRead, claudeReadInput, claudeReadReceipt } from "./claude-read";
 import type { ProjectRoot } from "./project-root";
@@ -37,6 +37,20 @@ const replay = z.object({ isReplay: z.literal(true), message: z.object({ role: z
 const interruptReceipt = z.object({ request_id: id, subtype: z.literal("success"),
   response: z.object({ still_queued: z.array(id).length(0), cancelled: z.array(id).max(16).optional() }) });
 const resultFrame = z.object({ subtype: z.string(), is_error: z.boolean(), terminal_reason: z.string().optional() });
+const subscriptionLimit = z.object({
+  uuid: z.uuid(), rate_limit_info: z.object({ status: z.literal("rejected"), errorCode: z.literal("credits_required") }),
+});
+const limitResult = z.object({
+  subtype: z.enum(["success", "error_during_execution"]), is_error: z.literal(true),
+  terminal_reason: z.enum(["api_error", "blocking_limit"]), user_message_uuid: z.uuid(),
+  queued_turn_count: z.literal(0).optional(), startup_failure_reason: z.never().optional(), deferred_tool_use: z.never().optional(),
+  api_error_status: z.union([z.literal(402), z.literal(429)]).nullish(),
+});
+const limitNotice = z.object({
+  error: z.enum(["rate_limit", "billing_error"]),
+  message: z.object({ model: z.union([id, z.literal("<synthetic>")]),
+    content: z.array(z.object({ type: z.literal("text"), text: z.string() })).max(24) }),
+});
 const maxAnswer = 24_000;
 const displayText = (text: string) => safeText(text.slice(0, maxAnswer)).slice(0, maxAnswer);
 const phaseOrder = { pending: 0, in_progress: 1, completed: 2 };
@@ -48,9 +62,10 @@ type Proposal =
   | { type: "read"; item: Read }
   | { type: "unsupported" };
 
-export type ClaudeTurnObservation = { status: "running" | "completed" | "failed" | "interrupted"; session: CodeNativeAssignment;
+type ClaudeQuota = Extract<CodeQuotaEvidence, { source: "claude_code" }>;
+export type ClaudeTurnObservation = { status: "running" | "completed" | "failed" | "interrupted" | "blocked"; session: CodeNativeAssignment;
   plan?: CodeTaskPlan; messages: Array<{ role: "user" | "assistant"; text: string }>; streamingAnswer?: string;
-  pendingFollowUp?: string; unconfirmed?: true };
+  pendingFollowUp?: string; unconfirmed?: true; quota?: ClaudeQuota };
 type QueueFollowUp = (id: string, text: string) => Promise<boolean>;
 type FollowUp = z.infer<typeof instruction> & {
   queued: boolean; started: boolean; received: boolean; resolve: (confirmed: boolean) => void;
@@ -71,11 +86,13 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
   const previousReads = new Set<string>();
   const messages: ClaudeTurnObservation["messages"] = [];
   const assistantFrames = new Set<string>();
+  const limitEvents = new Set<string>();
   const commands = new Set([input.turnId]);
   let followUp: FollowUp | undefined;
   let preview: { index: number; text: string } | undefined;
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let status: ClaudeTurnObservation["status"] = "running";
+  let quota: ClaudeQuota | undefined;
   let initialized = false;
   let nextTurn = false;
   let followUpSupported = false;
@@ -100,7 +117,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     return active.length === 1 ? active[0] : undefined;
   };
   const snapshot = (): ClaudeTurnObservation => ({
-    status, session, messages: [...messages],
+    status, session, messages: [...messages], quota: status === "blocked" ? quota : undefined,
     pendingFollowUp: followUp?.queued ? displayText(followUp.text) : undefined,
     streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? displayText(preview.text) : undefined,
     unconfirmed: status !== "running" && (pending.size > 0 || followUp) ? true : undefined,
@@ -130,6 +147,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     if (nextTurn || !followUp?.queued || !followUp.started || !followUp.received || input.signal.aborted) return;
     const delivered = followUp;
     followUp = undefined;
+    quota = undefined;
     session = { ...session, turnId: delivered.id };
     for (const row of rows.values()) {
       if (row.phase !== "in_progress") continue;
@@ -246,7 +264,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         continue;
       }
       if (frame.type === "control_request") throw new Error("A Claude Code fixture requested an unexpected approval.");
-      if (frame.session_id !== input.sessionId || frame.parent_tool_use_id) continue;
+      if (frame.session_id !== input.sessionId || frame.parent_tool_use_id || frame.agent_id) continue;
       if (frame.type === "command_lifecycle") {
         if (followUp && frame.command_uuid === followUp.id) {
           if (frame.state === "queued") followUp.queued = true;
@@ -274,6 +292,23 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         confirmFollowUp();
       } else if (!initialized || (nextTurn && !input.signal.aborted)) {
         throw new Error("Claude Code did not confirm a read-only session before execution.");
+      } else if (frame.type === "rate_limit_event") {
+        const rejected = subscriptionLimit.safeParse(frame);
+        if (rejected.success && frame.isReplay !== true) {
+          const eventId = rejected.data.uuid;
+          if (limitEvents.has(eventId)) continue;
+          if (limitEvents.size >= 64) throw new Error("Claude Code exceeded its fixture quota event limit.");
+          limitEvents.add(eventId);
+          quota = !pending.size && !followUp ? {
+            source: "claude_code", reason: "credits_required", threadId: session.threadId, turnId: session.turnId, eventId,
+          } : undefined;
+        } else {
+          quota = undefined;
+        }
+        continue;
+      } else if (frame.type === "system" && frame.subtype === "api_retry") {
+        quota = undefined;
+        continue;
       } else if (frame.type === "stream_event") {
         const event = block.safeParse(frame.event);
         if (!event.success) continue;
@@ -281,6 +316,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
           preview = undefined;
           const started = z.object({ model: id }).safeParse(event.data.message);
           publicStream = started.success && started.data.model === input.model;
+          if (publicStream) quota = undefined;
         }
         const start = partialStart.safeParse(frame.event);
         if (publicStream && start.success && !input.signal.aborted) preview = { index: start.data.index, text: "" };
@@ -291,11 +327,15 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         }
         continue;
       } else if (frame.type === "assistant") {
+        const notice = quota && frame.aborted !== true && limitNotice.safeParse(frame);
+        // A terminal provider notice can use a synthetic model. Its text is not a quota receipt.
+        if (notice && notice.success && (notice.data.message.model === "<synthetic>" || notice.data.message.model === input.model)) continue;
         const data = assistantFrame.parse(frame);
         if (data.message.model !== input.model) throw new Error("Claude Code reported an unexpected model.");
         if (assistantFrames.has(data.uuid)) continue;
         if (assistantFrames.size >= 64) throw new Error("Claude Code exceeded its fixture response limit.");
         assistantFrames.add(data.uuid);
+        quota = undefined;
         for (const content of data.message.content) {
           if (content.type === "text" && typeof content.text === "string") {
             preview = undefined;
@@ -327,6 +367,9 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         const result = resultFrame.parse(frame);
         if (interruptAcknowledged && ["interrupted", "aborted_streaming", "aborted_tools"].includes(result.terminal_reason ?? "")) {
           status = "interrupted";
+        } else if (quota?.turnId === session.turnId && frame.user_message_uuid === session.turnId &&
+            !input.signal.aborted && !pending.size && !followUp && limitResult.safeParse(frame).success) {
+          status = "blocked";
         } else {
           status = result.subtype === "success" && !result.is_error && result.terminal_reason === "completed" ? "completed" : "failed";
         }

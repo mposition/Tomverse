@@ -20,7 +20,7 @@ export function CodeQuotaPanel({ quota, language, openSettings }: { quota: CodeQ
       <p><strong>{copy.paused}</strong></p>
       <p>{copy[quota.reason]}</p>
       <p className="code-quota-details"><span>{reset}</span><span>{copy.remainingUnknown}</span>
-        {quota.source === "codex" && <span>{copy.overageUnknown}</span>}</p>
+        {quota.source !== "tomverse_api" && <span>{copy.overageUnknown}</span>}</p>
     </div>
     <button className="soft" type="button" onClick={openSettings}>{copy.settings}</button>
   </section>;

@@ -16,12 +16,14 @@ import { stageCliExecutable } from "./provider-cli-path";
 
 const closingDeadline = Symbol("closing-deadline");
 type SavedContext = { session: CodeNativeAssignment; plan?: CodeTaskPlan };
+type ClosedClaudeRun = { status: Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown"> } |
+  { status: "blocked"; quota: NonNullable<ClaudeTurnObservation["quota"]> };
 
 export async function runClaudeFixture(fixtureInput: CliFixtureInput,
   input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; signal: AbortSignal; history?: { home: string; previous?: SavedContext } },
   publish: (observation: ClaudeTurnObservation) => void,
   registerFollowUp?: Parameters<typeof observeClaudeFixtureTurn>[3],
-): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown">> {
+): Promise<ClosedClaudeRun> {
   let directory: string | undefined;
   let child: ChildProcessByStdio<Writable, Readable, null> | undefined;
   let closed: Promise<number | null> | undefined;
@@ -93,16 +95,18 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     child.stdout.resume();
     child.stdin.end();
     const exit = await Promise.race([closed, delay(5_000, closingDeadline, { ref: false })]);
-    if (force || result.unconfirmed) return "unknown";
+    if (force || result.unconfirmed) return { status: "unknown" };
     if (result.status === "interrupted" && (exit === 0 || exit === 1) && signal.aborted) {
       if (history) await findClaudeTranscript(profile, sessionId);
-      return "stopped";
+      return { status: "stopped" };
     }
-    if (exit !== 0) return "unknown";
-    if (signal.aborted && result.status !== "completed") return "unknown";
-    return result.status === "completed" ? "completed" : "failed";
+    if (result.status === "blocked" && result.quota && !signal.aborted && (exit === 0 || exit === 1)) {
+      return { status: "blocked", quota: result.quota };
+    }
+    if (exit !== 0 || (signal.aborted && result.status !== "completed")) return { status: "unknown" };
+    return { status: result.status === "completed" ? "completed" : "failed" };
   } catch {
-    return child?.pid ? "unknown" : input.signal.aborted ? "stopped" : "failed";
+    return { status: child?.pid ? "unknown" : input.signal.aborted ? "stopped" : "failed" };
   } finally {
     clearTimeout(cancelTimer);
     signal.removeEventListener("abort", onCancel);

@@ -29,7 +29,7 @@ try {
   const address = endpoint.address();
   assert.ok(address && typeof address !== "string");
   let last: ClaudeTurnObservation | undefined;
-  const status = await runClaudeFixture({ executable, version: "2.1.278", model, origin: `http://127.0.0.1:${address.port}` },
+  const { status } = await runClaudeFixture({ executable, version: "2.1.278", model, origin: `http://127.0.0.1:${address.port}` },
     { project: bindProjectRoot(root), prompt: "Inspect the selected marker and publish a short plan.", mode: "plan", signal: AbortSignal.timeout(65_000) },
     (observation) => { last = observation; });
   if (scenario.error) throw scenario.error;
