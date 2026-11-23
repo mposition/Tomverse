@@ -70,11 +70,11 @@ const acpAgentNames = {
   minimax: "minimax-code", deepseek: "deepseek-harness-acp",
 } as const;
 
-export async function* readCliFrames(stream: Readable, outputLimit = maxOutputBytes) {
+export async function* readCliFrames(stream: Readable, outputLimit = maxOutputBytes, options?: { destroyOnReturn: boolean }) {
   let buffer = "";
   let bytes = 0;
   stream.setEncoding("utf8");
-  for await (const chunk of stream as AsyncIterable<string>) {
+  for await (const chunk of stream.iterator(options) as AsyncIterable<string>) {
     bytes += Buffer.byteLength(chunk);
     if (bytes > outputLimit) throw new Error("The CLI protocol response exceeded its output limit.");
     buffer += chunk;

@@ -16,6 +16,7 @@ import { grokFreeUsageError, grokPatchFunction, grokPermission, grokRateLimit, g
   grokToolFrame, grokUseTool, grokWorkspaceInstruction, isGrokAdvisoryFrame } from "./grok-fixture";
 import { hasCredential } from "./journal-view";
 import { miniMaxFixtureModelSelection, miniMaxFixtureRoute, miniMaxFixtureVariant } from "./minimax-fixture";
+import { qwenSubscriptionBaseUrl } from "./cli-fixture-input";
 import type { NativePatchTool } from "./native-patches";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { acpEdits, acpRpcId, kimiWriteInput } from "./acp-edits";
@@ -34,7 +35,11 @@ const callUpdate = z.object({ toolCallId: shortId, status: z.enum(["pending", "i
 const qwenSession = z.object({
   sessionId: z.uuid().optional(), modes: z.object({ currentModeId: z.enum(["plan", "default"]) }),
   models: z.object({ currentModelId: z.string(), availableModels: z.tuple([z.object({ modelId: z.string(),
-    _meta: z.object({ authType: z.literal("openai"), baseModelId: shortId, baseUrl: z.url(), envKey: z.literal("OPENAI_API_KEY") }) })]) }),
+    _meta: z.discriminatedUnion("authType", [
+      z.object({ authType: z.literal("openai"), baseModelId: shortId, baseUrl: z.url(), envKey: z.literal("OPENAI_API_KEY") }),
+      z.object({ authType: z.literal("qwen-subscription"), baseModelId: shortId, baseUrl: z.literal(qwenSubscriptionBaseUrl), isRuntime: z.literal(false) }),
+    ]),
+  })]) }),
 });
 const kimiOptions = z.object({ configOptions: z.array(z.object({ id: z.string(), currentValue: z.unknown(),
   options: z.array(z.object({ value: z.string(), name: z.string() })) })).max(8) });
@@ -72,6 +77,11 @@ const readInput = z.object({ path: z.string().min(1).max(4096), line: z.int().mi
   limit: z.int().min(1).max(10_000).nullish() });
 const stop = z.object({ stopReason: z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]) });
 const promptError = z.object({ code: z.int().negative(), message: z.string().min(1), data: z.unknown().optional() });
+const qwenQuotaError = z.object({ code: z.literal(-32603), data: z.object({ subscriptionQuota: z.object({
+  type: z.literal("subscription_quota"),
+  resetAt: z.int().positive().max(253_402_300_799).optional().catch(undefined),
+  requestId: z.string().regex(/^[\w.-]{1,128}$/).optional().catch(undefined),
+}) }) });
 const kimiFailedCompaction = [
   "Compacting conversation context…",
   "Compaction is blocked by the current turn; retry when the turn is idle.",
@@ -89,18 +99,19 @@ type AcpTurnProgress = { session: CodeNativeAssignment; plan?: CodeTaskPlan; ans
   messages: Array<{ role: "user" | "assistant"; text: string }>; pendingFollowUp?: string };
 export type AcpTurn = AcpTurnProgress & (
   { status?: "stopped" | "completed" | "failed" | "unknown"; quota?: never } |
-  { status: "blocked"; quota: Extract<CodeQuotaEvidence, { source: "grok_build" | "zcode" }> }
+  { status: "blocked"; quota: Extract<CodeQuotaEvidence, { source: "grok_build" | "qwen_code" | "zcode" }> }
 );
 type QueueFollowUp = (text: string) => Promise<boolean>;
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; version: string; clientVersion: string;
   model: string; origin: string; prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal;
   previous?: { session: CodeNativeAssignment; plan?: CodeTaskPlan }; patchTool?: NativePatchTool;
+  qwenSubscription?: boolean;
   beforeFollowUp?: () => void; provider: "qwen" | "moonshot" | "mistral" | "deepseek" | "minimax" | "xai" | "google" };
 
 export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable }, input: TurnInput,
   publish: (turn: AcpTurn) => void, registerFollowUp?: (queue: QueueFollowUp) => void
 ): Promise<AcpTurn & { status: NonNullable<AcpTurn["status"]> }> {
-  const incoming = readCliFrames(child.stdout, 2 * 1024 * 1024);
+  const incoming = readCliFrames(child.stdout, 2 * 1024 * 1024, { destroyOnReturn: false });
   const local = new AbortController();
   const signal = AbortSignal.any([local.signal, input.signal]);
   const workspace = new Workspace(input.project.path, input.protectedRoots);
@@ -110,6 +121,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const miniMax = input.provider === "minimax";
   const grok = input.provider === "xai";
   const antigravity = input.provider === "google";
+  const qwenSubscription = input.provider === "qwen" && input.qwenSubscription === true;
   const usesMcp = vibe || deepSeek || miniMax || grok || antigravity;
   const requiresMcpGrant = grok || antigravity;
   const mcpReadName = antigravity ? antigravityReadFunction : grok ? grokReadFunction : vibe ? vibeReadFunction : deepSeekReadFunction;
@@ -588,7 +600,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         throw new Error("The Qwen Code loopback authentication method changed.");
       }
     }
-    const authMethod = antigravity && !input.previous ? "gemini-api-key" : !kimi && !usesMcp ? "openai" : undefined;
+    const authMethod = antigravity && !input.previous ? "gemini-api-key" : !kimi && !usesMcp && !qwenSubscription ? "openai" : undefined;
     if (authMethod) {
       signal.throwIfAborted();
       request(2, "authenticate", { methodId: authMethod });
@@ -665,7 +677,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       threadId = z.uuid().parse(state.sessionId ?? previous?.session.threadId);
       const [model] = state.models.availableModels;
       if (state.models.currentModelId !== model.modelId || model._meta.baseModelId !== input.model ||
-          model._meta.baseUrl !== `${input.origin}/v1` || state.modes.currentModeId !== expectedMode) {
+          model._meta.authType !== (qwenSubscription ? "qwen-subscription" : "openai") ||
+          (!qwenSubscription && model._meta.baseUrl !== `${input.origin}/v1`) || state.modes.currentModeId !== expectedMode) {
         throw new Error("The Qwen Code session configuration changed.");
       }
       modelId = model.modelId;
@@ -746,6 +759,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           !(planAccepted && rows.size) && ![...calls.values()].some(({ evidence }) => evidence.state === "succeeded");
         const exhaustedPrompt = grok && !signal.aborted && !followUp && grokLimitedPrompt &&
           grokFreeUsageError.safeParse(failure).success ? grokLimitedPrompt : undefined;
+        const qwenQuota = qwenSubscription && !signal.aborted && !followUp ? qwenQuotaError.safeParse(failure).data?.data.subscriptionQuota : undefined;
         streaming = false;
         if (answer.trim()) messages.push({ role: "assistant", text: safeText(answer) });
         answer = "";
@@ -788,6 +802,11 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (exhaustedPrompt && !signal.aborted) return { ...snapshot(), status: "blocked" as const,
           quota: { source: "grok_build" as const, reason: "grokFreeUsageExhausted" as const, threadId, turnId: session.turnId,
             promptId: exhaustedPrompt } };
+        if (qwenQuota && !signal.aborted) return { ...snapshot(), status: "blocked" as const,
+          quota: { source: "qwen_code" as const, reason: "qwenSubscriptionUsageExhausted" as const, threadId, turnId: session.turnId,
+            ...(qwenQuota.requestId && { requestId: qwenQuota.requestId }),
+            ...(qwenQuota.resetAt && { resetAt: new Date(qwenQuota.resetAt * 1000).toISOString() }),
+          } };
         if (unconfirmedTurn) return { ...snapshot(), status: "unknown" as const };
         const stopped = stopReason === "cancelled" && signal.aborted;
         return { ...snapshot(stopped), status: stopped ? "stopped" as const :
@@ -853,6 +872,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     followUp?.resolve(false);
     input.signal.removeEventListener("abort", onCancel);
     local.abort();
+    // The runner drains stdout and waits for the child to close after the terminal reply.
+    await incoming.return(undefined);
     await mcpServer?.close();
     await edits.close();
   }

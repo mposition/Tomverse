@@ -5,7 +5,8 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { killTree } from "../../../tomverse-cli/src/commands.js";
 import { same } from "../../../tomverse-cli/src/workspace.js";
-import { cliFixtureInput, zCodeFixtureInput, type CliFixtureInput } from "./cli-fixture-input";
+import { cliFixtureInput, qwenFixtureInput, qwenSubscriptionBaseUrl, qwenSubscriptionFixtureToken, zCodeFixtureInput,
+  type CliFixtureInput, type QwenFixtureInput } from "./cli-fixture-input";
 import { isolatedCliEnvironment, stageQwenRelease, unpackCliArchive, vibeProbeSettings } from "./cli-protocol";
 import { antigravityLaunch } from "./antigravity-fixture";
 import { deepSeekLaunch } from "./deepseek-fixture";
@@ -46,7 +47,7 @@ function assertDisposableProject(temp: string, project: string, configurationDir
 }
 
 export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
-  input: Omit<Parameters<typeof observeAcpTurn>[1], "origin" | "version" | "model" | "provider"> & {
+  input: Omit<Parameters<typeof observeAcpTurn>[1], "origin" | "version" | "model" | "provider" | "qwenSubscription"> & {
     provider: Parameters<typeof observeAcpTurn>[1]["provider"] | "zhipu";
     retainedProfile?: string; beforeStart?: (signal: AbortSignal) => Promise<void>;
   },
@@ -54,7 +55,9 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   registerFollowUp?: Parameters<typeof observeAcpTurn>[3],
 ) {
   const zCodeFixture = input.provider === "zhipu" ? zCodeFixtureInput.parse(fixtureInput) : undefined;
-  const fixture = zCodeFixture ?? cliFixtureInput.parse(fixtureInput);
+  const qwenFixture = input.provider === "qwen" ? qwenFixtureInput.parse(fixtureInput) : undefined;
+  const fixture = zCodeFixture ?? qwenFixture ?? cliFixtureInput.parse(fixtureInput);
+  const qwenSubscription = !!qwenFixture?.subscriptionCa;
   const agent = input.mode === "agent";
   const kimi = input.provider === "moonshot";
   const vibe = input.provider === "mistral";
@@ -65,6 +68,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   const antigravity = input.provider === "google";
   const configurationDirectory = antigravity ? ".gemini" : grok ? ".grok" : minimax ? ".minimax" : zcode ? ".zcode" : deepSeek ? ".dsh" : vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen";
   if ((agent && (!fixture.allowFileEdits || !input.patchTool || !input.retainedProfile)) ||
+      (qwenSubscription && (input.mode !== "ask" || input.previous)) ||
       (!agent && input.patchTool) || (input.retainedProfile && !fixture.allowSavedHistory) || /^[\/!]/.test(input.prompt.trimStart())) {
     throw new Error("Invalid ACP fixture scope.");
   }
@@ -75,7 +79,8 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   // ZCode uses a Unix socket with a generated filename under TMPDIR.
   const runtimeTemp = zcode && process.platform !== "win32" ? await realpath("/tmp") : temp;
   const directory = await mkdtemp(join(runtimeTemp, "tomverse-acp-release-"));
-  const profile = input.retainedProfile ?? join(directory, "profile");
+  const retainedProfile = qwenSubscription ? undefined : input.retainedProfile;
+  const profile = retainedProfile ?? join(directory, "profile");
   let child: ReturnType<typeof spawnNativeFixture> | undefined;
   let closed: Promise<number | null> | undefined;
   let force: Promise<unknown> | undefined;
@@ -86,7 +91,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   };
   const cancel = () => { timer ??= setTimeout(forceClose, 6_000); };
   try {
-    const profilePath = relative(input.retainedProfile ? temp : directory, profile);
+    const profilePath = relative(retainedProfile ? temp : directory, profile);
     if (!profilePath || profilePath.startsWith("..") || isAbsolute(profilePath) || !same(await realpath(dirname(profile)), dirname(profile))) {
       throw new Error("The ACP fixture profile changed.");
     }
@@ -102,7 +107,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
       deepSeek ? await deepSeekLaunch(fixture, directory, profile, !!input.previous, signal) :
       vibe ? await vibeLaunch(fixture, directory, profile, agent, !!input.previous, signal) :
       kimi ? await kimiLaunch(fixture, directory, profile, agent, signal) :
-        await qwenLaunch(fixture, directory, profile, agent, signal));
+        await qwenLaunch(fixture, directory, profile, temp, agent, signal));
     await input.beforeStart?.(signal);
     signal.throwIfAborted();
     assertProjectRoot(input.project);
@@ -122,7 +127,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
       protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, configurationDirectory)],
       model: fixture.model, origin: fixture.origin, version: fixture.version, signal };
     const outcome = input.provider === "zhipu" ? await observeZCodeTurn(launch, { ...turn, codingPlanRevision: zCodeRuntime?.codingPlanRevision }, publish) :
-      await observeAcpTurn(launch(), { ...turn, provider: input.provider }, publish, registerFollowUp);
+      await observeAcpTurn(launch(), { ...turn, provider: input.provider, qwenSubscription }, publish, registerFollowUp);
     if (!child || !closed) throw new Error("The CLI fixture did not launch.");
     child.stdout.resume();
     if (kimi) {
@@ -179,25 +184,44 @@ async function vibeLaunch(fixture: CliFixtureInput, directory: string, profile: 
     env: { VIBE_HOME: profile, PYTHONNOUSERSITE: "1" } };
 }
 
-async function qwenLaunch(fixture: CliFixtureInput, directory: string, profile: string, agent: boolean, signal: AbortSignal) {
+async function qwenLaunch(fixture: QwenFixtureInput, directory: string, profile: string, temp: string, agent: boolean, signal: AbortSignal) {
   const { executable, entry } = await stageQwenRelease(fixture.executable, directory, fixture.version, signal);
   const mode = agent ? "default" : "plan";
   const tools = ["read_file", "todo_write", ...(agent ? ["write_file"] : [])];
+  const auth = fixture.subscriptionCa ? "qwen-subscription" : "openai";
   const settings = {
     general: { enableAutoUpdate: false, batchAutoCollect: false },
     ui: { enableFollowupSuggestions: false },
     memory: { enableManagedAutoMemory: false, enableManagedAutoDream: false, enableAutoSkill: false },
     telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false }, disableAllHooks: true,
-    security: { auth: { selectedType: "openai" } }, model: { name: fixture.model },
-    modelProviders: { openai: [{ id: fixture.model, name: fixture.model, baseUrl: `${fixture.origin}/v1`, envKey: "OPENAI_API_KEY" }] },
+    security: { auth: { selectedType: auth } }, model: { name: fixture.model, ...(fixture.subscriptionCa && { baseUrl: qwenSubscriptionBaseUrl }) },
+    ...(!fixture.subscriptionCa && {
+      modelProviders: { openai: [{ id: fixture.model, name: fixture.model, baseUrl: `${fixture.origin}/v1`, envKey: "OPENAI_API_KEY" }] },
+    }),
     permissions: { deny: rejectTools },
     tools: { core: tools, toolSearch: { enabled: false }, todoWrite: { enabled: true }, approvalMode: mode },
   };
   const systemSettings = join(directory, "system.json");
   await Promise.all([writeFile(join(profile, "settings.json"), JSON.stringify(settings)), writeFile(systemSettings, "{}")]);
-  return { executable, args: [entry, "--acp", "--approval-mode", mode, "--auth-type=openai", "--model", fixture.model],
-    env: { QWEN_HOME: profile, QWEN_USAGE_STATISTICS_ENABLED: "false", QWEN_CODE_SYSTEM_SETTINGS_PATH: systemSettings,
-      QWEN_CODE_SYSTEM_DEFAULTS_PATH: systemSettings, OPENAI_API_KEY: "tomverse-loopback-only", OPENAI_BASE_URL: `${fixture.origin}/v1` } };
+  const args = [entry, "--acp", "--approval-mode", mode, `--auth-type=${auth}`, "--model", fixture.model];
+  const env = { QWEN_HOME: profile, QWEN_USAGE_STATISTICS_ENABLED: "false", QWEN_CODE_SYSTEM_SETTINGS_PATH: systemSettings,
+    QWEN_CODE_SYSTEM_DEFAULTS_PATH: systemSettings };
+  if (fixture.subscriptionCa) {
+    const ca = fixture.subscriptionCa;
+    const path = relative(temp, ca);
+    if (!isAbsolute(ca) || !path || path.startsWith("..") || isAbsolute(path) || !same(await realpath(ca), ca)) {
+      throw new Error("Qwen Code requires a temporary test CA.");
+    }
+    const info = await lstat(ca);
+    if (!info.isFile() || info.size > 16_384) throw new Error("Invalid Qwen Code test CA.");
+    const tokens = { access_token: qwenSubscriptionFixtureToken, refresh_token: qwenSubscriptionFixtureToken, token_type: "Bearer",
+      expires_in: 3600, expiresAt: Date.now() + 3_600_000, scope: "model:invoke" };
+    await writeFile(join(profile, "subscription_credentials.json"), JSON.stringify({ revision: "0a7a1efa-aa85-4384-b8cd-0134657fcc36",
+      baseUrl: "https://auth.qwen.ai", clientId: "qwen-code-cli", models: [fixture.model], modelMetadata: {}, tokens,
+    }), { mode: 0o600, flag: "wx" });
+    return { executable, args: [...args, "--proxy", fixture.origin], env: { ...env, NODE_EXTRA_CA_CERTS: ca } };
+  }
+  return { executable, args, env: { ...env, OPENAI_API_KEY: "tomverse-loopback-only", OPENAI_BASE_URL: `${fixture.origin}/v1` } };
 }
 
 async function kimiLaunch(fixture: CliFixtureInput, directory: string, profile: string, agent: boolean, signal: AbortSignal) {

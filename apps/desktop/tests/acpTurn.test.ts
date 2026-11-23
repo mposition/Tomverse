@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,19 +7,24 @@ import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { observeAcpTurn, type AcpTurn } from "../src/host/acp-turn";
+import { qwenSubscriptionBaseUrl } from "../src/host/cli-fixture-input";
 import type { Frame } from "../src/host/cli-protocol";
 import { bindProjectRoot } from "../src/host/project-root";
 
 const model = "fixture-model";
 const origin = "http://127.0.0.1:9222";
 
-function acpFixture(context: TestContext, provider: "qwen" | "moonshot" | "xai", mode: "default" | "plan") {
+function acpFixture(context: TestContext, provider: "qwen" | "moonshot" | "xai", mode: "default" | "plan", qwenSubscription = false) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const reader = createInterface({ input: stdin });
   context.after(() => { reader.close(); stdin.end(); stdout.end(); });
   const kimi = provider === "moonshot";
   const grok = provider === "xai";
+  const qwenModelId = qwenSubscription ? `${model}(qwen-subscription)` : model;
+  const qwenModel = { modelId: qwenModelId, _meta: { baseModelId: model, ...(qwenSubscription
+    ? { baseUrl: qwenSubscriptionBaseUrl, authType: "qwen-subscription", isRuntime: false }
+    : { baseUrl: `${origin}/v1`, authType: "openai", envKey: "OPENAI_API_KEY" }) } };
   const version = grok ? "1.0.92" : kimi ? "2.7.2" : "0.28.4";
   const thread = "409ef18f-3153-415b-a4ec-e5379f6fcbcb";
   const sessionId = kimi ? `session_${thread}` : thread;
@@ -40,13 +46,49 @@ function acpFixture(context: TestContext, provider: "qwen" | "moonshot" | "xai",
         models: { currentModelId: model },
         _meta: { "x.ai/sessionDetail": { sessionId, cwd: (request.params as { cwd: string }).cwd, currentModelId: model } },
       } : kimi ? { configOptions } : { models: {
-        currentModelId: model, availableModels: [{ modelId: model, _meta: { baseModelId: model, baseUrl: `${origin}/v1`,
-          authType: "openai", envKey: "OPENAI_API_KEY" } }],
+        currentModelId: qwenModelId, availableModels: [qwenModel],
       } }) } });
     else handle(request);
   });
   return { stdin, stdout, version, sessionId, send, update, onRequest };
 }
+
+test("Qwen recognizes the current subscription limit on the scoped subscription model", { timeout: 10_000 }, async (context) => {
+  const project = bindProjectRoot(await realpath(await mkdtemp(join(tmpdir(), "tomverse-qwen-quota-"))));
+  context.after(() => rm(project.path, { recursive: true, force: true }));
+  const requestId = "subscription-limit-fixture";
+  const resetAt = 1_800_000_000;
+  const quota = { subscriptionQuota: { type: "subscription_quota", requestId, resetAt } };
+  const malformedMetadata = { subscriptionQuota: { type: "subscription_quota", requestId: "invalid id", resetAt: 1e16 } };
+  for (const scenario of [
+    { subscription: true, code: -32603, data: quota, status: "blocked" },
+    { subscription: true, code: -32603, data: malformedMetadata, status: "blocked" },
+    { subscription: true, code: -32003, data: quota, status: "failed" },
+    { subscription: true, code: -32603, data: { details: "subscription_quota" }, status: "failed" },
+    { subscription: false, code: -32603, data: quota, status: "failed" },
+  ]) {
+    const { stdin, stdout, version, sessionId, send, onRequest } = acpFixture(context, "qwen", "plan", scenario.subscription);
+    onRequest((request) => {
+      if (request.method === "session/prompt") {
+        send({ id: request.id, error: { code: scenario.code, message: "The request failed.", data: scenario.data } });
+      }
+    });
+    const result = await observeAcpTurn({ stdin, stdout }, { project, protectedRoots: [], connectionKey: "fixture-key",
+      version, clientVersion: "1.0.0", model, origin, prompt: "A fixture turn", mode: "ask", provider: "qwen",
+      qwenSubscription: scenario.subscription, signal: new AbortController().signal }, () => undefined);
+    assert.equal(result.status, scenario.status);
+    assert.deepEqual(result.quota, scenario.status === "blocked" ? { source: "qwen_code", reason: "qwenSubscriptionUsageExhausted",
+      threadId: sessionId, turnId: result.session.turnId,
+      ...(scenario.data === quota && { requestId, resetAt: new Date(resetAt * 1000).toISOString() }),
+    } : undefined);
+    assert.equal(stdout.destroyed, false);
+    assert.equal(stdout.listenerCount("readable"), 0);
+    const drained = once(stdout, "end");
+    stdout.resume();
+    stdout.end("Trailing shutdown output.");
+    await drained;
+  }
+});
 
 test("Grok uses the current terminal quota code and rejects rate-limit lookalikes", { timeout: 10_000 }, async (context) => {
   const project = bindProjectRoot(await realpath(await mkdtemp(join(tmpdir(), "tomverse-acp-quota-"))));

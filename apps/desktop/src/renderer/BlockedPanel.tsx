@@ -11,7 +11,7 @@ const guidance: Partial<Record<RunStatus, keyof typeof desktopEvidenceCopy.en>> 
 
 export function CodeQuotaPanel({ quota, language, openSettings }: { quota: CodeQuotaEvidence; language: Language; openSettings: () => void }) {
   const copy = desktopCodeQuotaCopy[language];
-  const resetAt = quota.source === "tomverse_api" ? quota.resetAt : undefined;
+  const resetAt = "resetAt" in quota ? quota.resetAt : undefined;
   const reset = resetAt && Number.isFinite(Date.parse(resetAt))
     ? copy.reset.replace("{time}", new Date(resetAt).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" }))
     : copy.resetUnknown;

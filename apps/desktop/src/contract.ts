@@ -103,6 +103,9 @@ export const codeNativeQuota = z.discriminatedUnion("source", [
   nativeTurn.extend({ source: z.literal("claude_code"), reason: z.literal("credits_required"), threadId: z.uuid(), turnId: z.uuid(), eventId: z.uuid() }),
   nativeTurn.extend({ source: z.literal("grok_build"), reason: z.literal("grokFreeUsageExhausted"),
     threadId: z.uuid(), turnId: z.uuid(), promptId: z.uuid() }),
+  nativeTurn.extend({ source: z.literal("qwen_code"), reason: z.literal("qwenSubscriptionUsageExhausted"),
+    threadId: z.uuid(), turnId: z.uuid(), requestId: z.string().regex(/^[\w.-]{1,128}$/).optional(),
+    resetAt: z.iso.datetime().optional() }),
   nativeTurn.extend({ source: z.literal("zcode"), reason: z.literal("zCodePlanUsageExhausted"),
     threadId: zCodeNativeSessionId, turnId: z.uuid(), eventId: z.uuid(), providerCode: zCodePlanQuotaCode }),
 ]);
