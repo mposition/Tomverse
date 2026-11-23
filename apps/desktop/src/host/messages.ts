@@ -24,7 +24,7 @@ export type WorkerCommand =
   | { type: "follow-up"; runId: string; requestId: string; text: string }
   | { type: "stop"; runId: string }
   | (RecordedItem & { type: "read-change" })
-  | { type: "read-native-change"; requestId: string; taskId: string; recordId: string; sourceHome: string; project: ProjectRoot }
+  | { type: "read-native-change"; requestId: string; taskId: string; recordId: string; directory: string; project: ProjectRoot }
   | (RecordedItem & { type: "read-command" })
   | (RecordedSession & { type: "check-recovery"; connection: Connection })
   | { type: "check-native-recovery"; requestId: string; storage: string; sessionId: string; project: ProjectRoot;

@@ -90,6 +90,16 @@ test("Codex does not receive a prompt before confirming the read-only fixture se
   }
 });
 
+test("Codex checks the source before sending the first continuation prompt", async (context) => {
+  const child = fixture(() => assert.fail("Source drift must prevent turn/start"));
+  context.after(child.close);
+  await assert.rejects(observeCodexFixtureTurn(child, { profile, root, version: "0.1.0", model, prompt: "Continue the task",
+    signal: new AbortController().signal,
+    verifySource: () => { throw new Error("A verified file changed"); },
+  }, () => assert.fail("No turn has started")), /verified file changed/);
+  assert.deepEqual(child.requests.map(({ method }) => method), ["initialize", "initialized", "thread/start"]);
+});
+
 test("Codex cannot resume a foreign thread, a stale turn or an active saved turn", async (context) => {
   const previous = { threadId, turnId: "last-saved-turn", status: "interrupted" as const };
   for (const [savedRoot, latestId, latestStatus] of [

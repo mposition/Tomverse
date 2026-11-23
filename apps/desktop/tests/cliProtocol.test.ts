@@ -8,13 +8,14 @@ import { inspectCliProcess, verifyCodexLoopbackDestination, type Frame } from ".
 const profile = resolve("test-cli-profile");
 
 test("Codex fallback checks the isolated account and the live model before starting a turn", async () => {
-  const check = (account: unknown, catalog: unknown) => {
+  const check = (account: unknown, ...catalogs: unknown[]) => {
     const sent: Frame[] = [];
+    let page = 0;
     const ready = verifyCodexLoopbackDestination({
       send: (frame) => { sent.push(frame); },
       read: async (matches) => {
         const request = sent.at(-1)!;
-        const frame = { id: request.id, result: request.method === "account/read" ? account : catalog };
+        const frame = { id: request.id, result: request.method === "account/read" ? account : catalogs[page++] };
         assert.ok(matches(frame));
         return frame;
       },
@@ -32,6 +33,11 @@ test("Codex fallback checks the isolated account and the live model before start
   assert.deepEqual(signedOut.sent.map(({ method }) => method), ["account/read"]);
   await assert.rejects(check({ ...local, account: { type: "apiKey" } }, {}).ready);
   await assert.rejects(check(local, { data: [{ ...entry, hidden: true }], nextCursor: null }).ready, /model is unavailable/);
+  const paged = check(local, { data: [], nextCursor: "page-two" }, { data: [entry], nextCursor: null });
+  await paged.ready;
+  assert.deepEqual(paged.sent.at(-1)?.params, { limit: 20, includeHidden: false, cursor: "page-two" });
+  const duplicateCursor = { data: [], nextCursor: "repeat" };
+  await assert.rejects(check(local, duplicateCursor, duplicateCursor).ready, /model is unavailable/);
 });
 
 const fixture = String.raw`

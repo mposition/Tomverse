@@ -89,8 +89,8 @@ async function inspectCodex(io: ProtocolIo, profile: string, version: string): P
   return { status: "verified", protocol: "codex_app_server", models: uniqueModels(models), catalogComplete: catalog.nextCursor === null };
 }
 
-function readCodexCatalog(io: ProtocolIo, id: number | string = 2) {
-  io.send({ method: "model/list", id, params: { limit: 20, includeHidden: false } });
+function readCodexCatalog(io: ProtocolIo, id: number | string = 2, cursor?: string) {
+  io.send({ method: "model/list", id, params: { limit: 20, includeHidden: false, ...(cursor ? { cursor } : {}) } });
   return io.read((message) => message.id === id).then((reply) => codexModels.parse(reply.result));
 }
 
@@ -101,8 +101,16 @@ export async function verifyCodexLoopbackDestination(io: ProtocolIo, model: stri
   // The custom loopback provider requires no OpenAI account. Any account would
   // be outside the isolated test's billing scope.
   z.object({ account: z.null(), requiresOpenaiAuth: z.literal(false) }).parse(account);
-  const catalog = await readCodexCatalog(io, "fallback-catalog");
-  if (!catalog.data.some((entry) => entry.id === model && !entry.hidden)) throw new Error("The CLI fallback model is unavailable.");
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < 12; page += 1) {
+    const catalog = await readCodexCatalog(io, `fallback-catalog-${page}`, cursor);
+    if (catalog.data.some((entry) => entry.id === model && !entry.hidden)) return;
+    if (!catalog.nextCursor || seen.has(catalog.nextCursor)) break;
+    cursor = catalog.nextCursor;
+    seen.add(cursor);
+  }
+  throw new Error("The CLI fallback model is unavailable.");
 }
 
 export async function initializeClaude(io: ProtocolIo) {

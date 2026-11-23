@@ -100,9 +100,9 @@ export function journalQuota(state: SessionState): CodeQuotaEvidence | undefined
   return quota && { source: "tomverse_api", ...quota };
 }
 
-export function canContinueApiQuota(state: SessionState, requestId: string): boolean {
+export function canContinueApiQuota(state: SessionState, requestId: string, readOnly: boolean): boolean {
   const quota = journalQuota(state);
-  return state.readOnly === true && !state.codeContinuation && !state.changes.length && !journalPendingFollowUp(state) &&
+  return state.readOnly === readOnly && !state.codeContinuation && (!readOnly || !state.changes.length) && !journalPendingFollowUp(state) &&
     quota?.source === "tomverse_api" && quota.requestId === requestId &&
     state.generations.every((generation) => {
       if (confirmedApiQuota(generation)) return true;

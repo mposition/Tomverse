@@ -16,7 +16,7 @@ import { assertProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
 import { apiCliDirectory, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory } from "./native-history";
 import { matchesHistory } from "./history-scope";
-import { codexPatches, openCodexEdits, verifiedCodexEdits } from "./codex-patches";
+import { codexPatches, openCodexEdits, verifiedContinuationEdits } from "./codex-patches";
 
 const parent = process.parentPort;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
@@ -74,6 +74,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
   let lock: string | undefined;
   let sourceJournal: Journal | undefined;
+  let verifySource: (() => void) | undefined;
   let patches: ReturnType<typeof codexPatches> | undefined;
   let quota: Task["quota"];
   try {
@@ -83,7 +84,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       const { scope, connection, ...source } = command.apiSource;
       const history = command.history;
       const gateway = gatewayFor(connection, AbortSignal.any([control.abort.signal, AbortSignal.timeout(5_000)]));
-      if (!DESKTOP_FIXTURE_ALLOWED || !history || !command.fixture.allowSavedHistory || command.mode === "agent" || previous ||
+      if (!DESKTOP_FIXTURE_ALLOWED || !history || !command.fixture.allowSavedHistory || (command.mode === "agent" && !command.fixture.allowFileEdits) || previous ||
           source.segmentId !== command.runId || source.model !== command.fixture.model || source.version !== command.fixture.version ||
           scope.root !== command.project.path || scope.base !== gateway.endpoint.base || sha256(connection.key) !== scope.keyIdentity ||
           !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin)) throw new Error("The CLI continuation is unavailable.");
@@ -106,18 +107,27 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       terminal.lookupAt = new Date().toISOString();
       sourceJournal.commit();
       task.transmission = journalTransmission(sourceJournal.state, connection.key);
-      if (sourceJournal.broken || !canContinueApiQuota(sourceJournal.state, source.requestId)) {
+      const readOnly = command.mode !== "agent";
+      if (sourceJournal.broken || !canContinueApiQuota(sourceJournal.state, source.requestId, readOnly)) {
         throw new Error("The API requests have not been reconciled.");
       }
+      const verified = sourceJournal;
+      const edits = readOnly ? [] : verifiedContinuationEdits(verified);
+      verifySource = () => {
+        assertProjectRoot(command.project);
+        if (!readOnly) verifiedContinuationEdits(verified);
+      };
       const checkpoint = {
         objective: saved.title,
         tasks: journalPlan(sourceJournal.state, connection.key)?.items.map(({ title, complete, cancelled }) => ({
           title: title.slice(0, 96), status: complete ? "verified" : cancelled ? "cancelled" : "pending",
         })) ?? [],
+        ...(source.transfer === "summary_and_changes" ? { edits } : { completedEdits: edits.length }),
       };
       const summary = JSON.stringify(checkpoint);
       if (hasCredential(summary, connection.key)) throw new Error("The checkpoint includes a credential.");
-      inputPrompt = "Continue the unfinished work from this checkpoint using read-only tools. Preserve verified results.\n\n" + summary;
+      inputPrompt = `Continue the unfinished work from this checkpoint using read-only tools${readOnly
+        ? "." : " to inspect the current workspace first. New file edits require fresh Desktop approval."} Preserve verified results.\n\n` + summary;
     }
     if (command.mode === "agent") {
       if (!command.fixture.allowFileEdits || !command.history || previous) throw new Error("This Codex task cannot edit files.");
@@ -148,7 +158,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     const previousTurn = previous?.nativeSession && { ...previous.nativeSession, status: "interrupted" as const };
     task.status = await runCodexFixture(command.fixture, { project: command.project, prompt: inputPrompt,
       mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal, patchTool: patches?.tool,
-      verifyDestination: command.apiSource && true,
+      verifyDestination: command.apiSource && true, verifySource,
       history: command.history && { home: join(command.history.directory, "profile"), previous: previousTurn },
     }, (observation) => {
       task.status = control.cancelled ? "stopping" : "running";
@@ -201,7 +211,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     if (patches) {
       task.changes = journalChanges(patches.journal.state);
       if (task.status === "blocked") {
-        try { verifiedCodexEdits(patches.journal); }
+        try { verifiedContinuationEdits(patches.journal); }
         catch { task.status = "unknown"; }
       }
       patches.journal.release();
@@ -382,7 +392,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         throw new Error("The saved continuation could not be verified.");
       }
       if (source.mode === "agent") sourceEdits = openCodexEdits(directory, taskId, command.project);
-      const edits = sourceEdits ? verifiedCodexEdits(sourceEdits) : [];
+      const edits = sourceEdits ? verifiedContinuationEdits(sourceEdits) : [];
       const checkpoint = {
         objective: source.title,
         tasks: source.plan?.items.map(({ title, complete, cancelled }) => ({
@@ -409,7 +419,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     }
     catalog = await gateway.models();
     assertAllowed();
-    if (sourceEdits) verifiedCodexEdits(sourceEdits);
+    if (sourceEdits) verifiedContinuationEdits(sourceEdits);
     const checkpoint = recorded?.state;
     const modelId = resuming ? checkpoint?.model.pinned ?? checkpoint?.model.requested : command.input.model;
     const model = catalog.find((item) => item.id === modelId && supportsCodeApi(item));
@@ -556,7 +566,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       const prompt = continuationPrompt ?? (command.input.mode === "plan"
         ? `Review this request using read-only tools. Return the objective, evidence, assumptions, intended changes, verification and completion criteria as a public plan. Do not make changes.\n\n${command.input.prompt}`
         : command.input.prompt);
-      if (sourceEdits) verifiedCodexEdits(sourceEdits);
+      if (sourceEdits) verifiedContinuationEdits(sourceEdits);
       await control.runner.runTask(prompt, command.input.effort, continuation || references.length
         ? { visiblePrompt: command.input.prompt, references } : undefined);
       if (!continuation && command.input.mode === "plan" && !references.length) {
@@ -799,8 +809,8 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     let journal: Journal | undefined;
     let inspection: ChangeInspection | null = null;
     try {
-      if (!active && readNativeHistory(data.sourceHome, data.taskId, data.project.path, "openai")?.mode === "agent") {
-        journal = openCodexEdits(nativeSessionDirectory(data.sourceHome, data.taskId), data.taskId, data.project);
+      if (!active && readNativeCheckpoint(data.directory, data.taskId, data.project.path, "openai")?.mode === "agent") {
+        journal = openCodexEdits(data.directory, data.taskId, data.project);
         inspection = readRecordedChange(journal, data.recordId, false);
       }
     } catch { /* A moved or unreadable record has no verified diff. */ }

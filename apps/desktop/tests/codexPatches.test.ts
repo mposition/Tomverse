@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { Journal } from "../../tomverse-cli/src/runtime.js";
-import { codexPatches, verifiedCodexEdits } from "../src/host/codex-patches";
+import { codexPatches, verifiedContinuationEdits } from "../src/host/codex-patches";
 import { bindProjectRoot } from "../src/host/project-root";
 
 async function setup(context: TestContext, approve: Parameters<typeof codexPatches>[0]["approve"]) {
@@ -26,7 +26,12 @@ test("the Codex patch bridge applies only the approved call and refuses a duplic
   const { root, tool, journal, controller } = await setup(context, async () => ++approvals === 1);
   const args = { edits: [{ path: "approved.txt", action: "create", content: "Approved contents.\n" }] };
   assert.equal((await tool.invoke("approved", args, controller.signal)).success, true);
-  assert.deepEqual(verifiedCodexEdits(journal), [{ path: "approved.txt", action: "create" }]);
+  assert.deepEqual(verifiedContinuationEdits(journal), [{ path: "approved.txt", action: "create" }]);
+  const binding = journal.state.approvals[0]?.binding.files?.[0];
+  assert.ok(binding);
+  binding.preimage = "different-preimage";
+  assert.throws(() => verifiedContinuationEdits(journal), /does not have a verified outcome/);
+  binding.preimage = null;
   assert.equal((await tool.invoke("approved", args, controller.signal)).success, false);
   assert.equal((await tool.invoke("outside", { edits: [{ path: "../out.txt", action: "create", content: "Outside" }] }, controller.signal)).success, false);
   assert.equal((await tool.invoke("declined", { edits: [{ path: "declined.txt", action: "create", content: "Declined" }] }, controller.signal)).success, false);
@@ -35,7 +40,7 @@ test("the Codex patch bridge applies only the approved call and refuses a duplic
   assert.equal(await readFile(join(root, "approved.txt"), "utf8"), "Approved contents.\n");
   await assert.rejects(readFile(join(root, "declined.txt")), { code: "ENOENT" });
   await writeFile(join(root, "approved.txt"), "User changed this file.\n");
-  assert.throws(() => verifiedCodexEdits(journal), /changed after it was applied/);
+  assert.throws(() => verifiedContinuationEdits(journal), /changed after it was applied/);
 });
 
 test("a drifted preimage cannot be written or treated as a confirmed continuation", async (context) => {
@@ -51,5 +56,5 @@ test("a drifted preimage cannot be written or treated as a confirmed continuatio
     replacements: [{ old: "Original text.", new: "Replacement text." }] }] }, controller.signal);
   assert.equal(result.success, false);
   assert.equal(await readFile(file, "utf8"), "Original text.\nChanged by the user.\n");
-  assert.throws(() => verifiedCodexEdits(journal), /does not have a verified outcome/);
+  assert.throws(() => verifiedContinuationEdits(journal), /does not have a verified outcome/);
 });

@@ -163,7 +163,7 @@ export async function inspectCodexSavedTurn(child: CodexStdio, input: CodexConne
 export async function observeCodexFixtureTurn(
   child: CodexStdio,
   input: CodexConnection & { model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high";
-    history?: { previous?: CodexPreviousTurn }; patchTool?: CodexPatchTool; verifyDestination?: true },
+    history?: { previous?: CodexPreviousTurn }; patchTool?: CodexPatchTool; verifyDestination?: true; verifySource?: () => void },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady?: (steer: CodexSteer) => void,
 ): Promise<CodexTurnObservation> {
@@ -191,6 +191,8 @@ export async function observeCodexFixtureTurn(
       thread.thread.ephemeral !== !input.history || (previous && thread.thread.id !== previous.threadId)) {
     throw new Error("Codex did not confirm the requested workspace and model.");
   }
+  input.signal.throwIfAborted();
+  input.verifySource?.();
   input.signal.throwIfAborted();
   send({ id: 3, method: "turn/start", params: {
     threadId: thread.thread.id, cwd: input.root, sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalPolicy: "never",

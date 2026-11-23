@@ -47,7 +47,7 @@ const checkpoint = z.object({
       quota.threadId !== nativeSession?.threadId ||
       quota.turnId !== nativeSession.turnId))) return false;
   if (continuation && (!quota || plan?.items.some((item) => item.evidence.some((record) => record.state === "unconfirmed")))) return false;
-  if (apiSource && (continuation || mode === "agent" || apiSource.provider !== provider ||
+  if (apiSource && (continuation || apiSource.provider !== provider ||
       (nativeSession && nativeSession.model !== apiSource.model))) return false;
   if ((mode === "agent" && provider !== "openai") || (mode !== "agent" && changes?.length)) return false;
   return !plan || plan.items.every((row) =>

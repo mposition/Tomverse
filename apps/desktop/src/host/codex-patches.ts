@@ -21,14 +21,22 @@ export function openCodexEdits(source: string, taskId: string, project: ProjectR
   throw new Error("The Codex edit record belongs to another task.");
 }
 
-export function verifiedCodexEdits(journal: Journal) {
+export function verifiedContinuationEdits(journal: Journal) {
   const { approvals, tools, changes, pendingApprovals } = journal.state;
+  const completed = new Map(tools.map((tool) => [tool.toolCallId, tool]));
+  const approved = new Map(approvals.filter(({ decision }) => decision === "approved").map((approval) => [approval.toolCallId, approval]));
   if (journal.broken || pendingApprovals.length || tools.some(({ state }) => state !== "completed") ||
-      approvals.some(({ toolCallId, inputDigest }) => !tools.some((tool) => tool.toolCallId === toolCallId && tool.inputDigest === inputDigest)) ||
-      changes.some(({ state }) => state !== "applied")) throw new Error("A Codex edit does not have a verified outcome.");
+      [...approved.values()].some(({ toolCallId, toolName, inputDigest }) =>
+        completed.get(toolCallId)?.toolName !== toolName || completed.get(toolCallId)?.inputDigest !== inputDigest) ||
+      changes.some((change) => {
+        const approval = approved.get(change.toolCallId);
+        return change.state !== "applied" || !change.directory || change.postimage.identity === undefined ||
+          approval?.toolName !== "apply_patch" || !approval.binding.files?.some(({ path, preimage, disk }) =>
+            path === change.path && preimage === change.preimage.sha256 && disk && disk.file === change.preimage.identity);
+      })) throw new Error("A source edit does not have a verified outcome.");
   const latest = new Map(changes.map((change) => [process.platform === "win32" ? change.path.toLowerCase() : change.path, change]));
   return [...latest.values()].map((change) => {
-    if (viewChange(journal, change).current !== "as_written") throw new Error("A Codex edit changed after it was applied.");
+    if (viewChange(journal, change).current !== "as_written") throw new Error("A source edit changed after it was applied.");
     return { path: change.path, action: change.kind };
   });
 }

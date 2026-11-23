@@ -157,7 +157,7 @@ let pendingNativeHistory: {
   approval?: NonNullable<Snapshot["codeFallback"]>; apiSource?: CodeCliContinuation;
 } | undefined;
 let activeContinuation: Task | undefined;
-let pendingCliContinuation: { mode: "ask" | "plan"; project: ProjectRoot; approval: NonNullable<Snapshot["codeFallback"]> } | undefined;
+let pendingCliContinuation: { mode: "ask" | "plan" | "agent"; project: ProjectRoot; approval: NonNullable<Snapshot["codeFallback"]> } | undefined;
 let activeCliContinuation: Task | undefined;
 let loginAttempt: AbortController | null = null;
 let browserSession: StoredDesktopSession | null = null;
@@ -819,10 +819,12 @@ function startCliContinuation(record: NonNullable<typeof pendingCliContinuation>
   const { destination, transfer } = approval.settings;
   const connection = codeConnection();
   const scope = currentHistoryScope();
+  const readOnly = mode !== "agent";
   if (!worker || !connection || connection !== fixture || !scope || projectRoot !== project || !codexRunFixture?.allowSavedHistory ||
-      !api.id || !api.savedLocally || !api.readOnly || api.root !== project.path || api.status !== "blocked" ||
+      !api.id || !api.savedLocally || api.readOnly !== readOnly || (!readOnly && !codexRunFixture.allowFileEdits) ||
+      api.root !== project.path || api.status !== "blocked" ||
       api.execution?.executionMode !== "tomverse_api" || api.quota?.source !== "tomverse_api" || api.pendingFollowUp ||
-      api.changes.length || state.task?.status === "stopping" || state.codeExecutionPreference !== "tomverse_api" ||
+      (readOnly && api.changes.length) || state.task?.status === "stopping" || state.codeExecutionPreference !== "tomverse_api" ||
       approval !== state.codeFallback || approval.scope !== codeFallbackScope() || approval.settings.automaticFrom !== "tomverse_api" ||
       suspended || closing || signingOut || invalidatingSession || choosing || state.update.stage === "installing" ||
       destination?.executionMode !== "provider_cli" || destination.provider !== "openai" ||
@@ -835,7 +837,7 @@ function startCliContinuation(record: NonNullable<typeof pendingCliContinuation>
     provider: destination.provider, model: destination.model, version: destination.version, transfer });
   const task: Task = { id: api.id, root: api.root, title: api.title, status: "starting",
     entries: [{ role: "user", text: api.title }], execution: codexFixtureExecution,
-    changes: [], checks: [], transmission: [], savedLocally: true, readOnly: true };
+    changes: [], checks: [], transmission: [], savedLocally: true, readOnly };
   saveApiCliHistory(directory, task, mode, source, true);
   send({ type: "start-codex-fixture", runId: source.segmentId, project, fixture: codexRunFixture,
     prompt: api.title, mode, clientVersion: app.getVersion(), protectedRoot: app.getPath("userData"), connectionKey: connection.key,
@@ -864,6 +866,7 @@ function cliContinuationView(api: Task, cli: Task): Task {
     items: [...api.plan.items, ...(cli.plan?.items ?? []).map((row) => ({ ...row, id: `cli:${row.id}` }))],
   } : cli.plan;
   return { ...cli, title: api.title, plan, effort: api.effort, transmission, checks: [...api.checks, ...cli.checks],
+    changes: [...api.changes, ...cli.changes.map((change) => ({ ...change, id: `codex:${change.id}` }))],
     entries: [...api.entries, ...cli.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !api.plan))],
     canResume: false, canCheckRecovery: false, cliContinuation: { ...source, stage: "started" } };
 }
@@ -1304,7 +1307,7 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
   const session = chatSession.signal;
   const runtime = worker;
   const change = task?.changes.find((entry) => entry.id === changeId);
-  if (!record || !owner || !runtime || !change || change.current !== "applied" ||
+  if (!record || !owner || !runtime || !change || change.current !== "applied" || changeId.startsWith("codex:") ||
       state.busy || pendingMutation || recoveryCheckPending() || confirmingMutation || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
   const { project, sessionId: taskId, scope } = record;
   confirmingMutation = true;
@@ -1322,7 +1325,8 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
     return await runRecordedMutation(runtime, { type: "undo-change", requestId: randomUUID(), ...record, recordId: changeId }, (event) => {
       if (event?.type !== "change-undone") return "unconfirmed";
       if (!session.aborted && projectRoot === project && state.task?.id === taskId && currentHistoryScope()?.home === scope.home && event.changes) {
-        state.task.changes = event.changes;
+        state.task.changes = state.task.cliContinuation?.stage === "started"
+          ? [...event.changes, ...state.task.changes.filter(({ id }) => id.startsWith("codex:"))] : event.changes;
         broadcast();
       }
       return event.result;
@@ -2087,7 +2091,8 @@ function registerIpc() {
       execution: route, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
     const approval = state.codeFallback;
     pendingCliContinuation = DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
-      input.mode !== "agent" && input.saveHistory !== false && approval?.settings.automaticFrom === "tomverse_api"
+      (input.mode !== "agent" || codexRunFixture.allowFileEdits) && input.saveHistory !== false &&
+      approval?.settings.automaticFrom === "tomverse_api"
       ? { mode: input.mode, project, approval } : undefined;
     send({ type: "start", runId: id, project, scope, protectedRoot: app.getPath("userData"), connection, input, references, preference });
     if (handoffId) removeWorkspaceHandoff(handoffId);
@@ -2153,15 +2158,25 @@ function registerIpc() {
     const task = state.task;
     if (!task?.changes.some((change) => change.id === id)) return null;
     const read = (event: InspectionEvent) => event.type === "change-diff" ? event.inspection : null;
+    const codexChange = id.startsWith("codex:");
     if (DESKTOP_FIXTURE_ALLOWED && task.id && projectRoot &&
-        (id.startsWith("codex:") || (task.execution?.executionMode === "provider_cli" && task.execution.provider === "openai"))) {
+        (codexChange || (!task.cliContinuation && task.execution?.executionMode === "provider_cli" && task.execution.provider === "openai"))) {
       const project = projectRoot;
       const scope = currentHistoryScope();
-      const source = id.startsWith("codex:") && scope ? continuationSource(task.id, scope) : nativeHistoryRecord(task.id);
-      if (!source || source.saved.mode !== "agent") return null;
+      if (!scope) return null;
+      let directory: string;
+      if (task.cliContinuation) {
+        directory = apiCliDirectory(scope.home, task.id);
+        const saved = readNativeCheckpoint(directory, task.id, project.path, "openai");
+        if (saved?.mode !== "agent" || saved.apiSource?.segmentId !== task.cliContinuation.segmentId) return null;
+      } else {
+        const source = codexChange ? continuationSource(task.id, scope) : nativeHistoryRecord(task.id);
+        if (source?.saved.mode !== "agent") return null;
+        directory = nativeSessionDirectory(source.storage, task.id);
+      }
       return requestInspection({ type: "read-native-change", requestId: randomUUID(), taskId: task.id, project,
-        recordId: id.replace(/^codex:/, ""), sourceHome: source.storage }, (event) =>
-        state.task === task && projectRoot === project && currentHistoryScope()?.home === scope?.home ? read(event) : null);
+        recordId: id.replace(/^codex:/, ""), directory }, (event) =>
+        state.task === task && projectRoot === project && currentHistoryScope()?.home === scope.home ? read(event) : null);
     }
     return readSelectedRecord({ type: "read-change", recordId: id }, read);
   });
