@@ -3,7 +3,8 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { same, sha256, writeFileAtomic, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { taskAnalysisSchema } from "../../../tomverse-cli/src/task-plan.js";
-import { codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, kimiNativeSessionId, zCodeNativeSessionId, miniMaxNativeSessionId, MAX_CODE_NATIVE_RUNS, sessionId, startInput,
+import { codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, codeReferenceKind, codeReferencePath,
+  kimiNativeSessionId, zCodeNativeSessionId, miniMaxNativeSessionId, MAX_CODE_NATIVE_RUNS, MAX_CODE_REFERENCES, sessionId, startInput,
   type CodeNativeRunEvidence, type CodeNativeUsage, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, kimiFixtureExecution, nativeFixtureProvider, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type NativeFixtureProvider } from "../code-execution";
 import { codeCliContinuation, codeContinuation, type CodeCliContinuation, type CodeContinuation } from "../code-fallback";
@@ -34,6 +35,7 @@ const checkpoint = z.object({
   provider: nativeFixtureProvider.default("openai"),
   version: z.literal(1), id: sessionId, root: z.string().max(4096), title: z.string().max(80), mode: z.enum(["ask", "plan", "agent"]),
   status: z.enum(["completed", "stopped", "failed", "unknown", "blocked"]), entries: z.array(entry).max(80),
+  references: z.array(z.object({ path: codeReferencePath, kind: codeReferenceKind }).strict()).max(MAX_CODE_REFERENCES).optional(),
   plan: plan.optional(), nativeSession: assignment.optional(), effort: startInput.shape.effort.optional(),
   nativeRuns: z.array(codeNativeRunEvidence).max(MAX_CODE_NATIVE_RUNS).optional(), quota: codeNativeQuota.optional(),
   continuation: codeContinuation.optional(),
@@ -118,6 +120,7 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
     provider: task.execution.provider,
     version: 1, id, root: task.root, title: task.title, mode, status: starting ? "unknown" : task.status,
     entries: recent.map((entry) => entry.role === "plan" ? entry : { ...entry, text: entry.text.slice(0, 24_000) }),
+    references: task.references,
     plan: task.plan && { activeId: null, analysis: task.plan.analysis, items: task.plan.items.map((row) => ({
       ...row, evidence: row.evidence.map((item) => item.state === "running" ? { ...item, state: "unconfirmed" } : item),
       ...(starting && !row.complete && !row.cancelled ? { completionUnverified: true } : {}),
@@ -194,7 +197,7 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
   const plan = preserveNativePlan && saved.plan ? { ...saved.plan, items: saved.plan.items.map((row) =>
     row.nativeStatus === "pending" && !row.evidence.length ? { ...row, nativeAssignment: undefined } : row) } : saved.plan;
   const task: Task = {
-    id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan,
+    id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries, plan, references: saved.references,
     readOnly: saved.mode !== "agent", savedLocally: true, execution: fixtureExecutions[saved.provider], quota: saved.quota,
     nativeSession: saved.nativeSession, nativeRuns: saved.nativeRuns, effort: saved.effort,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },

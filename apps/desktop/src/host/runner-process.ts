@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import {
   ApprovalMemory, DEFAULTS, Gateway, Journal, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, readProjectInstructions,
-  reconcile, renderChange, resolveEndpoint, same, sessionCost, sha256, undoChange, validateSession, viewChange,
-  type ApprovalView, type CatalogModel, type Output,
+  reconcile, renderChange, resolveEndpoint, same, sessionCost, sha256, undoChange, validateSession, viewChange, withWorkspaceReferences,
+  type ApprovalView, type CatalogModel, type Output, type WorkspaceReference,
 } from "../../../tomverse-cli/src/runtime.js";
 import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
@@ -43,6 +43,24 @@ function lockProject(project: ProjectRoot) {
   return claimCodeProject(project, projectLocks);
 }
 const protectedRoots = (root: string) => projectLocks ? [root, projectLocks] : [root];
+
+function validateReferences(workspace: Workspace, references: readonly WorkspaceReference[], key: string) {
+  return references.map((reference) => {
+    const current = workspace.reference(reference.path);
+    if (current.kind !== reference.kind || current.path !== reference.path || hasCredential(current.path, key)) {
+      throw new Error("A selected project reference changed.");
+    }
+    return current;
+  });
+}
+
+function nativeReferencePrompt(command: Extract<WorkerCommand, { type: "start-codex-fixture" | "start-claude-fixture" | "start-structured-cli-fixture" }>, task: Task) {
+  if (!task.references?.length) return command.prompt;
+  const workspace = new Workspace(command.project.path, protectedRoots(command.protectedRoot));
+  task.references = validateReferences(workspace, task.references, command.connectionKey);
+  return withWorkspaceReferences(command.prompt, task.references);
+}
+
 const gatewayFor = (connection: Connection, signal?: AbortSignal, maximumKeyCreditCap?: number) => new Gateway(
   resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: true }, {}),
   connection.key,
@@ -136,6 +154,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     execution: codexFixtureExecution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
     nativeSession: previous?.nativeSession, nativeRuns: previous?.nativeRuns,
     plan: previous?.plan && { ...previous.plan, analysis: undefined }, model: previous?.model, effort: previous?.effort ?? "default",
+    references: command.apiSource ? undefined : command.references ?? previous?.references,
   };
   if (recovery) {
     task.status = "failed";
@@ -163,7 +182,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     lock = claimNativeHistory(command.history);
     quotaResume = command.afterQuota ? readNativeQuotaResume(command) : undefined;
     if (quotaResume && !!quotaResume.saved.apiSource !== !!command.apiSource) throw new Error("The continuation history changed.");
-    let inputPrompt = command.prompt;
+    let inputPrompt = nativeReferencePrompt(command, task);
     if (command.apiSource) {
       const { scope, connection, ...source } = command.apiSource;
       const history = command.history;
@@ -353,6 +372,7 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
     entries: previous?.entries ?? entries, plan: previous?.plan && { ...previous.plan, analysis: undefined },
     model: previous?.model, nativeSession: previous?.nativeSession,
     effort: previous?.effort ?? "default", nativeRuns: previous?.nativeRuns,
+    references: command.references ?? previous?.references,
     execution, readOnly: command.mode !== "agent", savedLocally: !!command.history, changes: [], checks: [], transmission: [],
   };
   if (recovery) {
@@ -375,6 +395,7 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
   try {
     unlockProject = lockProject(command.project);
     lock = claimNativeHistory(command.history);
+    const inputPrompt = nativeReferencePrompt(command, task);
     quotaResume = !cliTask && command.afterQuota ? readNativeQuotaResume(command) : undefined;
     const resume = quotaResume;
     if (command.mode === "agent") {
@@ -412,7 +433,7 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
     };
     const prior = previous?.nativeSession && { session: previous.nativeSession, plan: previous.plan };
     const profile = command.history && join(command.history.directory, cliTask && command.provider === "minimax" ? "m" : "profile");
-    const input = { project: command.project, prompt: command.prompt, mode: command.mode,
+    const input = { project: command.project, prompt: inputPrompt, mode: command.mode,
       signal: control.abort.signal, patchTool: patches?.tool };
     const beforeStart = previous ? async (signal: AbortSignal) => {
       if (resume) await gatewayFor(resume.afterQuota.connection, signal).models();
@@ -644,13 +665,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     if (!continuation) task.execution = execution;
     const workspace = new Workspace(command.project.path, protectedRoots(command.protectedRoot));
     const savedReferences = resuming ? checkpoint?.tasks.at(-1)?.references ?? [] : command.references;
-    const references = savedReferences.map((reference) => {
-      const current = workspace.reference(reference.path);
-      if (current.kind !== reference.kind || current.path !== reference.path || hasCredential(current.path, command.connection.key)) {
-        throw new Error("A selected project reference changed.");
-      }
-      return current;
-    });
+    const references = validateReferences(workspace, savedReferences, command.connection.key);
     task.references = references;
     if (resuming) {
       if (!recorded) throw new Error("The saved task cannot be resumed.");

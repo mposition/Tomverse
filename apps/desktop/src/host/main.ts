@@ -709,7 +709,7 @@ function stop() {
 }
 
 function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project: ProjectRoot, mode: "ask" | "plan" | "agent", prompt: string,
-  home: string | null, previous?: Task) {
+  home: string | null, previous?: Task, references?: Task["references"]) {
   if (mode === "agent" && (!cliFixture.allowFileEdits || !home ||
       (previous && (nativeFixtureExecution.provider === "openai" || previous.status !== "stopped")) ||
       !fixture || codeConnection() !== fixture)) {
@@ -720,6 +720,7 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   const task: Task = previous ? { ...previous, status: "starting", canResume: false } : {
     id, root: project.path, title: text.slice(0, 80), status: "starting", entries: [{ role: "user", text }],
     execution: nativeFixtureExecution, changes: [], checks: [], transmission: [], readOnly: mode !== "agent", savedLocally: !!home,
+    references,
   };
   const history = home && id ? { id, directory: nativeSessionDirectory(home, id), previous } : undefined;
   if (home) saveNativeHistory(home, { ...task, nativeSession: undefined }, mode, true);
@@ -727,7 +728,7 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   const approval = state.codeFallback?.settings.automaticFrom === "provider_cli"
     ? state.codeFallback : undefined;
   pendingNativeHistory = home ? { home, mode, previousTurn: previous?.nativeSession?.turnId, approval } : undefined;
-  const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history,
+  const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history, references,
     protectedRoot: app.getPath("userData"), connectionKey: fixture?.key ?? "" };
   const provider = nativeFixtureExecution.provider;
   if (provider === "qwen" || provider === "moonshot" || provider === "mistral" || provider === "deepseek" || provider === "zhipu" || provider === "minimax" || provider === "xai" || provider === "google") {
@@ -931,7 +932,7 @@ function cliContinuationView(api: Task, cli: Task): Task {
     analysis: cli.plan ? cli.plan.analysis : api.plan.analysis,
     items: [...api.plan.items, ...(cli.plan?.items ?? []).map((row) => ({ ...row, id: `cli:${row.id}` }))],
   } : cli.plan;
-  return { ...cli, title: api.title, plan, effort: api.effort, transmission, apiUsage, checks: [...api.checks, ...cli.checks],
+  return { ...cli, title: api.title, plan, effort: api.effort, transmission, apiUsage, references: api.references, checks: [...api.checks, ...cli.checks],
     changes: [...api.changes, ...cli.changes.map((change) => ({ ...change, id: `codex:${change.id}` }))],
     entries: [...api.entries, ...cli.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !api.plan))],
     canResume: false, cliContinuation: { ...source, stage: "started" } };
@@ -997,7 +998,7 @@ function continuationView(source: Task, api: Task): Task {
   } : api.plan ?? source.plan;
   const apiEntries = api.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !source.plan));
   const entries = [...source.entries, ...apiEntries];
-  return { ...api, title: source.title, entries, plan, nativeRuns: source.nativeRuns, changes: [
+  return { ...api, title: source.title, entries, plan, references: source.references, nativeRuns: source.nativeRuns, changes: [
     ...source.changes.map((change) => ({ ...change, id: `codex:${change.id}` })), ...api.changes,
   ], continuation: { ...continuation, stage: "started" } };
 }
@@ -2249,6 +2250,11 @@ function registerIpc() {
         state.update.stage === "installing" || choosing) {
       throw new Error("Choose an available project and Code connection first.");
     }
+    const references = (draft.referenceIds ?? []).map((referenceId) => {
+      const reference = codeReferences.get(referenceId);
+      if (!reference) throw new Error("Select the project references again.");
+      return { path: reference.path, kind: reference.kind };
+    });
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
       const home = draft.saveHistory === true ? currentNativeHistoryHome(scope) : null;
       if (draft.mode === "agent" && !cliRunFixture.allowFileEdits) {
@@ -2256,12 +2262,12 @@ function registerIpc() {
       }
       if (executionMode !== "provider_cli" || draft.model !== cliRunFixture.model || draft.effort !== "default" ||
           (draft.mode === "agent" && !home) ||
-          handoffId || draft.referenceIds?.length || (draft.saveHistory !== false && !home) || !draft.prompt ||
+          handoffId || (draft.saveHistory !== false && !home) || !draft.prompt ||
           (connection && hasCredential(draft.prompt, connection.key))) {
         throw new Error("The CLI fixture requires a supported request and history preference.");
       }
       assertProjectRoot(project);
-      startNativeTask(cliRunFixture, project, draft.mode, draft.prompt, home);
+      startNativeTask(cliRunFixture, project, draft.mode, draft.prompt, home, undefined, references.length ? references : undefined);
       return;
     }
     const model = state.models.find((candidate) => candidate.id === draft.model);
@@ -2273,11 +2279,6 @@ function registerIpc() {
     if (executionMode && executionMode !== route.executionMode) throw new Error("The Code execution route changed. Check the selected route and try again.");
     assertProjectRoot(project);
     const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
-    const references = (input.referenceIds ?? []).map((referenceId) => {
-      const reference = codeReferences.get(referenceId);
-      if (!reference) throw new Error("Select the project references again.");
-      return { kind: reference.kind, path: reference.path };
-    });
     const id = randomUUID();
     runId = id;
     state.busy = true;

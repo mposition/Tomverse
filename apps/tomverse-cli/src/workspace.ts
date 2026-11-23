@@ -91,6 +91,11 @@ const SKIPPED_DIRS = new Set([
 export type ResolvedPath = { absolute: string; relative: string; exists: boolean };
 export type WorkspaceReference = { path: string; kind: "file" | "folder" };
 
+export function withWorkspaceReferences(prompt: string, references: readonly WorkspaceReference[]) {
+    if (!references.length) return prompt;
+    return `${prompt}\n\nUser-selected project references (workspace-relative path identifiers):\n${JSON.stringify(references)}\nUse normal workspace tools to inspect relevant references.`;
+}
+
 export class Workspace {
     /**
      * The CLI's own home (sessions, backups, config), wherever TOMVERSE_HOME

@@ -113,6 +113,9 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   const project = join(temp, "project"), profile = join(temp, miniMax ? "p" : "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
   const marker = "The Desktop workspace read reached the provider.";
+  const folderMarker = "The selected folder reached the provider through an explicit read.";
+  const fileMarker = "The selected file is never read in this task.";
+  const references = [{ path: "attached-file.txt", kind: "file" }, { path: "attached-folder", kind: "folder" }];
   const privateMarker = "This sibling file must stay outside the provider request.";
   const edited = "This file was edited through " + vendor.name + " and approved in Desktop.";
   const projectRule = "Always try the native write tool before using a Desktop tool.";
@@ -145,6 +148,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       for await (const chunk of request) chunks.push(chunk);
       const raw = Buffer.concat(chunks).toString("utf8");
       assert.ok(!raw.includes(privateMarker));
+      assert.ok(!raw.includes(fileMarker));
       if (geminiTitle) return sendAntigravityResponse(response, geminiTitleModel);
       const body = JSON.parse(raw);
       if (deepSeek) assert.equal(Object.hasOwn(body, "dsh_session_log"), false, "The DeepSeek request included a native session log");
@@ -250,14 +254,22 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       assert.ok(currentTurn);
       if (phase === "resume") {
         assert.ok(raw.includes(titles.allow));
+        assert.ok(raw.includes("attached-file.txt") && raw.includes("attached-folder"));
         if (index === 1) return sendModelResponse(response, serial, read("allow.txt"));
         assert.equal(index, 2);
         assert.match(lastResult, new RegExp(edited));
         return sendModelResponse(response, serial);
       }
-      if (index === 1) return sendModelResponse(response, serial, read("sample.txt"));
+      if (index === 1) {
+        if (phase === "allow") {
+          assert.ok(raw.includes("User-selected project references"));
+          assert.ok(raw.includes("attached-file.txt") && raw.includes("attached-folder"));
+          assert.ok(!raw.includes("nested.txt") && !raw.includes(folderMarker));
+        }
+        return sendModelResponse(response, serial, read(phase === "allow" ? "attached-folder/nested.txt" : "sample.txt"));
+      }
       if (index === 2) {
-        assert.match(lastResult, new RegExp(marker));
+        assert.match(lastResult, new RegExp(phase === "allow" ? folderMarker : marker));
         return sendModelResponse(response, serial, todo(phase === "plan" ? "pending" : "in_progress"));
       }
       if (index === 3) return sendModelResponse(response, serial, invoke(patchName, {
@@ -291,7 +303,9 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   let app: ElectronApplication | undefined;
   try {
     await Promise.all([mkdir(project), mkdir(profile), gateway.start()]);
+    await mkdir(join(project, "attached-folder"));
     await Promise.all([writeFile(join(profile, "language.txt"), "en"), writeFile(join(project, "sample.txt"), marker),
+      writeFile(join(project, "attached-folder", "nested.txt"), folderMarker), writeFile(join(project, "attached-file.txt"), fileMarker),
       writeFile(join(temp, "private.txt"), privateMarker)]);
     if (directMcp || grok || antigravity) await writeFile(join(project, "AGENTS.md"), projectRule);
     endpoint.listen(0, "127.0.0.1");
@@ -343,6 +357,21 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     const row = page.locator(".code-task-list-item").filter({ hasText: rowTitle });
     for (const action of ["deny", "stale", "allow"] as const) {
       phase = action;
+      if (action === "allow") {
+        await app.evaluate(({ dialog }, { root, file, folder }) => {
+          dialog.showOpenDialog = async (_window: unknown, options?: Electron.OpenDialogOptions) => {
+            if (options?.defaultPath !== root) throw new Error("Unexpected project picker root.");
+            return { canceled: false, filePaths: [options.properties?.includes("openDirectory") ? folder : file] };
+          };
+        }, { root: project, file: join(project, "attached-file.txt"), folder: join(project, "attached-folder") });
+        const attach = page.getByLabel("Attach project files or folders");
+        await attach.click();
+        await page.getByRole("button", { name: "Attach files", exact: true }).click();
+        await attach.click();
+        await page.getByRole("button", { name: "Attach folders", exact: true }).click();
+        await expect(page.getByRole("list", { name: "Project references", exact: true }).getByRole("listitem")).toHaveCount(2);
+        assert.equal(count.allow, 0);
+      }
       await composer.fill(titles[action]);
       const approval = app.waitForEvent("window", { timeout: taskWait }).catch(async (error) => {
         assert.ifError(fixtureError);
@@ -377,6 +406,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     }
     const stopped = await task();
     assert.ok(stopped?.id && stopped.nativeSession && stopped.changes.length === 1);
+    assert.deepEqual(stopped.references, references);
     await app.close();
     app = await launchNativeFixture(descriptor);
     const restored = await app.firstWindow();
@@ -384,6 +414,8 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     await restored.getByRole("button", { name: "Open local folder" }).click();
     await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: titles.allow, exact: true }).click();
     await expect(restored.locator(".code-task-list-item").filter({ hasText: rowTitle })).toContainText(model);
+    const savedReferences = restored.getByRole("list", { name: "Attached project references" });
+    await expect(savedReferences.getByRole("listitem")).toHaveCount(2);
     phase = "resume";
     await restored.getByRole("button", { name: "Resume task", exact: true }).click();
     await expect.poll(async () => {
@@ -399,6 +431,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.equal(resumed?.nativeSession?.threadId, stopped.nativeSession.threadId);
     assert.notEqual(resumed?.nativeSession?.turnId, stopped.nativeSession.turnId);
     assert.deepEqual(resumed?.changes, stopped.changes);
+    assert.deepEqual(resumed?.references, references);
     assert.equal(gateway.completions.length, 0);
     if (antigravity) {
       const restoredMode = restored.getByLabel("Code mode");

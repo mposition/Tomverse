@@ -359,7 +359,7 @@ function Desktop() {
   const followUpTarget = !pausedByQuota && nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" : pausedByQuota && task.canResumeAfterQuota) &&
     !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
-  const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length &&
+  const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff &&
     (codeMode !== "agent" || (snapshot?.nativeFixtureEdits && saveNativeHistory))
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
   const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy || pausedByQuota ? canFollowUp && prompt.trim() : canStartCode);
@@ -719,7 +719,7 @@ function Desktop() {
               </li>)}
             </ul>}
             <div className="composer-actions">
-              {snapshot?.draftNamespace && !cliFixtureModel && <details className="model-menu code-attach-menu">
+              {snapshot?.draftNamespace && <details className="model-menu code-attach-menu">
                 <summary className="icon" aria-label={copy.attachReferences}><Plus size={18} /></summary>
                 <div className="model-popover">
                   <button className="soft" type="button" disabled={busy || pausedByQuota || codeReferences.length >= MAX_CODE_REFERENCES}

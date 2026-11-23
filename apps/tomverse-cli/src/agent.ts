@@ -10,7 +10,7 @@ import { createTools, planCommandCall, planPatchCall, READ_TOOLS, type ToolConte
 import type { RememberedRule } from "./approvals.js";
 import type { CommandLaunch, CommandPlan } from "./commands.js";
 import type { PlannedEdit } from "./patch.js";
-import type { Workspace } from "./workspace.js";
+import { withWorkspaceReferences, type Workspace } from "./workspace.js";
 
 /**
  * The coding loop. The model plans, picks tools and summarises; this file
@@ -407,9 +407,7 @@ export class Runner {
         this.assertEffort(effort);
         const { journal } = this;
         const references = context?.references ?? [];
-        const message = references.length
-            ? `${prompt}\n\nUser-selected project references (workspace-relative path identifiers):\n${JSON.stringify(references)}\nUse normal workspace tools to inspect relevant references.`
-            : prompt;
+        const message = withWorkspaceReferences(prompt, references);
         journal.state.messages.push({ role: "user", content: message });
         journal.state.tasks.push({
             prompt: context?.visiblePrompt ?? prompt,

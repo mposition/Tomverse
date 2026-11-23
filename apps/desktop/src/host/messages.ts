@@ -11,6 +11,7 @@ export type RecordedSession = { requestId: string; storage: string | null; sessi
 type RecordedItem = RecordedSession & { recordId: string };
 type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string;
   mode: "ask" | "plan" | "agent"; protectedRoot: string; connectionKey: string;
+  references?: WorkspaceReference[];
   history?: { id: string; directory: string; previous?: Task };
   afterQuota?: { requestId: string; connection: Connection } };
 export type WorkerCommand =
