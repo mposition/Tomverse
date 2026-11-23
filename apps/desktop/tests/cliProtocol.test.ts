@@ -1,11 +1,41 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import type { CliProtocolProvider } from "../src/code-execution";
-import { inspectCliProcess, inspectIsolatedCodexAccount, verifyCodexLoopbackDestination, type Frame } from "../src/host/cli-protocol";
+import { inspectCliProcess, inspectIsolatedCodexAccount, readCliFrames, verifyCodexLoopbackDestination, type Frame } from "../src/host/cli-protocol";
 
 const profile = resolve("test-cli-profile");
+
+test("CLI frames preserve a multibyte reply split across stdout chunks", async () => {
+  const reply = { id: 1, result: { text: "계획 확인" } };
+  const bytes = Buffer.from(JSON.stringify(reply) + "\r\n");
+  const partialCharacter = bytes.indexOf(Buffer.from("계")) + 1;
+  const frames = readCliFrames(Readable.from([
+    bytes.subarray(0, partialCharacter), bytes.subarray(partialCharacter, bytes.length - 1),
+    Buffer.concat([bytes.subarray(bytes.length - 1), Buffer.from('{"id":2}\n')]),
+  ]));
+  const observed: Frame[] = [];
+  for await (const frame of frames) observed.push(frame);
+  assert.deepEqual(observed, [reply, { id: 2 }]);
+});
+
+test("CLI frames reject truncated, invalid and over-budget streams after valid replies", async () => {
+  const response = '{"id":1}\n';
+  const truncated = readCliFrames(Readable.from([Buffer.from(response + '{"id":2')]));
+  assert.deepEqual((await truncated.next()).value, { id: 1 });
+  await assert.rejects(truncated.next(), /incomplete message/);
+
+  const malformed = readCliFrames(Readable.from([Buffer.from(response + "{invalid}\n")]));
+  assert.deepEqual((await malformed.next()).value, { id: 1 });
+  await assert.rejects(malformed.next(), SyntaxError);
+
+  const tooLarge = readCliFrames(Readable.from([Buffer.from(response), Buffer.from('{"text":"가"}\n')]),
+    Buffer.byteLength(response) + '{"text":"가"}\n'.length);
+  assert.deepEqual((await tooLarge.next()).value, { id: 1 });
+  await assert.rejects(tooLarge.next(), /output limit/);
+});
 
 test("An isolated Codex account check requires an empty profile and asks for no token refresh", async () => {
   const check = (account: unknown, codexHome = profile) => {

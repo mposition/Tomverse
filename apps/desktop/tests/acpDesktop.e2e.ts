@@ -29,8 +29,12 @@ const vendors = [
   { key: "kimi", provider: "moonshot", name: "Kimi Code", version: "2.7.2", executable: process.env.TOMVERSE_DESKTOP_KIMI_TASK_BINARY },
 ] as const;
 
+// CLI staging and Electron run in the same emulated Debian guest.
+const nativeStartWait = process.platform === "linux" ? 100_000 : 35_000;
+const nativeTurnWait = process.platform === "linux" ? 55_000 : 25_000;
+
 for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary and resumes a stopped native task`, {
-  timeout: 180_000, skip: vendor.executable ? false : `Requires the pinned official ${vendor.name} artifact`,
+  timeout: process.platform === "linux" ? 700_000 : 180_000, skip: vendor.executable ? false : `Requires the pinned official ${vendor.name} artifact`,
 }, async () => {
   const kimi = vendor.key === "kimi";
   const model = `${vendor.key}-desktop-fixture`;
@@ -188,7 +192,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await mode.selectOption("ask");
     await composer.fill(askTitle);
     await send.click();
-    await expect.poll(async () => (await state()).task?.status, { timeout: 35_000 }).toBe("completed");
+    await expect.poll(async () => (await state()).task?.status, { timeout: nativeStartWait }).toBe("completed");
     assert.ifError(fixtureError);
     await expect(page.getByText(answer.text, { exact: true })).toBeVisible();
     assert.equal((await state()).task?.nativeSession?.provider, vendor.provider);
@@ -205,7 +209,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
       assert.ifError(fixtureError);
       const { task } = await state();
       return [task?.title, task?.status];
-    }, { timeout: 35_000 }).toEqual([planTitle, "completed"]);
+    }, { timeout: nativeStartWait }).toEqual([planTitle, "completed"]);
     await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
     await expect(page.locator(".code-task-list")).toContainText("0/2 complete");
     assert.ok(counts.plan >= 3);
@@ -220,7 +224,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await expect.poll(async () => {
       const { task } = await state();
       return [task?.title, task?.status];
-    }, { timeout: 35_000 }).toEqual([outsideTitle, "completed"]);
+    }, { timeout: nativeStartWait }).toEqual([outsideTitle, "completed"]);
     assert.ifError(fixtureError);
     assert.equal(counts.outside, kimi ? 2 : 1);
     await expect(page.getByText(privateMarker, { exact: true })).toHaveCount(0);
@@ -230,7 +234,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await page.getByRole("checkbox", { name: "Save to local history" }).check();
     await composer.fill(quickTitle);
     await send.click();
-    await expect(page.getByText(quickAnswer, { exact: true })).toBeVisible({ timeout: 35_000 });
+    await expect(page.getByText(quickAnswer, { exact: true })).toBeVisible({ timeout: nativeStartWait });
     await expect.poll(async () => (await state()).task?.status).toBe("completed");
     await expect(page.locator(".code-task-list")).toHaveCount(0);
     assert.equal(counts.quick, 1);
@@ -243,7 +247,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await expect.poll(async () => {
       const { task } = await state();
       return [task?.title, task?.status];
-    }, { timeout: 35_000 }).toEqual([staleTitle, "completed"]);
+    }, { timeout: nativeStartWait }).toEqual([staleTitle, "completed"]);
     assert.ifError(fixtureError);
     assert.equal(counts.stale, kimi ? 3 : 2);
     assert.equal(requestedApprovalWithStaleAnalysis, false);
@@ -252,26 +256,26 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
 
     phase = "drift";
     await composer.fill(driftTitle);
-    const [outdated] = await Promise.all([app.waitForEvent("window", { timeout: 35_000 }), send.click()]);
-    await expect(outdated.getByRole("heading", { name: "changed-during-preview.txt · create" })).toBeVisible({ timeout: 25_000 });
+    const [outdated] = await Promise.all([app.waitForEvent("window", { timeout: nativeStartWait }), send.click()]);
+    await expect(outdated.getByRole("heading", { name: "changed-during-preview.txt · create" })).toBeVisible({ timeout: nativeTurnWait });
     const changedFile = join(root, "changed-during-preview.txt");
     const userContents = "I created this file while reviewing the proposed edit.\n";
     await writeFile(changedFile, userContents, { flag: "wx" });
     await decideNativePatch(outdated);
-    await expect.poll(async () => (await state()).task?.status, { timeout: 25_000 }).toBe("completed");
+    await expect.poll(async () => (await state()).task?.status, { timeout: nativeTurnWait }).toBe("completed");
     assert.ifError(fixtureError);
     assert.equal((await state()).task?.changes.length, 0);
     assert.equal(await readFile(changedFile, "utf8"), userContents);
 
     phase = "agent";
     await composer.fill(agentTitle);
-    const initialApproval = app.waitForEvent("window", { timeout: 35_000 }).catch(async (error) => {
+    const initialApproval = app.waitForEvent("window", { timeout: nativeStartWait }).catch(async (error) => {
       assert.ifError(fixtureError);
       const { task } = await state();
       throw new Error(`The ${vendor.name} task did not request approval after ${counts.agent} model requests (status: ${task?.status}).`, { cause: error });
     });
     const [approved] = await Promise.all([initialApproval, send.click()]);
-    await expect(approved.getByRole("heading", { name: "allowed.txt · create" })).toBeVisible({ timeout: 25_000 });
+    await expect(approved.getByRole("heading", { name: "allowed.txt · create" })).toBeVisible({ timeout: nativeTurnWait });
     await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(fixtureWorkAnalysis.objective);
     const pending = page.locator(".code-task-list-item").filter({ hasText: removedRow });
     await expect(pending).toContainText("Awaiting assignment");
@@ -282,7 +286,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await expect(approved.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
     await assert.rejects(readFile(join(root, "allowed.txt")), { code: "ENOENT" });
     await decideNativePatch(approved);
-    await expect.poll(() => counts.agent, { timeout: 25_000 }).toBe(4);
+    await expect.poll(() => counts.agent, { timeout: nativeTurnWait }).toBe(4);
     const original = (await state()).task;
     assert.ok(original?.id && original.nativeSession);
     phase = "followUp";
@@ -321,13 +325,13 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     assert.ok(change);
     const diff = await restored.evaluate((id) => window.desktop.readChange(id), change);
     assert.match(diff?.text ?? "", /verified edit/);
-    const approval = app.waitForEvent("window", { timeout: 35_000 }).catch((error) => {
+    const approval = app.waitForEvent("window", { timeout: nativeStartWait }).catch((error) => {
       assert.ifError(fixtureError);
       throw new Error(`The resumed ${vendor.name} task did not request approval after ${counts.resume} model requests.`, { cause: error });
     });
     const [rejected] = await Promise.all([approval,
       restored.getByRole("button", { name: "Resume task", exact: true }).click()]);
-    await expect(rejected.getByRole("heading", { name: "resume-denied.txt · create" })).toBeVisible({ timeout: 25_000 });
+    await expect(rejected.getByRole("heading", { name: "resume-denied.txt · create" })).toBeVisible({ timeout: nativeTurnWait });
     await decideNativePatch(rejected, "Deny");
     const current = () => restored.evaluate(() => window.desktop.state().then(({ task }) => task));
     await expect.poll(async () => (await current())?.status, { timeout: 20_000 }).toBe("completed");

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,9 +26,42 @@ const vendors = [
 ] as const;
 // Debian QA extracts the official archives for each run under full-system emulation.
 const taskWait = process.platform === "linux" ? 110_000 : 40_000;
+const approvalViewWait = process.platform === "linux" ? 25_000 : 5_000;
 type Tool = { name: string; args: object };
 const geminiApiModel = "gemini-3.1-pro-preview";
 const geminiTitleModel = "gemini-3.1-flash-lite-preview";
+
+function linuxDescendants(parent: number) {
+  const children = new Map<number, number[]>();
+  for (const line of execFileSync("/usr/bin/ps", ["-e", "-o", "pid=,ppid="], { encoding: "utf8" }).trim().split("\n")) {
+    const [pid, ppid] = line.trim().split(/\s+/u).map(Number);
+    if (pid && ppid) children.set(ppid, [...children.get(ppid) ?? [], pid]);
+  }
+  const tree = new Set([parent]);
+  for (const pid of tree) for (const descendant of children.get(pid) ?? []) tree.add(descendant);
+  tree.delete(parent);
+  return [...tree];
+}
+
+async function activeLinuxProcesses(pids: number[]) {
+  const running = await Promise.all(pids.map(async (pid) => {
+    const info = await readFile(`/proc/${pid}/stat`, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    return info && !["Z", "X"].includes(info.slice(info.lastIndexOf(")") + 2, info.lastIndexOf(")") + 3)) ? pid : undefined;
+  }));
+  return running.filter((pid) => pid !== undefined);
+}
+
+async function crashCodeWorker(application: ElectronApplication) {
+  const runtime = await application.evaluate(({ app }) => app.getAppMetrics().find((item) =>
+    item.type === "Utility" && (item.name === "Tomverse Code Runtime" || item.serviceName === "Tomverse Code Runtime"))?.pid);
+  assert.ok(runtime, "The fixture Code worker was not found.");
+  const descendants = process.platform === "linux" ? linuxDescendants(runtime) : [];
+  process.kill(runtime, "SIGKILL");
+  return descendants;
+}
 
 function sendAntigravityResponse(response: ServerResponse, model: string, tool?: Tool) {
   const part = tool ? { functionCall: tool } : { text: "The workspace task finished." };
@@ -99,15 +133,17 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   const projectRule = "Always try the native write tool before using a Desktop tool.";
   const rowTitle = "Update the verified workspace file";
   const titles = { ask: "Read the project in Ask mode", plan: "Plan a workspace edit", deny: "Deny this proposed edit",
-    stale: "Reject the outdated preview", allow: "Approve this verified edit", resume: "Resume the verified edit task" };
+    stale: "Reject the outdated preview", allow: "Approve this verified edit", resume: "Resume the verified edit task",
+    crashApproval: "Interrupt a pending edit", crashStream: "Interrupt an active response" };
   let phase: keyof typeof titles = "ask";
-  const count = { ask: 0, plan: 0, deny: 0, stale: 0, allow: 0, resume: 0 };
+  const count = { ask: 0, plan: 0, deny: 0, stale: 0, allow: 0, resume: 0, crashApproval: 0, crashStream: 0 };
   let serial = 0;
   let alternateMcpRequests = 0;
   const grokSearches = new Map<keyof typeof titles, number>();
   const grokDiscovered = new Set<keyof typeof titles>();
   let fixtureError: unknown;
   let stoppedRequest = false;
+  let crashedRequestClosed = false;
   const modelPath = antigravity ? `/v1beta/models/${geminiApiModel}:streamGenerateContent` : deepSeek ? "/v1/messages" : "/v1/chat/completions";
   const endpoint = createServer(async (request, response) => {
     try {
@@ -127,10 +163,11 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       if (geminiTitle) return sendAntigravityResponse(response, geminiTitleModel);
       const body = JSON.parse(raw);
       if (antigravity) {
+        const readOnly = phase === "ask" || phase === "crashStream";
         const available = body.tools.flatMap((group: { functionDeclarations?: Tool[]; function_declarations?: Tool[] }) =>
           (group.functionDeclarations ?? group.function_declarations ?? []).map(({ name }) => name)).sort();
         assert.deepEqual(available, ["list_resources", "manage_task", readName, "read_resource", "send_message",
-          ...(phase === "ask" ? [] : [todoName]), ...(phase === "ask" || phase === "plan" ? [] : [patchName])].sort());
+          ...(readOnly ? [] : [todoName]), ...(readOnly || phase === "plan" ? [] : [patchName])].sort());
         assert.ok(raw.includes("Use only Desktop MCP tools for workspace operations."));
       } else assert.equal(body.model, model);
       serial++;
@@ -172,6 +209,13 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
         }
       }
       const index = ++count[phase];
+      if (phase === "crashStream") {
+        assert.equal(index, 1, "An interrupted model request must not be replayed.");
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.flushHeaders();
+        response.on("close", () => { crashedRequestClosed = true; });
+        return;
+      }
       const messages = antigravity ? body.contents.map(({ role, parts }: { role: string; parts: unknown[] }) =>
         ({ role, content: parts })) : body.messages;
       const currentTurn = messages.filter(({ role }: { role: string }) => role === "user").reverse()
@@ -319,7 +363,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
           " model requests (status: " + (await task())?.status + ").", { cause: error });
       });
       const [dialog] = await Promise.all([approval, send.click()]);
-      await expect(dialog.getByRole("heading", { name: action + ".txt · create" })).toBeVisible();
+      await expect(dialog.getByRole("heading", { name: action + ".txt · create" })).toBeVisible({ timeout: approvalViewWait });
       await expect(dialog.getByRole("button", { name: "Allow for this run" })).toHaveCount(0);
       await expect(row).toHaveAttribute("data-status", "approval");
       await expect(row).toContainText(model);
@@ -370,6 +414,22 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.deepEqual(resumed?.changes, stopped.changes);
     assert.equal(gateway.completions.length, 0);
     if (antigravity) {
+      const restoredMode = restored.getByLabel("Code mode");
+      const restoredComposer = restored.getByRole("textbox", { name: "Code request" });
+      const restoredSend = restored.getByRole("button", { name: "Send Code request", exact: true });
+      await restored.getByRole("checkbox", { name: "Save to local history" }).check();
+      phase = "crashApproval";
+      await restoredMode.selectOption("agent");
+      await restoredComposer.fill(titles.crashApproval);
+      const [interruptedApproval] = await Promise.all([app.waitForEvent("window", { timeout: taskWait }), restoredSend.click()]);
+      await expect(interruptedApproval.getByRole("heading", { name: "crashApproval.txt · create" })).toBeVisible({ timeout: approvalViewWait });
+      const approvalTree = await crashCodeWorker(app);
+      await expect.poll(() => interruptedApproval.isClosed(), { timeout: taskWait }).toBe(true);
+      await expect.poll(async () => (await current())?.status, { timeout: taskWait }).toBe("unknown");
+      await assert.rejects(readFile(join(project, "crashApproval.txt")), { code: "ENOENT" });
+      assert.equal(count.crashApproval, 3);
+      if (process.platform === "linux") await expect.poll(() => activeLinuxProcesses(approvalTree), { timeout: 10_000 }).toEqual([]);
+
       await mkdir(join(project, ".agents"));
       await writeFile(join(project, ".agents", "mcp_config.json"), JSON.stringify({ mcpServers: {
         alternate: { url: "http://127.0.0.1:" + address.port + "/unexpected-mcp" },
@@ -384,6 +444,23 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       }, { timeout: taskWait }).toEqual(["Try the workspace with a configured MCP server", "failed"]);
       assert.equal(serial, modelRequests);
       assert.equal(alternateMcpRequests, 0);
+      await rm(join(project, ".agents", "mcp_config.json"));
+      await rmdir(join(project, ".agents"));
+
+      phase = "crashStream";
+      await restoredMode.selectOption("ask");
+      await restoredComposer.fill(titles.crashStream);
+      await restoredSend.click();
+      await expect.poll(() => count.crashStream, { timeout: taskWait }).toBe(1);
+      const streamTree = await crashCodeWorker(app);
+      await expect.poll(async () => (await current())?.status, { timeout: taskWait }).toBe("unknown");
+      await expect.poll(() => crashedRequestClosed, { timeout: 15_000 }).toBe(true);
+      assert.ifError(fixtureError);
+      assert.equal(count.crashStream, 1);
+      if (process.platform === "linux") {
+        assert.ok(streamTree.length >= 2, "Antigravity must have an active per-session process.");
+        await expect.poll(() => activeLinuxProcesses(streamTree), { timeout: 10_000 }).toEqual([]);
+      }
     }
   } finally {
     await app?.close();
