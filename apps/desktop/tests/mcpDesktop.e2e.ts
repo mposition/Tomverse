@@ -14,6 +14,7 @@ const vendors = [
   { key: "vibe", provider: "mistral", name: "Vibe", version: "3.1.4", archive: process.env.TOMVERSE_DESKTOP_VIBE_TASK_ARCHIVE },
   { key: "deepseek", provider: "deepseek", name: "DeepSeek Harness", version: "0.2.2-rc.2",
     archive: process.env.TOMVERSE_DESKTOP_DEEPSEEK_TASK_ARCHIVE },
+  { key: "zcode", provider: "zhipu", name: "ZCode Agent", version: "0.17.1", archive: process.env.TOMVERSE_DESKTOP_ZCODE_TASK_DIR },
 ] as const;
 // Debian QA extracts the official archives for each run under full-system emulation.
 const taskWait = process.platform === "linux" ? 110_000 : 40_000;
@@ -49,14 +50,18 @@ function sendDeepSeekResponse(response: ServerResponse, model: string, index: nu
 }
 
 for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop approval and restores the verified task`, {
-  timeout: 5 * taskWait + 20_000, skip: vendor.archive ? false : `Requires the pinned ${vendor.name} release archive`,
+  timeout: 5 * taskWait + 20_000, skip: vendor.archive ? false : `Requires the pinned ${vendor.name} release`,
 }, async () => {
   const deepSeek = vendor.key === "deepseek";
-  const model = vendor.key + "-desktop-fixture";
-  const invoke = (name: string, args: object) => deepSeek ? { name, args } : { name: "run_typescript", args: {
+  const zcode = vendor.key === "zcode";
+  const model = zcode ? "gpt-4o" : vendor.key + "-desktop-fixture";
+  const invoke = (name: string, args: object) => deepSeek || zcode ? { name, args } : { name: "run_typescript", args: {
     code: "async function main() { return await tools." + name + "(" + JSON.stringify(args) + "); }",
   } };
-  const read = (path: string) => invoke(deepSeek ? deepSeekReadFunction : vibeReadFunction, { path });
+  const readName = deepSeek || zcode ? deepSeekReadFunction : vibeReadFunction;
+  const patchName = deepSeek || zcode ? deepSeekPatchFunction : vibePatchFunction;
+  const todoName = deepSeek ? "todo_write" : zcode ? "TodoWrite" : "todo";
+  const read = (path: string) => invoke(readName, { path });
   const sendModelResponse = (response: ServerResponse, serial: number, tool?: Tool) =>
     (deepSeek ? sendDeepSeekResponse : sendVibeResponse)(response, model, serial, tool);
   const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-mcp-desktop-")));
@@ -83,9 +88,9 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       assert.ok(!raw.includes(privateMarker));
       const body = JSON.parse(raw);
       assert.equal(body.model, model);
-      if (deepSeek) {
-        assert.deepEqual(body.tools.map(({ name }: { name: string }) => name).sort(),
-          [deepSeekReadFunction, "todo_write", ...(phase === "ask" ? [] : [deepSeekPatchFunction])].sort());
+      if (deepSeek || zcode) {
+        assert.deepEqual(body.tools.map((tool: { name?: string; function?: { name: string } }) => tool.name ?? tool.function?.name).sort(),
+          [readName, todoName, ...(phase === "ask" ? [] : [patchName])].sort());
         assert.ok(raw.includes(projectRule), "Project instructions must reach the model.");
       }
       const lastResult = deepSeek ? JSON.stringify(body.messages.flatMap(({ content }: { content: unknown }) =>
@@ -99,15 +104,15 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
           return /"turnId":"([a-f\d-]+)"/.exec(text)?.[1];
         }).find(Boolean);
       const todoItem = (id: string, content: string, status: string) =>
-        deepSeek ? { content, status } : { id, content, status, priority: "medium" };
-      const todo = (status: "in_progress" | "completed") => ({ name: deepSeek ? "todo_write" : "todo", args: {
-        ...(deepSeek ? {} : { action: "write" }),
+        deepSeek ? { content, status } : zcode ? { content, status, priority: "medium" } : { id, content, status, priority: "medium" };
+      const todo = (status: "in_progress" | "completed") => ({ name: todoName, args: {
+        ...(deepSeek || zcode ? {} : { action: "write" }),
         todos: [todoItem("verified-work", JSON.stringify({ title: rowTitle, turnId: currentTurn, analysis: fixtureWorkAnalysis }), status),
           todoItem("next", "Review the next change", "pending")],
       } });
       if (phase === "ask") {
-        if (index === 1) return sendModelResponse(response, serial, { name: deepSeek ? "write" : "write_file",
-          args: { path: join(project, "ask-denied.txt"), content: edited } });
+        if (index === 1) return sendModelResponse(response, serial, { name: zcode ? "Write" : deepSeek ? "write" : "write_file",
+          args: { [zcode ? "file_path" : "path"]: join(project, "ask-denied.txt"), content: edited } });
         if (index === 2) return sendModelResponse(response, serial, read("../private.txt"));
         if (index === 3) {
           assert.match(lastResult, /Desktop workspace file is unavailable/);
@@ -130,7 +135,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
         assert.match(lastResult, new RegExp(marker));
         return sendModelResponse(response, serial, todo("in_progress"));
       }
-      if (index === 3) return sendModelResponse(response, serial, invoke(deepSeek ? deepSeekPatchFunction : vibePatchFunction, {
+      if (index === 3) return sendModelResponse(response, serial, invoke(patchName, {
         edits: [{ path: phase + ".txt", action: "create", content: edited }],
       }));
       if (index === 4) {
@@ -155,7 +160,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     await Promise.all([mkdir(project), mkdir(profile), gateway.start()]);
     await Promise.all([writeFile(join(profile, "language.txt"), "en"), writeFile(join(project, "sample.txt"), marker),
       writeFile(join(temp, "private.txt"), privateMarker)]);
-    if (deepSeek) await writeFile(join(project, "AGENTS.md"), projectRule);
+    if (deepSeek || zcode) await writeFile(join(project, "AGENTS.md"), projectRule);
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening");
     const address = endpoint.address();
@@ -237,7 +242,11 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     await restored.getByRole("button", { name: "Resume task", exact: true }).click();
     await expect.poll(async () => {
       assert.ifError(fixtureError);
-      return (await current())?.status;
+      const status = (await current())?.status;
+      if (status === "failed" || status === "unknown") {
+        throw new Error(vendor.name + " resume reached " + status + " after " + count.resume + " model requests.");
+      }
+      return status;
     }, { timeout: taskWait }).toBe("completed");
     const resumed = await current();
     assert.equal(resumed?.id, stopped.id);

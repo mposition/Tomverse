@@ -11,7 +11,7 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
-import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
+import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
   type NativeFixtureProvider,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
 import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
@@ -104,7 +104,8 @@ const fixtureSchema = z.object({
   kimi: cliFixtureInput.optional(),
   vibe: cliFixtureInput.optional(),
   deepseek: cliFixtureInput.optional(),
-}).strict().refine(({ codex, claude, qwen, kimi, vibe, deepseek }) => [codex, claude, qwen, kimi, vibe, deepseek].filter(Boolean).length <= 1);
+  zcode: cliFixtureInput.optional(),
+}).strict().refine(({ codex, claude, qwen, kimi, vibe, deepseek, zcode }) => [codex, claude, qwen, kimi, vibe, deepseek, zcode].filter(Boolean).length <= 1);
 
 protocol.registerSchemesAsPrivileged([{ scheme: "tomverse", privileges: { standard: true, secure: true } }]);
 if (!app.isPackaged) app.setName(desktopName);
@@ -117,9 +118,10 @@ const qwenRunFixture = fixture?.qwen;
 const kimiRunFixture = fixture?.kimi;
 const vibeRunFixture = fixture?.vibe;
 const deepSeekRunFixture = fixture?.deepseek;
+const zCodeRunFixture = fixture?.zcode;
 const quotaRunFixture = codexRunFixture ?? claudeRunFixture;
-const cliRunFixture = quotaRunFixture ?? qwenRunFixture ?? kimiRunFixture ?? vibeRunFixture ?? deepSeekRunFixture;
-const nativeFixtureExecution = deepSeekRunFixture ? deepSeekFixtureExecution : vibeRunFixture ? vibeFixtureExecution : kimiRunFixture ? kimiFixtureExecution : qwenRunFixture ? qwenFixtureExecution :
+const cliRunFixture = quotaRunFixture ?? qwenRunFixture ?? kimiRunFixture ?? vibeRunFixture ?? deepSeekRunFixture ?? zCodeRunFixture;
+const nativeFixtureExecution = zCodeRunFixture ? zCodeFixtureExecution : deepSeekRunFixture ? deepSeekFixtureExecution : vibeRunFixture ? vibeFixtureExecution : kimiRunFixture ? kimiFixtureExecution : qwenRunFixture ? qwenFixtureExecution :
   claudeRunFixture ? claudeFixtureExecution : codexFixtureExecution;
 
 function readFixture() {
@@ -211,6 +213,7 @@ const state: Snapshot = {
   qwenFixtureModel: qwenRunFixture?.model,
   vibeFixtureModel: vibeRunFixture?.model,
   deepSeekFixtureModel: deepSeekRunFixture?.model,
+  zCodeFixtureModel: zCodeRunFixture?.model,
   kimiFixtureModel: kimiRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
   capabilities: null,
@@ -713,8 +716,8 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   const command = { runId: randomUUID(), project, fixture: cliFixture, prompt, history,
     protectedRoot: app.getPath("userData"), connectionKey: fixture?.key ?? "" };
   const provider = nativeFixtureExecution.provider;
-  if (provider === "qwen" || provider === "moonshot" || provider === "mistral" || provider === "deepseek") {
-    startCliFixtureTask(task, { ...command, mode, type: "start-acp-fixture", provider, clientVersion: app.getVersion() });
+  if (provider === "qwen" || provider === "moonshot" || provider === "mistral" || provider === "deepseek" || provider === "zhipu") {
+    startCliFixtureTask(task, { ...command, mode, type: "start-structured-cli-fixture", provider, clientVersion: app.getVersion() });
   } else if (nativeFixtureExecution.provider === "anthropic") {
     startCliFixtureTask(task, { ...command, mode, type: "start-claude-fixture" });
   } else {
@@ -722,7 +725,7 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   }
 }
 
-function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type: "start-codex-fixture" | "start-claude-fixture" | "start-acp-fixture" }>) {
+function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type: "start-codex-fixture" | "start-claude-fixture" | "start-structured-cli-fixture" }>) {
   discardTransientTask(state.task);
   state.task = task;
   runId = command.runId;
@@ -734,7 +737,7 @@ function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type:
     runId = null;
     state.busy = false;
     pendingNativeHistory = undefined;
-    if (command.type !== "start-acp-fixture" && command.afterQuota && pendingFollowUp?.requestId === command.afterQuota.requestId) {
+    if (command.type !== "start-structured-cli-fixture" && command.afterQuota && pendingFollowUp?.requestId === command.afterQuota.requestId) {
       pendingFollowUp.resolve(false);
       pendingFollowUp = null;
       activeCliContinuation = undefined;

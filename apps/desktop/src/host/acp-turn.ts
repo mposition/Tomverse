@@ -4,9 +4,9 @@ import { normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
-import { taskAnalysisSchema, type TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
+import type { TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { patchSchema, readFileTool } from "../../../tomverse-cli/src/tools.js";
-import { canonicalDigest, sha256 } from "../../../tomverse-cli/src/session.js";
+import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
 import { kimiNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
 import { initializeAcp, readCliFrames, type Frame } from "./cli-protocol";
@@ -17,20 +17,12 @@ import { acpEdits, acpRpcId, kimiWriteInput } from "./acp-edits";
 import { deepSeekPatchFunction, deepSeekReadFunction, nativeReadInput, nativeReadName, startNativeMcpServer,
   vibePatchFunction, vibeReadFunction } from "./native-mcp-server";
 
+import { completedNativeRow, maxNativePlanItems as maxPlanItems, nativeAnalysisInstruction, nativePlanPhase as phase,
+  reconcileNativeRows, type NativeAnalysis as ActiveAnalysis, type NativePlanItem as PlanItem, type NativeRow as Row } from "./native-task-rows";
+
 const shortId = z.string().regex(/^[\w.:-]{1,160}$/);
-const phase = z.enum(["pending", "in_progress", "completed"]);
-const maxPlanItems = 24;
 const plan = z.object({ entries: z.array(z.object({ content: z.string().trim().min(1).max(1600), status: phase,
   _meta: z.object({ qwenTodo: z.object({ id: z.string().regex(/^[\w.:-]{1,155}$/) }) }).optional() })).max(maxPlanItems) });
-const analyzedEntry = z.object({ title: z.string().trim().min(1).max(160), turnId: z.uuid(), analysis: taskAnalysisSchema }).strict();
-function readAnalyzedEntry(content: string) {
-  if (content.startsWith("{")) {
-    try {
-      const parsed = analyzedEntry.safeParse(JSON.parse(content));
-      if (parsed.success) return parsed.data;
-    } catch { /* Plain task titles do not carry analysis. */ }
-  }
-}
 const callUpdate = z.object({ toolCallId: shortId, status: z.enum(["pending", "in_progress", "completed", "failed"]).optional(),
   rawInput: z.object({ file_path: z.string().min(1).max(4096) }).optional().catch(undefined),
   _meta: z.object({ toolName: z.enum(["read_file", "write_file"]).optional() }).optional().catch(undefined) });
@@ -60,7 +52,6 @@ const deepSeekEffect = callUpdate.pick({ toolCallId: true, status: true }).exten
 const deepSeekTodoInput = z.object({ todos: z.array(z.object({
   content: z.string().trim().min(1).max(1600), status: phase,
 })).max(maxPlanItems) });
-type PlanItem = { id?: string; content: string; status: z.infer<typeof phase> };
 const kimiArgsChunk = z.object({ content: z.tuple([z.object({ type: z.literal("content"),
   content: z.object({ type: z.literal("text"), text: z.string().max(256 * 1024) }) })]) });
 const kimiStart = z.object({ title: z.enum(["Read", "Write"]), kind: z.enum(["read", "edit"]) });
@@ -68,18 +59,10 @@ const kimiPath = z.object({ path: z.string().max(4096) });
 const readInput = z.object({ path: z.string().min(1).max(4096), line: z.int().min(1).max(10_000_000).nullish(),
   limit: z.int().min(1).max(10_000).nullish() });
 const stop = z.object({ stopReason: z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]) });
-type Row = CodeTaskPlan["items"][number];
 type Evidence = Row["evidence"][number];
-type ActiveAnalysis = { rowId: string; content: string; summary: TaskAnalysis };
 type Call = { tool: "read_file" | "apply_patch"; evidence: Evidence; path?: string; read: boolean;
   proposed?: z.infer<typeof kimiWriteInput>; confirmed?: boolean; analysis?: ActiveAnalysis;
   mcp?: { input: unknown; digest: string; result?: boolean } };
-function completedRow(row: Row) {
-  const current = row.evidence.slice(row.evidenceStart ?? 0);
-  return !row.cancelled && row.nativeStatus === "completed" && current.length > 0 &&
-    current.every(({ state }) => state === "succeeded") &&
-    !row.evidence.some(({ state }) => state === "running" || state === "unconfirmed");
-}
 export type AcpTurn = { session: CodeNativeAssignment; plan?: CodeTaskPlan; answer?: string;
   messages: Array<{ role: "user" | "assistant"; text: string }>; pendingFollowUp?: string;
   status?: "stopped" | "completed" | "failed" };
@@ -152,7 +135,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     messages: [...messages], pendingFollowUp: followUp?.text,
     plan: rows.size ? { activeId: streaming ? activeRow()?.id ?? null : null, analysis,
       items: [...rows.values()].map((row) => {
-        const complete = completedRow(row);
+        const complete = completedNativeRow(row);
         return { ...row, complete, cancelled: row.cancelled || (cancelled && row.nativeStatus !== "completed"),
           completionUnverified: row.nativeStatus === "completed" && !complete,
           evidence: row.evidence.map((record) => !streaming && record.state === "running" ? { ...record, state: "unconfirmed" } : { ...record }) };
@@ -177,56 +160,17 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     publish(snapshot());
   };
   const updatePlan = (entries: PlanItem[]) => {
-    if (entries.filter(({ status }) => status === "in_progress").length > 1) {
+    const prefix = deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
+    const next = reconcileNativeRows(rows, entries, session, { prefix, titleKey: kimi || deepSeek });
+    if (!next) {
       rejectPlan();
       return;
     }
-    const updated = new Map<string, Row>();
-    let firstAnalysis: TaskAnalysis | undefined;
-    let currentAnalysis: ActiveAnalysis | undefined;
-    for (const { content, status, id: nativeId } of entries) {
-      const analyzed = readAnalyzedEntry(content);
-      const label = analyzed?.title ?? content;
-      const prefix = deepSeek ? "deepseek" : kimi ? "kimi" : vibe ? "vibe" : "qwen";
-      const rowKey = kimi || deepSeek ? sha256(label).slice(0, 32) : nativeId;
-      const id = `${prefix}-${rowKey ?? ""}`;
-      const title = safeLine(label).trim();
-      if (!title || !rowKey || updated.has(id)) {
-        rejectPlan();
-        return;
-      }
-      const previous = rows.get(id);
-      const freshAnalysis = analyzed?.turnId === session.turnId;
-      const currentAssignment = previous?.nativeAssignment?.turnId === session.turnId;
-      const reopeningSavedRow = status === "in_progress" && freshAnalysis && !currentAssignment;
-      if (previous?.nativeStatus === "completed" && !previous.cancelled && previous.title === title &&
-          status !== "completed" && !reopeningSavedRow) {
-        updated.set(id, previous);
-        continue;
-      }
-      if (freshAnalysis) {
-        firstAnalysis ??= analyzed.analysis;
-        if (status === "in_progress") currentAnalysis = { rowId: id, content, summary: analyzed.analysis };
-      }
-      const evidence = previous?.evidence ?? [];
-      const freshWork = previous && (previous.cancelled || previous.title !== title ||
-        (status === "in_progress" && (!currentAssignment || previous.nativeStatus === "completed")) ||
-        (status === "pending" && previous.nativeStatus === "in_progress"));
-      updated.set(id, { id, title, segmentId: session.threadId, nativeStatus: status, evidence,
-        nativeAssignment: status === "in_progress" ? session : !freshWork ? previous?.nativeAssignment : undefined,
-        evidenceStart: freshWork ? evidence.length : previous?.evidenceStart, complete: false, cancelled: false });
-    }
-    for (const [id, row] of rows) {
-      if (!updated.has(id)) updated.set(id, { ...row, cancelled: !completedRow(row) });
-    }
-    if (updated.size > maxPlanItems) {
-      rejectPlan();
-      return;
-    }
-    rows = updated;
+    let { currentAnalysis } = next;
+    rows = next.rows;
     planAccepted = true;
     if (activeRow()?.id !== currentAnalysis?.rowId) currentAnalysis = undefined;
-    analysis = currentAnalysis?.summary ?? firstAnalysis ?? analysis;
+    analysis = currentAnalysis?.summary ?? next.firstAnalysis ?? analysis;
     if (activeAnalysis?.rowId !== currentAnalysis?.rowId || activeAnalysis?.content !== currentAnalysis?.content) {
       activeAnalysis = currentAnalysis;
     }
@@ -547,7 +491,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
     const startPrompt = (text: string) => {
       signal.throwIfAborted();
       assertProjectRoot(input.project);
-      const analysisInstruction = `Inspect relevant project files read-only first. To publish the analysis, use the native task list tool with this JSON string in the first work item's title or content, replacing the examples with actual analysis: {"title":"Short task title","turnId":"${session.turnId}","analysis":{"objective":"Goal","verifiedFacts":[],"assumptions":[],"scope":"Scope","verification":"Verification","completion":"Done when"}}. Keep the JSON under 1500 characters.`;
+      const analysisInstruction = nativeAnalysisInstruction(session.turnId);
       const editInstruction = "A simple answer does not need a task list. Before proposing an edit, publish the analysis in the active work item as described and mark the row in_progress. Keep the row active until the file operation returns. Publish fresh analysis after resuming or receiving a new instruction. Every edit needs Desktop approval.";
       const instruction = input.mode === "agent" ? `${analysisInstruction} ${editInstruction}` :
         input.mode === "plan" ? `${analysisInstruction} Publish the ordered task list and stop before implementation.` : undefined;
@@ -593,7 +537,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           calls.clear();
           todoIds.clear();
           for (const [id, row] of rows) {
-            if (completedRow(row) || row.cancelled) continue;
+            if (completedNativeRow(row) || row.cancelled) continue;
             rows.set(id, { ...row, nativeStatus: "pending", evidenceStart: row.evidence.length, nativeAssignment: undefined });
           }
           session = { ...session, turnId: randomUUID() };

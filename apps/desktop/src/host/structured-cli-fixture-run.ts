@@ -14,6 +14,8 @@ import { nativePatchName } from "./native-patches";
 import { stageCliExecutable } from "./provider-cli-path";
 import { spawnNativeFixture } from "./spawn-native-fixture";
 import { nativeReadName } from "./native-mcp-server";
+import { zCodeLaunch } from "./zcode-fixture";
+import { observeZCodeTurn } from "./zcode-turn";
 
 const rejectTools = [
   "agent", "ask_user_question", "enter_plan_mode", "enter_worktree", "exit_plan_mode", "exit_worktree",
@@ -23,17 +25,23 @@ const rejectTools = [
 function assertDisposableProject(temp: string, project: string, configurationDirectory: string) {
   const child = relative(temp, project);
   if (!child || child.startsWith("..") || isAbsolute(child)) throw new Error("ACP requires a temporary fixture folder.");
+  const extraConfiguration = {
+    ".vibe": [".agents", "cordis.yml", "cordis.patch.yml"],
+    ".dsh": [".agents", "cordis.yml", "cordis.patch.yml"],
+    ".zcode": [".claude", ".agents", "zcode.json", ".zcode-plugin"],
+  } as Record<string, string[]>;
+  const configuration = [".qwen", ".kimi-code", ".mcp.json", ".env", configurationDirectory,
+    ...(extraConfiguration[configurationDirectory] ?? [])];
   for (let current = project; !same(current, temp); current = dirname(current)) {
-    const configuration = [".qwen", ".kimi-code", ".mcp.json", ".env", configurationDirectory,
-      ...([".vibe", ".dsh"].includes(configurationDirectory) ? [".agents", "cordis.yml", "cordis.patch.yml"] : [])];
     if (configuration.some((name) => existsSync(join(current, name)))) {
-      throw new Error("A local configuration would alter the ACP fixture.");
+      throw new Error("A local configuration would alter the CLI fixture.");
     }
   }
 }
 
-export async function runAcpFixture(fixtureInput: CliFixtureInput,
-  input: Omit<Parameters<typeof observeAcpTurn>[1], "origin" | "version" | "model"> & {
+export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
+  input: Omit<Parameters<typeof observeAcpTurn>[1], "origin" | "version" | "model" | "provider"> & {
+    provider: Parameters<typeof observeAcpTurn>[1]["provider"] | "zhipu";
     retainedProfile?: string; beforeStart?: (signal: AbortSignal) => Promise<void>;
   },
   publish: Parameters<typeof observeAcpTurn>[2],
@@ -44,7 +52,8 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
   const kimi = input.provider === "moonshot";
   const vibe = input.provider === "mistral";
   const deepSeek = input.provider === "deepseek";
-  const configurationDirectory = deepSeek ? ".dsh" : vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen";
+  const zcode = input.provider === "zhipu";
+  const configurationDirectory = zcode ? ".zcode" : deepSeek ? ".dsh" : vibe ? ".vibe" : kimi ? ".kimi-code" : ".qwen";
   if ((agent && (!fixture.allowFileEdits || !input.patchTool || !input.retainedProfile)) ||
       (!agent && input.patchTool) || (input.retainedProfile && !fixture.allowSavedHistory) || /^[\/!]/.test(input.prompt.trimStart())) {
     throw new Error("Invalid ACP fixture scope.");
@@ -74,7 +83,8 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
     const environment = { ...isolatedCliEnvironment(process.env, directory),
       HTTP_PROXY: fixture.origin, HTTPS_PROXY: fixture.origin, ALL_PROXY: fixture.origin, NO_PROXY: "127.0.0.1", NODE_USE_ENV_PROXY: "1",
     };
-    const { executable, args, env } = deepSeek ? await deepSeekLaunch(fixture, directory, profile, !!input.previous, signal) :
+    const { executable, args, env } = zcode ? await zCodeLaunch(fixture, directory, profile, !!input.previous, signal) :
+      deepSeek ? await deepSeekLaunch(fixture, directory, profile, !!input.previous, signal) :
       vibe ? await vibeLaunch(fixture, directory, profile, agent, !!input.previous, signal) :
       kimi ? await kimiLaunch(fixture, directory, profile, agent, signal) :
         await qwenLaunch(fixture, directory, profile, agent, signal);
@@ -82,15 +92,24 @@ export async function runAcpFixture(fixtureInput: CliFixtureInput,
     signal.throwIfAborted();
     assertProjectRoot(input.project);
     assertDisposableProject(temp, input.project.path, configurationDirectory);
-    child = spawnNativeFixture(executable, args, { cwd: input.project.path, env: { ...environment, ...env } });
-    closed = new Promise((resolve) => child!.once("close", resolve));
-    child.on("error", () => undefined);
-    child.stdin.on("error", () => undefined);
-    signal.addEventListener("abort", cancel, { once: true });
-    if (signal.aborted) cancel();
-    const outcome = await observeAcpTurn(child, { ...input,
+    const launch = (proxy?: string) => {
+      const override = proxy ? { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, ZCODE_HTTP_PROXY: proxy,
+        ZCODE_NO_PROXY: "127.0.0.1", ZCODE_HTTP_TIMEOUT: "4500" } : {};
+      const launched = spawnNativeFixture(executable, args, { cwd: input.project.path, env: { ...environment, ...env, ...override } });
+      child = launched;
+      closed = new Promise((resolve) => launched.once("close", resolve));
+      launched.on("error", () => undefined);
+      launched.stdin.on("error", () => undefined);
+      signal.addEventListener("abort", cancel, { once: true });
+      if (signal.aborted) cancel();
+      return launched;
+    };
+    const turn = { ...input,
       protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, configurationDirectory)],
-      model: fixture.model, origin: fixture.origin, version: fixture.version, signal }, publish, registerFollowUp);
+      model: fixture.model, origin: fixture.origin, version: fixture.version, signal };
+    const outcome = input.provider === "zhipu" ? await observeZCodeTurn(launch, turn, publish) :
+      await observeAcpTurn(launch(), { ...turn, provider: input.provider }, publish, registerFollowUp);
+    if (!child || !closed) throw new Error("The CLI fixture did not launch.");
     child.stdout.resume();
     if (kimi) {
       if (force || child.exitCode !== null || child.signalCode !== null) return { status: "unknown" as const };
