@@ -103,12 +103,16 @@ export const desktopCodeQuotaCopy: Record<Language, typeof en> = {
 
 export const desktopCodeContinuationCopy: Record<Language, {
   continued: string; reason: string; checking: string; unavailable: string; details: string; approvedCap: string;
+  checkingCli: string; unavailableCli: string; cliReason: string;
 }> = {
   en: {
     continued: "Continuing with your saved settings.",
     reason: "{cli} reached its usage limit. Tomverse API is continuing the same task.",
     checking: "Checking the approved Tomverse API connection.",
     unavailable: "The task is paused. The approved API continuation could not start.",
+    checkingCli: "Checking API receipts and the approved {cli} connection.",
+    unavailableCli: "The task is paused. The approved {cli} continuation could not start.",
+    cliReason: "Tomverse API reached its usage limit. {cli} is continuing the same task.",
     details: "View execution and usage", approvedCap: "Approved limit · {credits} credits",
   },
   ko: {
@@ -116,16 +120,25 @@ export const desktopCodeContinuationCopy: Record<Language, {
     reason: "{cli}의 사용 한도에 도달해 Tomverse API로 같은 작업을 이어갑니다.",
     checking: "승인된 Tomverse API 연결을 확인하고 있습니다.",
     unavailable: "작업을 일시정지했습니다. 승인된 API 전환을 시작하지 못했습니다.",
+    checkingCli: "API 영수증과 승인된 {cli} 연결을 확인하고 있습니다.",
+    unavailableCli: "작업을 일시정지했습니다. 승인된 {cli} 전환을 시작하지 못했습니다.",
+    cliReason: "Tomverse API의 사용 한도에 도달해 {cli}로 같은 작업을 이어갑니다.",
     details: "실행 경로와 사용 내역 보기", approvedCap: "승인 상한 · {credits} 크레딧",
   },
   zh: {
     continued: "按已保存的设置继续任务。", reason: "{cli} 已达到使用限额，Tomverse API 将继续同一任务。",
     checking: "正在检查已批准的 Tomverse API 连接。", unavailable: "任务已暂停。未能启动已批准的 API 接续。",
+    checkingCli: "正在检查 API 用量凭据和已批准的 {cli} 连接。",
+    unavailableCli: "任务已暂停。未能启动已批准的 {cli} 接续。",
+    cliReason: "Tomverse API 已达到使用限额，{cli} 将继续同一任务。",
     details: "查看执行路径和用量", approvedCap: "已批准上限 · {credits} 积分",
   },
   "zh-Hant": {
     continued: "依已儲存的設定繼續工作。", reason: "{cli} 已達使用限額，Tomverse API 將繼續同一工作。",
     checking: "正在檢查已核准的 Tomverse API 連線。", unavailable: "工作已暫停。無法啟動已核准的 API 接續。",
+    checkingCli: "正在檢查 API 用量憑證與已核准的 {cli} 連線。",
+    unavailableCli: "工作已暫停。無法啟動已核准的 {cli} 接續。",
+    cliReason: "Tomverse API 已達使用限額，{cli} 將繼續同一工作。",
     details: "查看執行路徑與用量", approvedCap: "已核准上限 · {credits} 點數",
   },
   fr: {
@@ -133,6 +146,9 @@ export const desktopCodeContinuationCopy: Record<Language, {
     reason: "{cli} a atteint sa limite. L’API Tomverse poursuit la même tâche.",
     checking: "Vérification de la connexion approuvée à l’API Tomverse.",
     unavailable: "Tâche en pause. La reprise autorisée via l’API n’a pas démarré.",
+    checkingCli: "Vérification des reçus de l’API et de la connexion approuvée à {cli}.",
+    unavailableCli: "Tâche en pause. La reprise autorisée via {cli} n’a pas démarré.",
+    cliReason: "L’API Tomverse a atteint sa limite. {cli} poursuit la même tâche.",
     details: "Voir l’exécution et l’utilisation", approvedCap: "Plafond approuvé · {credits} crédits",
   },
   de: {
@@ -140,6 +156,9 @@ export const desktopCodeContinuationCopy: Record<Language, {
     reason: "{cli} hat sein Nutzungslimit erreicht. Die Tomverse API setzt die Aufgabe fort.",
     checking: "Die genehmigte Verbindung zur Tomverse API wird geprüft.",
     unavailable: "Die Aufgabe ist pausiert. Die genehmigte API-Fortsetzung konnte nicht starten.",
+    checkingCli: "API-Belege und die genehmigte Verbindung zu {cli} werden geprüft.",
+    unavailableCli: "Die Aufgabe ist pausiert. Die genehmigte Fortsetzung mit {cli} konnte nicht starten.",
+    cliReason: "Die Tomverse API hat ihr Nutzungslimit erreicht. {cli} setzt die Aufgabe fort.",
     details: "Ausführung und Nutzung ansehen", approvedCap: "Genehmigtes Limit · {credits} Credits",
   },
   es: {
@@ -147,6 +166,9 @@ export const desktopCodeContinuationCopy: Record<Language, {
     reason: "{cli} alcanzó su límite de uso. La API de Tomverse continúa la misma tarea.",
     checking: "Se está comprobando la conexión autorizada a la API de Tomverse.",
     unavailable: "La tarea está en pausa. No se pudo iniciar la continuación autorizada por API.",
+    checkingCli: "Se están comprobando los recibos de la API y la conexión autorizada a {cli}.",
+    unavailableCli: "La tarea está en pausa. No se pudo iniciar la continuación autorizada con {cli}.",
+    cliReason: "La API de Tomverse alcanzó su límite de uso. {cli} continúa la misma tarea.",
     details: "Ver ejecución y uso", approvedCap: "Límite autorizado · {credits} créditos",
   },
   pt: {
@@ -154,6 +176,9 @@ export const desktopCodeContinuationCopy: Record<Language, {
     reason: "{cli} atingiu o limite de utilização. A API do Tomverse continua a mesma tarefa.",
     checking: "A verificar a ligação autorizada à API do Tomverse.",
     unavailable: "A tarefa está em pausa. Não foi possível iniciar a continuação autorizada pela API.",
+    checkingCli: "A verificar os recibos da API e a ligação autorizada ao {cli}.",
+    unavailableCli: "A tarefa está em pausa. Não foi possível iniciar a continuação autorizada com {cli}.",
+    cliReason: "A API do Tomverse atingiu o limite de utilização. O {cli} continua a mesma tarefa.",
     details: "Ver execução e utilização", approvedCap: "Limite autorizado · {credits} créditos",
   },
 };

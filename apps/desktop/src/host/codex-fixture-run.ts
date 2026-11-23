@@ -111,7 +111,7 @@ async function withCodexFixture<T>(
 export async function runCodexFixture(
   fixture: CliFixtureInput,
   input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan" | "agent"; clientVersion: string; signal: AbortSignal; patchTool?: CodexPatchTool;
-    history?: { home: string; previous?: CodexPreviousTurn } },
+    history?: { home: string; previous?: CodexPreviousTurn }; verifyDestination?: true },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady: (steer: CodexSteer) => void,
 ): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown" | "blocked">> {
@@ -119,7 +119,7 @@ export async function runCodexFixture(
     project: input.project, signal: input.signal, history: input.history && { home: input.history.home, existing: !!input.history.previous },
   }, (child, profile, signal) => observeCodexFixtureTurn(child, {
     profile, root: input.project.path, model: fixture.model, version: input.clientVersion, prompt: input.prompt, signal,
-    planOnly: input.mode === "plan", history: input.history, patchTool: input.patchTool,
+    planOnly: input.mode === "plan", history: input.history, patchTool: input.patchTool, verifyDestination: input.verifyDestination,
   }, publish, steeringReady));
   if (run.status !== "confirmed") return run.status;
   if (run.value.hasUnconfirmedCommand) return "unknown";

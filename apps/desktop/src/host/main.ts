@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { link, open, readFile, realpath, unlink } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
@@ -13,8 +13,8 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, tomverseApiExecution,
   type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
-import { codeFallbackModelAvailable, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
-  type CodeFallbackSettings, type CodeFallbackUpdate } from "../code-fallback";
+import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
+  type CodeCliContinuation, type CodeFallbackSettings, type CodeFallbackUpdate } from "../code-fallback";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { inspectCliPath, releaseArchiveName } from "./provider-cli-path";
 import { probeIsolatedClaudeAccount, unknownCliAccount } from "./claude-account";
@@ -27,7 +27,8 @@ import {
 import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus, journalTransmission } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput } from "./cli-fixture-input";
-import { nativeHistoryHome, nativeSessionDirectory, listNativeHistory, readNativeHistory, restoredNativeTask, saveNativeHistory } from "./native-history";
+import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, readNativeCheckpoint, readNativeHistory,
+  restoredNativeTask, saveApiCliHistory, saveNativeHistory } from "./native-history";
 import { codeHistoryScope, matchesHistory } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
@@ -153,9 +154,11 @@ let historyCursor: string | null = null;
 const historyStorage = new Map<string, string>();
 let pendingNativeHistory: {
   home: string; mode: "ask" | "plan" | "agent"; previousTurn?: string; checkpointedTurn?: string; checkpointedPlan?: string;
-  approval?: NonNullable<Snapshot["codeFallback"]>;
+  approval?: NonNullable<Snapshot["codeFallback"]>; apiSource?: CodeCliContinuation;
 } | undefined;
 let activeContinuation: Task | undefined;
+let pendingCliContinuation: { mode: "ask" | "plan"; project: ProjectRoot; approval: NonNullable<Snapshot["codeFallback"]> } | undefined;
+let activeCliContinuation: Task | undefined;
 let loginAttempt: AbortController | null = null;
 let browserSession: StoredDesktopSession | null = null;
 let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
@@ -247,7 +250,7 @@ function saveCodeFallback(change: CodeFallbackUpdate) {
   const next = updateCodeFallbackSettings(current.settings, change, state.codeExecutionPreference, state.models, state.codeFallbackCliModels);
   if (next !== current.settings) {
     writeCodeFallbackSettings(current.scope, next);
-    if (activeContinuation) stop();
+    if (activeContinuation || activeCliContinuation) stop();
   }
   broadcast();
 }
@@ -282,7 +285,9 @@ function refreshHistory(more = false) {
     for (const { id, firstTask, status, readable } of listSessions(storage, (saved) => matchesHistory(saved, scope, storage))) {
       if (!sessionId.safeParse(id).success || historyStorage.has(id) || (!readable && storage !== scope.home)) continue;
       historyStorage.set(id, storage);
-      rows.push(readable ? { id, title: cleanText(firstTask, key), status }
+      const cli = DESKTOP_FIXTURE_ALLOWED && readable && status === "error" && storage === scope.home && codexRunFixture?.allowSavedHistory
+        ? readNativeCheckpoint(apiCliDirectory(storage, id), id, scope.root, "openai") : null;
+      rows.push(readable ? { id, title: cleanText(firstTask, key), status: cli?.apiSource && cli.nativeSession ? cli.status : status }
         : { id, title: desktopNativeCopy.en.unreadableTask, status, unreadable: true });
     }
   }
@@ -336,7 +341,7 @@ function setCodeExecutionPreference(mode: CodeExecutionMode) {
   if (current?.settings.automaticFrom) writeCodeFallbackSettings(current.scope, { ...current.settings, automaticFrom: null });
   writeFileAtomic(codeExecutionPreferencePath(), mode);
   state.codeExecutionPreference = mode;
-  if (activeContinuation) stop();
+  if (activeContinuation || activeCliContinuation) stop();
   broadcast();
 }
 
@@ -763,13 +768,19 @@ function onWorkerMessage(event: WorkerEvent) {
       pendingFollowUp?.resolve(false);
       pendingFollowUp = null;
       if (discarded) discardTransientTask(event.task);
+      const reverse = pendingCliContinuation;
+      pendingCliContinuation = undefined;
+      if (DESKTOP_FIXTURE_ALLOWED && !discarded && reverse) {
+        try { if (startCliContinuation(reverse, event.task)) return; }
+        catch { /* An unavailable checkpoint leaves the verified API refusal in place. */ }
+      }
       if (DESKTOP_FIXTURE_ALLOWED && !discarded && pendingNativeHistory && event.task.id) {
         if (event.task.status === "unknown" && event.task.nativeSession?.turnId === pendingNativeHistory.previousTurn) {
           event.task.nativeSession = undefined;
           event.task.canCheckRecovery = false;
         }
         try {
-          saveNativeHistory(pendingNativeHistory.home, event.task, pendingNativeHistory.mode);
+          savePendingNativeHistory(pendingNativeHistory, event.task, false);
           if (startCappedContinuation(pendingNativeHistory, event.task)) return;
         }
         catch {
@@ -780,7 +791,9 @@ function onWorkerMessage(event: WorkerEvent) {
       }
       pendingNativeHistory = undefined;
       if (activeContinuation && !discarded) event.task = continuationView(activeContinuation, event.task);
+      if (activeCliContinuation && !discarded) event.task = cliContinuationView(activeCliContinuation, event.task);
       activeContinuation = undefined;
+      activeCliContinuation = undefined;
       state.task = discarded ? null : event.task;
       state.busy = false;
       runId = null;
@@ -792,12 +805,67 @@ function onWorkerMessage(event: WorkerEvent) {
       if (discarded && browserSession && !linkedCode && !fixture) void restoreCodeKey(browserSession);
       if (closing) app.quit();
     } else {
-      const task = activeContinuation ? continuationView(activeContinuation, event.task) : event.task;
+      const task = activeContinuation ? continuationView(activeContinuation, event.task)
+        : activeCliContinuation ? cliContinuationView(activeCliContinuation, event.task) : event.task;
       state.task = state.task?.status === "stopping" ? { ...task, status: "stopping", streamingAnswer: undefined } : task;
-      if (DESKTOP_FIXTURE_ALLOWED) checkpointNativeTurn(state.task);
+      if (DESKTOP_FIXTURE_ALLOWED) checkpointNativeTurn(activeCliContinuation ? event.task : state.task);
     }
   }
   broadcast();
+}
+
+function startCliContinuation(record: NonNullable<typeof pendingCliContinuation>, api: Task) {
+  const { approval, project, mode } = record;
+  const { destination, transfer } = approval.settings;
+  const connection = codeConnection();
+  const scope = currentHistoryScope();
+  if (!worker || !connection || connection !== fixture || !scope || projectRoot !== project || !codexRunFixture?.allowSavedHistory ||
+      !api.id || !api.savedLocally || !api.readOnly || api.root !== project.path || api.status !== "blocked" ||
+      api.execution?.executionMode !== "tomverse_api" || api.quota?.source !== "tomverse_api" || api.pendingFollowUp ||
+      api.changes.length || state.task?.status === "stopping" || state.codeExecutionPreference !== "tomverse_api" ||
+      approval !== state.codeFallback || approval.scope !== codeFallbackScope() || approval.settings.automaticFrom !== "tomverse_api" ||
+      suspended || closing || signingOut || invalidatingSession || choosing || state.update.stage === "installing" ||
+      destination?.executionMode !== "provider_cli" || destination.provider !== "openai" ||
+      destination.model !== codexRunFixture.model || destination.version !== codexRunFixture.version ||
+      !codeFallbackModelAvailable(destination, state.models, state.codeFallbackCliModels)) return false;
+  assertProjectRoot(project);
+  const directory = apiCliDirectory(scope.home, api.id);
+  if (existsSync(directory)) return false;
+  const source = codeCliContinuation.parse({ segmentId: randomUUID(), requestId: api.quota.requestId,
+    provider: destination.provider, model: destination.model, version: destination.version, transfer });
+  const task: Task = { id: api.id, root: api.root, title: api.title, status: "starting",
+    entries: [{ role: "user", text: api.title }], execution: codexFixtureExecution,
+    changes: [], checks: [], transmission: [], savedLocally: true, readOnly: true };
+  saveApiCliHistory(directory, task, mode, source, true);
+  send({ type: "start-codex-fixture", runId: source.segmentId, project, fixture: codexRunFixture,
+    prompt: api.title, mode, clientVersion: app.getVersion(), protectedRoot: app.getPath("userData"), connectionKey: connection.key,
+    history: { id: api.id, directory }, apiSource: { ...source, scope, connection } });
+  pendingNativeHistory = { home: directory, mode, apiSource: source };
+  activeCliContinuation = { ...api, cliContinuation: { ...source, sourceModel: api.model, stage: "checking" } };
+  runId = source.segmentId;
+  pending = null;
+  dismissApproval();
+  state.task = { ...activeCliContinuation, status: "starting" };
+  broadcast();
+  return true;
+}
+
+function cliContinuationView(api: Task, cli: Task): Task {
+  const source = api.cliContinuation;
+  if (!source) return api;
+  const transmission = cli.transmission.length ? cli.transmission : api.transmission;
+  if (!cli.nativeSession) {
+    const waiting = cli.status === "starting" || cli.status === "running" || cli.status === "stopping";
+    return { ...api, status: waiting ? cli.status : api.status, transmission,
+      cliContinuation: { ...source, stage: waiting ? "checking" : "unavailable" } };
+  }
+  const plan = api.plan ? {
+    activeId: cli.plan?.activeId ? `cli:${cli.plan.activeId}` : null,
+    items: [...api.plan.items, ...(cli.plan?.items ?? []).map((row) => ({ ...row, id: `cli:${row.id}` }))],
+  } : cli.plan;
+  return { ...cli, title: api.title, plan, effort: api.effort, transmission, checks: [...api.checks, ...cli.checks],
+    entries: [...api.entries, ...cli.entries.filter(({ role }, index) => (index !== 0 || role !== "user") && (role !== "plan" || !api.plan))],
+    canResume: false, canCheckRecovery: false, cliContinuation: { ...source, stage: "started" } };
 }
 
 function startCappedContinuation(record: NonNullable<typeof pendingNativeHistory>, task: Task) {
@@ -864,6 +932,11 @@ function continuationView(source: Task, api: Task): Task {
   ], continuation: { ...continuation, stage: "started" } };
 }
 
+function savePendingNativeHistory(record: NonNullable<typeof pendingNativeHistory>, task: Task, starting: boolean) {
+  if (record.apiSource) saveApiCliHistory(record.home, task, record.mode, record.apiSource, starting);
+  else saveNativeHistory(record.home, task, record.mode, starting);
+}
+
 function checkpointNativeTurn(task: Task, force = false) {
   const record = pendingNativeHistory;
   const turn = task.nativeSession?.turnId;
@@ -871,7 +944,7 @@ function checkpointNativeTurn(task: Task, force = false) {
   const plan = task.nativeSession?.provider === "anthropic" ? JSON.stringify(task.plan) : undefined;
   if (!force && turn === record.checkpointedTurn && plan === record.checkpointedPlan) return;
   try {
-    saveNativeHistory(record.home, task, record.mode, true);
+    savePendingNativeHistory(record, task, true);
     record.checkpointedTurn = turn;
     record.checkpointedPlan = plan;
   } catch { /* The startup checkpoint still blocks an implicit retry. */ }
@@ -902,10 +975,12 @@ function bootWorker() {
       state.task.pendingFollowUp = undefined;
       if (state.task.continuation?.stage === "checking") state.task.continuation.stage = "unavailable";
       state.task.entries.push(desktopCodeNotice("processExited"));
-      if (DESKTOP_FIXTURE_ALLOWED) checkpointNativeTurn(state.task, true);
+      if (DESKTOP_FIXTURE_ALLOWED && !activeCliContinuation) checkpointNativeTurn(state.task, true);
     }
     pendingNativeHistory = undefined;
     activeContinuation = undefined;
+    pendingCliContinuation = undefined;
+    activeCliContinuation = undefined;
     runId = null;
     discardedRunId = null;
     state.busy = false;
@@ -1107,6 +1182,13 @@ function loadHistory(id: string) {
         source.continuation.maximumKeyCreditCap === saved.codeContinuation.maximumKeyCreditCap &&
         source.continuation.model === saved.model.requested) {
       state.task = continuationView(restoredNativeTask(source), state.task);
+    }
+  } else if (DESKTOP_FIXTURE_ALLOWED && state.task.quota?.source === "tomverse_api" && codexRunFixture?.allowSavedHistory &&
+      record.storage === record.scope.home) {
+    const cli = readNativeCheckpoint(apiCliDirectory(record.storage, id), id, record.scope.root, "openai");
+    if (cli?.apiSource?.requestId === state.task.quota.requestId) {
+      state.task = cliContinuationView({ ...state.task,
+        cliContinuation: { ...cli.apiSource, sourceModel: state.task.model, stage: "unavailable" } }, restoredNativeTask(cli));
     }
   }
   broadcast();
@@ -2003,6 +2085,10 @@ function registerIpc() {
     discardTransientTask(state.task);
     state.task = { id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
       execution: route, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
+    const approval = state.codeFallback;
+    pendingCliContinuation = DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
+      input.mode !== "agent" && input.saveHistory !== false && approval?.settings.automaticFrom === "tomverse_api"
+      ? { mode: input.mode, project, approval } : undefined;
     send({ type: "start", runId: id, project, scope, protectedRoot: app.getPath("userData"), connection, input, references, preference });
     if (handoffId) removeWorkspaceHandoff(handoffId);
     codeReferences.clear();

@@ -9,6 +9,11 @@ export const codeContinuation = z.object({
   segmentId: z.uuid(), model: identifier, maximumKeyCreditCap: z.int().positive(), transfer: codeTransferScope,
 }).strict();
 export type CodeContinuation = z.infer<typeof codeContinuation>;
+export const codeCliContinuation = z.object({
+  segmentId: z.uuid(), requestId: z.string().regex(/^req_[0-9a-f]{32}$/),
+  provider: z.literal("openai"), model: identifier, version: z.string().min(1).max(48), transfer: codeTransferScope,
+}).strict();
+export type CodeCliContinuation = z.infer<typeof codeCliContinuation>;
 const destination = z.discriminatedUnion("executionMode", [
   z.object({ executionMode: z.literal("tomverse_api"), model }).strict(),
   z.object({ executionMode: z.literal("provider_cli"), provider: cliProvider, model,

@@ -100,6 +100,19 @@ export function journalQuota(state: SessionState): CodeQuotaEvidence | undefined
   return quota && { source: "tomverse_api", ...quota };
 }
 
+export function canContinueApiQuota(state: SessionState, requestId: string): boolean {
+  const quota = journalQuota(state);
+  return state.readOnly === true && !state.codeContinuation && !state.changes.length && !journalPendingFollowUp(state) &&
+    quota?.source === "tomverse_api" && quota.requestId === requestId &&
+    state.generations.every((generation) => {
+      if (confirmedApiQuota(generation)) return true;
+      const { receipt } = generation;
+      return generation.lookup === "found" && !!receipt && receipt.requestId === generation.requestId &&
+        (receipt.status === "settled" || receipt.status === "released") &&
+        typeof receipt.chargedCredits === "number" && Number.isFinite(receipt.chargedCredits) && receipt.chargedCredits >= 0;
+    });
+}
+
 export function canResumeJournal(state: SessionState): boolean {
   const task = state.tasks.at(-1);
   return !state.codeContinuation && !state.readOnly && task?.status === "cancelled" && journalStatus(state) === "stopped" &&

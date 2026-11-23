@@ -12,7 +12,7 @@ import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
 import { codeExecutionMode, type CliAccount, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider,
   type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type tomverseApiExecution } from "./code-execution";
-import type { CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
+import type { CodeCliContinuation, CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
 
 type DesktopDetail = keyof typeof desktopNativeCopy.en;
 
@@ -121,6 +121,7 @@ export type Task = {
   execution?: typeof tomverseApiExecution | typeof codexFixtureExecution | typeof claudeFixtureExecution;
   nativeSession?: CodeNativeAssignment;
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
+  cliContinuation?: CodeCliContinuation & { sourceModel?: string; stage: "checking" | "unavailable" | "started" };
   quota?: CodeQuotaEvidence;
   changes: Change[];
   checks: Verification[];

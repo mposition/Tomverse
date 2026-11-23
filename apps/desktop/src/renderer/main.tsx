@@ -94,9 +94,12 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
   const continuation = task.continuation;
+  const reverseContinuation = task.cliContinuation;
   const continuationCopy = desktopCodeContinuationCopy[language];
-  const continued = continuation?.stage === "started";
+  const stage = continuation?.stage ?? reverseContinuation?.stage;
+  const continued = stage === "started";
   const sourceCli = continuation && providerClis[continuation.source.provider ?? "openai"];
+  const destinationCli = reverseContinuation && providerClis[reverseContinuation.provider];
   return <>
     <ol className="thread" aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => <Fragment key={index}><li className={`entry entry--${entry.role}`}>
@@ -110,9 +113,12 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
             </ul>}
           </div>}
       </li>
-      {index === 0 && continuation && <li className="entry code-continuation" role="status">
-        <strong>{continued ? continuationCopy.continued : continuationCopy[continuation.stage === "checking" ? "checking" : "unavailable"]}</strong>
+      {index === 0 && stage && <li className="entry code-continuation" role="status">
+        <strong>{continued ? continuationCopy.continued : destinationCli
+          ? continuationCopy[stage === "checking" ? "checkingCli" : "unavailableCli"].replace("{cli}", destinationCli)
+          : continuationCopy[stage === "checking" ? "checking" : "unavailable"]}</strong>
         {continued && sourceCli && <p>{continuationCopy.reason.replace("{cli}", sourceCli)}</p>}
+        {continued && destinationCli && <p>{continuationCopy.cliReason.replace("{cli}", destinationCli)}</p>}
       </li>}</Fragment>)}
       {task.status === "running" && task.streamingAnswer && <li className="entry entry--assistant">
         <AnswerMessage text={task.streamingAnswer} language={language} />
@@ -125,10 +131,16 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
     {task.status === "blocked" && task.quota && <CodeQuotaPanel quota={task.quota} language={language} openSettings={openSettings} />}
     {continued && <details className="code-continuation-details">
       <summary>{continuationCopy.details}</summary>
-      <p>{sourceCli} · {continuation.source.model}</p>
-      <p>{desktopCodeQuotaCopy[language].overageUnknown}</p>
-      <p>Tomverse API · {task.model ?? continuation.model}</p>
-      <p>{continuationCopy.approvedCap.replace("{credits}", continuation.maximumKeyCreditCap.toLocaleString(language))}</p>
+      {continuation && <>
+        <p>{sourceCli} · {continuation.source.model}</p>
+        <p>{desktopCodeQuotaCopy[language].overageUnknown}</p>
+        <p>Tomverse API · {task.model ?? continuation.model}</p>
+        <p>{continuationCopy.approvedCap.replace("{credits}", continuation.maximumKeyCreditCap.toLocaleString(language))}</p>
+      </>}
+      {reverseContinuation && <>
+        <p>Tomverse API · {reverseContinuation.sourceModel}</p>
+        <p>{destinationCli} · {task.model ?? reverseContinuation.model}</p>
+      </>}
       {task.transmission.length > 0 && <TransmissionPanel records={task.transmission} language={language} />}
     </details>}
     {(task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0) && <div className="evidence">
@@ -623,7 +635,8 @@ function Desktop() {
               <div className="spacer" />
               <details className="model-menu">
                 <summary aria-label={copy.modelEffort}><Sparkles size={15} />
-                  <span>{(busy && task?.continuation?.stage === "started" ? task.model : selectedModel?.name) ?? copy.modelsUnavailable}
+                  <span>{(busy && (task?.continuation?.stage === "started" || task?.cliContinuation?.stage === "started")
+                    ? task.model : selectedModel?.name) ?? copy.modelsUnavailable}
                     {effort === "default" || cliFixtureModel ? "" : ` · ${copy[effortLabels[effort]]}`}</span><ChevronDown size={14} />
                 </summary>
                 <div className="model-popover">

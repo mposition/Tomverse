@@ -10,11 +10,11 @@ import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { ApprovalRequest, ChangeInspection, CodeNativeRecoverySummary, Decision, Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution, codeRouteFor, tomverseApiExecution } from "../code-execution";
-import { canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus, journalTransmission } from "./journal-view";
+import { canContinueApiQuota, canResumeJournal, cleanText, hasCredential, journalChanges, journalChecks, journalCommand, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus, journalTransmission } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
-import { nativeSessionDirectory, readNativeHistory } from "./native-history";
+import { apiCliDirectory, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory } from "./native-history";
 import { matchesHistory } from "./history-scope";
 import { codexPatches, openCodexEdits, verifiedCodexEdits } from "./codex-patches";
 
@@ -73,10 +73,52 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
   const previousPlanPosition = previous?.entries.findIndex(({ role }) => role === "plan") ?? -1;
   let planPosition = previousPlanPosition >= 0 ? previousPlanPosition : undefined;
   let lock: string | undefined;
+  let sourceJournal: Journal | undefined;
   let patches: ReturnType<typeof codexPatches> | undefined;
   let quota: Task["quota"];
   try {
     lock = claimNativeHistory(command.history);
+    let inputPrompt = command.prompt;
+    if (command.apiSource) {
+      const { scope, connection, ...source } = command.apiSource;
+      const history = command.history;
+      const gateway = gatewayFor(connection, AbortSignal.any([control.abort.signal, AbortSignal.timeout(5_000)]));
+      if (!DESKTOP_FIXTURE_ALLOWED || !history || !command.fixture.allowSavedHistory || command.mode === "agent" || previous ||
+          source.segmentId !== command.runId || source.model !== command.fixture.model || source.version !== command.fixture.version ||
+          scope.root !== command.project.path || scope.base !== gateway.endpoint.base || sha256(connection.key) !== scope.keyIdentity ||
+          !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin)) throw new Error("The CLI continuation is unavailable.");
+      const directory = apiCliDirectory(scope.home, history.id);
+      const saved = readNativeCheckpoint(directory, history.id, command.project.path, "openai");
+      if (history.directory !== directory || !saved?.apiSource || saved.mode !== command.mode ||
+          saved.nativeSession || JSON.stringify(saved.apiSource) !== JSON.stringify(source)) throw new Error("The CLI checkpoint changed.");
+      sourceJournal = openRecordedSession({ scope, project: command.project, sessionId: history.id, storage: scope.home });
+      if (!sourceJournal || sourceJournal.state.id !== history.id) throw new Error("The API checkpoint is unavailable.");
+      const terminal = sourceJournal.state.generations.at(-1);
+      if (terminal?.requestId !== source.requestId) throw new Error("The API refusal changed.");
+      await sessionCost(gateway, sourceJournal);
+      const refusal = await gateway.requestStatus({ requestId: source.requestId });
+      if (refusal.found && (refusal.receipt.requestId !== source.requestId || refusal.receipt.status !== "released" ||
+          refusal.receipt.chargedCredits !== 0)) throw new Error("The API refusal is not settled.");
+      control.abort.signal.throwIfAborted();
+      assertProjectRoot(command.project);
+      terminal.lookup = refusal.found ? "found" : "not_found";
+      terminal.receipt = refusal.found ? refusal.receipt : null;
+      terminal.lookupAt = new Date().toISOString();
+      sourceJournal.commit();
+      task.transmission = journalTransmission(sourceJournal.state, connection.key);
+      if (sourceJournal.broken || !canContinueApiQuota(sourceJournal.state, source.requestId)) {
+        throw new Error("The API requests have not been reconciled.");
+      }
+      const checkpoint = {
+        objective: saved.title,
+        tasks: journalPlan(sourceJournal.state, connection.key)?.items.map(({ title, complete, cancelled }) => ({
+          title: title.slice(0, 96), status: complete ? "verified" : cancelled ? "cancelled" : "pending",
+        })) ?? [],
+      };
+      const summary = JSON.stringify(checkpoint);
+      if (hasCredential(summary, connection.key)) throw new Error("The checkpoint includes a credential.");
+      inputPrompt = "Continue the unfinished work from this checkpoint using read-only tools. Preserve verified results.\n\n" + summary;
+    }
     if (command.mode === "agent") {
       if (!command.fixture.allowFileEdits || !command.history || previous) throw new Error("This Codex task cannot edit files.");
       patches = codexPatches({
@@ -104,8 +146,9 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
     }
     const { runCodexFixture } = await import("./codex-fixture-run");
     const previousTurn = previous?.nativeSession && { ...previous.nativeSession, status: "interrupted" as const };
-    task.status = await runCodexFixture(command.fixture, { project: command.project, prompt: command.prompt,
+    task.status = await runCodexFixture(command.fixture, { project: command.project, prompt: inputPrompt,
       mode: command.mode, clientVersion: command.clientVersion, signal: control.abort.signal, patchTool: patches?.tool,
+      verifyDestination: command.apiSource && true,
       history: command.history && { home: join(command.history.directory, "profile"), previous: previousTurn },
     }, (observation) => {
       task.status = control.cancelled ? "stopping" : "running";
@@ -163,6 +206,7 @@ async function executeCodexFixture(command: Extract<WorkerCommand, { type: "star
       }
       patches.journal.release();
     }
+    sourceJournal?.release();
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     task.streamingAnswer = undefined;
     task.pendingFollowUp = undefined;

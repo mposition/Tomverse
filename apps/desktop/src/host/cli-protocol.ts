@@ -83,11 +83,26 @@ export async function initializeCodex(io: ProtocolIo, profile: string, version: 
 
 async function inspectCodex(io: ProtocolIo, profile: string, version: string): Promise<VerifiedProtocol> {
   await initializeCodex(io, profile, version);
-  io.send({ method: "model/list", id: 2, params: { limit: 20, includeHidden: false } });
-  const catalog = codexModels.parse((await io.read((message) => message.id === 2)).result);
+  const catalog = await readCodexCatalog(io);
   const models = catalog.data.filter((model) => !model.hidden).map((model) => ({ id: model.id, name: model.displayName,
     efforts: model.supportedReasoningEfforts?.map(({ reasoningEffort }) => reasoningEffort) ?? [] }));
   return { status: "verified", protocol: "codex_app_server", models: uniqueModels(models), catalogComplete: catalog.nextCursor === null };
+}
+
+function readCodexCatalog(io: ProtocolIo, id: number | string = 2) {
+  io.send({ method: "model/list", id, params: { limit: 20, includeHidden: false } });
+  return io.read((message) => message.id === id).then((reply) => codexModels.parse(reply.result));
+}
+
+export async function verifyCodexLoopbackDestination(io: ProtocolIo, model: string) {
+  const id = "fallback-account";
+  io.send({ method: "account/read", id, params: { refreshToken: false } });
+  const account = (await io.read((message) => message.id === id)).result;
+  // The custom loopback provider requires no OpenAI account. Any account would
+  // be outside the isolated test's billing scope.
+  z.object({ account: z.null(), requiresOpenaiAuth: z.literal(false) }).parse(account);
+  const catalog = await readCodexCatalog(io, "fallback-catalog");
+  if (!catalog.data.some((entry) => entry.id === model && !entry.hidden)) throw new Error("The CLI fallback model is unavailable.");
 }
 
 export async function initializeClaude(io: ProtocolIo) {

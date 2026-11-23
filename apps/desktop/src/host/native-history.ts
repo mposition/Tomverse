@@ -4,7 +4,7 @@ import { z } from "zod";
 import { same, sha256, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { sessionId, type Task } from "../contract";
 import { claudeFixtureExecution, codexFixtureExecution } from "../code-execution";
-import { codeContinuation, type CodeContinuation } from "../code-fallback";
+import { codeCliContinuation, codeContinuation, type CodeCliContinuation, type CodeContinuation } from "../code-fallback";
 import type { CliFixtureInput } from "./cli-fixture-input";
 import { desktopCodeNotice } from "./desktop-notice";
 
@@ -36,9 +36,10 @@ const checkpoint = z.object({
     z.object({ source: z.literal("claude_code"), reason: z.literal("credits_required"), threadId: z.uuid(), turnId: z.uuid(), eventId: z.uuid() }),
   ]).optional(),
   continuation: codeContinuation.optional(),
+  apiSource: codeCliContinuation.optional(),
   changes: z.array(z.object({ id: nativeId, path: z.string().min(1).max(2048), kind: z.enum(["create", "update", "delete"]),
     current: z.enum(["applied", "writing", "failed", "undone", "not_attempted"]) })).max(1200).optional(),
-}).refine(({ provider, mode, nativeSession, plan, status, quota, continuation, changes }) => {
+}).refine(({ provider, mode, nativeSession, plan, status, quota, continuation, apiSource, changes }) => {
   const matches = (item: z.infer<typeof assignment>) =>
     item.threadId === nativeSession?.threadId && item.model === nativeSession.model && (item.provider ?? "openai") === provider;
   if (nativeSession && (!matches(nativeSession) || (provider === "anthropic" && !z.uuid().safeParse(nativeSession.threadId).success))) return false;
@@ -46,6 +47,8 @@ const checkpoint = z.object({
       quota.threadId !== nativeSession?.threadId ||
       quota.turnId !== nativeSession.turnId))) return false;
   if (continuation && (!quota || plan?.items.some((item) => item.evidence.some((record) => record.state === "unconfirmed")))) return false;
+  if (apiSource && (continuation || mode === "agent" || apiSource.provider !== provider ||
+      (nativeSession && nativeSession.model !== apiSource.model))) return false;
   if ((mode === "agent" && provider !== "openai") || (mode !== "agent" && changes?.length)) return false;
   return !plan || plan.items.every((row) =>
     (provider === "openai" ? !row.nativeStatus
@@ -62,6 +65,7 @@ export function nativeHistoryHome(apiHistoryHome: string, fixture: CliFixtureInp
 }
 
 export const nativeSessionDirectory = (home: string, id: string) => join(home, "sessions", sessionId.parse(id));
+export const apiCliDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "cli");
 const checkpointPath = (directory: string) => join(directory, "session.json");
 const limit = 8 * 1024 * 1024;
 
@@ -74,9 +78,17 @@ function ensureLocalDirectory(directory: string) {
 }
 
 export function saveNativeHistory(home: string, task: Task, mode: "ask" | "plan" | "agent", starting = false, continuation?: CodeContinuation) {
+  saveNativeCheckpoint(nativeSessionDirectory(home, sessionId.parse(task.id)), task, mode, starting, continuation);
+}
+
+export function saveApiCliHistory(directory: string, task: Task, mode: "ask" | "plan" | "agent", source: CodeCliContinuation, starting: boolean) {
+  saveNativeCheckpoint(directory, task, mode, starting, undefined, source);
+}
+
+function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" | "plan" | "agent", starting: boolean,
+  continuation?: CodeContinuation, apiSource?: CodeCliContinuation) {
   if (task.execution?.executionMode !== "provider_cli") throw new Error("Expected a provider CLI task.");
   const id = sessionId.parse(task.id);
-  const directory = nativeSessionDirectory(home, id);
   ensureLocalDirectory(directory);
   const entries = task.entries.filter(({ role }) => role !== "event");
   const recent = entries.slice(-78);
@@ -93,14 +105,18 @@ export function saveNativeHistory(home: string, task: Task, mode: "ask" | "plan"
     nativeSession: task.nativeSession,
     quota: starting ? undefined : task.quota,
     continuation,
+    apiSource,
     changes: mode === "agent" ? task.changes : undefined,
   });
   writeFileAtomic(checkpointPath(directory), JSON.stringify(data));
 }
 
 export function readNativeHistory(home: string, id: string, root: string, provider: Provider) {
+  return sessionId.safeParse(id).success ? readNativeCheckpoint(nativeSessionDirectory(home, id), id, root, provider) : null;
+}
+
+export function readNativeCheckpoint(directory: string, id: string, root: string, provider: Provider) {
   try {
-    const directory = nativeSessionDirectory(home, id);
     if (!same(realpathSync(directory), directory)) return null;
     const path = checkpointPath(directory);
     const stat = lstatSync(path);

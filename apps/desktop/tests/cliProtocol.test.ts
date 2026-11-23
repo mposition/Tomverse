@@ -3,9 +3,37 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import test from "node:test";
 import type { CliProtocolProvider } from "../src/code-execution";
-import { inspectCliProcess } from "../src/host/cli-protocol";
+import { inspectCliProcess, verifyCodexLoopbackDestination, type Frame } from "../src/host/cli-protocol";
 
 const profile = resolve("test-cli-profile");
+
+test("Codex fallback checks the isolated account and the live model before starting a turn", async () => {
+  const check = (account: unknown, catalog: unknown) => {
+    const sent: Frame[] = [];
+    const ready = verifyCodexLoopbackDestination({
+      send: (frame) => { sent.push(frame); },
+      read: async (matches) => {
+        const request = sent.at(-1)!;
+        const frame = { id: request.id, result: request.method === "account/read" ? account : catalog };
+        assert.ok(matches(frame));
+        return frame;
+      },
+    }, "codex-test");
+    return { sent, ready };
+  };
+  const local = { requiresOpenaiAuth: false, account: null };
+  const entry = { id: "codex-test", displayName: "Codex Test" };
+  const ready = check(local, { data: [entry], nextCursor: null });
+  await ready.ready;
+  assert.deepEqual(ready.sent.map(({ method }) => method), ["account/read", "model/list"]);
+  assert.deepEqual(ready.sent[0]?.params, { refreshToken: false });
+  const signedOut = check({ ...local, requiresOpenaiAuth: true }, {});
+  await assert.rejects(signedOut.ready);
+  assert.deepEqual(signedOut.sent.map(({ method }) => method), ["account/read"]);
+  await assert.rejects(check({ ...local, account: { type: "apiKey" } }, {}).ready);
+  await assert.rejects(check(local, { data: [{ ...entry, hidden: true }], nextCursor: null }).ready, /model is unavailable/);
+});
+
 const fixture = String.raw`
   import assert from "node:assert/strict";
   import { createInterface } from "node:readline";

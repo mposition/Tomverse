@@ -4,7 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
 import type { CodeNativeAssignment } from "../contract";
-import { initializeCodex, readCliFrames, type Frame } from "./cli-protocol";
+import { initializeCodex, readCliFrames, verifyCodexLoopbackDestination, type Frame } from "./cli-protocol";
 
 export const codexFixtureProvider = "tomverse_fixture";
 
@@ -162,7 +162,8 @@ export async function inspectCodexSavedTurn(child: CodexStdio, input: CodexConne
 
 export async function observeCodexFixtureTurn(
   child: CodexStdio,
-  input: CodexConnection & { model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high"; history?: { previous?: CodexPreviousTurn }; patchTool?: CodexPatchTool },
+  input: CodexConnection & { model: string; prompt: string; planOnly?: boolean; effort?: "low" | "high";
+    history?: { previous?: CodexPreviousTurn }; patchTool?: CodexPatchTool; verifyDestination?: true },
   publish: (observation: CodexTurnObservation) => void,
   steeringReady?: (steer: CodexSteer) => void,
 ): Promise<CodexTurnObservation> {
@@ -170,6 +171,7 @@ export async function observeCodexFixtureTurn(
   const { early, send, next, reply } = io;
   input.signal.throwIfAborted();
   await initializeCodex({ send, read: reply }, input.profile, input.version, !!input.patchTool);
+  if (input.verifyDestination) await verifyCodexLoopbackDestination({ send, read: reply }, input.model);
   const previous = input.history?.previous;
   if (previous) {
     const savedStatus = await readLatestCodexTurn(io, input.root, previous);
