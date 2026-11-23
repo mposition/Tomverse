@@ -113,7 +113,6 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
       child = launched;
       closed = new Promise((resolve) => launched.once("close", resolve));
       launched.on("error", () => undefined);
-      launched.stdin.on("error", () => undefined);
       signal.addEventListener("abort", cancel, { once: true });
       if (signal.aborted) cancel();
       return launched;

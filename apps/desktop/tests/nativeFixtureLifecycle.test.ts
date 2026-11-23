@@ -78,19 +78,20 @@ if (process.argv[2] === "--fixture-worker") {
     }
   });
 
-  test("the Linux fixture reports broken input while the CLI is still running", linuxOnly, async () => {
+  test("the fixture releases the protocol reader after an input pipe error", linuxOnly, async () => {
     const child = spawnNativeFixture(process.execPath, ["-e",
       'require("node:fs").closeSync(0); console.log("input closed"); setInterval(() => {}, 1000);'],
       { cwd: process.cwd(), env: process.env });
     const closed = once(child, "close");
     const output = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    child.stdin.on("error", () => undefined);
     try {
       assert.deepEqual(await once(output, "line", { signal: AbortSignal.timeout(4_000) }), ["input closed"]);
+      const stdoutClosed = once(child.stdout, "close", { signal: AbortSignal.timeout(4_000) });
       const error = await new Promise<NodeJS.ErrnoException | undefined>((resolve) => {
         child.stdin.write("unread input\n", (error) => resolve((error ?? undefined) as NodeJS.ErrnoException | undefined));
       });
       assert.equal(error?.code, "EPIPE");
+      await stdoutClosed;
       assert.equal(child.exitCode, null);
     } finally {
       output.close();

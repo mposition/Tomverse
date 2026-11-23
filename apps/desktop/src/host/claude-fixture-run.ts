@@ -100,7 +100,6 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     });
     closed = new Promise((resolve) => child!.once("close", resolve));
     child.on("error", () => undefined);
-    child.stdin.on("error", () => undefined);
     signal.addEventListener("abort", onCancel, { once: true });
     if (signal.aborted) onCancel();
     const result = await observeClaudeFixtureTurn(child, { project: input.project, sessionId, turnId: randomUUID(),

@@ -84,7 +84,6 @@ async function withCodexFixture<T>(
     });
     closed = new Promise((resolve) => child!.once("close", resolve));
     child.on("error", () => undefined);
-    child.stdin.on("error", () => undefined);
     abort.addEventListener("abort", onCancel, { once: true });
     if (abort.aborted) onCancel();
     const childExited = new AbortController();

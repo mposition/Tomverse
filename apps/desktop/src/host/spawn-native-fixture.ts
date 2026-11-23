@@ -21,7 +21,10 @@ export function spawnNativeFixture(
   const launchArgs = linux
     ? ["--pdeathsig", "USR1", "--", "/bin/sh", "-c", superviseLinuxFixture, "tomverse-cli-parent", String(process.pid), executable, ...args]
     : args;
-  return spawn(linux ? "/usr/bin/setpriv" : executable, launchArgs, {
+  const child = spawn(linux ? "/usr/bin/setpriv" : executable, launchArgs, {
     ...options, detached: process.platform !== "win32", windowsHide: true, shell: false, stdio: ["pipe", "pipe", "ignore"],
   });
+  // A failed request write can leave the other pipe open even though no reply can arrive.
+  child.stdin.on("error", () => child.stdout.destroy());
+  return child;
 }
