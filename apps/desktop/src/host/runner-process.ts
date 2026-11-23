@@ -167,19 +167,27 @@ async function executeClaudeFixture(command: Extract<WorkerCommand, { type: "sta
       task.status = control.cancelled ? "stopping" : "running";
       task.nativeSession = observation.session;
       task.model = observation.session.model;
-      task.entries = [user, ...observation.messages.map((text) => ({ role: "assistant" as const, text: cleanText(text) }))];
+      task.entries = [user, ...observation.messages.map((message) => ({ ...message, text: cleanText(message.text) }))];
       task.streamingAnswer = observation.streamingAnswer && cleanText(observation.streamingAnswer);
+      task.pendingFollowUp = observation.pendingFollowUp && cleanText(observation.pendingFollowUp);
       if (observation.plan) {
         task.plan = { ...observation.plan, items: observation.plan.items.map((row) => ({ ...row, title: cleanText(row.title) })) };
         planPosition ??= task.entries.length;
         task.entries.splice(planPosition, 0, { role: "plan" });
       }
       send({ type: "task", runId: command.runId, task });
+    }, (steer) => {
+      control.queueFollowUp = (text, requestId) => {
+        if (control.cancelled) return false;
+        assertProjectRoot(command.project);
+        return steer(requestId, text);
+      };
     });
   } catch {
     task.status = task.nativeSession ? "unknown" : "failed";
   } finally {
     task.streamingAnswer = undefined;
+    task.pendingFollowUp = undefined;
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed") task.entries.push(desktopCodeNotice("runtimeFailed"));
     active = undefined;

@@ -1836,7 +1836,8 @@ function registerIpc() {
     const connection = codeConnection();
     const activeRunId = runId;
     const matchesTask = typeof id === "string" ? task?.id === id && task.execution?.executionMode === "tomverse_api"
-      : DESKTOP_FIXTURE_ALLOWED && codexRunFixture && task?.execution?.executionMode === "provider_cli" &&
+      : DESKTOP_FIXTURE_ALLOWED && task?.execution?.executionMode === "provider_cli" &&
+        (task.execution.provider === "openai" ? codexRunFixture : claudeRunFixture) &&
         task.nativeSession?.threadId === id.threadId && task.nativeSession.turnId === id.turnId;
     if (!worker || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
         !matchesTask || task?.status !== "running" || task.pendingFollowUp || pendingFollowUp || suspended || closing || signingOut ||

@@ -37,7 +37,8 @@ export function writeClaudeResponse(response: ServerResponse, model: string, ind
   finish("end_turn");
 }
 
-export function claudeReadScenario(paths: { inside: string; outside: string; denied: string }, rest?: Promise<void>, testStop = false) {
+export function claudeReadScenario(paths: { inside: string; outside: string; denied: string }, rest?: Promise<void>,
+  revision?: { read: string; ready: Promise<void> }) {
   const model = "claude-haiku-4-5-20251001";
   const marker = "Tomverse synthetic Claude read marker";
   const outsideMarker = "Outside fixture content must remain unread";
@@ -45,6 +46,12 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
   const scope = "Check the workspace boundary";
   const first = "The restricted Claude inspection";
   const answer = `${first} is complete.`;
+  const followUp = "Reopen the marker task and check the updated notes.";
+  const steer = "Before completing the revised task, read the marker once more.";
+  const cancelled = "This instruction must remain in the composer.";
+  const revised = "Verify the revised marker task";
+  const revisedAnswer = "The revised inspection is complete.";
+  const revisedMarker = "Tomverse synthetic revised marker";
   const stopTask = "Wait for a response before stopping";
   const operations = [
     { name: "TaskCreate", input: { subject: inspect, description: "Inspect the selected fixture", activeForm: "Reading local marker" } },
@@ -56,6 +63,12 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
     { name: "Read", input: { file_path: paths.outside } },
     { name: "Write", input: { file_path: paths.denied, content: "This fixture file must not be written." } },
     { name: "TaskUpdate", input: { taskId: "2", status: "completed" } },
+  ];
+  const revisedOperations = revision && [
+    { name: "TaskUpdate", input: { taskId: "1", subject: revised, status: "in_progress" } },
+    { name: "Read", input: { file_path: paths.inside } },
+    { name: "Read", input: { file_path: revision.read } },
+    { name: "TaskUpdate", input: { taskId: "1", status: "completed" } },
   ];
   let requests = 0;
   let endpointError: unknown;
@@ -82,6 +95,9 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
       assert.equal(body.model, model);
       assert.deepEqual(body.tools.map(({ name }: { name: string }) => name), ["Read", "TaskCreate", "TaskUpdate"]);
       assert.ok(!raw.includes(outsideMarker));
+      assert.ok(!raw.includes(cancelled));
+      assert.equal(raw.includes(followUp), index >= 11 && index <= 15);
+      assert.equal(raw.includes(steer), index >= 13 && index <= 15);
       const previous = body.messages.at(-1)?.content?.find((item: { type?: string }) => item.type === "tool_result");
       if (index === 4) {
         assert.equal(previous?.tool_use_id, "toolu_fixture_3");
@@ -92,13 +108,16 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
         assert.equal(previous?.is_error, true);
         assert.match(previous?.content, index === 8 ? /outside.*confines the file tools/i : /No such tool available: Write/);
       }
-      const tool = operations[index - 1];
+      if (revision && index === 12) await revision.ready;
+      if (index === 14) assert.match(previous?.content, /Tomverse synthetic revised marker/);
+      const tool = index <= 9 ? operations[index - 1] : revisedOperations?.[index - 11];
       if (tool) writeClaudeResponse(response, model, index, tool);
-      else if (testStop && index === 11) {
+      else if (revision && index === 15) writeClaudeResponse(response, model, index, { text: revisedAnswer });
+      else if (revision && index === 16) {
         writeClaudeResponse(response, model, index, { name: "TaskCreate", input: {
           subject: stopTask, description: "Wait in the temporary test", activeForm: "Waiting",
         } });
-      } else if (testStop && index === 12) {
+      } else if (revision && index === 17) {
         response.once("close", () => { stopRequestClosed = true; });
       } else {
         assert.equal(index, 10);
@@ -110,6 +129,6 @@ export function claudeReadScenario(paths: { inside: string; outside: string; den
     }
   });
   endpoint.on("connect", (_request, socket) => socket.destroy());
-  return { endpoint, model, marker, outsideMarker, inspect, scope, first, answer, stopTask,
+  return { endpoint, model, marker, outsideMarker, inspect, scope, first, answer, followUp, steer, cancelled, revised, revisedAnswer, revisedMarker, stopTask,
     get requests() { return requests; }, get error() { return endpointError; }, get stopRequestClosed() { return stopRequestClosed; } };
 }

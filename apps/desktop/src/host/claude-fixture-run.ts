@@ -17,6 +17,7 @@ const closingDeadline = Symbol("closing-deadline");
 export async function runClaudeFixture(fixtureInput: CliFixtureInput,
   input: { project: ProjectRoot; prompt: string; mode: "ask" | "plan"; signal: AbortSignal },
   publish: (observation: ClaudeTurnObservation) => void,
+  registerFollowUp?: Parameters<typeof observeClaudeFixtureTurn>[3],
 ): Promise<Extract<RunStatus, "completed" | "stopped" | "failed" | "unknown">> {
   let directory: string | undefined;
   let child: ChildProcessByStdio<Writable, Readable, null> | undefined;
@@ -47,7 +48,7 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     // The pinned CLI omits TaskCreate and TaskUpdate in bare mode.
     const args = [
       "--print", "--restricted", "--no-session-persistence", "--input-format", "stream-json", "--output-format", "stream-json",
-      "--verbose", "--include-partial-messages", "--permission-mode", "plan", "--permission-prompts", "none",
+      "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-mode", "plan", "--permission-prompts", "none",
       "--tools", claudeReadOnlyTools.join(","), "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
       "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--disable-slash-commands",
       "--model", fixture.model, "--max-turns", "12", "--session-id", sessionId,
@@ -70,7 +71,7 @@ export async function runClaudeFixture(fixtureInput: CliFixtureInput,
     signal.addEventListener("abort", onCancel, { once: true });
     if (signal.aborted) onCancel();
     const result = await observeClaudeFixtureTurn(child, { project: input.project, sessionId, turnId: randomUUID(),
-      model: fixture.model, prompt: input.prompt, signal }, publish);
+      model: fixture.model, prompt: input.prompt, signal }, publish, registerFollowUp);
     child.stdout.resume();
     child.stdin.end();
     const exit = await Promise.race([closed, delay(5_000, closingDeadline, { ref: false })]);

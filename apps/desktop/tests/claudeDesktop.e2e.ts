@@ -14,25 +14,29 @@ const executablePath: string = createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const binary = process.env.TOMVERSE_DESKTOP_CLAUDE_TASK_BINARY;
 
-test("Desktop displays Claude Code plan rows from the restricted CLI and verifies only an in-project read", {
-  timeout: 120_000,
+test("Desktop tracks restricted Claude Code work, follow-up delivery, fresh evidence and queued instruction cancellation", {
+  timeout: 135_000,
   skip: binary ? false : "Requires the pinned Claude Code executable and a development fixture",
 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), "tomverse-desktop-claude-code-"));
   const root = join(temp, "project");
   const profile = join(temp, "profile");
   const inside = join(root, "marker.txt");
+  const revisedFile = join(root, "revised.txt");
   const outside = join(temp, "outside.txt");
   const denied = join(root, "forbidden.txt");
   const vendor = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
   let finish!: () => void;
   const rest = new Promise<void>((resolve) => { finish = resolve; });
-  const scenario = claudeReadScenario({ inside, outside, denied }, rest, true);
+  let releaseRecheck!: () => void;
+  const recheck = new Promise<void>((resolve) => { releaseRecheck = resolve; });
+  const scenario = claudeReadScenario({ inside, outside, denied }, rest, { read: revisedFile, ready: recheck });
   const { endpoint, model, marker, outsideMarker, inspect, scope, first, answer } = scenario;
   let app: ElectronApplication | undefined;
   try {
     await Promise.all([mkdir(root), mkdir(profile), vendor.start()]);
-    await Promise.all([writeFile(inside, marker), writeFile(outside, outsideMarker), writeFile(join(profile, "language.txt"), "en")]);
+    await Promise.all([writeFile(inside, marker), writeFile(revisedFile, scenario.revisedMarker), writeFile(outside, outsideMarker),
+      writeFile(join(profile, "language.txt"), "en")]);
     endpoint.listen(0, "127.0.0.1");
     await once(endpoint, "listening");
     const address = endpoint.address();
@@ -72,18 +76,54 @@ test("Desktop displays Claude Code plan rows from the restricted CLI and verifie
     await expect(unverified).toContainText(model);
     await expect(unverified).toContainText("Completion unverified");
     await expect(list.getByText("1/2 complete", { exact: true })).toBeVisible();
+    const composer = page.getByRole("textbox", { name: "Code request", exact: true });
+    const steer = page.getByRole("button", { name: "Send follow-up instruction", exact: true });
+    const queued = page.getByText("Queued for the next model request.");
+    assert.ok(draft.nativeSession);
+    await composer.fill(scenario.followUp);
+    await steer.click();
+    await expect(queued).toBeVisible();
+    await expect(composer).toHaveValue(scenario.followUp);
+    assert.equal(scenario.requests, 10);
+    const beforeDelivery = (await state()).task;
+    assert.equal(beforeDelivery?.entries.some((entry) => entry.role === "user" && entry.text === scenario.followUp), false);
     finish();
-    await expect.poll(async () => (await state()).task?.status).toBe("completed");
+    await expect.poll(() => scenario.requests, { timeout: 30_000 }).toBe(12);
     await expect(page.getByText(answer, { exact: true })).toBeVisible();
+    await expect(page.getByText(scenario.followUp, { exact: true })).toHaveCount(1);
+    await expect(composer).toBeEmpty();
+    const reopened = (await state()).task!;
+    assert.equal(reopened.nativeSession?.threadId, draft.nativeSession.threadId);
+    assert.notEqual(reopened.nativeSession?.turnId, draft.nativeSession.turnId);
+    assert.equal(reopened.plan?.items[0]?.complete, false);
+    assert.equal(reopened.plan?.items[0]?.evidenceStart, 1);
+    await expect(list.locator(".code-task-list-item").filter({ hasText: scenario.revised })).toContainText(model);
+    assert.equal(await page.evaluate(({ threadId, turnId }) => window.desktop.followUp({ threadId, turnId }, "Stale Claude instruction"), draft.nativeSession), false);
+    await composer.fill(scenario.steer);
+    await steer.click();
+    await expect(queued).toBeVisible();
+    releaseRecheck();
+    await expect.poll(async () => (await state()).task?.status, { timeout: 30_000 }).toBe("completed");
+    await expect(page.getByText(scenario.revisedAnswer, { exact: true })).toBeVisible();
+    await expect(page.getByText(scenario.steer, { exact: true })).toHaveCount(1);
+    await expect(queued).toHaveCount(0);
     const completed = (await state()).task!;
     assert.equal(completed.nativeSession?.provider, "anthropic");
-    assert.deepEqual(completed.plan?.items.map(({ evidence }) => evidence.map(({ state }) => state)), [["succeeded"], ["failed"]]);
+    assert.equal(completed.nativeSession.threadId, reopened.nativeSession?.threadId);
+    assert.notEqual(completed.nativeSession.turnId, reopened.nativeSession?.turnId);
+    const revised = completed.plan?.items[0];
+    assert.ok(revised?.complete);
+    assert.equal(revised.evidenceStart, 2);
+    assert.deepEqual(revised.evidence.map(({ state }) => state), ["succeeded", "failed", "succeeded"]);
+    assert.deepEqual(revised.evidence.map(({ assignment }) => assignment && "turnId" in assignment && assignment.turnId),
+      [draft.nativeSession.turnId, reopened.nativeSession?.turnId, completed.nativeSession.turnId]);
+    assert.equal(completed.plan?.items[1]?.completionUnverified, true);
     assert.deepEqual(completed.transmission, []);
     assert.equal(completed.execution?.billingSource, "unknown");
     assert.equal(await readFile(inside, "utf8"), marker);
     assert.equal(await readFile(outside, "utf8"), outsideMarker);
     await assert.rejects(readFile(denied), { code: "ENOENT" });
-    assert.equal(scenario.requests, 10);
+    assert.equal(scenario.requests, 15);
     assert.equal(vendor.completions.length, 0);
     assert.equal(scenario.error, undefined);
     const artifact = process.env.TOMVERSE_CLAUDE_DESKTOP_QA;
@@ -92,14 +132,20 @@ test("Desktop displays Claude Code plan rows from the restricted CLI and verifie
       await page.getByRole("button", { name: "Use light theme" }).click();
       await list.screenshot({ path: join(artifact, "claude-task-list-light.png") });
     }
-    await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Prepare a plan and stop while waiting");
+    await composer.fill("Prepare a plan and stop while waiting");
     await page.getByRole("button", { name: "Send Code request", exact: true }).click();
-    await expect.poll(() => scenario.requests, { timeout: 30_000 }).toBe(12);
+    await expect.poll(() => scenario.requests, { timeout: 30_000 }).toBe(17);
+    await composer.fill(scenario.cancelled);
+    await steer.click();
+    await expect(queued).toBeVisible();
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
     await expect.poll(async () => (await state()).task?.status, { timeout: 20_000 }).toBe("stopped");
     await expect.poll(() => scenario.stopRequestClosed).toBe(true);
     await expect(list.locator('[data-status="cancelled"]')).toContainText(scenario.stopTask);
-    assert.equal(scenario.requests, 12);
+    await expect(composer).toHaveValue(scenario.cancelled);
+    await expect(queued).toHaveCount(0);
+    assert.equal((await state()).task?.entries.some((entry) => entry.role === "user" && entry.text === scenario.cancelled), false);
+    assert.equal(scenario.requests, 17);
     assert.equal(vendor.completions.length, 0);
     assert.equal(scenario.error, undefined);
   } catch (error) {
@@ -112,6 +158,7 @@ test("Desktop displays Claude Code plan rows from the restricted CLI and verifie
     throw error;
   } finally {
     finish();
+    releaseRecheck();
     if (app) await app.close();
     endpoint.closeAllConnections();
     await new Promise<void>((resolve) => endpoint.close(() => resolve()));

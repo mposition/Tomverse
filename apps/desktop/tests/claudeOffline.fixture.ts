@@ -34,7 +34,7 @@ try {
     (observation) => { last = observation; });
   if (scenario.error) throw scenario.error;
   assert.equal(status, "completed", JSON.stringify({ last, requests: scenario.requests }));
-  assert.deepEqual(last?.messages, [answer]);
+  assert.deepEqual(last?.messages, [{ role: "assistant", text: answer }]);
   assert.deepEqual(last?.plan?.items.map(({ complete, completionUnverified, evidence }) =>
     ({ complete, completionUnverified, reads: evidence.map(({ state }) => state) })), [
     { complete: true, completionUnverified: false, reads: ["succeeded"] },

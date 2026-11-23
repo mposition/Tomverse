@@ -5,7 +5,7 @@ import { z } from "zod";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { safeLine, safeText } from "../../../tomverse-cli/src/display.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
-import type { CodeNativeAssignment, CodeTaskPlan } from "../contract";
+import { MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeTaskPlan } from "../contract";
 import { initializeClaude, readCliFrames, type Frame } from "./cli-protocol";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 
@@ -16,6 +16,7 @@ const phase = z.enum(["pending", "in_progress", "completed"]);
 const initFrame = z.object({
   cwd: z.string(), model: id, permissionMode: z.literal("plan"), tools: z.array(z.enum(claudeReadOnlyTools)).length(3),
   mcp_servers: z.array(z.never()).length(0), slash_commands: z.array(z.never()).length(0),
+  capabilities: z.array(z.string()).max(32).optional(),
 }).refine(({ tools }) => new Set(tools).size === claudeReadOnlyTools.length);
 const block = z.object({ type: z.string() }).passthrough();
 const assistantFrame = z.object({ uuid: id, message: z.object({ model: id, content: z.array(block).max(24) }) });
@@ -27,17 +28,22 @@ const requestedUpdate = z.object({ taskId: id, status: phase.optional(), subject
 const updatedTask = z.object({ success: z.literal(true), taskId: id, updatedFields: z.array(z.string()).max(24),
   statusChange: z.object({ from: phase, to: phase }).optional() });
 const readInput = z.object({ file_path: z.string().min(1).max(4096) });
-const readReceipt = z.object({ type: z.literal("text"), file: z.object({ filePath: z.string().min(1).max(4096) }) });
+const readReceipt = z.object({ type: z.enum(["text", "file_unchanged"]), file: z.object({ filePath: z.string().min(1).max(4096) }) });
 const partialDelta = z.object({ type: z.literal("content_block_delta"), index: z.number().int().min(0).max(23),
   delta: z.object({ type: z.literal("text_delta"), text: z.string() }) });
 const partialStart = z.object({ type: z.literal("content_block_start"), index: z.number().int().min(0).max(23),
   content_block: z.object({ type: z.literal("text") }) });
+const instruction = z.object({ id: z.uuid(), text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS) });
+const replay = z.object({ isReplay: z.literal(true), message: z.object({ role: z.literal("user"),
+  content: z.tuple([z.object({ type: z.literal("text"), text: z.string() })]) }) });
+const interruptReceipt = z.object({ request_id: id, subtype: z.literal("success"),
+  response: z.object({ still_queued: z.array(id).length(0), cancelled: z.array(id).max(16).optional() }) });
 const resultFrame = z.object({ subtype: z.string(), is_error: z.boolean(), terminal_reason: z.string().optional() });
 const maxAnswer = 24_000;
 const displayText = (text: string) => safeText(text.slice(0, maxAnswer)).slice(0, maxAnswer);
 const phaseOrder = { pending: 0, in_progress: 1, completed: 2 };
 type Read = { id: string; state: "running" | "succeeded" | "failed"; assignment: CodeNativeAssignment };
-type Row = { id: string; title: string; phase: z.infer<typeof phase>; assignment?: CodeNativeAssignment; reads: Read[] };
+type Row = { id: string; title: string; phase: z.infer<typeof phase>; assignment?: CodeNativeAssignment; reads: Read[]; evidenceStart: number };
 type ReadBinding = { path: string; identity: string };
 type Proposal =
   | { type: "create"; title: string }
@@ -46,25 +52,35 @@ type Proposal =
   | { type: "unsupported" };
 
 export type ClaudeTurnObservation = { status: "running" | "completed" | "failed" | "interrupted"; session: CodeNativeAssignment;
-  plan?: CodeTaskPlan; messages: string[]; streamingAnswer?: string; unconfirmed?: true };
+  plan?: CodeTaskPlan; messages: Array<{ role: "user" | "assistant"; text: string }>; streamingAnswer?: string;
+  pendingFollowUp?: string; unconfirmed?: true };
+type QueueFollowUp = (id: string, text: string) => Promise<boolean>;
+type FollowUp = z.infer<typeof instruction> & {
+  queued: boolean; started: boolean; received: boolean; resolve: (confirmed: boolean) => void;
+};
 
 export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin: Writable },
   input: { project: ProjectRoot; sessionId: string; turnId: string; model: string; prompt: string; signal: AbortSignal },
   publish: (observation: ClaudeTurnObservation) => void,
+  registerFollowUp?: (queue: QueueFollowUp) => void,
 ): Promise<ClaudeTurnObservation> {
   const incoming = readCliFrames(child.stdout, 1024 * 1024);
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
-  const session: CodeNativeAssignment = { provider: "anthropic", threadId: input.sessionId, turnId: input.turnId, model: input.model };
+  let session: CodeNativeAssignment = { provider: "anthropic", threadId: input.sessionId, turnId: input.turnId, model: input.model };
   const workspace = new Workspace(input.project.path);
   const rows = new Map<string, Row>();
   const pending = new Map<string, Proposal>();
   const used = new Set<string>();
-  const messages: string[] = [];
+  const messages: ClaudeTurnObservation["messages"] = [];
   const assistantFrames = new Set<string>();
+  const commands = new Set([input.turnId]);
+  let followUp: FollowUp | undefined;
   let preview: { index: number; text: string } | undefined;
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let status: ClaudeTurnObservation["status"] = "running";
   let initialized = false;
+  let nextTurn = false;
+  let followUpSupported = false;
   let publicStream = false;
   let interruptId: string | undefined;
   let interruptAcknowledged = false;
@@ -74,13 +90,15 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
   };
   const snapshot = (): ClaudeTurnObservation => ({
     status, session, messages: [...messages],
+    pendingFollowUp: followUp?.queued ? displayText(followUp.text) : undefined,
     streamingAnswer: status === "running" && !input.signal.aborted && preview?.text ? displayText(preview.text) : undefined,
-    unconfirmed: status !== "running" && pending.size > 0 ? true : undefined,
+    unconfirmed: status !== "running" && (pending.size > 0 || followUp) ? true : undefined,
     plan: rows.size ? {
       activeId: status === "running" ? activeRow()?.id ?? null : null,
       items: [...rows.values()].map((row) => {
-        const complete = row.phase === "completed" && row.reads.length > 0 && row.reads.every(({ state }) => state === "succeeded");
-        return { id: row.id, title: row.title, nativeAssignment: row.assignment, complete,
+        const currentReads = row.reads.slice(row.evidenceStart);
+        const complete = row.phase === "completed" && currentReads.length > 0 && currentReads.every(({ state }) => state === "succeeded");
+        return { id: row.id, title: row.title, nativeAssignment: row.assignment, complete, evidenceStart: row.evidenceStart,
           cancelled: status === "interrupted" && row.phase !== "completed", completionUnverified: row.phase === "completed" && !complete,
           evidence: row.reads.map((read) => ({ tool: "read_file", state: status !== "running" && read.state === "running" ? "unconfirmed" : read.state,
             assignment: read.assignment, nativeItemId: read.id })),
@@ -92,6 +110,23 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     clearTimeout(previewTimer);
     previewTimer = undefined;
     publish(snapshot());
+  };
+  const sendInstruction = (turnId: string, text: string) => send({
+    type: "user", session_id: input.sessionId, uuid: turnId, parent_tool_use_id: null,
+    message: { role: "user", content: [{ type: "text", text }] },
+  });
+  const confirmFollowUp = () => {
+    if (nextTurn || !followUp?.queued || !followUp.started || !followUp.received || input.signal.aborted) return;
+    const delivered = followUp;
+    followUp = undefined;
+    session = { ...session, turnId: delivered.id };
+    for (const row of rows.values()) {
+      if (row.phase !== "in_progress") continue;
+      row.assignment = session;
+      row.evidenceStart = row.reads.length;
+    }
+    messages.push({ role: "user", text: displayText(delivered.text) });
+    delivered.resolve(true);
   };
   const fileBinding = (path: string): ReadBinding | undefined => {
     try {
@@ -127,10 +162,11 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     if (proposal.type === "read") {
       const confirmed = readReceipt.safeParse(receipt);
       const actual = confirmed.success ? fileBinding(confirmed.data.file.filePath) : undefined;
-      if (!proposal.file || !actual || !same(proposal.file.path, actual.path) || proposal.file.identity !== actual.identity) {
+      if (!confirmed.success || !proposal.file || !actual || !same(proposal.file.path, actual.path) || proposal.file.identity !== actual.identity) {
         throw new Error("Claude Code did not confirm a read in the bound workspace.");
       }
-      proposal.item.state = "succeeded";
+      // A cached result refers to an earlier read and cannot verify revised work.
+      proposal.item.state = confirmed.data.type === "file_unchanged" ? "failed" : "succeeded";
       return;
     }
     if (proposal.type === "create") {
@@ -138,7 +174,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
       if (!confirmed.success || safeLine(confirmed.data.task.subject) !== proposal.title || rows.has(confirmed.data.task.id)) return;
       if (rows.size >= 24) throw new Error("Claude Code exceeded the fixture task limit.");
       const taskId = confirmed.data.task.id;
-      rows.set(taskId, { id: `claude-${taskId}`, title: proposal.title, phase: "pending", reads: [] });
+      rows.set(taskId, { id: `claude-${taskId}`, title: proposal.title, phase: "pending", reads: [], evidenceStart: 0 });
       return;
     }
     const confirmed = updatedTask.safeParse(receipt);
@@ -146,16 +182,26 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     const row = rows.get(change.taskId);
     if (!confirmed.success || confirmed.data.taskId !== change.taskId || !row) return;
     const { updatedFields, statusChange } = confirmed.data;
+    const revised = session.turnId !== input.turnId && row.assignment?.turnId !== session.turnId;
+    const rename = change.subject && updatedFields.includes("subject") ? safeLine(change.subject) : undefined;
+    const reset = () => {
+      row.evidenceStart = row.reads.length;
+      row.assignment = session;
+    };
+    if (rename && rename !== row.title) {
+      row.title = rename;
+      reset();
+    }
     if (change.status && updatedFields.includes("status") && statusChange?.from === row.phase && statusChange.to === change.status &&
-        phaseOrder[change.status] >= phaseOrder[row.phase]) {
+        (phaseOrder[change.status] >= phaseOrder[row.phase] || session.turnId !== input.turnId)) {
+      if (phaseOrder[change.status] < phaseOrder[row.phase] || revised) reset();
       row.phase = change.status;
       if (row.phase === "in_progress") row.assignment = session;
     }
-    if (change.subject && updatedFields.includes("subject")) row.title = safeLine(change.subject);
   };
   const interrupt = () => {
     interruptId = randomUUID();
-    send({ type: "control_request", request_id: interruptId, request: { subtype: "interrupt" } });
+    send({ type: "control_request", request_id: interruptId, request: { subtype: "interrupt", cancel_queued: true } });
   };
 
   input.signal.throwIfAborted();
@@ -165,29 +211,57 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
     return next.value;
   } });
   input.signal.throwIfAborted();
-  send({ type: "user", session_id: input.sessionId, uuid: input.turnId, parent_tool_use_id: null,
-    message: { role: "user", content: [{ type: "text", text: z.string().trim().min(1).max(24_000).parse(input.prompt) }] } });
+  sendInstruction(input.turnId, instruction.parse({ id: input.turnId, text: input.prompt }).text);
+  registerFollowUp?.((requestId, text) => {
+    const data = instruction.safeParse({ id: requestId, text });
+    if (!data.success || !followUpSupported || nextTurn || status !== "running" || input.signal.aborted || followUp ||
+        commands.size >= 9 || commands.has(requestId) || !child.stdin.writable) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      commands.add(requestId);
+      followUp = { ...data.data, queued: false, started: false, received: false, resolve };
+      sendInstruction(requestId, data.data.text);
+    });
+  });
   input.signal.addEventListener("abort", interrupt, { once: true });
   try {
     for await (const frame of incoming) {
       if (frame.type === "control_response" && interruptId) {
-        const receipt = z.object({ request_id: id, subtype: z.literal("success") }).safeParse(frame.response);
-        if (receipt.success && receipt.data.request_id === interruptId) interruptAcknowledged = true;
+        const receipt = interruptReceipt.safeParse(frame.response);
+        if (receipt.success && receipt.data.request_id === interruptId) {
+          if (followUp && receipt.data.response.cancelled?.includes(followUp.id)) {
+            followUp.resolve(false);
+            followUp = undefined;
+          }
+          interruptAcknowledged = true;
+        }
         continue;
       }
       if (frame.type === "control_request") throw new Error("A Claude Code fixture requested an unexpected approval.");
       if (frame.session_id !== input.sessionId || frame.parent_tool_use_id) continue;
-      if (frame.type === "command_lifecycle") continue;
+      if (frame.type === "command_lifecycle") {
+        if (followUp && frame.command_uuid === followUp.id) {
+          if (frame.state === "queued") followUp.queued = true;
+          if (frame.state === "started") followUp.started = true;
+          confirmFollowUp();
+          update();
+        }
+        continue;
+      }
       if (frame.type === "system" && frame.permissionMode && frame.permissionMode !== "plan") {
         throw new Error("Claude Code changed its permission mode.");
       }
       if (frame.type === "system" && frame.subtype === "init") {
         const init = initFrame.parse(frame);
-        if (initialized || init.model !== input.model || !same(normalize(init.cwd), normalize(input.project.path))) {
+        if ((initialized && !(nextTurn && followUp?.started)) || init.model !== input.model ||
+            !same(normalize(init.cwd), normalize(input.project.path))) {
           throw new Error("Claude Code initialized an unexpected workspace.");
         }
         initialized = true;
-      } else if (!initialized) {
+        nextTurn = false;
+        followUpSupported = !!init.capabilities?.includes("interrupt_cancel_queued_v1") &&
+          init.capabilities.includes("msg_lifecycle_v1");
+        confirmFollowUp();
+      } else if (!initialized || (nextTurn && !input.signal.aborted)) {
         throw new Error("Claude Code did not confirm a read-only session before execution.");
       } else if (frame.type === "stream_event") {
         const event = block.safeParse(frame.event);
@@ -214,7 +288,7 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         for (const content of data.message.content) {
           if (content.type === "text" && typeof content.text === "string") {
             preview = undefined;
-            if (messages.length < 16) messages.push(displayText(content.text));
+            if (messages.length < 32) messages.push({ role: "assistant", text: displayText(content.text) });
           } else if (content.type === "tool_use") {
             const use = toolUse.parse(content);
             if (used.has(use.id)) continue;
@@ -224,6 +298,13 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
           }
         }
       } else if (frame.type === "user") {
+        if (followUp && frame.uuid === followUp.id && frame.isReplay === true) {
+          if (replay.parse(frame).message.content[0].text !== followUp.text) throw new Error("Claude Code received a different instruction.");
+          followUp.received = true;
+          confirmFollowUp();
+          update();
+          continue;
+        }
         const parsed = userFrame.safeParse(frame);
         if (!parsed.success) continue;
         const [receipt] = parsed.data.message.content;
@@ -233,12 +314,18 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
         applyReceipt(proposal, parsed.data.tool_use_result, receipt.is_error === true);
       } else if (frame.type === "result") {
         const result = resultFrame.parse(frame);
-        if (interruptAcknowledged && (result.terminal_reason === "interrupted" || result.terminal_reason === "aborted_streaming")) {
+        if (interruptAcknowledged && ["interrupted", "aborted_streaming", "aborted_tools"].includes(result.terminal_reason ?? "")) {
           status = "interrupted";
         } else {
           status = result.subtype === "success" && !result.is_error && result.terminal_reason === "completed" ? "completed" : "failed";
         }
         preview = undefined;
+        if (status === "completed" && followUp && !input.signal.aborted && !pending.size && !nextTurn) {
+          status = "running";
+          nextTurn = true;
+          update();
+          continue;
+        }
         update();
         return snapshot();
       } else {
@@ -247,8 +334,13 @@ export async function observeClaudeFixtureTurn(child: { stdout: Readable; stdin:
       update();
     }
     throw new Error("Claude Code exited without a confirmed result.");
+  } catch (error) {
+    status = "failed";
+    update();
+    throw error;
   } finally {
     clearTimeout(previewTimer);
     input.signal.removeEventListener("abort", interrupt);
+    followUp?.resolve(false);
   }
 }

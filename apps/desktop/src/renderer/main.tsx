@@ -282,7 +282,7 @@ function Desktop() {
   const handoff = snapshot?.handoff;
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
   const nativeTask = task?.nativeSession;
-  const followUpTarget = nativeTask?.provider === "anthropic" ? undefined : nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
+  const followUpTarget = nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
   const canFollowUp = snapshot?.busy && followUpTarget && task?.status === "running" && !task.pendingFollowUp && !codeHandoff && !codeReferences.length;
   const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff && !codeReferences.length
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
