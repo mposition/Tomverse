@@ -1,8 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { link, open, readFile, realpath, unlink } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, deleteSession, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
@@ -111,15 +111,18 @@ const nativeFixtureExecution = claudeRunFixture ? claudeFixtureExecution : codex
 function readFixture() {
   const index = process.argv.indexOf("--desktop-fixture");
   if (index < 0) return null;
-  return fixtureSchema.parse(JSON.parse(readFileSync(process.argv[index + 1] ?? "", "utf8")));
-}
-if (fixture) {
-  for (const path of [fixture.root, fixture.profile]) {
-    const child = relative(resolve(tmpdir()), resolve(path));
-    if (!child || child.startsWith("..") || isAbsolute(child)) throw new Error("Desktop fixtures require temporary folders.");
+  const descriptor = fixtureSchema.parse(JSON.parse(readFileSync(process.argv[index + 1] ?? "", "utf8")));
+  const temporaryRoot = realpathSync(tmpdir());
+  function temporaryDirectory(path: string) {
+    const canonical = realpathSync(path);
+    const child = relative(temporaryRoot, canonical);
+    if (!child || child === ".." || child.startsWith(`..${sep}`) ||
+        isAbsolute(child) || !statSync(canonical).isDirectory()) throw new Error("Desktop fixtures require temporary folders.");
+    return canonical;
   }
-  app.setPath("userData", fixture.profile);
+  return { ...descriptor, root: temporaryDirectory(descriptor.root), profile: temporaryDirectory(descriptor.profile) };
 }
+if (fixture) app.setPath("userData", fixture.profile);
 
 let mainWindow: BrowserWindow | null = null;
 let approvalWindow: BrowserWindow | null = null;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { hostname, tmpdir } from "node:os";
@@ -30,7 +30,7 @@ async function allowOnce(page: Page) {
 test("Approved Codex edits survive quota continuation and later API edits require their own approval", {
   timeout: 110_000, skip: executable ? false : "Requires the pinned Codex executable",
 }, async () => {
-  const temp = await mkdtemp(join(tmpdir(), "tomverse-codex-agent-"));
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "tomverse-codex-agent-")));
   const root = join(temp, "project"), profile = join(temp, "profile"), descriptor = join(temp, "fixture.json");
   const model = "gpt-5.4";
   const objective = "Make and verify the approved edits";
@@ -199,7 +199,11 @@ test("Approved Codex edits survive quota continuation and later API edits requir
     const unrelated = retiredHistoryDirectory(summaryDirectory, "0:0");
     await mkdir(unrelated);
     await writeFile(join(unrelated, "keep.txt"), "Unrelated directory.");
+    const profileAlias = join(temp, "profile-alias");
+    await symlink(profile, profileAlias, process.platform === "win32" ? "junction" : "dir");
+    await writeFile(descriptor, JSON.stringify({ root, profile: profileAlias, endpoint: gateway.base, key: TEST_KEY, codex }));
     app = await launch();
+    assert.equal(await app.evaluate(({ app }) => app.getPath("userData")), profile);
     const pending = await app.firstWindow();
     await pending.getByRole("button", { name: "Open local folder" }).click();
     await expect.poll(() => pending.evaluate(async () => (await window.desktop.state()).models.map(({ id }) => id))).toContain("fake-coder");
