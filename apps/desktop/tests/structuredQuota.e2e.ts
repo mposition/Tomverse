@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import test from "node:test";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { zCodePlanFixtureModel } from "../src/host/cli-fixture-input";
-import { launchNativeFixture } from "./launch-native-fixture";
+import { launchNativeFixture, removeNativeFixtureDirectory } from "./launch-native-fixture";
 
 const cases = [
   {
@@ -231,6 +231,6 @@ for (const vendor of cases) test(linux && vendor.key === "zcode"
     endpoint.closeAllConnections();
     if (endpoint.listening) await new Promise<void>((resolve) => endpoint.close(() => resolve()));
     await gateway.stop();
-    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+    await removeNativeFixtureDirectory(temp);
   }
 });

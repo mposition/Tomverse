@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/t
 import { antigravityModel, antigravityPatchFunction, antigravityReadFunction, antigravityTaskListFunction } from "../src/host/antigravity-fixture";
 import { grokPatchFunction, grokReadFunction } from "../src/host/grok-fixture";
 import { deepSeekPatchFunction, deepSeekReadFunction, vibePatchFunction, vibeReadFunction } from "../src/host/native-mcp-server";
-import { decideNativePatch, launchNativeFixture } from "./launch-native-fixture";
+import { decideNativePatch, launchNativeFixture, removeNativeFixtureDirectory } from "./launch-native-fixture";
 
 const vendors = [
   { key: "vibe", provider: "mistral", name: "Vibe", version: "3.1.4", archive: process.env.TOMVERSE_DESKTOP_VIBE_TASK_ARCHIVE },
@@ -467,10 +467,6 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     endpoint.closeAllConnections();
     if (endpoint.listening) await new Promise<void>((resolve) => endpoint.close(() => resolve()));
     await gateway.stop();
-    if (process.platform !== "win32") {
-      const entries = await readdir(temp, { recursive: true, withFileTypes: true });
-      await Promise.all(entries.filter((entry) => entry.isDirectory()).map((entry) => chmod(join(entry.parentPath, entry.name), 0o700)));
-    }
-    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+    await removeNativeFixtureDirectory(temp);
   }
 });

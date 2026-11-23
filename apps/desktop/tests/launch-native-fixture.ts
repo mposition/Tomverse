@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { chmod, readdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type Page } from "@playwright/test";
 
@@ -33,4 +34,13 @@ export async function launchNativeFixture(descriptor: string, timeout = 20_000) 
     }
   }
   return application;
+}
+
+export async function removeNativeFixtureDirectory(directory: string) {
+  if (process.platform !== "win32") {
+    // Vibe leaves read-only plugin directories in its disposable profile.
+    const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+    await Promise.all(entries.filter((entry) => entry.isDirectory()).map((entry) => chmod(join(entry.parentPath, entry.name), 0o700)));
+  }
+  await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
 }
