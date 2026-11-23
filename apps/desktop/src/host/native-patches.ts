@@ -2,6 +2,7 @@ import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { DEFAULTS, Journal, Workspace, canonicalDigest, resolveEndpoint, same, viewChange, type ApprovalView } from "../../../tomverse-cli/src/runtime.js";
+import { assertBoundFile } from "../../../tomverse-cli/src/patch.js";
 import { createTools, patchSchema, planPatchCall, type ToolContext } from "../../../tomverse-cli/src/tools.js";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { hasCredential } from "./journal-view";
@@ -80,9 +81,23 @@ export function nativePatches(input: {
         .some((value) => value && hasCredential(value, input.connectionKey))) return reject;
       const approval: ApprovalView = { approvalId: toolCallId, toolCallId, toolName: "apply_patch", input: parsed.data,
         explanation: parsed.data.explanation, patch, root: workspace.root };
+      const stillMatchesPreview = () => {
+        try {
+          assertProjectRoot(input.project);
+          for (const edit of patch) assertBoundFile(workspace, edit.path, edit.absolute, edit.binding, edit.preimage);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const changed = { success: false, text: `${reject.text} The project or files changed after the preview.` };
       const approved = await input.approve(approval, signal);
-      if (signal.aborted || !approved || (waitForWrite && !await waitForWrite(approval, signal)) || signal.aborted) return reject;
-      assertProjectRoot(input.project);
+      if (signal.aborted || !approved) return reject;
+      if (!stillMatchesPreview()) return changed;
+      if (waitForWrite) {
+        if (!await waitForWrite(approval, signal) || signal.aborted) return reject;
+        if (!stillMatchesPreview()) return changed;
+      }
       journal.state.approvals.push({
         approvalId: toolCallId, toolCallId, toolName: "apply_patch", inputDigest: canonicalDigest(parsed.data), decision: "approved", decidedAt: new Date().toISOString(),
         binding: { files: patch.map(({ path, preimage, binding }) => ({ path, preimage, disk: binding })) },

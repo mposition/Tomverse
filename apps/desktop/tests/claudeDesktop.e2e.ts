@@ -50,8 +50,13 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
   const resumedOperations = [
     patch("stale-analysis.txt"),
     { name: "TaskUpdate", input: { taskId: "2", description: analyze("Verify the resumed edit separately") } },
-    patch("resumed.txt"),
+    patch("changed-during-preview.txt"),
     { name: "TaskUpdate", input: { taskId: "2", status: "completed" } },
+    { name: "TaskCreate", input: { subject: "Record a fresh edit", description: analyze("Verify the resumed edit separately"),
+      activeForm: "Recording a fresh edit" } },
+    { name: "TaskUpdate", input: { taskId: "3", status: "in_progress" } },
+    patch("resumed.txt"),
+    { name: "TaskUpdate", input: { taskId: "3", status: "completed" } },
   ];
   let calls = 0;
   let fixtureError: unknown;
@@ -88,6 +93,7 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
           assert.match(bodyText, /stale-analysis\.txt.*Record the read-only analysis in the active task description/);
           await assert.rejects(readFile(join(root, "stale-analysis.txt")), { code: "ENOENT" });
         }
+        if (index === operations.length + 4) assert.match(bodyText, /The project or files changed after the preview/);
       }
       const operation = index < operations.length ? operations[index] : resumedOperations[index - operations.length - 1];
       writeClaudeResponse(response, model, index + 1, operation ?? { text: "The Claude file task is complete." });
@@ -162,9 +168,14 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
     assert.match(diff?.text ?? "", /Claude Code proposed this file through Desktop/);
     assert.equal(diff?.canUndo, false);
     assert.equal(calls, operations.length + 1);
-    const [resumedApproval] = await Promise.all([
+    const [outdated] = await Promise.all([
       app.waitForEvent("window", { timeout: 20_000 }), restored.getByRole("button", { name: "Resume task", exact: true }).click(),
     ]);
+    await expect(outdated.getByRole("heading", { name: "changed-during-preview.txt · create" })).toBeVisible();
+    const changedFile = join(root, "changed-during-preview.txt");
+    const userContents = "The user's edit made during approval.\n";
+    await writeFile(changedFile, userContents, { flag: "wx" });
+    const [resumedApproval] = await Promise.all([app.waitForEvent("window", { timeout: 20_000 }), decideNativePatch(outdated)]);
     await expect(resumedApproval.getByRole("heading", { name: "resumed.txt · create" })).toBeVisible();
     await expect(restoredAnalysis).toContainText("Verify the resumed edit separately");
     await expect(restoredAnalysis).not.toContainText("Review the remaining files");
@@ -181,7 +192,9 @@ test("Claude Code Agent uses Desktop approval for verified edits and resumes the
     assert.deepEqual(complete?.changes.map(({ path }) => path), ["accepted.txt", "resumed.txt"]);
     assert.equal(complete?.plan?.items[0]?.complete, true);
     assert.equal(await readFile(join(root, "accepted.txt"), "utf8"), content);
-    assert.equal(complete?.plan?.items[1]?.complete, true);
+    assert.equal(complete?.plan?.items[1]?.completionUnverified, true);
+    assert.equal(complete?.plan?.items[2]?.complete, true);
+    assert.equal(await readFile(changedFile, "utf8"), userContents);
     assert.equal(await readFile(join(root, "resumed.txt"), "utf8"), content);
     for (const path of [join(root, "before-analysis.txt"), join(root, "stale-analysis.txt"), join(root, "denied.txt"),
       join(root, "native-write.txt"), join(temp, "outside.txt")]) {

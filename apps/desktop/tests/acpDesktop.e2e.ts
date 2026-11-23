@@ -49,6 +49,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
   const quickAnswer = "Here is the explanation without any project changes.";
   const outsideTitle = "Try to read outside the workspace";
   const staleTitle = "Try to edit with analysis from an earlier turn";
+  const driftTitle = "Keep the workspace file that changes during approval";
   const agentTitle = "Apply a verified edit";
   const followUpText = "Check the approved file and leave its contents unchanged";
   const rowTitle = "Save the scoped fixture";
@@ -71,8 +72,8 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
   const read = (path: string) => ({ name: readName, args: pathArgs(path) });
   const write = (file: string) => ({ name: writeName, args: { ...pathArgs(join(root, file)), content: edited } });
   const answer = { text: "The read-only task finished." };
-  let phase: "ask" | "plan" | "outside" | "quick" | "stale" | "agent" | "followUp" | "resume" = "ask";
-  const counts = { ask: 0, plan: 0, outside: 0, quick: 0, stale: 0, agent: 0, followUp: 0, resume: 0 };
+  let phase: "ask" | "plan" | "outside" | "quick" | "stale" | "drift" | "agent" | "followUp" | "resume" = "ask";
+  const counts = { ask: 0, plan: 0, outside: 0, quick: 0, stale: 0, drift: 0, agent: 0, followUp: 0, resume: 0 };
   let analyzedTurn = "";
   let requestedApprovalWithStaleAnalysis = false;
   let fixtureError: unknown;
@@ -93,7 +94,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
       const index = counts[phase]++;
       const serial = Object.values(counts).reduce((total, count) => total + count, 0);
       const reply = (output: Output) => sendModelResponse(response, model, serial, output);
-      if ((phase === "plan" || phase === "agent" || phase === "followUp" || phase === "resume") && index === 0) {
+      if ((phase === "plan" || phase === "drift" || phase === "agent" || phase === "followUp" || phase === "resume") && index === 0) {
         const user = body.messages.findLast((message: { role: string }) =>
           message.role === "user" && JSON.stringify(message).includes("Desktop instructions:"));
         const currentTurn = JSON.stringify(user).match(/\\"turnId\\":\\"([a-f0-9-]{36})\\"/)?.[1];
@@ -123,6 +124,10 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
         assert.ok(index <= (kimi ? 2 : 1));
         reply(index === 0 ? todo("in_progress", "a493083e-cdfb-450a-b913-dee8e80052b8") :
           index === 1 ? write("stale-analysis.txt") : answer);
+      } else if (phase === "drift") {
+        assert.ok(index <= (kimi ? 2 : 1));
+        if (index === 2) assert.doesNotMatch(requestText, /Wrote \d+ bytes|Successfully created and wrote to new file/);
+        reply(index === 0 ? todo("in_progress", analyzedTurn) : index === 1 ? write("changed-during-preview.txt") : answer);
       } else if (phase === "agent") {
         if (index === 2) assert.match(requestText, kimi ? /Wrote \d+ bytes/ : /Successfully created and wrote to new file/);
         if (index === 3) {
@@ -244,6 +249,19 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     assert.equal(requestedApprovalWithStaleAnalysis, false);
     await assert.rejects(readFile(join(root, "stale-analysis.txt")), { code: "ENOENT" });
     await expect(page.getByRole("region", { name: "Request analysis" })).toHaveCount(0);
+
+    phase = "drift";
+    await composer.fill(driftTitle);
+    const [outdated] = await Promise.all([app.waitForEvent("window", { timeout: 35_000 }), send.click()]);
+    await expect(outdated.getByRole("heading", { name: "changed-during-preview.txt · create" })).toBeVisible({ timeout: 25_000 });
+    const changedFile = join(root, "changed-during-preview.txt");
+    const userContents = "I created this file while reviewing the proposed edit.\n";
+    await writeFile(changedFile, userContents, { flag: "wx" });
+    await decideNativePatch(outdated);
+    await expect.poll(async () => (await state()).task?.status, { timeout: 25_000 }).toBe("completed");
+    assert.ifError(fixtureError);
+    assert.equal((await state()).task?.changes.length, 0);
+    assert.equal(await readFile(changedFile, "utf8"), userContents);
 
     phase = "agent";
     await composer.fill(agentTitle);
