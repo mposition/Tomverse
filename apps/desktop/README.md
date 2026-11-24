@@ -64,7 +64,7 @@ node apps/desktop/scripts/verify-mac-pkg-lifecycle.mjs --disposable --previous "
 
 New Tomverse API Agent tasks in a Git project start in their own worktree when Git is on PATH. Open **Code workspace** to choose a starting branch and see the worktree path and working branch before sending the task. The checkout starts at the displayed commit. Choose **Current folder** to edit the existing checkout, including local changes. Ask and Plan use the open folder for read-only work.
 
-A worktree keeps the path relative to the repository of the folder you opened. Attachments for an isolated task must exist in the selected commit. After restarting Desktop, open the source folder and select the saved task from history to resume in its worktree. If the worktree is missing or on a different branch, Desktop blocks resumption until the original checkout is available. Worktree files stay on disk when you delete Desktop task history.
+A worktree keeps the path relative to the repository of the folder you opened. Attachments for an isolated task must exist in the selected commit. After restarting Desktop, open the source folder and select the saved task from history to resume in its worktree. If the worktree is missing or on a different branch, Desktop blocks resumption and undo until the original checkout is available. Saved diffs and command details can still be inspected. Worktree files stay on disk when you delete Desktop task history.
 
 ## Release checks
 

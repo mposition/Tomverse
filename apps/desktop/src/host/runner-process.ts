@@ -43,9 +43,9 @@ let transient: { journal: Journal; scopeHome: string } | undefined;
 const send = (event: WorkerEvent) => parent.postMessage(event);
 const supportsCodeApi = (model: CatalogModel) => model.tools && model.protocols.includes("chat_completions");
 const projectLocks = process.env.TOMVERSE_DESKTOP_PROJECT_LOCKS;
-function lockProject(project: ProjectRoot) {
+function lockProject(project: ProjectRoot, attachedProject = project) {
   if (!projectLocks) throw new Error("The Code workspace lock location is unavailable.");
-  return claimCodeProject(project, projectLocks);
+  return claimCodeProject(project, projectLocks, attachedProject);
 }
 const protectedRoots = (root: string) => projectLocks ? [root, projectLocks] : [root];
 
@@ -945,8 +945,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   }
 }
 
-function openRecordedSession(command: Omit<RecordedSession, "requestId">): Journal | undefined {
-  assertProjectRoot(command.project);
+function openRecordedSession(command: Omit<RecordedSession, "requestId">, attachedProject = command.project): Journal | undefined {
+  assertProjectRoot(attachedProject);
   const { scope, sessionId, storage } = command;
   if (storage === null) {
     if (transient?.journal.state.id === sessionId && transient.scopeHome === scope.home &&
@@ -1079,7 +1079,7 @@ function readRecorded<T>(command: Extract<WorkerCommand, { type: "read-change" |
   if (active) return null;
   let journal: Journal | undefined;
   try {
-    journal = openRecordedSession(command);
+    journal = openRecordedSession(command, command.sourceProject ?? command.project);
     return journal ? read(journal) : null;
   } catch {
     return null;
@@ -1088,16 +1088,17 @@ function readRecorded<T>(command: Extract<WorkerCommand, { type: "read-change" |
   }
 }
 
-function readRecordedChange(journal: Journal, id: string, undoAvailable = true): ChangeInspection | null {
+function readRecordedChange(journal: Journal, id: string, { undoAvailable = true, checkoutAvailable = true } = {}): ChangeInspection | null {
   const change = journal.state.changes.find((item) => item.changeId === id);
   if (!change) return null;
-  const { current } = viewChange(journal, change);
+  const current = checkoutAvailable ? viewChange(journal, change).current : "outside";
   let text: string | null = null;
-  if (change.state === "applied" || change.state === "undone") {
+  if ((change.state === "applied" || change.state === "undone") &&
+      (checkoutAvailable || change.postimage.backup !== undefined || change.postimage.sha256 === null)) {
     try { text = cleanText(renderChange(journal, change)); }
     catch { /* The saved diff may be unavailable on an older record. */ }
   }
-  return { current, text, canUndo: undoAvailable && journalStatus(journal.state) !== "unknown" && canUndoChange(journal, change) };
+  return { current, text, canUndo: checkoutAvailable && undoAvailable && journalStatus(journal.state) !== "unknown" && canUndoChange(journal, change) };
 }
 
 function undoRecordedChange(command: Extract<WorkerCommand, { type: "undo-change" }>): WorkerEvent {
@@ -1238,7 +1239,8 @@ function deleteRecordedHistory(command: DeleteRecordedHistory): WorkerEvent {
   let verified = false;
   let unlockProject: (() => void) | undefined;
   try {
-    assertProjectRoot(command.project);
+    const attachedProject = command.sourceProject ?? command.project;
+    assertProjectRoot(attachedProject);
     const { storage, scope, sessionId, protectedRoot } = command;
     const namespace = basename(storage);
     if ((storage !== scope.home && storage !== scope.legacyHome) || !/^[0-9a-f]{64}$/.test(namespace) ||
@@ -1247,14 +1249,14 @@ function deleteRecordedHistory(command: DeleteRecordedHistory): WorkerEvent {
     const expectedDirectory = join(home, "sessions", sessionId);
     if (!same(realpathSync(expectedDirectory), expectedDirectory)) return { ...reply, result: "unavailable" };
 
-    unlockProject = lockProject(command.project);
+    unlockProject = lockProject(command.project, attachedProject);
     if (DESKTOP_FIXTURE_ALLOWED && command.nativeSource) {
       deletePairedHistory(command, home, () => { verified = true; });
       return { ...reply, result: "deleted" };
     }
     deleteSession(home, sessionId, (directory) => {
       if (!same(directory, expectedDirectory) || pathIdentity(directory, "directory") !== command.directoryIdentity) return false;
-      assertProjectRoot(command.project);
+      assertProjectRoot(attachedProject);
       let saved: Journal["state"] | undefined;
       try { saved = Journal.read(directory); } catch { /* The scoped primary folder can contain a damaged checkpoint. */ }
       if (pathIdentity(stagedNativeDirectory(home, sessionId), "directory") ||
@@ -1275,14 +1277,17 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
   if (DESKTOP_FIXTURE_ALLOWED && data.type === "clean-deleted-history") {
     cleanDeletedHistory(data.protectedRoot);
   } else if (data.type === "read-change") {
-    send({ type: "change-diff", requestId: data.requestId, inspection: readRecorded(data, (journal) => readRecordedChange(journal, data.recordId)) });
+    let checkoutAvailable = false;
+    try { assertProjectRoot(data.project); checkoutAvailable = true; } catch { /* Only saved snapshots are available. */ }
+    send({ type: "change-diff", requestId: data.requestId, inspection: readRecorded(data, (journal) =>
+      readRecordedChange(journal, data.recordId, { checkoutAvailable })) });
   } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "read-native-change") {
     let journal: Journal | undefined;
     let inspection: ChangeInspection | null = null;
     try {
       if (!active && readNativeCheckpoint(data.directory, data.taskId, data.project.path, data.provider)?.mode === "agent") {
         journal = openNativeEdits(data.directory, data.taskId, data.project);
-        inspection = readRecordedChange(journal, data.recordId, false);
+        inspection = readRecordedChange(journal, data.recordId, { undoAvailable: false });
       }
     } catch { /* A moved or unreadable record has no verified diff. */ }
     finally { journal?.release(); }

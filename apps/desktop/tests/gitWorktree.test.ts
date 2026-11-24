@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { createManagedWorktree, readGitProject, readManagedWorktree } from "../src/host/git-worktree";
+import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch } from "../src/host/git-worktree";
 import { assertProjectRoot, bindProjectRoot } from "../src/host/project-root";
 
 const git = (root: string, ...args: string[]) => execFileSync("git",
@@ -44,7 +44,32 @@ test("managed Agent worktrees use the selected commit and validate the original 
   assert.ok(repo && repo !== "unavailable");
   const base = repo.bases.find(item => item.ref === "refs/heads/candidate");
   assert.ok(base);
-  const first = await createManagedWorktree(source, repo, home, randomUUID(), base);
+  const missingId = randomUUID();
+  await assert.rejects(createManagedWorktree(source, repo, home, missingId, base, {
+    references: [{ path: "uncommitted.txt", kind: "file" }],
+  }), /not|unavailable/);
+  assert.equal(existsSync(join(home, missingId)), false);
+  assert.equal(git(root, "branch", "--list", worktreeBranch(missingId)), "");
+
+  const cancelledId = randomUUID();
+  await assert.rejects(createManagedWorktree(source, repo, home, cancelledId, base, {
+    checkReady: () => { throw new Error("cancelled handoff"); },
+  }), /cancelled handoff/);
+  assert.equal(existsSync(join(home, cancelledId)), false);
+  assert.equal(git(root, "branch", "--list", worktreeBranch(cancelledId)), "");
+
+  const changedId = randomUUID();
+  await assert.rejects(createManagedWorktree(source, repo, home, changedId, base, {
+    checkReady(project) {
+      writeFileSync(join(project.path, "outside-edit.txt"), "keep this edit");
+      throw new Error("cancelled with changes");
+    },
+  }), /cancelled with changes/);
+  assert.equal(readFileSync(join(home, changedId, "checkout", "application", "outside-edit.txt"), "utf8"), "keep this edit");
+
+  const first = await createManagedWorktree(source, repo, home, randomUUID(), base, {
+    references: [{ path: ".", kind: "folder" }, { path: "tracked.txt", kind: "file" }],
+  });
   const second = await createManagedWorktree(source, repo, home, randomUUID(), base);
   assert.notEqual(first.info.branch, second.info.branch);
   assert.notEqual(first.info.path, second.info.path);

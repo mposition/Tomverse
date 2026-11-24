@@ -8,7 +8,8 @@ import type { DesktopMcpAction, DesktopMcpReply } from "../../../../lib/desktopC
 import type { CliFixtureInput } from "./cli-fixture-input";
 
 export type Connection = { endpoint: string; key: string };
-export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot; scope: HistoryScope };
+export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot;
+  sourceProject?: ProjectRoot; scope: HistoryScope };
 type RecordedItem = RecordedSession & { recordId: string };
 type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string;
   mode: "ask" | "plan" | "agent"; protectedRoot: string; connectionKey: string;

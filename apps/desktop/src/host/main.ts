@@ -329,7 +329,10 @@ function currentHistoryScope() {
 
 function managedWorktreeHome(scope: HistoryScope) {
   const base = DESKTOP_FIXTURE_ALLOWED && fixture ? dirname(app.getPath("userData")) : app.getPath("appData");
-  return join(base, "Tomverse Worktrees", basename(scope.home).slice(0, 24));
+  let canonical = base;
+  try { canonical = realpathSync.native(base); }
+  catch { /* Git creation validates the resulting directory if the base is still missing. */ }
+  return join(canonical, "Tomverse Worktrees", basename(scope.home).slice(0, 24));
 }
 
 function managedScope(scope: HistoryScope, project: ProjectRoot): HistoryScope {
@@ -1315,7 +1318,7 @@ function historyRecord(id: string | null | undefined) {
   const worktree = path ? readManagedWorktree(managedWorktreeHome(scope), path) : null;
   if (path && !worktree) return null;
   return { storage, scope: worktree ? managedScope(scope, worktree.project) : scope,
-    project: worktree?.project ?? projectRoot, sessionId: id, worktree: worktree?.info };
+    project: worktree?.project ?? projectRoot, sourceProject: worktree ? projectRoot : undefined, sessionId: id, worktree: worktree?.info };
 }
 
 function nativeHistoryRecord(id: string) {
@@ -1346,7 +1349,8 @@ function selectedRecord() {
   if (!task.id || !scope || !projectRoot) return null;
   if (task.root === projectRoot.path) return { storage: null, scope, project: projectRoot, sessionId: task.id };
   const worktree = readManagedWorktree(managedWorktreeHome(scope), task.root);
-  return worktree && { storage: null, scope: managedScope(scope, worktree.project), project: worktree.project, sessionId: task.id };
+  return worktree && { storage: null, scope: managedScope(scope, worktree.project),
+    project: worktree.project, sourceProject: projectRoot, sessionId: task.id };
 }
 
 function discardTransientTask(task: Task | null) {
@@ -1706,7 +1710,7 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
   const sourceProject = projectRoot;
   confirmingMutation = true;
   try {
-    const source = DESKTOP_FIXTURE_ALLOWED && !native ? continuationSource(taskId, scope) : null;
+    const source = DESKTOP_FIXTURE_ALLOWED && !native && !project.worktree ? continuationSource(taskId, scope) : null;
     const sourceIdentity = source && pathIdentity(source.directory, "directory");
     const directoryIdentity = pathIdentity(join(storage, "sessions", taskId), "directory");
     if (!directoryIdentity) return "unavailable";
@@ -2767,15 +2771,19 @@ function registerIpc() {
       const session = chatSession.signal;
       choosing = true;
       try {
-        worktree = await createManagedWorktree(sourceProject, git, reservation.home, reservation.id, workspace?.base ?? git.bases[0]!);
-        if (projectRoot !== sourceProject || codeConnection() !== connection || !worker || session.aborted || signingOut ||
-            suspended || closing || installingUpdate() || state.codeExecutionPreference !== preference) {
-          throw new Error("The Code connection changed.");
-        }
-        const checkout = new Workspace(worktree.project.path, [app.getPath("userData"), codeProjectLocks()]);
-        for (const reference of references) {
-          if (checkout.reference(reference.path).kind !== reference.kind) throw new Error("A selected reference is unavailable in this branch.");
-        }
+        worktree = await createManagedWorktree(sourceProject, git, reservation.home, reservation.id, workspace?.base ?? git.bases[0]!, {
+          references,
+          checkReady(project) {
+            if (projectRoot !== sourceProject || codeConnection() !== connection || !worker || session.aborted || signingOut ||
+                suspended || closing || installingUpdate() || state.codeExecutionPreference !== preference) {
+              throw new Error("The Code connection changed.");
+            }
+            const checkout = new Workspace(project.path, [app.getPath("userData"), codeProjectLocks()]);
+            for (const reference of references) {
+              if (checkout.reference(reference.path).kind !== reference.kind) throw new Error("A selected reference is unavailable in this branch.");
+            }
+          },
+        });
       } catch {
         codeWorktreeDraft = undefined;
         if (projectRoot === sourceProject && !session.aborted && !closing) codeGitProject = await readGitProject(sourceProject);

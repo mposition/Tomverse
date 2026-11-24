@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -18,7 +18,9 @@ const available = (() => {
 test("Agent edits are isolated by task and a stopped saved task resumes in its own worktree", { timeout: 100_000, skip: !available }, async () => {
   const folder = await realpath(await mkdtemp(join(tmpdir(), "tomverse-agent-worktree-")));
   const root = join(folder, "repo");
-  const profile = join(folder, "profile");
+  const profileParent = join(folder, "profile-data");
+  const profileAlias = join(folder, "profile-alias");
+  const profile = join(profileAlias, "profile");
   const descriptor = join(folder, "fixture.json");
   const firstPrompt = "First isolated edit";
   const secondPrompt = "Second isolated edit";
@@ -39,7 +41,8 @@ test("Agent edits are isolated by task and a stopped saved task resumes in its o
   }).start();
   let application: ElectronApplication | undefined;
   try {
-    await Promise.all([mkdir(root), mkdir(profile)]);
+    await Promise.all([mkdir(root), mkdir(join(profileParent, "profile"), { recursive: true })]);
+    await symlink(profileParent, profileAlias, process.platform === "win32" ? "junction" : "dir");
     git(root, "init", "-b", "main");
     await writeFile(join(root, "tracked.txt"), "original");
     await writeFile(join(root, "wait.mjs"), 'import { appendFileSync } from "node:fs"; appendFileSync("started.txt", "started\\n"); setInterval(() => {}, 1000);');
@@ -76,6 +79,7 @@ test("Agent edits are isolated by task and a stopped saved task resumes in its o
     await page.getByRole("combobox", { name: "Starting branch" }).selectOption("refs/heads/candidate");
     const planned = (await page.evaluate(() => window.desktop.state())).codeGitWorkspace;
     assert.equal(planned?.kind, "git");
+    assert.ok(planned.path.startsWith(join(profileParent, "Tomverse Worktrees")));
     await expect(page.getByText(planned.path, { exact: true })).toBeVisible();
     await workspaceMenu().click();
     await editor().fill(firstPrompt);
@@ -113,6 +117,15 @@ test("Agent edits are isolated by task and a stopped saved task resumes in its o
     await page.getByRole("button", { name: firstPrompt, exact: true }).click();
     await expect.poll(async () => (await task())?.worktree?.unavailable).toBe(true);
     await expect(page.getByRole("button", { name: "Resume task", exact: true })).toHaveCount(0);
+    const change = (await task())?.changes[0];
+    assert.ok(change);
+    const diff = await page.evaluate(id => window.desktop.readChange(id), change.id);
+    assert.match(diff?.text ?? "", /First isolated edit/);
+    assert.equal(diff?.canUndo, false);
+    const check = (await task())?.checks.find(item => item.tool === "run_command");
+    assert.ok(check);
+    const command = await page.evaluate(id => window.desktop.readCommand(id), check.id);
+    assert.deepEqual(command?.command?.args, ["wait.mjs"]);
     git(first.root, "switch", first.worktree.branch);
     await page.getByRole("button", { name: firstPrompt, exact: true }).click();
     await expect.poll(async () => (await task())?.root).toBe(first.root);
@@ -151,6 +164,19 @@ test("Agent edits are isolated by task and a stopped saved task resumes in its o
     await expect.poll(() => page.evaluate(() => window.desktop.state().then(state => state.busy))).toBe(false);
     await assert.rejects(readFile(join(switched.root, "created.txt")));
     assert.match(await readFile(join(root, "created.txt"), "utf8"), /Edit the current folder/);
+
+    const moved = join(dirname(first.root), "moved-checkout");
+    await rename(first.root, moved);
+    await page.getByRole("button", { name: firstPrompt, exact: true }).click();
+    await expect.poll(async () => (await task())?.worktree?.unavailable).toBe(true);
+    const movedDiff = await page.evaluate(id => window.desktop.readChange(id), change.id);
+    assert.match(movedDiff?.text ?? "", /First isolated edit/);
+    await application!.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    assert.equal(await page.evaluate(id => window.desktop.deleteHistory(id), first.id), "deleted");
+    await expect(page.getByRole("button", { name: firstPrompt, exact: true })).toHaveCount(0);
+    assert.match(await readFile(join(moved, "created.txt"), "utf8"), /First isolated edit/);
   } finally {
     await application?.close();
     await gateway.stop();

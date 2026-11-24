@@ -52,8 +52,9 @@ export function assertProjectRoot(project: ProjectRoot) {
   throw new Error("The project folder changed. Open it again before running Code.");
 }
 
-export function claimCodeProject(project: ProjectRoot, directory: string) {
-  assertProjectRoot(project);
+export function claimCodeProject(project: ProjectRoot, directory: string, attachedProject = project) {
+  // A journal-only operation can take the same lock through its original project.
+  assertProjectRoot(attachedProject);
   mkdirSync(dirname(directory), { recursive: true, mode: 0o700 });
   const home = join(realpathSync(dirname(directory)), basename(directory));
   mkdirSync(home, { recursive: true, mode: 0o700 });
