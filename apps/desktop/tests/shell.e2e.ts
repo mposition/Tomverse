@@ -106,7 +106,8 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
   assert.ok(authOrigin);
   assert.match(authOrigin, /^http:\/\/127\.0\.0\.1:\d{4,5}$/);
   const profile = await mkdtemp(join(tmpdir(), "tomverse-account-settings-"));
-  const conversation = { id: "account-settings-chat", title: "Chat before opening settings", kind: "chat", surface: "chat", productKey: "chat" };
+  const conversation = { id: "account-settings-chat", title: "Chat before opening settings", kind: "chat",
+    surface: "chat", productKey: "chat", updatedAt: new Date().toISOString(), selectedModels: ["gpt-6-luna"] };
   let application: ElectronApplication | undefined;
   try {
     await writeFile(join(profile, "language.txt"), "en");
@@ -204,7 +205,10 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
           servers: [{ id: "github", name: "GitHub", custom: false }, { id: "custom-1", name: "Custom GitHub", custom: true }],
           connections: [{ id: "test-connection", serverId: "github", name: "GitHub", status: "connected", tools: 3, granted: 1 }],
         });
-        if (target.pathname === "/api/conversations") return Response.json([chat]);
+        if (target.pathname === "/api/conversations") return Response.json([chat, {
+          ...chat, id: "older-shared-chat", title: "An older shared chat", updatedAt: "2025-01-01T09:00:00Z",
+          shareEnabled: true, selectedModels: ["gpt-5-4-mini"],
+        }]);
         if (target.pathname === `/api/conversations/${chat.id}`) return Response.json({ ...chat, messages: Array.from({ length: 48 }, (_, index) => ({
           id: `message-${index + 1}`, role: index % 2 === 0 ? "user" : "assistant", content: `Saved transcript message ${index + 1}.`, artifacts: [],
         })),
@@ -220,8 +224,26 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     await page.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
     await expect.poll(() => page.evaluate(async () => (await window.desktop.state()).account))
       .toMatchObject({ stage: "connected", label: accountSettingsPreview ? "qa@tomverse.app" : "Settings Fixture" });
+    await expect(rail.locator(".rail-footer button")).toHaveText(["Help", "Settings", accountSettingsPreview ? "Q" : "S"]);
     await rail.getByRole("button", { name: "Chat", exact: true }).click();
     const chat = page.getByRole("button", { name: conversation.title, exact: true });
+    const older = page.getByRole("button", { name: "An older shared chat", exact: true });
+    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Older", exact: true }).getByRole("button", { name: "An older shared chat" })).toBeVisible();
+    await page.getByRole("button", { name: /Organizer tools/ }).click();
+    const shared = page.getByRole("group", { name: "Conversation states" }).getByRole("button", { name: "Share link active" });
+    await shared.click();
+    await expect(older).toBeVisible();
+    await expect(chat).toHaveCount(0);
+    const modelFilter = page.getByRole("group", { name: "Models", exact: true }).getByRole("button", { name: "GPT 6 Luna", exact: true });
+    await modelFilter.click();
+    await expect(chat).toBeVisible();
+    await expect(older).toHaveCount(0);
+    await modelFilter.click();
+    await expect(older).toBeVisible();
+    await page.getByRole("button", { name: /Organizer tools/ }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "Chat message", exact: true })).toBeFocused();
     await chat.click();
     const transcript = page.locator(".long-thread");
     await expect(transcript.getByRole("listitem")).toHaveCount(48);

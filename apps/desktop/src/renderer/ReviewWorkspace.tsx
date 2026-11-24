@@ -1,5 +1,11 @@
+/* eslint-disable @next/next/no-img-element -- Vite bundles the local provider logos. */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, ChevronDown, Square } from "lucide-react";
+import { ArrowRight, ArrowUp, Check, ChevronDown, CodeXml, FileText, ImagePlus, Sparkles, Square } from "lucide-react";
+import { reviewWorkspaceCopy } from "../../../../lib/reviewWorkspaceCopy";
+import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
+import openaiLogo from "../../../../public/model-icons/chatgpt.png?no-inline";
+import anthropicLogo from "../../../../public/model-icons/claude.png?no-inline";
+import googleLogo from "../../../../public/model-icons/gemini.png?no-inline";
 import { canUseModelWithPlan } from "../../../../lib/models";
 import { desktopChatCopy } from "../../../../locales/desktopChat";
 import { desktopReviewCopy } from "../../../../locales/desktopReview";
@@ -92,16 +98,19 @@ export function useReviewRun(history: History) {
     clearImageOffer: () => setImageOffer(undefined), send };
 }
 
-export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, attachments, online, dictation }: {
+export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, onImageStarter, attachments, online, dictation }: {
   history: History; capability: ReviewCapability | null; run: ReturnType<typeof useReviewRun>;
   onFollowUp?: (draft: string) => void;
   onImages: (offer: ReviewImageOffer) => void;
+  onImageStarter?: (prompt: string) => void;
   attachments: DesktopAttachmentDraft;
   online: boolean;
   dictation: boolean;
 }) {
   const { language } = history;
   const copy = desktopReviewCopy[language];
+  const welcome = reviewWorkspaceCopy[language];
+  const starters = workspaceWelcomeCopy[language].starter.cards;
   const common = desktopChatCopy[language];
   const shell = desktopShellCopy[language];
   const handoff = reviewHandoffCopy[language === "zh-Hant" ? "zhHant" : language];
@@ -138,12 +147,52 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
   const liveAnswers = showOutcome ? Object.entries(run.answers) : [];
   const readOnly = history.conversation?.desktopReviewWritable === false;
   const showComposer = capability && !readOnly && !history.selected?.isLocked && (!id || history.conversation);
+  function seedPrompt(prompt: string) {
+    history.setDraft([history.draft.trimEnd(), prompt].filter(Boolean).join("\n\n"));
+    document.getElementById("review-draft-input")?.focus();
+  }
 
   return <><div className="scroll">
     <div className="content review-content">
-      {!history.selected && !run.running && <section className="welcome chat-welcome">
-        <h2>{copy.welcome}</h2>
-        <p>{copy.description}</p>
+      {!history.selected && !run.running && <section className="desktop-review-welcome" aria-label={welcome.newReview}>
+        <div className="desktop-review-intro-bar">
+          <span>{welcome.newReview}</span>
+          {capability?.easy && <small>{welcome.automatic}</small>}
+        </div>
+        <div className="desktop-review-intro">
+          <div><h2>{welcome.welcome}</h2><p>{welcome.intro}</p></div>
+          <div className="desktop-review-perspectives" aria-hidden="true">
+            {[
+              { name: "OpenAI", logo: openaiLogo, title: welcome.documents.split("\n")[0] },
+              { name: "Anthropic", logo: anthropicLogo, title: welcome.focus },
+              { name: "Google", logo: googleLogo, title: welcome.results },
+            ].map(({ name, logo, title }) => <div className="desktop-review-perspective" key={name}>
+              <div><img src={logo} width="22" height="22" alt="" /><span>{name}</span><Check size={13} /></div>
+              <strong>{title}</strong><i /><i />
+            </div>)}
+          </div>
+        </div>
+        {showComposer && <>
+          <div className="desktop-review-starter-heading"><strong>{welcome.start}</strong><small>{welcome.seedHint}</small></div>
+          {(attachments.enabled || onImageStarter) && <div className="desktop-review-starter-grid">
+            {attachments.enabled && <button className="desktop-review-document" type="button"
+              onClick={() => seedPrompt(starters.documentQuestions.seed)}><FileText size={20} aria-hidden="true" />
+              <strong>{welcome.documents}</strong><span>{welcome.documentHint}<ArrowRight size={16} aria-hidden="true" /></span>
+            </button>}
+            {onImageStarter && <button className="desktop-review-image" type="button"
+              onClick={() => onImageStarter(starters.compareImageModels.seed)}><ImagePlus size={20} aria-hidden="true" />
+              <span><strong>{welcome.images}</strong><small>{welcome.imageHint}</small></span><ArrowRight size={16} aria-hidden="true" />
+            </button>}
+          </div>}
+          <div className="desktop-review-extra-starters">
+            <button className="soft" type="button" onClick={() => seedPrompt(starters.debugStackTrace.seed)}>
+              <CodeXml size={16} aria-hidden="true" />{welcome.code}
+            </button>
+            {capability.modelLimit >= 3 && <button className="soft" type="button" onClick={() => seedPrompt(starters.compareAnswers.seed)}>
+              <Sparkles size={16} aria-hidden="true" />{starters.compareAnswers.label}
+            </button>}
+          </div>
+        </>}
         {!capability && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("review")}>{copy.openWeb}</button>}
       </section>}
       {history.opening && !history.conversation && <p role="status">{common.loadingConversation}</p>}
@@ -204,7 +253,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
       if (await run.send(mode, choices, actualEffort, attachmentUploadIds)) attachments.clear();
     }}>
       <AttachmentDraftStatus draft={attachments} busy={run.running} />
-      <textarea aria-label={copy.question} placeholder={copy.ask} value={history.draft}
+      <textarea id="review-draft-input" aria-label={copy.question} placeholder={copy.ask} value={history.draft}
         disabled={run.running || attachments.uploading} onPaste={attachments.onPaste}
         onChange={(event) => history.setDraft(event.currentTarget.value)} onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {

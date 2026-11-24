@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import { z } from "zod";
+import { SUPPORTED_LANGUAGES } from "../../../../lib/language";
 import {
   DESKTOP_AUTH_CLIENT, DESKTOP_AUTH_VALUE, DESKTOP_CALLBACK_PATH, DESKTOP_LIVE_ORIGIN, type DesktopIdentityProvider,
 } from "../../../../lib/desktopAuthContract";
@@ -14,7 +15,10 @@ const sessionResponse = z.object({
 });
 const accountResponse = z.object({
   ok: z.literal(true),
-  account: z.object({ id: z.string().min(1).max(128), email: z.string().max(320).nullable(), name: z.string().max(256).nullable() }),
+  account: z.object({
+    id: z.string().min(1).max(128), email: z.string().max(320).nullable(), name: z.string().max(256).nullable(),
+    language: z.enum(SUPPORTED_LANGUAGES).optional(),
+  }),
 });
 
 export type BrowserAccount = z.infer<typeof accountResponse>["account"];

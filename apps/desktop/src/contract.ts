@@ -85,6 +85,7 @@ export const accountWebDestination = z.enum(["billing", "export", "delete"]);
 export const settingsWebInput = z.object({ tab: z.enum(ACCOUNT_SETTINGS_TABS), product: z.enum(["chat", "review"]) }).strict();
 export type SettingsWebInput = z.infer<typeof settingsWebInput>;
 export const accountSettingsPreviewInput = settingsWebInput.extend({
+  entry: z.literal("imports").optional(),
   bounds: z.object({ x: z.number().nonnegative(), y: z.number().nonnegative(),
     width: z.number().nonnegative(), height: z.number().nonnegative() }).strict(),
 });
@@ -353,7 +354,7 @@ export type DesktopApi = {
   openAccountWeb(destination: AccountWebDestination): Promise<boolean>;
   openSettingsWeb(input: SettingsWebInput): Promise<boolean>;
   previewAccountSettings(input: AccountSettingsPreviewInput | null): Promise<boolean>;
-  subscribeAccountSettingsClose(listener: () => void): () => void;
+  subscribeAccountSettingsClose(listener: (continuation?: ChatHistoryRow) => void): () => void;
   checkUpdate(): Promise<void>;
   installUpdate(): Promise<void>;
   setCodeNotifications(enabled: boolean): Promise<void>;

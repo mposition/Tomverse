@@ -90,8 +90,7 @@ export async function verifyTextLocales(application: ElectronApplication, page: 
     await expect(question).toHaveValue("검토 질문");
     if (language === "de") {
       await page.getByRole("button", { name: "Chat", exact: true }).click();
-      await page.getByLabel(desktopChatCopy.de.newOptions, { exact: true }).click();
-      await page.getByRole("menuitem", { name: "Bildbereich", exact: true }).click();
+      await page.getByRole("button", { name: desktopChatCopy.de.imageWorkspace, exact: true }).click();
       await expect(page.getByRole("heading", { name: "Bilder erstellen und vergleichen" })).toBeVisible();
       await page.getByRole("textbox", { name: "Bildbeschreibung" }).fill("Local image description");
       await page.getByLabel("Bildmodelle auswählen", { exact: true }).click();

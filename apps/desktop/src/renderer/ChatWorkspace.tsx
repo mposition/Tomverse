@@ -1,17 +1,28 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { AnswerMarkdown } from "@tomverse/chat-ui";
-import { ArrowRight, ArrowUp, ChevronDown, Ellipsis, Lock, MessageCircle, Plus, Search, Sparkles, Square } from "lucide-react";
+import { ArrowRight, ArrowUp, ChevronDown, CodeXml, Ellipsis, FileSpreadsheet, FileText, Folder, FolderInput, ImagePlus, Lock, Plus, Search, SlidersHorizontal, Sparkles, Square } from "lucide-react";
+import { chatHelpCopy } from "../../../../components/chat/chatHelpCopy";
 import { continuationDisplayTitle } from "../../../../lib/continuationDisplayTitle";
+import { millisecondsUntilNextDay, partitionConversationRows } from "../../../../lib/conversationListGrouping";
 import { CONVERSATION_TITLE_MAX_LENGTH, renameDecision } from "../../../../lib/conversationRename";
 import { seededStarterOrder, STARTER_ORDER_SEED_LIMIT } from "../../../../lib/chatStarterAvailability";
 import { chatStarterCatalogFor } from "../../../../lib/chatStarterCatalog";
 import { starterSeedMayWrite, type StarterSeedMemory } from "../../../../lib/chatStarterSeed";
 import type { Language } from "../../../../lib/language";
+import { getModel } from "../../../../lib/models";
+import { de } from "../../../../locales/de";
 import { desktopChatCopy } from "../../../../locales/desktopChat";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
+import { en } from "../../../../locales/en";
+import { es } from "../../../../locales/es";
+import { fr } from "../../../../locales/fr";
+import { ko } from "../../../../locales/ko";
 import { mobileCopy } from "../../../../locales/mobile";
+import { pt } from "../../../../locales/pt";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
+import { zh } from "../../../../locales/zh";
+import { zhHant } from "../../../../locales/zhHant";
 import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
 import { ChatDraftLocation, useChatDraftLocation } from "./ChatDraftLocation";
 import { DraftDictation } from "./DraftDictation";
@@ -30,6 +41,16 @@ const statusNotice = {
   saved: null, partial: "partial", stopped: "stopped", failed: "failed", unconfirmed: "unconfirmed",
 } as const satisfies Record<ChatTurnResult["status"], ChatNotice | null>;
 const chatStarters = chatStarterCatalogFor("chat");
+const starterIcons = new Map([
+  ["debug-stack-trace", CodeXml],
+  ["document-questions", FileText],
+  ["spreadsheet-from-answer", FileSpreadsheet],
+  ["make-an-image", ImagePlus],
+]);
+const sidebarCopy = { de: de.sidebar, en: en.sidebar, es: es.sidebar, fr: fr.sidebar, ko: ko.sidebar,
+  pt: pt.sidebar, zh: zh.sidebar, "zh-Hant": zhHant.sidebar };
+const importedLabel = { de: de.journey.imported, en: en.journey.imported, es: es.journey.imported, fr: fr.journey.imported,
+  ko: ko.journey.imported, pt: pt.journey.imported, zh: zh.journey.imported, "zh-Hant": zhHant.journey.imported };
 
 function mergeChatMessages(previous: ChatConversation["messages"], incoming: ChatConversation["messages"]) {
   const messages = new Map(previous.map((message) => [message.id, message]));
@@ -283,63 +304,93 @@ export function ChatHistorySearch({ chat }: { chat: History }) {
     onClick={() => chat.setSearching(!chat.searching)}><Search size={18} /></button>;
 }
 
-export function ChatHistory({ chat, product = "chat", busy = false, onImages }: {
-  chat: History; product?: DesktopTextProduct; busy?: boolean; onImages?: () => void;
+export function ChatHistory({ chat, product = "chat", busy = false, onImages, onImport }: {
+  chat: History; product?: DesktopTextProduct; busy?: boolean; onImages?: () => void; onImport?: () => void;
 }) {
-  const launcher = useRef<HTMLDetailsElement>(null);
   const { language } = chat;
   const copy = desktopChatCopy[language];
-  const matching = chat.rows.filter((row) => !chat.listQuery ||
-    chatTitle(row, language).toLocaleLowerCase(language).includes(chat.listQuery.toLocaleLowerCase(language)));
-  const byId = new Map(chat.rows.map((row) => [row.id, row]));
+  const sidebar = sidebarCopy[language];
+  const help = chatHelpCopy[language];
+  const [expanded, setExpanded] = useState(false);
+  const [requestedFilter, setFilter] = useState<string | null>(null);
+  const [day, setDay] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setTimeout(() => setDay(new Date()), millisecondsUntilNextDay({ now: day }));
+    return () => clearTimeout(timer);
+  }, [day]);
+  const statusFilters = [
+    { id: "locked", label: help.lockedFilter, matches: (row: ChatHistoryRow) => row.isLocked === true },
+    { id: "shared", label: help.sharedFilter, matches: (row: ChatHistoryRow) => row.shareEnabled === true },
+    { id: "comparison", label: sidebar.comparisonFilter, matches: (row: ChatHistoryRow) => (row.selectedModels?.length ?? 0) > 1 },
+  ];
+  const models = [...new Set(chat.rows.flatMap((row) => row.selectedModels ?? []))];
+  const modelFilters = models.length < 2 ? [] : models.map((id) => ({
+    id: `model:${id}`, label: getModel(id)?.name ?? id, matches: (row: ChatHistoryRow) => row.selectedModels?.includes(id) === true,
+  })).sort((a, b) => a.label.localeCompare(b.label, language));
+  const filter = [...statusFilters, ...modelFilters].find(({ id }) => id === requestedFilter);
+  const filteredRows = filter ? chat.rows.filter(filter.matches) : chat.rows;
+  const search = chat.listQuery.toLocaleLowerCase(language);
+  const matching = filteredRows.filter((row) => !search || chatTitle(row, language).toLocaleLowerCase(language).includes(search));
+  const byId = new Map(filteredRows.map((row) => [row.id, row]));
+  const { pinned, groups } = partitionConversationRows(matching, { now: day });
+  const dates = { today: sidebar.dateToday, yesterday: sidebar.dateYesterday,
+    lastSevenDays: sidebar.dateLastSevenDays, older: sidebar.dateOlder };
   function historyButton(row: ChatHistoryRow, label = chatTitle(row, language), snippet?: string) {
     return <button type="button" disabled={busy || chat.sending || chat.writing} aria-current={chat.selected?.id === row.id ? "page" : undefined}
       title={label} onClick={() => void chat.open(row)}>
       {row.isLocked && <Lock size={13} aria-label={copy.locked} />}<span>{label}</span>
+      {!snippet && (row.selectedModels?.length ?? 0) > 1 && <span className="chat-history-badge">
+        {sidebar.modelCount.replace("{count}", String(row.selectedModels?.length))}</span>}
       {snippet && <small>{snippet}</small>}
     </button>;
   }
-  function group(title: string, pinned: boolean) {
-    const rows = matching.filter((row) => Boolean(row.pinned) === pinned);
-    if (pinned) rows.sort((first, second) => (second.pinSeq ?? 0) - (first.pinSeq ?? 0));
+  function group(title: string, rows: ChatHistoryRow[]) {
     if (!rows.length) return null;
-    return <section className="chat-history-group" aria-label={title}>
+    return <section key={title} className="chat-history-group" aria-label={title}>
       <h2>{title}</h2>
       <ul>{rows.map((row) => <li key={row.id}>{historyButton(row)}</li>)}</ul>
     </section>;
+  }
+  function filterButton(option: (typeof statusFilters)[number]) {
+    return <button key={option.id} className="soft" type="button" aria-pressed={filter?.id === option.id}
+      onClick={() => setFilter(filter?.id === option.id ? null : option.id)}>{option.label}</button>;
   }
   const hits = chat.hits.filter((hit) => byId.has(hit.conversationId));
   return <>
     <div className="chat-new-launcher">
       <button className="soft new-task" type="button" disabled={busy || chat.sending || chat.writing}
-        onClick={() => void chat.open(null)}><Plus size={14} /> {product === "review" ? copy.newReview : mobileCopy[language].newChat}</button>
-      <details className="chat-new-menu" ref={launcher} onToggle={(event) => {
-        const menu = event.currentTarget;
-        if (menu.open) menu.querySelector("button")?.focus();
-      }} onKeyDown={(event) => {
-        if (event.key !== "Escape" || !event.currentTarget.open) return;
-        event.preventDefault();
-        event.currentTarget.open = false;
-        event.currentTarget.querySelector("summary")?.focus();
-      }}>
-        <summary className="soft" aria-label={copy.newOptions}><ChevronDown size={14} /></summary>
-        <div className="chat-action-menu" role="menu">
-          <button type="button" role="menuitem" onClick={() => {
-            if (launcher.current) launcher.current.open = false;
-            if (onImages) onImages();
-            else void window.desktop.openWeb("image");
-          }}>{onImages ? copy.imageWorkspace : copy.openImagesWeb}</button>
-        </div>
-      </details>
+        onClick={() => void chat.open(null).then(() => requestAnimationFrame(() => {
+          document.getElementById(`${product}-draft-input`)?.focus();
+        }))}><Plus size={14} /> {product === "review" ? copy.newReview : mobileCopy[language].newChat}</button>
+      {onImages && <button className="soft chat-new-image" type="button"
+        aria-label={copy.imageWorkspace} title={copy.imageWorkspace} onClick={onImages}><ImagePlus size={16} aria-hidden="true" /></button>}
     </div>
+    {onImport && <button type="button" className="chat-history-import" onClick={onImport}>
+      <Folder size={15} aria-hidden="true" /> {importedLabel[language]}
+    </button>}
     {chat.searching && <input autoFocus className="history-search" aria-label={copy.searchHistory}
       value={chat.query} maxLength={80} onChange={(event) => chat.setQuery(event.currentTarget.value)} />}
+    {chat.rows.length > 0 && <div className="chat-organizer">
+      <button type="button" className="chat-organizer-toggle" aria-expanded={expanded} aria-controls={`${product}-history-filters`}
+        onClick={() => setExpanded(!expanded)}>
+        <SlidersHorizontal size={16} aria-hidden="true" />
+        <span><strong>{sidebar.organizerTools}</strong><small>{filter?.label ?? sidebar.organizerNoFilter}</small></span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      <div id={`${product}-history-filters`} className="chat-organizer-filters" hidden={!expanded}>
+        <div role="group" aria-label={sidebar.conversationStates}>{statusFilters.map(filterButton)}</div>
+        {modelFilters.length > 0 && <div role="group" aria-label={sidebar.modelFilterTitle}>{modelFilters.map(filterButton)}</div>}
+      </div>
+    </div>}
     <div className="projects chat-history">
       {chat.listStatus === "loading" && !chat.rows.length && <p role="status">{copy.loadingConversations}</p>}
       {chat.listStatus === "failed" && <button className="soft" type="button" onClick={chat.reload}>{copy.retryHistory}</button>}
       {chat.listStatus === "ready" && !chat.rows.length && <p>{copy.emptyHistory}</p>}
-      {group(copy.pinned, true)}
-      {group(copy.recent, false)}
+      {chat.listStatus === "ready" && chat.rows.length > 0 && matching.length === 0 && hits.length === 0 &&
+        <p>{sidebar.noConversations}</p>}
+      {group(sidebar.pinnedSection, pinned.sort((first, second) => (second.pinSeq ?? 0) - (first.pinSeq ?? 0)))}
+      {filter || search ? <ul>{matching.filter((row) => !row.pinned).map((row) => <li key={row.id}>{historyButton(row)}</li>)}</ul>
+        : groups.map(({ bucket, conversations }) => group(dates[bucket], conversations))}
       {hits.length > 0 && <section className="chat-history-group" aria-label={copy.matching}>
         <h2>{copy.matching}</h2>
         <ul>{hits.map((hit) => <li key={hit.id}>{historyButton(byId.get(hit.conversationId)!, hit.conversationTitle, hit.snippet)}</li>)}</ul>
@@ -438,8 +489,8 @@ export function ImportedSource({ id, language }: { id: string; language: Languag
   </section>;
 }
 
-export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments, online, handoff, deviceFixture }: {
-  chat: History; chatWrite: boolean; autoOffered: boolean; chatImport: boolean; starters?: ChatStarter[];
+export function ChatWorkspace({ chat, chatWrite, autoOffered, onImport, starters, attachments, online, handoff, deviceFixture }: {
+  chat: History; chatWrite: boolean; autoOffered: boolean; onImport?: () => void; starters?: ChatStarter[];
   attachments: DesktopAttachmentDraft;
   online: boolean;
   handoff?: WorkspaceHandoff;
@@ -504,18 +555,19 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
     }}>
     <div className="content chat-content">
       {!chat.selected && !chat.sending && <section className="welcome chat-welcome">
-        <h2>{copy.welcome}</h2>
-        <p>{copy.welcomeHelp}</p>
+        <h2>{copy.welcome}<br />{copy.welcomeHelp}</h2>
         {!chatWrite && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("chat")}>{copy.openChatWeb}</button>}
-        {chatImport && <button className="chat-import" type="button" onClick={() => void window.desktop.openWeb("imports")}>
-          <MessageCircle size={20} /><span><strong>{copy.continueImported}</strong>
+        {onImport && <button className="chat-import" type="button" onClick={onImport}>
+          <FolderInput size={20} aria-hidden="true" /><span><strong>{copy.continueImported}</strong>
             <small>{copy.importDescription}</small></span><ArrowRight size={18} />
         </button>}
         {!!starters?.length && <section className="chat-starters" aria-label={copy.starterSuggestions}>
-          <h3>{starterCopy.title}</h3>
+          <p>{starterCopy.hint}</p>
           <ul>{seededStarterOrder(starters, chat.starterSeed).map((item) => {
             const entry = language === "en" ? undefined : chatStarters.find(({ id }) => id === item.id);
             const card = entry ? starterCopy.cards[entry.labelKey.split(".")[2] as keyof typeof starterCopy.cards] ?? item : item;
+            const descriptionId = `chat-starter-${item.id}-outcome`;
+            const Icon = starterIcons.get(item.id) ?? Sparkles;
             return <li key={item.id}>
               <button type="button" onClick={() => {
                 if (starterSeedMayWrite({ draft: chat.draft, memory: lastSeed.current })) {
@@ -523,10 +575,10 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
                   lastSeed.current = { scope: "new", text: card.seed, restore: "off", applied: "off" };
                 }
                 composer.current?.focus();
-              }}><Sparkles size={16} /><strong>{card.label}</strong><small>{card.outcome}</small></button>
+              }} aria-describedby={descriptionId}><span className="chat-starter-icon"><Icon size={16} aria-hidden="true" /></span><strong>{card.label}</strong></button>
+              <span id={descriptionId} hidden>{card.outcome}</span>
             </li>;
           })}</ul>
-          <p>{starterCopy.hint}</p>
         </section>}
       </section>}
       {chat.opening && !chat.conversation && <p role="status">{copy.loadingConversation}</p>}
@@ -571,7 +623,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
       <form className="composer chat-composer" onSubmit={submit} aria-label={copy.composer}>
         {draftExcerpt && <HandoffDraft handoff={draftExcerpt} busy={chat.sending} language={language} />}
         <AttachmentDraftStatus draft={attachments} busy={chat.sending} />
-        <textarea ref={composer} aria-label={copy.message} value={chat.draft} disabled={chat.sending || attachments.uploading}
+        <textarea ref={composer} id="chat-draft-input" aria-label={copy.message} value={chat.draft} disabled={chat.sending || attachments.uploading}
           onPaste={attachments.onPaste}
           placeholder={activeId ? copy.followUp : copy.ask}
           onChange={(event) => {

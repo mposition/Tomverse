@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { session, WebContentsView, type BrowserWindow } from "electron";
 import { ACCOUNT_SETTINGS_PATH, accountSettingsPageHref, parseSettingsDeepLink } from "../../../../lib/settingsNavigation";
+import { CONTINUATION_SURFACE_PATH } from "../../../../lib/continuationRoutes";
 import { PRODUCT_SURFACE_PATH } from "../../../../lib/productSurfaceRoutes";
+import { chatId } from "../chat-contract";
 import type { AccountSettingsPreviewInput, SettingsWebInput } from "../contract";
 
 type SettingsCredential = { token: string; expiresAt: number };
 
-export function createAccountSettingsPreview(owner: BrowserWindow, origin: string, exit: () => void,
+export function createAccountSettingsPreview(owner: BrowserWindow, origin: string, exit: (continuationId?: string) => void,
   credential: (signal: AbortSignal) => Promise<SettingsCredential>, fixture: boolean) {
   const isolated = session.fromPartition(fixture ? "tomverse-account-settings-qa" : "tomverse-account-settings-" + randomUUID());
   const lifetime = new AbortController();
@@ -36,13 +38,19 @@ export function createAccountSettingsPreview(owner: BrowserWindow, origin: strin
   const canNavigate = (url: URL) => url.origin === origin &&
     (url.pathname === ACCOUNT_SETTINGS_PATH || url.pathname.startsWith(`${ACCOUNT_SETTINGS_PATH}/`));
   const routeWorkspace = (url: URL) => {
-    if (webContents.isDestroyed() || url.origin !== origin ||
-        !Object.values<string>(PRODUCT_SURFACE_PATH).includes(url.pathname)) return false;
+    if (webContents.isDestroyed() || url.origin !== origin) return false;
+    if (url.pathname.startsWith(`${CONTINUATION_SURFACE_PATH}/`)) {
+      const id = chatId.safeParse(url.pathname.slice(CONTINUATION_SURFACE_PATH.length + 1));
+      if (!id.success) return false;
+      exit(id.data);
+      return true;
+    }
+    if (!Object.values<string>(PRODUCT_SURFACE_PATH).includes(url.pathname)) return false;
     const link = parseSettingsDeepLink(url.search);
     if (link) {
       // Before hydration, detail links may still point at the workspace modal.
       // Reopen the embedded list with the native workspace as the return target.
-      void webContents.loadURL(origin + accountSettingsPageHref(link.tab, product, link.section, true)).catch(exit);
+      void webContents.loadURL(origin + accountSettingsPageHref(link.tab, product, link.section, true)).catch(() => exit());
       return true;
     }
     if (url.search) return false;
@@ -61,7 +69,7 @@ export function createAccountSettingsPreview(owner: BrowserWindow, origin: strin
     const location = new URL(url);
     if (mainFrame && !canNavigate(location) && !routeWorkspace(location)) exit();
   });
-  webContents.on("render-process-gone", exit);
+  webContents.on("render-process-gone", () => exit());
 
   async function authenticate() {
     const next = await credential(lifetime.signal);
@@ -93,7 +101,7 @@ export function createAccountSettingsPreview(owner: BrowserWindow, origin: strin
   }
 
   return {
-    async show({ tab, product: from, bounds }: AccountSettingsPreviewInput) {
+    async show({ tab, product: from, entry, bounds }: AccountSettingsPreviewInput) {
       const zoom = owner.webContents.getZoomFactor();
       const [width, height] = owner.getContentSize();
       const x = Math.min(Math.round(bounds.x * zoom), width);
@@ -102,7 +110,7 @@ export function createAccountSettingsPreview(owner: BrowserWindow, origin: strin
         x, y, width: Math.min(Math.round(bounds.width * zoom), width - x),
         height: Math.min(Math.round(bounds.height * zoom), height - y),
       });
-      const next = origin + accountSettingsPageHref(tab, from, null, true);
+      const next = origin + (entry === "imports" ? `${ACCOUNT_SETTINGS_PATH}/imports` : accountSettingsPageHref(tab, from, null, true));
       if (target === next) return true;
       target = next;
       product = from;

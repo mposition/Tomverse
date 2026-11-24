@@ -440,17 +440,19 @@ function broadcast() {
   }
 }
 
+let deviceLanguage: Language | null = null;
+
 function loadLanguage() {
   try {
     const saved = readFileSync(languagePath(), "utf8");
-    if (isLanguage(saved)) state.language = saved;
+    if (isLanguage(saved)) state.language = deviceLanguage = saved;
   } catch { /* The renderer can migrate a saved language from earlier builds. */ }
 }
 
 function setLanguage(language: Language) {
-  if (state.language === language) return;
+  if (deviceLanguage === language) return;
   writeFileAtomic(languagePath(), language);
-  state.language = language;
+  state.language = deviceLanguage = language;
   broadcast();
 }
 
@@ -1818,6 +1820,7 @@ async function refreshDesktopCapabilities(session: StoredDesktopSession, { keepC
 function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession, storage: StorageMode) {
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
   browserSession = saved;
+  state.language = deviceLanguage ?? account.language ?? null;
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage,
     draftNamespace: createHash("sha256").update(saved.accountId).digest("hex") };
   if (!linkedCode && !fixture) void restoreCodeKey(saved);
@@ -2243,12 +2246,17 @@ async function previewAccountSettings(value: unknown) {
   const owner = mainWindow;
   if (!owner || owner.isDestroyed()) return false;
   const input = accountSettingsPreviewInput.parse(value);
+  if (input.entry === "imports" && !state.capabilities?.chatImport) return false;
   if (!settingsPreview) {
     const origin = accountOrigin ?? DESKTOP_LIVE_ORIGIN;
-    const view = createAccountSettingsPreview(owner, origin, () => {
+    const view = createAccountSettingsPreview(owner, origin, (continuationId) => {
       if (settingsPreview !== view) return;
-      closeAccountSettingsPreview();
-      if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.send("desktop:account-settings-close");
+      void (async () => {
+        const continuation = continuationId ? await withChatAccount((api) => api.continuation(continuationId)).catch(() => undefined) : undefined;
+        if (settingsPreview !== view) return;
+        closeAccountSettingsPreview();
+        if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.send("desktop:account-settings-close", continuation);
+      })();
     }, async (signal) => {
       if (browserSession?.accountId !== active.accountId || signingOut || closing) throw new Error("The Desktop account changed.");
       if (browserSession.expiresAt <= Date.now() + 30_000) await renewBrowserSession(browserSession);

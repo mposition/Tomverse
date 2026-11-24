@@ -150,8 +150,7 @@ export async function verifyReviewAndImages(application: ElectronApplication, de
     await desktop.getByRole("button", { name: "Continue in Chat", exact: true }).first().click();
     await expect(desktop.getByRole("textbox", { name: "Chat message" })).toHaveValue(new RegExp(question));
 
-    await desktop.getByLabel("New chat options").press("Enter");
-    await desktop.getByRole("menuitem", { name: "Image workspace", exact: true }).click();
+    await desktop.getByRole("button", { name: "Image workspace", exact: true }).click();
     await expect(desktop.getByRole("heading", { name: "Generate and compare images" })).toBeVisible();
     await desktop.getByRole("button", { name: "Review", exact: true }).click();
     await desktop.getByRole("button", { name: question, exact: true }).click();

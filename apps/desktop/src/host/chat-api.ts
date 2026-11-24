@@ -132,6 +132,10 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
       const rows = await request(DESKTOP_CHAT_HISTORY, z.array(chatHistoryRow));
       return rows.filter(matchesProduct(product));
     },
+    async continuation(id: string) {
+      const rows = await request(DESKTOP_CHAT_HISTORY, z.array(chatHistoryRow));
+      return rows.find((row) => row.id === id && row.surface === "continuation" && (isDesktopChat(row) || isDesktopReview(row)));
+    },
     transcribeDictation,
     async codePlugin(connectionId: string, action: DesktopMcpAction, turn: AbortSignal) {
       return request("/api/mcp/desktop-code", desktopMcpReply, "POST", { connectionId, action }, { turn });

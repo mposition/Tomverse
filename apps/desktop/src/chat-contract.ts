@@ -45,7 +45,10 @@ export const chatHistoryRow = z.object({
   productKey: z.string().nullish(),
   pinned: z.boolean().optional(),
   pinSeq: z.number().optional(),
+  updatedAt: z.string().nullish(),
   isLocked: z.boolean().optional(),
+  shareEnabled: z.boolean().optional(),
+  selectedModels: z.array(z.string()).optional(),
   sourceTitle: z.string().nullish(),
 });
 export const chatHistoryHit = z.object({

@@ -23,6 +23,7 @@ import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { desktopSettingsCopy } from "../../../../locales/desktopSettings";
 import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
+import { isDesktopReview } from "../chat-contract";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type CodeWorktreeChoice, type Model, type StartInput, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
@@ -65,7 +66,7 @@ declare global {
 
 type Workspace = "chat" | "review" | "code" | "plugins";
 type Surface = Workspace | "settings";
-type SettingsView = AccountSettingsTab | "execution" | "list" | "permissions" | "local-history" | CliProvider;
+type SettingsView = AccountSettingsTab | "imports" | "execution" | "list" | "permissions" | "local-history" | CliProvider;
 type Theme = "dark" | "light";
 type ShellCopy = (typeof desktopShellCopy)[Language];
 type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "rejectedReferences";
@@ -217,6 +218,8 @@ function Desktop() {
   const browserScope = JSON.stringify([snapshot?.draftNamespace, snapshot?.task?.id]);
   const browserOpen = canShowBrowser && openBrowserScope === browserScope;
   const webSettingsTab = isAccountSettingsTab(settingsView) ? settingsView : null;
+  const importsOpen = settingsView === "imports";
+  const settingsPreviewTab = importsOpen ? "data" : webSettingsTab;
   const [settingsPreviewFailure, setSettingsPreviewFailure] = useState<AccountSettingsTab | null>(null);
   const cliSettingsProvider = cliProviders.find((provider) => provider === settingsView);
   const cliSettingsOpen = settingsView === "list" || Boolean(cliSettingsProvider);
@@ -237,10 +240,10 @@ function Desktop() {
     { id: "permissions", name: settingsCopy.permissions },
     { id: "local-history", name: privacyCopy.localHistory },
   ] as const;
-  const settingsTitle = webSettingsTab ? settingsCopy[webSettingsTab] : cliSettingsProvider ? cliCopy.connection
+  const chatCopy = desktopChatCopy[language];
+  const settingsTitle = importsOpen ? chatCopy.continueImported : webSettingsTab ? settingsCopy[webSettingsTab] : cliSettingsProvider ? cliCopy.connection
     : codeSettings.find(({ id }) => id === settingsView)?.name;
   const native = desktopNativeCopy[language];
-  const chatCopy = desktopChatCopy[language];
   const filesCopy = desktopFilesCopy[language];
   const reviewCopy = desktopReviewCopy[language];
   const reviewHandoff = reviewHandoffCopy[language === "zh-Hant" ? "zhHant" : language];
@@ -314,10 +317,6 @@ function Desktop() {
   }, []);
   useEffect(() => applyTheme(theme), [theme]);
   useLayoutEffect(() => applyLanguage(language), [language]);
-  useEffect(() => window.desktop.subscribeAccountSettingsClose(() => {
-    setSettingsView(null);
-    setNotice(null);
-  }), []);
   useLayoutEffect(() => {
     if (historyOpen && matchMedia(compactHistoryQuery).matches) historyHeading.current?.focus();
   }, [historyOpen]);
@@ -393,6 +392,10 @@ function Desktop() {
 
   function select(next: Workspace) {
     if (next !== workspace) setOpenBrowserScope(null);
+    if (next === workspace) {
+      if (next === "chat") chat.reload();
+      if (next === "review") review.reload();
+    }
     settingsReturnFocus.current = null;
     setWorkspace(next);
     setSettingsView(null);
@@ -406,8 +409,8 @@ function Desktop() {
     setOpenBrowserScope(null);
     if (!settingsView) {
       if (document.activeElement instanceof HTMLElement) settingsReturnFocus.current = document.activeElement;
-      setSettingsPreviewFailure(null);
     }
+    if (view !== settingsView) setSettingsPreviewFailure(null);
     setSettingsView(view);
     setNotice(null);
   }
@@ -434,8 +437,10 @@ function Desktop() {
   const update = snapshot?.update;
   const account = snapshot?.account;
   const accountShortcut = account?.stage === "connected" ? controls.account : controls.signIn;
-  const accountSettingsRequested = Boolean(webSettingsTab && snapshot?.accountSettingsPreview && account?.stage === "connected");
-  const accountSettingsEmbedded = accountSettingsRequested && settingsPreviewFailure !== webSettingsTab &&
+  const accountSettingsRequested = Boolean(settingsPreviewTab && snapshot?.accountSettingsPreview && account?.stage === "connected");
+  const openImportedConversations = snapshot?.capabilities?.chatImport && snapshot.accountSettingsPreview
+    ? () => openSettings("imports") : undefined;
+  const accountSettingsEmbedded = accountSettingsRequested && settingsPreviewFailure !== settingsPreviewTab &&
     !(historyOpen && matchMedia(compactHistoryQuery).matches);
   const showBrowserSettings = !accountSettingsRequested || settingsPreviewFailure === webSettingsTab;
   const desktopSettingsPanel = !accountSettingsEmbedded || settingsView === "account" || settingsView === "preferences" || settingsView === "developer";
@@ -446,6 +451,20 @@ function Desktop() {
   const nativeReview = !settingsView && reviewActive;
   const codeAskLocation = useChatDraftLocation(JSON.stringify([codeDraft, snapshot?.draftNamespace, task?.id]));
   const review = useChatHistory(reviewActive, "review", accountDraft, language);
+  const openChatHistory = chat.open;
+  const openReviewHistory = review.open;
+  const reloadChatHistory = chat.reload;
+  const reloadReviewHistory = review.reload;
+  useEffect(() => window.desktop.subscribeAccountSettingsClose((continuation) => {
+    setSettingsView(null);
+    setNotice(null);
+    if (!continuation) return;
+    const isReview = isDesktopReview(continuation);
+    setWorkspace(isReview ? "review" : "chat");
+    setImagesOpen(false);
+    void (isReview ? openReviewHistory : openChatHistory)(continuation);
+    (isReview ? reloadReviewHistory : reloadChatHistory)();
+  }), [openChatHistory, openReviewHistory, reloadChatHistory, reloadReviewHistory]);
   const reviewRun = useReviewRun(review);
   const chatAttachments = useAttachmentDraft(chat.selected?.id ?? "new",
     snapshot?.capabilities?.attachments === true && snapshot.capabilities.chatWrite, language);
@@ -675,15 +694,17 @@ function Desktop() {
           onClick={() => select(id)}><Icon size={21} aria-hidden="true" /><span>{label ?? names[id]}</span></button>)}
       </div>
       <div className="rail-footer">
+        <button className="rail-tool rail-help" type="button" aria-label={controls.help} title={controls.help}
+          onClick={() => void act(() => window.desktop.openWeb("help"))}><CircleHelp size={19} aria-hidden="true" /><span>{controls.help}</span></button>
         <button ref={settingsTrigger} type="button" className="rail-tool rail-settings" aria-pressed={surface === "settings"} title={common.settings}
           onClick={() => settingsView ? closeSettings() : openSettings()}>
           <SlidersHorizontal size={19} aria-hidden="true" /><span>{common.settings}</span>
         </button>
-        <button className="rail-tool rail-help" type="button" aria-label={controls.help} title={controls.help}
-          onClick={() => void act(() => window.desktop.openWeb("help"))}><CircleHelp size={19} aria-hidden="true" /></button>
         {account && account.stage !== "unavailable" &&
           <button className="rail-tool rail-account" type="button" aria-label={accountShortcut} title={accountShortcut} onClick={() => openSettings("account")}>
-            <CircleUserRound size={19} aria-hidden="true" />{account.stage !== "connected" && <span>{controls.signIn}</span>}
+            {account.stage === "connected"
+              ? <span className="rail-avatar" aria-hidden="true">{Array.from(account.label.trim())[0]?.toLocaleUpperCase(language) || "T"}</span>
+              : <><CircleUserRound size={19} aria-hidden="true" /><span>{controls.signIn}</span></>}
           </button>}
       </div>
     </nav>
@@ -710,10 +731,9 @@ function Desktop() {
         {nativeReview && !nativeImages && <ChatHistorySearch chat={review} />}
       </div>
       {nativeImages && <ImageHistoryList workspace={images} onClose={() => setImagesOpen(false)} />}
-      {nativeChat && !nativeImages && <ChatHistory chat={chat} busy={chatAttachments.uploading}
-        onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
-      {nativeReview && !nativeImages && <ChatHistory chat={review} product="review" busy={reviewRun.running || reviewAttachments.uploading}
-        onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
+      {nativeChat && !nativeImages && <ChatHistory key={`chat:${accountDraft}`} chat={chat} busy={chatAttachments.uploading}
+        onImages={imageCapability ? () => setImagesOpen(true) : undefined} onImport={openImportedConversations} />}
+      {nativeReview && !nativeImages && <ChatHistory key={`review:${accountDraft}`} chat={review} product="review" busy={reviewRun.running || reviewAttachments.uploading} />}
       {settingsView && <div className="settings-navigation">
         <nav aria-label="Tomverse">
           <span aria-hidden="true">Tomverse</span>
@@ -961,13 +981,18 @@ function Desktop() {
           }}>{reviewCopy.addToDraft}</button>
           <button className="soft" type="button" onClick={() => setReviewReference("")}>{reviewHandoff.cancel}</button>
         </div>}<ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
-        autoOffered={snapshot?.capabilities?.autoSelection === true} chatImport={snapshot?.capabilities?.chatImport === true}
+        autoOffered={snapshot?.capabilities?.autoSelection === true}
+        onImport={openImportedConversations}
         starters={snapshot?.capabilities?.chatStarters} attachments={chatAttachments} online={online}
         deviceFixture={snapshot?.deviceFixtureAvailable === true}
         handoff={handoff?.target === "chat" ? handoff : undefined} /></> : nativeReview ? <ReviewWorkspace history={review}
           capability={snapshot?.capabilities?.review ?? null} run={reviewRun}
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
           attachments={reviewAttachments} online={online} dictation={snapshot?.deviceFixtureAvailable === true}
+          onImageStarter={imageCapability ? (prompt) => {
+            setImagesOpen(true);
+            if (!images.prompt && !images.sending) void images.open().then(() => images.setPrompt(prompt));
+          } : undefined}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} />
         : <>{desktopSettingsPanel && <div className={"scroll" + (accountSettingsEmbedded ? " desktop-settings-local" : "")}><div className="content">
         {settingsView ? cliSettingsOpen && cliSettingsEnabled && snapshot
@@ -984,7 +1009,7 @@ function Desktop() {
               tab: webSettingsTab, product: workspace === "review" ? "review" : "chat",
             }))}><ExternalLink size={16} /> {webSettingsTab === "account" ? controls.openAccount : copy.openSurface.replace("{surface}", () => settingsCopy[webSettingsTab])}</button>
           </div>}
-          {accountSettingsRequested && settingsPreviewFailure === webSettingsTab && <div className="settings-launcher">
+          {accountSettingsRequested && settingsPreviewFailure === settingsPreviewTab && <div className="settings-launcher">
             <p role="alert">{copy.actionFailed}</p>
             <button className="soft" type="button" onClick={() => setSettingsPreviewFailure(null)}>{controls.retrySettings}</button>
           </div>}
@@ -1090,8 +1115,9 @@ function Desktop() {
         </section>}
         {alertText && <p className="notice" role="alert">{alertText}</p>}
       </div></div>}
-      {accountSettingsEmbedded && webSettingsTab && <AccountSettingsPreview tab={webSettingsTab}
-        product={workspace === "review" ? "review" : "chat"} onUnavailable={setSettingsPreviewFailure} />}</>}
+      {accountSettingsEmbedded && settingsPreviewTab && <AccountSettingsPreview tab={settingsPreviewTab}
+        product={workspace === "review" ? "review" : "chat"} entry={importsOpen ? "imports" : undefined}
+        onUnavailable={setSettingsPreviewFailure} />}</>}
     </main>
   </div>;
 }

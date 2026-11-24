@@ -136,6 +136,10 @@ test("Desktop Review handles legacy writes, continuation history, and capped ima
     await expect.poll(() => desktop.evaluate(async () => (await window.desktop.state()).account))
       .toMatchObject({ stage: "connected", label: "review@example.test" });
     await desktop.getByRole("button", { name: "Review", exact: true }).click();
+    await expect(desktop.getByRole("heading", { name: /Three perspectives/ })).toBeVisible();
+    await expect(desktop.getByLabel("New chat options")).toHaveCount(0);
+    await desktop.getByRole("button", { name: "New review", exact: true }).click();
+    await expect(desktop.getByRole("textbox", { name: "Review question" })).toBeFocused();
 
     await t.test("Review shows the imported source before the native thread and loads earlier messages", async () => {
       await desktop.getByRole("button", { name: review.title, exact: true }).click();
