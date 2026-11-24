@@ -58,7 +58,10 @@ const reset = async () => {
   // test throttled -- which is how a 429 gets mistaken for the behaviour under
   // test.
   await prisma.chatUsageBucket.deleteMany({
-    where: { OR: [{ period: { startsWith: "api-mobile-" } }, { period: { startsWith: "api-desktop-" } }] },
+    where: { OR: [
+      { period: { startsWith: "api-mobile-" } }, { period: { startsWith: "api-desktop-" } },
+      { period: { startsWith: "api-email-otp-" } }, { period: "email-otp-challenge-day" },
+    ] },
   });
   const { resetMobileSessionSnapshotsForTesting } = await authorization();
   resetMobileSessionSnapshotsForTesting();
@@ -209,7 +212,7 @@ test("Desktop email verifies an existing single-use code without accepting brows
   const delivery = t.mock.method(globalThis, "fetch", async (url: URL | string | Request) => {
     const target = new URL(url instanceof Request ? url.url : url);
     assert.equal(target.origin, "https://api.resend.com");
-    return Response.json({ id: "desktop-email-delivery-fixture" });
+    return Response.json({ id: `desktop-email-delivery-${randomUUID()}` });
   });
   const receiver = `desktop-request-${randomUUID()}@example.test`;
   const delivered = await POST(new Request("https://tomverse.test/api/auth/desktop/email", {
