@@ -18,7 +18,10 @@ const checks = z.object({
 });
 const statuses = z.object({ sha, total_count: z.number().int(),
   statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
-const protection = z.object({ checks: z.array(z.object({ context: z.string(), app_id: z.number().int().nullish() })) });
+const protection = z.object({
+  checks: z.array(z.object({ context: z.string(), app_id: z.number().int().nullish() })).optional(),
+  contexts: z.array(z.string()).optional(),
+}).refine(row => row.checks !== undefined || row.contexts !== undefined);
 const rules = z.array(z.object({ type: z.string(), parameters: z.unknown().optional() }));
 const rulesChecks = z.object({ required_status_checks: z.array(z.object({ context: z.string(), integration_id: z.number().int().nullish() })) });
 const deployments = z.array(z.object({ id: z.number().int().positive(), environment: z.string(), sha,
@@ -82,7 +85,10 @@ export async function readGithubPull(link: PullLink, signal: AbortSignal, read: 
     if (!newest) return { ...evidence, state: "merged" };
     const result = await load(deploymentStatuses, root + "/deployments/" + newest.id + "/statuses?per_page=100");
     const latest = result?.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)[0];
-    return { ...evidence, state: latest?.environment === link.environment && latest.state === "success" ? "deployed" : "merged" };
+    if (latest?.environment !== link.environment) return { ...evidence, state: "merged" };
+    if (latest.state === "success") return { ...evidence, state: "deployed" };
+    if (["failure", "error"].includes(latest.state)) return { ...evidence, state: "deploy_failed" };
+    return { ...evidence, state: ["pending", "queued", "in_progress"].includes(latest.state) ? "deploy_pending" : "merged" };
   }
   if (pullRequest.state === "closed") return { ...evidence, state: "closed" };
   const commit = root + "/commits/" + head;
@@ -100,27 +106,28 @@ export async function readGithubPull(link: PullLink, signal: AbortSignal, read: 
   }
   const matchingRuns = runs?.check_runs.filter((run) => run.head_sha === head) ?? [];
   const matchingStatuses = commitStatuses?.sha === head ? commitStatuses.statuses : [];
-  const failed = new Set(["failure", "timed_out", "action_required", "startup_failure", "error"]);
-  if (matchingRuns.some((run) => run.conclusion !== null && failed.has(run.conclusion)) ||
-    matchingStatuses.some((status) => failed.has(status.state))) return { ...evidence, state: "failed" };
-  if (current.mergeable === false) return { ...evidence, state: "conflict" };
-
   const rulesRequired = branchRules?.filter(({ type }) => type === "required_status_checks")
     .map(({ parameters }) => rulesChecks.safeParse(parameters));
-  if (!runs || runs.total_count !== matchingRuns.length || !commitStatuses || commitStatuses.sha !== head ||
-    commitStatuses.total_count !== matchingStatuses.length || !branchProtection || !rulesRequired ||
-    rulesRequired.some((result) => !result.success) || current.mergeable !== true) return evidence;
+  const classic = branchProtection?.checks ?? [];
   const required = [
-    ...branchProtection.checks.map((check) => ({ name: check.context, id: check.app_id })),
-    ...rulesRequired.flatMap((result) => result.success
-      ? result.data.required_status_checks.map((check) => ({ name: check.context, id: check.integration_id })) : []),
+    ...classic.map(check => ({ name: check.context, id: check.app_id })),
+    ...(branchProtection?.contexts ?? []).filter(name => !classic.some(check => check.context === name))
+      .map(name => ({ name, id: undefined })),
+    ...(rulesRequired ?? []).flatMap(result => result.success
+      ? result.data.required_status_checks.map(check => ({ name: check.context, id: check.integration_id })) : []),
   ];
-  if (!required.length) return evidence;
-  const allPassed = required.every(({ name, id }) => {
-    const namedRuns = matchingRuns.filter((run) => run.name === name && (id == null || id === -1 || run.app?.id === id));
-    const namedStatuses = id == null || id === -1 ? matchingStatuses.filter((status) => status.context === name) : [];
-    return (namedRuns.length > 0 || namedStatuses.length > 0) && namedRuns.every((run) => run.conclusion === "success") &&
-      namedStatuses.every((status) => status.state === "success");
-  });
+  const observed = required.map(({ name, id }) => [
+    ...matchingRuns.filter(run => run.name === name && (id == null || id === -1 || run.app?.id === id)).map(run => run.conclusion),
+    ...(id == null || id === -1 ? matchingStatuses.filter(status => status.context === name).map(status => status.state) : []),
+  ]);
+  const failed = new Set(["failure", "timed_out", "action_required", "startup_failure", "error"]);
+  if (observed.some(values => values.some(value => value !== null && failed.has(value)))) {
+    return { ...evidence, state: "failed", ...(current.mergeable === false ? { conflict: true } : {}) };
+  }
+  if (current.mergeable === false) return { ...evidence, state: "conflict" };
+  if (!runs || runs.total_count !== matchingRuns.length || !commitStatuses || commitStatuses.sha !== head ||
+    commitStatuses.total_count !== matchingStatuses.length || !branchProtection || !rulesRequired || !required.length ||
+    rulesRequired.some(result => !result.success) || current.mergeable !== true) return evidence;
+  const allPassed = observed.every(values => values.length > 0 && values.every(value => value === "success"));
   return { ...evidence, state: allPassed ? "passed" : "pending" };
 }

@@ -4,6 +4,7 @@ import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
 import type { CodeExecutionMode, NativeFixtureProvider } from "../code-execution";
 import type { CodeCliContinuation, CodeContinuation } from "../code-fallback";
+import type { DesktopMcpAction, DesktopMcpReply } from "../../../../lib/desktopCodeMcpContract";
 import type { CliFixtureInput } from "./cli-fixture-input";
 
 export type Connection = { endpoint: string; key: string };
@@ -27,6 +28,7 @@ export type WorkerCommand =
     afterClarification?: { requestId: string; text: string };
     afterQuota?: { requestId: string; refusedRequestId: string; text: string;
       continuation?: { segmentId: string; maximumKeyCreditCap: number } } })
+  | { type: "code-plugin-result"; runId: string; requestId: string; result: DesktopMcpReply | null }
   | { type: "browser-snapshot-result"; runId: string; requestId: string; text: string | null }
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "follow-up"; runId: string; requestId: string; text: string }
@@ -50,6 +52,8 @@ export type WorkerEvent =
   | { type: "catalog"; requestId: string; models: Model[] }
   | { type: "catalog-failed"; requestId: string }
   | { type: "task"; runId: string; task: Task }
+  | { type: "code-plugin"; runId: string; requestId: string; action: DesktopMcpAction }
+  | { type: "code-plugin-cancel"; runId: string; requestId: string }
   | { type: "browser-snapshot"; runId: string; requestId: string }
   | { type: "approval"; runId: string; request: ApprovalRequest }
   | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }

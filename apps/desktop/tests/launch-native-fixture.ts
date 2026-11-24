@@ -16,8 +16,8 @@ export async function decideNativePatch(page: Page, name: "Allow once" | "Deny" 
   catch (error) { if (!page.isClosed()) throw error; }
 }
 
-export async function launchNativeFixture(descriptor: string, timeout = 20_000) {
-  const fixtureArgs = ["--desktop-fixture", descriptor];
+export async function launchNativeFixture(descriptor: string, timeout = 20_000, additionalArgs: string[] = []) {
+  const fixtureArgs = ["--desktop-fixture", descriptor, ...additionalArgs];
   const application = await electron.launch({
     executablePath: electronPath,
     args: qaExecutable ? fixtureArgs : [desktop, ...fixtureArgs],

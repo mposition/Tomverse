@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { voiceConversationConfig } from "@tomverse/chat-core";
 import { randomUUID } from "node:crypto";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
-import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled, desktopChatWriteEnabled, desktopPluginReadEnabled, desktopReviewWriteEnabled } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled, desktopChatWriteEnabled, desktopCodeMcpEnabled, desktopPluginReadEnabled, desktopReviewWriteEnabled } from "@/lib/desktopReadApiContract";
 import {
   getOperationalFeatureFlags, isChatStarterEnabled, isExternalContinuationEnabledCached, isExternalImportEnabled, isImageGenerationEnabledCached,
 } from "@/lib/appSettings";
@@ -62,7 +62,7 @@ async function desktopChatCapabilities(userId: string) {
   }));
   return { desktopWrite, desktopImport: importEnabled && continuationEnabled, desktopStarters: starters,
     desktopAttachments: attachments && plan?.allowAttachments === true,
-    desktopPlugins: desktopPluginReadEnabled(),
+    desktopPlugins: desktopPluginReadEnabled(), desktopCodeMcp: desktopCodeMcpEnabled(),
     ...(reviewPlan ? { desktopReview: { easy: reviewEasyEnabled(), modelLimit: effectivePlanModelLimit(reviewPlan), plan: reviewPlan.tier } } : {}),
     ...(images.length ? { desktopImages: { maxModels: imageGroupMaxModels(), models: images } } : {}),
   };

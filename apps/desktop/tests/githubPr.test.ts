@@ -20,8 +20,9 @@ function fixture(options: {
   noProtection?: boolean;
   wrongApp?: boolean;
   conclusion?: string | null;
+  optionalFailure?: boolean;
   outdatedCheck?: boolean;
-  deployment?: "success" | "failure" | "wrongEnvironment" | "wrongCommit";
+  deployment?: "success" | "failure" | "queued" | "wrongEnvironment" | "wrongCommit";
 } = {}) {
   let detailCount = 0;
   return async (path: string) => {
@@ -33,9 +34,10 @@ function fixture(options: {
         mergeable: !options.conflict, merged: Boolean(options.merge), state: options.merge ? "closed" : "open",
         merge_commit_sha: options.merge ? merge : null };
     }
-    if (path.includes("/check-runs?")) return { total_count: 1,
+    if (path.includes("/check-runs?")) return { total_count: options.optionalFailure ? 2 : 1,
       check_runs: [{ ...oneRun, head_sha: options.outdatedCheck ? nextHead : head,
-        app: { id: options.wrongApp ? 111 : 7 }, conclusion: options.conclusion === undefined ? "success" : options.conclusion }] };
+        app: { id: options.wrongApp ? 111 : 7 }, conclusion: options.conclusion === undefined ? "success" : options.conclusion },
+        ...(options.optionalFailure ? [{ ...oneRun, name: "optional", conclusion: "failure" }] : [])] };
     if (path.includes("/status?")) return { sha: head, total_count: 0, statuses: [] };
     if (path.endsWith("/protection/required_status_checks")) {
       if (options.noProtection) throw new Error("GitHub API permission denied");
@@ -69,7 +71,7 @@ test("Only canonical public GitHub pull request URLs can be paired", () => {
 
 test("PR status honors current head, merge conflicts and proven required checks", async () => {
   for (const [options, status] of [
-    [{}, "passed"], [{ conclusion: "failure", conflict: true }, "failed"], [{ conflict: true }, "conflict"],
+    [{}, "passed"], [{ optionalFailure: true }, "passed"], [{ conclusion: "failure", conflict: true }, "failed"], [{ conflict: true }, "conflict"],
     [{ conclusion: "skipped" }, "pending"], [{ conclusion: null }, "pending"], [{ wrongApp: true }, "pending"],
     [{ noProtection: true }, "unknown"], [{ forcePush: true, conclusion: "failure" }, "unknown"],
     [{ outdatedCheck: true, conclusion: "failure" }, "unknown"], [{ moved: true }, "unavailable"],
@@ -78,9 +80,15 @@ test("PR status honors current head, merge conflicts and proven required checks"
   }
 });
 
+test("A failed required check retains simultaneous conflict detail", async () => {
+  const record = await readGithubPull(link, signal, fixture({ conclusion: "failure", conflict: true }));
+  assert.equal(record.state, "failed");
+  assert.equal(record.conflict, true);
+});
+
 test("Deployment evidence must identify the exact merged revision and target environment", async () => {
   for (const [deployment, status] of [
-    ["success", "deployed"], ["failure", "merged"], ["wrongEnvironment", "merged"], ["wrongCommit", "merged"], [undefined, "merged"],
+    ["success", "deployed"], ["failure", "deploy_failed"], ["queued", "deploy_pending"], ["wrongEnvironment", "merged"], ["wrongCommit", "merged"], [undefined, "merged"],
   ] as const) {
     const record = await readGithubPull(link, signal, fixture({ merge: true, deployment }));
     assert.equal(record.merge, merge);

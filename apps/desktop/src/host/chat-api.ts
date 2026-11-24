@@ -24,6 +24,7 @@ import {
 } from "../chat-contract";
 import { VOICE_TRANSCRIPT_MAX_CHARACTERS } from "../../../../lib/voiceInputFormats";
 import type { DictationClip, DictationReply } from "../dictation-contract";
+import { desktopMcpReply, type DesktopMcpAction } from "../../../../lib/desktopCodeMcpContract";
 import { desktopPluginInventory } from "../plugin-contract";
 import { DesktopSessionRefused } from "./browser-login";
 
@@ -132,6 +133,9 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
       return rows.filter(matchesProduct(product));
     },
     transcribeDictation,
+    async codePlugin(connectionId: string, action: DesktopMcpAction, turn: AbortSignal) {
+      return request("/api/mcp/desktop-code", desktopMcpReply, "POST", { connectionId, action }, { turn });
+    },
     async pluginInventory() {
       return request(DESKTOP_PLUGIN_INVENTORY, desktopPluginInventory);
     },

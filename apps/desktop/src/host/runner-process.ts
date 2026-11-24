@@ -25,12 +25,15 @@ import { codeProcessLaunch } from "./code-process-launch";
 
 const parent = process.parentPort;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
+type PluginRequest = Extract<WorkerEvent, { type: "code-plugin" }>;
+type PluginResponse = Extract<WorkerCommand, { type: "code-plugin-result" }>;
 type ActiveRun = {
   runId: string;
   cancelled: boolean;
   abort: AbortController;
   runner?: Runner;
   browserSnapshot?: { requestId: string; settle: (text: string | null) => void };
+  pluginRequest?: { requestId: string; settle: (result: PluginResponse["result"]) => void };
   queueFollowUp?: (text: string, requestId: string) => boolean | Promise<boolean>;
   approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"]) => void };
 };
@@ -567,6 +570,26 @@ function requestBrowserSnapshot(control: ActiveRun, signal: AbortSignal) {
   });
 }
 
+function requestCodePlugin(control: ActiveRun, action: PluginRequest["action"], signal: AbortSignal) {
+  return new Promise<PluginResponse["result"]>((resolve) => {
+    const stop = AbortSignal.any([signal, control.abort.signal, AbortSignal.timeout(16_000)]);
+    if (control.pluginRequest || stop.aborted) { resolve(null); return; }
+    const requestId = randomUUID();
+    const settle = (result: PluginResponse["result"]) => {
+      stop.removeEventListener("abort", aborted);
+      control.pluginRequest = undefined;
+      resolve(result);
+    };
+    const aborted = () => {
+      send({ type: "code-plugin-cancel", runId: control.runId, requestId });
+      settle(null);
+    };
+    stop.addEventListener("abort", aborted, { once: true });
+    control.pluginRequest = { requestId, settle };
+    send({ type: "code-plugin", runId: control.runId, requestId, action });
+  });
+}
+
 async function execute(command: Extract<WorkerCommand, { type: "start" | "resume" }>) {
   if (active) return;
   const resuming = command.type === "resume";
@@ -803,6 +826,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
       assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
       taskPlan: mode === "ask" ? undefined : mode,
+      codePlugin: command.type === "start" && command.input.pluginConnectionId && command.input.saveHistory === false
+        ? (action, signal) => requestCodePlugin(control, action, signal) : undefined,
       browserSnapshot: DESKTOP_FIXTURE_ALLOWED && command.type === "start" && command.browserSnapshot &&
         /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin)
         ? (signal) => requestBrowserSnapshot(control, signal) : undefined,
@@ -1290,6 +1315,8 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     active.abort.abort();
     active.runner?.cancel();
     active.approval?.settle("deny");
+  } else if (data.type === "code-plugin-result" && active?.runId === data.runId) {
+    if (active.pluginRequest?.requestId === data.requestId) active.pluginRequest.settle(data.result);
   } else if (data.type === "browser-snapshot-result" && active?.runId === data.runId) {
     if (active.browserSnapshot?.requestId === data.requestId) active.browserSnapshot.settle(data.text);
   } else if (data.type === "answer" && active?.runId === data.runId) {

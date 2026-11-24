@@ -12,6 +12,7 @@ const copy = {
     unknown: "Check evidence unavailable", unavailable: "Pull request unavailable or moved", pending: "Required checks pending",
     closed: "Closed without merge", failed: "Current commit has failing checks", conflict: "Merge conflict",
     passed: "Required checks passed", merged: "Merged, deployment unverified", deployed: "Deployment confirmed",
+    deploy_failed: "Deployment failed", deploy_pending: "Deployment pending",
   },
   ko: {
     title: "연결된 GitHub PR", url: "공개 GitHub PR URL", environment: "대상 환경",
@@ -20,6 +21,7 @@ const copy = {
     unknown: "검사 근거 없음", unavailable: "PR을 찾을 수 없거나 이동됨", pending: "필수 검사 대기",
     closed: "병합 없이 닫힘", failed: "현재 커밋의 검사 실패", conflict: "병합 충돌",
     passed: "필수 검사 통과", merged: "병합 완료 · 배포 확인 필요", deployed: "배포 확인",
+    deploy_failed: "배포 실패", deploy_pending: "배포 대기",
   },
 };
 const evidenceLifetime = 120_000;
@@ -68,7 +70,7 @@ export function TaskGithubPulls({ language, onVisibilityChange }: { language: La
         const current = status(row);
         return <li key={row.url + "#" + row.environment}>
           <strong>{ref.repo} · #{ref.number}</strong> {row.environment}
-          <small className="task-github-status" data-state={current}><GitPullRequest size={14} />{text[current]}</small>
+          <small className="task-github-status" data-state={current}><GitPullRequest size={14} />{text[current]}{row.conflict && current === "failed" ? " · " + text.conflict : ""}</small>
           <small>{text.checked} {new Date(row.checkedAt).toLocaleString(language)}
             {row.head && <> · <code title={row.head}>{row.head.slice(0, 12)}</code></>}
             {row.merge && <> → <code title={row.merge}>{row.merge.slice(0, 12)}</code></>}

@@ -39,6 +39,9 @@ test("GitHub PRs are attached to the selected saved task with accessible current
           number: 34, head: { sha: head }, base: { ref: "main", repo: { full_name: "example/site" } },
           merge_commit_sha: null, merged: false, mergeable: true, state: "open",
         }));
+        if (url.pathname.endsWith("/protection/required_status_checks")) {
+          return Response.json({ checks: [{ context: "build", app_id: 7 }] });
+        }
         if (url.pathname.endsWith("/check-runs")) return Promise.resolve(Response.json({
           total_count: 1, check_runs: [{ name: "build", head_sha: head, conclusion: "failure", app: { id: 7 } }],
         }));

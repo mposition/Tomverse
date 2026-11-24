@@ -30,6 +30,7 @@ export const codeReferencePath = z.string().min(1).max(2048);
 export const codePermissionProfile = z.enum(["manual", "accept_edits"]);
 export type CodePermissionProfile = z.infer<typeof codePermissionProfile>;
 export const startInput = z.object({
+  pluginConnectionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   prompt: z.string().trim().max(MAX_CODE_PROMPT_CHARACTERS),
   mode: z.enum(["ask", "agent", "plan"]),
   model: z.string().min(1).max(240),
@@ -270,7 +271,7 @@ export type Snapshot = {
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];
-    review: ReviewCapability | null; images: ImageCapability | null; attachments: boolean; plugins?: boolean;
+    review: ReviewCapability | null; images: ImageCapability | null; attachments: boolean; plugins?: boolean; codeMcp?: boolean;
   } | null;
   codeKey: CodeKeyState;
 };

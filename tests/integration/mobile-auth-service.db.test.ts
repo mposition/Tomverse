@@ -276,6 +276,80 @@ test("Desktop plugin inventory lists the authenticated account and rejects conne
   }
 });
 
+test("Desktop Code reads one explicitly granted MCP connection over real loopback HTTP", async () => {
+  const { issueMobileSession } = await service();
+  const { POST } = await import("@/app/api/mcp/desktop-code/route");
+  const { connectMcp, disconnectMcp, grantMcpTools, ownMcpConnection } = await import("@/lib/mcpConnectorStore");
+  const { startMcpSyntheticServer } = await import("../fixtures/mcpSyntheticServer");
+  const names = ["TOMVERSE_DESKTOP_AUTH_ENABLED", "TOMVERSE_DESKTOP_PLUGIN_READ_ENABLED", "TOMVERSE_DESKTOP_MCP_CODE_ENABLED",
+    "MCP_CONNECTOR_PREVIEW_ENABLED", "MCP_CONNECTOR_SYNTHETIC_PORT", "OAUTH_TOKEN_ENCRYPTION_KEY", "NEXTAUTH_SECRET"];
+  const prior = names.map(name => process.env[name]);
+  const fixture = await startMcpSyntheticServer();
+  try {
+    for (const name of names.slice(0, 4)) process.env[name] = "true";
+    process.env.MCP_CONNECTOR_SYNTHETIC_PORT = String(fixture.port);
+    process.env.OAUTH_TOKEN_ENCRYPTION_KEY = "synthetic-desktop-mcp-fixture-key-32";
+    process.env.NEXTAUTH_SECRET = "synthetic-desktop-mcp-audit-fixture";
+    const user = await createUser();
+    const other = await createUser();
+    const issue = (userId: string, platform: "desktop" | "ios" = "desktop") =>
+      issueMobileSession({ request: request(), userId, platform, deviceLabel: "Code MCP fixture" });
+    const { tokens } = await issue(user.id);
+    const foreign = (await issue(other.id)).tokens.accessToken;
+    const phone = (await issue(user.id, "ios")).tokens.accessToken;
+    const connected = await connectMcp(user.id, "synthetic");
+    await grantMcpTools(user.id, connected.id, ["read", "search", "create_note"], connected.version);
+    const connection = await ownMcpConnection(user.id, connected.id);
+    const invoke = (action: object, options: { token?: string; cookie?: string; signal?: AbortSignal } = {}) => POST(new Request(
+      "https://tomverse.test/api/mcp/desktop-code", { method: "POST", body: JSON.stringify({ connectionId: connection.id, action }),
+        headers: { Origin: "tomverse://desktop", Authorization: "Bearer " + (options.token ?? tokens.accessToken),
+          "Content-Type": "application/json", ...(options.cookie ? { Cookie: options.cookie } : {}) }, signal: options.signal }));
+    const list = { type: "list" };
+    delete process.env.TOMVERSE_DESKTOP_MCP_CODE_ENABLED;
+    assert.equal((await invoke(list)).status, 404);
+    process.env.TOMVERSE_DESKTOP_MCP_CODE_ENABLED = "true";
+    assert.equal((await invoke(list, { token: foreign })).status, 404);
+    assert.equal((await invoke(list, { token: phone })).status, 401);
+    assert.equal((await invoke(list, { cookie: "a=b" })).status, 401);
+    const listed = await invoke(list);
+    assert.equal(listed.status, 200);
+    const catalog = await listed.json();
+    assert.deepEqual(catalog.tools.map((tool: { name: string }) => tool.name).sort(), ["read", "search"]);
+    assert.equal(catalog.version, connection.version);
+    const call = (name: string, args: object, version = catalog.version) => ({ type: "call", name, args, version });
+    const preflightRequests = fixture.requests;
+    assert.equal((await invoke(call("create_note", { text: "Refuse before requesting approval" }))).status, 403);
+    assert.equal((await invoke(call("read", { id: "release", extra: true }))).status, 400);
+    assert.equal((await invoke(call("read", { id: "release" }, catalog.version + 1))).status, 409);
+    assert.equal(fixture.requests, preflightRequests);
+    const response = await invoke(call("read", { id: "release" }));
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.match(result.content, /Release Atlas/);
+    assert.equal(result.sources[0].url, "https://example.com/docs/release");
+    assert.equal(fixture.writes, 0);
+    const stop = new AbortController();
+    const pending = invoke(call("search", { query: "timeout" }), { signal: stop.signal });
+    const deadline = Date.now() + 4_000;
+    while (!fixture.calls.some(item => item.name === "search") && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    assert.ok(fixture.calls.some(item => item.name === "search"));
+    stop.abort();
+    assert.equal((await pending).status, 502);
+    assert.equal((await ownMcpConnection(user.id, connection.id)).leaseId, null);
+    await disconnectMcp(user.id, connection.id);
+    assert.equal((await invoke(list)).status, 409);
+    assert.equal(await prisma.mcpInvocation.count({ where: { userId: user.id, state: "pending" } }), 0);
+  } finally {
+    await fixture.close();
+    for (const [index, name] of names.entries()) {
+      if (prior[index] === undefined) delete process.env[name];
+      else process.env[name] = prior[index];
+    }
+  }
+});
+
 test("Desktop reads its own resources through the exact origin and route allowlist", async () => {
   const { issueMobileSession } = await service();
   const { resolveChatRouteSession } = await import("@/lib/chatRouteSession");

@@ -35,12 +35,14 @@ async function createInvocation(userId: string, connectionId: string, version: n
   });
 }
 
-async function performMcp(input: { userId: string; connectionId: string; version: number; name: string; args: Record<string, unknown>; signal?: AbortSignal; invocationId: string }) {
+async function performMcp(input: { userId: string; connectionId: string; version: number; name: string; args: Record<string, unknown>; signal?: AbortSignal; invocationId: string; readOnly?: true }) {
   const { userId, connectionId, version, name, args, invocationId } = input;
   const connection = await ownMcpConnection(userId, connectionId);
   const server = await mcpServerFor(userId, connection.serverId);
   const grant = parseMcpGrants(connection.grants).find(t => t.name === name);
-  if (connection.version !== version || !grant) throw new McpConnectorError("connection_changed", 409);
+  if (connection.version !== version || !grant || (input.readOnly && (grant.mode !== "read" || !server.readTools.includes(name)))) {
+    throw new McpConnectorError("connection_changed", 409);
+  }
   validateMcpArguments(grant, args);
   validateGithubRepositoryScope(server, name, args);
   const leaseId = randomUUID();
@@ -103,7 +105,7 @@ async function performMcp(input: { userId: string; connectionId: string; version
   }
 }
 
-export async function invokeMcpTool(input: { userId: string; connectionId: string; version: number; name: string; args: unknown; signal?: AbortSignal }): Promise<McpToolOutcome> {
+export async function invokeMcpTool(input: { userId: string; connectionId: string; version: number; name: string; args: unknown; signal?: AbortSignal; readOnly?: true }): Promise<McpToolOutcome> {
   const row = await ownMcpConnection(input.userId, input.connectionId);
   if (row.version !== input.version) throw new McpConnectorError("connection_changed", 409);
   const grant = parseMcpGrants(row.grants).find(t => t.name === input.name);
@@ -113,6 +115,8 @@ export async function invokeMcpTool(input: { userId: string; connectionId: strin
   validateGithubRepositoryScope(server, input.name, input.args);
   // A custom server has no read tools, so every one of its calls is "confirm".
   const mode = server.readTools.includes(grant.name) ? grant.mode : "confirm";
+  if (input.readOnly && mode !== "read") throw new McpConnectorError("tool_not_allowed", 403);
+  input.signal?.throwIfAborted();
   const invocation = await createInvocation(input.userId, row.id, row.version, grant.name, input.args, mode === "confirm");
   if (mode === "confirm") return { status: "approval_required", approvalId: invocation.id, content: "Review the exact action in Plugins. Nothing has been executed.", sources: [], notice: MCP_UNTRUSTED_NOTICE };
   try { return await performMcp({ ...input, args: input.args, invocationId: invocation.id }); }

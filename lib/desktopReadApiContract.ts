@@ -42,6 +42,11 @@ export function desktopPluginReadEnabled() {
   return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_PLUGIN_READ_ENABLED === "true";
 }
 
+export function desktopCodeMcpEnabled() {
+  return desktopPluginReadEnabled() && process.env.TOMVERSE_DESKTOP_MCP_CODE_ENABLED === "true" &&
+    process.env.MCP_CONNECTOR_PREVIEW_ENABLED === "true";
+}
+
 export function desktopChatWriteEnabled() {
   return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED === "true";
 }
@@ -78,6 +83,7 @@ export function desktopAttachmentEnabled() {
 }
 
 export function desktopWriteApiRoute(path: string, method: string): boolean {
+  if (path === "/api/mcp/desktop-code") return method === "POST" && desktopCodeMcpEnabled();
   if (path === DESKTOP_CHAT_CONTEXT) return method === "POST" && desktopChatWriteEnabled();
   if (path === DESKTOP_CHAT_TURN && ["PUT", "PATCH", "DELETE"].includes(method) && desktopAttachmentEnabled()) return true;
   if (desktopChatWriteEnabled() && desktopChatWriteRoute(path, method)) return true;

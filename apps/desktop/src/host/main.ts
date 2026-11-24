@@ -373,6 +373,7 @@ function refreshHistory(more = false) {
 }
 
 function broadcast() {
+  if (codePluginScope && !currentCodePlugin(codePluginScope)) revokeCodePlugin();
   const scope = currentCodeBrowserScope();
   if (codeBrowser && codeBrowser.scope !== scope) closeCodeBrowser();
   state.codeBrowserAvailable = scope !== null;
@@ -771,6 +772,7 @@ function answer(decision: Decision) {
 function stop() {
   if (!runId || !worker || state.task?.status === "stopping") return;
   if (codeBrowser) codeBrowser.grant = undefined;
+  revokeCodePlugin();
   if (state.task) {
     state.task.status = "stopping";
     state.task.streamingAnswer = undefined;
@@ -874,6 +876,12 @@ function showApproval(request: ApprovalRequest) {
 }
 
 function onWorkerMessage(event: WorkerEvent) {
+  if (event.type === "code-plugin") { void replyToCodePlugin(event); return; }
+  if (event.type === "code-plugin-cancel") {
+    const scope = codePluginScope;
+    if (scope?.runId === event.runId && scope.active?.requestId === event.requestId) scope.active.controller.abort();
+    return;
+  }
   if (event.type === "browser-snapshot") { void replyToBrowserSnapshot(event); return; }
   if (event.type === "follow-up-queued") {
     if (pendingFollowUp?.requestId === event.requestId) {
@@ -1914,6 +1922,59 @@ async function checkBrowserSession() {
   if (browserSession === active && !signingOut) scheduleSessionCheck(Math.max(0, Math.min(15_000, active.expiresAt - Date.now() - 30_000)));
 }
 
+type CodePluginScope = {
+  runId: string; accountId: string; connectionId: string; namespace: string; calls: number;
+  signal: AbortSignal; active?: { requestId: string; controller: AbortController };
+};
+
+let codePluginScope: CodePluginScope | undefined;
+
+function currentCodePlugin(scope: CodePluginScope) {
+  return codePluginScope === scope && runId === scope.runId && discardedRunId !== scope.runId &&
+    browserSession?.accountId === scope.accountId && state.capabilities?.codeMcp && !scope.signal.aborted &&
+    !signingOut && !closing && !suspended && workspaceNamespace() === scope.namespace;
+}
+
+function revokeCodePlugin() {
+  const scope = codePluginScope;
+  codePluginScope = undefined;
+  scope?.active?.controller.abort();
+}
+
+async function replyToCodePlugin(event: Extract<WorkerEvent, { type: "code-plugin" }>) {
+  const child = worker;
+  const scope = codePluginScope;
+  const sendResult = (result: Extract<WorkerCommand, { type: "code-plugin-result" }>["result"]) => {
+    if (!child || child !== worker) return;
+    try {
+      child.postMessage({ type: "code-plugin-result", runId: event.runId, requestId: event.requestId, result } satisfies WorkerCommand);
+    } catch {
+      // The worker can exit after the task or an in-flight tool is cancelled.
+    }
+  };
+  const account = browserSession;
+  const codeKey = codeConnection()?.key;
+  if (!scope || !account || !codeKey || !currentCodePlugin(scope) || event.runId !== scope.runId || scope.active ||
+    scope.calls >= 6 || (event.action.type === "call" && hasCredential(JSON.stringify(event.action.args), codeKey))) {
+    sendResult(null);
+    return;
+  }
+  const controller = new AbortController();
+  const active = { requestId: event.requestId, controller };
+  scope.active = active;
+  scope.calls += 1;
+  try {
+    const api = desktopChatApi(account.accessToken, scope.signal, accountOrigin);
+    const result = await api.codePlugin(scope.connectionId, event.action, controller.signal);
+    const text = JSON.stringify(result);
+    sendResult(currentCodePlugin(scope) && !controller.signal.aborted && !hasCredential(text, codeKey) ? result : null);
+  } catch {
+    sendResult(null);
+  } finally {
+    if (scope.active === active) scope.active = undefined;
+  }
+}
+
 async function withChatAccount<T>(action: (api: ReturnType<typeof desktopChatApi>) => Promise<T>,
   writing?: DesktopTextProduct | "images" | "attachments") {
   const active = browserSession;
@@ -2593,6 +2654,10 @@ function registerIpc() {
     if (draft.permissionProfile === "accept_edits" && (readProjectPermissionProfile() !== "accept_edits" || draft.mode !== "agent" || preference !== "tomverse_api")) {
       throw new Error("Accept Edits is unavailable for this execution route.");
     }
+    if (draft.pluginConnectionId && (preference !== "tomverse_api" || draft.saveHistory !== false ||
+      !state.capabilities?.codeMcp || !browserSession || !workspaceNamespace())) {
+      throw new Error("Code plugins require a connected account and a task without local history.");
+    }
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
       const home = draft.saveHistory === true ? currentNativeHistoryHome(scope) : null;
       if (draft.mode === "agent" && !cliRunFixture.allowFileEdits) {
@@ -2621,6 +2686,11 @@ function registerIpc() {
     const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
     const id = randomUUID();
     runId = id;
+    revokeCodePlugin();
+    if (draft.pluginConnectionId && browserSession) {
+      codePluginScope = { runId: id, accountId: browserSession.accountId, connectionId: draft.pluginConnectionId,
+        namespace: workspaceNamespace()!, calls: 0, signal: chatSession.signal };
+    }
     state.busy = true;
     const prompt = cleanText(input.prompt, connection.key);
     discardTransientTask(state.task);

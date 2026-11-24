@@ -26,6 +26,7 @@ import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CH
   type Model, type StartInput, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
 import { DraftDictation } from "./DraftDictation";
+import { ChatDraftLocation, useChatDraftLocation } from "./ChatDraftLocation";
 import { TaskGithubPulls } from "./TaskGithubPulls";
 import { CodeBrowser, codeBrowserLabel } from "./CodeBrowser";
 import { AccountSettingsPreview } from "./AccountSettingsPreview";
@@ -42,6 +43,7 @@ import { MemoryPrivacySettings } from "./MemoryPrivacySettings";
 import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
 import { PermissionProfileSelect } from "./PermissionProfileSelect";
+import { CodePluginPicker } from "./CodePluginPicker";
 import { PluginWorkspace } from "./PluginWorkspace";
 import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
 import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
@@ -249,6 +251,7 @@ function Desktop() {
   const [search, setSearch] = useState("");
   const [prompt, setPrompt] = useState("");
   const [saveHistory, setSaveHistory] = useState(true);
+  const [codePlugin, setCodePlugin] = useState<{ id: string; namespace: string }>();
   const [saveNativeHistory, setSaveNativeHistory] = useState(false);
   const [codeReferences, setCodeReferences] = useState<CodeReference[]>([]);
   const [mode, setMode] = useState<StartInput["mode"]>("agent");
@@ -416,6 +419,9 @@ function Desktop() {
   const models: Model[] = cliFixtureModel ? [{ id: cliFixtureModel, name: cliFixtureModel, provider: cliFixture.provider, efforts: [] }] : snapshot?.models ?? [];
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
   const codeRoute = codeRouteFor(snapshot?.codeExecutionPreference ?? "tomverse_api", selectedModel);
+  const pluginNamespace = codeRoute.executionMode === "tomverse_api" && snapshot?.capabilities?.codeMcp &&
+    snapshot?.account.stage === "connected" ? snapshot.draftNamespace : null;
+  const pluginConnectionId = pluginNamespace && codePlugin?.namespace === pluginNamespace ? codePlugin.id : undefined;
   const waitingForAnswer = task?.status === "clarification";
   const codeMode = waitingForAnswer ? task.plan?.proposalOnly ? "plan" : "agent"
     : cliFixtureModel && mode === "agent" && !snapshot?.nativeFixtureEdits ? "ask" : mode;
@@ -426,6 +432,7 @@ function Desktop() {
   const chat = useChatHistory(chatActive, "chat", accountDraft, language);
   const reviewActive = workspace === "review" && account?.stage === "connected";
   const nativeReview = !settingsView && reviewActive;
+  const codeAskLocation = useChatDraftLocation(JSON.stringify([codeDraft, snapshot?.draftNamespace, task?.id]));
   const review = useChatHistory(reviewActive, "review", accountDraft, language);
   const reviewRun = useReviewRun(review);
   const chatAttachments = useAttachmentDraft(chat.selected?.id ?? "new",
@@ -600,11 +607,13 @@ function Desktop() {
     nearBottom.current = true;
     await act(async () => {
       await window.desktop.start({ prompt, model: selectedModel.id, mode: codeMode, effort: cliFixtureModel ? "default" : effort,
-        saveHistory: cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory, handoffId: codeHandoff?.id, executionMode,
+        saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory,
+        handoffId: codeHandoff?.id, executionMode, pluginConnectionId,
         referenceIds: codeReferences.map(({ id }) => id),
         permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
       changeDraft("");
       setSaveHistory(true);
+      setCodePlugin(undefined);
       setCodeReferences([]);
       setHistoryDraft(false);
     });
@@ -626,8 +635,8 @@ function Desktop() {
   }
 
   const codeHistoryControl = <label className="code-retention">
-    <input type="checkbox" checked={cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory}
-      disabled={busy || pausedForInput || (!!cliFixtureModel && !snapshot?.cliFixtureHistory)}
+    <input type="checkbox" checked={!pluginConnectionId && (cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory)}
+      disabled={!!pluginConnectionId || busy || pausedForInput || (!!cliFixtureModel && !snapshot?.cliFixtureHistory)}
       onChange={(event) => (cliFixtureModel ? setSaveNativeHistory : changeSaveHistory)(event.currentTarget.checked)} />
     {copy.saveHistory}
   </label>;
@@ -868,6 +877,8 @@ function Desktop() {
                 ? <PermissionProfileSelect profile={snapshot.projectPermissionProfile} language={language} disabled={busy || pausedForInput} act={act} />
                 : <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>}
               {codeHistoryControl}
+              {pluginNamespace && <CodePluginPicker key={pluginNamespace} language={language} value={pluginConnectionId ?? ""}
+                disabled={Boolean(busy || pausedForInput || canFollowUp)} select={(id) => setCodePlugin(id ? { id, namespace: pluginNamespace } : undefined)} />}
               <div className="spacer" />
               {(composerModelId || !catalogUnavailable) && <details className="model-menu">
                 <summary aria-label={copy.modelEffort}><Sparkles size={15} />
@@ -891,6 +902,8 @@ function Desktop() {
               </details>}
               {snapshot?.deviceFixtureAvailable && snapshot.draftNamespace && <DraftDictation language={language} disabled={busy}
                 maxLength={MAX_CODE_PROMPT_CHARACTERS} scope={snapshot.draftNamespace + ":" + (task?.id ?? "new")} draft={prompt} setDraft={changeDraft} />}
+              {codeMode === "ask" && snapshot?.draftNamespace && <ChatDraftLocation location={codeAskLocation} language={language}
+                draft={prompt} setDraft={changeDraft} maxLength={MAX_CODE_PROMPT_CHARACTERS} disabled={Boolean(busy || pausedForInput)} deviceLocation={false} />}
               <button className="send" type="submit" aria-label={snapshot?.busy || pausedForInput ? copy.sendFollowUp : copy.sendCode}
                 disabled={!canSendCode}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}

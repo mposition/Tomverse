@@ -9,7 +9,8 @@ export const pullEvidence = fields.extend({
   checkedAt: z.number().int().nonnegative(),
   head: sha.optional(),
   merge: sha.optional(),
-  state: z.enum(["unknown", "unavailable", "pending", "closed", "failed", "conflict", "passed", "merged", "deployed"]),
+  conflict: z.boolean().optional(),
+  state: z.enum(["unknown", "unavailable", "pending", "closed", "failed", "conflict", "passed", "merged", "deploy_failed", "deploy_pending", "deployed"]),
 }).strict();
 export type PullEvidence = z.infer<typeof pullEvidence>;
 export type PullLink = z.infer<typeof pullLink>;

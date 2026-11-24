@@ -67,18 +67,20 @@ export function useChatDraftLocation(scope: string) {
   };
 }
 
-export function ChatDraftLocation({ location, language, draft, setDraft, disabled, deviceLocation }: {
+export function ChatDraftLocation(props: {
   location: ReturnType<typeof useChatDraftLocation>;
   language: Language;
   draft: string;
   setDraft: (value: string) => void;
   disabled: boolean;
   deviceLocation: boolean;
+  maxLength?: number;
 }) {
-  return <LocationDialog key={location.scope} {...{ location, language, draft, setDraft, disabled, deviceLocation }} />;
+  return <LocationDialog key={props.location.scope} {...props} />;
 }
 
-function LocationDialog({ location, language, draft, setDraft, disabled, deviceLocation }: Parameters<typeof ChatDraftLocation>[0]) {
+function LocationDialog({ location, language, draft, setDraft, disabled, deviceLocation,
+  maxLength = CHAT_MAX_MESSAGE_CHARACTERS }: Parameters<typeof ChatDraftLocation>[0]) {
   const text = language === "ko" ? copy.ko : copy.en;
   const common = mobileCopy[language];
   const dialog = useRef<HTMLDialogElement>(null);
@@ -86,6 +88,8 @@ function LocationDialog({ location, language, draft, setDraft, disabled, deviceL
   const [place, setPlace] = useState("");
   const error = location.state.error;
   const title = deviceLocation ? text.title : text.manualTitle;
+  const placeText = place.trim();
+  const addition = (draft.trim() ? "\n\n" : "") + text.placePrefix + placeText;
   return <div className="chat-location-control">
     <button className="icon" type="button" aria-label={title} title={title} disabled={disabled}
       onClick={() => dialog.current?.showModal()}><MapPin size={17} /></button>
@@ -109,10 +113,9 @@ function LocationDialog({ location, language, draft, setDraft, disabled, deviceL
       </div> : <div className="chat-location-manual">
         <label>{text.place}<input value={place} maxLength={160} onChange={(event) => setPlace(event.currentTarget.value)}
           onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} /></label>
-        <button type="button" className="primary" disabled={!place.trim()} onClick={() => {
-          const tail = (draft.trim() ? "\n\n" : "") + text.placePrefix + place.trim();
+        <button type="button" className="primary" disabled={disabled || !placeText || draft.length + addition.length > maxLength} onClick={() => {
           location.remove();
-          setDraft(draft.slice(0, CHAT_MAX_MESSAGE_CHARACTERS - tail.length) + tail);
+          setDraft(draft + addition);
           setPlace("");
           setManual(false);
           dialog.current?.close();
