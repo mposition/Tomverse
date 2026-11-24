@@ -229,6 +229,7 @@ function Desktop() {
   const [historyDraft, setHistoryDraft] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const scroll = useRef<HTMLDivElement>(null);
+  const scrollViewport = useRef<{ width: number; height: number } | null>(null);
   const nearBottom = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
@@ -316,6 +317,18 @@ function Desktop() {
   useLayoutEffect(() => {
     if (scroll.current && nearBottom.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [snapshot?.task, surface]);
+  useLayoutEffect(() => {
+    const pane = scroll.current;
+    if (!pane) return;
+    const keepReadingPosition = () => {
+      scrollViewport.current = { width: pane.clientWidth, height: pane.clientHeight };
+      if (nearBottom.current) pane.scrollTop = pane.scrollHeight;
+    };
+    keepReadingPosition();
+    const resize = new ResizeObserver(keepReadingPosition);
+    resize.observe(pane);
+    return () => { resize.disconnect(); scrollViewport.current = null; };
+  }, [surface]);
   useEffect(() => {
     const namespace = snapshot?.draftNamespace ?? null;
     if (namespace !== previousNamespace.current) {
@@ -671,9 +684,12 @@ function Desktop() {
       {!online && (surface === "code" || nativeChat || nativeReview) && <p id="desktop-offline" className="offline-notice" role="status">
         {copy.offline}
       </p>}
-      {surface === "code" ? <>
+      {surface === "code" ? <div className="code-column">
         <div className="scroll" ref={scroll} onScroll={(event) => {
           const pane = event.currentTarget;
+          const viewport = scrollViewport.current;
+          // Reflow can dispatch a scroll event before the resize observer restores the tail.
+          if (!viewport || viewport.width !== pane.clientWidth || viewport.height !== pane.clientHeight) return;
           nearBottom.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 48;
         }}>
           <div className="content">
@@ -711,25 +727,27 @@ function Desktop() {
               </button>}
           </div>
           <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
-            {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
-            <textarea ref={composer} aria-label={copy.codeRequest} aria-describedby={online ? "code-readiness" : "desktop-offline"}
-              placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
-              onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-                  event.preventDefault(); event.currentTarget.form?.requestSubmit();
-                }
-              }} />
-            {!!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
-              {codeReferences.map((reference) => <li key={reference.id}>
-                <CodeReferenceLabel reference={reference} copy={copy} />
-                <button className="icon" type="button" disabled={busy} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
-                  onClick={() => void act(async () => {
-                    await window.desktop.removeCodeReference(reference.id);
-                    setCodeReferences((current) => current.filter(({ id }) => id !== reference.id));
-                  })}><X size={13} /></button>
-              </li>)}
-            </ul>}
+            <div className="code-composer-body">
+              {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
+              <textarea ref={composer} aria-label={copy.codeRequest} aria-describedby={online ? "code-readiness" : "desktop-offline"}
+                placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
+                onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                    event.preventDefault(); event.currentTarget.form?.requestSubmit();
+                  }
+                }} />
+              {!!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
+                {codeReferences.map((reference) => <li key={reference.id}>
+                  <CodeReferenceLabel reference={reference} copy={copy} />
+                  <button className="icon" type="button" disabled={busy} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
+                    onClick={() => void act(async () => {
+                      await window.desktop.removeCodeReference(reference.id);
+                      setCodeReferences((current) => current.filter(({ id }) => id !== reference.id));
+                    })}><X size={13} /></button>
+                </li>)}
+              </ul>}
+            </div>
             <div className="composer-actions">
               {snapshot?.draftNamespace && <details className="model-menu code-attach-menu">
                 <summary className="icon" aria-label={copy.attachReferences}><Plus size={18} /></summary>
@@ -777,7 +795,7 @@ function Desktop() {
             </div>
           </form>
         </div>
-      </> : nativeImages ? <ImageWorkspace key={images.seedVersion} workspace={images} capability={imageCapability} />
+      </div> : nativeImages ? <ImageWorkspace key={images.seedVersion} workspace={images} capability={imageCapability} />
         : nativeChat ? <>{reviewReference && <div className="review-reference" role="status">
           <p>{reviewCopy.referencePrompt}</p>
           <button className="primary" type="button" onClick={() => {

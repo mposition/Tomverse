@@ -79,6 +79,7 @@ pre, code { font-family: var(--font-code); }
 .resize { width: 7px; right: -3px; top: 0; bottom: 0; cursor: col-resize; position: absolute; z-index: 1; touch-action: none; }
 .resize:hover { background: var(--accent, var(--line)); }
 .work { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
+.code-column { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; container: code-column / inline-size; }
 .header { flex: 0 0 var(--header-height); min-width: 0; padding: 0 19px 0 28px; display: flex; gap: 10px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
 .header strong { font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .header-tools, .project-label { display: flex; align-items: center; gap: 10px; color: var(--muted); white-space: nowrap; }
@@ -247,11 +248,14 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .evidence details { margin-bottom: 8px; }
 .task-status { display: flex; gap: 14px; flex-wrap: wrap; }
 .composer-slot { flex: none; padding-bottom: 16px; }
-.composer { display: flex; flex-direction: column; gap: 8px; justify-content: space-between; min-height: 112px; padding: 14px 15px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); }
+.code-column .composer-slot { display: flex; flex-direction: column; max-height: calc(100% - clamp(24px, 12dvh, 88px)); }
+.composer { display: flex; flex-direction: column; gap: 8px; justify-content: space-between; min-height: 112px; padding: 12px 15px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); }
+.code-composer-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.code-composer-body > * { flex: none; }
 .composer textarea { display: block; width: 100%; height: 42px; min-height: 42px; max-height: 148px; resize: none; border: 0; background: transparent; line-height: 21px; padding: 0 2px; }
 .composer textarea::placeholder { color: var(--muted); }
-.composer textarea:focus-visible { outline-offset: 4px; }
-.composer-actions { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.composer textarea:focus-visible { outline-offset: -2px; }
+.composer-actions { min-width: 0; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .code-retention { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .composer select { border: 0; background: var(--surface); }
 .composer-actions select, .model-menu summary, .permission { color: var(--muted); font-size: 12px; }
@@ -314,13 +318,21 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
   .project-picker, .web-launcher { flex-wrap: wrap; }
   .code-retention { white-space: normal; }
 }
+@container code-column (max-width: 760px) {
+  .code-column :is(.content, .composer-slot) { padding-inline: 23px; }
+}
+@container code-column (max-width: 500px) {
+  .code-column :is(.content, .composer-slot) { padding-inline: 13px; }
+}
 @media (max-height: 420px) {
   .rail { overflow-y: auto; scrollbar-width: thin; gap: 14px; padding-block: 12px; }
   .rail-tools { width: 100%; grid-template-columns: minmax(0, 1fr); justify-items: center; margin-top: 0; }
   .rail-tool { max-width: 100%; }
   .rail-settings { flex: none; }
+  .code-column .content { padding-block: 10px; }
   .composer-slot { padding-bottom: 6px; }
-  .composer { padding-block: 8px; }
+  .composer { min-height: 0; padding-block: 8px; }
+  .composer-actions { row-gap: 4px; }
   .code-readiness .soft { min-height: 28px; padding-block: 4px; }
   .composer-slot .composer textarea { max-height: max(42px, 16dvh); }
 }
