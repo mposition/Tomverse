@@ -5,6 +5,12 @@ import { basename, dirname, join } from "node:path";
 
 export const zCodeVersion = "0.17.1";
 const windows = process.platform === "win32";
+
+// Keep the generated Unix socket name within the platform's path limit.
+export async function zCodeRuntimeTemp(fallback: string) {
+  return windows ? fallback : realpath("/tmp");
+}
+
 const mac = process.platform === "darwin";
 const linux = process.platform === "linux" && process.arch === "x64";
 const macReleases = {

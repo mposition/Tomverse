@@ -12,7 +12,7 @@ import { unknownCliAccount, type CliAccount, type CliProtocolCheck, type CliProt
   type IsolatedAcpAccountProvider } from "../code-execution";
 import { releaseArchiveName, stageCliArchive, stageCliExecutable } from "./provider-cli-path";
 import { miniMaxRegion, stageMiniMaxRuntime } from "./minimax-runtime";
-import { stageZCodeRuntime } from "./zcode-runtime";
+import { stageZCodeRuntime, zCodeRuntimeTemp } from "./zcode-runtime";
 
 const maxOutputBytes = 256 * 1024;
 export const vibeProbeSettings = [
@@ -450,7 +450,8 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
     inspect: (child: ChildProcessByStdio<Writable, Readable, null>, profile: string, signal: AbortSignal) => Promise<T>,
     failure: (networkBlocked: boolean) => T, interceptAccountTraffic = false): Promise<T> {
   if (cancel.aborted) return failure(false);
-  const directory = await mkdtemp(join(tmpdir(), "tomverse-cli-protocol-"));
+  const temp = provider === "zhipu" ? await zCodeRuntimeTemp(tmpdir()) : tmpdir();
+  const directory = await mkdtemp(join(temp, "tomverse-cli-protocol-"));
   let networkBlocked = false;
   // Give each provider a closed local API destination during the handshake.
   const endpoint = createServer((request, response) => {

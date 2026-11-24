@@ -19,6 +19,7 @@ import { stageCliExecutable } from "./provider-cli-path";
 import { spawnNativeFixture } from "./spawn-native-fixture";
 import { nativeReadName } from "./native-mcp-server";
 import { zCodeLaunch } from "./zcode-fixture";
+import { zCodeRuntimeTemp } from "./zcode-runtime";
 import { observeZCodeTurn } from "./zcode-turn";
 
 const rejectTools = [
@@ -77,8 +78,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
   const temp = await realpath(tmpdir());
   assertProjectRoot(input.project);
   assertDisposableProject(temp, input.project.path, configurationDirectory);
-  // ZCode uses a Unix socket with a generated filename under TMPDIR.
-  const runtimeTemp = zcode && process.platform !== "win32" ? await realpath("/tmp") : temp;
+  const runtimeTemp = zcode ? await zCodeRuntimeTemp(temp) : temp;
   const directory = await mkdtemp(join(runtimeTemp, "tomverse-acp-release-"));
   const retainedProfile = qwenSubscription ? undefined : input.retainedProfile;
   const profile = retainedProfile ?? join(directory, "profile");
