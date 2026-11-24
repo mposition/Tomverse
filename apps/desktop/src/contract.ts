@@ -80,7 +80,7 @@ export const decisions = z.object({
   id: z.uuid(),
   action: z.enum(["once", "run", "deny"]),
 }).strict();
-export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image", "keys", "imports", "memory", "privacy"]);
+export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image", "keys", "imports", "memory", "privacy", "help"]);
 export const accountWebDestination = z.enum(["billing", "export", "delete"]);
 export const settingsWebInput = z.object({ tab: z.enum(ACCOUNT_SETTINGS_TABS), product: z.enum(["chat", "review"]) }).strict();
 export type SettingsWebInput = z.infer<typeof settingsWebInput>;

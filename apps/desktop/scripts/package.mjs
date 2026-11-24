@@ -48,6 +48,8 @@ try {
     await readFile(`${host}-notices.txt`, "utf8"),
     "Desktop interface",
     await readFile("dist/renderer/renderer-notices.md", "utf8"),
+    "Roboto wordmark font",
+    await readFile("../../packages/ui-tokens/src/fonts/OFL.txt", "utf8"),
   ].join("\n\n"));
   const targetIcon = join(stage, "tomverse-icon.icns");
   const windowsIcon = resolve(host, "tomverse-icon.ico");

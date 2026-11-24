@@ -1,18 +1,25 @@
+import { randomUUID } from "node:crypto";
 import { session, WebContentsView, type BrowserWindow } from "electron";
 import { ACCOUNT_SETTINGS_PATH, accountSettingsPageHref, parseSettingsDeepLink } from "../../../../lib/settingsNavigation";
 import { PRODUCT_SURFACE_PATH } from "../../../../lib/productSurfaceRoutes";
 import type { AccountSettingsPreviewInput, SettingsWebInput } from "../contract";
 
-const partition = "tomverse-account-settings-qa";
+type SettingsCredential = { token: string; expiresAt: number };
 
-export function createAccountSettingsPreview(owner: BrowserWindow, origin: string, exit: () => void) {
-  const isolated = session.fromPartition(partition);
+export function createAccountSettingsPreview(owner: BrowserWindow, origin: string, exit: () => void,
+  credential: (signal: AbortSignal) => Promise<SettingsCredential>, fixture: boolean) {
+  const isolated = session.fromPartition(fixture ? "tomverse-account-settings-qa" : "tomverse-account-settings-" + randomUUID());
+  const lifetime = new AbortController();
+  const secure = new URL(origin).protocol === "https:";
+  let expiresAt = 0;
+  let renewal: ReturnType<typeof setTimeout> | undefined;
+  let inFlight: Promise<void> | undefined;
   const developmentSocketOrigin = origin.replace(/^http:/, "ws:");
   isolated.setPermissionCheckHandler(() => false);
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   isolated.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (request, callback) => {
     const url = new URL(request.url);
-    const developmentSocket = url.origin === developmentSocketOrigin && url.pathname === "/_next/hmr";
+    const developmentSocket = fixture && url.origin === developmentSocketOrigin && url.pathname === "/_next/hmr";
     callback({ cancel: url.origin !== origin && !developmentSocket });
   });
   const view = new WebContentsView({
@@ -56,6 +63,27 @@ export function createAccountSettingsPreview(owner: BrowserWindow, origin: strin
   });
   webContents.on("render-process-gone", exit);
 
+  async function authenticate() {
+    const next = await credential(lifetime.signal);
+    lifetime.signal.throwIfAborted();
+    await isolated.cookies.set({
+      url: origin, name: secure ? "__Secure-next-auth.session-token" : "next-auth.session-token",
+      value: next.token, expirationDate: next.expiresAt / 1_000, secure, httpOnly: true, sameSite: "lax", path: "/",
+    });
+    if (lifetime.signal.aborted) {
+      await isolated.clearStorageData({ storages: ["cookies"] });
+      lifetime.signal.throwIfAborted();
+    }
+    expiresAt = next.expiresAt;
+    clearTimeout(renewal);
+    renewal = setTimeout(() => { void ensureCredential().catch(() => {}); }, Math.max(1_000, expiresAt - Date.now() - 45_000));
+  }
+
+  function ensureCredential() {
+    inFlight ??= authenticate().finally(() => { inFlight = undefined; });
+    return inFlight;
+  }
+
   return {
     async show({ tab, product: from, bounds }: AccountSettingsPreviewInput) {
       const zoom = owner.webContents.getZoomFactor();
@@ -71,6 +99,8 @@ export function createAccountSettingsPreview(owner: BrowserWindow, origin: strin
       target = next;
       product = from;
       try {
+        if (expiresAt <= Date.now() + 30_000) await ensureCredential();
+        if (target !== next || webContents.isDestroyed()) return true;
         await webContents.loadURL(next);
         return true;
       } catch {
@@ -81,8 +111,11 @@ export function createAccountSettingsPreview(owner: BrowserWindow, origin: strin
     },
     close() {
       target = "";
+      lifetime.abort();
+      clearTimeout(renewal);
       if (!owner.isDestroyed()) owner.contentView.removeChildView(view);
       if (!webContents.isDestroyed()) webContents.close();
+      if (!fixture) void isolated.clearStorageData().catch(() => {});
     },
   };
 }

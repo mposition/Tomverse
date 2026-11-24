@@ -82,6 +82,60 @@ const issue = async (userId: string) => {
   return result.tokens;
 };
 
+test("Desktop settings credentials only authorize the same active Desktop session", async (t) => {
+  const desktopAuth = process.env.TOMVERSE_DESKTOP_AUTH_ENABLED;
+  const settingsEnabled = process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_ENABLED;
+  const previousSecret = process.env.NEXTAUTH_SECRET;
+  process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
+  process.env.NEXTAUTH_SECRET = "desktop-settings-local-fixture-secret";
+  t.after(() => {
+    for (const [name, value] of Object.entries({
+      TOMVERSE_DESKTOP_AUTH_ENABLED: desktopAuth,
+      TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_ENABLED: settingsEnabled,
+      NEXTAUTH_SECRET: previousSecret,
+    })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  const { POST } = await import("@/app/api/auth/desktop/settings-session/route");
+  const requestSettings = (accessToken?: string) => POST(new Request("https://tomverse.test/api/auth/desktop/settings-session", {
+    method: "POST", headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+  }));
+  delete process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_ENABLED;
+  assert.equal((await requestSettings()).status, 503);
+  process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_ENABLED = "true";
+  assert.equal((await requestSettings()).status, 401);
+  const user = await createUser();
+  const mobile = await issue(user.id);
+  assert.equal((await requestSettings(mobile.accessToken)).status, 401);
+  const { issueMobileSession, logoutMobileSession } = await service();
+  const desktop = await issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
+  const accepted = await requestSettings(desktop.tokens.accessToken);
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.headers.get("Cache-Control"), "no-store");
+  const { token, expiresAt } = await accepted.json();
+  const { decode } = await import("next-auth/jwt");
+  const decoded = await decode({ token, secret: process.env.NEXTAUTH_SECRET });
+  assert.equal(decoded?.id, user.id);
+  assert.equal(decoded?.authenticatedAt, undefined);
+  assert.equal(decoded?.absoluteExpiresAt, expiresAt);
+  assert.ok(decoded?.desktopSettings);
+  assert.ok(expiresAt > Date.now() && expiresAt <= Date.now() + 300_000);
+  const { authOptions } = await import("@/lib/auth");
+  const session = authOptions.callbacks?.session;
+  assert.ok(session);
+  const current = () => session({
+    session: { user: { name: user.name, email: user.email, id: user.id }, expires: new Date(expiresAt).toISOString() },
+    token: decoded, user: { id: user.id, email: user.email!, emailVerified: null },
+    trigger: "update", newSession: undefined,
+  });
+  assert.equal((await current()).user.id, user.id);
+  await logoutMobileSession({ request: request(), refreshToken: desktop.tokens.refreshToken, client: "desktop" });
+  assert.equal((await requestSettings(desktop.tokens.accessToken)).status, 401);
+  assert.equal((await current()).user.id, undefined);
+});
+
 beforeEach(reset);
 after(async () => {
   await reset();

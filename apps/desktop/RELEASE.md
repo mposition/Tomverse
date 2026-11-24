@@ -46,6 +46,8 @@ Record the approved environment, deployed commit, database migration status, pac
 
 `TOMVERSE_DESKTOP_AUTH_ENABLED` gates both the Desktop build and the server. The server enables Chat writes, Review and image generation, and attachments with their respective `TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED`, `TOMVERSE_DESKTOP_REVIEW_ENABLED`, and `TOMVERSE_DESKTOP_ATTACHMENTS_ENABLED` switches. Record the availability returned for the approved account from the Desktop capabilities endpoint.
 
+Enable `TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_ENABLED` on the approved server to open the authenticated account settings inside Desktop. Check that the same account's Plan tab shows usage, that Desktop preferences stay available, and that signing out closes the embedded session. Pass `--auth-enabled` to the Windows portable package verification when the build includes browser authentication.
+
 Connect an approved test account from the installed build. Confirm browser sign-in, reconnect, sign-out, and same-account Code key binding. Call one approved Chat, Review, image, and Code request where each capability is enabled. Confirm the returned receipt and actual charge for each accepted request. Check that a disabled capability and a different account's Code key are rejected. Verify results against the same installed build and deployed commit before issuing the launch decision.
 
 ### R05 stop a rollout and restore a working app

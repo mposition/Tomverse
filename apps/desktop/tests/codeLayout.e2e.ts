@@ -95,7 +95,7 @@ test("Code keeps the conversation and composer reachable when drafts and zoom ch
     await page.getByRole("button", { name: "Open local folder", exact: true }).click();
     const field = page.getByRole("textbox", { name: "Code request", exact: true });
     const ready = page.getByRole("button", { name: "Send Code request", exact: true });
-    assert.deepEqual(await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button").allTextContents(),
+    assert.deepEqual(await page.getByRole("navigation", { name: "Workspaces" }).locator(".rail-tools button, .rail-settings").allTextContents(),
       ["Chat", "Review", "Code", "Plugins", "Settings"]);
     await expect(page.getByRole("form")).toHaveCount(1);
     await expect(page.getByRole("form", { name: "Code composer" })).toBeVisible();

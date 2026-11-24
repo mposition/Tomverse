@@ -33,7 +33,12 @@ async function launchSettings(profile: string, timeout = 20_000) {
 
 async function openClis(page: Page) {
   await page.getByRole("button", { name: "Desktop settings", exact: true }).click();
-  await page.getByRole("button", { name: "Development CLIs", exact: true }).click();
+  const clis = page.getByRole("button", { name: "Development CLIs", exact: true });
+  if (await clis.isDisabled()) {
+    await page.getByRole("button", { name: "Execution and limits", exact: true }).click();
+    await page.getByLabel("Preferred execution mode").selectOption("provider_cli");
+  }
+  await clis.click();
 }
 
 test("Development CLIs check typed and selected paths and persist the requested changes", { timeout: 60_000 }, async () => {

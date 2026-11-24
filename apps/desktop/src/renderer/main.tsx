@@ -2,10 +2,11 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowUp, ChevronDown, Ellipsis, ExternalLink, File, Folder, Globe, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
+  ArrowUp, ChevronDown, CircleHelp, CircleUserRound, Ellipsis, ExternalLink, File, Folder, Globe, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
   Search, ShieldCheck, SlidersHorizontal, Sparkles, Square, SquareTerminal, Sun, X,
 } from "lucide-react";
 import "@tomverse/ui-tokens/tokens.css";
+import "@tomverse/ui-tokens/wordmark.css";
 import logo from "../../../../public/tomverse-logo.png";
 import { ACCOUNT_SETTINGS_TABS, isAccountSettingsTab, type AccountSettingsTab } from "../../../../lib/accountSettingsEvents";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
@@ -218,6 +219,7 @@ function Desktop() {
   const [settingsPreviewFailure, setSettingsPreviewFailure] = useState<AccountSettingsTab | null>(null);
   const cliSettingsProvider = cliProviders.find((provider) => provider === settingsView);
   const cliSettingsOpen = settingsView === "list" || Boolean(cliSettingsProvider);
+  const cliSettingsEnabled = snapshot?.codeExecutionPreference === "provider_cli";
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
   const [legacyLanguage] = useState(readLanguage);
   const language = snapshot?.language ?? legacyLanguage;
@@ -399,6 +401,7 @@ function Desktop() {
   }
 
   function openSettings(view: SettingsView = "account") {
+    if ((view === "list" || cliProviders.some((provider) => provider === view)) && !cliSettingsEnabled) return;
     setOpenBrowserScope(null);
     if (!settingsView) {
       if (document.activeElement instanceof HTMLElement) settingsReturnFocus.current = document.activeElement;
@@ -429,6 +432,11 @@ function Desktop() {
   const pluginConnectionId = pluginNamespace && codePlugin?.namespace === pluginNamespace ? codePlugin.id : undefined;
   const update = snapshot?.update;
   const account = snapshot?.account;
+  const accountShortcut = account?.stage === "connected" ? controls.account : controls.signIn;
+  const accountSettingsRequested = Boolean(webSettingsTab && snapshot?.accountSettingsPreview && account?.stage === "connected");
+  const accountSettingsEmbedded = accountSettingsRequested && settingsPreviewFailure !== webSettingsTab &&
+    !(historyOpen && matchMedia(compactHistoryQuery).matches);
+  const desktopSettingsPanel = !accountSettingsEmbedded || settingsView === "account" || settingsView === "preferences" || settingsView === "developer";
   const chatActive = workspace === "chat" && account?.stage === "connected";
   const nativeChat = !settingsView && chatActive;
   const chat = useChatHistory(chatActive, "chat", accountDraft, language);
@@ -664,10 +672,18 @@ function Desktop() {
         {nav.map(({ id, label, icon: Icon }) => <button key={id} className="rail-tool" type="button" aria-pressed={surface === id} title={names[id]}
           onClick={() => select(id)}><Icon size={21} aria-hidden="true" /><span>{label ?? names[id]}</span></button>)}
       </div>
-      <button ref={settingsTrigger} type="button" className="rail-tool rail-settings" aria-pressed={surface === "settings"} title={common.settings}
-        onClick={() => settingsView ? closeSettings() : openSettings()}>
-        <SlidersHorizontal size={19} aria-hidden="true" /><span>{common.settings}</span>
-      </button>
+      <div className="rail-footer">
+        <button ref={settingsTrigger} type="button" className="rail-tool rail-settings" aria-pressed={surface === "settings"} title={common.settings}
+          onClick={() => settingsView ? closeSettings() : openSettings()}>
+          <SlidersHorizontal size={19} aria-hidden="true" /><span>{common.settings}</span>
+        </button>
+        <button className="rail-tool rail-help" type="button" aria-label={controls.help} title={controls.help}
+          onClick={() => void act(() => window.desktop.openWeb("help"))}><CircleHelp size={19} aria-hidden="true" /></button>
+        {account && account.stage !== "unavailable" &&
+          <button className="rail-tool rail-account" type="button" aria-label={accountShortcut} title={accountShortcut} onClick={() => openSettings("account")}>
+            <CircleUserRound size={19} aria-hidden="true" />{account.stage !== "connected" && <span>{controls.signIn}</span>}
+          </button>}
+      </div>
     </nav>
     {historyOpen && <aside id="desktop-history" className="history" aria-label={copy.history}
       onBlur={(event) => {
@@ -684,7 +700,7 @@ function Desktop() {
         historyToggle.current?.focus();
       }}>
       <div className="history-header">
-        <h1 ref={historyHeading} tabIndex={-1}>{names[surface]}</h1>
+        <h1 ref={historyHeading} className={surface === "code" ? "tomverse-wordmark" : undefined} tabIndex={-1}>{names[surface]}</h1>
         {surface === "code" && <button ref={historySearchToggle} className="icon" type="button" aria-label={copy.searchHistory} aria-expanded={searchOpen}
           aria-controls={searchOpen ? "code-history-filter" : undefined}
           onClick={() => searchOpen ? closeCodeHistorySearch() : setSearchOpen(true)}><Search size={18} /></button>}
@@ -707,7 +723,7 @@ function Desktop() {
           <span aria-hidden="true">Tomverse Code</span>
           {codeSettings.map(({ id, name }) => <button key={id} type="button"
             aria-current={id === settingsView || (id === "list" && cliSettingsProvider) ? "page" : undefined}
-            disabled={id === "list" && !snapshot} onClick={() => openSettings(id)}>{name}</button>)}
+            disabled={id === "list" && !cliSettingsEnabled} onClick={() => openSettings(id)}>{name}</button>)}
         </nav>
       </div>}
       {surface === "code" && <>
@@ -951,11 +967,8 @@ function Desktop() {
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
           attachments={reviewAttachments} online={online} dictation={snapshot?.deviceFixtureAvailable === true}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} />
-        : webSettingsTab && snapshot?.accountSettingsPreview && account?.stage === "connected" &&
-          settingsPreviewFailure !== webSettingsTab && !(historyOpen && matchMedia(compactHistoryQuery).matches)
-          ? <AccountSettingsPreview tab={webSettingsTab} product={workspace === "review" ? "review" : "chat"} onUnavailable={setSettingsPreviewFailure} />
-          : <div className="scroll"><div className="content">
-        {settingsView ? cliSettingsOpen && snapshot
+        : <>{desktopSettingsPanel && <div className={"scroll" + (accountSettingsEmbedded ? " desktop-settings-local" : "")}><div className="content">
+        {settingsView ? cliSettingsOpen && cliSettingsEnabled && snapshot
           ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} supportedPaths={snapshot.supportedCliPaths}
             provider={cliSettingsProvider}
             goTo={setSettingsView} authFixture={snapshot.cliAuthFixture} protocolCheckAvailable={snapshot.cliProtocolCheckAvailable} />
@@ -963,11 +976,15 @@ function Desktop() {
             snapshot={snapshot} language={language} actionFailed={notice === "actionFailed"} act={act} />
           : <section className="execution-settings settings">
           <h2 id={settingsView === "account" ? "desktop-account" : undefined} tabIndex={-1}>{settingsTitle}</h2>
-          {webSettingsTab && <div className="settings-launcher">
+          {webSettingsTab && !accountSettingsRequested && <div className="settings-launcher">
             <p>{copy.webFallback}</p>
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.openSettingsWeb({
               tab: webSettingsTab, product: workspace === "review" ? "review" : "chat",
             }))}><ExternalLink size={16} /> {webSettingsTab === "account" ? controls.openAccount : copy.openSurface.replace("{surface}", () => settingsCopy[webSettingsTab])}</button>
+          </div>}
+          {accountSettingsRequested && settingsPreviewFailure === webSettingsTab && <div className="settings-launcher">
+            <p role="alert">{copy.actionFailed}</p>
+            <button className="soft" type="button" onClick={() => setSettingsPreviewFailure(null)}>{controls.retrySettings}</button>
           </div>}
           {settingsView === "permissions" && <div className="desktop-setting-section">
             {snapshot?.projectPermissionProfile
@@ -978,7 +995,7 @@ function Desktop() {
             <div>{codeHistoryControl}<small>{privacyCopy.historyDetail}</small></div>
             <button className="soft" type="button" onClick={openCodeHistory}>{privacyCopy.manageHistory}</button>
           </div>}
-          {settingsView === "ai" && <MemoryPrivacySettings language={language} openMemory={() => void act(() => window.desktop.openWeb("memory"))}
+          {settingsView === "ai" && !accountSettingsRequested && <MemoryPrivacySettings language={language} openMemory={() => void act(() => window.desktop.openWeb("memory"))}
             openPrivacy={() => void act(() => window.desktop.openWeb("privacy"))} openHistory={openCodeHistory} />}
           {settingsView === "preferences" && <section className="desktop-setting-section">
           <label className="desktop-language">{common.language}
@@ -1002,11 +1019,11 @@ function Desktop() {
             <p role="status">{controls.connectedAs.replace("{account}", () => account.label)}</p>
             {account.storage === "session" && <p>{controls.sessionStorage}</p>}
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.signOut())}>{controls.signOut}</button>
-            <div className="account-web-actions">
+            {!accountSettingsRequested && <div className="account-web-actions">
               <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("delete"))}>
                 <ExternalLink size={15} /> {controls.deleteAccount}
               </button>
-            </div>
+            </div>}
           </> : account?.stage === "restoring" ? <p role="status">{controls.restoring}</p>
             : account?.stage === "signing-out" ? <p role="status">{controls.signingOut}</p>
             : account?.stage === "waiting" ? <>
@@ -1021,7 +1038,7 @@ function Desktop() {
                 </button>}
             </>}
           </section>}
-          {account?.stage === "connected" && (settingsView === "data" || settingsView === "plan") && <div className="desktop-setting-section">
+          {account?.stage === "connected" && !accountSettingsRequested && (settingsView === "data" || settingsView === "plan") && <div className="desktop-setting-section">
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb(settingsView === "data" ? "export" : "billing"))}>
               <ExternalLink size={15} /> {settingsView === "data" ? controls.exportData : controls.manageBilling}
             </button>
@@ -1049,9 +1066,9 @@ function Desktop() {
               .replace("{account}", () => codeKey.prefix)}</p>}
             {codeKey?.detail && <p role="status">{native[codeKey.detail]}</p>}
             {codeCatalog === "failed" && <p role="status">{native.codeCatalogFailure}</p>}
-            <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("keys"))}>
+            {!accountSettingsRequested && <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("keys"))}>
               <ExternalLink size={16} /> {controls.apiKeySettings}
-            </button>
+            </button>}
             <button className="soft" type="button" disabled={busy || codeKey?.stage === "checking"}
               onClick={() => void act(() => window.desktop.connectCopiedCodeKey())}>
               {codeKey?.stage === "checking" ? controls.checkingKey : controls.connectCopiedKey}
@@ -1071,6 +1088,8 @@ function Desktop() {
         </section>}
         {alertText && <p className="notice" role="alert">{alertText}</p>}
       </div></div>}
+      {accountSettingsEmbedded && webSettingsTab && <AccountSettingsPreview tab={webSettingsTab}
+        product={workspace === "review" ? "review" : "chat"} onUnavailable={setSettingsPreviewFailure} />}</>}
     </main>
   </div>;
 }

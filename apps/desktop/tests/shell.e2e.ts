@@ -34,12 +34,27 @@ test("Desktop settings follow the account tab order and return to the workspace 
     const entry = rail.getByRole("button", { name: "Settings", exact: true });
     const account = page.getByRole("navigation", { name: "Tomverse", exact: true });
     const code = page.getByRole("navigation", { name: "Tomverse Code", exact: true });
+    const codeTitle = page.getByRole("heading", { name: "Tomverse Code", exact: true });
+    await expect(codeTitle).toHaveCSS("font-family", '"Tomverse Wordmark", sans-serif');
+    assert.equal(await page.evaluate(async () => (await document.fonts.load('650 16px "Tomverse Wordmark"')).length), 1);
+    await rail.getByRole("button", { name: "Help", exact: true }).click();
     await rail.getByRole("button", { name: "Review", exact: true }).click();
     await entry.click();
     await expect(account.getByRole("button")).toHaveText([
       "Account", "Preferences", "AI assistants", "AI personalization", "Data", "Developer", "Plan",
     ]);
     await expect(code.getByRole("button")).toHaveText(["Execution and limits", "Development CLIs", "Task permissions", "Local task history"]);
+    const clis = code.getByRole("button", { name: "Development CLIs", exact: true });
+    await expect(clis).toBeDisabled();
+    await page.getByRole("button", { name: "Use light theme" }).click();
+    await expect(entry).toHaveCSS("background-color", "rgb(41, 57, 100)");
+    await page.getByRole("button", { name: "Use dark theme" }).click();
+    await code.getByRole("button", { name: "Execution and limits", exact: true }).click();
+    await page.getByLabel("Preferred execution mode").selectOption("provider_cli");
+    await expect(clis).toBeEnabled();
+    await page.getByLabel("Preferred execution mode").selectOption("tomverse_api");
+    await expect(clis).toBeDisabled();
+    await account.getByRole("button", { name: "Account", exact: true }).click();
     await expect(account.getByRole("button", { name: "Account", exact: true })).toHaveAttribute("aria-current", "page");
     const artifacts = process.env.TOMVERSE_DESKTOP_SETTINGS_QA;
     if (artifacts) {
@@ -60,8 +75,8 @@ test("Desktop settings follow the account tab order and return to the workspace 
     }
     const targets = await application.evaluate(() =>
       (globalThis as typeof globalThis & { settingsTargets: string[] }).settingsTargets);
-    assert.deepEqual(targets, tabs.map(([tab]) =>
-      `https://tomverse.app/auth/signin?callbackUrl=%2Freview%3Fsettings%3D${tab}`));
+    assert.deepEqual(targets, ["https://tomverse.app/support/help-centre", ...tabs.map(([tab]) =>
+      `https://tomverse.app/auth/signin?callbackUrl=%2Freview%3Fsettings%3D${tab}`)]);
     await assert.rejects(page.evaluate(() => window.desktop.openSettingsWeb({ tab: "other" as "plan", product: "chat" })));
     await page.getByRole("button", { name: "Close", exact: true }).click();
     await expect(page.getByRole("main").getByRole("heading", { name: "Review", exact: true })).toBeVisible();
@@ -116,6 +131,15 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
           if (url.pathname === "/api/memories") {
             return Response.json({ total: 0, offset: 0, limit: 100, memories: [] });
           }
+          if (url.pathname === "/api/user/usage") {
+            return Response.json({
+              plan: "Free", timeZone: "UTC", usage: { creditsDay: 7, creditsMonth: 37 },
+              limits: { creditsDay: 10, creditsMonth: 100 },
+              balances: { planRemainingCredits: 63, purchasedRemainingCredits: 3 },
+              recommendation: { primary: "upgrade_pro", secondary: null },
+              creditDebt: { credits: 0 },
+            });
+          }
           return partition.fetch(request, { bypassCustomProtocolHandlers: true });
         });
         await partition.cookies.set({
@@ -155,6 +179,12 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
             : { id: "fixture-account", name: "Settings Fixture", email: null };
           return Response.json({ ok: true, account });
         }
+        if (target.pathname === "/api/auth/desktop/settings-session") {
+          if (options?.method !== "POST" || new Headers(options.headers).get("authorization") !== "Bearer fixture-access") {
+            return Response.json({}, { status: 401 });
+          }
+          return Response.json({ token: "fixture..settings.web.session", expiresAt: Date.now() + 300_000 });
+        }
         if (target.pathname === "/api/products/chat/capabilities") return Response.json({
           autoSelection: { offered: false }, desktopWrite: true, desktopPlugins: true,
         });
@@ -186,7 +216,7 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     const page = await application.firstWindow();
     const rail = page.getByRole("navigation", { name: "Workspaces" });
     const settings = rail.getByRole("button", { name: "Settings", exact: true });
-    await settings.click();
+    await rail.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
     await expect.poll(() => page.evaluate(async () => (await window.desktop.state()).account))
       .toMatchObject({ stage: "connected", label: accountSettingsPreview ? "qa@tomverse.app" : "Settings Fixture" });
@@ -268,7 +298,9 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
           settingsEntry: sessionStorage.getItem("tomverse.settings.returnEntry"),
           canOpenMemory: !!document.querySelector('[data-testid="memory-entry-link"]'),
           memoryBack: document.querySelector('[data-testid="memory-back"]')?.getAttribute("href"),
-          privileged: typeof window.desktop !== "undefined" || typeof window.require !== "undefined",
+            privileged: typeof window.desktop !== "undefined" || typeof window.require !== "undefined",
+            usage: document.body.textContent?.includes("37/100"),
+            canReadSessionCookie: document.cookie.includes("next-auth.session-token"),
         })`);
         const details = { web, href: contents.getURL(), bounds: panel.getBounds() };
         if (testId) {
@@ -282,6 +314,11 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
       }, click);
       await expect.poll(async () => (await settingsView())?.web, { timeout: 25_000 })
         .toMatchObject({ accountAction: true, settingsEntry: "desktop" });
+      await page.getByTestId("desktop-settings-plan").click();
+      await expect.poll(async () => (await settingsView())?.web, { timeout: 25_000 })
+        .toMatchObject({ usage: true, canReadSessionCookie: false, privileged: false });
+      await page.getByTestId("desktop-settings-account").click();
+      await expect.poll(async () => (await settingsView())?.web.accountAction).toBe(true);
       await settingsView("settings-account-delete-action");
       await expect.poll(async () => (await settingsView())?.web.accountDialog, { timeout: 20_000 }).toBe(true);
       await page.getByTestId("desktop-settings-ai").click();

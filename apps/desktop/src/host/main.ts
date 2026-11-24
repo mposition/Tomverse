@@ -90,7 +90,8 @@ const unsafeSwitches = [
   "no-sandbox", "disable-setuid-sandbox", "disable-web-security", "allow-running-insecure-content", "ignore-certificate-errors",
 ];
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api",
-  image: IMAGE_WORKSPACE_WEB_PATH, imports: "/settings/imports", memory: settingsSectionHref("memory", "chat"), privacy: "/privacy" } as const;
+  image: IMAGE_WORKSPACE_WEB_PATH, imports: "/settings/imports", memory: settingsSectionHref("memory", "chat"), privacy: "/privacy",
+  help: "/support/help-centre" } as const;
 const accountWeb = {
   billing: { label: "manageBilling", path: settingsTabHref("plan", "chat") },
   export: { label: "exportData", path: "/settings/data" },
@@ -242,7 +243,7 @@ const state: Snapshot = {
   antigravityFixtureModel: antigravityRunFixture?.model,
   kimiFixtureModel: kimiRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
-  accountSettingsPreview: !app.isPackaged && DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED,
+  accountSettingsPreview: DESKTOP_AUTH_ALLOWED && (app.isPackaged || DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED),
   capabilities: null,
   codeKey: { stage: "missing" },
   codeCatalog: "unavailable",
@@ -1815,6 +1816,7 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
 }
 
 function clearAccountWorkspace() {
+  closeAccountSettingsPreview();
   chatTurn?.abort();
   attachmentTransfer?.controller.abort();
   attachmentReceipts.clear();
@@ -2225,16 +2227,30 @@ function closeAccountSettingsPreview() {
 
 async function previewAccountSettings(value: unknown) {
   if (value === null) { closeAccountSettingsPreview(); return false; }
-  if (!state.accountSettingsPreview || !accountOrigin || state.account.stage !== "connected" || signingOut || closing) return false;
+  const active = browserSession;
+  if (!state.accountSettingsPreview || !active || state.account.stage !== "connected" || signingOut || closing) return false;
   const owner = mainWindow;
   if (!owner || owner.isDestroyed()) return false;
   const input = accountSettingsPreviewInput.parse(value);
   if (!settingsPreview) {
-    const view = createAccountSettingsPreview(owner, accountOrigin, () => {
+    const origin = accountOrigin ?? DESKTOP_LIVE_ORIGIN;
+    const view = createAccountSettingsPreview(owner, origin, () => {
       if (settingsPreview !== view) return;
       closeAccountSettingsPreview();
       if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.send("desktop:account-settings-close");
-    });
+    }, async (signal) => {
+      if (browserSession?.accountId !== active.accountId || signingOut || closing) throw new Error("The Desktop account changed.");
+      if (browserSession.expiresAt <= Date.now() + 30_000) await renewBrowserSession(browserSession);
+      if (browserSession?.accountId !== active.accountId || signingOut || closing) throw new Error("The Desktop account changed.");
+      const response = await fetch(origin + "/api/auth/desktop/settings-session", {
+        method: "POST", headers: { Origin: origin, Authorization: "Bearer " + browserSession.accessToken },
+        cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+      });
+      if (!response.ok || browserSession?.accountId !== active.accountId || signingOut || closing) throw new Error("Account settings are unavailable.");
+      const credential = z.object({ token: z.string().max(3_500).regex(/^[\w-]+\.[\w-]*\.[\w-]+\.[\w-]+\.[\w-]+$/),
+        expiresAt: z.number().int().refine((value) => value > Date.now() && value <= Date.now() + 360_000) }).strict();
+      return credential.parse(await response.json());
+    }, Boolean(accountOrigin));
     settingsPreview = view;
   }
   const view = settingsPreview;

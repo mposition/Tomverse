@@ -15,7 +15,8 @@ import {
 const name = "Tomverse Desktop";
 const { values } = parseArgs({
   options: { out: { type: "string" }, previous: { type: "string" }, target: { type: "string" }, "cli-path-cases": { type: "string" },
-    "cli-protocol-cases": { type: "string" }, "cli-protocol-enabled": { type: "boolean" }, "startup-recovery": { type: "boolean" } },
+    "cli-protocol-cases": { type: "string" }, "cli-protocol-enabled": { type: "boolean" }, "startup-recovery": { type: "boolean" },
+    "auth-enabled": { type: "boolean" } },
 });
 if (values["cli-path-cases"] && !values.previous) throw new Error("The CLI upgrade test requires the previous portable package.");
 if (values["startup-recovery"] && !values.previous) throw new Error("Startup recovery requires a previous Windows portable package.");
@@ -27,7 +28,7 @@ const nativeWindowSmoke = target === host && platform === "win32";
 if (nativeWindowSmoke && values["cli-protocol-enabled"] && !values["cli-protocol-cases"]) {
   throw new Error("Pass the verified CLI paths for the protocol check.");
 }
-if ((values.previous || values["cli-path-cases"] || values["cli-protocol-cases"]) && !nativeWindowSmoke) {
+if ((values.previous || values["cli-path-cases"] || values["cli-protocol-cases"] || values["auth-enabled"]) && !nativeWindowSmoke) {
   throw new Error("The portable upgrade and CLI smoke tests require Windows.");
 }
 const bundle = resolve(values.out ?? "dist/package", `${name}-${target}`);
@@ -49,6 +50,7 @@ const notices = await readFile(join(dirname(archive), "THIRD_PARTY_NOTICES.txt")
 assert.match(notices, /\bzod@[^\n]+\(MIT\)/);
 assert.match(notices, /^## react - .+\(MIT\)$/m);
 assert.match(notices, /^## lucide-react - .+\(ISC\)$/m);
+assert.match(notices, /Roboto wordmark font[\s\S]*SIL OPEN FONT LICENSE/);
 const runner = extractFile(archive, normalize("dist/host/runner-process.cjs"));
 assert.ok(runner.includes("Tomverse Code"));
 const main = extractFile(archive, normalize("dist/host/main.cjs"));
@@ -127,15 +129,18 @@ async function verifyWindows() {
     await expectExit(0);
   }
 
-  async function verifySavedLanguage(executable) {
-    launch(executable, ["--force-renderer-accessibility"]);
-    const handle = await windowHandle();
-    const labels = ["Arbeitsbereiche"];
+  async function readControls(handle, labels) {
     const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-File",
       resolve("tests", "windows-accessibility.ps1"), "-WindowHandle", handle], {
       env: { ...process.env, TOMVERSE_UIA_TEST_LABELS: JSON.stringify(labels) }, timeout: 9_000,
     });
-    assert.ok(JSON.parse(stdout)[labels[0]], "The saved German profile must reach the actual Windows accessibility tree.");
+    return JSON.parse(stdout);
+  }
+
+  async function verifySavedLanguage(executable) {
+    launch(executable, accessibility);
+    const controls = await readControls(await windowHandle(), ["Arbeitsbereiche"]);
+    assert.ok(controls.Arbeitsbereiche, "The saved German profile must reach the Windows accessibility tree.");
     await close();
   }
 
@@ -172,6 +177,7 @@ async function verifyWindows() {
     const expected = Object.fromEntries(cases.map(({ id, path }) => [id, path]));
     const assertSavedPaths = async () => assert.deepEqual(JSON.parse(await readFile(stored, "utf8")), expected);
     await writeFile(join(profile, "language.txt"), "en");
+    await writeFile(join(profile, "code-execution-preference.txt"), "provider_cli");
     launch(previous, accessibility);
     await inspectCliSettings("Save", cases);
     await assertSavedPaths();
@@ -208,6 +214,7 @@ async function verifyWindows() {
       codex.path = isolatedFile;
     }
     await writeFile(join(profile, "language.txt"), "en");
+    await writeFile(join(profile, "code-execution-preference.txt"), "provider_cli");
     await writeFile(join(profile, "provider-cli-paths.json"), JSON.stringify(Object.fromEntries(cases.map(({ id, path }) => [id, path]))));
     launch(binary, accessibility);
     await inspectCliSettings(enabled ? "Protocol" : "ProtocolUnavailable", cases, 100_000 * cases.length + 20_000);
@@ -222,7 +229,8 @@ async function verifyWindows() {
 
   try {
     const previousShortcutHash = await startShortcutHash();
-    launch(binary, ["--desktop-fixture", join(profile, "must-not-be-opened.json")]);
+    await writeFile(join(profile, "language.txt"), "en");
+    launch(binary, [...accessibility, "--desktop-fixture", join(profile, "must-not-be-opened.json")]);
     const handle = await windowHandle();
     const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive",
       "-File", resolve("scripts", "read-windows-taskbar.ps1"), "-WindowHandle", handle, "-Executable", binary,
@@ -239,6 +247,11 @@ async function verifyWindows() {
       `(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Where-Object { $_.CommandLine -match 'utility-sub-type=node\\.mojom\\.NodeService' }).Name`],
     { timeout: 8_000 });
     assert.match(runtime.stdout, /Tomverse Desktop\.exe/i, "The packaged executable must start its bundled Code worker with an empty PATH.");
+    const controls = await readControls(handle, ["Help", "Sign in"]);
+    assert.equal(controls.Help, "ControlType.Button");
+    if (values["auth-enabled"]) {
+      assert.equal(controls["Sign in"], "ControlType.Button");
+    }
     await close();
     assert.equal(await startShortcutHash(), previousShortcutHash,
       "Starting the app with notifications off must leave the Start menu shortcut untouched.");
@@ -283,6 +296,8 @@ console.log(JSON.stringify({
   platform, arch, fixtureExcluded: true, title: name, verifiedFuses: true,
   nativeWindowSmoke, iconSha256: createHash("sha256").update(icon).digest("hex"),
   nativeTaskbarIcon: nativeWindowSmoke,
+  nativeHelpEntry: nativeWindowSmoke,
+  nativeSignInEntry: values["auth-enabled"] === true,
   nativeStartShortcutPreserved: nativeWindowSmoke,
   standaloneCodeWorker: nativeWindowSmoke,
   archiveEntries,
