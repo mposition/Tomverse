@@ -31,10 +31,10 @@ if (!fromRepo.startsWith("..") && !isAbsolute(fromRepo)) fail("the install folde
 const packed = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", work], { cwd: app }))[0];
 const tarball = join(work, packed.filename);
 const files = packed.files.map((f) => f.path).sort();
-const allowed = (path) => path === "package.json" || path === "README.md" || path === "LICENSE" || path === "dist/task-plan.js" || /^dist\/[a-z]+\.js$/.test(path);
+const allowed = (path) => path === "package.json" || path === "README.md" || path === "LICENSE" || path === "dist/task-plan.js" || path === "dist/quota-refusal.js" || /^dist\/[a-z]+\.js$/.test(path);
 const unexpected = files.filter((f) => !allowed(f));
 if (unexpected.length) fail(`unexpected files in the package: ${unexpected.join(", ")}`);
-for (const required of ["package.json", "README.md", "LICENSE", "dist/cli.js", "dist/main.js"]) if (!files.includes(required)) fail(`missing ${required}`);
+for (const required of ["package.json", "README.md", "LICENSE", "dist/cli.js", "dist/main.js", "dist/quota-refusal.js"]) if (!files.includes(required)) fail(`missing ${required}`);
 const sha256 = createHash("sha256").update(readFileSync(tarball)).digest("hex");
 
 // 2. Install into an empty project outside the repository.
