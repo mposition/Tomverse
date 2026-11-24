@@ -69,8 +69,8 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
   const [path, setPath] = useState(saved?.path ?? "");
   const [pending, setPending] = useState<"browse" | "save" | "remove" | "account" | "guide" | "protocol" | null>(null);
   const [feedback, setFeedback] = useState<CliPathCheck | null>(null);
-  const [account, setAccount] = useState<CliAccount | null>(null);
-  const [protocol, setProtocol] = useState<CliProtocolCheck | null>(null);
+  const [accountCheck, setAccount] = useState<CliAccount | null>(null);
+  const [protocolCheck, setProtocol] = useState<CliProtocolCheck | null>(null);
   const busy = pending !== null;
   useLayoutEffect(() => {
     if (busy || !restoreBrowseFocus.current) return;
@@ -81,6 +81,8 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
   const fixtureAvailable = supported && authFixture && supportsIsolatedCliAccount(provider);
   const protocolAvailable = supported && protocolCheckAvailable && isCliProtocolProvider(provider);
   const verifiedPath = supported && saved?.status === "pathVerified" && saved.path === path;
+  const account = verifiedPath ? accountCheck : null;
+  const protocol = verifiedPath ? protocolCheck : null;
   const archive = cliUsesReleaseArchive(provider);
   const installation = cliUsesInstallationFolder(provider);
   const pathLabel = installation ? copy.installationFolder : archive ? copy.releaseArchive : copy.path;
@@ -112,7 +114,7 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
       const selected = path.trim();
       const result = await window.desktop.saveCliPath({ provider, path: selected });
       setPath(selected);
-      setFeedback(result);
+      setFeedback(result.status === "pathVerified" || result.status === "versionUnverified" ? null : result);
     });
   }
 

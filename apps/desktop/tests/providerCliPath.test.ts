@@ -1,12 +1,36 @@
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import { access, chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { inspectCliPath, releaseArchiveName, stageCliArchive, supportsCliPath } from "../src/host/provider-cli-path";
+import { inspectCliPath, releaseArchiveName, stageCliArchive, supportsCliPath, watchVerifiedCliPath } from "../src/host/provider-cli-path";
 
 const windows = process.platform === "win32";
 const codex = windows ? "codex.exe" : "codex";
+
+test("A verified CLI installation is invalidated by a change inside its managed runtime", { timeout: 10_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "tomverse-cli-watch-"));
+  const runtime = join(root, "installed", "runtime", "app");
+  const target = join(root, "installed");
+  const selected = join(root, "linked installation");
+  let close: (() => void) | undefined;
+  try {
+    await mkdir(runtime, { recursive: true });
+    await symlink(target, selected, windows ? "junction" : "dir");
+    const entry = join(runtime, "cli.js");
+    await writeFile(entry, "original");
+    const events = new EventEmitter();
+    close = watchVerifiedCliPath("minimax", selected, target, () => events.emit("changed"));
+    assert.ok(close);
+    const changed = once(events, "changed", { signal: AbortSignal.timeout(5_000) });
+    await writeFile(entry, "updated");
+    await changed;
+  } finally {
+    close?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("CLI path checks use only the selected file and leave unknown binaries unverified", async () => {
   const root = await mkdtemp(join(tmpdir(), "tomverse-cli-path-"));

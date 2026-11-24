@@ -13,11 +13,11 @@ import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
   type NativeFixtureProvider,
-  type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode } from "../code-execution";
+  type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode, type SavedCliPath } from "../code-execution";
 import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
   type CodeCliContinuation, type CodeFallbackSettings, type CodeFallbackUpdate } from "../code-fallback";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
-import { inspectCliPath, releaseArchiveName, supportsCliPath } from "./provider-cli-path";
+import { inspectCliPath, releaseArchiveName, supportsCliPath, watchVerifiedCliPath } from "./provider-cli-path";
 import { probeIsolatedClaudeAccount } from "./claude-account";
 import { probeIsolatedAcpAccount, probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
 import {
@@ -173,7 +173,8 @@ let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
 let configuringCli = false;
-let cliInspection: { kind: "account" | "protocol"; controller: AbortController } | undefined;
+let cliInspection: { provider: CliProvider; kind: "account" | "protocol"; controller: AbortController } | undefined;
+const cliPathWatches = new Map<CliProvider, () => void>();
 let projectRoot: ProjectRoot | null = null;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
@@ -405,7 +406,23 @@ function writeCliPaths(paths: CliPaths) {
     if (path) stored[provider] = path;
   }
   writeFileAtomic(cliPathsFile(), JSON.stringify(stored));
+  for (const [provider, close] of cliPathWatches) {
+    if (paths[provider] !== state.cliPaths[provider]) {
+      close();
+      cliPathWatches.delete(provider);
+    }
+  }
   state.cliPaths = paths;
+  broadcast();
+}
+
+function invalidateCliPath(provider: CliProvider, saved: SavedCliPath) {
+  if (state.cliPaths[provider] !== saved) return;
+  cliPathWatches.get(provider)?.();
+  cliPathWatches.delete(provider);
+  delete state.codeFallbackCliModels[provider];
+  state.cliPaths = { ...state.cliPaths, [provider]: { path: saved.path, status: "checkRequired" } };
+  if (cliInspection?.provider === provider) cliInspection.controller.abort();
   broadcast();
 }
 
@@ -438,12 +455,16 @@ async function saveCliPath({ provider, path }: z.infer<typeof cliPathInput>) {
     const result = inspection.status === "pathVerified" ? { status: inspection.status, version: inspection.version } : inspection;
     if (closing) return { status: "checkFailed" } as const;
     if (result.status === "pathVerified" || result.status === "versionUnverified") {
+      const saved: SavedCliPath = result.status === "pathVerified" ? { path, ...result } : { path, status: "versionUnverified" };
       delete state.codeFallbackCliModels[provider];
-      writeCliPaths({ ...state.cliPaths, [provider]: { path, ...result } });
-    } else if (state.cliPaths[provider]?.path === path) {
-      delete state.codeFallbackCliModels[provider];
-      state.cliPaths = { ...state.cliPaths, [provider]: { path, status: "checkRequired" } };
-      broadcast();
+      writeCliPaths({ ...state.cliPaths, [provider]: saved });
+      if (inspection.status === "pathVerified") {
+        const close = watchVerifiedCliPath(provider, path, inspection.file, () => invalidateCliPath(provider, saved));
+        if (close) cliPathWatches.set(provider, close);
+      }
+    } else {
+      const saved = state.cliPaths[provider];
+      if (saved?.path === path) invalidateCliPath(provider, saved);
     }
     return result;
   } finally {
@@ -466,18 +487,18 @@ async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "pro
   const saved = state.cliPaths[provider];
   if (!saved || saved.status !== "pathVerified") return blocked("unavailable");
   const controller = new AbortController();
-  cliInspection = { kind, controller };
+  cliInspection = { provider, kind, controller };
   configuringCli = true;
   try {
     const inspection = await inspectCliPath(provider, saved.path, controller.signal);
+    if (state.cliPaths[provider] !== saved) return blocked("unavailable");
     if (controller.signal.aborted || closing) return blocked("cancelled");
     if (inspection.status !== "pathVerified" || inspection.version !== saved.version) {
-      delete state.codeFallbackCliModels[provider];
-      state.cliPaths = { ...state.cliPaths, [provider]: { path: saved.path, status: "checkRequired" } };
-      broadcast();
+      invalidateCliPath(provider, saved);
       return blocked("unavailable");
     }
-    return await run(inspection.file, controller.signal, inspection.version);
+    const result = await run(inspection.file, controller.signal, inspection.version);
+    return state.cliPaths[provider] === saved ? result : blocked("unavailable");
   } finally {
     configuringCli = false;
     cliInspection = undefined;
@@ -2591,6 +2612,8 @@ else {
     }
   });
   app.on("will-quit", () => {
+    for (const close of cliPathWatches.values()) close();
+    cliPathWatches.clear();
     cliInspection?.controller.abort();
     loginAttempt?.abort();
     linkAttempt?.abort();

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -12,7 +12,7 @@ import { launchNativeFixture } from "./launch-native-fixture";
 import { cancelWindowsDialog } from "./windows-accessibility";
 
 const packagedExecutable = process.env.TOMVERSE_DESKTOP_TASK_QA_EXECUTABLE;
-const executablePath: string = packagedExecutable ?? createRequire(import.meta.url)("electron");
+const executablePath: string = packagedExecutable ?? process.env.TOMVERSE_DESKTOP_TEST_ELECTRON ?? createRequire(import.meta.url)("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 
 async function launchSettings(profile: string, timeout = 20_000) {
@@ -75,7 +75,10 @@ test("Development CLIs check typed and selected paths and persist the requested 
     assert.deepEqual(await page.evaluate(() => window.desktop.checkCliAccount("openai")),
       { status: "accountUnknown", billingSource: "unknown" });
     assert.deepEqual(await page.evaluate(() => window.desktop.checkCliProtocol("openai")), { status: "unavailable" });
-    await expect(page.getByRole("button", { name: "Check local protocol" })).toHaveCount(0);
+    const localProtocol = page.getByRole("button", { name: "Check local protocol" });
+    if (await page.evaluate(async () => (await window.desktop.state()).cliProtocolCheckAvailable)) {
+      await expect(localProtocol).toBeDisabled();
+    } else await expect(localProtocol).toHaveCount(0);
     await app.evaluate(({ shell }) => {
       const check = globalThis as typeof globalThis & { cliAuthGuide?: string };
       shell.openExternal = async (url) => { check.cliAuthGuide = url; };
@@ -146,6 +149,55 @@ test("Development CLIs check typed and selected paths and persist the requested 
 });
 
 const pathMatrix = process.env.TOMVERSE_DESKTOP_CLI_PATH_CASES;
+
+test("An installed CLI replacement invalidates its displayed protocol and keeps the selected path", {
+  timeout: 180_000,
+  skip: !pathMatrix || process.env.TOMVERSE_DESKTOP_CLI_PROTOCOL_FIXTURE !== "true" || !!packagedExecutable,
+}, async () => {
+  assert.ok(pathMatrix);
+  const cases = JSON.parse(await readFile(pathMatrix, "utf8")) as Array<{ id: CliProvider; path: string; version: string }>;
+  const codex = cases.find(({ id }) => id === "openai");
+  assert.ok(codex);
+  const temporary = await mkdtemp(join(tmpdir(), "tomverse-cli-replacement-"));
+  const profile = join(temporary, "profile");
+  const selected = join(temporary, process.platform === "win32" ? "codex.exe" : "codex");
+  let app: ElectronApplication | undefined;
+  try {
+    await mkdir(profile);
+    await writeFile(join(profile, "language.txt"), "en");
+    await copyFile(codex.path, selected);
+    await chmod(selected, 0o755);
+    app = await launchSettings(profile);
+    const page = await app.firstWindow();
+    await openClis(page);
+    await page.getByRole("button", { name: "Codex · Set path" }).click();
+    const path = page.getByLabel("Executable file location");
+    await path.fill(selected);
+    await page.getByRole("button", { name: "Check and save" }).click();
+    const protocol = page.getByRole("button", { name: "Check local protocol" });
+    await expect(protocol).toBeEnabled({ timeout: 40_000 });
+    await protocol.click();
+    await expect(page.getByText("Protocol verified", { exact: true })).toBeVisible({ timeout: 70_000 });
+    const advertised = page.getByText(/^Advertised models \([1-9]/);
+    await expect(advertised).toBeVisible();
+    const replacement = join(temporary, "replacement");
+    await copyFile(process.execPath, replacement);
+    await expect(page.getByText("Protocol verified", { exact: true })).toBeVisible();
+    await rename(replacement, selected);
+    await expect(page.getByText("Check required", { exact: true })).toBeVisible();
+    await expect(page.getByText("Protocol verified", { exact: true })).toHaveCount(0);
+    await expect(advertised).toHaveCount(0);
+    await expect(protocol).toBeDisabled();
+    await expect(path).toHaveValue(selected);
+    assert.deepEqual(JSON.parse(await readFile(join(profile, "provider-cli-paths.json"), "utf8")), { openai: selected });
+    await page.getByRole("button", { name: "Check and save" }).click();
+    await expect(page.getByText("Version unverified", { exact: true })).toBeVisible();
+    await expect(protocol).toBeDisabled();
+  } finally {
+    await app?.close();
+    await rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
 const expectedAuthGuides: Record<CliProvider, string> = {
   openai: "https://developers.openai.com/codex/auth",
   anthropic: "https://code.claude.com/docs/en/authentication",

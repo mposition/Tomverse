@@ -78,9 +78,8 @@ foreach ($case in $cases) {
         if ($check.Current.IsEnabled) { throw "The local protocol check must require a verified CLI path." }
     }
     if ($Stage -eq "ProtocolRecheck") {
-        Invoke-Button "Check local protocol"
-        $null = Find-Control "A verified CLI file is required." $textType 65
         $null = Find-Control "Check required" $textType
+        Assert-NoControl "Protocol verified"
         $check = Find-Control "Check local protocol" ([Windows.Automation.ControlType]::Button)
         if ($check.Current.IsEnabled) { throw "The modified CLI file must be verified again." }
         Invoke-Button "Development CLIs"

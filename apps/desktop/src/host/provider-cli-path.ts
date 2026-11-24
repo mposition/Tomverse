@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { constants, createWriteStream } from "node:fs";
+import { constants, createWriteStream, watch, type FSWatcher } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
-import { basename, extname, isAbsolute, join } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { CliPathCheck, CliProvider } from "../code-execution";
 import { miniMaxRuntimeSupported, miniMaxVersion, verifyMiniMaxRuntime } from "./minimax-runtime";
@@ -169,6 +169,39 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return { status: code === "ENOENT" || code === "ENOTDIR" ? "fileMissing" : "checkFailed" };
+  }
+}
+
+export function watchVerifiedCliPath(provider: CliProvider, selected: string, target: string, onChange: () => void) {
+  const watchers: FSWatcher[] = [];
+  const key = (path: string) => windows ? normalize(path).toLowerCase() : normalize(path);
+  function close() {
+    for (const watcher of watchers.splice(0)) watcher.close();
+  }
+  function invalidate() {
+    if (!watchers.length) return;
+    close();
+    onChange();
+  }
+  function attach(path: string, recursive: boolean, name?: string) {
+    const watcher = watch(path, { persistent: false, recursive }, (_event, changed) => {
+      if (!name || !changed || key(changed) === key(name)) invalidate();
+    });
+    watcher.on("error", invalidate);
+    watchers.push(watcher);
+  }
+  try {
+    // The parent reports replacements even when an update swaps the file's inode.
+    attach(dirname(target), false, basename(target));
+    if (key(selected) !== key(target)) attach(dirname(selected), false, basename(selected));
+    if (provider === "minimax" || (provider === "zhipu" && basename(selected).toLowerCase() !== "zcode.cjs")) {
+      attach(target, true);
+    }
+    return close;
+  } catch {
+    // Re-checking an installation before using it is still required if the filesystem cannot watch it.
+    close();
+    return undefined;
   }
 }
 
