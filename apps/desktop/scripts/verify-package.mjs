@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -15,9 +15,10 @@ import {
 const name = "Tomverse Desktop";
 const { values } = parseArgs({
   options: { out: { type: "string" }, previous: { type: "string" }, target: { type: "string" }, "cli-path-cases": { type: "string" },
-    "cli-protocol-cases": { type: "string" }, "cli-protocol-enabled": { type: "boolean" } },
+    "cli-protocol-cases": { type: "string" }, "cli-protocol-enabled": { type: "boolean" }, "startup-recovery": { type: "boolean" } },
 });
 if (values["cli-path-cases"] && !values.previous) throw new Error("The CLI upgrade test requires the previous portable package.");
+if (values["startup-recovery"] && !values.previous) throw new Error("Startup recovery requires a previous Windows portable package.");
 const host = `${process.platform}-${process.arch}`;
 const target = values.target ?? host;
 if (!["win32-x64", "darwin-x64", "darwin-arm64", "linux-x64"].includes(target)) throw new Error("Unsupported package target.");
@@ -101,15 +102,20 @@ async function verifyWindows() {
     void exited.catch(() => {});
   }
 
-  async function windowHandle() {
-    const deadline = Date.now() + 25_000;
+  async function waitForWindow(duration) {
+    const deadline = Date.now() + duration;
     while (Date.now() < deadline && child.exitCode === null && child.pid) {
       const { stdout } = await findWindow();
       const handle = stdout.trim();
       if (/^[0-9a-f]+$/i.test(handle) && handle !== "0") return handle;
       await setTimeout(150);
     }
-    assert.fail(`Packaged application exited early or never showed its window (exit code ${child.exitCode}).`);
+  }
+
+  async function windowHandle() {
+    const handle = await waitForWindow(25_000);
+    assert.ok(handle, `Packaged application exited early or never showed its window (exit code ${child.exitCode}).`);
+    return handle;
   }
 
   async function expectExit(code) {
@@ -131,6 +137,26 @@ async function verifyWindows() {
     });
     assert.ok(JSON.parse(stdout)[labels[0]], "The saved German profile must reach the actual Windows accessibility tree.");
     await close();
+  }
+
+  async function verifyStartupRecovery(previousBinary) {
+    const candidate = join(profile, "damaged-candidate");
+    const savedLanguage = join(profile, "language.txt");
+    const savedBounds = join(profile, "window-bounds.json");
+    const [language, bounds] = await Promise.all([readFile(savedLanguage, "utf8"), readFile(savedBounds, "utf8")]);
+    await cp(bundle, candidate, { recursive: true });
+    await writeFile(join(candidate, "resources", "app.asar"), "Damaged candidate archive");
+    launch(join(candidate, name + ".exe"), []);
+    assert.equal(await waitForWindow(5_000), undefined, "A damaged candidate must fail before showing the Desktop window.");
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await exited;
+    }
+    assert.equal(await readFile(savedLanguage, "utf8"), language);
+    assert.equal(await readFile(savedBounds, "utf8"), bounds);
+    await verifySavedLanguage(previousBinary);
+    assert.equal(await readFile(savedBounds, "utf8"), bounds);
+    return { damagedArchiveRejected: true, previousVersionRelaunched: true, profilePreserved: true };
   }
 
   async function verifyCliPathUpgrade(previous) {
@@ -240,7 +266,8 @@ async function verifyWindows() {
     }
     const cliPathUpgrade = values["cli-path-cases"] ? await verifyCliPathUpgrade(previousBinary) : undefined;
     const cliProtocol = values["cli-protocol-cases"] ? await verifyCliProtocol() : undefined;
-    return { portableUpgrade, cliPathUpgrade, cliProtocol };
+    const startupRecovery = values["startup-recovery"] ? await verifyStartupRecovery(previousBinary) : undefined;
+    return { portableUpgrade, cliPathUpgrade, cliProtocol, startupRecovery };
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill();
@@ -250,7 +277,7 @@ async function verifyWindows() {
   }
 }
 
-const { portableUpgrade, cliPathUpgrade, cliProtocol } = nativeWindowSmoke ? await verifyWindows() : {};
+const { portableUpgrade, cliPathUpgrade, cliProtocol, startupRecovery } = nativeWindowSmoke ? await verifyWindows() : {};
 
 console.log(JSON.stringify({
   platform, arch, fixtureExcluded: true, title: name, verifiedFuses: true,
@@ -264,6 +291,7 @@ console.log(JSON.stringify({
   archiveSha256: await sha256File(archive),
   thirdPartyNotices: true,
   portableUpgrade,
+  startupRecovery,
   cliPathUpgrade,
   cliProtocol,
   executableSha256: await sha256File(binary),

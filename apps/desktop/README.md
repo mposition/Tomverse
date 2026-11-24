@@ -62,6 +62,8 @@ node apps/desktop/scripts/verify-mac-pkg-lifecycle.mjs --disposable --previous "
 
 ## Release checks
 
+See the [Desktop release draft](RELEASE.md) for the download listing, supported workflows, account and privacy details, and the operator's release checks.
+
 Record the OS, architecture, app version, artifact SHA-256, and the results of install, launch, update, removal, and reinstall. Check that settings and local Code history survive the applicable operations. For Windows, use the signed MSIX lifecycle check above. For Intel and Apple Silicon Macs, use the native PKG check. For Debian x64, use the package manager in a disposable graphical session.
 
 Run browser sign-in, same-account Code key binding, Chat and Review, image generation, approved Code edits and commands, cancellation, and recovery on the relevant packaged app. Record whether the run used a local fixture or an approved account and live service. Live verification requires an authorized account and spending scope. Check each live charge against its service receipt.
