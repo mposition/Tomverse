@@ -2,20 +2,16 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { access, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
+import { expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { apiCliDirectory, nativeSessionDirectory, readNativeCheckpoint } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
 import { codexFixtureAnswer, writeCodexResponse } from "./codex-response-fixture";
-
-const executablePath: string = createRequire(import.meta.url)("electron");
-const desktop = resolve(fileURLToPath(new URL("../", import.meta.url)));
+import { launchNativeFixture } from "./launch-native-fixture";
 const codex = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
 
 test("A reconciled API refusal starts one confirmed read-only Codex continuation and preserves the same task", {
@@ -115,7 +111,7 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
     }
   });
   let app: ElectronApplication | undefined;
-  const open = () => electron.launch({ executablePath, args: [desktop, "--desktop-fixture", descriptor], timeout: 20_000 });
+  const open = () => launchNativeFixture(descriptor);
   try {
     await Promise.all([mkdir(root), mkdir(profile), gateway.start()]);
     await Promise.all([writeFile(join(profile, "language.txt"), "en"), writeFile(join(root, "marker.txt"), marker)]);
@@ -129,6 +125,7 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
     const page = await app.firstWindow();
     const state = () => page.evaluate(() => window.desktop.state());
     await page.getByRole("button", { name: "Open local folder" }).click();
+    await expect.poll(async () => (await state()).codeFallback?.scope).toBeTruthy();
     await page.evaluate(async (model) => {
       const scope = (await window.desktop.state()).codeFallback!.scope;
       await window.desktop.updateCodeFallback({ scope, field: "destination", engine: "openai" });
@@ -230,7 +227,12 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
     app = await open();
     const restored = await app.firstWindow();
     await restored.getByRole("button", { name: "Open local folder" }).click();
-    await restored.getByRole("button", { name: bothBlockedTitle, exact: true }).click();
+    const openSavedTask = async (name: string | RegExp) => {
+      const showHistory = restored.getByRole("button", { name: "Show history", exact: true });
+      if (await showHistory.isVisible()) await showHistory.click();
+      await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name, exact: true }).click();
+    };
+    await openSavedTask(bothBlockedTitle);
     await expect(restored.getByRole("region", { name: "Code paused at a usage limit" })).toBeVisible();
     const reopenedPause = await restored.evaluate(() => window.desktop.state().then(({ task }) => task));
     assert.equal(reopenedPause?.id, paused.id);
@@ -257,7 +259,7 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
     assert.notEqual(resumed?.nativeSession?.turnId, paused.nativeSession?.turnId);
     assert.equal(gateway.completions.length, 16);
     assert.equal(codexRequests, 3);
-    await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: new RegExp(heading) }).click();
+    await openSavedTask(new RegExp(heading));
     await expect(restored.getByText(answer, { exact: true })).toBeVisible();
     const task = await restored.evaluate(() => window.desktop.state().then(({ task }) => task));
     assert.equal(task?.id, finished.id);
