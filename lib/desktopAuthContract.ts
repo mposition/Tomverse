@@ -2,6 +2,8 @@ export const DESKTOP_AUTH_CLIENT = "tomverse-desktop";
 export const DESKTOP_CALLBACK_PATH = "/desktop-login/callback";
 export const DESKTOP_LIVE_ORIGIN = "https://tomverse.app";
 export const DESKTOP_AUTH_VALUE = /^[A-Za-z0-9_-]{43}$/;
+export const DESKTOP_IDENTITY_PROVIDERS = ["apple", "google", "azure-ad"] as const;
+export type DesktopIdentityProvider = typeof DESKTOP_IDENTITY_PROVIDERS[number];
 
 export type DesktopGrantContext = { state: string; redirectUri: string };
 

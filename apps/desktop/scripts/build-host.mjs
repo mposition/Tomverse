@@ -34,6 +34,8 @@ const host = await build({
     DESKTOP_FIXTURE_ALLOWED: String(!packaged || packagedTaskQa),
     DESKTOP_PACKAGED_TASK_QA: String(packagedTaskQa),
     DESKTOP_AUTH_ALLOWED: String(!packagedTaskQa && process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true"),
+    DESKTOP_LOGIN_WINDOW_REQUIRED: String(!packagedTaskQa && process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" &&
+      (packaged || (!!testAuthOrigin && process.env.TOMVERSE_DESKTOP_LOGIN_FIXTURE === "true"))),
     DESKTOP_AUTH_FIXTURE_ORIGIN: JSON.stringify(testAuthOrigin),
     DESKTOP_ACCOUNT_DEVICE_FIXTURE_ALLOWED: String(!packaged && !!testAuthOrigin && process.env.TOMVERSE_DESKTOP_DEVICE_FIXTURE === "true"),
     DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED: String(!packaged && !!testAuthOrigin && process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_PREVIEW === "true"),

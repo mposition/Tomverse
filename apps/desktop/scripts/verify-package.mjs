@@ -139,8 +139,8 @@ async function verifyWindows() {
 
   async function verifySavedLanguage(executable) {
     launch(executable, accessibility);
-    const controls = await readControls(await windowHandle(), ["Arbeitsbereiche"]);
-    assert.ok(controls.Arbeitsbereiche, "The saved German profile must reach the Windows accessibility tree.");
+    const controls = await readControls(await windowHandle(), ["Arbeitsbereiche", "Mit Apple fortfahren"]);
+    assert.ok(controls.Arbeitsbereiche || controls["Mit Apple fortfahren"], "The saved German profile must reach the Windows accessibility tree.");
     await close();
   }
 
@@ -247,10 +247,14 @@ async function verifyWindows() {
       `(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Where-Object { $_.CommandLine -match 'utility-sub-type=node\\.mojom\\.NodeService' }).Name`],
     { timeout: 8_000 });
     assert.match(runtime.stdout, /Tomverse Desktop\.exe/i, "The packaged executable must start its bundled Code worker with an empty PATH.");
-    const controls = await readControls(handle, ["Help", "Sign in"]);
-    assert.equal(controls.Help, "ControlType.Button");
+    const loginControls = ["Continue with Apple", "Continue with Google", "Continue with Microsoft", "Continue with email", "Quit Tomverse Desktop"];
+    const controls = await readControls(handle, ["Help", "Workspaces", ...loginControls]);
     if (values["auth-enabled"]) {
-      assert.equal(controls["Sign in"], "ControlType.Button");
+      for (const label of loginControls) assert.equal(controls[label], "ControlType.Button");
+      assert.equal(controls.Help, null);
+      assert.equal(controls.Workspaces, null);
+    } else {
+      assert.equal(controls.Help, "ControlType.Button");
     }
     await close();
     assert.equal(await startShortcutHash(), previousShortcutHash,
@@ -296,8 +300,8 @@ console.log(JSON.stringify({
   platform, arch, fixtureExcluded: true, title: name, verifiedFuses: true,
   nativeWindowSmoke, iconSha256: createHash("sha256").update(icon).digest("hex"),
   nativeTaskbarIcon: nativeWindowSmoke,
-  nativeHelpEntry: nativeWindowSmoke,
-  nativeSignInEntry: values["auth-enabled"] === true,
+  nativeHelpEntry: nativeWindowSmoke && values["auth-enabled"] !== true,
+  nativeSignInWindow: values["auth-enabled"] === true,
   nativeStartShortcutPreserved: nativeWindowSmoke,
   standaloneCodeWorker: nativeWindowSmoke,
   archiveEntries,

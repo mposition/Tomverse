@@ -3,8 +3,9 @@ import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import { z } from "zod";
 import {
-  DESKTOP_AUTH_CLIENT, DESKTOP_AUTH_VALUE, DESKTOP_CALLBACK_PATH, DESKTOP_LIVE_ORIGIN,
+  DESKTOP_AUTH_CLIENT, DESKTOP_AUTH_VALUE, DESKTOP_CALLBACK_PATH, DESKTOP_LIVE_ORIGIN, type DesktopIdentityProvider,
 } from "../../../../lib/desktopAuthContract";
+import type { DesktopEmailResult, DesktopLoginEmail } from "../login-contract";
 
 const sessionResponse = z.object({
   ok: z.literal(true), accessToken: z.string().min(1).max(8_192),
@@ -58,6 +59,29 @@ export async function readBrowserAccount(accessToken: string, signal: AbortSigna
   return accountResponse.parse(await response.json()).account;
 }
 
+export async function signInByDesktopEmail(input: DesktopLoginEmail, version: string, signal: AbortSignal, origin = DESKTOP_LIVE_ORIGIN,
+  turnstileToken?: string, language = "en"): Promise<DesktopEmailResult | { ok: true; session: BrowserSession }> {
+  const response = await fetch(new URL("/api/auth/desktop/email", origin), {
+    method: "POST", headers: { "Content-Type": "application/json", "Accept-Language": language },
+    body: JSON.stringify(input.action === "verify" ? { ...input, appVersion: version } : { ...input, turnstileToken }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]), redirect: "error", cache: "no-store",
+  });
+  if (!response.ok) {
+    const details = await response.json().catch(() => ({})) as { code?: unknown };
+    const retryAfter = Number(response.headers.get("Retry-After"));
+    if (details.code === "TURNSTILE_REQUIRED" || details.code === "TURNSTILE_FAILED") return { ok: false, status: "challenge" };
+    if (response.status === 429) return { ok: false, status: "retry", retryAfter: retryAfter > 0 ? Math.min(retryAfter, 86_400) : undefined };
+    if (response.status === 401 || response.status === 403) return { ok: false, status: "rejected" };
+    return { ok: false, status: response.status === 404 || response.status === 503 ? "unavailable" : "failed" };
+  }
+  if (input.action === "request") {
+    z.object({ ok: z.literal(true) }).parse(await response.json());
+    return { ok: true };
+  }
+  const tokens = sessionResponse.parse(await response.json());
+  return { ok: true, session: { tokens, account: await readBrowserAccount(tokens.accessToken, signal, origin) } };
+}
+
 function showBrowserResult(response: ServerResponse, status: number, message: string) {
   response.writeHead(status, {
     "Content-Type": "text/plain; charset=utf-8",
@@ -72,6 +96,7 @@ function showBrowserResult(response: ServerResponse, status: number, message: st
 export async function signInThroughBrowser(options: {
   openExternal: (url: string) => Promise<void>;
   version: string;
+  provider?: DesktopIdentityProvider;
   signal: AbortSignal;
   origin?: string;
 }) {
@@ -140,6 +165,7 @@ export async function signInThroughBrowser(options: {
       client_id: DESKTOP_AUTH_CLIENT, redirect_uri: "http://" + host + DESKTOP_CALLBACK_PATH, state,
       code_challenge: challenge, code_challenge_method: "S256",
     }).toString();
+    if (options.provider) auth.searchParams.set("provider", options.provider);
     await Promise.race([options.openExternal(auth.href), callback]);
     return await callback;
   } finally {

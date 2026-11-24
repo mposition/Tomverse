@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID, generateKeyPairSync } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, generateKeyPairSync } from "node:crypto";
 import { after, before, beforeEach, test } from "node:test";
 
 import { prisma } from "@/lib/prisma";
@@ -125,15 +125,76 @@ test("Desktop settings credentials only authorize the same active Desktop sessio
   const { authOptions } = await import("@/lib/auth");
   const session = authOptions.callbacks?.session;
   assert.ok(session);
-  const current = () => session({
+  const current = (claims = decoded) => session({
     session: { user: { name: user.name, email: user.email, id: user.id }, expires: new Date(expiresAt).toISOString() },
-    token: decoded, user: { id: user.id, email: user.email!, emailVerified: null },
+    token: claims, user: { id: user.id, email: user.email!, emailVerified: null },
     trigger: "update", newSession: undefined,
   });
-  assert.equal((await current()).user.id, user.id);
+  const currentId = async (claims = decoded) => {
+    const { user: sessionUser } = await current(claims);
+    return sessionUser && "id" in sessionUser ? sessionUser.id : undefined;
+  };
+  assert.equal(await currentId(), user.id);
+  assert.equal(await currentId({ ...decoded, absoluteExpiresAt: Date.now() - 1 }), undefined);
+  process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_ENABLED = "false";
+  assert.equal(await currentId(), undefined);
+  process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_ENABLED = "true";
   await logoutMobileSession({ request: request(), refreshToken: desktop.tokens.refreshToken, client: "desktop" });
   assert.equal((await requestSettings(desktop.tokens.accessToken)).status, 401);
-  assert.equal((await current()).user.id, undefined);
+  assert.equal(await currentId(), undefined);
+  const second = await issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
+  const secondResponse = await requestSettings(second.tokens.accessToken);
+  const secondClaims = await decode({ token: (await secondResponse.json()).token, secret: process.env.NEXTAUTH_SECRET });
+  assert.ok(secondClaims?.desktopSettings);
+  assert.equal(await currentId(secondClaims), user.id);
+  await prisma.user.update({ where: { id: user.id }, data: { sessionsRevokedAt: new Date() } });
+  const { invalidateMobileSessionSnapshots } = await authorization();
+  const { invalidateSessionSecuritySnapshot } = await import("@/lib/sessionSecurity");
+  invalidateMobileSessionSnapshots(user.id);
+  invalidateSessionSecuritySnapshot(user.id);
+  assert.equal((await requestSettings(second.tokens.accessToken)).status, 401);
+  assert.equal(await currentId(secondClaims), undefined);
+});
+
+test("Desktop email verifies an existing single-use code without accepting browser requests", async (t) => {
+  const settings = {
+    TOMVERSE_DESKTOP_AUTH_ENABLED: process.env.TOMVERSE_DESKTOP_AUTH_ENABLED,
+    TOMVERSE_DESKTOP_EMAIL_LOGIN_ENABLED: process.env.TOMVERSE_DESKTOP_EMAIL_LOGIN_ENABLED,
+  };
+  t.after(() => {
+    for (const [key, value] of Object.entries(settings)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
+  delete process.env.TOMVERSE_DESKTOP_EMAIL_LOGIN_ENABLED;
+  const { POST } = await import("@/app/api/auth/desktop/email/route");
+  const user = await createUser();
+  const code = "482917";
+  assert.ok(user.email);
+  const submit = (proof: string, origin?: string) => POST(new Request("https://tomverse.test/api/auth/desktop/email", {
+    method: "POST", headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}) },
+    body: JSON.stringify({ action: "verify", email: user.email, code: proof, appVersion: "0.1.118" }),
+  }));
+  assert.equal((await submit(code)).status, 503);
+  process.env.TOMVERSE_DESKTOP_EMAIL_LOGIN_ENABLED = "true";
+  assert.equal((await submit(code, "https://tomverse.test")).status, 403);
+  const digest = (input: string) => createHmac("sha256", process.env.NEXTAUTH_SECRET!).update(input).digest("hex");
+  await prisma.emailLoginAttempt.create({ data: {
+    email: user.email, codeHash: digest(`email-login:code:${user.email}:${code}`),
+    linkTokenHash: digest(`email-login:link:${randomUUID()}`), expiresAt: new Date(Date.now() + 60_000),
+  } });
+  assert.equal((await submit("111111")).status, 401);
+  const accepted = await submit(code);
+  assert.equal(accepted.status, 200);
+  const { verifyMobileAccessTokenString } = await accessToken();
+  const access = (await accepted.json()).accessToken;
+  const verified = verifyMobileAccessTokenString(access, { client: "desktop" });
+  assert.ok(verified.ok);
+  assert.equal(verified.identity.subject, user.id);
+  assert.equal(verifyMobileAccessTokenString(access).ok, false);
+  assert.equal((await submit(code)).status, 401);
 });
 
 beforeEach(reset);

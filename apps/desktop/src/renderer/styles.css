@@ -75,6 +75,30 @@ pre, code { font-family: var(--font-code); }
 .icon:hover:not(:disabled), .soft:hover:not(:disabled) { background: var(--line); }
 .soft, .primary { min-height: 36px; border-radius: 8px; padding: 7px 12px; display: inline-flex; gap: 7px; align-items: center; justify-content: center; color: var(--text); background: var(--raised); }
 .primary { background: var(--action); color: #fff; }
+.desktop-login { min-height: 100dvh; padding: 8px; }
+.login-card { position: relative; display: flex; align-items: center; flex-direction: column; min-height: 488px; padding: 23px 26px 26px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); text-align: center; }
+.login-card--address, .login-card--code { padding-top: 51px; }
+.login-drag { position: absolute; inset: 0 48px auto; height: 25px; -webkit-app-region: drag; }
+.login-quit { position: absolute; top: 12px; right: 12px; width: 36px; height: 36px; -webkit-app-region: no-drag; }
+.login-back { position: absolute; top: 19px; left: 20px; display: inline-flex; align-items: center; gap: 5px; min-height: 26px; color: var(--muted); font-size: 13px; }
+.login-card h1 { margin-top: 9px; font-size: 29px; line-height: 1.28; }
+.login-card--address h1, .login-card--code h1 { margin-top: 12px; font-size: 27px; }
+.login-intro { margin-top: 6px; min-height: 20px; color: var(--muted); overflow-wrap: anywhere; }
+.login-actions, .login-form { display: grid; gap: 10px; width: min(340px, 100%); margin-top: 17px; }
+.login-option { display: grid; place-items: center; position: relative; min-height: 44px; padding: 5px 38px; border: 1px solid var(--line); border-radius: 8px; white-space: normal; }
+.login-option:not(.primary):hover { background: var(--raised); }
+.login-option > :is(img, svg) { position: absolute; inset-inline-start: 16px; }
+.dark .login-apple { filter: invert(1); }
+.login-email-option { margin-top: 10px; border-color: transparent; }
+.login-provider-note { margin-top: 28px; font-size: 12px; color: var(--muted); }
+.login-form { text-align: start; margin-top: 23px; gap: 18px; }
+.login-form label { display: grid; gap: 7px; font-size: 13px; }
+.login-form input { width: 100%; min-height: 46px; padding: 0 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 14px; }
+.login-form input:focus { border-color: var(--focus); outline: 1px solid var(--focus); outline-offset: 0; }
+.login-form .login-code { font-family: var(--font-code); font-size: 19px; letter-spacing: 5px; }
+.login-form .primary { min-height: 44px; }
+.login-resend { min-height: 26px; color: var(--muted); font-size: 13px; }
+.login-status { margin-top: 12px; font-size: 13px; color: var(--text); max-width: 340px; }
 .projects { min-height: 0; flex: 1; width: 100%; overflow: auto; }
 .projects summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 8px 0; }
 .projects summary span, .projects li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

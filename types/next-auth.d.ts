@@ -36,7 +36,7 @@ declare module "next-auth/jwt" {
          * `exp` to the normal session length (lib/sessionRevocationCore.ts).
          */
         absoluteExpiresAt?: number;
-        desktopSettings?: { family: string; device: string };
+        desktopSettings?: { family: string; device: string; id: string };
         /**
          * True only on the token of the sign-in that created the account. The
          * sign-up screen's choice is consumed by that session and no other: an

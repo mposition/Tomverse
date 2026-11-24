@@ -31,6 +31,7 @@ import { ChatDraftLocation, useChatDraftLocation } from "./ChatDraftLocation";
 import { TaskGithubPulls } from "./TaskGithubPulls";
 import { CodeBrowser, codeBrowserLabel } from "./CodeBrowser";
 import { AccountSettingsPreview } from "./AccountSettingsPreview";
+import { Login } from "./Login";
 import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
@@ -436,6 +437,7 @@ function Desktop() {
   const accountSettingsRequested = Boolean(webSettingsTab && snapshot?.accountSettingsPreview && account?.stage === "connected");
   const accountSettingsEmbedded = accountSettingsRequested && settingsPreviewFailure !== webSettingsTab &&
     !(historyOpen && matchMedia(compactHistoryQuery).matches);
+  const showBrowserSettings = !accountSettingsRequested || settingsPreviewFailure === webSettingsTab;
   const desktopSettingsPanel = !accountSettingsEmbedded || settingsView === "account" || settingsView === "preferences" || settingsView === "developer";
   const chatActive = workspace === "chat" && account?.stage === "connected";
   const nativeChat = !settingsView && chatActive;
@@ -976,7 +978,7 @@ function Desktop() {
             snapshot={snapshot} language={language} actionFailed={notice === "actionFailed"} act={act} />
           : <section className="execution-settings settings">
           <h2 id={settingsView === "account" ? "desktop-account" : undefined} tabIndex={-1}>{settingsTitle}</h2>
-          {webSettingsTab && !accountSettingsRequested && <div className="settings-launcher">
+          {webSettingsTab && showBrowserSettings && <div className="settings-launcher">
             <p>{copy.webFallback}</p>
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.openSettingsWeb({
               tab: webSettingsTab, product: workspace === "review" ? "review" : "chat",
@@ -995,7 +997,7 @@ function Desktop() {
             <div>{codeHistoryControl}<small>{privacyCopy.historyDetail}</small></div>
             <button className="soft" type="button" onClick={openCodeHistory}>{privacyCopy.manageHistory}</button>
           </div>}
-          {settingsView === "ai" && !accountSettingsRequested && <MemoryPrivacySettings language={language} openMemory={() => void act(() => window.desktop.openWeb("memory"))}
+          {settingsView === "ai" && showBrowserSettings && <MemoryPrivacySettings language={language} openMemory={() => void act(() => window.desktop.openWeb("memory"))}
             openPrivacy={() => void act(() => window.desktop.openWeb("privacy"))} openHistory={openCodeHistory} />}
           {settingsView === "preferences" && <section className="desktop-setting-section">
           <label className="desktop-language">{common.language}
@@ -1019,7 +1021,7 @@ function Desktop() {
             <p role="status">{controls.connectedAs.replace("{account}", () => account.label)}</p>
             {account.storage === "session" && <p>{controls.sessionStorage}</p>}
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.signOut())}>{controls.signOut}</button>
-            {!accountSettingsRequested && <div className="account-web-actions">
+            {showBrowserSettings && <div className="account-web-actions">
               <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("delete"))}>
                 <ExternalLink size={15} /> {controls.deleteAccount}
               </button>
@@ -1038,7 +1040,7 @@ function Desktop() {
                 </button>}
             </>}
           </section>}
-          {account?.stage === "connected" && !accountSettingsRequested && (settingsView === "data" || settingsView === "plan") && <div className="desktop-setting-section">
+          {account?.stage === "connected" && showBrowserSettings && (settingsView === "data" || settingsView === "plan") && <div className="desktop-setting-section">
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb(settingsView === "data" ? "export" : "billing"))}>
               <ExternalLink size={15} /> {settingsView === "data" ? controls.exportData : controls.manageBilling}
             </button>
@@ -1066,7 +1068,7 @@ function Desktop() {
               .replace("{account}", () => codeKey.prefix)}</p>}
             {codeKey?.detail && <p role="status">{native[codeKey.detail]}</p>}
             {codeCatalog === "failed" && <p role="status">{native.codeCatalogFailure}</p>}
-            {!accountSettingsRequested && <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("keys"))}>
+            {showBrowserSettings && <button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb("keys"))}>
               <ExternalLink size={16} /> {controls.apiKeySettings}
             </button>}
             <button className="soft" type="button" disabled={busy || codeKey?.stage === "checking"}
@@ -1145,4 +1147,6 @@ function Approval() {
   </main>;
 }
 
-createRoot(document.getElementById("root")!).render(location.pathname === "/approval" ? <Approval /> : <Desktop />);
+createRoot(document.getElementById("root")!).render(
+  location.pathname === "/approval" ? <Approval /> : location.pathname === "/login" ? <Login /> : <Desktop />,
+);

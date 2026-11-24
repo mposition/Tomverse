@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { encode } from "next-auth/jwt";
-import { desktopAuthResponse, desktopAuthUnavailable, requireDesktopBearer } from "@/lib/desktopAuthServer";
+import { consumeApiRateLimit } from "@/lib/apiSecurity";
+import { desktopAuthNoStore, desktopAuthResponse, desktopAuthUnavailable, requireDesktopBearer } from "@/lib/desktopAuthServer";
 import { effectivePlanForAccess, STORE_ENTITLEMENT_SELECT } from "@/lib/foundingTesterPassCore";
+import { mobileApiSecurityResponse } from "@/lib/mobileAuthRoute";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +16,11 @@ export async function POST(request: Request) {
   if (!auth.ok) return auth.response;
   const secret = process.env.NEXTAUTH_SECRET;
   if (!secret) return desktopAuthResponse({ ok: false, code: "NOT_AVAILABLE" }, 503);
+  try {
+    await consumeApiRateLimit(request, auth.identity.userId, "desktop-settings-session", { minute: 15, day: 500 });
+  } catch (error) {
+    return desktopAuthNoStore(mobileApiSecurityResponse(error) ?? desktopAuthUnavailable());
+  }
 
   const account = await prisma.user.findUnique({
     where: { id: auth.identity.userId },
@@ -32,11 +40,11 @@ export async function POST(request: Request) {
     maxAge: settingsSessionSeconds,
     token: {
       sub: account.id, id: account.id, name: account.name, email: account.email,
-      createdAt: account.createdAt.toISOString(),
+      createdAt: account.createdAt?.toISOString(),
       plan: effectivePlanForAccess(account, now),
       sessionIssuedAt: now.getTime(), absoluteExpiresAt: expiresAt,
       // The embedded session follows the Desktop device and token family.
-      desktopSettings: { family: auth.identity.familyId, device: auth.identity.deviceId },
+      desktopSettings: { family: auth.identity.familyId, device: auth.identity.deviceId, id: randomUUID() },
     },
   });
   return desktopAuthResponse({ token, expiresAt });

@@ -50,6 +50,7 @@ try {
     await readFile("dist/renderer/renderer-notices.md", "utf8"),
     "Roboto wordmark font",
     await readFile("../../packages/ui-tokens/src/fonts/OFL.txt", "utf8"),
+    "Apple brand icon by Fonticons, Inc. (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Source: https://authjs.dev/img/providers/apple.svg.",
   ].join("\n\n"));
   const targetIcon = join(stage, "tomverse-icon.icns");
   const windowsIcon = resolve(host, "tomverse-icon.ico");

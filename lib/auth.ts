@@ -291,7 +291,12 @@ export const authOptions: NextAuthOptions = {
             const desktop = token.desktopSettings;
             const desktopRevoked = !webRevocation && desktop &&
                 (process.env.TOMVERSE_DESKTOP_AUTH_ENABLED !== "true" || process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_ENABLED !== "true" ||
-                    !(await authorizeMobileSession({ subject: token.id, family: desktop.family, device: desktop.device, tokenId: token.jti ?? "" })).ok);
+                    typeof token.sessionIssuedAt !== "number" || typeof token.absoluteExpiresAt !== "number" || typeof desktop.id !== "string" ||
+                    !(await authorizeMobileSession({
+                        subject: token.id, family: desktop.family, device: desktop.device,
+                        tokenId: desktop.id, issuedAtSeconds: Math.floor(token.sessionIssuedAt / 1_000),
+                        expiresAtSeconds: Math.floor(token.absoluteExpiresAt / 1_000),
+                    })).ok);
             const revocation = webRevocation ?? (desktopRevoked ? "desktop-session-revoked" : null);
             if (revocation) {
                 logAuthAuditEvent("auth.session_rejected", {

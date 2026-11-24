@@ -6,6 +6,8 @@ import { dictationClip } from "../dictation-contract";
 import { createCodeBrowserView } from "./code-browser-view";
 import { browserCommand, loopbackBrowserUrl, MAX_CODE_BROWSER_TABS } from "../browser-contract";
 import { createAccountSettingsPreview } from "./account-settings-view";
+import { solveEmailLoginChallenge } from "./login-challenge";
+import { desktopIdentityProvider, desktopLoginEmail, type DesktopEmailResult, type DesktopLoginEmail } from "../login-contract";
 import { link, open, readFile, realpath, unlink } from "node:fs/promises";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
@@ -44,12 +46,13 @@ import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBra
 import { configureUpdates } from "./updates";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
 import {
-  DesktopSessionRefused, readBrowserAccount, refreshBrowserSession, revokeBrowserSession, signInThroughBrowser, type BrowserAccount,
+  DesktopSessionRefused, readBrowserAccount, refreshBrowserSession, revokeBrowserSession, signInByDesktopEmail,
+  signInThroughBrowser, type BrowserAccount, type BrowserSession,
 } from "./browser-login";
 import { createCodeKeyVault, createSessionVault, type StorageMode, type StoredDesktopSession } from "./session-vault";
 import { readDesktopCapabilities } from "./desktop-capabilities";
 import { CodeKeyRefused, readCopiedCodeKey, verifyCodeKey } from "./code-key";
-import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
+import { DESKTOP_LIVE_ORIGIN, type DesktopIdentityProvider } from "../../../../lib/desktopAuthContract";
 import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 import { DESKTOP_APP_ORIGIN } from "../../../../lib/desktopReadApiContract";
 import { DesktopChatContextChanged, desktopChatApi } from "./chat-api";
@@ -79,6 +82,7 @@ const windowIconPath = process.platform === "win32"
   ? join(app.isPackaged ? process.resourcesPath : __dirname, "tomverse-icon.ico")
   : join(__dirname, "tomverse-icon.png");
 const shellUrl = origin + "/";
+const loginUrl = origin + "/login";
 const approvalUrl = origin + "/approval";
 const contentPolicy = [
   "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob:", "font-src 'self'",
@@ -100,6 +104,7 @@ const accountWeb = {
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_PACKAGED_TASK_QA: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
+declare const DESKTOP_LOGIN_WINDOW_REQUIRED: boolean;
 declare const DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED: boolean;
 declare const DESKTOP_ACCOUNT_DEVICE_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
@@ -161,6 +166,8 @@ function readFixture() {
 if (fixture) app.setPath("userData", fixture.profile);
 
 let mainWindow: BrowserWindow | null = null;
+let loginWindow: BrowserWindow | null = null;
+let accountWindowsReady = false;
 let approvalWindow: BrowserWindow | null = null;
 let worker: Electron.UtilityProcess | null = null;
 let runId: string | null = null;
@@ -424,6 +431,10 @@ function broadcast() {
   state.draftNamespace = workspaceNamespace();
   state.handoff = currentHandoff();
   state.projectPermissionProfile = readProjectPermissionProfile();
+  if (accountWindowsReady && DESKTOP_LOGIN_WINDOW_REQUIRED) syncAccountWindow();
+  if (loginWindow && !loginWindow.isDestroyed() && !loginWindow.webContents.isDestroyed()) {
+    loginWindow.webContents.send("login:changed", { account: state.account, language: state.language });
+  }
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send("desktop:changed", state);
   }
@@ -2515,7 +2526,19 @@ async function restoreBrowserSession() {
   }
 }
 
-async function signIn() {
+async function completeSignIn(result: BrowserSession, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const saved = { accountId: result.account.id, accessToken: result.tokens.accessToken, refreshToken: result.tokens.refreshToken,
+    expiresAt: Date.now() + result.tokens.expiresIn * 1_000 };
+  const vault = sessionVault();
+  await vault.clear();
+  const storage = await vault.save(saved, signal);
+  signal.throwIfAborted();
+  clearAccountWorkspace();
+  setBrowserSession(result.account, saved, storage);
+}
+
+async function signIn(provider?: DesktopIdentityProvider) {
   if (!DESKTOP_AUTH_ALLOWED || loginAttempt || browserSession || signingOut || invalidatingSession || closing) return;
   const attempt = new AbortController();
   loginAttempt = attempt;
@@ -2523,20 +2546,33 @@ async function signIn() {
   broadcast();
   try {
     const result = await signInThroughBrowser({ openExternal: (url) => shell.openExternal(url),
-      version: app.getVersion(), signal: attempt.signal, origin: accountOrigin });
-    attempt.signal.throwIfAborted();
-    const saved = { accountId: result.account.id, accessToken: result.tokens.accessToken, refreshToken: result.tokens.refreshToken,
-      expiresAt: Date.now() + result.tokens.expiresIn * 1_000 };
-    const vault = sessionVault();
-    await vault.clear();
-    const storage = await vault.save(saved, attempt.signal);
-    attempt.signal.throwIfAborted();
-    clearAccountWorkspace();
-    setBrowserSession(result.account, saved, storage);
+      version: app.getVersion(), signal: attempt.signal, origin: accountOrigin, provider });
+    await completeSignIn(result, attempt.signal);
   } catch {
     state.account = { stage: attempt.signal.aborted ? "idle" : "failed" };
   } finally {
     loginAttempt = null;
+    broadcast();
+  }
+}
+
+async function submitEmailLogin(input: DesktopLoginEmail): Promise<DesktopEmailResult> {
+  if (!DESKTOP_LOGIN_WINDOW_REQUIRED || browserSession || loginAttempt || closing) return { ok: false, status: "unavailable" };
+  const attempt = new AbortController();
+  loginAttempt = attempt;
+  try {
+    const send = (proof?: string) => signInByDesktopEmail(input, app.getVersion(), attempt.signal, accountOrigin, proof, state.language ?? undefined);
+    let result = await send();
+    if (!result.ok && result.status === "challenge" && input.action === "request" && loginWindow) {
+      const proof = await solveEmailLoginChallenge(loginWindow, accountOrigin ?? DESKTOP_LIVE_ORIGIN, attempt.signal);
+      if (proof) result = await send(proof);
+    }
+    if (result.ok && "session" in result) await completeSignIn(result.session, attempt.signal);
+    return result.ok ? { ok: true } : result;
+  } catch {
+    return { ok: false, status: "failed" };
+  } finally {
+    if (loginAttempt === attempt) loginAttempt = null;
     broadcast();
   }
 }
@@ -2656,8 +2692,18 @@ function registerIpc() {
   const update = updates();
   const main = (name: string, action: (input: unknown) => unknown) => ipcMain.handle(name, (event, input: unknown) => {
     trusted(event, mainWindow, shellUrl);
+    if (DESKTOP_LOGIN_WINDOW_REQUIRED && state.account.stage !== "connected") throw new Error("Sign in to Tomverse Desktop.");
     return action(input);
   });
+  const login = (name: string, action: (input: unknown) => unknown) => ipcMain.handle(name, (event, input: unknown) => {
+    trusted(event, loginWindow, loginUrl);
+    return action(input);
+  });
+  login("login:state", () => ({ account: state.account, language: state.language }));
+  login("login:provider", (input) => signIn(desktopIdentityProvider.parse(input)));
+  login("login:email", (input) => submitEmailLogin(desktopLoginEmail.parse(input)));
+  login("login:cancel", () => { loginAttempt?.abort(); });
+  login("login:quit", () => { loginAttempt?.abort(); app.quit(); });
   main("desktop:state", () => {
     refreshCodeFallbackSettings();
     return { ...state, handoff: currentHandoff() };
@@ -2964,7 +3010,7 @@ function registerIpc() {
   });
   main("desktop:check-update", update.check);
   main("desktop:install-update", update.install);
-  main("desktop:sign-in", signIn);
+  main("desktop:sign-in", () => signIn());
   main("desktop:sign-out", signOut);
   main("desktop:connect-copied-code-key", connectCopiedCodeKey);
   main("desktop:cancel-sign-in", () => loginAttempt?.abort());
@@ -3139,6 +3185,42 @@ function createMainWindow() {
   loadWorkspace();
 }
 
+function createLoginWindow() {
+  const area = screen.getPrimaryDisplay().workArea;
+  const window = newWindow({
+    width: Math.min(470, area.width), height: Math.min(504, area.height),
+    frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+  });
+  loginWindow = window;
+  window.once("closed", () => {
+    if (loginWindow !== window) return;
+    loginWindow = null;
+    loginAttempt?.abort();
+    app.quit();
+  });
+  void window.loadURL(loginUrl).catch(() => { if (!window.isDestroyed()) window.close(); });
+}
+
+function syncAccountWindow() {
+  if (closing || suspended) return;
+  if (state.account.stage === "connected") {
+    const existing = mainWindow;
+    if (!existing) createMainWindow();
+    const previous = loginWindow;
+    loginWindow = null;
+    if (previous && !previous.isDestroyed()) {
+      if (existing && !existing.isDestroyed()) existing.show();
+      previous.close();
+    }
+  } else {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) mainWindow.hide();
+    if (!loginWindow) createLoginWindow();
+    if (state.account.stage !== "signing-out" && !state.busy && !pendingMutation && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.close();
+    }
+  }
+}
+
 function blockedPackagedSwitch(option: string) {
   if (!app.commandLine.hasSwitch(option)) return false;
   const localInspector = (option === "inspect" || option === "remote-debugging-port") && app.commandLine.getSwitchValue(option) === "0";
@@ -3149,9 +3231,10 @@ if (app.isPackaged && ((packagedTaskQa && !cliRunFixture) || unsafeSwitches.some
 else if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.restore();
-    mainWindow.focus();
+    const window = loginWindow ?? mainWindow;
+    if (!window || window.isDestroyed()) return;
+    window.restore();
+    window.focus();
   });
   app.on("before-quit", (event) => {
     if (state.busy || pendingMutation) {
@@ -3175,13 +3258,17 @@ else {
     child?.kill();
   });
   app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
-  app.on("activate", () => { if (!mainWindow && app.isReady()) createMainWindow(); });
+  app.on("activate", () => {
+    if (!accountWindowsReady || mainWindow || loginWindow) return;
+    if (DESKTOP_LOGIN_WINDOW_REQUIRED) syncAccountWindow();
+    else createMainWindow();
+  });
   void app.whenReady().then(async () => {
     protocol.handle("tomverse", async (request) => {
       const address = new URL(request.url);
       if (request.method !== "GET" || address.host !== "desktop" || address.search) return new Response(null, { status: 404 });
       const route = address.pathname;
-      const isPage = route === "/" || route === "/approval";
+      const isPage = route === "/" || route === "/approval" || route === "/login";
       if (!isPage && !/^\/assets\/[A-Za-z0-9_.-]+$/.test(route)) return new Response(null, { status: 404 });
       const mime = isPage ? "text/html; charset=utf-8" : assetTypes[extname(route)];
       if (!mime) return new Response(null, { status: 404 });
@@ -3226,7 +3313,12 @@ else {
     });
     registerIpc();
     bootWorker();
-    void restoreBrowserSession();
-    createMainWindow();
+    if (DESKTOP_LOGIN_WINDOW_REQUIRED) await restoreBrowserSession();
+    accountWindowsReady = true;
+    if (DESKTOP_LOGIN_WINDOW_REQUIRED) syncAccountWindow();
+    else {
+      void restoreBrowserSession();
+      createMainWindow();
+    }
   });
 }

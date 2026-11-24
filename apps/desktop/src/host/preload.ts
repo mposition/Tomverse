@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { BrowserState } from "../browser-contract";
 import type { DesktopApi, FollowUpTarget, Snapshot } from "../contract";
 import type { ChatTurnProgress, DesktopTextProduct, ReviewTurnProgress } from "../chat-contract";
+import type { DesktopLoginState, LoginApi } from "../login-contract";
 
 const trustedWindow = location.pathname === "/approval";
 if (trustedWindow) {
@@ -9,6 +10,19 @@ if (trustedWindow) {
     approval: () => ipcRenderer.invoke("approval:read"),
     decide: (input: Parameters<DesktopApi["decide"]>[0]) => ipcRenderer.invoke("approval:decide", input),
   } satisfies Pick<DesktopApi, "approval" | "decide">);
+} else if (location.pathname === "/login") {
+  contextBridge.exposeInMainWorld("loginHost", {
+    state: () => ipcRenderer.invoke("login:state"),
+    subscribe(listener: (state: DesktopLoginState) => void) {
+      const onState = (_event: Electron.IpcRendererEvent, state: DesktopLoginState) => listener(state);
+      ipcRenderer.on("login:changed", onState);
+      return () => ipcRenderer.removeListener("login:changed", onState);
+    },
+    provider: (provider: Parameters<LoginApi["provider"]>[0]) => ipcRenderer.invoke("login:provider", provider),
+    email: (input: Parameters<LoginApi["email"]>[0]) => ipcRenderer.invoke("login:email", input),
+    cancel: () => ipcRenderer.invoke("login:cancel"),
+    quit: () => ipcRenderer.invoke("login:quit"),
+  } satisfies LoginApi);
 } else {
   contextBridge.exposeInMainWorld("desktop", {
     state: () => ipcRenderer.invoke("desktop:state"),
