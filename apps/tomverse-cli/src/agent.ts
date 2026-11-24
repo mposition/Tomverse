@@ -164,6 +164,7 @@ type StepPart = {
 
 const SUMMARY_HEADER = "Summary of the earlier part of this session, written by the model when the context was compacted:";
 const ANALYSIS_READ_ONLY = "Complete the read-only analysis and select an active work item before requesting a patch or command.";
+const CLARIFICATION_REQUIRED = "Wait for the user to answer the clarification before requesting edits or commands.";
 
 export class Runner {
     private controller = new AbortController();
@@ -304,6 +305,7 @@ export class Runner {
         if (this.options.taskPlan === "plan") return "Plan mode only permits read-only work.";
         if (this.options.taskPlan === "agent") {
             const plan = this.currentTask().plan;
+            if (plan?.clarification) return CLARIFICATION_REQUIRED;
             if (!plan?.analysis || !plan.activeId) return ANALYSIS_READ_ONLY;
         }
     }
@@ -540,7 +542,7 @@ export class Runner {
                 journal.commit();
                 if (step.kind === "approvals") {
                     const clarification = task.plan?.clarification;
-                    const reason = clarification ? ANALYSIS_READ_ONLY : this.pendingFollowUp()
+                    const reason = clarification ? CLARIFICATION_REQUIRED : this.pendingFollowUp()
                         ? "A user follow-up arrived before this proposal was approved. Review it before proposing new actions."
                         : undefined;
                     const handled = await this.answerApprovals(step.pending, reason, step.clarification);
@@ -871,6 +873,7 @@ export class Runner {
             );
             return "needs_approval";
         }
+        const clarificationPending = !!journal.state.tasks.at(-1)?.plan?.clarification;
         const responses: Extract<ModelMessage, { role: "tool" }>["content"] = [];
         for (const view of views) {
             let approved = false;
@@ -904,9 +907,9 @@ export class Runner {
             });
             this.observePlanResult(view.toolCallId, approved ? "running" : "denied");
             responses.push({ type: "tool-approval-response", approvalId: view.approvalId, approved, ...(reason ? { reason } : {}) });
-            // The question follows this tool message. Finish the denied calls here
-            // because the SDK only settles approvals in a trailing tool message.
-            if (clarification && !approved) {
+            // A resumed clarification can add non-tool messages after the denial.
+            // The SDK only settles approvals in a trailing tool message.
+            if (clarificationPending && !approved) {
                 responses.push({ type: "tool-result", toolCallId: view.toolCallId, toolName: view.toolName,
                     output: { type: "execution-denied", reason } });
             }
