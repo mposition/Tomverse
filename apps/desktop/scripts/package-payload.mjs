@@ -53,7 +53,7 @@ export async function inspectWindowsIntegrity(executable, archive) {
     "The Windows executable does not match the packaged app.asar.");
 }
 
-export function inspectAppArchive(archive) {
+export function inspectAppArchive(archive, { cliProtocolCheck = false } = {}) {
   const entries = listPackage(archive).map((entry) => entry.replaceAll("\\", "/").slice(1));
   const actual = new Set(entries);
   for (const entry of appEntries) assert.ok(actual.has(entry), `Missing packaged entry ${entry}.`);
@@ -68,7 +68,7 @@ export function inspectAppArchive(archive) {
   const main = extractFile(archive, join("dist", "host", "main.cjs"));
   assert.equal(main.includes("--desktop-fixture"), false, "The packaged app contains the development fixture launcher.");
   assert.equal(main.includes("tomverse-claude-account-"), false, "The packaged app contains the isolated CLI authentication launcher.");
-  assert.equal(main.includes("tomverse-cli-protocol-"), false, "The packaged app contains the isolated CLI protocol launcher.");
+  assert.equal(main.includes("tomverse-cli-protocol-"), cliProtocolCheck, "The packaged CLI protocol launcher does not match the expected build.");
   return { manifest, entries: entries.length };
 }
 

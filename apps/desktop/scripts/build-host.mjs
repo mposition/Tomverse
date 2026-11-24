@@ -7,6 +7,9 @@ const packaged = packagedTaskQa || process.argv.includes("--packaged");
 const updateOrigin = packagedTaskQa ? "" : process.env.TOMVERSE_DESKTOP_UPDATE_ORIGIN ?? "";
 const outdir = packagedTaskQa ? "dist/host-task-qa" : "dist/host";
 const testAuthOrigin = packaged ? "" : process.env.TOMVERSE_DESKTOP_AUTH_TEST_ORIGIN ?? "";
+const cliProtocolCheckAllowed = packaged
+  ? !packagedTaskQa && process.env.TOMVERSE_DESKTOP_CLI_PROTOCOL_CHECKS_ENABLED === "true"
+  : process.env.TOMVERSE_DESKTOP_CLI_PROTOCOL_FIXTURE === "true";
 if (testAuthOrigin && !/^http:\/\/127\.0\.0\.1:[0-9]{4,5}$/.test(testAuthOrigin)) {
   throw new Error("The Desktop authentication fixture must use IPv4 loopback.");
 }
@@ -33,7 +36,7 @@ const host = await build({
     DESKTOP_AUTH_ALLOWED: String(!packagedTaskQa && process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true"),
     DESKTOP_AUTH_FIXTURE_ORIGIN: JSON.stringify(testAuthOrigin),
     DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: String(!packaged && process.env.TOMVERSE_DESKTOP_CLI_AUTH_FIXTURE === "true"),
-    DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED: String(!packaged && process.env.TOMVERSE_DESKTOP_CLI_PROTOCOL_FIXTURE === "true"),
+    DESKTOP_CLI_PROTOCOL_CHECK_ALLOWED: String(cliProtocolCheckAllowed),
   },
   minifySyntax: packaged,
   metafile: packaged,

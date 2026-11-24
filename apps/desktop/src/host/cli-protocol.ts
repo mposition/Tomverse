@@ -357,7 +357,8 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
   switch (provider) {
     case "openai":
       return { executable: await stageCliExecutable(provider, file, profile, version, signal),
-        args: ["app-server", "--listen", "stdio://", "--disable", "remote_control", "-c", `openai_base_url=${JSON.stringify(`${base}/v1`)}`],
+        args: ["app-server", "--listen", "stdio://", "--disable", "remote_control", "--disable", "plugins", "-c", "check_for_update_on_startup=false",
+          "-c", `openai_base_url=${JSON.stringify(`${base}/v1`)}`],
         env: { ...env, CODEX_HOME: profile, OPENAI_BASE_URL: `${base}/v1` } };
     case "anthropic":
       return { executable: await stageCliExecutable(provider, file, profile, version, signal),
@@ -368,14 +369,12 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
       return { executable: await stageCliExecutable(provider, file, profile, version, signal),
         args: ["acp", "--disable-telemetry", "--include-default-customizations=false", "--gemini-dir", join(profile, "gemini"),
           "--app-data-dir", "antigravity-cli", "--log-file", join(profile, "acp.log"), "--cloud_code_endpoint", base],
-        env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true", HTTP_PROXY: base, HTTPS_PROXY: base,
-          ALL_PROXY: base, NO_PROXY: "127.0.0.1" } };
+        env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } };
     case "xai":
       await writeFile(join(profile, "config.toml"), "[features]\nremote_fetch = false\nmanaged_config = false\ntelemetry = false\n");
       return { executable: await stageCliExecutable(provider, file, profile, version, signal),
         args: ["--no-auto-update", "agent", "--no-leader", "stdio"], env: {
         ...env, GROK_HOME: profile, GROK_TELEMETRY_ENABLED: "false",
-        HTTP_PROXY: base, HTTPS_PROXY: base, ALL_PROXY: base, NO_PROXY: "127.0.0.1",
       } };
     case "qwen": {
       const { executable, entry } = await stageQwenRelease(file, profile, version, signal);
@@ -389,7 +388,7 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
         env: { ...env, QWEN_HOME: config, QWEN_USAGE_STATISTICS_ENABLED: "false" } };
     }
     case "moonshot":
-      return { executable: file, args: ["acp"], env: {
+      return { executable: await stageCliExecutable(provider, file, profile, version, signal), args: ["acp"], env: {
         ...env, KIMI_CODE_HOME: profile, KIMI_DISABLE_TELEMETRY: "1",
         KIMI_CODE_BASE_URL: `${base}/v1`, KIMI_CODE_OAUTH_HOST: base,
       } };
@@ -398,19 +397,19 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
       await writeFile(join(profile, "config.toml"), vibeProbeSettings + 'enabled_tools = ["read_file"]\n');
       const executable = join(distribution, process.platform === "win32" ? "vibe-acp.exe" : "vibe-acp");
       return { executable, args: [], env: { ...env,
-        VIBE_HOME: profile, PYTHONNOUSERSITE: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
+        VIBE_HOME: profile, PYTHONNOUSERSITE: "1",
       } };
     }
     case "minimax": {
       const { executable, entry } = await stageMiniMaxRuntime(file, join(profile, "distribution"), signal);
       return { executable, args: ["--no-global-search-paths", entry, "acp"], env: { ...env,
-        MINIMAX_DATA_DIR: profile, MAVIS_REGION: miniMaxRegion, DO_NOT_TRACK: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
+        MINIMAX_DATA_DIR: profile, MAVIS_REGION: miniMaxRegion, DO_NOT_TRACK: "1",
       } };
     }
     case "deepseek": {
       const executable = await stageDeepSeekRelease(file, profile, version, signal);
       return { executable, args: ["--profile", "acp"], env: { ...env,
-        DSH_HOME: profile, DSH_TELEMETRY_DISABLED: "1", HTTP_PROXY: base, HTTPS_PROXY: base,
+        DSH_HOME: profile, DSH_TELEMETRY_DISABLED: "1",
       } };
     }
     case "zhipu": {
@@ -419,7 +418,7 @@ async function protocolLaunch(provider: CliProtocolProvider, file: string, profi
         ...env, ELECTRON_RUN_AS_NODE: "1", ZCODE_RUNTIME_ENV: "production",
         ZCODE_MODEL_TELEMETRY_ENABLED: "false", ZCODE_HOME: profile, ZCODE_STORAGE_DIR: join(profile, "storage"),
         ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: config, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(profile, "provider_config.json"),
-        ZCODE_HTTP_PROXY: base, HTTP_PROXY: base, HTTPS_PROXY: base, ALL_PROXY: base, NODE_USE_ENV_PROXY: "1",
+        ZCODE_HTTP_PROXY: base, NODE_USE_ENV_PROXY: "1",
       } };
     }
   }
@@ -464,10 +463,7 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
     if (!miniMaxCatalog) networkBlocked = true;
     socket.destroy();
   });
-  const stagedRelease = releaseArchiveName(provider) || provider === "openai" || provider === "anthropic" ||
-    provider === "minimax" || provider === "zhipu" || provider === "xai" || provider === "google";
-  const timeoutMs = stagedRelease ? 60_000 : provider === "moonshot" ? 30_000 : 8_000;
-  const signal = AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]);
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(60_000)]);
   try {
     const profile = await realpath(directory);
     endpoint.listen(0, "127.0.0.1");
@@ -478,7 +474,7 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
     const { executable, args, env } = await protocolLaunch(provider, file, profile, origin, version, signal);
     const child = spawn(executable, args, {
       cwd: profile, signal, killSignal: "SIGKILL", windowsHide: true, shell: false, stdio: ["pipe", "pipe", "ignore"],
-      env: interceptAccountTraffic ? { ...env, HTTP_PROXY: origin, HTTPS_PROXY: origin, ALL_PROXY: origin, NO_PROXY: "127.0.0.1" } : env,
+      env: { ...env, HTTP_PROXY: origin, HTTPS_PROXY: origin, ALL_PROXY: origin, NO_PROXY: "127.0.0.1" },
     });
     const result = await inspect(child, profile, signal);
     return networkBlocked ? failure(true) : result;

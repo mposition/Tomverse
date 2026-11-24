@@ -92,7 +92,7 @@ declare const DESKTOP_PACKAGED_TASK_QA: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
 declare const DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: boolean;
-declare const DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED: boolean;
+declare const DESKTOP_CLI_PROTOCOL_CHECK_ALLOWED: boolean;
 const assetTypes: Record<string, string> = { ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const fixtureSchema = z.object({
   root: z.string().min(1), profile: z.string().min(1),
@@ -212,7 +212,7 @@ const state: Snapshot = {
   cliPaths: {},
   supportedCliPaths: cliProviders.filter(supportsCliPath),
   cliAuthFixture: !app.isPackaged && DESKTOP_CLI_AUTH_FIXTURE_ALLOWED,
-  cliProtocolFixture: !app.isPackaged && DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED,
+  cliProtocolCheckAvailable: DESKTOP_CLI_PROTOCOL_CHECK_ALLOWED,
   codexFixtureModel: codexRunFixture?.model,
   nativeFixtureEdits: cliRunFixture?.allowFileEdits,
   cliFixtureHistory: cliRunFixture?.allowSavedHistory,
@@ -462,7 +462,7 @@ function removeCliPath(provider: CliProvider) {
 
 async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "protocol", blocked: (status: "unavailable" | "cancelled") => T,
     run: (executable: string, signal: AbortSignal, executableVersion: string) => Promise<T>): Promise<T> {
-  if (app.isPackaged || configuringCli || closing) return blocked("unavailable");
+  if (configuringCli || closing) return blocked("unavailable");
   const saved = state.cliPaths[provider];
   if (!saved || saved.status !== "pathVerified") return blocked("unavailable");
   const controller = new AbortController();
@@ -485,7 +485,7 @@ async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "pro
 }
 
 async function checkCliAccount(provider: CliProvider) {
-  if (!supportsIsolatedCliAccount(provider)) return unknownCliAccount;
+  if (app.isPackaged || !supportsIsolatedCliAccount(provider)) return unknownCliAccount;
   return checkVerifiedCli(provider, "account", () => unknownCliAccount, (file, signal, version) => {
     const versions = { client: app.getVersion(), executable: version };
     if (provider === "openai") return probeIsolatedCodexAccount(file, versions, signal);
@@ -496,16 +496,8 @@ async function checkCliAccount(provider: CliProvider) {
 
 async function checkCliProtocol(provider: CliProvider): Promise<CliProtocolCheck> {
   if (!isCliProtocolProvider(provider)) return { status: "unavailable" };
-  return checkVerifiedCli(provider, "protocol", (status): CliProtocolCheck => ({ status }), async (executable, signal, executableVersion) => {
-    const result = await probeIsolatedCliProtocol(provider, executable, { client: app.getVersion(), executable: executableVersion }, signal);
-    if (!closing && !signal.aborted) {
-      if (result.status === "verified" && result.models?.length) {
-        state.codeFallbackCliModels[provider] = { version: executableVersion, models: result.models };
-      } else delete state.codeFallbackCliModels[provider];
-      broadcast();
-    }
-    return result;
-  });
+  return checkVerifiedCli(provider, "protocol", (status): CliProtocolCheck => ({ status }), (executable, signal, executableVersion) =>
+    probeIsolatedCliProtocol(provider, executable, { client: app.getVersion(), executable: executableVersion }, signal));
 }
 
 const cliAuthGuides = {
@@ -2225,7 +2217,7 @@ function registerIpc() {
   main("desktop:remove-cli-path", (value) => removeCliPath(cliProvider.parse(value)));
   const readCliAccount = DESKTOP_CLI_AUTH_FIXTURE_ALLOWED ? checkCliAccount : () => unknownCliAccount;
   main("desktop:check-cli-account", (value) => readCliAccount(cliProvider.parse(value)));
-  const readCliProtocol = DESKTOP_CLI_PROTOCOL_FIXTURE_ALLOWED ? checkCliProtocol : () => ({ status: "unavailable" });
+  const readCliProtocol = DESKTOP_CLI_PROTOCOL_CHECK_ALLOWED ? checkCliProtocol : () => ({ status: "unavailable" });
   main("desktop:check-cli-protocol", (value) => readCliProtocol(cliProvider.parse(value)));
   main("desktop:cancel-cli-protocol", () => { if (cliInspection?.kind === "protocol") cliInspection.controller.abort(); });
   main("desktop:open-cli-auth-guide", (value) => shell.openExternal(cliAuthGuides[cliProvider.parse(value)]));

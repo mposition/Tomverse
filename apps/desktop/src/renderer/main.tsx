@@ -789,7 +789,7 @@ function Desktop() {
           : settingsView && snapshot
           ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} supportedPaths={snapshot.supportedCliPaths}
             provider={settingsView === "list" ? undefined : settingsView}
-            goTo={setSettingsView} authFixture={snapshot.cliAuthFixture} protocolFixture={snapshot.cliProtocolFixture} />
+            goTo={setSettingsView} authFixture={snapshot.cliAuthFixture} protocolCheckAvailable={snapshot.cliProtocolCheckAvailable} />
           : <section className="settings">
           <CodeExecutionSettings key={snapshot?.codeFallback?.scope ?? "disconnected"} snapshot={snapshot} language={language}
             actionFailed={notice === "actionFailed"} act={act} />

@@ -8,14 +8,14 @@ import { cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, isCliPr
 
 type Copy = (typeof desktopProviderCliCopy)[Language];
 
-export function ProviderCliSettings({ language, paths, supportedPaths, provider, goTo, authFixture, protocolFixture }: {
+export function ProviderCliSettings({ language, paths, supportedPaths, provider, goTo, authFixture, protocolCheckAvailable }: {
   language: Language;
   paths: CliPaths;
   supportedPaths: readonly CliProvider[];
   provider?: CliProvider;
   goTo: (next: "list" | CliProvider) => void;
   authFixture: boolean;
-  protocolFixture: boolean;
+  protocolCheckAvailable: boolean;
 }) {
   const copy = desktopProviderCliCopy[language];
   const list = useRef<HTMLUListElement>(null);
@@ -27,7 +27,7 @@ export function ProviderCliSettings({ language, paths, supportedPaths, provider,
   }, [provider]);
   if (provider) return <CliConnection key={provider} provider={provider} saved={paths[provider]} supported={supportedPaths.includes(provider)} copy={copy}
     accountCopy={desktopCliAccountCopy[language]} protocolCopy={desktopCliProtocolCopy[language]}
-    authFixture={authFixture} protocolFixture={protocolFixture} onBack={() => {
+    authFixture={authFixture} protocolCheckAvailable={protocolCheckAvailable} onBack={() => {
       returnTo.current = provider;
       goTo("list");
     }} />;
@@ -51,7 +51,7 @@ export function ProviderCliSettings({ language, paths, supportedPaths, provider,
   </section>;
 }
 
-function CliConnection({ provider, saved, supported, copy, accountCopy, protocolCopy, authFixture, protocolFixture, onBack }: {
+function CliConnection({ provider, saved, supported, copy, accountCopy, protocolCopy, authFixture, protocolCheckAvailable, onBack }: {
   provider: CliProvider;
   saved?: SavedCliPath;
   supported: boolean;
@@ -59,7 +59,7 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
   accountCopy: (typeof desktopCliAccountCopy)[Language];
   protocolCopy: (typeof desktopCliProtocolCopy)[Language];
   authFixture: boolean;
-  protocolFixture: boolean;
+  protocolCheckAvailable: boolean;
   onBack: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -79,7 +79,7 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
   }, [busy]);
   const result = feedback ?? (saved?.path === path ? saved : undefined);
   const fixtureAvailable = supported && authFixture && supportsIsolatedCliAccount(provider);
-  const protocolAvailable = supported && protocolFixture && isCliProtocolProvider(provider);
+  const protocolAvailable = supported && protocolCheckAvailable && isCliProtocolProvider(provider);
   const verifiedPath = supported && saved?.status === "pathVerified" && saved.path === path;
   const archive = cliUsesReleaseArchive(provider);
   const installation = cliUsesInstallationFolder(provider);

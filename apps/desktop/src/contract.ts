@@ -219,7 +219,7 @@ export type Snapshot = {
   cliPaths: CliPaths;
   supportedCliPaths: CliProvider[];
   cliAuthFixture: boolean;
-  cliProtocolFixture: boolean;
+  cliProtocolCheckAvailable: boolean;
   codexFixtureModel?: string;
   nativeFixtureEdits?: true;
   cliFixtureHistory?: true;
