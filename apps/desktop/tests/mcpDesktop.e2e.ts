@@ -465,7 +465,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.deepEqual(stopped.references, references);
     await app.close();
     app = await launchNativeFixture(descriptor);
-    const restored = await app.firstWindow();
+    let restored = await app.firstWindow();
     const current = () => restored.evaluate(() => window.desktop.state().then(({ task }) => task));
     await restored.getByRole("button", { name: "Open local folder" }).click();
     await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: titles.allow, exact: true }).click();
@@ -491,6 +491,26 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.deepEqual(resumed?.references, references);
     assert.equal(gateway.completions.length, 0);
     if (antigravity) {
+      const reported = { source: "antigravity_turn", inputTokens: 42, outputTokens: 8 };
+      assert.equal(resumed?.nativeRuns?.find(({ session }) => session.turnId === stopped.nativeSession?.turnId)?.usage, undefined);
+      assert.deepEqual(resumed?.nativeRuns?.at(-1)?.usage, reported);
+      assert.equal(resumed?.nativeRuns?.at(-1)?.session.turnId, resumed?.nativeSession?.turnId);
+      assert.equal(resumed?.apiUsage, undefined);
+      assert.deepEqual(resumed?.transmission, []);
+      await app.close();
+      app = await launchNativeFixture(descriptor);
+      restored = await app.firstWindow();
+      await restored.getByRole("button", { name: "Open local folder" }).click();
+      await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: titles.allow, exact: true }).click();
+      const usage = restored.getByText("Provider usage · Antigravity", { exact: true });
+      await usage.click();
+      const panel = usage.locator("..");
+      await expect(panel).toContainText("Reported turn usage · 42 input · 8 output tokens");
+      await expect(panel).toContainText("Token usage unconfirmed");
+      await expect(panel).toContainText("Billing source unconfirmed");
+      const persistedUsage = (runs: NonNullable<typeof resumed>["nativeRuns"]) => runs?.map(({ session, usage }) => ({ session, usage }));
+      assert.deepEqual(persistedUsage((await current())?.nativeRuns), persistedUsage(resumed?.nativeRuns));
+
       const restoredMode = restored.getByLabel("Code mode");
       const restoredComposer = restored.getByRole("textbox", { name: "Code request" });
       const restoredSend = restored.getByRole("button", { name: "Send Code request", exact: true });

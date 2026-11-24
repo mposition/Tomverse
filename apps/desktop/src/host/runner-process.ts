@@ -8,7 +8,8 @@ import {
 } from "../../../tomverse-cli/src/runtime.js";
 import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
-import { asProposedCodePlan, sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary, type Decision, type Task } from "../contract";
+import { asProposedCodePlan, sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary,
+  type CodeNativeUsage, type Decision, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution } from "../code-execution";
 import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanPlanAnalysis, cleanText, hasCredential, journalChanges,
   journalChecks, journalCommand, journalApiUsage, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
@@ -410,7 +411,7 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
         approve: (view, signal) => approveNativePatch(view, signal, control, task),
       });
     }
-    const publish = (observation: Omit<ClaudeTurnObservation, "status">) => {
+    const publish = (observation: Omit<ClaudeTurnObservation, "status" | "usage"> & { usage?: CodeNativeUsage }) => {
       task.status = control.cancelled ? "stopping" : control.approval ? "approval" : "running";
       task.nativeSession = observation.session;
       recordNativeRun(task, observation.usage);
@@ -455,8 +456,8 @@ async function executeStructuredFixture(command: Extract<WorkerCommand, { type: 
         beforeFollowUp: () => {
           if (patches) verifiedContinuationEdits(patches.journal);
         },
-      }, ({ status, session, plan, answer, messages, pendingFollowUp }) => publish({
-        session, plan,
+      }, ({ status, session, plan, answer, messages, pendingFollowUp, usage }) => publish({
+        session, plan, usage,
         messages, pendingFollowUp, streamingAnswer: status ? undefined : answer,
       }), (queue) => {
         control.queueFollowUp = (text) => {

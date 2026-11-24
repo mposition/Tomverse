@@ -126,6 +126,7 @@ export const codeNativeUsage = z.discriminatedUnion("source", [
   z.object({ source: z.literal("codex_thread"), totalTokens: tokenCount }),
   z.object({ source: z.literal("claude_turn"), inputTokens: tokenCount, outputTokens: tokenCount,
     cacheReadTokens: tokenCount.optional(), cacheWriteTokens: tokenCount.optional() }),
+  z.object({ source: z.literal("antigravity_turn"), inputTokens: tokenCount, outputTokens: tokenCount }),
 ]);
 export type CodeNativeUsage = z.infer<typeof codeNativeUsage>;
 export const codeNativeRunEvidence = z.object({

@@ -73,7 +73,9 @@ export function NativeUsagePanel({ runs, taskId, segmentId, language }: {
           {formatEvidence(copy.turnTokens, language, { input: usage.inputTokens, output: usage.outputTokens })}
           {usage.cacheReadTokens !== undefined && ` · ${formatEvidence(copy.cacheRead, language, { tokens: usage.cacheReadTokens })}`}
           {usage.cacheWriteTokens !== undefined && ` · ${formatEvidence(copy.cacheWrite, language, { tokens: usage.cacheWriteTokens })}`}
-        </> : copy.usageUnknown}</p>
+        </> : usage?.source === "antigravity_turn" ? formatEvidence(copy.turnTokens, language, {
+          input: usage.inputTokens, output: usage.outputTokens,
+        }) : copy.usageUnknown}</p>
       {quota && <p>{quotaCopy[quota.reason]}</p>}
     </li>)}</ul>
   </details>;

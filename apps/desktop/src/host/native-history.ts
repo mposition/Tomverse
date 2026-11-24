@@ -44,11 +44,13 @@ const checkpoint = z.object({
     current: z.enum(["applied", "writing", "failed", "undone", "not_attempted"]) })).max(1200).optional(),
 }).refine(({ provider, mode, nativeSession, nativeRuns, plan, status, quota, continuation, apiSource, changes }) => {
   const session = nativeSession ?? nativeRuns?.at(-1)?.session;
-  const hasNativeUsage = provider === "openai" || provider === "anthropic";
+  const modelSource = provider === "openai" ? "codex_reroute" : provider === "anthropic" ? "claude_assistant" : undefined;
+  const usageSource = provider === "openai" ? "codex_thread" : provider === "anthropic" ? "claude_turn"
+    : provider === "google" ? "antigravity_turn" : undefined;
   const threadId = provider === "moonshot" ? kimiNativeSessionId : provider === "openai" ? nativeId : provider === "mistral" ? z.guid() : provider === "zhipu" ? zCodeNativeSessionId : provider === "minimax" ? miniMaxNativeSessionId : z.uuid();
   const matches = (item: z.infer<typeof assignment>) =>
     item.threadId === session?.threadId && item.model === session.model && (item.provider ?? "openai") === provider &&
-    (!item.reportedModel || (hasNativeUsage && item.reportedModel.source === (provider === "openai" ? "codex_reroute" : "claude_assistant")));
+    (!item.reportedModel || item.reportedModel.source === modelSource);
   if (nativeSession && (!matches(nativeSession) || !threadId.safeParse(nativeSession.threadId).success)) return false;
   if ((status === "blocked") !== !!quota || (quota && (quotaProviders[quota.source] !== provider ||
       quota.threadId !== nativeSession?.threadId ||
@@ -59,7 +61,7 @@ const checkpoint = z.object({
       (nativeSession && nativeSession.model !== apiSource.model))) return false;
   if (nativeRuns && (new Set(nativeRuns.map(({ session }) => session.turnId)).size !== nativeRuns.length ||
       !nativeRuns.every(({ session, usage, quota }) => matches(session) &&
-        (!usage || (hasNativeUsage && usage.source === (provider === "openai" ? "codex_thread" : "claude_turn"))) &&
+        (!usage || usage.source === usageSource) &&
         (!quota || quotaProviders[quota.source] === provider &&
           quota.threadId === session.threadId && quota.turnId === session.turnId)))) return false;
   if (mode !== "agent" && changes?.length) return false;

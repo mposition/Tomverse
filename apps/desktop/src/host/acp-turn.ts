@@ -8,7 +8,8 @@ import type { TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { patchSchema, readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
+import { kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeNativeUsage,
+  type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
 import { initializeAcp, readCliFrames, type Frame } from "./cli-protocol";
 import { antigravityModel, antigravityOptions, antigravityPatchFunction, antigravityPayload, antigravityPermission,
   antigravityReadFunction, antigravitySession, antigravityTaskListFunction, antigravityToolFrame } from "./antigravity-fixture";
@@ -81,6 +82,10 @@ const kimiPath = z.object({ path: z.string().max(4096) });
 const readInput = z.object({ path: z.string().min(1).max(4096), line: z.int().min(1).max(10_000_000).nullish(),
   limit: z.int().min(1).max(10_000).nullish() });
 const stop = z.object({ stopReason: z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]) });
+const antigravityResult = z.object({ usage: z.object({
+  inputTokens: z.int().positive(),
+  outputTokens: z.int().nonnegative().optional().catch(undefined),
+}) });
 const promptError = z.object({ code: z.int().negative(), message: z.string().min(1), data: z.unknown().optional() });
 const qwenQuotaError = z.object({ code: z.literal(-32603), data: z.object({ subscriptionQuota: z.object({
   type: z.literal("subscription_quota"),
@@ -101,7 +106,7 @@ type Call = { tool: "read_file" | "apply_patch"; evidence: Evidence; path?: stri
   proposed?: z.infer<typeof kimiWriteInput>; confirmed?: boolean; analysis?: ActiveAnalysis;
   mcp?: { input: unknown; digest: string; result?: boolean } };
 type AcpTurnProgress = { session: CodeNativeAssignment; plan?: CodeTaskPlan; answer?: string;
-  messages: Array<{ role: "user" | "assistant"; text: string }>; pendingFollowUp?: string };
+  messages: Array<{ role: "user" | "assistant"; text: string }>; pendingFollowUp?: string; usage?: CodeNativeUsage };
 export type AcpTurn = AcpTurnProgress & (
   { status?: "stopped" | "completed" | "failed" | "unknown"; quota?: never } |
   { status: "blocked"; quota: Extract<CodeQuotaEvidence, { source: "grok_build" | "qwen_code" | "zcode" }> }
@@ -754,9 +759,10 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           const { sessionId, modelId } = grokResult.parse(frame.result)._meta;
           if (sessionId !== threadId || modelId !== input.model) throw new Error("Grok Build returned a different session or execution model.");
         }
-        if (antigravity && stopReason === "end_turn") {
-          z.object({ usage: z.object({ inputTokens: z.int().positive() }) }).parse(frame.result);
-        }
+        const tokens = antigravity && stopReason === "end_turn" ? antigravityResult.parse(frame.result).usage : undefined;
+        const usage = tokens?.outputTokens === undefined ? undefined : {
+          source: "antigravity_turn" as const, inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens,
+        };
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
@@ -771,6 +777,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         answer = "";
         if (followUp && !signal.aborted && !unconfirmedTurn &&
             (stopReason === "end_turn" || stopReason === "cancelled" && cancelRequested)) {
+          if (usage) publish({ ...snapshot(), usage });
           input.beforeFollowUp?.();
           const instruction = followUp;
           for (const id of calls.keys()) previousCallIds.add(id);
@@ -815,7 +822,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           } };
         if (unconfirmedTurn) return { ...snapshot(), status: "unknown" as const };
         const stopped = stopReason === "cancelled" && signal.aborted;
-        return { ...snapshot(stopped), status: stopped ? "stopped" as const :
+        return { ...snapshot(stopped), ...(usage && { usage }), status: stopped ? "stopped" as const :
           stopReason === "end_turn" && !signal.aborted ? "completed" as const : "failed" as const };
       }
       if (typeof frame.method !== "string") throw new Error("Unexpected ACP response.");
