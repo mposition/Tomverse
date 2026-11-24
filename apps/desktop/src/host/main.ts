@@ -36,9 +36,11 @@ import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput, qwenFixtureInput, zCodeFixtureInput } from "./cli-fixture-input";
 import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
   restoredNativeTask, saveApiCliHistory, saveNativeHistory, stagedNativeDirectory } from "./native-history";
-import { codeHistoryScope, matchesHistory } from "./history-scope";
+import { codeHistoryScope, matchesHistory, type HistoryScope } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, bindProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
+import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
+  type GitProject, type ManagedWorktree } from "./git-worktree";
 import { configureUpdates } from "./updates";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
 import {
@@ -186,9 +188,12 @@ let configuringCli = false;
 let cliInspection: { provider: CliProvider; kind: "account" | "protocol"; controller: AbortController } | undefined;
 const cliPathWatches = new Map<CliProvider, () => void>();
 let projectRoot: ProjectRoot | null = null;
+let codeGitProject: GitProject | "unavailable" | null = null;
+let codeWorktreeDraft: { home: string; id: string } | undefined;
 const codeReferences = new Map<string, CodeReference>();
 let historyCursor: string | null = null;
 const historyStorage = new Map<string, string>();
+const historyWorktreePaths = new Map<string, string>();
 let pendingNativeHistory: {
   home: string; mode: "ask" | "plan" | "agent"; previousTurn?: string; checkpointedTurn?: string; checkpointedPlan?: string;
   approval?: NonNullable<Snapshot["codeFallback"]>; apiSource?: CodeCliContinuation;
@@ -322,6 +327,29 @@ function currentHistoryScope() {
   return codeHistoryScope(app.getPath("userData"), owner, projectRoot, connection);
 }
 
+function managedWorktreeHome(scope: HistoryScope) {
+  const base = DESKTOP_FIXTURE_ALLOWED && fixture ? dirname(app.getPath("userData")) : app.getPath("appData");
+  return join(base, "Tomverse Worktrees", basename(scope.home).slice(0, 24));
+}
+
+function managedScope(scope: HistoryScope, project: ProjectRoot): HistoryScope {
+  return { ...scope, root: project.path };
+}
+
+function refreshWorktreeDraft() {
+  const scope = currentHistoryScope();
+  if (!scope || !codeGitProject || codeGitProject === "unavailable") {
+    codeWorktreeDraft = undefined;
+    state.codeGitWorkspace = codeGitProject === "unavailable" ? { kind: "unavailable" } : undefined;
+    return;
+  }
+  const home = managedWorktreeHome(scope);
+  if (codeWorktreeDraft?.home !== home) codeWorktreeDraft = { home, id: randomUUID() };
+  const { id } = codeWorktreeDraft;
+  state.codeGitWorkspace = { kind: "git", id, path: worktreePath(home, id, codeGitProject.subdirectory),
+    branch: worktreeBranch(id), bases: codeGitProject.bases };
+}
+
 function projectPermissionPath() {
   const scope = currentHistoryScope();
   return DESKTOP_FIXTURE_ALLOWED && fixture && codeConnection() === fixture && scope
@@ -347,11 +375,18 @@ function refreshHistory(more = false) {
   const scope = currentHistoryScope();
   const key = codeConnection()?.key;
   historyStorage.clear();
+  historyWorktreePaths.clear();
   const rows: Snapshot["history"] = [];
   if (scope) for (const storage of [scope.home, scope.legacyHome]) {
-    for (const { id, firstTask, status, readable } of listSessions(storage, (saved) => matchesHistory(saved, scope, storage))) {
+    for (const { id, root, firstTask, status, readable } of listSessions(storage, (saved) => {
+      if (matchesHistory(saved, scope, storage)) return true;
+      if (storage !== scope.home || !saved.workspace?.root || !sessionId.safeParse(saved.id).success) return false;
+      const worktree = readManagedWorktree(managedWorktreeHome(scope), saved.workspace.root);
+      return !!worktree && matchesHistory(saved, managedScope(scope, worktree.project), storage);
+    })) {
       if (!sessionId.safeParse(id).success || historyStorage.has(id) || (!readable && storage !== scope.home)) continue;
       historyStorage.set(id, storage);
+      if (readable && root !== scope.root) historyWorktreePaths.set(id, root);
       const cli = DESKTOP_FIXTURE_ALLOWED && readable && status === "error" && storage === scope.home && codexRunFixture?.allowSavedHistory
         ? readNativeCheckpoint(apiCliDirectory(storage, id), id, scope.root, "openai") : null;
       rows.push(readable ? { id, title: cleanText(firstTask, key),
@@ -373,6 +408,7 @@ function refreshHistory(more = false) {
 }
 
 function broadcast() {
+  refreshWorktreeDraft();
   if (codePluginScope && !currentCodePlugin(codePluginScope)) revokeCodePlugin();
   const scope = currentCodeBrowserScope();
   if (codeBrowser && codeBrowser.scope !== scope) closeCodeBrowser();
@@ -907,6 +943,7 @@ function onWorkerMessage(event: WorkerEvent) {
   } else if (event.runId === runId) {
     const discarded = event.runId === discardedRunId;
     if (discarded && event.type !== "finished") return;
+    if ("task" in event && state.task?.worktree?.path === event.task.root) event.task.worktree = state.task.worktree;
     if (event.type === "approval") {
       if (state.task?.status === "stopping") return;
       showApproval(event.request);
@@ -1194,13 +1231,17 @@ async function chooseRoot() {
     if (!folder || (!folder.startsWith("..") && !isAbsolute(folder))) throw new Error("Choose a project outside the app data directory.");
     const reverse = relative(protectedRoot, root);
     if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
+    const git = await readGitProject(project);
     if (browserSession?.accountId !== owner) return false;
+    assertProjectRoot(project);
     const projectChanged = state.root !== root || projectRoot?.identity !== project.identity;
     if (projectChanged) {
       codeReferences.clear();
       workspaceHandoff = null;
     }
     projectRoot = project;
+    codeGitProject = git;
+    codeWorktreeDraft = undefined;
     state.root = root;
     state.project = basename(root);
     discardTransientTask(state.task);
@@ -1270,7 +1311,11 @@ function historyRecord(id: string | null | undefined) {
   const scope = currentHistoryScope();
   const storage = id && historyStorage.get(id);
   if (!id || !scope || !projectRoot || (storage !== scope.home && storage !== scope.legacyHome)) return null;
-  return { storage, scope, project: projectRoot, sessionId: id };
+  const path = historyWorktreePaths.get(id);
+  const worktree = path ? readManagedWorktree(managedWorktreeHome(scope), path) : null;
+  if (path && !worktree) return null;
+  return { storage, scope: worktree ? managedScope(scope, worktree.project) : scope,
+    project: worktree?.project ?? projectRoot, sessionId: id, worktree: worktree?.info };
 }
 
 function nativeHistoryRecord(id: string) {
@@ -1298,8 +1343,10 @@ function selectedRecord() {
   const task = state.task;
   if (task?.savedLocally !== false) return historyRecord(task?.id);
   const scope = currentHistoryScope();
-  if (!task.id || !scope || !projectRoot || task.root !== projectRoot.path) return null;
-  return { storage: null, scope, project: projectRoot, sessionId: task.id };
+  if (!task.id || !scope || !projectRoot) return null;
+  if (task.root === projectRoot.path) return { storage: null, scope, project: projectRoot, sessionId: task.id };
+  const worktree = readManagedWorktree(managedWorktreeHome(scope), task.root);
+  return worktree && { storage: null, scope: managedScope(scope, worktree.project), project: worktree.project, sessionId: task.id };
 }
 
 function discardTransientTask(task: Task | null) {
@@ -1344,19 +1391,21 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
   const { transmission, apiUsage } = journalApiUsage(saved, key);
   const actual = transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
   const status = journalStatus(saved);
+  const available = !record.worktree?.unavailable;
   const task: Task = {
     id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task", key),
-    status, entries, plan: journalPlan(saved, key), model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: status === "unknown", savedLocally: true,
+    worktree: record.worktree,
+    status, entries, plan: journalPlan(saved, key), model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: available && status === "unknown", savedLocally: true,
     execution: tomverseApiExecution,
     effort: saved.tasks.at(-1)?.effort ?? "default", actual, changes: journalChanges(saved), checks: journalChecks(saved),
     quota: journalQuota(saved),
     transmission, apiUsage, readOnly: saved.readOnly, references: journalReferences(saved, key),
-    canResume: record.storage === record.scope.home && canResumeJournal(saved),
-    canResumeAfterQuota: record.storage === record.scope.home && canResumeQuotaJournal(saved),
-    canAnswerClarification: record.storage === record.scope.home && canAnswerClarification(saved),
+    canResume: available && record.storage === record.scope.home && canResumeJournal(saved),
+    canResumeAfterQuota: available && record.storage === record.scope.home && canResumeQuotaJournal(saved),
+    canAnswerClarification: available && record.storage === record.scope.home && canAnswerClarification(saved),
     pendingFollowUp: journalPendingFollowUp(saved, key),
   };
-  if (apiOnly) return task;
+  if (apiOnly || record.worktree) return task;
   if (DESKTOP_FIXTURE_ALLOWED && saved.codeContinuation) {
     const source = continuationSource(id, record.scope)?.saved;
     if (source && matchesNativeContinuation(source, saved)) {
@@ -1529,10 +1578,11 @@ function readSelectedRecord<T>(request: InspectionRequest, read: (event: Inspect
   const record = selectedRecord();
   const connection = codeConnection();
   if (!record || !connection) return Promise.resolve(null);
-  const { project, sessionId: taskId, scope } = record;
+  const sourceProject = projectRoot;
+  const { sessionId: taskId, scope } = record;
   const requestId = randomUUID();
   const command = request.type === "check-recovery" ? { ...request, requestId, ...record, connection } : { ...request, requestId, ...record };
-  return requestInspection(command, (event) => projectRoot === project && state.task?.id === taskId && codeConnection() === connection &&
+  return requestInspection(command, (event) => projectRoot === sourceProject && state.task?.id === taskId && codeConnection() === connection &&
     currentHistoryScope()?.home === scope.home ? read(event) : null);
 }
 
@@ -1615,7 +1665,8 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
   const change = task?.changes.find((entry) => entry.id === changeId);
   if (!record || !owner || !runtime || !change || change.current !== "applied" || changeId.startsWith("codex:") ||
       state.busy || pendingMutation || recoveryCheckPending() || confirmingMutation || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
-  const { project, sessionId: taskId, scope } = record;
+  const sourceProject = projectRoot;
+  const { sessionId: taskId, scope } = record;
   confirmingMutation = true;
   try {
     const copy = nativeCopy();
@@ -1627,10 +1678,10 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
         state.busy || pendingMutation || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
-        state.task?.id !== taskId || projectRoot !== project || currentHistoryScope()?.home !== scope.home) return "unavailable";
+        state.task?.id !== taskId || projectRoot !== sourceProject || currentHistoryScope()?.home !== scope.home) return "unavailable";
     return await runRecordedMutation(runtime, { type: "undo-change", requestId: randomUUID(), ...record, recordId: changeId }, (event) => {
       if (event?.type !== "change-undone") return "unconfirmed";
-      if (!session.aborted && projectRoot === project && state.task?.id === taskId && currentHistoryScope()?.home === scope.home && event.changes) {
+      if (!session.aborted && projectRoot === sourceProject && state.task?.id === taskId && currentHistoryScope()?.home === scope.home && event.changes) {
         state.task.changes = state.task.cliContinuation?.stage === "started"
           ? [...event.changes, ...state.task.changes.filter(({ id }) => id.startsWith("codex:"))] : event.changes;
         broadcast();
@@ -1652,6 +1703,7 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
   if (!record || !owner || !runtime || task?.id !== taskId || task.savedLocally === false ||
       state.busy || pendingMutation || recoveryCheckPending() || confirmingMutation || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
   const { project, scope, storage } = record;
+  const sourceProject = projectRoot;
   confirmingMutation = true;
   try {
     const source = DESKTOP_FIXTURE_ALLOWED && !native ? continuationSource(taskId, scope) : null;
@@ -1667,7 +1719,7 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
         state.busy || pendingMutation || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
-        state.task !== task || projectRoot !== project || currentHistoryScope()?.home !== scope.home) return "unavailable";
+        state.task !== task || projectRoot !== sourceProject || currentHistoryScope()?.home !== scope.home) return "unavailable";
     if (DESKTOP_FIXTURE_ALLOWED && native) {
       if (currentNativeHistoryHome() !== storage || !nativeHistoryRecord(taskId)) return "unavailable";
       let verified = false;
@@ -1700,7 +1752,7 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
       ...(source && sourceIdentity ? { nativeSource: { home: source.home, provider: source.provider, directory: source.directory, identity: sourceIdentity } } : {}),
     }, (event) => {
       const result = event?.type === "history-deleted" ? event.result : "unconfirmed";
-      if (!session.aborted && projectRoot === project && currentHistoryScope()?.home === scope.home) {
+      if (!session.aborted && projectRoot === sourceProject && currentHistoryScope()?.home === scope.home) {
         if (result === "deleted" && state.task === task) state.task = null;
         if (result === "deleted" || result === "unconfirmed") { refreshHistory(); broadcast(); }
       }
@@ -1775,10 +1827,13 @@ function clearAccountWorkspace() {
   state.task = null;
   state.history = [];
   historyStorage.clear();
+  historyWorktreePaths.clear();
   state.moreHistory = false;
   historyCursor = null;
   state.root = null;
   projectRoot = null;
+  codeGitProject = null;
+  codeWorktreeDraft = undefined;
   state.project = null;
   state.capabilities = null;
   linkAttempt?.abort();
@@ -2634,21 +2689,31 @@ function registerIpc() {
   main("desktop:remove-handoff", (value) => removeWorkspaceHandoff(z.uuid().parse(value)));
   main("desktop:choose-code-references", (value) => chooseCodeReferences(codeReferenceKind.parse(value)));
   main("desktop:remove-code-reference", (value) => { codeReferences.delete(z.uuid().parse(value)); });
-  main("desktop:new-task", () => {
-    if (state.busy || pendingMutation) return;
+  main("desktop:new-task", async () => {
+    if (state.busy || pendingMutation || choosing) return;
     discardTransientTask(state.task);
     state.task = null;
+    codeWorktreeDraft = undefined;
+    const project = projectRoot;
+    if (project) {
+      choosing = true;
+      try {
+        const git = await readGitProject(project);
+        if (projectRoot === project) codeGitProject = git;
+      } finally { choosing = false; }
+    }
     broadcast();
   });
-  main("desktop:start", (value) => {
-    const { handoffId, executionMode, ...draft } = startInput.parse(value);
+  main("desktop:start", async (value) => {
+    const { handoffId, executionMode, workspace, ...draft } = startInput.parse(value);
     if (recoveryCheckPending()) throw new Error("Wait for the recovery check to finish.");
     const connection = codeConnection();
-    const project = projectRoot;
+    const sourceProject = projectRoot;
     const scope = currentHistoryScope();
     const preference = state.codeExecutionPreference;
-    if (!worker || !project || state.busy || pendingMutation || signingOut || linkAttempt || suspended || closing ||
-        state.update.stage === "installing" || choosing) {
+    const installingUpdate = () => state.update.stage === "installing";
+    if (!worker || !sourceProject || state.busy || pendingMutation || signingOut || linkAttempt || suspended || closing ||
+        installingUpdate() || choosing) {
       throw new Error("Choose an available project and Code connection first.");
     }
     const references = (draft.referenceIds ?? []).map((referenceId) => {
@@ -2664,6 +2729,7 @@ function registerIpc() {
       throw new Error("Code plugins require a connected account and an Ask task without local history.");
     }
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
+      if (workspace?.kind === "worktree") throw new Error("This Code execution route requires an existing folder.");
       const home = draft.saveHistory === true ? currentNativeHistoryHome(scope) : null;
       if (draft.mode === "agent" && !cliRunFixture.allowFileEdits) {
         throw new Error("The CLI fixture requires a read-only request.");
@@ -2675,8 +2741,8 @@ function registerIpc() {
       }
       const prompt = withHandoffExcerpt("code", draft.prompt, handoffId);
       if (connection && hasCredential(prompt, connection.key)) throw new Error("The Code request contains a Tomverse credential.");
-      assertProjectRoot(project);
-      startNativeTask(cliRunFixture, project, draft.mode, prompt, home, undefined, references.length ? references : undefined);
+      assertProjectRoot(sourceProject);
+      startNativeTask(cliRunFixture, sourceProject, draft.mode, prompt, home, undefined, references.length ? references : undefined);
       if (handoffId) removeWorkspaceHandoff(handoffId);
       return;
     }
@@ -2687,8 +2753,39 @@ function registerIpc() {
     const route = codeRouteFor(preference, model);
     if (route.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
     if (executionMode && executionMode !== route.executionMode) throw new Error("The Code execution route changed. Check the selected route and try again.");
-    assertProjectRoot(project);
     const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
+    if (workspace?.kind === "worktree" && draft.mode !== "agent") throw new Error("Select Agent to start a worktree.");
+    assertProjectRoot(sourceProject);
+    let worktree: ManagedWorktree | undefined;
+    if (draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree")) {
+      if (hasCredential(input.prompt, connection.key)) throw new Error("The Code request contains a Tomverse credential.");
+      const git = codeGitProject;
+      const reservation = codeWorktreeDraft;
+      if (!git || git === "unavailable" || !reservation || (workspace && reservation.id !== workspace.id)) {
+        throw new Error("Check the starting branch or select the current folder.");
+      }
+      const session = chatSession.signal;
+      choosing = true;
+      try {
+        worktree = await createManagedWorktree(sourceProject, git, reservation.home, reservation.id, workspace?.base ?? git.bases[0]!);
+        if (projectRoot !== sourceProject || codeConnection() !== connection || !worker || session.aborted || signingOut ||
+            suspended || closing || installingUpdate() || state.codeExecutionPreference !== preference) {
+          throw new Error("The Code connection changed.");
+        }
+        const checkout = new Workspace(worktree.project.path, [app.getPath("userData"), codeProjectLocks()]);
+        for (const reference of references) {
+          if (checkout.reference(reference.path).kind !== reference.kind) throw new Error("A selected reference is unavailable in this branch.");
+        }
+      } catch {
+        codeWorktreeDraft = undefined;
+        if (projectRoot === sourceProject && !session.aborted && !closing) codeGitProject = await readGitProject(sourceProject);
+        broadcast();
+        throw new Error("The worktree could not start. Check your starting branch and project references.");
+      } finally { choosing = false; }
+    }
+    const project = worktree?.project ?? sourceProject;
+    const taskScope = worktree ? managedScope(scope, project) : scope;
+    assertProjectRoot(project);
     const id = randomUUID();
     runId = id;
     revokeCodePlugin();
@@ -2699,17 +2796,18 @@ function registerIpc() {
     state.busy = true;
     const prompt = cleanText(input.prompt, connection.key);
     discardTransientTask(state.task);
-    state.task = { id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
+    state.task = { id: null, root: project.path, worktree: worktree?.info, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
       execution: route, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
     const approval = state.codeFallback;
-    pendingCliContinuation = input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
+    pendingCliContinuation = !worktree && input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
       (input.mode !== "agent" || codexRunFixture.allowFileEdits) && input.saveHistory !== false &&
       approval?.settings.automaticFrom === "tomverse_api"
       ? { mode: input.mode, project, approval } : undefined;
-    send({ type: "start", runId: id, project, scope, protectedRoot: app.getPath("userData"), connection, input, references, preference,
+    send({ type: "start", runId: id, project, scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference,
       ...(DESKTOP_FIXTURE_ALLOWED && connection === fixture && fixture?.browserInspection ? { browserSnapshot: true } : {}) });
     if (handoffId) removeWorkspaceHandoff(handoffId);
     codeReferences.clear();
+    codeWorktreeDraft = undefined;
     broadcast();
   });
   main("desktop:permission-profile", (value) => {

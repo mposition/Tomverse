@@ -29,8 +29,26 @@ export const codeReferenceKind = z.enum(["file", "folder"]);
 export const codeReferencePath = z.string().min(1).max(2048);
 export const codePermissionProfile = z.enum(["manual", "accept_edits"]);
 export type CodePermissionProfile = z.infer<typeof codePermissionProfile>;
+export const codeWorktreeCommit = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export const codeWorktreeBase = z.object({ ref: z.string().min(1).max(512), commit: codeWorktreeCommit }).strict();
+export const codeWorktreeChoice = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("local") }).strict(),
+  z.object({ kind: z.literal("worktree"), id: z.uuid(), base: codeWorktreeBase }).strict(),
+]);
+export type CodeWorktreeChoice = z.infer<typeof codeWorktreeChoice>;
+export type CodeWorktreeBase = z.infer<typeof codeWorktreeBase>;
+export type CodeWorktree = {
+  path: string;
+  branch: string;
+  base: CodeWorktreeBase;
+  unavailable?: true;
+};
+export type CodeGitWorkspace = { kind: "unavailable" } | {
+  kind: "git"; id: string; path: string; branch: string; bases: CodeWorktreeBase[];
+};
 export const startInput = z.object({
   pluginConnectionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
+  workspace: codeWorktreeChoice.optional(),
   prompt: z.string().trim().max(MAX_CODE_PROMPT_CHARACTERS),
   mode: z.enum(["ask", "agent", "plan"]),
   model: z.string().min(1).max(240),
@@ -188,6 +206,7 @@ export type CodeApiUsage = { requestCount: number; settled: number; held: number
 export type Task = {
   id: string | null;
   root: string;
+  worktree?: CodeWorktree;
   title: string;
   status: RunStatus;
   entries: Entry[];
@@ -229,6 +248,7 @@ export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "resto
 export type CodeKeyState = ({ stage: "missing" | "checking" } | { stage: "connected"; prefix: string; storage: "device" | "session" }) & { detail?: DesktopDetail };
 
 export type Snapshot = {
+  codeGitWorkspace?: CodeGitWorkspace;
   codeBrowserAvailable?: boolean;
   codeBrowserInspection?: boolean;
   deviceFixtureAvailable?: boolean;

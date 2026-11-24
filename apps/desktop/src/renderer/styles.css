@@ -325,6 +325,12 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .model-menu summary { list-style: none; display: flex; align-items: center; gap: 7px; border-radius: 7px; padding: 6px; }
 .model-popover { position: absolute; z-index: 2; right: 0; bottom: calc(100% + 8px); min-width: 200px; display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .model-popover label { display: grid; gap: 5px; }
+.code-worktree summary span { max-width: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-worktree .model-popover { width: min(22rem, 65vw); white-space: normal; overflow-wrap: anywhere; }
+.code-worktree .model-popover select { width: 100%; }
+.code-worktree dl { margin: 0; }
+.code-worktree dd { margin: 2px 0 8px; color: var(--muted); }
+.header .code-worktree .model-popover { top: calc(100% + 8px); bottom: auto; }
 .code-attach-menu .model-popover { left: 0; right: auto; gap: 6px; padding: 6px; min-width: max-content; }
 .code-attach-menu .soft { justify-content: flex-start; }
 .attachment-draft svg, .saved-attachments svg { flex-shrink: 0; }

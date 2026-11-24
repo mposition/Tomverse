@@ -23,7 +23,7 @@ import { desktopSettingsCopy } from "../../../../locales/desktopSettings";
 import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
-  type Model, type StartInput, type Task } from "../contract";
+  type CodeWorktreeChoice, type Model, type StartInput, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
 import { DraftDictation } from "./DraftDictation";
 import { ChatDraftLocation, useChatDraftLocation } from "./ChatDraftLocation";
@@ -44,6 +44,7 @@ import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
 import { PermissionProfileSelect } from "./PermissionProfileSelect";
 import { CodePluginPicker } from "./CodePluginPicker";
+import { CodeWorkspaceDetails, CodeWorkspacePicker } from "./CodeWorkspacePicker";
 import { PluginWorkspace } from "./PluginWorkspace";
 import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
 import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
@@ -252,6 +253,7 @@ function Desktop() {
   const [prompt, setPrompt] = useState("");
   const [saveHistory, setSaveHistory] = useState(true);
   const [codePlugin, setCodePlugin] = useState<{ id: string; namespace: string }>();
+  const [workspaceSelection, setWorkspaceSelection] = useState<{ key: string; choice: CodeWorktreeChoice }>();
   const [saveNativeHistory, setSaveNativeHistory] = useState(false);
   const [codeReferences, setCodeReferences] = useState<CodeReference[]>([]);
   const [mode, setMode] = useState<StartInput["mode"]>("agent");
@@ -456,9 +458,15 @@ function Desktop() {
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" :
     pausedByQuota ? task.canResumeAfterQuota : waitingForAnswer && task.canAnswerClarification) &&
     !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
+  const codeGit = codeMode === "agent" && codeRoute.executionMode === "tomverse_api" ? snapshot?.codeGitWorkspace : undefined;
+  const workspaceKey = JSON.stringify([snapshot?.draftNamespace, codeGit?.kind === "git" ? codeGit.id : codeGit?.kind]);
+  const workspaceChoice: CodeWorktreeChoice | undefined = !codeGit ? undefined
+    : workspaceSelection?.key === workspaceKey ? workspaceSelection.choice
+    : codeGit.kind === "git" ? { kind: "worktree", id: codeGit.id, base: codeGit.bases[0]! } : undefined;
   const canStartCode = cliFixtureModel ? (prompt.trim() || codeHandoff) &&
     (codeMode !== "agent" || (snapshot?.nativeFixtureEdits && saveNativeHistory))
-    : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
+    : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api" &&
+      (codeGit?.kind !== "unavailable" || workspaceChoice?.kind === "local");
   const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy || pausedForInput ? canFollowUp && prompt.trim() : canStartCode);
   const handoffSource = account?.stage === "connected" && !nativeImages && (snapshot?.localFixture || snapshot?.codeKey.stage === "connected")
     ? nativeChat && chat.conversation ? "chat" : surface === "code" && snapshot?.capabilities?.chatWrite && task?.id ? "code" : null : null;
@@ -608,12 +616,13 @@ function Desktop() {
     await act(async () => {
       await window.desktop.start({ prompt, model: selectedModel.id, mode: codeMode, effort: cliFixtureModel ? "default" : effort,
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory,
-        handoffId: codeHandoff?.id, executionMode, pluginConnectionId,
+        handoffId: codeHandoff?.id, executionMode, pluginConnectionId, workspace: workspaceChoice,
         referenceIds: codeReferences.map(({ id }) => id),
         permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
       changeDraft("");
       setSaveHistory(true);
       setCodePlugin(undefined);
+      setWorkspaceSelection(undefined);
       setCodeReferences([]);
       setHistoryDraft(false);
     });
@@ -703,7 +712,13 @@ function Desktop() {
       </div>}
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
-          setOpenBrowserScope(null); setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
+          setOpenBrowserScope(null);
+          setHistoryDraft(false);
+          setRequesting(true);
+          void act(() => window.desktop.newTask()).finally(() => {
+            setRequesting(false);
+            composer.current?.focus();
+          });
         }}><Plus size={14} /> {copy.newTask}</button>
         {searchOpen && <input id="code-history-filter" className="history-search" aria-label={copy.filterHistory} autoFocus value={search}
           onChange={(event) => setSearch(event.currentTarget.value)} onKeyDown={(event) => {
@@ -759,6 +774,7 @@ function Desktop() {
             {handoffSource === "chat" ? filesCopy.useInCode : filesCopy.useInChat}
           </button>}
           {surface === "code" && snapshot?.project && <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{snapshot.project}</span>}
+          {surface === "code" && task?.worktree && <CodeWorkspaceDetails language={language} worktree={task.worktree} />}
           {surface === "code" && task?.id && task.savedLocally && snapshot?.history.some((row) => row.id === task.id) &&
             <details className="chat-conversation-actions">
               <summary className="icon" aria-label={copy.codeActions}><Ellipsis size={18} /></summary>
@@ -873,6 +889,9 @@ function Desktop() {
                 <option value="agent" disabled={!!cliFixtureModel && !snapshot?.nativeFixtureEdits}>{copy.agent}</option>
                 <option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
               </select>
+              {codeGit && snapshot?.root && !pausedForInput && <CodeWorkspacePicker key={snapshot.root} git={codeGit} root={snapshot.root}
+                choice={workspaceChoice} language={language} disabled={Boolean(busy)}
+                select={(choice) => setWorkspaceSelection({ key: workspaceKey, choice })} />}
               {snapshot?.projectPermissionProfile && codeMode === "agent" && codeRoute.executionMode === "tomverse_api"
                 ? <PermissionProfileSelect profile={snapshot.projectPermissionProfile} language={language} disabled={busy || pausedForInput} act={act} />
                 : <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>}
