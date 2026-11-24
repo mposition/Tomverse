@@ -136,6 +136,21 @@ test("Agent edits are isolated by task and a stopped saved task resumes in its o
     assert.match(await readFile(join(root, "created.txt"), "utf8"), /Edit the current folder/);
     assert.equal(await readFile(join(root, "tracked.txt"), "utf8"), "uncommitted original");
     assert.equal(git(root, "branch", "--show-current"), "main");
+
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await expect(workspaceMenu()).toHaveText("New worktree · main");
+    await editor().fill("Refuse an edit after an external branch switch");
+    const switchedApproval = application!.waitForEvent("window", { timeout: 15_000 });
+    void switchedApproval.catch(() => undefined);
+    await send();
+    const switchedDialog = await switchedApproval;
+    const switched = await task();
+    assert.ok(switched?.worktree);
+    git(switched.root, "switch", "--detach");
+    await decideNativePatch(switchedDialog);
+    await expect.poll(() => page.evaluate(() => window.desktop.state().then(state => state.busy))).toBe(false);
+    await assert.rejects(readFile(join(switched.root, "created.txt")));
+    assert.match(await readFile(join(root, "created.txt"), "utf8"), /Edit the current folder/);
   } finally {
     await application?.close();
     await gateway.stop();
