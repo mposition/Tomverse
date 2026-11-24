@@ -228,8 +228,9 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
       return id;
     },
     async configure(current: ChatConversation, input: ChatTurnInput, turn: AbortSignal) {
+      const savedModels = current.storedSelectedModels ?? current.selectedModels;
       if (current.selectionMode !== input.selectionMode ||
-          (input.selectionMode === "manual" && current.selectedModels[0] !== input.modelId)) {
+          (input.selectionMode === "manual" && savedModels[0] !== input.modelId)) {
         await request(pathFor(current.id), z.object({ id: chatId }), "PATCH", {
           selectionMode: input.selectionMode, ...(input.selectionMode === "manual" ? { selectedModels: [input.modelId] } : {}),
         }, { turn });

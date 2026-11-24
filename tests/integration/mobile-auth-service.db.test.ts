@@ -1273,7 +1273,26 @@ test("Desktop Chat prepares signed memory only for its current saved question an
     assert.equal((await context.POST(prepare({ ...payload, previousContextBundle: "fabricated" }))).status, 400);
     await prisma.conversation.update({ where: { id: own.id }, data: { selectedModels: "[]" } });
     assert.deepEqual(await (await context.POST(prepare(payload))).json(), { ok: true, contextBundle: null, memoryUsedCount: 0 });
-    await prisma.conversation.update({ where: { id: own.id }, data: { selectedModels: JSON.stringify([modelId]) } });
+    const retiredModel = "llama-3-1";
+    const replacementModel = "deepseek-v4-flash";
+    const replacementPayload = { ...payload, modelId: replacementModel };
+    await prisma.conversation.update({ where: { id: own.id }, data: {
+      selectedModels: JSON.stringify(JSON.stringify([retiredModel])), selectionMode: "auto",
+    } });
+    const replacement = await context.POST(prepare(replacementPayload));
+    assert.equal(replacement.status, 200, await replacement.clone().text());
+    const replacementBody = await replacement.json();
+    assert.equal(replacementBody.memoryUsedCount, 1);
+    assert.ok(verifyChatContextBundle(replacementBody.contextBundle,
+      { subjectKey: user.id, conversationId: own.id, modelId: replacementModel }).ok);
+    assert.equal((await context.POST(prepare({ ...payload, modelId: retiredModel }))).status, 409);
+    await prisma.conversation.update({ where: { id: own.id }, data: {
+      disabledPanels: JSON.stringify(JSON.stringify([retiredModel])),
+    } });
+    assert.equal((await context.POST(prepare(replacementPayload))).status, 409);
+    await prisma.conversation.update({ where: { id: own.id }, data: {
+      selectedModels: JSON.stringify([modelId]), disabledPanels: "[]", selectionMode: "manual",
+    } });
     await prisma.userMemorySettings.upsert({ where: { userId: user.id },
       create: { userId: user.id, masterEnabled: false }, update: { masterEnabled: false } });
     const stopped = await context.POST(prepare({ ...payload, previousContextBundle: body.contextBundle }));

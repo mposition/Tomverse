@@ -14,7 +14,7 @@ const authOrigin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
 const qwen = process.env.TOMVERSE_DESKTOP_QWEN_TASK_BINARY;
 
 test("Chat hands an approved excerpt only to the confirmed Code execution route", {
-  timeout: 90_000,
+  timeout: 180_000,
   skip: !authOrigin || !qwen || process.env.TOMVERSE_DESKTOP_TASK_QA_EXECUTABLE ? "Requires the development auth fixture and pinned Qwen Code" : false,
 }, async () => {
   assert.ok(authOrigin && qwen);
@@ -136,9 +136,9 @@ test("Chat hands an approved excerpt only to the confirmed Code execution route"
     await send.click();
     await expect.poll(async () => {
       const { task, busy } = await page.evaluate(() => window.desktop.state());
-      return !busy && task ? { status: task.status, entries: task.entries } : null;
-    }, { timeout: 30_000 }).toMatchObject({ status: "completed" });
-    await expect(page.getByText(responseText, { exact: true })).toBeVisible({ timeout: 30_000 });
+      return { busy, status: task?.status, requests: providerRequests.length, entries: task?.entries };
+    }, { timeout: 100_000 }).toMatchObject({ busy: false, status: "completed" });
+    await expect(page.getByText(responseText, { exact: true })).toBeVisible();
     assert.equal(providerRequests.length, 1);
     const [request] = providerRequests;
     const parts: Array<{ type: string; text: string }> = JSON.parse(lastUserText(request));

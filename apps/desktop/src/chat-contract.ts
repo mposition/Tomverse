@@ -76,6 +76,7 @@ export const chatConversation = chatHistoryRow.extend({
   messagePage: z.object({ nextCursor: chatId.nullable() }),
   selectionMode: z.enum(["auto", "manual"]),
   selectedModels: z.array(z.string()),
+  storedSelectedModels: z.array(z.string()).optional(),
   autoSelection: z.object({ offered: z.boolean() }),
   webSearchMode: z.enum(["off", "always"]).catch("off"),
 });

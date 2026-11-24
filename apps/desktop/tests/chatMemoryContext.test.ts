@@ -18,6 +18,24 @@ const input = { modelId, selectionMode: "manual", effort: "default" } as const;
 const stale = () => Response.json({ code: "CHAT_CONTEXT_BUNDLE_STALE", details: { requiresPreflight: true } }, { status: 409 });
 const answer = () => new Response("A test answer", { headers: { "Content-Type": "text/plain" } });
 
+test("Desktop saves the visible replacement for a retired manual model", async (t) => {
+  const updates: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL, request: RequestInit) => {
+    assert.equal(url.pathname, "/api/conversations/owned-chat");
+    assert.equal(request.method, "PATCH");
+    updates.push(JSON.parse(String(request.body)));
+    return Response.json({ id: current.id });
+  });
+  const signal = new AbortController().signal;
+  const api = desktopChatApi("fixture-bearer", signal, origin);
+  const turn = { ...input, requestId: "00000000-0000-4000-8000-000000000001", prompt: "Use my saved preferences." };
+  const legacy = { ...current, storedSelectedModels: ["retired-model"] };
+  await api.configure(legacy, turn, signal);
+  await api.configure({ ...legacy, selectionMode: "auto" }, { ...turn, selectionMode: "auto" }, signal);
+  await api.configure(current, turn, signal);
+  assert.deepEqual(updates, [{ selectionMode: "manual", selectedModels: [modelId] }]);
+});
+
 test("Desktop prepares the saved Chat context and retries one stale refusal without changing turn identity", async (t) => {
   const calls: { path: string; body: Record<string, unknown> }[] = [];
   const responses = [Response.json({ ok: true, contextBundle: "first-bundle" }), stale(),

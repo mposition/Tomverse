@@ -25,6 +25,7 @@ import {
     databaseErrorMetadata,
     isRetryableDatabaseError,
 } from "@/lib/databaseError";
+import { clampSelectedModelsAgainstRuntime, getRuntimeModels } from "@/lib/modelRegistry";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -68,6 +69,19 @@ const desktopContextSchema = z.object({
     modelId: z.string().min(1).max(100),
     previousContextBundle: contextSchema.shape.previousContextBundle,
 }).strict();
+
+const storedModelIds = z.array(z.string());
+function parseStoredModelIds(value: string | null | undefined) {
+    let parsed: unknown = value ?? [];
+    try {
+        for (let depth = 0; depth < 2 && typeof parsed === "string"; depth++) {
+            parsed = JSON.parse(parsed);
+        }
+    } catch {
+        return null;
+    }
+    return storedModelIds.safeParse(parsed).data ?? null;
+}
 
 const traceIdFor = (request: Request) => {
     const supplied = request.headers.get("X-Client-Request-ID")?.trim();
@@ -172,19 +186,21 @@ export async function POST(request: Request) {
                     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                     select: { id: true, content: true },
                 });
-                const modelIds = z.array(z.string());
-                let configuredModel = false;
-                let activeModel = false;
-                try {
-                    const selected = modelIds.parse(JSON.parse(conversation.selectedModels ?? "[]"));
-                    const disabled = modelIds.parse(JSON.parse(conversation.disabledPanels ?? "[]"));
-                    configuredModel = selected.length > 0;
-                    activeModel = selected.includes(desktopPayload.modelId) && !disabled.includes(desktopPayload.modelId);
-                } catch { /* Malformed stored selection cannot authorize preparation. */ }
-                if (saved?.id !== desktopPayload.sourceUserMessageId || (configuredModel && !activeModel)) {
+                if (saved?.id !== desktopPayload.sourceUserMessageId) {
                     throw new ChatAccessError(409, "DESKTOP_CHAT_DRAFT_CHANGED", "The saved Chat question or model changed.");
                 }
-                if (!activeModel) return Response.json({ ok: true, contextBundle: null, memoryUsedCount: 0 }, { headers });
+                const selected = parseStoredModelIds(conversation.selectedModels);
+                const disabled = parseStoredModelIds(conversation.disabledPanels);
+                if (!selected?.length || !disabled) {
+                    return Response.json({ ok: true, contextBundle: null, memoryUsedCount: 0 }, { headers });
+                }
+                const models = await getRuntimeModels();
+                const visible = clampSelectedModelsAgainstRuntime(selected, models);
+                const active = clampSelectedModelsAgainstRuntime(selected.filter((id) => !disabled.includes(id)), models);
+                if (!visible.includes(desktopPayload.modelId) || !active.includes(desktopPayload.modelId) ||
+                    disabled.includes(desktopPayload.modelId)) {
+                    throw new ChatAccessError(409, "DESKTOP_CHAT_DRAFT_CHANGED", "The saved Chat question or model changed.");
+                }
                 query = saved.content;
             }
             conversationMemoryMode = conversation.memoryMode;
