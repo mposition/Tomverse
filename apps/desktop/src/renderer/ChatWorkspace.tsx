@@ -392,7 +392,7 @@ export function ChatMarkdown({ content }: { content: string }) {
   }}>{content}</AnswerMarkdown>;
 }
 
-function ImportedSource({ id, language }: { id: string; language: Language }) {
+export function ImportedSource({ id, language }: { id: string; language: Language }) {
   const copy = desktopChatCopy[language];
   const [timeline, setTimeline] = useState<ChatImportedSource | null>(null);
   const [error, setError] = useState(false);

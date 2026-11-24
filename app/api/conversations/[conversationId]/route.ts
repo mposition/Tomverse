@@ -71,7 +71,7 @@ import {
 import { describeAutoCohortRefusal } from "@/lib/autoCohort";
 import { CONVERSATION_TITLE_MAX_LENGTH } from "@/lib/conversationRename";
 import { isReservedContinuationTitle } from "@/lib/continuationTitlePreservation";
-import { DESKTOP_APP_ORIGIN, desktopTextWriteEnabled } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopConversationWriteProduct, desktopTextWriteEnabled } from "@/lib/desktopReadApiContract";
 
 const modelSchema = z.string().min(1).max(120);
 const updateConversationSchema = z
@@ -301,6 +301,8 @@ export async function GET(
         // with the one fact the client is owed.
         continuationBridge: undefined,
         ...(conversation.continuationBridge?.reviewHandoff != null ? { reviewHandoff: true } : {}),
+        ...(req.headers.get("origin") === DESKTOP_APP_ORIGIN && conversation.kind === "chat" && conversation.productKey === null
+          ? { desktopReviewWritable: desktopConversationWriteProduct(conversation) === "review" } : {}),
         surface: conversationSurface({
           hasContinuationBridge: conversation.continuationBridge !== null,
           productKey: conversation.productKey,
@@ -437,8 +439,8 @@ export async function PATCH(
         if (existingConv.userId !== userId) {
             return NextResponse.json({ error: "You do not have access to this conversation." }, { status: 403 });
         }
-        if (desktop && (!desktopTextWriteEnabled(existingConv.productKey) || existingConv.kind !== "chat" ||
-            (existingConv.productKey === "chat" && (body.selectedModels?.length ?? 1) > 1))) {
+        const desktopProduct = desktop ? desktopConversationWriteProduct(existingConv) : null;
+        if (desktop && (!desktopProduct || (desktopProduct === "chat" && (body.selectedModels?.length ?? 1) > 1))) {
             return NextResponse.json({ error: "This conversation belongs to another workspace." }, { status: 403 });
         }
 

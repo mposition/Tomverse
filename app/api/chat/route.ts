@@ -3,7 +3,7 @@ import { appendRouterSearchEvidence, prepareRouterSearch, withGroundedSourceGuid
 import { createGroundedCitationStream } from "@/lib/groundedCitationLinks";
 import { createChatSearchObservation, type ChatSearchObservation } from "@/lib/chatSearchObservation";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
-import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled, desktopTextWriteEnabled } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled, desktopConversationWriteProduct } from "@/lib/desktopReadApiContract";
 import { copyGeneratedArtifactForRevision, generatedArtifactCopySchema, GeneratedArtifactRevisionError } from "@/lib/generatedArtifactRevision";
 import {
     stepCountIs,
@@ -1580,8 +1580,8 @@ async function handleChatPost(
             const desktopConversation = conversationId && session?.user?.id
                 ? await prisma.conversation.findFirst({ where: { id: conversationId, userId: session.user.id, password: null },
                     select: { productKey: true, kind: true } }) : null;
-            if (!desktopTextWriteEnabled(desktopConversation?.productKey) || desktopConversation?.kind !== "chat" ||
-                (desktopConversation.productKey === "chat" && admissionToken)) {
+            const desktopProduct = desktopConversationWriteProduct(desktopConversation);
+            if (!desktopProduct || (desktopProduct === "chat" && admissionToken)) {
                 return tracedJsonError("This conversation belongs to another workspace.", "CONVERSATION_ACCESS_DENIED", 403, traceId);
             }
         }

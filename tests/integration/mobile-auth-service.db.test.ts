@@ -310,14 +310,20 @@ test("Desktop reads its own resources through the exact origin and route allowli
         content: "Private imported Desktop evidence", contentDigest: randomUUID(), digestVersion: 1, ordinal: 0,
       },
     });
-    await prisma.conversationContinuationBridge.create({
-      data: {
-        userId: user.id, conversationId: own.id, externalConversationId: source.id, provider: "chatgpt",
+    const continuedReview = await prisma.conversation.create({ data: {
+      userId: user.id, title: "Review with imported history", kind: "chat", selectedModels: "[]", productKey: "review",
+    } });
+    const foreignReview = await prisma.conversation.create({ data: {
+      userId: other.id, title: "Another user's Review", kind: "chat", selectedModels: "[]", productKey: "review",
+    } });
+    await prisma.conversationContinuationBridge.createMany({
+      data: [own, continuedReview].map(({ id: conversationId }) => ({
+        userId: user.id, conversationId, externalConversationId: source.id, provider: "chatgpt",
         sourceImportedAt: imported.createdAt, sourceConversationDigest: source.conversationDigest,
         sourceDigestVersion: 1, sourceMessageCount: 1, seedFromOrdinal: 0, seedToOrdinal: 0,
         seedMessageCount: 1, seedTruncatedMessageCount: 0, seedOmittedMessageCount: 0,
         contextSeedVersion: "ext-seed-v1", idempotencyKey: randomUUID(),
-      },
+      })),
     });
     const sourcePage = (id: string) => continuation.GET(read(`/api/conversations/${id}/continuation?offset=end`),
       { params: Promise.resolve({ conversationId: id }) });
@@ -326,8 +332,16 @@ test("Desktop reads its own resources through the exact origin and route allowli
     const importedRead = await sourcePage(own.id);
     assert.equal(importedRead.status, 200);
     assert.equal((await importedRead.json()).source.messages[0].content, sourceMessage.content);
+    const reviewSource = await sourcePage(continuedReview.id);
+    assert.equal(reviewSource.status, 200, await reviewSource.clone().text());
+    assert.equal((await reviewSource.json()).source.messages[0].content, sourceMessage.content);
+    assert.equal((await sourcePage(foreignReview.id)).status, 404);
+    await prisma.conversation.update({ where: { id: continuedReview.id }, data: { password: "fixture-locked" } });
+    assert.equal((await sourcePage(continuedReview.id)).status, 423);
+    await prisma.conversation.update({ where: { id: continuedReview.id }, data: { password: null } });
     await prisma.externalConversation.update({ where: { id: source.id }, data: { password: "fixture-locked" } });
     assert.deepEqual((await (await sourcePage(own.id)).json()).source, { status: "locked" });
+    assert.deepEqual((await (await sourcePage(continuedReview.id)).json()).source, { status: "locked" });
     const orderBase = Date.now() + 1_000;
     const longHistory = Array.from({ length: 53 }, (_, index) => ({
       id: randomUUID(), conversationId: own.id, role: "user", content: "Desktop page " + index,
@@ -435,6 +449,109 @@ test("Desktop Review and Images require their server switch and keep product and
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
+  }
+});
+
+test("Desktop can write legacy Review conversations only during the configured transition", async () => {
+  const { issueMobileSession } = await service();
+  const conversations = await import("@/app/api/conversations/[conversationId]/route");
+  const messages = await import("@/app/api/conversations/[conversationId]/messages/route");
+  const preflight = await import("@/app/api/chat/preflight/route");
+  const chat = await import("@/app/api/chat/route");
+  const user = await createUser();
+  const other = await createUser();
+  await prisma.user.update({ where: { id: user.id }, data: { plan: "Pro" } });
+  const create = (userId: string, password?: string) => prisma.conversation.create({
+    data: { userId, title: "Legacy Review", kind: "chat", productKey: null, selectedModels: "[]", password },
+  });
+  const own = await create(user.id);
+  const locked = await create(user.id, "locked");
+  const foreign = await create(other.id);
+  const { tokens } = await issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
+  const make = (path: string, method = "GET", payload?: object) => new Request("https://tomverse.test" + path, {
+    method,
+    headers: { Authorization: "Bearer " + tokens.accessToken, Origin: "tomverse://desktop", "Content-Type": "application/json" },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  });
+  const params = (conversationId: string) => ({ params: Promise.resolve({ conversationId }) });
+  const modelIds = ["gpt-6-luna", "gpt-5-6-luna"];
+  const prompt = "A follow-up to my previous Review";
+  const detail = () => conversations.GET(make("/api/conversations/" + own.id), params(own.id));
+  const configure = (id: string) => conversations.PATCH(make("/api/conversations/" + id, "PATCH",
+    { title: "Legacy Review updated", selectedModels: modelIds, selectionMode: "manual" }), params(id));
+  const append = (id: string) => messages.POST(make("/api/conversations/" + id + "/messages", "POST",
+    { messages: [{ clientRequestId: randomUUID(), role: "user", content: prompt }] }), params(id));
+  const admit = (id: string) => preflight.POST(make("/api/chat/preflight", "POST", {
+    comparisonId: Date.now().toString(), conversationId: id, modelIds, prompt, attachments: [],
+  }));
+  const names = ["TOMVERSE_DESKTOP_AUTH_ENABLED", "TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED", "TOMVERSE_DESKTOP_REVIEW_ENABLED",
+    "PRODUCT_KEY_READ_MODE", "PRODUCT_KEY_LEGACY_FALLBACK_EXPIRES_AT", "PRODUCT_KEY_EXPAND_DEPLOYED_AT",
+    "TOMVERSE_REASONING_EFFORT_ENABLED"] as const;
+  const previous = names.map((name) => process.env[name]);
+  const day = 86_400_000;
+  const now = Date.now();
+  try {
+    process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
+    process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED = "true";
+    process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED = "true";
+    process.env.PRODUCT_KEY_READ_MODE = "legacy_fallback";
+    process.env.PRODUCT_KEY_EXPAND_DEPLOYED_AT = new Date(now - 2 * day).toISOString();
+    process.env.PRODUCT_KEY_LEGACY_FALLBACK_EXPIRES_AT = new Date(now + day).toISOString();
+    process.env.TOMVERSE_REASONING_EFFORT_ENABLED = "false";
+
+    const writable = await detail();
+    assert.equal(writable.status, 200);
+    assert.equal((await writable.json()).desktopReviewWritable, true);
+    const patched = await configure(own.id);
+    assert.equal(patched.status, 200, await patched.clone().text());
+    const current = await prisma.conversation.findUniqueOrThrow({ where: { id: own.id } });
+    assert.equal(current.title, "Legacy Review updated");
+    assert.deepEqual(JSON.parse(current.selectedModels), modelIds);
+    assert.equal(current.productKey, null);
+
+    const saved = await append(own.id);
+    assert.equal(saved.status, 200, await saved.clone().text());
+    const sourceId = (await saved.json()).messageMappings[0].messageId;
+    assert.equal((await prisma.message.findUniqueOrThrow({ where: { id: sourceId } })).content, prompt);
+    const turn = () => chat.POST(make("/api/chat", "POST", {
+      modelId: modelIds[0], conversationId: own.id, sourceUserMessageId: sourceId, assistantMessageId: randomUUID(),
+      messages: [{ id: sourceId, role: "user", content: prompt }], reasoningEffort: "high",
+    }));
+    // An intentionally unavailable request option proves the chat route has
+    // accepted the workspace boundary without contacting a model provider.
+    const refusedOption = await turn();
+    assert.equal(refusedOption.status, 409, await refusedOption.clone().text());
+    assert.equal((await refusedOption.json()).code, "REASONING_EFFORT_UNAVAILABLE");
+    const admitted = await admit(own.id);
+    assert.equal(admitted.status, 200, await admitted.clone().text());
+    assert.ok((await admitted.json()).admissionToken);
+
+    assert.equal((await configure(foreign.id)).status, 403);
+    assert.equal((await append(foreign.id)).status, 403);
+    assert.equal((await admit(foreign.id)).status, 403);
+    assert.equal((await configure(locked.id)).status, 423);
+    assert.equal((await append(locked.id)).status, 423);
+    assert.equal((await conversations.DELETE(make("/api/conversations/" + own.id, "DELETE"), params(own.id))).status, 403);
+    for (const mode of ["strict", "expired", "unconfigured", "disabled"]) {
+      process.env.PRODUCT_KEY_READ_MODE = mode === "strict" ? "strict" : "legacy_fallback";
+      process.env.PRODUCT_KEY_LEGACY_FALLBACK_EXPIRES_AT =
+        mode === "expired" ? new Date(now - day).toISOString() : new Date(now + day).toISOString();
+      if (mode === "unconfigured") delete process.env.PRODUCT_KEY_LEGACY_FALLBACK_EXPIRES_AT;
+      if (mode === "disabled") process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED = "false";
+      assert.equal((await (await detail()).json()).desktopReviewWritable, false, mode);
+      assert.equal((await configure(own.id)).status, 403, mode);
+      assert.equal((await append(own.id)).status, 403, mode);
+      assert.equal((await admit(own.id)).status, mode === "disabled" ? 401 : 403, mode);
+      const refusedTurn = await turn();
+      assert.equal(refusedTurn.status, 403, mode);
+      assert.equal((await refusedTurn.json()).code, "CONVERSATION_ACCESS_DENIED", mode);
+    }
+    assert.equal(await prisma.message.count({ where: { conversationId: own.id } }), 1);
+  } finally {
+    names.forEach((name, index) => {
+      if (previous[index] === undefined) delete process.env[name];
+      else process.env[name] = previous[index];
+    });
   }
 });
 

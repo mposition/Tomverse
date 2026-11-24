@@ -214,12 +214,17 @@ export function ImageWorkspace({ workspace, capability }: { workspace: Workspace
   const copy = desktopImagesCopy[language];
   const [size, setSize] = useState<ImageRequest["size"]>("1024x1024");
   const [quality, setQuality] = useState<ImageRequest["quality"]>(workspace.seed?.quality ?? "medium");
-  const [selected, setSelected] = useState<string[]>(workspace.seed?.models ?? []);
+  const [selected, setSelected] = useState<string[]>(() => {
+    const offered = [...new Set(workspace.seed?.models ?? [])];
+    return offered.filter((id) => capability?.models.some((model) => model.id === id &&
+      model.prices.some((price) => price.size === size && price.quality === quality))).slice(0, capability?.maxModels ?? 0);
+  });
   const available = (capability?.models ?? []).map((model) => ({
     ...model, price: model.prices.find((price) => price.size === size && price.quality === quality)?.credits,
   }));
   const picked = available.filter((model) => selected.includes(model.id));
-  const quoted = !!picked.length && picked.every((model) => model.price !== undefined);
+  const quoted = !!picked.length && picked.length <= (capability?.maxModels ?? 0) &&
+    picked.every((model) => model.price !== undefined);
   const credits = picked.reduce((sum, model) => sum + (model.price ?? 0), 0);
   const groups = new Map<string, Map<string, ImageGeneration>>();
   for (const image of workspace.images) {
@@ -274,7 +279,7 @@ export function ImageWorkspace({ workspace, capability }: { workspace: Workspace
               <fieldset disabled={workspace.sending}><legend>{copy.models}</legend>
                 {available.map((model) => <label key={model.id}>
                   <input type="checkbox" checked={selected.includes(model.id)} disabled={!selected.includes(model.id) &&
-                    (model.price === undefined || selected.length >= capability.maxModels)}
+                    (model.price === undefined || picked.length >= capability.maxModels)}
                     onChange={(event) => setSelected(event.currentTarget.checked
                       ? [...selected, model.id] : selected.filter((id) => id !== model.id))} />
                   {model.name}{model.price !== undefined && ` · ${copy.credits.replace("{credits}", model.price.toLocaleString(language))}`}

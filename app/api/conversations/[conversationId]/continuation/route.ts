@@ -66,7 +66,7 @@ export async function GET(
         // continues it.
         const conversation = await prisma.conversation.findFirst({
             where: { id: conversationId, userId,
-                ...(req.headers.get("origin") === DESKTOP_APP_ORIGIN ? { productKey: "chat", kind: "chat" } : {}) },
+                ...(req.headers.get("origin") === DESKTOP_APP_ORIGIN ? { productKey: { in: ["chat", "review"] }, kind: "chat" } : {}) },
             select: { id: true, password: true, passwordVersion: true },
         });
         if (!conversation) {

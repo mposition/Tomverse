@@ -6,7 +6,7 @@ import {
 import { prepareMemoryHistoryContext } from "@/lib/memoryHistorySnapshot";
 import { randomUUID } from "node:crypto";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
-import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled } from "@/lib/desktopReadApiContract";
+import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled, desktopConversationWriteProduct } from "@/lib/desktopReadApiContract";
 import { z } from "zod";
 import {
     databaseErrorMetadata,
@@ -169,8 +169,8 @@ export async function POST(request: Request) {
         if (request.headers.get("origin") === DESKTOP_APP_ORIGIN) {
             const review = payload.conversationId && session?.user?.id
                 ? await prisma.conversation.findFirst({ where: { id: payload.conversationId, userId: session.user.id,
-                    productKey: "review", kind: "chat", password: null }, select: { id: true } }) : null;
-            if (!review || (!desktopAttachmentEnabled() && payload.attachments?.length)) {
+                    password: null }, select: { kind: true, productKey: true } }) : null;
+            if (desktopConversationWriteProduct(review) !== "review" || (!desktopAttachmentEnabled() && payload.attachments?.length)) {
                 throw new ChatAccessError(403, "CONVERSATION_ACCESS_DENIED", "A Desktop Review conversation and supported attachments are required.");
             }
         }

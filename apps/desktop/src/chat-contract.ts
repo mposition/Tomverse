@@ -72,6 +72,7 @@ export const chatMessage = z.object({
   artifacts: z.unknown().optional().transform((value) => parseChatStreamArtifacts(value) ?? []),
 });
 export const chatConversation = chatHistoryRow.extend({
+  desktopReviewWritable: z.boolean().optional(),
   messages: z.array(chatMessage),
   messagePage: z.object({ nextCursor: chatId.nullable() }),
   selectionMode: z.enum(["auto", "manual"]),

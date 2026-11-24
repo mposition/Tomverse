@@ -7,7 +7,7 @@ import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { mobileReviewModeLabel } from "../../../../locales/mobileSelection";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import type { ChatConversation, ChatModel, ReviewCapability, ReviewImageOffer, ReviewTurnInput, ReviewTurnResult } from "../chat-contract";
-import { ChatMarkdown, type useChatHistory } from "./ChatWorkspace";
+import { ChatMarkdown, ImportedSource, type useChatHistory } from "./ChatWorkspace";
 import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
 import { GeneratedFiles } from "./GeneratedFiles";
 
@@ -134,7 +134,8 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
   const actualEffort = effort === "default" || levels.includes(effort) ? effort : "default";
   const showOutcome = run.running || run.outcomeId === id;
   const liveAnswers = showOutcome ? Object.entries(run.answers) : [];
-  const showComposer = capability && !history.selected?.isLocked && (!id || history.conversation);
+  const readOnly = history.conversation?.desktopReviewWritable === false;
+  const showComposer = capability && !readOnly && !history.selected?.isLocked && (!id || history.conversation);
 
   return <><div className="scroll">
     <div className="content review-content">
@@ -145,6 +146,9 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
       </section>}
       {history.opening && !history.conversation && <p role="status">{common.loadingConversation}</p>}
       {history.notice && <p className="notice" role="status">{history.notice}</p>}
+      {readOnly && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("review")}>{copy.openWeb}</button>}
+      {history.conversation?.surface === "continuation" &&
+        <ImportedSource key={history.conversation.id} id={history.conversation.id} language={language} />}
       {history.conversation && !turns.length && !run.running && <p className="notice">{copy.empty}</p>}
       {turns.map(({ question, answers }) => <section className="review-turn" aria-label={copy.turn} key={question.id}>
         <h2>{question.content}</h2>
