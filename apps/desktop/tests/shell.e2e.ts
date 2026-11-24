@@ -172,6 +172,7 @@ test("Desktop keeps the compact history drawer reachable at 200 percent zoom", {
     await writeFile(join(profile, "language.txt"), "en");
     application = await electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
     const page = await application.firstWindow();
+    await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible({ timeout: 20_000 });
     await application.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0]!;
       window.setSize(690, 560);
