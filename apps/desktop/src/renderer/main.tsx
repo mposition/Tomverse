@@ -786,7 +786,7 @@ function Desktop() {
         </div>
         <div className="composer-slot">
           {alertText && <p className="notice" role="alert">{alertText}</p>}
-          {historyDraft && !busy && <p className="notice">{copy.newHistoryRequest}</p>}
+          {historyDraft && !busy && !waitingForAnswer && <p className="notice">{copy.newHistoryRequest}</p>}
           <div className="code-readiness">
             <span id="code-readiness" role="status">{needsCodeProject ? copy.chooseProjectToSend : codeStatus}</span>
             {needsCodeProject && <span>{codeStatus}</span>}

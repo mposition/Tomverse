@@ -171,6 +171,53 @@ test("Desktop Agent can inspect an ambiguous request and ask before choosing wor
     }
 });
 
+test("A clarification keeps a denied tool response adjacent before resuming", async () => {
+    const question = "Should the report include archived records?";
+    const answer = "Include the archived records.";
+    const rows = [{ id: "change", title: "Check the report" }];
+    const gateway = await new FakeGateway({
+        script(body, index) {
+            if (index === 0) return { toolCalls: [{ name: "update_task_plan", args: {
+                revision: 0, items: rows, activeId: "change", analysis: fixtureWorkAnalysis,
+            } }] };
+            if (index === 1) return { toolCalls: [
+                { name: "update_task_plan", args: { revision: 1, items: [], activeId: null,
+                    analysis: fixtureWorkAnalysis, clarification: question } },
+                { name: "apply_patch", args: { edits: [{ path: "sum.js", action: "update",
+                    replacements: [{ old: "return a - b;", new: "return a + b;" }] }] } },
+            ] };
+            const transcript = JSON.stringify(body.messages);
+            assert.ok(transcript.includes(question) && transcript.includes(answer));
+            return { finish: "length", text: "I will check the archived records." };
+        },
+    }).start();
+    try {
+        const root = makeRepo();
+        const seen: ApprovalView[] = [];
+        const captured = captureOutput();
+        const { runner, journal } = await makeRunner(gateway, root,
+            { taskPlan: "agent", output: captured.output, prompter: scriptedPrompter([], seen) });
+        assert.equal(await runner.runTask("Check the search report."), "success");
+        assert.equal(gateway.completions.length, 2);
+        assert.equal(seen.length, 0);
+        assert.equal(journal.state.approvals.at(-1)?.decision, "denied");
+        assert.match(readFileSync(join(root, "sum.js"), "utf8"), /return a - b/);
+        const messages = journal.state.messages;
+        const responseIndex = messages.findIndex((message) => message.role === "tool" &&
+            message.content.some((part) => part.type === "tool-approval-response"));
+        const questionIndex = messages.findIndex((message) => message.role === "assistant" && message.content === question);
+        assert.ok(responseIndex >= 0 && questionIndex === responseIndex + 1);
+        const denial = messages[responseIndex];
+        assert.ok(denial?.role === "tool" && denial.content.some((part) =>
+            part.type === "tool-result" && part.toolName === "apply_patch" && part.output.type === "execution-denied"));
+        assert.equal(await runner.loop({ text: answer, confirmed() {} }), "success", captured.err.join("") + captured.out.join(""));
+        assert.match(captured.err.join("") + captured.out.join(""), /reached the output limit/);
+        assert.equal(gateway.completions.length, 3);
+    } finally {
+        await gateway.stop();
+    }
+});
+
 test("without a terminal an approval stops the run as needs_approval; nothing is written", async () => {
     const gateway = await new FakeGateway({ script: fixScript }).start();
     try {

@@ -543,7 +543,7 @@ export class Runner {
                     const reason = clarification ? ANALYSIS_READ_ONLY : this.pendingFollowUp()
                         ? "A user follow-up arrived before this proposal was approved. Review it before proposing new actions."
                         : undefined;
-                    const handled = await this.answerApprovals(step.pending, reason);
+                    const handled = await this.answerApprovals(step.pending, reason, step.clarification);
                     if (handled === "needs_approval") return this.finish("needs_approval");
                     if (clarification && !this.pendingFollowUp()) return this.finish("success");
                     continue;
@@ -573,7 +573,7 @@ export class Runner {
     private async step(remainingMs: number): Promise<
         | { kind: "done" }
         | { kind: "continue" }
-        | { kind: "approvals"; pending: PendingApproval[] }
+        | { kind: "approvals"; pending: PendingApproval[]; clarification?: string }
         | { kind: "stop"; outcome: Outcome; message: string }
     > {
         const { journal, options } = this;
@@ -683,22 +683,16 @@ export class Runner {
         }
         journal.state.messages.push(...responseMessages.slice(savedToolMessages));
         const clarification = this.currentTask().plan?.clarification;
-        const showClarification = clarification && text.trim() !== clarification;
-        if (showClarification) journal.state.messages.push({ role: "assistant", content: clarification });
+        const question = clarification && text.trim() !== clarification ? clarification : undefined;
         // The answer is in the history in the same checkpoint that closes its request.
         journal.closeGenerations(journal.state.generations.slice(before));
         // The approvals this answer asks for go into the same checkpoint as the
         // answer itself, so a crash in between cannot lose them.
         if (pending.length) journal.state.pendingApprovals = pending;
-        journal.commit();
-        if (showClarification) {
-            if (!options.output.json) options.output.stream(clarification + "\n");
-            options.output.event({ type: "assistant", text: clarification });
-        }
-        if (pending.length) return { kind: "approvals", pending };
-        if (clarification) return { kind: "done" };
-        if (finishReason === "tool-calls") return { kind: "continue" };
+        this.checkpointWithClarification(pending.length ? undefined : question);
         if (finishReason === "length") options.output.info("The answer reached the output limit and may be cut short.");
+        if (pending.length) return { kind: "approvals", pending, clarification: question };
+        if (finishReason === "tool-calls" && !clarification) return { kind: "continue" };
         if (finishReason === "content-filter") return { kind: "stop", outcome: "error", message: "The provider's content filter stopped the answer." };
         return { kind: "done" };
     }
@@ -839,8 +833,18 @@ export class Runner {
         return view;
     }
 
+    private checkpointWithClarification(question?: string) {
+        const { journal, options } = this;
+        if (question) journal.state.messages.push({ role: "assistant", content: question });
+        journal.commit();
+        if (question) {
+            if (!options.output.json) options.output.stream(question + "\n");
+            options.output.event({ type: "assistant", text: question });
+        }
+    }
+
     /** Asks for each pending approval, records the decision with what it is bound to. */
-    async answerApprovals(pending: PendingApproval[], denyReason?: string): Promise<"answered" | "needs_approval"> {
+    async answerApprovals(pending: PendingApproval[], denyReason?: string, clarification?: string): Promise<"answered" | "needs_approval"> {
         const { journal, options } = this;
         const views = pending.map((p) => this.viewFor(p));
         for (const view of views) {
@@ -867,7 +871,7 @@ export class Runner {
             );
             return "needs_approval";
         }
-        const responses: Array<{ type: "tool-approval-response"; approvalId: string; approved: boolean; reason?: string }> = [];
+        const responses: Extract<ModelMessage, { role: "tool" }>["content"] = [];
         for (const view of views) {
             let approved = false;
             let reason: string | undefined;
@@ -900,10 +904,16 @@ export class Runner {
             });
             this.observePlanResult(view.toolCallId, approved ? "running" : "denied");
             responses.push({ type: "tool-approval-response", approvalId: view.approvalId, approved, ...(reason ? { reason } : {}) });
+            // The question follows this tool message. Finish the denied calls here
+            // because the SDK only settles approvals in a trailing tool message.
+            if (clarification && !approved) {
+                responses.push({ type: "tool-result", toolCallId: view.toolCallId, toolName: view.toolName,
+                    output: { type: "execution-denied", reason } });
+            }
         }
-        journal.state.messages.push({ role: "tool", content: responses } as ModelMessage);
+        journal.state.messages.push({ role: "tool", content: responses });
         journal.state.pendingApprovals = [];
-        journal.commit();
+        this.checkpointWithClarification(clarification);
         return "answered";
     }
 

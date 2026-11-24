@@ -7,6 +7,8 @@ import { expect, type Page } from "@playwright/test";
 import { Journal } from "../../tomverse-cli/src/session.js";
 import { DEFAULT_MODELS, FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { launchNativeFixture } from "./launch-native-fixture";
+import { canAnswerClarification } from "../src/host/journal-view";
+import { desktopShellCopy } from "../../../locales/desktopShell";
 
 const packaged = !!process.env.TOMVERSE_DESKTOP_TASK_QA_EXECUTABLE;
 const codex = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
@@ -356,6 +358,10 @@ test("Code waits for a clarification and keeps the answer in the saved conversat
     const [scope] = await readdir(store);
     const directory = join(store, scope!, "sessions", held.id!);
     const pausedJournal = Journal.read(directory);
+    assert.equal(canAnswerClarification(pausedJournal), true);
+    const savedTask = pausedJournal.tasks[0]!;
+    assert.equal(canAnswerClarification({ ...pausedJournal, tasks: [{ ...savedTask, allowance: savedTask.requests }] }), false);
+    assert.equal(canAnswerClarification({ ...pausedJournal, tasks: [{ ...savedTask, activeMs: savedTask.timeAllowanceMs }] }), false);
     assert.equal(gateway.completions.length, 2);
     assert.equal(application.windows().length, 1);
     assert.equal(await readFile(join(root, "search.txt"), "utf8"), marker);
@@ -367,6 +373,7 @@ test("Code waits for a clarification and keeps the answer in the saved conversat
     if (await showHistory.isVisible()) await showHistory.click();
     await page.getByRole("button", { name: original, exact: true }).click();
     await expect(page.getByText(question, { exact: true })).toBeVisible();
+    await expect(page.getByText(desktopShellCopy.en.newHistoryRequest, { exact: true })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(marker);
     assert.equal(gateway.completions.length, 2);
     await page.getByRole("textbox", { name: "Code request" }).fill(reply);
