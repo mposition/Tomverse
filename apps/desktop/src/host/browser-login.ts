@@ -71,8 +71,12 @@ export async function signInByDesktopEmail(input: DesktopLoginEmail, version: st
     const retryAfter = Number(response.headers.get("Retry-After"));
     if (details.code === "TURNSTILE_REQUIRED" || details.code === "TURNSTILE_FAILED") return { ok: false, status: "challenge" };
     if (response.status === 429) return { ok: false, status: "retry", retryAfter: retryAfter > 0 ? Math.min(retryAfter, 86_400) : undefined };
-    if (response.status === 401 || response.status === 403) return { ok: false, status: "rejected" };
-    return { ok: false, status: response.status === 404 || response.status === 503 ? "unavailable" : "failed" };
+    if (input.action === "verify" && response.status === 401 &&
+      (details.code === "EMAIL_CODE_INVALID" || details.code === "EMAIL_CODE_LOCKED")) return { ok: false, status: "rejected" };
+    if (response.status === 404 || response.status === 503 || details.code === "INVALID_REQUEST_ORIGIN") {
+      return { ok: false, status: "unavailable" };
+    }
+    return { ok: false, status: "failed" };
   }
   if (input.action === "request") {
     z.object({ ok: z.literal(true) }).parse(await response.json());

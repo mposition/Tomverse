@@ -43,8 +43,9 @@ test("the compact Desktop window routes providers and completes email code sign-
           if (options?.method !== "POST" || body.email !== "desktop@example.test") return Response.json({}, { status: 400 });
           host.emailActions.push(body.action);
           if (body.action === "request") {
-            if (host.emailActions.length === 1) return Response.json({ code: "TURNSTILE_REQUIRED" }, { status: 403 });
-            if (host.emailActions.length === 2 && body.turnstileToken !== "fixture-proof") {
+            if (host.emailActions.length === 1) return Response.json({ code: "INVALID_REQUEST_ORIGIN" }, { status: 403 });
+            if (host.emailActions.length === 2) return Response.json({ code: "TURNSTILE_REQUIRED" }, { status: 403 });
+            if (host.emailActions.length === 3 && body.turnstileToken !== "fixture-proof") {
               return Response.json({ code: "TURNSTILE_FAILED" }, { status: 403 });
             }
             return Response.json({ ok: true });
@@ -52,7 +53,7 @@ test("the compact Desktop window routes providers and completes email code sign-
           if (body.action === "verify" && body.code === "482917") {
             return Response.json({ ok: true, accessToken: "login-fixture-access", refreshToken: "login-fixture-refresh", expiresIn: 600 });
           }
-          return Response.json({}, { status: 401 });
+          return Response.json({ code: "EMAIL_CODE_INVALID" }, { status: 401 });
         }
         if (target.pathname === "/api/auth/desktop/session") return Response.json({
           ok: true, account: { id: "compact-login-fixture", email: "desktop@example.test", name: "Fixture" },
@@ -98,6 +99,9 @@ test("the compact Desktop window routes providers and completes email code sign-
     await login.getByRole("button", { name: "Continue with email", exact: true }).click();
     await login.getByLabel("Email address", { exact: true }).fill("desktop@example.test");
     await login.getByRole("button", { name: "Get a sign-in code", exact: true }).click();
+    await expect(login.getByRole("alert")).toHaveText("Email sign-in is currently unavailable.");
+    await expect(login.getByLabel("Six-digit code", { exact: true })).toHaveCount(0);
+    await login.getByRole("button", { name: "Get a sign-in code", exact: true }).click();
     const confirmChallenge = () => app!.evaluate(async ({ BrowserWindow, WebContentsView }) => {
       const [window] = BrowserWindow.getAllWindows();
       const view = window?.contentView.children.find((child): child is Electron.WebContentsView =>
@@ -126,7 +130,7 @@ test("the compact Desktop window routes providers and completes email code sign-
       const host = globalThis as typeof globalThis & { loginTargets: string[]; emailActions: string[] };
       return { browserLaunches: host.loginTargets.length, emailActions: host.emailActions };
     });
-    assert.deepEqual(activity, { browserLaunches: 3, emailActions: ["request", "request", "verify", "request", "verify"] });
+    assert.deepEqual(activity, { browserLaunches: 3, emailActions: ["request", "request", "request", "verify", "request", "verify"] });
     const signedOut = app.waitForEvent("window");
     void signedOut.catch(() => {});
     await page.getByRole("button", { name: "Tomverse account", exact: true }).click();
