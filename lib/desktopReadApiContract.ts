@@ -17,12 +17,14 @@ export const DESKTOP_REVIEW_CREATE = "/api/products/review/conversations";
 export const DESKTOP_REVIEW_ROUTING = "/api/review/route";
 export const DESKTOP_REVIEW_PREFLIGHT = "/api/chat/preflight";
 export const DESKTOP_IMAGE_GENERATIONS = "/api/images/generations";
+export const DESKTOP_PLUGIN_INVENTORY = "/api/mcp/connections";
 
 const ownResourceRead = /^\/api\/(?:conversations|artifacts)\/[A-Za-z0-9_-]{1,128}$/;
 
 export function desktopReadApiRoute(path: string, method: string): boolean {
   return method === "GET" && (path === DESKTOP_CHAT_CAPABILITIES || path === DESKTOP_CHAT_HISTORY ||
     path === DESKTOP_CHAT_SEARCH || ownResourceRead.test(path) ||
+    (path === DESKTOP_PLUGIN_INVENTORY && desktopPluginReadEnabled()) ||
     /^\/api\/conversations\/[A-Za-z0-9_-]{1,100}\/continuation$/.test(path) ||
     (desktopReviewWriteEnabled() && (path === DESKTOP_IMAGE_GENERATIONS ||
       /^\/api\/conversations\/[A-Za-z0-9_-]{1,100}\/generations$/.test(path) ||
@@ -34,6 +36,10 @@ export function desktopChatWriteRoute(path: string, method: string): boolean {
   if (/^\/api\/conversations\/[A-Za-z0-9_-]{1,100}\/messages$/.test(path)) return method === "POST";
   if (["/api/conversations/search", "/api/conversations/export-all", "/api/conversations/import-guest"].includes(path)) return false;
   return (method === "PATCH" || method === "DELETE") && /^\/api\/conversations\/[A-Za-z0-9_-]{1,100}$/.test(path);
+}
+
+export function desktopPluginReadEnabled() {
+  return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_PLUGIN_READ_ENABLED === "true";
 }
 
 export function desktopChatWriteEnabled() {

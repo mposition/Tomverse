@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseChatLocation } from "@tomverse/chat-core";
 import { CONVERSATION_TITLE_MAX_LENGTH } from "../../../lib/conversationRename";
 import { CHAT_MAX_MESSAGE_CHARACTERS } from "../../../lib/chatRequestLimits";
 import type { ModelMinimumPlan } from "../../../lib/models";
@@ -22,6 +23,7 @@ export const chatTurnInput = z.object({
   effort: chatEffort,
   attachmentUploadIds,
   handoffId: z.uuid().optional(),
+  currentLocation: z.unknown().transform((value) => parseChatLocation(value)).optional(),
 }).strict().refine((input) => input.prompt.length > 0 || Boolean(input.attachmentUploadIds?.length || input.handoffId));
 export const reviewCapability = z.object({
   easy: z.boolean(), modelLimit: z.number().int().positive(), plan: z.enum(["Free", "Pro", "Max"]),

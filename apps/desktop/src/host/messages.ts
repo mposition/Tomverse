@@ -17,7 +17,7 @@ type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixt
 export type WorkerCommand =
   | { type: "catalog"; requestId: string; connection: Connection }
   | { type: "start"; runId: string; project: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
-    references: WorkspaceReference[]; preference: CodeExecutionMode;
+    references: WorkspaceReference[]; preference: CodeExecutionMode; browserSnapshot?: boolean;
     continuation?: CodeContinuation & { taskId: string; sourceHome: string; sourceProvider: "openai" | "anthropic" } }
   | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string;
     apiSource?: CodeCliContinuation & { scope: HistoryScope; connection: Connection } })
@@ -27,6 +27,7 @@ export type WorkerCommand =
     afterClarification?: { requestId: string; text: string };
     afterQuota?: { requestId: string; refusedRequestId: string; text: string;
       continuation?: { segmentId: string; maximumKeyCreditCap: number } } })
+  | { type: "browser-snapshot-result"; runId: string; requestId: string; text: string | null }
   | { type: "answer"; runId: string; decision: Decision }
   | { type: "follow-up"; runId: string; requestId: string; text: string }
   | { type: "stop"; runId: string }
@@ -49,6 +50,7 @@ export type WorkerEvent =
   | { type: "catalog"; requestId: string; models: Model[] }
   | { type: "catalog-failed"; requestId: string }
   | { type: "task"; runId: string; task: Task }
+  | { type: "browser-snapshot"; runId: string; requestId: string }
   | { type: "approval"; runId: string; request: ApprovalRequest }
   | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }
   | { type: "finished"; runId: string; task: Task }

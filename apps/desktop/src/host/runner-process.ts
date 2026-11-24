@@ -30,6 +30,7 @@ type ActiveRun = {
   cancelled: boolean;
   abort: AbortController;
   runner?: Runner;
+  browserSnapshot?: { requestId: string; settle: (text: string | null) => void };
   queueFollowUp?: (text: string, requestId: string) => boolean | Promise<boolean>;
   approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"]) => void };
 };
@@ -549,6 +550,23 @@ function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalR
   };
 }
 
+function requestBrowserSnapshot(control: ActiveRun, signal: AbortSignal) {
+  return new Promise<string | null>((resolve) => {
+    const stop = AbortSignal.any([signal, control.abort.signal, AbortSignal.timeout(6_000)]);
+    if (control.browserSnapshot || stop.aborted) { resolve(null); return; }
+    const requestId = randomUUID();
+    const settle = (text: string | null) => {
+      stop.removeEventListener("abort", aborted);
+      control.browserSnapshot = undefined;
+      resolve(text?.slice(0, 6_000) ?? null);
+    };
+    const aborted = () => settle(null);
+    stop.addEventListener("abort", aborted, { once: true });
+    control.browserSnapshot = { requestId, settle };
+    send({ type: "browser-snapshot", runId: control.runId, requestId });
+  });
+}
+
 async function execute(command: Extract<WorkerCommand, { type: "start" | "resume" }>) {
   if (active) return;
   const resuming = command.type === "resume";
@@ -666,6 +684,13 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     assertAllowed();
     if (sourceEdits) verifiedContinuationEdits(sourceEdits);
     const checkpoint = recorded?.state;
+    const codePermission = resuming ? checkpoint?.codePermission
+      : command.input.permissionProfile === "accept_edits" ? "desktop-accept-edits-v1" : undefined;
+    if (codePermission && (codePermission !== "desktop-accept-edits-v1" || !DESKTOP_FIXTURE_ALLOWED || continuation ||
+        !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin) ||
+        (resuming ? checkpoint?.codeMode : command.input.mode) !== "agent")) {
+      throw new Error("The saved permission profile is unavailable.");
+    }
     const modelId = resuming ? checkpoint?.model.pinned ?? checkpoint?.model.requested : command.input.model;
     const model = catalog.find((item) => item.id === modelId && supportsCodeApi(item));
     if (!model) throw new Error("The selected model is unavailable.");
@@ -696,6 +721,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, keyIdentity: sha256(command.connection.key), model,
         readOnly: command.input.mode !== "agent",
         codeMode: command.input.mode,
+        codePermission,
         limits: { maxRequests: DEFAULTS.maxRequests, timeoutMs: DEFAULTS.timeoutMinutes * 60_000, commandTimeoutMs: DEFAULTS.commandTimeoutSeconds * 1000 },
         ...(continuation && { sessionId: continuation.taskId, codeContinuation: {
           segmentId: continuation.segmentId, maximumKeyCreditCap: continuation.maximumKeyCreditCap,
@@ -777,6 +803,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
       assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
       taskPlan: mode === "ask" ? undefined : mode,
+      browserSnapshot: DESKTOP_FIXTURE_ALLOWED && command.type === "start" && command.browserSnapshot &&
+        /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin)
+        ? (signal) => requestBrowserSnapshot(control, signal) : undefined,
       prompter: {
         confirm: async () => false,
         approve: async (view) => {
@@ -790,6 +819,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
             addEvent(desktopCodeNotice("actionCredential"));
             publish();
             return { approved: false, reason: "Credential present in the proposed operation." };
+          }
+          if (codePermission && view.patch?.length && view.patch.every(({ action }) => action === "create" || action === "update")) {
+            return { approved: true };
           }
           const remembered = memory.match(view);
           if (remembered) return { approved: true, remembered };
@@ -1258,6 +1290,8 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
     active.abort.abort();
     active.runner?.cancel();
     active.approval?.settle("deny");
+  } else if (data.type === "browser-snapshot-result" && active?.runId === data.runId) {
+    if (active.browserSnapshot?.requestId === data.requestId) active.browserSnapshot.settle(data.text);
   } else if (data.type === "answer" && active?.runId === data.runId) {
     const approval = active.approval;
     if (!approval || approval.id !== data.decision.id || (data.decision.action === "run" && !approval.canRemember)) return;

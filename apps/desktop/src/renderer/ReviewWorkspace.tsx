@@ -8,6 +8,7 @@ import { mobileReviewModeLabel } from "../../../../locales/mobileSelection";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import type { ChatConversation, ChatModel, ReviewCapability, ReviewImageOffer, ReviewTurnInput, ReviewTurnResult } from "../chat-contract";
 import { ChatMarkdown, ImportedSource, type useChatHistory } from "./ChatWorkspace";
+import { DraftDictation } from "./DraftDictation";
 import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
 import { GeneratedFiles } from "./GeneratedFiles";
 
@@ -91,12 +92,13 @@ export function useReviewRun(history: History) {
     clearImageOffer: () => setImageOffer(undefined), send };
 }
 
-export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, attachments, online }: {
+export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, attachments, online, dictation }: {
   history: History; capability: ReviewCapability | null; run: ReturnType<typeof useReviewRun>;
   onFollowUp?: (draft: string) => void;
   onImages: (offer: ReviewImageOffer) => void;
   attachments: DesktopAttachmentDraft;
   online: boolean;
+  dictation: boolean;
 }) {
   const { language } = history;
   const copy = desktopReviewCopy[language];
@@ -212,6 +214,8 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
         }} />
       <div className="composer-actions">
         <AttachmentPicker draft={attachments} busy={run.running} />
+        {dictation && <DraftDictation language={language} scope={"review:" + (history.selected?.id ?? "new")}
+          disabled={run.running || attachments.uploading} draft={history.draft} setDraft={history.setDraft} />}
         <span className="spacer"/>
         <details className="model-menu">
           <summary aria-label={copy.picker}>

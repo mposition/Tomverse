@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { BrowserState } from "../browser-contract";
 import type { DesktopApi, FollowUpTarget, Snapshot } from "../contract";
 import type { ChatTurnProgress, DesktopTextProduct, ReviewTurnProgress } from "../chat-contract";
 
@@ -26,6 +27,22 @@ if (trustedWindow) {
       const onState = (_event: Electron.IpcRendererEvent, snapshot: Snapshot) => listener(snapshot);
       ipcRenderer.on("desktop:changed", onState);
       return () => ipcRenderer.removeListener("desktop:changed", onState);
+    },
+    armChatLocation: () => ipcRenderer.invoke("desktop:location-arm"),
+    armDictation: () => ipcRenderer.invoke("desktop:dictation-arm"),
+    cancelDictation: (id: string) => ipcRenderer.invoke("desktop:dictation-cancel", id),
+    transcribeDictation: (input: Parameters<DesktopApi["transcribeDictation"]>[0]) => ipcRenderer.invoke("desktop:dictation-transcribe", input),
+    subscribeDictationStop(listener: () => void) {
+      const onStop = () => listener();
+      ipcRenderer.on("desktop:dictation-stop", onStop);
+      return () => ipcRenderer.removeListener("desktop:dictation-stop", onStop);
+    },
+    taskPulls: (command: Parameters<DesktopApi["taskPulls"]>[0]) => ipcRenderer.invoke("desktop:task-pulls", command),
+    codeBrowser: (command: Parameters<DesktopApi["codeBrowser"]>[0]) => ipcRenderer.invoke("desktop:code-browser", command),
+    subscribeCodeBrowser(listener: (state: BrowserState) => void) {
+      const onState = (_event: Electron.IpcRendererEvent, state: BrowserState) => listener(state);
+      ipcRenderer.on("desktop:code-browser-state", onState);
+      return () => ipcRenderer.removeListener("desktop:code-browser-state", onState);
     },
     chooseRoot: () => ipcRenderer.invoke("desktop:choose-root"),
     retryCodeCatalog: () => ipcRenderer.invoke("desktop:retry-code-catalog"),
@@ -58,11 +75,14 @@ if (trustedWindow) {
     },
     checkUpdate: () => ipcRenderer.invoke("desktop:check-update"),
     installUpdate: () => ipcRenderer.invoke("desktop:install-update"),
+    setProjectPermissionProfile: (profile: Parameters<DesktopApi["setProjectPermissionProfile"]>[0]) =>
+      ipcRenderer.invoke("desktop:permission-profile", profile),
     setCodeNotifications: (enabled: boolean) => ipcRenderer.invoke("desktop:code-notifications", enabled),
     signIn: () => ipcRenderer.invoke("desktop:sign-in"),
     signOut: () => ipcRenderer.invoke("desktop:sign-out"),
     connectCopiedCodeKey: () => ipcRenderer.invoke("desktop:connect-copied-code-key"),
     cancelSignIn: () => ipcRenderer.invoke("desktop:cancel-sign-in"),
+    pluginInventory: () => ipcRenderer.invoke("desktop:plugin-inventory"),
     chatHistory: (product?: DesktopTextProduct) => ipcRenderer.invoke("chat:history", product),
     chatSearch: (query: string, product?: DesktopTextProduct) => ipcRenderer.invoke("chat:search", { query, product }),
     chatConversation: (input: Parameters<DesktopApi["chatConversation"]>[0]) => ipcRenderer.invoke("chat:conversation", input),

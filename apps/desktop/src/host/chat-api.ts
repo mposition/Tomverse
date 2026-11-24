@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { parseChatLocation } from "@tomverse/chat-core";
 import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import {
   DESKTOP_APP_ORIGIN, DESKTOP_CHAT_CONTEXT, DESKTOP_CHAT_CREATE, DESKTOP_CHAT_HISTORY, DESKTOP_CHAT_SEARCH, DESKTOP_CHAT_TURN,
-  DESKTOP_IMAGE_GENERATIONS, DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_REVIEW_ROUTING,
+  DESKTOP_IMAGE_GENERATIONS, DESKTOP_PLUGIN_INVENTORY, DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_REVIEW_ROUTING,
 } from "../../../../lib/desktopReadApiContract";
 import { CHAT_INITIAL_SELECTION_MODE_HEADER } from "../../../../lib/chatWorkspaceEntry";
 import { isPubliclySelectableModel } from "../../../../lib/models";
@@ -21,6 +22,9 @@ import {
   chatConversation, chatHistoryHit, chatHistoryRow, chatId, chatImportedSource, isDesktopChat, isDesktopReview,
   type ChatConversation, type ChatRenameInput, type ChatPageInput, type ChatSourceInput, type ChatTurnInput, type DesktopTextProduct, type ReviewTurnInput, type SaveArtifactInput,
 } from "../chat-contract";
+import { VOICE_TRANSCRIPT_MAX_CHARACTERS } from "../../../../lib/voiceInputFormats";
+import type { DictationClip, DictationReply } from "../dictation-contract";
+import { desktopPluginInventory } from "../plugin-contract";
 import { DesktopSessionRefused } from "./browser-login";
 
 const catalog = z.object({
@@ -43,6 +47,7 @@ const uploadPreparation = z.object({
 const matchesProduct = (product: DesktopTextProduct) => product === "review" ? isDesktopReview : isDesktopChat;
 type StreamSelection = Pick<ChatTurnInput, "modelId" | "selectionMode" | "effort"> & {
   review?: true;
+  currentLocation?: ChatTurnInput["currentLocation"];
   admission?: { admissionToken: string; contextBundle?: string | null };
 };
 class DesktopApiError extends Error {
@@ -100,6 +105,20 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
     throw new DesktopApiError(response.status);
   }
 
+  async function transcribeDictation(input: DictationClip, turn: AbortSignal): Promise<DictationReply> {
+    const response = await fetch(new URL("/api/chat/voice-transcription", origin), {
+      method: "POST", body: new Uint8Array(input.bytes), credentials: "omit", redirect: "error", cache: "no-store",
+      headers: { Authorization: "Bearer " + token, Origin: DESKTOP_APP_ORIGIN, "Content-Type": input.mediaType },
+      signal: AbortSignal.any([turnSignal(turn), AbortSignal.timeout(60_000)]),
+    });
+    if (response.ok) {
+      const { transcript } = z.object({ transcript: z.string().max(VOICE_TRANSCRIPT_MAX_CHARACTERS) }).parse(await response.json());
+      return { status: response.status, transcript };
+    }
+    const detail = z.object({ code: z.string().regex(/^VOICE_[A-Z_]{1,100}$/) }).safeParse(await response.json().catch(() => null));
+    return { status: response.status, code: detail.success ? detail.data.code : "VOICE_TRANSCRIPTION_FAILED" };
+  }
+
   async function conversation({ id, cursor, product = "chat" }: ChatPageInput, tail = false, turn?: AbortSignal) {
     const query = tail ? "?tail=1" : cursor ? "?cursor=" + encodeURIComponent(cursor) : "";
     const result = await request(pathFor(id) + query, chatConversation, "GET", undefined, { turn });
@@ -111,6 +130,10 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
     async history(product: DesktopTextProduct = "chat") {
       const rows = await request(DESKTOP_CHAT_HISTORY, z.array(chatHistoryRow));
       return rows.filter(matchesProduct(product));
+    },
+    transcribeDictation,
+    async pluginInventory() {
+      return request(DESKTOP_PLUGIN_INVENTORY, desktopPluginInventory);
     },
     async imageConversations() {
       const rows = await request(DESKTOP_CHAT_HISTORY, z.array(chatHistoryRow));
@@ -306,13 +329,17 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
       const timeout = new AbortController();
       const watchdog = createChatLivenessWatchdog({ onExpire: () => timeout.abort() });
       try {
-        const stream = (bundle?: string | null) => send(DESKTOP_CHAT_TURN, "POST", {
-          conversationId: current.id, assistantMessageId: assistantId, sourceUserMessageId: sourceId,
-          messages, modelId, webSearchMode: current.webSearchMode,
-          ...(input.admission ? { admissionToken: input.admission.admissionToken } : {}),
-          ...(bundle ? { contextBundle: bundle } : {}),
-          ...(input.effort === "default" ? {} : { reasoningEffort: input.effort }),
-        }, { signal: AbortSignal.any([turnSignal(turn), timeout.signal]) });
+        const stream = (bundle?: string | null) => {
+          const currentLocation = input.review ? null : parseChatLocation(input.currentLocation);
+          return send(DESKTOP_CHAT_TURN, "POST", {
+            ...(currentLocation ? { currentLocation } : {}),
+            conversationId: current.id, assistantMessageId: assistantId, sourceUserMessageId: sourceId,
+            messages, modelId, webSearchMode: current.webSearchMode,
+            ...(input.admission ? { admissionToken: input.admission.admissionToken } : {}),
+            ...(bundle ? { contextBundle: bundle } : {}),
+            ...(input.effort === "default" ? {} : { reasoningEffort: input.effort }),
+          }, { signal: AbortSignal.any([turnSignal(turn), timeout.signal]) });
+        };
         let response = await stream(contextBundle);
         if (!input.review && contextBundle && response.status === 409) {
           // A signed-context refusal happens before the provider stream and keeps the same saved turn identity.

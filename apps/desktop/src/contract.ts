@@ -5,6 +5,10 @@ import type {
   ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult, SaveArtifactInput,
 } from "./chat-contract";
 import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, ImageHistory, ImageRequest } from "./images-contract";
+import type { PullEvidence, taskPullCommand } from "./github-pr-contract";
+import type { DictationClip, DictationReply } from "./dictation-contract";
+import type { BrowserCommand, BrowserState } from "./browser-contract";
+import type { DesktopPluginInventory } from "./plugin-contract";
 import type { AttachmentBytesInput, AttachmentUpload } from "./attachment-contract";
 import type { WorkspaceReference } from "../../tomverse-cli/src/runtime";
 import type { TaskPlan, TaskPlanEvidence } from "../../tomverse-cli/src/task-plan";
@@ -23,12 +27,15 @@ export const MAX_CODE_PROMPT_CHARACTERS = 24_000;
 export const MAX_HANDOFF_EXCERPT_CHARACTERS = 2_400;
 export const codeReferenceKind = z.enum(["file", "folder"]);
 export const codeReferencePath = z.string().min(1).max(2048);
+export const codePermissionProfile = z.enum(["manual", "accept_edits"]);
+export type CodePermissionProfile = z.infer<typeof codePermissionProfile>;
 export const startInput = z.object({
   prompt: z.string().trim().max(MAX_CODE_PROMPT_CHARACTERS),
   mode: z.enum(["ask", "agent", "plan"]),
   model: z.string().min(1).max(240),
   effort: z.enum(["default", "low", "high"]),
   executionMode: codeExecutionMode.optional(),
+  permissionProfile: codePermissionProfile.optional(),
   saveHistory: z.boolean().optional(),
   handoffId: z.uuid().optional(),
   referenceIds: z.array(z.uuid()).max(MAX_CODE_REFERENCES).refine((items) => new Set(items).size === items.length).optional(),
@@ -221,6 +228,9 @@ export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "resto
 export type CodeKeyState = ({ stage: "missing" | "checking" } | { stage: "connected"; prefix: string; storage: "device" | "session" }) & { detail?: DesktopDetail };
 
 export type Snapshot = {
+  codeBrowserAvailable?: boolean;
+  codeBrowserInspection?: boolean;
+  dictationAvailable?: boolean;
   root: string | null;
   project: string | null;
   draftNamespace: string | null;
@@ -238,6 +248,7 @@ export type Snapshot = {
   update: UpdateState;
   codeNotifications: { available: boolean; enabled: boolean };
   codeExecutionPreference: CodeExecutionMode;
+  projectPermissionProfile?: CodePermissionProfile;
   codeFallback: { scope: string; settings: CodeFallbackSettings } | null;
   codeFallbackCliModels: CodeFallbackCliModels;
   cliPaths: CliPaths;
@@ -259,7 +270,7 @@ export type Snapshot = {
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];
-    review: ReviewCapability | null; images: ImageCapability | null; attachments: boolean;
+    review: ReviewCapability | null; images: ImageCapability | null; attachments: boolean; plugins?: boolean; dictation?: boolean;
   } | null;
   codeKey: CodeKeyState;
 };
@@ -276,7 +287,16 @@ export type ApprovalRequest = {
 };
 
 export type DesktopApi = {
+  armChatLocation: () => Promise<boolean>;
+  armDictation: () => Promise<string | null>;
+  cancelDictation: (id: string) => Promise<void>;
+  transcribeDictation: (input: DictationClip) => Promise<DictationReply>;
+  subscribeDictationStop: (listener: () => void) => () => void;
+  taskPulls: (command: z.infer<typeof taskPullCommand>) => Promise<PullEvidence[]>;
+  codeBrowser: (command: BrowserCommand) => Promise<boolean | void>;
+  subscribeCodeBrowser: (listener: (state: BrowserState) => void) => () => void;
   state(): Promise<Snapshot>;
+  setProjectPermissionProfile(profile: CodePermissionProfile): Promise<boolean>;
   setLanguage(language: Language): Promise<void>;
   setCodeExecutionPreference(mode: CodeExecutionMode): Promise<void>;
   updateCodeFallback(input: CodeFallbackUpdate): Promise<void>;
@@ -341,6 +361,7 @@ export type DesktopApi = {
   previewImage(id: string): Promise<ImageBytes>;
   saveImage(input: { id: string; modelId: string }): Promise<boolean>;
   saveArtifact(input: SaveArtifactInput): Promise<boolean>;
+  pluginInventory(): Promise<DesktopPluginInventory>;
   uploadAttachment(input: AttachmentBytesInput): Promise<AttachmentUpload>;
   cancelAttachmentUpload(requestId: string): Promise<void>;
   discardAttachment(uploadId: string): Promise<void>;

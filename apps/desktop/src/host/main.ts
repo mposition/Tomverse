@@ -1,14 +1,19 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
+import { readGithubPull } from "./github-pr-read";
+import { githubPullUrl, pullEvidence, taskPullCommand } from "../github-pr-contract";
+import { dictationClip } from "../dictation-contract";
+import { createCodeBrowserView } from "./code-browser-view";
+import { browserCommand, loopbackBrowserUrl, MAX_CODE_BROWSER_TABS } from "../browser-contract";
 import { createAccountSettingsPreview } from "./account-settings-view";
 import { link, open, readFile, realpath, unlink } from "node:fs/promises";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, deleteSession, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
-import { accountSettingsPreviewInput, accountWebDestination, settingsWebInput, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
+import { accountSettingsPreviewInput, accountWebDestination, settingsWebInput, codePermissionProfile, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
@@ -101,6 +106,7 @@ const fixtureSchema = z.object({
   root: z.string().min(1), profile: z.string().min(1),
   endpoint: z.url().regex(/^http:\/\/127\.0\.0\.1:[0-9]+\/api\/code\/v1$/),
   key: z.literal("tvk_abcdefgh_" + "A".repeat(43)),
+  browserInspection: z.boolean().optional(),
   codex: cliFixtureInput.optional(),
   claude: cliFixtureInput.optional(),
   qwen: qwenFixtureInput.optional(),
@@ -315,6 +321,19 @@ function currentHistoryScope() {
   return codeHistoryScope(app.getPath("userData"), owner, projectRoot, connection);
 }
 
+function projectPermissionPath() {
+  const scope = currentHistoryScope();
+  return DESKTOP_FIXTURE_ALLOWED && fixture && codeConnection() === fixture && scope
+    ? join(scope.home, "permission-profile.txt") : undefined;
+}
+
+function readProjectPermissionProfile() {
+  const path = projectPermissionPath();
+  if (!path) return undefined;
+  try { return codePermissionProfile.parse(readFileSync(path, "utf8")); }
+  catch { return "manual" as const; }
+}
+
 function currentNativeHistoryHome(scope = currentHistoryScope()) {
   return DESKTOP_FIXTURE_ALLOWED && cliRunFixture?.allowSavedHistory && scope
     ? nativeHistoryHome(scope.home, cliRunFixture, nativeFixtureExecution.provider) : null;
@@ -353,9 +372,16 @@ function refreshHistory(more = false) {
 }
 
 function broadcast() {
+  const scope = currentCodeBrowserScope();
+  if (codeBrowser && codeBrowser.scope !== scope) closeCodeBrowser();
+  state.codeBrowserAvailable = scope !== null;
+  state.codeBrowserInspection = scope !== null && fixture?.browserInspection === true;
+  state.dictationAvailable = dictationAvailable();
+  if (!state.dictationAvailable) stopDictation(true);
   refreshCodeFallbackSettings();
   state.draftNamespace = workspaceNamespace();
   state.handoff = currentHandoff();
+  state.projectPermissionProfile = readProjectPermissionProfile();
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send("desktop:changed", state);
   }
@@ -743,6 +769,7 @@ function answer(decision: Decision) {
 
 function stop() {
   if (!runId || !worker || state.task?.status === "stopping") return;
+  if (codeBrowser) codeBrowser.grant = undefined;
   if (state.task) {
     state.task.status = "stopping";
     state.task.streamingAnswer = undefined;
@@ -846,6 +873,7 @@ function showApproval(request: ApprovalRequest) {
 }
 
 function onWorkerMessage(event: WorkerEvent) {
+  if (event.type === "browser-snapshot") { void replyToBrowserSnapshot(event); return; }
   if (event.type === "follow-up-queued") {
     if (pendingFollowUp?.requestId === event.requestId) {
       pendingFollowUp.resolve(event.queued && event.runId === runId && event.runId !== discardedRunId);
@@ -1974,6 +2002,93 @@ async function confirmAccountWeb(path: string, label: string) {
   return true;
 }
 
+type CodeBrowser = {
+  scope: string;
+  tabs: Map<string, ReturnType<typeof createCodeBrowserView>>;
+  visibleTab?: string;
+  grant?: { tab: string; runId: string; url: string };
+};
+let codeBrowser: CodeBrowser | undefined;
+
+async function replyToBrowserSnapshot(event: Extract<WorkerEvent, { type: "browser-snapshot" }>) {
+  const child = worker;
+  const browser = codeBrowser;
+  const grant = browser?.grant;
+  const allowed = () => Boolean(DESKTOP_FIXTURE_ALLOWED && child && worker === child && runId === event.runId &&
+    event.runId !== discardedRunId && state.busy && state.task?.status === "running" && !suspended &&
+    browser && browser === codeBrowser && browser.scope === currentCodeBrowserScope() &&
+    grant && browser.grant === grant && grant.runId === event.runId && browser.visibleTab === grant.tab);
+  let text: string | null = null;
+  if (allowed() && browser && grant) {
+    text = await browser.tabs.get(grant.tab)?.snapshot(grant.url) ?? null;
+    if (!allowed() || !fixture) text = null;
+    else if (text) text = cleanText(text, fixture.key).slice(0, 6_000);
+  }
+  if (child && child === worker) {
+    try { send({ type: "browser-snapshot-result", runId: event.runId, requestId: event.requestId, text }); }
+    catch { /* The task or runtime ended before the reply. */ }
+  }
+}
+
+function currentCodeBrowserScope() {
+  if (!DESKTOP_FIXTURE_ALLOWED || !fixture || codeConnection() !== fixture || signingOut || closing) return null;
+  const scope = currentHistoryScope();
+  return scope ? JSON.stringify([scope.home, state.task?.id ?? null, state.account.stage]) : null;
+}
+
+function closeCodeBrowser() {
+  const browser = codeBrowser;
+  codeBrowser = undefined;
+  for (const view of browser?.tabs.values() ?? []) view.close();
+}
+
+async function runCodeBrowser(value: unknown) {
+  const command = browserCommand.parse(value);
+  if (command.type === "close") { closeCodeBrowser(); return; }
+  const owner = mainWindow;
+  const scope = currentCodeBrowserScope();
+  if (!scope || !owner || owner.isDestroyed()) return;
+  if (codeBrowser && codeBrowser.scope !== scope) closeCodeBrowser();
+  const browser: CodeBrowser = codeBrowser ??= { scope, tabs: new Map() };
+  const tabId = command.tab;
+  const existing = browser.tabs.get(tabId);
+  if (command.type === "share" || command.type === "unshare") {
+    const url = existing?.shareableUrl();
+    browser.grant = command.type === "share" && fixture?.browserInspection && url && browser.visibleTab === tabId &&
+      runId && state.task?.id && state.task.status === "running" && state.task.execution?.executionMode === "tomverse_api" &&
+      !suspended ? { tab: tabId, runId, url } : undefined;
+    return Boolean(browser.grant);
+  }
+  if (command.type === "close-tab") {
+    if (browser.grant?.tab === tabId) browser.grant = undefined;
+    browser.tabs.delete(tabId);
+    existing?.close();
+    return;
+  }
+  if (command.type === "open") {
+    const target = loopbackBrowserUrl(command.url);
+    if (!target) throw new Error("Enter an HTTP loopback address with an explicit port.");
+    if (browser.grant?.tab === tabId) browser.grant = undefined;
+    if (existing?.origin === target.origin) return existing.load(target.href);
+    if (!existing && browser.tabs.size >= MAX_CODE_BROWSER_TABS) throw new Error("Close a browser tab before opening another.");
+    existing?.close();
+    const view = createCodeBrowserView(owner, target.origin, tabId, (next) => {
+      if (browser.grant?.tab === tabId && (next.url !== browser.grant.url || next.loading || next.failed)) browser.grant = undefined;
+      if (codeBrowser?.tabs.get(tabId) === view && !owner.isDestroyed() && !owner.webContents.isDestroyed()) {
+        owner.webContents.send("desktop:code-browser-state", next);
+      }
+    });
+    browser.tabs.set(tabId, view);
+    return view.load(target.href);
+  }
+  if (command.type === "layout") {
+    browser.visibleTab = command.bounds ? tabId : undefined;
+    if (browser.grant?.tab !== browser.visibleTab) browser.grant = undefined;
+    for (const [id, view] of browser.tabs) if (id !== tabId) view.hide();
+  }
+  existing?.apply(command);
+}
+
 let settingsPreview: ReturnType<typeof createAccountSettingsPreview> | undefined;
 
 function closeAccountSettingsPreview() {
@@ -2012,7 +2127,8 @@ async function sendChat(request: ChatTurnInput): Promise<ChatTurnResult> {
   if (handoffId && draft.conversationId) throw new Error("Use the excerpt in a new Chat draft.");
   const attachments = resolveStagedAttachments(draft.attachmentUploadIds);
   return withChatAccount(async (api) => {
-    const input = { ...draft, prompt: withHandoffExcerpt("chat", draft.prompt, handoffId) };
+    const input = { ...draft, prompt: withHandoffExcerpt("chat", draft.prompt, handoffId),
+      currentLocation: accountPermissionsFixture() ? draft.currentLocation : undefined };
     const window = mainWindow;
     const turn = new AbortController();
     chatTurn = turn;
@@ -2315,6 +2431,80 @@ async function signOut() {
   }
 }
 
+function taskPulls() {
+  const task = state.task;
+  if (!task?.id || !task.savedLocally || task.unreadable || closing || signingOut ||
+      state.busy || pendingMutation || confirmingMutation) return null;
+  const record = historyRecord(task.id) ?? (DESKTOP_FIXTURE_ALLOWED ? nativeHistoryRecord(task.id) : null);
+  if (!record) return null;
+  try {
+    const directory = join(record.storage, "sessions", sessionId.parse(task.id));
+    const identity = pathIdentity(directory, "directory");
+    if (!identity || realpathSync(directory) !== directory) return null;
+    return { identity, file: join(directory, "github-links.json") };
+  } catch { return null; }
+}
+
+async function readTaskPullCommand(value: unknown) {
+  const command = taskPullCommand.parse(value);
+  const location = taskPulls();
+  if (!location) return [];
+  const readSaved = () => {
+    try {
+      if (!pathIdentity(location.file, "file") || statSync(location.file).size > 16_384) return [];
+      return z.array(pullEvidence).max(10).parse(JSON.parse(readFileSync(location.file, "utf8")))
+        .filter((row) => githubPullUrl(row.url));
+    } catch { return []; }
+  };
+  if (command.type === "list") return readSaved();
+  if (command.type === "open") {
+    const link = githubPullUrl(command.link.url);
+    const saved = readSaved();
+    if (link && saved.some((row) => row.url === link.url)) await shell.openExternal(link.url);
+    return saved;
+  }
+  const session = chatSession.signal;
+  const result = await readGithubPull(command.link, session);
+  const current = taskPulls();
+  if (session.aborted || current?.file !== location.file || current.identity !== location.identity) return [];
+  const updated = [{ ...result }, ...readSaved().filter((row) => row.url.toLowerCase() !== result.url.toLowerCase() ||
+    row.environment !== result.environment)].slice(0, 10);
+  writeFileAtomic(location.file, JSON.stringify(updated));
+  return updated;
+}
+
+let dictation: { id: string; session: AbortSignal; expiry: number; mediaGranted: boolean; sent: boolean; controller: AbortController } | undefined;
+
+function accountPermissionsFixture() {
+  return DESKTOP_FIXTURE_ALLOWED && Boolean(DESKTOP_AUTH_FIXTURE_ORIGIN) && accountOrigin === DESKTOP_AUTH_FIXTURE_ORIGIN &&
+    Boolean(browserSession) && !suspended && !signingOut && !closing;
+}
+
+function dictationAvailable() { return accountPermissionsFixture() && state.capabilities?.dictation === true; }
+
+let geolocationGrant: { session: AbortSignal; expiry: number } | undefined;
+
+function mayRequestChatLocation(contents: Electron.WebContents | null) {
+  return Boolean(accountPermissionsFixture() && geolocationGrant && !geolocationGrant.session.aborted &&
+    Date.now() < geolocationGrant.expiry && mainWindow && !mainWindow.isDestroyed() &&
+    contents === mainWindow.webContents && contents.getURL() === shellUrl);
+}
+
+function stopDictation(notify = false) {
+  const active = dictation;
+  dictation = undefined;
+  active?.controller.abort();
+  if (notify && active && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send("desktop:dictation-stop");
+  }
+}
+
+function mayRequestDictation(contents: Electron.WebContents | null) {
+  return Boolean(dictationAvailable() && dictation && !dictation.session.aborted && !dictation.sent &&
+    !dictation.mediaGranted && Date.now() < dictation.expiry && mainWindow && !mainWindow.isDestroyed() &&
+    contents === mainWindow.webContents && contents.getURL() === shellUrl);
+}
+
 function registerIpc() {
   const update = updates();
   const main = (name: string, action: (input: unknown) => unknown) => ipcMain.handle(name, (event, input: unknown) => {
@@ -2325,6 +2515,32 @@ function registerIpc() {
     refreshCodeFallbackSettings();
     return { ...state, handoff: currentHandoff() };
   });
+  main("desktop:code-browser", runCodeBrowser);
+  main("desktop:location-arm", () => {
+    if (!accountPermissionsFixture()) return false;
+    geolocationGrant = { session: chatSession.signal, expiry: Date.now() + 12_000 };
+    return true;
+  });
+  main("desktop:dictation-arm", () => {
+    if (!dictationAvailable()) return null;
+    stopDictation();
+    const id = randomUUID();
+    dictation = { id, session: chatSession.signal, expiry: Date.now() + 15_000, mediaGranted: false, sent: false,
+      controller: new AbortController() };
+    return id;
+  });
+  main("desktop:dictation-cancel", (value) => { if (dictation?.id === z.uuid().parse(value)) stopDictation(); });
+  main("desktop:dictation-transcribe", async (value) => {
+    const input = dictationClip.parse(value);
+    const active = dictation;
+    if (!dictationAvailable() || !active || active.id !== input.id || active.session.aborted || active.sent || !active.mediaGranted) {
+      return { status: 403, code: "VOICE_INPUT_DISABLED" };
+    }
+    active.sent = true;
+    try { return await withChatAccount((api) => api.transcribeDictation(input, active.controller.signal)); }
+    finally { if (dictation === active) stopDictation(); }
+  });
+  main("desktop:task-pulls", readTaskPullCommand);
   main("desktop:language", (value) => setLanguage(z.enum(SUPPORTED_LANGUAGES).parse(value)));
   main("desktop:code-execution-preference", (value) => setCodeExecutionPreference(codeExecutionMode.parse(value)));
   main("desktop:update-code-fallback", (value) => saveCodeFallback(codeFallbackUpdate.parse(value)));
@@ -2368,6 +2584,9 @@ function registerIpc() {
       if (!reference) throw new Error("Select the project references again.");
       return { path: reference.path, kind: reference.kind };
     });
+    if (draft.permissionProfile === "accept_edits" && (readProjectPermissionProfile() !== "accept_edits" || draft.mode !== "agent" || preference !== "tomverse_api")) {
+      throw new Error("Accept Edits is unavailable for this execution route.");
+    }
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
       const home = draft.saveHistory === true ? currentNativeHistoryHome(scope) : null;
       if (draft.mode === "agent" && !cliRunFixture.allowFileEdits) {
@@ -2402,14 +2621,25 @@ function registerIpc() {
     state.task = { id: null, root: project.path, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
       execution: route, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
     const approval = state.codeFallback;
-    pendingCliContinuation = DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
+    pendingCliContinuation = input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
       (input.mode !== "agent" || codexRunFixture.allowFileEdits) && input.saveHistory !== false &&
       approval?.settings.automaticFrom === "tomverse_api"
       ? { mode: input.mode, project, approval } : undefined;
-    send({ type: "start", runId: id, project, scope, protectedRoot: app.getPath("userData"), connection, input, references, preference });
+    send({ type: "start", runId: id, project, scope, protectedRoot: app.getPath("userData"), connection, input, references, preference,
+      ...(DESKTOP_FIXTURE_ALLOWED && connection === fixture && fixture?.browserInspection ? { browserSnapshot: true } : {}) });
     if (handoffId) removeWorkspaceHandoff(handoffId);
     codeReferences.clear();
     broadcast();
+  });
+  main("desktop:permission-profile", (value) => {
+    const profile = codePermissionProfile.parse(value);
+    const path = projectPermissionPath();
+    if (!path || !projectRoot || state.busy || signingOut || choosing || closing) return false;
+    assertProjectRoot(projectRoot);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileAtomic(path, profile);
+    broadcast();
+    return true;
   });
   main("desktop:stop", stop);
   main("desktop:follow-up", (value) => {
@@ -2530,6 +2760,10 @@ function registerIpc() {
   main("desktop:sign-out", signOut);
   main("desktop:connect-copied-code-key", connectCopiedCodeKey);
   main("desktop:cancel-sign-in", () => loginAttempt?.abort());
+  main("desktop:plugin-inventory", () => {
+    if (!state.capabilities?.plugins) return { enabled: false, servers: [], connections: [] };
+    return withChatAccount((api) => api.pluginInventory());
+  });
   main("chat:history", (value) => {
     const product = desktopTextProduct.default("chat").parse(value);
     return withChatAccount((api) => api.history(product));
@@ -2669,6 +2903,8 @@ function createMainWindow() {
     }, () => recoverWorkspace(false));
   }
   window.webContents.on("render-process-gone", () => {
+    closeCodeBrowser();
+    stopDictation();
     stop();
     void recoverWorkspace(true);
   });
@@ -2686,6 +2922,8 @@ function createMainWindow() {
     screen.off("display-metrics-changed", keepWindowOnDisplay);
     if (mainWindow === window) {
       closeAccountSettingsPreview();
+      closeCodeBrowser();
+      stopDictation();
       chatTurn?.abort();
       mainWindow = null;
     }
@@ -2749,8 +2987,19 @@ else {
         return new Response(null, { status: 404 });
       }
     });
-    session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
+    session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+      if (permission === "geolocation" || permission === "geolocation-approximate") {
+        const allow = details.isMainFrame && mayRequestChatLocation(contents);
+        if (allow) geolocationGrant = undefined;
+        callback(allow);
+        return;
+      }
+      const audioOnly = "mediaTypes" in details && details.mediaTypes?.length === 1 && details.mediaTypes[0] === "audio";
+      const allow = permission === "media" && details.isMainFrame && audioOnly && mayRequestDictation(contents);
+      if (allow && dictation) dictation.mediaGranted = true;
+      callback(allow);
+    });
     session.defaultSession.on("will-download", (event) => event.preventDefault());
     loadLanguage();
     loadCodeExecutionPreference();
@@ -2759,6 +3008,8 @@ else {
     powerMonitor.on("suspend", () => {
       cliInspection?.controller.abort();
       suspended = true;
+      geolocationGrant = undefined;
+      stopDictation(true);
       stop();
     });
     powerMonitor.on("resume", () => {

@@ -227,6 +227,55 @@ test("Desktop refresh and logout keep server replay detection and device revocat
   }
 });
 
+test("Desktop plugin inventory lists the authenticated account and rejects connector writes", async () => {
+  const { issueMobileSession } = await service();
+  const { GET, POST } = await import("@/app/api/mcp/connections/route");
+  const { GET: capabilities } = await import("@/app/api/products/chat/capabilities/route");
+  const { mcpPolicyDigest } = await import("@/lib/mcpConnectorStore");
+  const { mcpServers } = await import("@/lib/mcpConnectorPolicy");
+  const user = await createUser();
+  const other = await createUser();
+  const { tokens } = await issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
+  const read = (path: string, method = "GET", origin = "tomverse://desktop") => new Request("https://tomverse.test" + path, {
+    method, headers: { Origin: origin, Authorization: "Bearer " + tokens.accessToken },
+  });
+  const route = "/api/mcp/connections";
+  const names = ["TOMVERSE_DESKTOP_AUTH_ENABLED", "TOMVERSE_DESKTOP_PLUGIN_READ_ENABLED",
+    "MCP_CONNECTOR_PREVIEW_ENABLED", "MCP_CONNECTOR_SERVERS"];
+  const prior = names.map((name) => process.env[name]);
+  try {
+    process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
+    delete process.env.TOMVERSE_DESKTOP_PLUGIN_READ_ENABLED;
+    assert.equal((await GET(read(route))).status, 401);
+    process.env.TOMVERSE_DESKTOP_PLUGIN_READ_ENABLED = "true";
+    process.env.MCP_CONNECTOR_PREVIEW_ENABLED = "true";
+    process.env.MCP_CONNECTOR_SERVERS = JSON.stringify([{ id: "local-inventory-test", name: "Fixture Service",
+      url: "https://plugin.example.test/mcp", auth: "bearer" }]);
+    const server = mcpServers().find(({ id }) => id === "local-inventory-test")!;
+    const grant = { name: "read_fixture", mode: "read", inputSchema: { title: "Unexposed schema" } };
+    const [own] = await Promise.all([user, other].map(({ id }) => prisma.mcpConnection.create({ data: {
+      userId: id, serverId: server.id, policyDigest: mcpPolicyDigest(server), catalog: [grant],
+      grants: [grant], credentialCiphertext: "unexposed-fixture-ciphertext",
+    } })));
+    const response = await GET(read(route));
+    assert.equal(response.status, 200, await response.clone().text());
+    const inventory = await response.json();
+    assert.deepEqual(inventory.connections, [{ id: own.id, serverId: server.id, name: server.name, status: "connected", tools: 1, granted: 1 }]);
+    assert.deepEqual(inventory.servers.find((row: { id: string }) => row.id === server.id),
+      { id: server.id, name: server.name, custom: false });
+    assert.equal(inventory.invocations, undefined);
+    assert.equal((await GET(read(route, "GET", "null"))).ok, false);
+    assert.equal((await POST(read(route, "POST"))).status, 401);
+    assert.equal((await (await capabilities(read("/api/products/chat/capabilities"))).json()).desktopPlugins, true);
+    assert.equal(await prisma.mcpConnection.count({ where: { userId: user.id } }), 1);
+  } finally {
+    for (const [index, name] of names.entries()) {
+      if (prior[index] === undefined) delete process.env[name];
+      else process.env[name] = prior[index];
+    }
+  }
+});
+
 test("Desktop reads its own resources through the exact origin and route allowlist", async () => {
   const { issueMobileSession } = await service();
   const { resolveChatRouteSession } = await import("@/lib/chatRouteSession");

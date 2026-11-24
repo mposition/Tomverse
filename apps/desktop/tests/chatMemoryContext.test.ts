@@ -61,6 +61,26 @@ test("Desktop prepares the saved Chat context and retries one stale refusal with
   assert.equal(progress.at(-1), "A test answer");
 });
 
+test("Desktop shares only a fresh coarse location with the selected Chat stream", async (t) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL, request: RequestInit) => {
+    calls.push({ path: url.pathname, body: JSON.parse(String(request.body)) });
+    return url.pathname === "/api/chat/context" ? Response.json({ ok: true, contextBundle: "fixture-bundle" }) : answer();
+  });
+  const signal = new AbortController().signal;
+  const now = Date.now();
+  const location = { latitude: -27.46551, longitude: 153.025879, accuracy: 23, timestamp: now };
+  const api = desktopChatApi("fixture-bearer", signal, origin);
+  await api.stream(current, { ...input, currentLocation: location }, "saved-question", "location-answer", signal, () => {});
+  await api.stream(current, { ...input, currentLocation: { ...location, timestamp: now - 600_000 } },
+    "saved-question", "stale-location-answer", signal, () => {});
+  await api.stream(current, { ...input, review: true, currentLocation: location },
+    "saved-question", "review-answer", signal, () => {});
+  assert.deepEqual(calls.map(({ path }) => path), ["/api/chat/context", "/api/chat", "/api/chat/context", "/api/chat", "/api/chat"]);
+  assert.deepEqual(calls[1]?.body.currentLocation, { latitude: -27.466, longitude: 153.026, accuracy: 150, timestamp: now });
+  assert.deepEqual([0, 2, 3, 4].map((index) => calls[index]?.body.currentLocation), [undefined, undefined, undefined, undefined]);
+});
+
 test("Desktop leaves a second stale refusal unresolved and keeps Review on its shared admission", async (t) => {
   const calls: { path: string; body: Record<string, unknown> }[] = [];
   t.mock.method(globalThis, "fetch", async (url: URL, request: RequestInit) => {

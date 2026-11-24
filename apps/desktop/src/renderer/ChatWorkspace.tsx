@@ -13,6 +13,8 @@ import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { workspaceWelcomeCopy } from "../../../../locales/workspaceWelcome";
 import { reviewSeedFromChat } from "../../../../lib/chatReviewHandoff";
+import { ChatDraftLocation, useChatDraftLocation } from "./ChatDraftLocation";
+import { DraftDictation } from "./DraftDictation";
 import { AttachmentDraftStatus, AttachmentPicker, SavedAttachments, type DesktopAttachmentDraft } from "./AttachmentDraft";
 import { GeneratedFiles } from "./GeneratedFiles";
 import { HandoffDraft } from "./WorkspaceHandoff";
@@ -266,7 +268,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     }
   }
 
-  return { rows, hits: result?.hits ?? [], query, setQuery, searching, setSearching, listStatus, searchFailed: result?.failed === true, listQuery,
+  return { account, rows, hits: result?.hits ?? [], query, setQuery, searching, setSearching, listStatus, searchFailed: result?.failed === true, listQuery,
     selected, conversation, language,
     notice: notice === "contextChanged" ? desktopPrivacyCopy(language).contextChanged : notice ? desktopChatCopy[language][notice] : "",
     opening, writing, open, more, rename, remove, applyConversation,
@@ -436,11 +438,12 @@ export function ImportedSource({ id, language }: { id: string; language: Languag
   </section>;
 }
 
-export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments, online, handoff }: {
+export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments, online, handoff, dictation }: {
   chat: History; chatWrite: boolean; autoOffered: boolean; chatImport: boolean; starters?: ChatStarter[];
   attachments: DesktopAttachmentDraft;
   online: boolean;
   handoff?: WorkspaceHandoff;
+  dictation: boolean;
 }) {
   const { language } = chat;
   const copy = desktopChatCopy[language];
@@ -452,6 +455,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
   const [picker, setPicker] = useState<{ id: string; mode: "auto" | "manual"; conversation?: string }>();
   const [effort, setEffort] = useState<ChatTurnInput["effort"]>("default");
   const activeId = chat.selected?.id;
+  const location = useChatDraftLocation((chat.account ?? "") + ":" + (activeId ?? "new"));
   const draftExcerpt = activeId ? undefined : handoff;
   const availableAuto = chat.conversation?.autoSelection.offered ?? (!activeId && autoOffered);
   const currentPicker = picker?.conversation === activeId ? picker : undefined;
@@ -482,7 +486,8 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
     const attachmentUploadIds = await attachments.prepare();
     if (!attachmentUploadIds) return;
     const saved = await chat.send({ modelId: selectedModel.id, selectionMode: mode, effort: effortEnabled ? effort : "default", attachmentUploadIds,
-      handoffId: draftExcerpt?.id });
+      handoffId: draftExcerpt?.id, currentLocation: location.current() });
+    location.remove();
     if (saved) attachments.clear();
   }
 
@@ -528,7 +533,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
       {chat.notice && <p className="notice" role="status">{chat.notice}</p>}
       {chat.conversation?.surface === "continuation" && <ImportedSource key={chat.conversation.id} id={chat.conversation.id} language={language} />}
       {(chat.conversation || chat.sending || live) && <>
-        <ol className="thread chat-thread" aria-label={copy.transcript}>
+        <ol className={currentMessages.length > 40 ? "thread chat-thread long-thread" : "thread chat-thread"} aria-label={copy.transcript}>
           {currentMessages.map((message) => {
             const review = message.role === "assistant" && message.status === "normal"
               ? reviewSeedFromChat(currentMessages, message.id, copy.earlierQuestions) : null;
@@ -580,6 +585,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
           }} />
         <div className="composer-actions">
           <AttachmentPicker draft={attachments} busy={chat.sending} />
+          <ChatDraftLocation location={location} language={language} draft={chat.draft} setDraft={chat.setDraft} disabled={chat.sending || attachments.uploading} />
           <span className="spacer" />
           <details className="model-menu">
             <summary aria-label={copy.modelEffort}>
@@ -602,6 +608,8 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
               </select></label>}
             </div>
           </details>
+          {dictation && <DraftDictation language={language} scope={"chat:" + (activeId ?? "new")}
+            disabled={chat.sending || attachments.uploading} draft={chat.draft} setDraft={chat.setDraft} />}
           {chat.sending
             ? <button className="send stop" type="button" aria-label={copy.stop} onClick={() => void window.desktop.stopChat()}><Square size={17} /></button>
             : <button className="send" type="submit" aria-label={copy.send}

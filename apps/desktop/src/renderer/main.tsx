@@ -1,7 +1,8 @@
+/* eslint-disable @next/next/no-img-element -- Electron bundles local renderer assets with Vite. */
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowUp, ChevronDown, Ellipsis, ExternalLink, File, Folder, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
+  ArrowUp, ChevronDown, Ellipsis, ExternalLink, File, Folder, Globe, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
   Search, ShieldCheck, SlidersHorizontal, Sparkles, Square, SquareTerminal, Sun, X,
 } from "lucide-react";
 import "@tomverse/ui-tokens/tokens.css";
@@ -24,6 +25,9 @@ import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type Model, type StartInput, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
+import { DraftDictation } from "./DraftDictation";
+import { TaskGithubPulls } from "./TaskGithubPulls";
+import { CodeBrowser, codeBrowserLabel } from "./CodeBrowser";
 import { AccountSettingsPreview } from "./AccountSettingsPreview";
 import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
@@ -37,6 +41,8 @@ import { desktopPlanAnalysisCopy } from "../../../../locales/desktopTaskList";
 import { MemoryPrivacySettings } from "./MemoryPrivacySettings";
 import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { ChatConversationActions, ChatHistory, ChatHistorySearch, ChatWorkspace, chatTitle, useChatHistory } from "./ChatWorkspace";
+import { PermissionProfileSelect } from "./PermissionProfileSelect";
+import { PluginWorkspace } from "./PluginWorkspace";
 import { ReviewWorkspace, useReviewRun } from "./ReviewWorkspace";
 import { ImageHistoryList, ImageWorkspace, useImageWorkspace } from "./ImageWorkspace";
 import { useAttachmentDraft } from "./AttachmentDraft";
@@ -133,7 +139,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
   const analysisPosition = analysis ? Math.max(task.entries.findIndex(({ role }) => role === "plan"),
     task.entries.findLastIndex(({ role }) => role === "user") + 1) : -1;
   return <>
-    <ol className="thread" aria-label={copy.taskConversation}>
+    <ol className={task.entries.length > 40 ? "thread long-thread" : "thread"} aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => <Fragment key={index}>
       {analysis && index === analysisPosition && <CodePlanAnalysis analysis={analysis} language={language} />}
       {(entry.role !== "plan" || !!task.plan?.items.length) && <li className={`entry entry--${entry.role}`}>
@@ -198,8 +204,13 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
 function Desktop() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>("code");
+  const [openBrowserScope, setOpenBrowserScope] = useState<string | null>(null);
+  const [githubDialogOpen, setGithubDialogOpen] = useState(false);
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
   const surface: Surface = settingsView ? "settings" : workspace;
+  const canShowBrowser = surface === "code" && snapshot?.codeBrowserAvailable === true;
+  const browserScope = JSON.stringify([snapshot?.draftNamespace, snapshot?.task?.id]);
+  const browserOpen = canShowBrowser && openBrowserScope === browserScope;
   const webSettingsTab = isAccountSettingsTab(settingsView) ? settingsView : null;
   const [settingsPreviewFailure, setSettingsPreviewFailure] = useState<AccountSettingsTab | null>(null);
   const cliSettingsProvider = cliProviders.find((provider) => provider === settingsView);
@@ -373,6 +384,7 @@ function Desktop() {
   }, [codeDraft, snapshot?.draftNamespace]);
 
   function select(next: Workspace) {
+    if (next !== workspace) setOpenBrowserScope(null);
     settingsReturnFocus.current = null;
     setWorkspace(next);
     setSettingsView(null);
@@ -382,6 +394,7 @@ function Desktop() {
   }
 
   function openSettings(view: SettingsView = "account") {
+    setOpenBrowserScope(null);
     if (!settingsView) {
       if (document.activeElement instanceof HTMLElement) settingsReturnFocus.current = document.activeElement;
       setSettingsPreviewFailure(null);
@@ -588,7 +601,8 @@ function Desktop() {
     await act(async () => {
       await window.desktop.start({ prompt, model: selectedModel.id, mode: codeMode, effort: cliFixtureModel ? "default" : effort,
         saveHistory: cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory, handoffId: codeHandoff?.id, executionMode,
-        referenceIds: codeReferences.map(({ id }) => id) });
+        referenceIds: codeReferences.map(({ id }) => id),
+        permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
       changeDraft("");
       setSaveHistory(true);
       setCodeReferences([]);
@@ -680,7 +694,7 @@ function Desktop() {
       </div>}
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
-          setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
+          setOpenBrowserScope(null); setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
         }}><Plus size={14} /> {copy.newTask}</button>
         {searchOpen && <input id="code-history-filter" className="history-search" aria-label={copy.filterHistory} autoFocus value={search}
           onChange={(event) => setSearch(event.currentTarget.value)} onKeyDown={(event) => {
@@ -697,7 +711,7 @@ function Desktop() {
             <ul>
               {visibleCodeHistory.map((entry) => <li key={entry.id}>
                 <button type="button" disabled={busy} aria-current={task?.id === entry.id ? "page" : undefined} title={entry.title}
-                  onClick={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}>
+                  onClick={() => { setOpenBrowserScope(null); setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}>
                   <span>{entry.title}</span>
                 </button>
               </li>)}
@@ -747,6 +761,12 @@ function Desktop() {
                 }}>{native.deleteHistoryAccept}</button>
               </div>
             </details>}
+          {surface === "code" && task?.id && task.savedLocally && !task.unreadable && !busy &&
+            snapshot?.history.some((row) => row.id === task.id) &&
+            <TaskGithubPulls key={snapshot.draftNamespace + task.id} language={language} onVisibilityChange={setGithubDialogOpen} />}
+          {canShowBrowser && <button className="icon" type="button" aria-label={codeBrowserLabel(language)}
+            aria-expanded={browserOpen} aria-controls={browserOpen ? "code-browser-panel" : undefined}
+            onClick={() => setOpenBrowserScope(browserOpen ? null : browserScope)}><Globe size={18} /></button>}
           <button className="icon" aria-label={theme === "dark" ? copy.useLight : copy.useDark} type="button"
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Moon size={17} /> : <Sun size={17} />}</button>
           <button ref={historyToggle} className="icon" type="button" aria-label={historyOpen ? copy.hideHistory : copy.showHistory}
@@ -764,7 +784,7 @@ function Desktop() {
       {!online && (surface === "code" || nativeChat || nativeReview) && <p id="desktop-offline" className="offline-notice" role="status">
         {copy.offline}
       </p>}
-      {surface === "code" ? <div className="code-column">
+      {surface === "code" ? <div className="code-with-browser"><div className="code-column">
         <div className="scroll" ref={scroll} onScroll={(event) => {
           const pane = event.currentTarget;
           const viewport = scrollViewport.current;
@@ -844,7 +864,9 @@ function Desktop() {
                 <option value="agent" disabled={!!cliFixtureModel && !snapshot?.nativeFixtureEdits}>{copy.agent}</option>
                 <option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
               </select>
-              <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>
+              {snapshot?.projectPermissionProfile && codeMode === "agent" && codeRoute.executionMode === "tomverse_api"
+                ? <PermissionProfileSelect profile={snapshot.projectPermissionProfile} language={language} disabled={busy || pausedForInput} act={act} />
+                : <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>}
               {codeHistoryControl}
               <div className="spacer" />
               {(composerModelId || !catalogUnavailable) && <details className="model-menu">
@@ -867,12 +889,17 @@ function Desktop() {
                     <small>{copy.effortFallback}</small>}
                 </div>
               </details>}
+              {snapshot?.dictationAvailable && snapshot.draftNamespace && <DraftDictation language={language} disabled={busy}
+                scope={snapshot.draftNamespace + ":" + (task?.id ?? "new")} draft={prompt} setDraft={changeDraft} />}
               <button className="send" type="submit" aria-label={snapshot?.busy || pausedForInput ? copy.sendFollowUp : copy.sendCode}
                 disabled={!canSendCode}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
             </div>
           </form>
         </div>
+      </div>{canShowBrowser && browserOpen && <CodeBrowser language={language}
+        canShare={snapshot?.codeBrowserInspection === true && task?.status === "running"}
+        hidden={historyOpen && matchMedia(compactHistoryQuery).matches} occluded={githubDialogOpen} onClose={() => setOpenBrowserScope(null)} />}
       </div> : nativeImages ? <ImageWorkspace key={images.seedVersion} workspace={images} capability={imageCapability} />
         : nativeChat ? <>{reviewReference && <div className="review-reference" role="status">
           <p>{reviewCopy.referencePrompt}</p>
@@ -886,10 +913,11 @@ function Desktop() {
         </div>}<ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
         autoOffered={snapshot?.capabilities?.autoSelection === true} chatImport={snapshot?.capabilities?.chatImport === true}
         starters={snapshot?.capabilities?.chatStarters} attachments={chatAttachments} online={online}
+        dictation={snapshot?.dictationAvailable === true}
         handoff={handoff?.target === "chat" ? handoff : undefined} /></> : nativeReview ? <ReviewWorkspace history={review}
           capability={snapshot?.capabilities?.review ?? null} run={reviewRun}
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
-          attachments={reviewAttachments} online={online}
+          attachments={reviewAttachments} online={online} dictation={snapshot?.dictationAvailable === true}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} />
         : webSettingsTab && snapshot?.accountSettingsPreview && account?.stage === "connected" &&
           settingsPreviewFailure !== webSettingsTab && !(historyOpen && matchMedia(compactHistoryQuery).matches)
@@ -910,7 +938,9 @@ function Desktop() {
             }))}><ExternalLink size={16} /> {webSettingsTab === "account" ? controls.openAccount : copy.openSurface.replace("{surface}", () => settingsCopy[webSettingsTab])}</button>
           </div>}
           {settingsView === "permissions" && <div className="desktop-setting-section">
-            <span className="permission"><ShieldCheck size={15} aria-hidden="true" /> {copy.manual}</span>
+            {snapshot?.projectPermissionProfile
+              ? <PermissionProfileSelect profile={snapshot.projectPermissionProfile} language={language} disabled={busy} act={act} />
+              : <span className="permission"><ShieldCheck size={15} aria-hidden="true" /> {copy.manual}</span>}
           </div>}
           {settingsView === "local-history" && <div className="execution-setting-row">
             <div>{codeHistoryControl}<small>{privacyCopy.historyDetail}</small></div>
@@ -995,7 +1025,8 @@ function Desktop() {
               {codeKey?.stage === "checking" ? controls.checkingKey : controls.connectCopiedKey}
             </button>
           </section>}
-        </section> : <section className="welcome">
+        </section> : surface === "plugins" && account?.stage === "connected" && snapshot?.capabilities?.plugins
+          ? <PluginWorkspace key={account.label} language={language} /> : <section className="welcome">
           <h2>{names[surface]}</h2><p>{copy.webFallback}</p>
           {surface === "chat" && snapshot?.capabilities?.autoSelection && <p>{copy.autoOffered}</p>}
           <div className="web-launcher"><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}>

@@ -2,6 +2,10 @@
 
 ## Desktop host integration
 
+- The headless runner accepts an optional browser snapshot callback. The Desktop loopback fixture can supply a user-shared tab. Hosts without a callback advertise no browser tool, and the runtime keeps its existing approval rules.
+
+- A Desktop development fixture can pin a scoped file-edit permission profile in the current task journal. Older journals retain the manual profile, and terminal CLI and VS Code hosts continue using their own approval callbacks.
+
 - Desktop can pause a task at a clarification saved by the public plan tool and continue in the same journal after the user answers. The answer reuses the pinned model, effort, and remaining task limits. The optional journal field preserves older records.
 
 - Desktop can queue a follow-up on the current task. The runtime checkpoints the instruction and includes it after preceding tool results at the next model request, within the existing task limits. It preserves earlier plan evidence and requires fresh evidence for revised work.

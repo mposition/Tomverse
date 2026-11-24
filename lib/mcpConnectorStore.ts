@@ -61,10 +61,12 @@ export async function ownMcpConnection(userId: string, id: string, active = true
   }
   return row;
 }
-export async function listMcpConnections(userId: string) {
+export async function listMcpConnections(userId: string, options: { readOnly?: boolean } = {}) {
   // Pending outbound content has a short TTL, including while the preview is off.
-  await prisma.mcpInvocation.updateMany({ where: { userId, expiresAt: { lte: new Date() }, argumentsCiphertext: { not: null } },
-    data: { argumentsCiphertext: null, state: "expired" } });
+  if (!options.readOnly) {
+    await prisma.mcpInvocation.updateMany({ where: { userId, expiresAt: { lte: new Date() }, argumentsCiphertext: { not: null } },
+      data: { argumentsCiphertext: null, state: "expired" } });
+  }
   const rows = await prisma.mcpConnection.findMany({ where: { userId }, orderBy: { createdAt: "asc" },
     select: { id: true, serverId: true, status: true, catalog: true, grants: true, version: true, policyDigest: true, oauthCiphertext: true, createdAt: true } });
   const servers = [...mcpServers(), ...await listCustomMcpServers(userId)];

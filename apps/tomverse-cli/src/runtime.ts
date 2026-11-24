@@ -37,6 +37,7 @@ export const createSession = (
         sessionId?: string;
         codeContinuation?: SessionState["codeContinuation"];
         codeMode?: SessionState["codeMode"];
+        codePermission?: SessionState["codePermission"];
     },
     io?: JournalIo,
 ) =>
@@ -50,6 +51,7 @@ export const createSession = (
             ...(options.keyIdentity ? { keyIdentity: options.keyIdentity } : {}),
             ...(options.codeContinuation ? { codeContinuation: options.codeContinuation } : {}),
             ...(options.codeMode ? { codeMode: options.codeMode } : {}),
+            ...(options.codePermission ? { codePermission: options.codePermission } : {}),
             readOnly: options.readOnly,
             model: {
                 requested: options.model.id,

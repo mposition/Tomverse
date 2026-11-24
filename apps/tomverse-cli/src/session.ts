@@ -144,6 +144,7 @@ export type SessionState = {
     keyIdentity?: string;
     codeContinuation?: { segmentId: string; maximumKeyCreditCap: number };
     codeMode?: "ask" | "plan" | "agent";
+    codePermission?: "desktop-accept-edits-v1";
     /** The key's public prefix: lookups are scoped to the key that sent a request. */
     keyPrefix: string;
     readOnly: boolean;

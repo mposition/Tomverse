@@ -401,7 +401,7 @@ export async function run() {
         const change = controller.snapshot().changes[0]!;
         controller.dialogs.choose = async () => t("undo");
         writeFileSync(join(root, "undo.txt"), "user changed");
-        await assert.rejects(controller.receive({ ...envelope(), type: "undo", id: change.changeId }), /not what the CLI left/);
+        await assert.rejects(controller.receive({ ...envelope(), type: "undo", id: change.changeId }), /undo\.txt changed after the Code edit\. Undo stopped and changed nothing\./);
         assert.equal(readFileSync(join(root, "undo.txt"), "utf8"), "user changed");
         writeFileSync(join(root, "undo.txt"), "generated");
         await controller.receive({ ...envelope(), type: "undo", id: change.changeId });
@@ -568,6 +568,9 @@ export async function run() {
         record("compaction in actual extension preserves effort and counts requests and receipts at pinned model", controller.snapshot().cost);
         await fresh();
         const nativePick = controller.dialogs.pick.bind(controller.dialogs);
+        const noEffortModels = DEFAULT_MODELS.map((model) => ({ ...model, tomverse: { ...model.tomverse, reasoning_efforts: undefined } }));
+        fake.options.models = noEffortModels;
+        await controller.refresh();
         const chooseEffort = (model = "fake-coder") => controller.receive({ ...envelope(), type: "chooseEffort", model });
         controller.dialogs.pick = async (items) => {
             assert.deepEqual(
@@ -622,7 +625,7 @@ export async function run() {
         await controller.chooseSession(effortSession);
         assert.equal(controller.snapshot().effort.level, "high");
         const beforeUnavailable = fake.completions.length;
-        fake.options.models = DEFAULT_MODELS;
+        fake.options.models = noEffortModels;
         await send("Use the routed model defaults", "agent", "smart-adaptive");
         assert.equal(fake.completions.length, beforeUnavailable + 1);
         assert.equal(fake.completions.at(-1)!.body.model, "fake-coder");
@@ -652,7 +655,7 @@ export async function run() {
         assert.equal(fake.completions.at(-1)!.body.tomverse_effort, "high");
         assert.equal(controller.snapshot().state, "completed");
         await fresh();
-        fake.options.models = DEFAULT_MODELS;
+        fake.options.models = noEffortModels;
         await controller.chooseSession(resumeSession);
         const beforeRemovedResume = fake.completions.length;
         await action("recover");
@@ -673,7 +676,7 @@ export async function run() {
         await controller.refresh();
         controller.dialogs.pick = async (items) => items.find((item) => item.label === t("effort_high"));
         await chooseEffort();
-        fake.options.models = DEFAULT_MODELS;
+        fake.options.models = noEffortModels;
         const beforeRefusal = fake.completions.length;
         await send("Capability disappeared before starting", "ask");
         assert.equal(fake.completions.length, beforeRefusal + 1);

@@ -94,7 +94,9 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
   let application: ElectronApplication | undefined;
   try {
     await writeFile(join(profile, "language.txt"), "en");
-    application = await electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
+    application = await electron.launch({
+      executablePath, args: [desktopDir, `--user-data-dir=${profile}`, "--use-fake-device-for-media-stream"], timeout: 20_000,
+    });
     await application.evaluate(async ({ shell, dialog, session }, { origin, chat, preview }) => {
       if (preview) {
         const partition = session.fromPartition("tomverse-account-settings-qa");
@@ -119,7 +121,8 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
           url: origin, name: "__tomverse_e2e_auth", value: "1", httpOnly: true,
         });
       }
-      const host = globalThis as typeof globalThis & { approved?: boolean; detail?: string; settingsTarget?: string };
+      const host = globalThis as typeof globalThis & { approved?: boolean; detail?: string; settingsTarget?: string;
+        clips?: number; sent?: number };
       const realFetch = globalThis.fetch;
       shell.openExternal = async (href) => {
         const target = new URL(href);
@@ -140,7 +143,7 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
         host.detail = options.detail;
         return { response: host.approved ? 1 : 0, checkboxChecked: false };
       };
-      globalThis.fetch = async (url) => {
+      globalThis.fetch = async (url, options) => {
         const target = new URL(String(url));
         if (target.origin !== origin) throw new Error("Unexpected Desktop request.");
         if (target.pathname === "/api/auth/desktop/exchange") {
@@ -151,9 +154,29 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
             : { id: "fixture-account", name: "Settings Fixture", email: null };
           return Response.json({ ok: true, account });
         }
-        if (target.pathname === "/api/products/chat/capabilities") return Response.json({ autoSelection: { offered: false }, desktopWrite: true });
+        if (target.pathname === "/api/products/chat/capabilities") return Response.json({
+          autoSelection: { offered: false }, desktopWrite: true, desktopPlugins: true, desktopDictation: true,
+        });
+        if (target.pathname === "/api/chat/voice-transcription") {
+          const headers = new Headers(options?.headers);
+          if (options?.method !== "POST" || headers.get("origin") !== "tomverse://desktop" ||
+              headers.get("authorization") !== "Bearer fixture-access" ||
+              !headers.get("content-type")?.startsWith("audio/") ||
+              !(options.body instanceof Uint8Array) || options.body.length < 2_048) {
+            return Response.json({ code: "VOICE_TRANSCRIPTION_FAILED" }, { status: 400 });
+          }
+          host.clips = (host.clips ?? 0) + 1;
+          return Response.json({ transcript: "fixture transcript" });
+        }
+        if (target.pathname === "/api/chat" && options?.method === "POST") host.sent = (host.sent ?? 0) + 1;
+        if (target.pathname === "/api/mcp/connections") return Response.json({ enabled: true,
+          servers: [{ id: "github", name: "GitHub", custom: false }, { id: "custom-1", name: "Custom GitHub", custom: true }],
+          connections: [{ id: "test-connection", serverId: "github", name: "GitHub", status: "connected", tools: 3, granted: 1 }],
+        });
         if (target.pathname === "/api/conversations") return Response.json([chat]);
-        if (target.pathname === `/api/conversations/${chat.id}`) return Response.json({ ...chat, messages: [],
+        if (target.pathname === `/api/conversations/${chat.id}`) return Response.json({ ...chat, messages: Array.from({ length: 48 }, (_, index) => ({
+          id: `message-${index + 1}`, role: index % 2 === 0 ? "user" : "assistant", content: `Saved transcript message ${index + 1}.`, artifacts: [],
+        })),
           messagePage: { nextCursor: null }, selectionMode: "manual", selectedModels: [], autoSelection: { offered: false },
         });
         return Response.json({}, { status: 404 });
@@ -169,7 +192,54 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     await rail.getByRole("button", { name: "Chat", exact: true }).click();
     const chat = page.getByRole("button", { name: conversation.title, exact: true });
     await chat.click();
+    const transcript = page.locator(".long-thread");
+    await expect(transcript.getByRole("listitem")).toHaveCount(48);
+    await expect(transcript.getByRole("listitem").last()).toHaveCSS("content-visibility", "auto");
+    await expect(transcript.getByText("Saved transcript message 48.", { exact: true })).toBeVisible();
     const message = page.getByRole("textbox", { name: "Chat message", exact: true });
+    await message.fill("A draft for the selected conversation");
+    const startDictation = page.getByRole("button", { name: "Record voice input", exact: true });
+    await expect(startDictation).toBeVisible();
+    await assert.rejects(page.evaluate(async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+    }), /NotAllowedError|Permission denied/);
+    await startDictation.click();
+    await expect(page.getByRole("status").filter({ hasText: /^Recording [1-9][0-9]*s$/ })).toBeVisible();
+    await page.getByRole("button", { name: "Use recording as text", exact: true }).click();
+    await expect(message).toHaveValue("A draft for the selected conversation fixture transcript");
+    await startDictation.click();
+    await expect(page.getByRole("button", { name: "Use recording as text", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(startDictation).toBeEnabled();
+    assert.deepEqual(await application.evaluate(() => {
+      const host = globalThis as typeof globalThis & { clips?: number; sent?: number };
+      return [host.clips ?? 0, host.sent ?? 0];
+    }), [1, 0]);
+    await message.fill("A draft for the selected conversation");
+    const location = page.getByRole("button", { name: "Use current location", exact: true });
+    await page.evaluate(`Object.defineProperty(navigator.geolocation, "getCurrentPosition", {
+      configurable: true, value: (_success, failure) => failure({ code: 1 }),
+    })`);
+    await location.click();
+    const locationDialog = page.getByRole("dialog", { name: "Use current location", exact: true });
+    await locationDialog.getByRole("button", { name: "Attach current location" }).click();
+    await expect(locationDialog.getByRole("alert")).toHaveText("Location permission was denied.");
+    await locationDialog.getByRole("button", { name: "Enter a place manually" }).click();
+    await locationDialog.getByRole("textbox", { name: "City or area" }).fill("Brisbane");
+    await locationDialog.getByRole("button", { name: "Add place to draft" }).click();
+    await expect(message).toHaveValue("A draft for the selected conversation\n\nMy location: Brisbane");
+    await page.evaluate(`Object.defineProperty(navigator.geolocation, "getCurrentPosition", {
+      configurable: true, value: (success) => success({
+        coords: { latitude: -27.46551, longitude: 153.025879, accuracy: 23 }, timestamp: Date.now(),
+      }),
+    })`);
+    await location.click();
+    await locationDialog.getByRole("button", { name: "Attach current location" }).click();
+    const removeLocation = page.getByRole("button", { name: "Remove location" });
+    await expect(removeLocation).toBeVisible();
+    await removeLocation.click();
+    await expect(removeLocation).toHaveCount(0);
     await message.fill("A draft for the selected conversation");
     await settings.click();
     if (accountSettingsPreview) {
@@ -232,6 +302,17 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     }
     await expect(chat).toHaveAttribute("aria-current", "page");
     await expect(message).toHaveValue("A draft for the selected conversation");
+    await rail.getByRole("button", { name: "Plugins", exact: true }).click();
+    const plugins = page.getByRole("region", { name: "Plugins", exact: true });
+    const connected = plugins.getByRole("listitem").filter({ hasText: /1\/3/ });
+    await expect(connected).toContainText("GitHub");
+    await expect.poll(() => connected.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+    const custom = plugins.getByRole("listitem").filter({ hasText: "Custom GitHub" });
+    await expect(custom).toBeVisible();
+    await expect(custom.locator("img")).toHaveCount(0);
+    await plugins.getByRole("searchbox", { name: "Search plugins" }).fill("custom");
+    await expect(connected).toHaveCount(0);
+    await expect(custom).toBeVisible();
   } finally {
     await application?.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5 });
