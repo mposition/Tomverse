@@ -89,6 +89,11 @@ test("Agent edits are isolated by task and a stopped saved task resumes in its o
     const fileApproval = await firstApproval;
     await approve(() => decideNativePatch(fileApproval));
     await expect.poll(() => readFile(join(planned.path, "started.txt"), "utf8").catch(() => "")).toBe("started\n");
+    const running = await task();
+    assert.ok(running?.id && running.worktree);
+    git(running.root, "switch", "--detach");
+    assert.equal(await page.evaluate(id => window.desktop.followUp(id, "Refuse a follow-up on a different branch"), running.id), false);
+    git(running.root, "switch", running.worktree.branch);
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
     await expect(page.getByRole("button", { name: "Resume task", exact: true })).toBeVisible({ timeout: 15_000 });
     const first = await task();

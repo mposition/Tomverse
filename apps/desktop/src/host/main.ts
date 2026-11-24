@@ -2844,6 +2844,11 @@ function registerIpc() {
         !matchesTask || task?.status !== "running" || task.pendingFollowUp || pendingFollowUp || suspended || closing || signingOut ||
         hasCredential(text, connection.key)) return false;
     assertProjectRoot(projectRoot);
+    if (task.worktree) {
+      const scope = currentHistoryScope();
+      const activeWorktree = scope && readManagedWorktree(managedWorktreeHome(scope), task.root);
+      if (!activeWorktree || activeWorktree.info.unavailable) return false;
+    }
     return new Promise<boolean>((resolve) => {
       const requestId = randomUUID();
       pendingFollowUp = { requestId, resolve };
