@@ -7,13 +7,13 @@ import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import type { TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { patchSchema, readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { zCodeNativeSessionId, zCodePlanQuotaCode, type CodeNativeAssignment, type CodeQuotaEvidence } from "../contract";
+import { MAX_CODE_PROMPT_CHARACTERS, zCodeNativeSessionId, zCodePlanQuotaCode, type CodeNativeAssignment, type CodeQuotaEvidence } from "../contract";
 import type { AcpTurn } from "./acp-turn";
 import { readCliFrames, type Frame } from "./cli-protocol";
 import { hasCredential } from "./journal-view";
 import { nativeReadInput, nativeReadName, startNativeMcpServer } from "./native-mcp-server";
 import type { NativePatchTool } from "./native-patches";
-import { maxNativePlanItems, nativeAnalysisInstruction, nativePlanPhase, reconcileNativeRows, snapshotNativePlan,
+import { completedNativeRow, maxNativePlanItems, nativeAnalysisInstruction, nativePlanPhase, reconcileNativeRows, snapshotNativePlan,
   type NativeAnalysis, type NativeRow } from "./native-task-rows";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { startZCodeFixtureProxy, zCodeFixtureProvider, zCodeFixtureSelection, zCodePlanProvider } from "./zcode-fixture";
@@ -45,6 +45,13 @@ const toolUpdateSchema = z.object({ toolCallId: id, kind: z.enum(["scheduled", "
 const todoInput = z.object({ todos: z.array(z.object({
   content: z.string().trim().min(1).max(1600), status: nativePlanPhase, priority: z.enum(["low", "medium", "high"]),
 })).max(maxNativePlanItems) });
+const commandAck = z.object({ commandId: z.uuid(), status: z.string(), reasonCode: z.string().optional(), revisionAtDecision: sequence });
+const guideAck = commandAck.extend({ status: z.literal("accepted"), result: z.object({
+  type: z.literal("inputAccepted"), delivery: z.enum(["queue", "startNow"]), inputId: z.uuid(),
+}) });
+const drainedGuide = z.object({ targetTurnId: id, pendingInputIds: z.tuple([id]), drainedInputs: z.tuple([z.object({
+  pendingInputId: id, messageId: id, text: z.string(), delivery: z.literal("guide"), intent: z.object({ sourceCommandId: z.uuid() }),
+})]) });
 
 type Evidence = NativeRow["evidence"][number];
 type ZCodeStatus = "stopped" | "completed" | "failed";
@@ -55,12 +62,16 @@ type Proposal = z.infer<typeof proposalSchema> & {
 };
 type TurnInput = { project: ProjectRoot; protectedRoots: string[]; connectionKey: string; model: string; origin: string;
   prompt: string; mode: "ask" | "plan" | "agent"; signal: AbortSignal;
-  previous?: { session: CodeNativeAssignment; plan?: AcpTurn["plan"] }; patchTool?: NativePatchTool; codingPlanRevision?: string };
+  previous?: { session: CodeNativeAssignment; plan?: AcpTurn["plan"] }; patchTool?: NativePatchTool; codingPlanRevision?: string;
+  beforeFollowUp?: () => void };
+type FollowUp = { text: string; scopedText: string; commandId: string; queueItemId: string;
+  delivery?: "queue" | "startNow"; applied?: "queue" | "startNow"; resolve: (sent: boolean) => void };
 
 export async function observeZCodeTurn(
   launch: (proxyOrigin: string) => { stdout: Readable; stdin: Writable },
   input: TurnInput,
   publish: (turn: AcpTurn) => void,
+  registerFollowUp?: (queue: (text: string) => Promise<boolean>) => void,
 ) {
   const shutdown = new AbortController();
   const signal = AbortSignal.any([shutdown.signal, input.signal]);
@@ -81,20 +92,24 @@ export async function observeZCodeTurn(
   let streaming = false;
   let stopSent = false;
   let answer = "";
-  const inputId = randomUUID();
-  const assignmentId = randomUUID();
+  let inputId: string = randomUUID();
+  let assignmentId: string = randomUUID();
+  let followUp: FollowUp | undefined;
+  let guided = false;
+  const messages: AcpTurn["messages"] = [];
   const activeRow = () => acceptedPlan ? [...rows.values()].find((row) =>
     !row.cancelled && row.nativeStatus === "in_progress" && row.nativeAssignment?.turnId === assignmentId) : undefined;
   const snapshot = (status?: ZCodeStatus): Exclude<AcpTurn, { status: "blocked" }> => ({
     session: session!, status, answer: !status && answer ? safeText(answer) : undefined,
-    messages: status && answer ? [{ role: "assistant", text: safeText(answer) }] : [],
+    messages: status && answer ? [...messages, { role: "assistant", text: safeText(answer) }] : [...messages],
+    pendingFollowUp: followUp && !followUp.applied ? followUp.text : undefined,
     plan: snapshotNativePlan(rows, { activeId: streaming ? activeRow()?.id ?? null : null,
       analysis, streaming, stopped: status === "stopped", planOnly }),
   });
   const hasRead = () => [...effects.values()].some((effect) => effect.toolName === readName &&
     effect.evidence?.state === "succeeded");
   const canInvoke = (effect: Proposal) => streaming && !signal.aborted && effect.state === "started" &&
-    (effect.toolName === readName || !!activeAnalysis && activeAnalysis === effect.analysis && hasRead());
+    (effect.toolName === readName || !followUp && !!activeAnalysis && activeAnalysis === effect.analysis && hasRead());
   const mcp = await startNativeMcpServer({
     patch: input.patchTool,
     read: (callId, args, requestSignal) => {
@@ -194,15 +209,23 @@ export async function observeZCodeTurn(
     const modeInstruction = input.mode === "agent"
       ? `Submit edits only through ${patchName} after a successful workspace read and a current active row with analysis. Every edit needs Desktop approval.`
       : planOnly ? "Publish the ordered task list with pending items and stop before implementation." : "";
-    const scopedPrompt = [input.prompt, "Desktop instructions:", `Use ${readName} to read project files and ${todoName} to update tasks.`,
-      ...(input.mode === "ask" ? [] : [nativeAnalysisInstruction(assignmentId), modeInstruction])].join("\n\n");
-    request(3, "session/send", { sessionId: threadId, content: scopedPrompt, modelSelection: selection, inputId });
+    const scopedPrompt = (text: string, turnId: string) => [text, "Desktop instructions:",
+      `Use ${readName} to read project files and ${todoName} to update tasks.`,
+      ...(input.mode === "ask" ? [] : [nativeAnalysisInstruction(turnId), modeInstruction])].join("\n\n");
+    const v4Command = (requestId: number, commandId: string, type: string, payload: Frame, baseRevision?: number) =>
+      request(requestId, "v4/command", { commandId, clientId: "tomverse-desktop", sessionId: threadId,
+        workspace, type, payload, issuedAt: Date.now(), baseRevision });
+    request(3, "session/send", { sessionId: threadId, content: scopedPrompt(input.prompt, assignmentId), modelSelection: selection, inputId });
     streaming = true;
     publish(snapshot());
+    let stopCommandId: string | undefined;
     onCancel = () => {
-      if (!streaming || stopSent) return;
+      if ((!streaming && !followUp) || stopSent) return;
       stopSent = true;
-      request(4, "session/stop", { sessionId: threadId });
+      if (guided || followUp) {
+        stopCommandId = randomUUID();
+        v4Command(4, stopCommandId, "stop", {});
+      } else request(4, "session/stop", { sessionId: threadId });
     };
     input.signal.addEventListener("abort", onCancel, { once: true });
     if (input.signal.aborted) onCancel();
@@ -210,7 +233,55 @@ export async function observeZCodeTurn(
     let stopAccepted = false;
     let terminal: ZCodeStatus | undefined;
     let quota: ZCodeQuota | undefined;
-    while (!terminal || stopSent && !stopAccepted || !sendAccepted) {
+    let nextGuideRequest = 10;
+    let guideRequest: number | undefined;
+    const finishGuide = () => {
+      if (!followUp?.applied || !followUp.delivery) return;
+      if (followUp.applied !== followUp.delivery) throw new Error("ZCode reported conflicting follow-up delivery.");
+      const confirmed = followUp;
+      followUp = undefined;
+      confirmed.resolve(true);
+      publish(snapshot());
+    };
+    const applyGuide = (delivery: NonNullable<FollowUp["applied"]>) => {
+      if (!followUp || followUp.applied || [...effects.values()].some(({ state }) => state === "started")) {
+        throw new Error("ZCode changed the task while a tool outcome was still pending.");
+      }
+      if (answer.trim()) messages.push({ role: "assistant", text: safeText(answer) });
+      answer = "";
+      assignmentId = followUp.commandId;
+      session = { ...session!, turnId: assignmentId };
+      for (const callId of effects.keys()) priorCalls.add(callId);
+      effects.clear();
+      for (const [key, row] of rows) {
+        if (row.cancelled || (!planOnly && completedNativeRow(row))) continue;
+        rows.set(key, { ...row, nativeStatus: "pending", evidenceStart: row.evidence.length, nativeAssignment: undefined });
+      }
+      acceptedPlan = false;
+      activeAnalysis = undefined;
+      analysis = undefined;
+      messages.push({ role: "user", text: followUp.text });
+      followUp.applied = delivery;
+      guided = true;
+      finishGuide();
+    };
+    registerFollowUp?.(async (text) => {
+      const trimmed = text.trim();
+      if (!streaming || !sendAccepted || !nativeTurn || signal.aborted || followUp ||
+          [...effects.values()].some(({ state, toolName }) => state === "started" && toolName === patchName) ||
+          !trimmed || trimmed.length > MAX_CODE_PROMPT_CHARACTERS || /^[\/!]/.test(trimmed) || hasCredential(trimmed, input.connectionKey)) {
+        return false;
+      }
+      input.beforeFollowUp?.();
+      return new Promise<boolean>((resolve) => {
+        const commandId = randomUUID();
+        followUp = { text: trimmed, commandId, queueItemId: `queue_${commandId}`, scopedText: scopedPrompt(trimmed, commandId), resolve };
+        guideRequest = nextGuideRequest++;
+        v4Command(guideRequest, commandId, "sendText", { text: followUp.scopedText, modelSelection: selection, requestedDelivery: "guide" });
+        publish(snapshot());
+      });
+    });
+    while (!terminal || stopSent && !stopAccepted || !sendAccepted || followUp && (!followUp.delivery || followUp.delivery === "startNow")) {
       const frame = await next();
       if (frame.method && Object.hasOwn(frame, "id")) {
         replyToRequest(frame);
@@ -222,8 +293,23 @@ export async function observeZCodeTurn(
         continue;
       }
       if (frame.id === 4 && !frame.error && stopSent && !stopAccepted) {
-        z.object({}).strict().parse(frame.result);
+        if (stopCommandId) commandAck.extend({ commandId: z.literal(stopCommandId), status: z.literal("accepted") }).parse(frame.result);
+        else z.object({}).strict().parse(frame.result);
         stopAccepted = true;
+        continue;
+      }
+      if (followUp && frame.id === guideRequest && !frame.error && !followUp.delivery) {
+        const ack = commandAck.extend({ commandId: z.literal(followUp.commandId) }).parse(frame.result);
+        if (ack.status === "rejected" && !followUp.applied) {
+          followUp.resolve(false);
+          followUp = undefined;
+          publish(snapshot());
+          continue;
+        }
+        const result = guideAck.parse(frame.result).result;
+        if (result.inputId !== followUp.commandId) throw new Error("ZCode acknowledged a different follow-up.");
+        followUp.delivery = result.delivery;
+        finishGuide();
         continue;
       }
       if (Object.hasOwn(frame, "id")) throw new Error("ZCode refused or repeated a turn request.");
@@ -231,10 +317,30 @@ export async function observeZCodeTurn(
       const event = eventSchema.parse(frame.params);
       if (event.sessionId !== threadId || event.seq !== ++cursor) throw new Error("ZCode changed the active event stream.");
       if (event.type === "turn.started") {
+        if (terminal && followUp && event.payload.inputId === followUp.commandId && event.turnId && event.turnId !== nativeTurn) {
+          // The previous turn can finish before the CLI admits a guide.
+          inputId = followUp.commandId;
+          terminal = undefined;
+          quota = undefined;
+          streaming = true;
+          nativeTurn = event.turnId;
+          applyGuide("startNow");
+          continue;
+        }
         if (nativeTurn || !event.turnId || event.payload.inputId !== inputId) throw new Error("ZCode started an unexpected turn.");
         nativeTurn = event.turnId;
       }
       if (!nativeTurn || event.turnId !== nativeTurn || terminal) continue;
+      if (event.type === "turn.steerDrained" && followUp) {
+        const receipt = drainedGuide.parse(event.payload);
+        const [entry] = receipt.drainedInputs;
+        if (receipt.targetTurnId !== nativeTurn || receipt.pendingInputIds[0] !== followUp.queueItemId ||
+            entry.pendingInputId !== followUp.queueItemId || entry.intent.sourceCommandId !== followUp.commandId || entry.text !== followUp.scopedText) {
+          throw new Error("ZCode reported a different follow-up receipt.");
+        }
+        applyGuide("queue");
+        continue;
+      }
       if (event.type === "turn.completed" || event.type === "turn.failed") {
         if (event.payload.inputId !== inputId || [...effects.values()].some(({ state }) => state === "started")) {
           throw new Error("ZCode finished before its turn and tool outcomes could be confirmed.");
@@ -252,7 +358,9 @@ export async function observeZCodeTurn(
               eventId: eventId.data, threadId, turnId: session.turnId };
           }
         }
-        if (terminal === "completed" && typeof event.payload.response === "string") answer = event.payload.response.slice(0, 24_000);
+        if (terminal === "completed" && (!guided || !answer.trim()) && typeof event.payload.response === "string") {
+          answer = event.payload.response.slice(0, 24_000);
+        }
         streaming = false;
         continue;
       }
@@ -307,9 +415,20 @@ export async function observeZCodeTurn(
       }
       publish(snapshot());
     }
+    if (followUp?.delivery === "queue" && !followUp.applied) {
+      // ZCode can retain an unread guide after a stopped turn. Remove only that item.
+      request(6, "v4/conversation/rowsRange", { sessionId: threadId, workspace, limit: 1, residency: "resident-only" });
+      const { atRevision } = z.object({ atRevision: sequence }).parse(await receive(6));
+      const commandId = randomUUID();
+      v4Command(7, commandId, "deleteQueueItem", { queueItemId: followUp.queueItemId }, atRevision);
+      commandAck.extend({ commandId: z.literal(commandId), status: z.literal("accepted") }).parse(await receive(7));
+      followUp.resolve(false);
+      followUp = undefined;
+    }
     if (quota && !signal.aborted) return { ...snapshot(terminal), status: "blocked" as const, quota };
     return { ...snapshot(terminal), status: terminal };
   } finally {
+    followUp?.resolve(false);
     if (onCancel) input.signal.removeEventListener("abort", onCancel);
     shutdown.abort();
     await Promise.all([mcp.close(), proxy?.close()]);

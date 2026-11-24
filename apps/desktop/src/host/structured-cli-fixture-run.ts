@@ -132,7 +132,7 @@ export async function runStructuredCliFixture(fixtureInput: CliFixtureInput,
       protectedRoots: [...input.protectedRoots, directory, profile, join(input.project.path, configurationDirectory),
         ...(startupDirectory ? [startupDirectory] : [])],
       model: fixture.model, origin: fixture.origin, version: fixture.version, signal };
-    const outcome = input.provider === "zhipu" ? await observeZCodeTurn(launch, { ...turn, codingPlanRevision: zCodeRuntime?.codingPlanRevision }, publish) :
+    const outcome = input.provider === "zhipu" ? await observeZCodeTurn(launch, { ...turn, codingPlanRevision: zCodeRuntime?.codingPlanRevision }, publish, registerFollowUp) :
       await observeAcpTurn(launch(), { ...turn, provider: input.provider, qwenSubscription }, publish, registerFollowUp);
     if (!child || !closed) throw new Error("The CLI fixture did not launch.");
     child.stdout.resume();

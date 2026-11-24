@@ -73,14 +73,14 @@ function sendAntigravityResponse(response: ServerResponse, model: string, tool?:
   }) + "\n\n");
 }
 
-function sendVibeResponse(response: ServerResponse, model: string, index: number, tool?: Tool) {
+function sendVibeResponse(response: ServerResponse, model: string, index: number, tool?: Tool, text = "The workspace task finished.") {
   const chunk = { id: "desktop-" + index, object: "chat.completion.chunk", created: 1, model };
   const send = (delta: object, finish_reason: string | null = null) =>
     response.write("data: " + JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
   response.writeHead(200, { "content-type": "text/event-stream" });
   send({ role: "assistant" });
   send(tool ? { tool_calls: [{ index: 0, id: "call_" + index, type: "function",
-    function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { content: "The workspace task finished." });
+    function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { content: text });
   send({}, tool ? "tool_calls" : "stop");
   response.write("data: " + JSON.stringify({ ...chunk, choices: [],
     usage: { prompt_tokens: 21, completion_tokens: 4, total_tokens: 25 } }) + "\n\n");
@@ -500,5 +500,169 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     if (endpoint.listening) await new Promise<void>((resolve) => endpoint.close(() => resolve()));
     await gateway.stop();
     await removeNativeFixtureDirectory(temp);
+  }
+});
+
+const zCodeArchive = process.env.TOMVERSE_DESKTOP_ZCODE_TASK_DIR;
+test("ZCode Agent applies a guide in the active task and restores the draft when stopped before delivery", {
+  timeout: 4 * taskWait, skip: !zCodeArchive && "Requires the pinned ZCode Agent release",
+}, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "tomverse-zcode-guide-")));
+  const root = join(directory, "project"), profile = join(directory, "profile"), descriptor = join(directory, "fixture.json");
+  const gateway = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
+  const planPrompt = "Plan the workspace inspection";
+  const guide = "Use the folder evidence for the revised plan.";
+  const stopPrompt = "Inspect the workspace and wait";
+  const cancelledGuide = "Include the input that will be stopped.";
+  const revisedAnswer = "The revised workspace plan is ready.";
+  const model = "gpt-4o";
+  let held: ServerResponse | undefined;
+  let heldClosed = false;
+  let phase: "plan" | "stop" | "resume" = "plan";
+  let calls = 0;
+  let revisedTurn: string | undefined;
+  let fixtureError: unknown;
+  const server = createServer(async (request, response) => {
+    try {
+      assert.equal(request.url, "/v1/chat/completions");
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      assert.equal(body.model, model);
+      assert.ok(!JSON.stringify(body.messages).includes(cancelledGuide));
+      assert.ok(!body.tools.some((tool: { function: { name: string } }) => tool.function.name === deepSeekPatchFunction));
+      const userInputs: string[] = body.messages.filter(({ role }: { role: string }) => role === "user")
+        .map(({ content }: { content: unknown }) => typeof content === "string" ? content : JSON.stringify(content));
+      calls++;
+      if (calls === 1 && phase !== "resume") {
+        assert.ok(userInputs.some((input) => input.includes(phase === "plan" ? planPrompt : stopPrompt)));
+        held = response;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.flushHeaders();
+        response.once("close", () => { heldClosed = true; });
+        return;
+      }
+      if (phase === "resume") {
+        assert.equal(calls, 1);
+        assert.ok(JSON.stringify(body.messages).includes(stopPrompt));
+        return sendVibeResponse(response, model, calls, undefined, "The stopped workspace inspection resumed.");
+      }
+      assert.equal(phase, "plan");
+      const text = userInputs.findLast((input) => input.includes(guide));
+      assert.ok(text, `ZCode request ${calls} did not include the follow-up.`);
+      assert.ok(JSON.stringify(body.messages).includes(planPrompt));
+      revisedTurn = /"turnId":"([a-f\d-]+)"/.exec(text)?.[1];
+      assert.ok(revisedTurn);
+      if (calls === 2) return sendVibeResponse(response, model, calls, { name: "TodoWrite", args: { todos: [{
+        content: JSON.stringify({ title: "Inspect the selected folder", turnId: revisedTurn,
+          analysis: { ...fixtureWorkAnalysis, objective: guide } }), status: "pending", priority: "medium",
+      }] } });
+      assert.equal(calls, 3);
+      return sendVibeResponse(response, model, calls, undefined, revisedAnswer);
+    } catch (error) {
+      fixtureError = error;
+      response.writeHead(400).end();
+    }
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    await Promise.all([mkdir(root), mkdir(profile), gateway.start()]);
+    await writeFile(join(profile, "language.txt"), "en");
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, zcode: {
+      executable: zCodeArchive, version: "0.17.1", model, origin: "http://127.0.0.1:" + address.port, allowSavedHistory: true,
+    } }));
+    app = await launchNativeFixture(descriptor);
+    const page = await app.firstWindow();
+    const task = () => page.evaluate(() => window.desktop.state().then(({ task }) => task));
+    const awaitStatus = (status: string) => expect.poll(async () => {
+      assert.ifError(fixtureError);
+      const current = await task();
+      if (current?.status === "unknown" || current?.status === "failed") throw new Error(`ZCode returned ${current.status} during ${phase}.`);
+      return current?.status;
+    }, { timeout: taskWait }).toBe(status);
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
+    const mode = page.getByLabel("Code mode");
+    const composer = page.getByRole("textbox", { name: "Code request" });
+    const send = page.getByRole("button", { name: "Send Code request", exact: true });
+    const steer = page.getByRole("button", { name: "Send follow-up instruction", exact: true });
+    await page.getByRole("checkbox", { name: "Save to local history" }).check();
+    await mode.selectOption("plan");
+    await composer.fill(planPrompt);
+    await send.click();
+    await expect.poll(() => Boolean(held), { timeout: taskWait }).toBe(true);
+    const initial = await task();
+    assert.ok(initial?.id && initial.nativeSession);
+    await composer.fill(guide);
+    await steer.click();
+    await expect.poll(async () => (await task())?.pendingFollowUp, { timeout: taskWait }).toBe(guide);
+    assert.equal((await task())?.entries.filter((entry) => entry.role === "user" && entry.text === guide).length, 0);
+    assert.equal(calls, 1);
+    const chunk = { id: "guide-held", object: "chat.completion.chunk", created: 1, model };
+    held!.write("data: " + JSON.stringify({ ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: "Initial inspection." }, finish_reason: null }] }) + "\n\n");
+    held!.write("data: " + JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) + "\n\n");
+    held!.end("data: [DONE]\n\n");
+    await awaitStatus("completed");
+    await expect(composer).toBeEmpty();
+    const finished = await task();
+    assert.equal(finished?.id, initial.id);
+    assert.equal(finished?.nativeSession?.threadId, initial.nativeSession.threadId);
+    assert.equal(finished?.nativeSession?.turnId, revisedTurn);
+    assert.notEqual(revisedTurn, initial.nativeSession.turnId);
+    assert.deepEqual(finished?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : []), [planPrompt, guide]);
+    assert.ok(finished?.entries.some((entry) => entry.role === "assistant" && entry.text === revisedAnswer));
+    await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(guide);
+    await expect(page.locator('.code-task-list-item[data-status="pending"]')).toContainText("Inspect the selected folder");
+
+    phase = "stop";
+    calls = 0;
+    held = undefined;
+    heldClosed = false;
+    await mode.selectOption("ask");
+    await composer.fill(stopPrompt);
+    await send.click();
+    await expect.poll(() => Boolean(held), { timeout: taskWait }).toBe(true);
+    const stoppedThread = (await task())?.nativeSession?.threadId;
+    assert.ok(stoppedThread);
+    await composer.fill(cancelledGuide);
+    await steer.click();
+    await expect.poll(async () => (await task())?.pendingFollowUp, { timeout: taskWait }).toBe(cancelledGuide);
+    await page.getByRole("button", { name: "Stop Code task" }).click();
+    await awaitStatus("stopped");
+    await expect(composer).toHaveValue(cancelledGuide);
+    assert.ok(heldClosed);
+    assert.equal(calls, 1);
+    assert.equal((await task())?.entries.some((entry) => entry.role === "user" && entry.text === cancelledGuide), false);
+    await app.close();
+    app = undefined;
+
+    phase = "resume";
+    calls = 0;
+    app = await launchNativeFixture(descriptor);
+    const restored = await app.firstWindow();
+    await restored.getByRole("button", { name: "Open local folder" }).click();
+    const history = restored.getByRole("complementary", { name: "History" });
+    await history.getByRole("button", { name: planPrompt, exact: true }).click();
+    await expect(restored.locator(".entry--user").filter({ hasText: guide })).toHaveCount(1);
+    await history.getByRole("button", { name: stopPrompt, exact: true }).click();
+    await restored.getByRole("button", { name: "Resume task", exact: true }).click();
+    const restoredTask = () => restored.evaluate(() => window.desktop.state().then(({ task }) => task));
+    await expect.poll(async () => {
+      assert.ifError(fixtureError);
+      return (await restoredTask())?.status;
+    }, { timeout: taskWait }).toBe("completed");
+    assert.equal((await restoredTask())?.nativeSession?.threadId, stoppedThread);
+    assert.equal(calls, 1);
+    assert.equal(gateway.completions.length, 0);
+  } finally {
+    await app?.close();
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await gateway.stop();
+    await removeNativeFixtureDirectory(directory);
   }
 });
