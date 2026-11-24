@@ -69,13 +69,15 @@ export function NativeUsagePanel({ runs, taskId, segmentId, language }: {
       {session.model} · <code>{session.threadId} / {session.turnId}</code>
       {session.reportedModel && session.reportedModel.model !== session.model && ` · ${ids.actualModel} ${session.reportedModel.model}`}
       <p>{usage?.source === "codex_thread" ? formatEvidence(copy.threadTokens, language, { total: usage.totalTokens })
-        : usage?.source === "claude_turn" ? <>
-          {formatEvidence(copy.turnTokens, language, { input: usage.inputTokens, output: usage.outputTokens })}
-          {usage.cacheReadTokens !== undefined && ` · ${formatEvidence(copy.cacheRead, language, { tokens: usage.cacheReadTokens })}`}
-          {usage.cacheWriteTokens !== undefined && ` · ${formatEvidence(copy.cacheWrite, language, { tokens: usage.cacheWriteTokens })}`}
-        </> : usage?.source === "antigravity_turn" ? formatEvidence(copy.turnTokens, language, {
-          input: usage.inputTokens, output: usage.outputTokens,
-        }) : copy.usageUnknown}</p>
+        : usage ? <>
+          {formatEvidence(usage.source === "vibe_session" ? copy.sessionTokens : copy.turnTokens, language, {
+            input: usage.inputTokens, output: usage.outputTokens,
+          })}
+          {usage.source === "claude_turn" && <>
+            {usage.cacheReadTokens !== undefined && ` · ${formatEvidence(copy.cacheRead, language, { tokens: usage.cacheReadTokens })}`}
+            {usage.cacheWriteTokens !== undefined && ` · ${formatEvidence(copy.cacheWrite, language, { tokens: usage.cacheWriteTokens })}`}
+          </>}
+        </> : copy.usageUnknown}</p>
       {quota && <p>{quotaCopy[quota.reason]}</p>}
     </li>)}</ul>
   </details>;

@@ -8,7 +8,7 @@ import type { TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { patchSchema, readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import { same, Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeNativeUsage,
+import { acpUsageSources, kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_PROMPT_CHARACTERS, type CodeNativeAssignment, type CodeNativeUsage,
   type CodeQuotaEvidence, type CodeTaskPlan } from "../contract";
 import { initializeAcp, readCliFrames, type Frame } from "./cli-protocol";
 import { antigravityModel, antigravityOptions, antigravityPatchFunction, antigravityPayload, antigravityPermission,
@@ -82,8 +82,8 @@ const kimiPath = z.object({ path: z.string().max(4096) });
 const readInput = z.object({ path: z.string().min(1).max(4096), line: z.int().min(1).max(10_000_000).nullish(),
   limit: z.int().min(1).max(10_000).nullish() });
 const stop = z.object({ stopReason: z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]) });
-const antigravityResult = z.object({ usage: z.object({
-  inputTokens: z.int().positive(),
+const acpResultUsage = z.object({ usage: z.object({
+  inputTokens: z.int().nonnegative(),
   outputTokens: z.int().nonnegative().optional().catch(undefined),
 }) });
 const promptError = z.object({ code: z.int().negative(), message: z.string().min(1), data: z.unknown().optional() });
@@ -759,10 +759,15 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
           const { sessionId, modelId } = grokResult.parse(frame.result)._meta;
           if (sessionId !== threadId || modelId !== input.model) throw new Error("Grok Build returned a different session or execution model.");
         }
-        const tokens = antigravity && stopReason === "end_turn" ? antigravityResult.parse(frame.result).usage : undefined;
-        const usage = tokens?.outputTokens === undefined ? undefined : {
-          source: "antigravity_turn" as const, inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens,
-        };
+        const usageSource = antigravity ? acpUsageSources.google : vibe ? acpUsageSources.mistral : miniMax ? acpUsageSources.minimax : undefined;
+        // Vibe reports session totals on terminal responses, including cancellation.
+        const tokens = usageSource && (stopReason === "end_turn" || vibe && !failure)
+          ? acpResultUsage.safeParse(frame.result).data?.usage : undefined;
+        if (antigravity && stopReason === "end_turn" && !tokens?.inputTokens) {
+          throw new Error("Antigravity did not confirm input usage.");
+        }
+        const usage = usageSource && tokens?.outputTokens !== undefined && (tokens.inputTokens > 0 || tokens.outputTokens > 0)
+          ? { source: usageSource, inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens } : undefined;
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
@@ -820,7 +825,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
             ...(qwenQuota.requestId && { requestId: qwenQuota.requestId }),
             ...(qwenQuota.resetAt && { resetAt: new Date(qwenQuota.resetAt * 1000).toISOString() }),
           } };
-        if (unconfirmedTurn) return { ...snapshot(), status: "unknown" as const };
+        if (unconfirmedTurn) return { ...snapshot(), ...(usage && { usage }), status: "unknown" as const };
         const stopped = stopReason === "cancelled" && signal.aborted;
         return { ...snapshot(stopped), ...(usage && { usage }), status: stopped ? "stopped" as const :
           stopReason === "end_turn" && !signal.aborted ? "completed" as const : "failed" as const };

@@ -1,24 +1,32 @@
 import type { Language } from "../lib/language";
 
-const fields = ["providerUsage", "billingUnknown", "usageUnknown", "threadTokens", "turnTokens", "cacheRead", "cacheWrite", "recentRequests"] as const;
+const fields = ["providerUsage", "billingUnknown", "usageUnknown", "threadTokens", "turnTokens", "cacheRead", "cacheWrite", "recentRequests", "sessionTokens"] as const;
 const translations = {
   en: ["Provider usage", "Billing source unconfirmed", "Token usage unconfirmed", "Reported thread total · {total} tokens",
-    "Reported turn usage · {input} input · {output} output tokens", "{tokens} cached input tokens read", "{tokens} input tokens written to cache", "Showing the latest {count} requests."],
+    "Reported turn usage · {input} input · {output} output tokens", "{tokens} cached input tokens read", "{tokens} input tokens written to cache", "Showing the latest {count} requests.",
+    "Reported session total · {input} input · {output} output tokens"],
   ko: ["공급자 사용량", "청구 출처 미확인", "토큰 사용량 미확인", "보고된 스레드 누계 · 토큰 {total}개",
-    "보고된 턴 사용량 · 입력 {input}개 · 출력 {output}개", "캐시에서 읽은 입력 토큰 {tokens}개", "캐시에 저장한 입력 토큰 {tokens}개", "최근 요청 {count}건을 표시합니다."],
+    "보고된 턴 사용량 · 입력 {input}개 · 출력 {output}개", "캐시에서 읽은 입력 토큰 {tokens}개", "캐시에 저장한 입력 토큰 {tokens}개", "최근 요청 {count}건을 표시합니다.",
+    "보고된 세션 누계 · 입력 {input}개 · 출력 {output}개"],
   zh: ["供应商用量", "计费来源未确认", "令牌用量未确认", "报告的线程累计用量 · {total} 个令牌",
-    "报告的轮次用量 · {input} 个输入令牌 · {output} 个输出令牌", "从缓存读取 {tokens} 个输入令牌", "写入缓存 {tokens} 个输入令牌", "显示最近的 {count} 个请求。"],
+    "报告的轮次用量 · {input} 个输入令牌 · {output} 个输出令牌", "从缓存读取 {tokens} 个输入令牌", "写入缓存 {tokens} 个输入令牌", "显示最近的 {count} 个请求。",
+    "报告的会话累计用量 · {input} 个输入令牌 · {output} 个输出令牌"],
   "zh-Hant": ["供應商用量", "計費來源未確認", "權杖用量未確認", "回報的執行緒用量 · {total} 個權杖",
-    "回報的回合用量 · {input} 個輸入權杖 · {output} 個輸出權杖", "讀取 {tokens} 個快取輸入權杖", "寫入 {tokens} 個快取輸入權杖", "顯示最近的 {count} 筆請求。"],
+    "回報的回合用量 · {input} 個輸入權杖 · {output} 個輸出權杖", "讀取 {tokens} 個快取輸入權杖", "寫入 {tokens} 個快取輸入權杖", "顯示最近的 {count} 筆請求。",
+    "回報的工作階段累計用量 · {input} 個輸入權杖 · {output} 個輸出權杖"],
   fr: ["Utilisation du fournisseur", "Source de facturation non confirmée", "Utilisation des jetons non confirmée", "Total déclaré pour le fil · {total} jetons",
-    "Utilisation déclarée pour le tour · {input} jetons en entrée · {output} en sortie", "{tokens} jetons d’entrée lus dans le cache", "{tokens} jetons d’entrée mis en cache", "Affichage des {count} dernières requêtes."],
+    "Utilisation déclarée pour le tour · {input} jetons en entrée · {output} en sortie", "{tokens} jetons d’entrée lus dans le cache", "{tokens} jetons d’entrée mis en cache", "Affichage des {count} dernières requêtes.",
+    "Total déclaré pour la session · {input} jetons en entrée · {output} en sortie"],
   de: ["Anbieternutzung", "Abrechnungsquelle unbestätigt", "Tokenverbrauch unbestätigt", "Gemeldete Thread-Summe · {total} Tokens",
-    "Gemeldeter Verbrauch · {input} Eingabe- · {output} Ausgabe-Tokens", "{tokens} Eingabe-Tokens aus dem Cache gelesen", "{tokens} Eingabe-Tokens im Cache gespeichert", "Die letzten {count} Anfragen werden angezeigt."],
+    "Gemeldeter Verbrauch · {input} Eingabe- · {output} Ausgabe-Tokens", "{tokens} Eingabe-Tokens aus dem Cache gelesen", "{tokens} Eingabe-Tokens im Cache gespeichert", "Die letzten {count} Anfragen werden angezeigt.",
+    "Gemeldete Sitzungssumme · {input} Eingabe- · {output} Ausgabe-Tokens"],
   es: ["Uso del proveedor", "Origen de facturación sin confirmar", "Uso de tokens sin confirmar", "Total indicado para el hilo · {total} tokens",
-    "Uso indicado para el turno · {input} tokens de entrada · {output} de salida", "{tokens} tokens de entrada leídos de la caché", "{tokens} tokens de entrada guardados en la caché", "Se muestran las últimas {count} solicitudes."],
+    "Uso indicado para el turno · {input} tokens de entrada · {output} de salida", "{tokens} tokens de entrada leídos de la caché", "{tokens} tokens de entrada guardados en la caché", "Se muestran las últimas {count} solicitudes.",
+    "Total indicado para la sesión · {input} tokens de entrada · {output} de salida"],
   pt: ["Utilização do fornecedor", "Origem da faturação por confirmar", "Utilização de tokens por confirmar", "Total indicado para a sessão · {total} tokens",
-    "Utilização indicada para o turno · {input} tokens de entrada · {output} de saída", "{tokens} tokens de entrada lidos da cache", "{tokens} tokens de entrada guardados na cache", "A mostrar os últimos {count} pedidos."],
-} satisfies Record<Language, readonly [string, string, string, string, string, string, string, string]>;
+    "Utilização indicada para o turno · {input} tokens de entrada · {output} de saída", "{tokens} tokens de entrada lidos da cache", "{tokens} tokens de entrada guardados na cache", "A mostrar os últimos {count} pedidos.",
+    "Total indicado para a sessão · {input} tokens de entrada · {output} de saída"],
+} satisfies Record<Language, readonly [string, string, string, string, string, string, string, string, string]>;
 
 export function desktopCodeUsageCopy(language: Language) {
   return Object.fromEntries(fields.map((field, index) => [field, translations[language][index]])) as Record<(typeof fields)[number], string>;

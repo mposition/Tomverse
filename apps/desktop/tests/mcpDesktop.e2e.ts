@@ -490,9 +490,12 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.deepEqual(resumed?.changes, stopped.changes);
     assert.deepEqual(resumed?.references, references);
     assert.equal(gateway.completions.length, 0);
-    if (antigravity) {
-      const reported = { source: "antigravity_turn", inputTokens: 42, outputTokens: 8 };
-      assert.equal(resumed?.nativeRuns?.find(({ session }) => session.turnId === stopped.nativeSession?.turnId)?.usage, undefined);
+    if (antigravity || vendor.key === "vibe" || miniMax) {
+      const vibe = vendor.key === "vibe";
+      const reported = vibe ? { source: "vibe_session", inputTokens: 168, outputTokens: 32 }
+        : { source: antigravity ? "antigravity_turn" : "minimax_turn", inputTokens: 42, outputTokens: 8 };
+      const interruptedUsage = resumed?.nativeRuns?.find(({ session }) => session.turnId === stopped.nativeSession?.turnId)?.usage;
+      assert.deepEqual(interruptedUsage, vibe ? { source: "vibe_session", inputTokens: 126, outputTokens: 24 } : undefined);
       assert.deepEqual(resumed?.nativeRuns?.at(-1)?.usage, reported);
       assert.equal(resumed?.nativeRuns?.at(-1)?.session.turnId, resumed?.nativeSession?.turnId);
       assert.equal(resumed?.apiUsage, undefined);
@@ -502,15 +505,18 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       restored = await app.firstWindow();
       await restored.getByRole("button", { name: "Open local folder" }).click();
       await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: titles.allow, exact: true }).click();
-      const usage = restored.getByText("Provider usage · Antigravity", { exact: true });
+      const usage = restored.getByText("Provider usage · " + (vendor.key === "vibe" ? "Mistral Vibe" : vendor.name), { exact: true });
       await usage.click();
       const panel = usage.locator("..");
-      await expect(panel).toContainText("Reported turn usage · 42 input · 8 output tokens");
-      await expect(panel).toContainText("Token usage unconfirmed");
+      const displayedUsage = vibe ? "Reported session total · 168 input · 32 output tokens" : "Reported turn usage · 42 input · 8 output tokens";
+      await expect(panel).toContainText(displayedUsage);
+      await expect(panel).toContainText(vibe ? "Reported session total · 126 input · 24 output tokens" : "Token usage unconfirmed");
       await expect(panel).toContainText("Billing source unconfirmed");
       const persistedUsage = (runs: NonNullable<typeof resumed>["nativeRuns"]) => runs?.map(({ session, usage }) => ({ session, usage }));
       assert.deepEqual(persistedUsage((await current())?.nativeRuns), persistedUsage(resumed?.nativeRuns));
+    }
 
+    if (antigravity) {
       const restoredMode = restored.getByLabel("Code mode");
       const restoredComposer = restored.getByRole("textbox", { name: "Code request" });
       const restoredSend = restored.getByRole("button", { name: "Send Code request", exact: true });

@@ -122,11 +122,12 @@ export type CodeQuotaEvidence =
   | { source: "tomverse_api"; reason: ApiQuotaReason; requestId: string; resetAt?: string }
   | z.infer<typeof codeNativeQuota>;
 const tokenCount = z.int().nonnegative();
+export const acpUsageSources = { google: "antigravity_turn", mistral: "vibe_session", minimax: "minimax_turn" } as const;
 export const codeNativeUsage = z.discriminatedUnion("source", [
   z.object({ source: z.literal("codex_thread"), totalTokens: tokenCount }),
   z.object({ source: z.literal("claude_turn"), inputTokens: tokenCount, outputTokens: tokenCount,
     cacheReadTokens: tokenCount.optional(), cacheWriteTokens: tokenCount.optional() }),
-  z.object({ source: z.literal("antigravity_turn"), inputTokens: tokenCount, outputTokens: tokenCount }),
+  z.object({ source: z.enum(Object.values(acpUsageSources)), inputTokens: tokenCount, outputTokens: tokenCount }),
 ]);
 export type CodeNativeUsage = z.infer<typeof codeNativeUsage>;
 export const codeNativeRunEvidence = z.object({
