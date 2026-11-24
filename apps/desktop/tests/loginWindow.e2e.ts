@@ -71,6 +71,15 @@ test("the compact Desktop window routes providers and completes email code sign-
       return { size: window!.getSize(), resize: window!.isResizable(), windows: BrowserWindow.getAllWindows().length };
     });
     assert.deepEqual(info, { size: [470, 504], resize: false, windows: 1 });
+    await expect(login.locator(".desktop-login")).toHaveCSS("background-color", "rgb(21, 29, 48)");
+    await expect(login.locator(".desktop-login")).toHaveCSS("border-radius", "20px");
+    await expect(login.locator("body")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    const providerIcons = login.locator(".login-option img");
+    await expect(providerIcons).toHaveCount(2);
+    await expect.poll(() => providerIcons.evaluateAll(images => images.every(element => {
+      const icon = element as HTMLImageElement;
+      return icon.naturalWidth > 0 && icon.src.startsWith("tomverse://desktop/assets/");
+    }))).toBe(true);
     await expect(login.getByRole("navigation", { name: "Workspaces" })).toHaveCount(0);
     await expect(login.getByRole("button", { name: "Help", exact: true })).toHaveCount(0);
     assert.equal(await login.evaluate(() => typeof window.desktop), "undefined");
@@ -119,6 +128,7 @@ test("the compact Desktop window routes providers and completes email code sign-
     });
     assert.deepEqual(activity, { browserLaunches: 3, emailActions: ["request", "request", "verify", "request", "verify"] });
     const signedOut = app.waitForEvent("window");
+    void signedOut.catch(() => {});
     await page.getByRole("button", { name: "Tomverse account", exact: true }).click();
     await page.getByRole("button", { name: "Sign out of Desktop", exact: true }).click();
     await expect.poll(() => app!.evaluate(() =>

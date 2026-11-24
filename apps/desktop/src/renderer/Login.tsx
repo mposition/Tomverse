@@ -5,8 +5,8 @@ import { isValidLoginEmail, MAX_LOGIN_EMAIL_LENGTH } from "../../../../lib/email
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
 import { desktopLoginCopy } from "../../../../locales/desktopLogin";
 import logo from "../../../../public/tomverse-logo.png";
-import apple from "../../../../public/auth/apple.svg";
-import google from "./google-account.svg";
+import apple from "../../../../public/auth/apple.svg?no-inline";
+import google from "./google-account.svg?no-inline";
 import type { DesktopEmailResult, DesktopLoginEmail, DesktopLoginState, LoginApi } from "../login-contract";
 
 declare global { interface Window { loginHost: LoginApi } }
@@ -43,7 +43,6 @@ export function Login() {
   }, []);
   useEffect(() => {
     document.documentElement.lang = language;
-    document.documentElement.classList.toggle("dark", localStorage.getItem("tomverse.theme") !== "light");
   }, [language]);
   useEffect(() => {
     if (!retryAfter) return;

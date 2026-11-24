@@ -3192,6 +3192,7 @@ function createLoginWindow() {
   const window = newWindow({
     width: Math.min(470, area.width), height: Math.min(504, area.height),
     frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+    transparent: true, backgroundColor: "#00000000", hasShadow: false, thickFrame: false,
   });
   loginWindow = window;
   window.once("closed", () => {

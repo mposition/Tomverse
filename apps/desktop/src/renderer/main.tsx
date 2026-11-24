@@ -1147,6 +1147,8 @@ function Approval() {
   </main>;
 }
 
+const isLoginWindow = location.pathname === "/login";
+if (isLoginWindow) document.documentElement.classList.add("dark", "login-window");
 createRoot(document.getElementById("root")!).render(
-  location.pathname === "/approval" ? <Approval /> : location.pathname === "/login" ? <Login /> : <Desktop />,
+  location.pathname === "/approval" ? <Approval /> : isLoginWindow ? <Login /> : <Desktop />,
 );
