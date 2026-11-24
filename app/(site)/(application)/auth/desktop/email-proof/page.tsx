@@ -6,5 +6,6 @@ export const dynamic = "force-dynamic";
 
 export default function DesktopEmailProofPage() {
   if (!desktopAuthEnabled() || process.env.TOMVERSE_DESKTOP_EMAIL_LOGIN_ENABLED !== "true") notFound();
-  return <DesktopEmailProof />;
+  const runtimeEnvironment = process.env;
+  return <DesktopEmailProof siteKey={runtimeEnvironment.NEXT_PUBLIC_TURNSTILE_SITE_KEY} />;
 }

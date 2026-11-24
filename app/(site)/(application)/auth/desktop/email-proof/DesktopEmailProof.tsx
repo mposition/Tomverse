@@ -5,9 +5,9 @@ import { useLanguage } from "@/components/LanguageProvider";
 import { TurnstileFormSlot } from "@/components/chat/TurnstileFormSlot";
 import { useTurnstile } from "@/components/chat/useTurnstile";
 
-export function DesktopEmailProof() {
+export function DesktopEmailProof({ siteKey }: { siteKey?: string }) {
   const { t } = useLanguage();
-  const proof = useTurnstile(true, "email_login_request");
+  const proof = useTurnstile(true, "email_login_request", siteKey);
   const [working, setWorking] = useState(false);
   function finish(result: { token: string } | { cancel: string }) {
     const state = new URLSearchParams(location.hash.slice(1)).get("state");

@@ -21,7 +21,7 @@ test("the compact Desktop window routes providers and completes email code sign-
     await writeFile(join(profile, "language.txt"), "en");
     app = await electron.launch({ args: [desktop, `--user-data-dir=${profile}`], timeout: 20_000 });
     await app.evaluate(({ app: electronApp, session, shell }, targetOrigin) => {
-      const host = globalThis as typeof globalThis & { loginTargets: string[]; emailActions: string[] };
+      const host = globalThis as typeof globalThis & { loginTargets: string[]; emailActions: string[]; releaseLogout?: () => void };
       host.loginTargets = [];
       host.emailActions = [];
       electronApp.on("web-contents-created", (_event, contents) => {
@@ -57,7 +57,10 @@ test("the compact Desktop window routes providers and completes email code sign-
         if (target.pathname === "/api/auth/desktop/session") return Response.json({
           ok: true, account: { id: "compact-login-fixture", email: "desktop@example.test", name: "Fixture" },
         });
-        if (target.pathname === "/api/auth/desktop/logout") return new Response(null, { status: 204 });
+        if (target.pathname === "/api/auth/desktop/logout") {
+          await new Promise<void>((resolve) => { host.releaseLogout = resolve; });
+          return new Response(null, { status: 204 });
+        }
         return Response.json({}, { status: 404 });
       };
     }, origin);
@@ -118,6 +121,11 @@ test("the compact Desktop window routes providers and completes email code sign-
     const signedOut = app.waitForEvent("window");
     await page.getByRole("button", { name: "Tomverse account", exact: true }).click();
     await page.getByRole("button", { name: "Sign out of Desktop", exact: true }).click();
+    await expect.poll(() => app!.evaluate(() =>
+      typeof (globalThis as typeof globalThis & { releaseLogout?: () => void }).releaseLogout)).toBe("function");
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+      .some((window) => window.webContents.getURL() === "tomverse://desktop/login")), false);
+    await app.evaluate(() => (globalThis as typeof globalThis & { releaseLogout?: () => void }).releaseLogout?.());
     const fresh = await signedOut;
     await expect(fresh.getByRole("button", { name: "Continue with email", exact: true })).toBeVisible();
     const desktopProcess = app.process();

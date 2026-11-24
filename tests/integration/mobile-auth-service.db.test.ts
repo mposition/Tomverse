@@ -154,12 +154,20 @@ test("Desktop settings credentials only authorize the same active Desktop sessio
   invalidateSessionSecuritySnapshot(user.id);
   assert.equal((await requestSettings(second.tokens.accessToken)).status, 401);
   assert.equal(await currentId(secondClaims), undefined);
+  const limitedUser = await createUser();
+  const limited = await issueMobileSession({ request: request(), userId: limitedUser.id, platform: "desktop", deviceLabel: "Desktop" });
+  for (let request = 0; request < 15; request += 1) {
+    assert.equal((await requestSettings(limited.tokens.accessToken)).status, 200);
+  }
+  assert.equal((await requestSettings(limited.tokens.accessToken)).status, 429);
 });
 
 test("Desktop email verifies an existing single-use code without accepting browser requests", async (t) => {
   const settings = {
     TOMVERSE_DESKTOP_AUTH_ENABLED: process.env.TOMVERSE_DESKTOP_AUTH_ENABLED,
     TOMVERSE_DESKTOP_EMAIL_LOGIN_ENABLED: process.env.TOMVERSE_DESKTOP_EMAIL_LOGIN_ENABLED,
+    EMAIL_AUDIT_HASH_KEY: process.env.EMAIL_AUDIT_HASH_KEY,
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
   };
   t.after(() => {
     for (const [key, value] of Object.entries(settings)) {
@@ -173,13 +181,14 @@ test("Desktop email verifies an existing single-use code without accepting brows
   const user = await createUser();
   const code = "482917";
   assert.ok(user.email);
-  const submit = (proof: string, origin?: string) => POST(new Request("https://tomverse.test/api/auth/desktop/email", {
-    method: "POST", headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}) },
+  const submit = (proof: string, headers: Record<string, string> = {}) => POST(new Request("https://tomverse.test/api/auth/desktop/email", {
+    method: "POST", headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify({ action: "verify", email: user.email, code: proof, appVersion: "0.1.118" }),
   }));
   assert.equal((await submit(code)).status, 503);
   process.env.TOMVERSE_DESKTOP_EMAIL_LOGIN_ENABLED = "true";
-  assert.equal((await submit(code, "https://tomverse.test")).status, 403);
+  assert.equal((await submit(code, { Origin: "https://tomverse.test" })).status, 403);
+  assert.equal((await submit(code, { Cookie: "next-auth.session-token=ignored" })).status, 403);
   const digest = (input: string) => createHmac("sha256", process.env.NEXTAUTH_SECRET!).update(input).digest("hex");
   await prisma.emailLoginAttempt.create({ data: {
     email: user.email, codeHash: digest(`email-login:code:${user.email}:${code}`),
@@ -195,6 +204,20 @@ test("Desktop email verifies an existing single-use code without accepting brows
   assert.equal(verified.identity.subject, user.id);
   assert.equal(verifyMobileAccessTokenString(access).ok, false);
   assert.equal((await submit(code)).status, 401);
+  process.env.EMAIL_AUDIT_HASH_KEY = "local-desktop-email-audit";
+  process.env.RESEND_API_KEY = "local-desktop-email-fixture";
+  const delivery = t.mock.method(globalThis, "fetch", async (url: URL | string | Request) => {
+    const target = new URL(url instanceof Request ? url.url : url);
+    assert.equal(target.origin, "https://api.resend.com");
+    return Response.json({ id: "desktop-email-delivery-fixture" });
+  });
+  const receiver = `desktop-request-${randomUUID()}@example.test`;
+  const delivered = await POST(new Request("https://tomverse.test/api/auth/desktop/email", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "request", email: receiver }),
+  }));
+  assert.equal(delivered.status, 200);
+  assert.equal(delivery.mock.callCount(), 1);
+  assert.equal(await prisma.emailLoginAttempt.count({ where: { email: receiver } }), 1);
 });
 
 beforeEach(reset);

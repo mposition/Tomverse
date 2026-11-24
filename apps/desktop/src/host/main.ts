@@ -2557,7 +2557,9 @@ async function signIn(provider?: DesktopIdentityProvider) {
 }
 
 async function submitEmailLogin(input: DesktopLoginEmail): Promise<DesktopEmailResult> {
-  if (!DESKTOP_LOGIN_WINDOW_REQUIRED || browserSession || loginAttempt || closing) return { ok: false, status: "unavailable" };
+  if (!DESKTOP_LOGIN_WINDOW_REQUIRED || browserSession || loginAttempt || signingOut || invalidatingSession || closing) {
+    return { ok: false, status: "unavailable" };
+  }
   const attempt = new AbortController();
   loginAttempt = attempt;
   try {
@@ -3216,8 +3218,8 @@ function syncAccountWindow() {
     }
   } else {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) mainWindow.hide();
-    if (!loginWindow) createLoginWindow();
-    if (state.account.stage !== "signing-out" && !state.busy && !pendingMutation && mainWindow && !mainWindow.isDestroyed()) {
+    if (!loginWindow && !signingOut && !invalidatingSession) createLoginWindow();
+    if (loginWindow && !state.busy && !pendingMutation && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.close();
     }
   }
