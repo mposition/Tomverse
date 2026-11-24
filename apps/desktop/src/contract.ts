@@ -123,11 +123,18 @@ export type CodeQuotaEvidence =
   | z.infer<typeof codeNativeQuota>;
 const tokenCount = z.int().nonnegative();
 export const acpUsageSources = { google: "antigravity_turn", mistral: "vibe_session", minimax: "minimax_turn" } as const;
+export const MAX_QWEN_USAGE_REQUESTS = 128;
+const qwenTokenCount = tokenCount.max(2_147_483_647);
+export const qwenRequestUsage = z.object({ executionId: z.uuid(), inputTokens: qwenTokenCount, outputTokens: qwenTokenCount });
 export const codeNativeUsage = z.discriminatedUnion("source", [
   z.object({ source: z.literal("codex_thread"), totalTokens: tokenCount }),
   z.object({ source: z.literal("claude_turn"), inputTokens: tokenCount, outputTokens: tokenCount,
     cacheReadTokens: tokenCount.optional(), cacheWriteTokens: tokenCount.optional() }),
   z.object({ source: z.enum(Object.values(acpUsageSources)), inputTokens: tokenCount, outputTokens: tokenCount }),
+  z.object({ source: z.literal("qwen_requests"), requestCount: z.int().min(1).max(MAX_QWEN_USAGE_REQUESTS),
+    requests: z.array(qwenRequestUsage).min(1).max(MAX_QWEN_USAGE_REQUESTS),
+  }).refine(({ requests, requestCount }) => requests.length <= requestCount &&
+    new Set(requests.map(({ executionId }) => executionId)).size === requests.length),
 ]);
 export type CodeNativeUsage = z.infer<typeof codeNativeUsage>;
 export const codeNativeRunEvidence = z.object({

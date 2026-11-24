@@ -11,7 +11,7 @@ import { decideNativePatch, launchNativeFixture } from "./launch-native-fixture"
 
 type Output = { name: string; args: object } | { text: string };
 
-function sendModelResponse(response: ServerResponse, model: string, index: number, output: Output) {
+function sendModelResponse(response: ServerResponse, model: string, index: number, output: Output, usage?: [number, number]) {
   const chunk = { id: `chatcmpl-${index}`, object: "chat.completion.chunk", created: 1, model };
   const send = (delta: object, finish_reason: string | null = null) =>
     response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
@@ -21,6 +21,12 @@ function sendModelResponse(response: ServerResponse, model: string, index: numbe
     function: { name: output.name, arguments: JSON.stringify(output.args) } }] });
   else send({ content: output.text });
   send({}, "name" in output ? "tool_calls" : "stop");
+  if (usage) {
+    const [prompt_tokens, completion_tokens] = usage;
+    response.write(`data: ${JSON.stringify({ ...chunk, choices: [], usage: {
+      prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens,
+    } })}\n\n`);
+  }
   response.end("data: [DONE]\n\n");
 }
 
@@ -97,7 +103,8 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
         (phase === "ask" || phase === "plan" || phase === "outside" ? [readName, todoName] : [readName, todoName, writeName]).sort());
       const index = counts[phase]++;
       const serial = Object.values(counts).reduce((total, count) => total + count, 0);
-      const reply = (output: Output) => sendModelResponse(response, model, serial, output);
+      const reply = (output: Output) => sendModelResponse(response, model, serial, output,
+        !kimi && (phase !== "resume" || index === 0) ? [10 + index, 1 + index] : undefined);
       if ((phase === "plan" || phase === "drift" || phase === "agent" || phase === "followUp" || phase === "resume") && index === 0) {
         const user = body.messages.findLast((message: { role: string }) =>
           message.role === "user" && JSON.stringify(message).includes("Desktop instructions:"));
@@ -198,6 +205,11 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await expect(page.getByText(answer.text, { exact: true })).toBeVisible();
     assert.equal((await state()).task?.nativeSession?.provider, vendor.provider);
     assert.equal(counts.ask, kimi ? 2 : 3);
+    if (!kimi) {
+      const usage = page.getByText("Provider usage · Qwen Code", { exact: true });
+      await usage.click();
+      await expect(usage.locator("..")).toContainText("Reported usage for 3 of 3 model requests · Input tokens 33 · Output tokens 6");
+    }
     await assert.rejects(readFile(join(root, "ask-denied.txt")), { code: "ENOENT" });
 
     let planApproval = false;
@@ -355,6 +367,27 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
       [["succeeded", original.nativeSession.turnId], ["failed", final?.nativeSession?.turnId]]);
     assert.equal(counts.resume, kimi ? 3 : 2);
     assert.equal(gateway.completions.length, 0);
+    if (!kimi) {
+      assert.equal(final?.apiUsage, undefined);
+      assert.deepEqual(final?.transmission, []);
+      const finalUsage = final?.nativeRuns?.at(-1)?.usage;
+      assert.equal(finalUsage?.source, "qwen_requests");
+      assert.equal(final?.nativeRuns?.at(-1)?.session.turnId, final?.nativeSession?.turnId);
+      const verifyUsage = async (window: typeof restored) => {
+        const usage = window.getByText("Provider usage · Qwen Code", { exact: true });
+        await usage.click();
+        await expect(usage.locator("..")).toContainText("Reported usage for 1 of 2 model requests · Input tokens 10 · Output tokens 1");
+        await expect(usage.locator("..")).toContainText("Billing source unconfirmed");
+      };
+      await verifyUsage(restored);
+      await app.close();
+      app = await launchNativeFixture(descriptor);
+      const reopened = await app.firstWindow();
+      await reopened.getByRole("button", { name: "Open local folder" }).click();
+      await reopened.getByRole("complementary", { name: "History" }).getByRole("button", { name: agentTitle, exact: true }).click();
+      await verifyUsage(reopened);
+      assert.deepEqual(await reopened.evaluate(() => window.desktop.state().then(({ task }) => task?.nativeRuns?.at(-1)?.usage)), finalUsage);
+    }
     assert.ifError(fixtureError);
     await assert.rejects(readFile(join(root, "resume-denied.txt")), { code: "ENOENT" });
   } finally {

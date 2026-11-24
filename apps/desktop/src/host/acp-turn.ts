@@ -20,6 +20,7 @@ import { miniMaxFixtureModelSelection, miniMaxFixtureRoute, miniMaxFixtureVarian
 import { qwenSubscriptionBaseUrl } from "./cli-fixture-input";
 import type { NativePatchTool } from "./native-patches";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
+import { QwenUsage } from "./qwen-usage";
 import { acpEdits, acpRpcId, kimiWriteInput } from "./acp-edits";
 import { deepSeekPatchFunction, deepSeekReadFunction, nativeReadInput, nativeReadName, nativeTaskListInput, nativeTaskListName, startNativeMcpServer,
   vibePatchFunction, vibeReadFunction } from "./native-mcp-server";
@@ -133,6 +134,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const antigravity = input.provider === "google";
   const planOnly = input.mode === "plan";
   const qwenSubscription = input.provider === "qwen" && input.qwenSubscription === true;
+  const qwenUsage = input.provider === "qwen" ? new QwenUsage() : undefined;
   const usesMcp = vibe || deepSeek || miniMax || grok || antigravity;
   const requiresMcpGrant = grok || antigravity;
   const mcpReadName = antigravity ? antigravityReadFunction : grok ? grokReadFunction : vibe ? vibeReadFunction : deepSeekReadFunction;
@@ -444,6 +446,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       return;
     }
     if (!streaming) return;
+    qwenUsage?.observe(update, session.threadId, input.model, modelId);
     if (update.sessionUpdate === "agent_message_chunk") {
       const content = z.object({ type: z.literal("text"), text: z.string() }).safeParse(update.content);
       if (content.success && !signal.aborted) answer += content.data.text.slice(0, Math.max(0, 24_000 - answer.length));
@@ -727,6 +730,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
       streaming = true;
       cancelRequested = false;
       grokLimitedPrompt = undefined;
+      qwenUsage?.startPrompt();
       request(++promptId, "session/prompt", { sessionId: threadId, prompt: [{ type: "text", text: prompt }] });
       publish(snapshot());
     };
@@ -766,8 +770,9 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (antigravity && stopReason === "end_turn" && !tokens?.inputTokens) {
           throw new Error("Antigravity did not confirm input usage.");
         }
-        const usage = usageSource && tokens?.outputTokens !== undefined && (tokens.inputTokens > 0 || tokens.outputTokens > 0)
-          ? { source: usageSource, inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens } : undefined;
+        const usage = qwenUsage?.result() ?? (
+          usageSource && tokens?.outputTokens !== undefined && (tokens.inputTokens > 0 || tokens.outputTokens > 0)
+            ? { source: usageSource, inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens } : undefined);
         if (hasInFlightTools()) {
           throw new Error("The ACP agent stopped before confirming the outcome of its tools.");
         }
@@ -820,7 +825,7 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
         if (exhaustedPrompt && !signal.aborted) return { ...snapshot(), status: "blocked" as const,
           quota: { source: "grok_build" as const, reason: "grokFreeUsageExhausted" as const, threadId, turnId: session.turnId,
             promptId: exhaustedPrompt } };
-        if (qwenQuota && !signal.aborted) return { ...snapshot(), status: "blocked" as const,
+        if (qwenQuota && !signal.aborted) return { ...snapshot(), ...(usage && { usage }), status: "blocked" as const,
           quota: { source: "qwen_code" as const, reason: "qwenSubscriptionUsageExhausted" as const, threadId, turnId: session.turnId,
             ...(qwenQuota.requestId && { requestId: qwenQuota.requestId }),
             ...(qwenQuota.resetAt && { resetAt: new Date(qwenQuota.resetAt * 1000).toISOString() }),

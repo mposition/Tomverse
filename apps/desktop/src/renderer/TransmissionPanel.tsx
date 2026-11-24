@@ -69,6 +69,11 @@ export function NativeUsagePanel({ runs, taskId, segmentId, language }: {
       {session.model} · <code>{session.threadId} / {session.turnId}</code>
       {session.reportedModel && session.reportedModel.model !== session.model && ` · ${ids.actualModel} ${session.reportedModel.model}`}
       <p>{usage?.source === "codex_thread" ? formatEvidence(copy.threadTokens, language, { total: usage.totalTokens })
+        : usage?.source === "qwen_requests" ? formatEvidence(copy.requestTokens, language, {
+          reported: usage.requests.length, requests: usage.requestCount,
+          input: usage.requests.reduce((total, request) => total + request.inputTokens, 0),
+          output: usage.requests.reduce((total, request) => total + request.outputTokens, 0),
+        })
         : usage ? <>
           {formatEvidence(usage.source === "vibe_session" ? copy.sessionTokens : copy.turnTokens, language, {
             input: usage.inputTokens, output: usage.outputTokens,
