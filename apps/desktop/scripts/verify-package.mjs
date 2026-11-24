@@ -18,11 +18,17 @@ const { values } = parseArgs({
     "cli-protocol-cases": { type: "string" }, "cli-protocol-enabled": { type: "boolean" } },
 });
 if (values["cli-path-cases"] && !values.previous) throw new Error("The CLI upgrade test requires the previous portable package.");
-if (values["cli-protocol-enabled"] && !values["cli-protocol-cases"]) throw new Error("Pass the verified CLI paths for the protocol check.");
 const host = `${process.platform}-${process.arch}`;
 const target = values.target ?? host;
 if (!["win32-x64", "darwin-x64", "darwin-arm64", "linux-x64"].includes(target)) throw new Error("Unsupported package target.");
 const [platform, arch] = target.split("-");
+const nativeWindowSmoke = target === host && platform === "win32";
+if (nativeWindowSmoke && values["cli-protocol-enabled"] && !values["cli-protocol-cases"]) {
+  throw new Error("Pass the verified CLI paths for the protocol check.");
+}
+if ((values.previous || values["cli-path-cases"] || values["cli-protocol-cases"]) && !nativeWindowSmoke) {
+  throw new Error("The portable upgrade and CLI smoke tests require Windows.");
+}
 const bundle = resolve(values.out ?? "dist/package", `${name}-${target}`);
 const appBundle = join(bundle, name + ".app");
 const binary = platform === "darwin" ? join(appBundle, "Contents", "MacOS", name)
@@ -244,10 +250,6 @@ async function verifyWindows() {
   }
 }
 
-const nativeWindowSmoke = target === host && platform === "win32";
-if ((values.previous || values["cli-path-cases"] || values["cli-protocol-cases"]) && !nativeWindowSmoke) {
-  throw new Error("The portable upgrade and CLI smoke tests require Windows.");
-}
 const { portableUpgrade, cliPathUpgrade, cliProtocol } = nativeWindowSmoke ? await verifyWindows() : {};
 
 console.log(JSON.stringify({
