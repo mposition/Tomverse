@@ -359,7 +359,7 @@ function Desktop() {
   const followUpTarget = !pausedByQuota && nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" : pausedByQuota && task.canResumeAfterQuota) &&
     !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
-  const canStartCode = cliFixtureModel ? prompt.trim() && !codeHandoff &&
+  const canStartCode = cliFixtureModel ? (prompt.trim() || codeHandoff) &&
     (codeMode !== "agent" || (snapshot?.nativeFixtureEdits && saveNativeHistory))
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
   const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy || pausedByQuota ? canFollowUp && prompt.trim() : canStartCode);

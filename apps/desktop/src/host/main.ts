@@ -164,7 +164,7 @@ let confirmingMutation = false;
 let confirmingHandoff = false;
 let workspaceHandoff: {
   draft: WorkspaceHandoff; accountId: string; session: AbortSignal;
-  project: ProjectRoot; keyIdentity: string; endpointBase: string;
+  project: ProjectRoot; keyIdentity: string; endpointBase: string; codeExecution?: CodeExecutionMode;
 } | null = null;
 let pending: ApprovalRequest | null = null;
 let closing = false;
@@ -543,13 +543,18 @@ function notifyCodeResult(status: Task["status"]) {
   catch { /* Desktop notifications may be unavailable in this OS session. */ }
 }
 
+function handoffCodeExecution(): CodeExecutionMode {
+  return DESKTOP_FIXTURE_ALLOWED && cliRunFixture && state.codeExecutionPreference === "provider_cli" ? "provider_cli" : "tomverse_api";
+}
+
 function currentHandoff(): WorkspaceHandoff | null {
   const pending = workspaceHandoff;
   if (!pending) return null;
   const scope = currentHistoryScope();
   if (pending.session.aborted || browserSession?.accountId !== pending.accountId || !scope ||
       projectRoot?.path !== pending.project.path || projectRoot.identity !== pending.project.identity ||
-      scope.keyIdentity !== pending.keyIdentity || scope.base !== pending.endpointBase) {
+      scope.keyIdentity !== pending.keyIdentity || scope.base !== pending.endpointBase ||
+      (pending.codeExecution && pending.codeExecution !== handoffCodeExecution())) {
     workspaceHandoff = null;
     return null;
   }
@@ -582,11 +587,14 @@ async function confirmWorkspaceHandoff(input: WorkspaceHandoffInput): Promise<Wo
     if (!project || !scope || session.aborted || connection !== codeConnection() || owner !== mainWindow || owner.isDestroyed()) return null;
     assertProjectRoot(project);
     const target = input.target === "code" ? "Code" : "Chat";
+    const codeExecution = input.target === "code" ? handoffCodeExecution() : undefined;
     const copy = nativeCopy();
     const detail = [
       `${input.target === "code" ? copy.targetFolder : copy.sourceFolder} ${project.path}`,
+      codeExecution === "tomverse_api" ? "Tomverse API" : "",
       excerpt,
-      copy.draftDetail.replace("{target}", target),
+      codeExecution === "provider_cli" ? copy.draftCliDetail.replace("{cli}", nativeFixtureExecution.cli)
+        : copy.draftDetail.replace("{target}", target),
       currentHandoff() ? copy.draftReplace : "",
     ].filter(Boolean).join("\n\n");
     const { response } = await dialog.showMessageBox(owner, {
@@ -596,10 +604,11 @@ async function confirmWorkspaceHandoff(input: WorkspaceHandoffInput): Promise<Wo
     if (response !== 1 || session.aborted || browserSession?.accountId !== account.accountId || owner !== mainWindow || owner.isDestroyed() ||
         signingOut || closing || suspended || state.busy || pendingMutation || chatWriting ||
         projectRoot !== project || codeConnection() !== connection || currentHistoryScope()?.home !== scope.home ||
+        (codeExecution && codeExecution !== handoffCodeExecution()) ||
         (input.target === "chat" && (state.task !== task || !state.capabilities?.chatWrite))) return null;
     assertProjectRoot(project);
     const draft = { id: randomUUID(), target: input.target, excerpt, project: project.path };
-    workspaceHandoff = { draft, accountId: account.accountId, session, project, keyIdentity: scope.keyIdentity, endpointBase: scope.base };
+    workspaceHandoff = { draft, accountId: account.accountId, session, project, keyIdentity: scope.keyIdentity, endpointBase: scope.base, codeExecution };
     broadcast();
     return draft;
   } finally { confirmingHandoff = false; }
@@ -2256,12 +2265,14 @@ function registerIpc() {
       }
       if (executionMode !== "provider_cli" || draft.model !== cliRunFixture.model || draft.effort !== "default" ||
           (draft.mode === "agent" && !home) ||
-          handoffId || (draft.saveHistory !== false && !home) || !draft.prompt ||
-          (connection && hasCredential(draft.prompt, connection.key))) {
+          (draft.saveHistory !== false && !home)) {
         throw new Error("The CLI fixture requires a supported request and history preference.");
       }
+      const prompt = withHandoffExcerpt("code", draft.prompt, handoffId);
+      if (connection && hasCredential(prompt, connection.key)) throw new Error("The Code request contains a Tomverse credential.");
       assertProjectRoot(project);
-      startNativeTask(cliRunFixture, project, draft.mode, draft.prompt, home, undefined, references.length ? references : undefined);
+      startNativeTask(cliRunFixture, project, draft.mode, prompt, home, undefined, references.length ? references : undefined);
+      if (handoffId) removeWorkspaceHandoff(handoffId);
       return;
     }
     const model = state.models.find((candidate) => candidate.id === draft.model);

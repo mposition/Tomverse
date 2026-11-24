@@ -6,7 +6,7 @@ import { lastUserText, TEST_KEY, type FakeGateway } from "../../tomverse-cli/tes
 export const codeExcerpt = "Code result excerpt to discuss";
 export const codeAnswer = `Extra code evidence outside the selection. ${codeExcerpt}. Other project notes.`;
 
-async function selectExcerpt(message: Locator, excerpt: string) {
+export async function selectExcerpt(message: Locator, excerpt: string) {
   await expect(message).toBeVisible();
   await message.evaluate((container, text) => {
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);

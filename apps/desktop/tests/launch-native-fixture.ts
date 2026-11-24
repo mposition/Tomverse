@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type Page } from "@playwright/test";
 
 const qaExecutable = process.env.TOMVERSE_DESKTOP_TASK_QA_EXECUTABLE;
-const electronPath: string = qaExecutable ?? createRequire(import.meta.url)("electron");
+const electronPath: string = qaExecutable ?? process.env.TOMVERSE_DESKTOP_TEST_ELECTRON ?? createRequire(import.meta.url)("electron");
 const desktop = resolve(fileURLToPath(new URL("../", import.meta.url)));
 
 export async function decideNativePatch(page: Page, name: "Allow once" | "Deny" = "Allow once") {
