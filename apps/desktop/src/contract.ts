@@ -131,6 +131,8 @@ export const codeNativeUsage = z.discriminatedUnion("source", [
   z.object({ source: z.literal("claude_turn"), inputTokens: tokenCount, outputTokens: tokenCount,
     cacheReadTokens: tokenCount.optional(), cacheWriteTokens: tokenCount.optional() }),
   z.object({ source: z.enum(Object.values(acpUsageSources)), inputTokens: tokenCount, outputTokens: tokenCount }),
+  z.object({ source: z.literal("zcode_turn"), nativeTurnId: nativeId, eventId: z.uuid(), reportedRequests: z.int().positive(),
+    inputTokens: tokenCount, outputTokens: tokenCount }),
   z.object({ source: z.literal("qwen_requests"), requestCount: z.int().min(1).max(MAX_QWEN_USAGE_REQUESTS),
     requests: z.array(qwenRequestUsage).min(1).max(MAX_QWEN_USAGE_REQUESTS),
   }).refine(({ requests, requestCount }) => requests.length <= requestCount &&

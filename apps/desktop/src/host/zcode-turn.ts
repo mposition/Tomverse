@@ -7,7 +7,8 @@ import { canonicalDigest } from "../../../tomverse-cli/src/session.js";
 import type { TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
 import { patchSchema, readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { Workspace } from "../../../tomverse-cli/src/workspace.js";
-import { MAX_CODE_PROMPT_CHARACTERS, zCodeNativeSessionId, zCodePlanQuotaCode, type CodeNativeAssignment, type CodeQuotaEvidence } from "../contract";
+import { MAX_CODE_PROMPT_CHARACTERS, zCodeNativeSessionId, zCodePlanQuotaCode, type CodeNativeAssignment, type CodeNativeUsage,
+  type CodeQuotaEvidence } from "../contract";
 import type { AcpTurn } from "./acp-turn";
 import { readCliFrames, type Frame } from "./cli-protocol";
 import { hasCredential } from "./journal-view";
@@ -31,6 +32,8 @@ const snapshotSchema = z.object({ protocol: z.object({ name: z.literal("ZCode Pr
   runtime: z.object({ eventSeq: sequence, pendingRequestIds: z.tuple([]) }) });
 const eventSchema = z.object({ deliveryKind: z.literal("desktop-continuous"), seq: sequence,
   sessionId: zCodeNativeSessionId, turnId: id.optional(), eventId: z.unknown().optional(), type: z.string(), payload: z.record(z.string(), z.unknown()) });
+const providerUsage = z.object({ source: z.literal("provider"), modelRequestCount: z.int().positive(),
+  inputTokens: sequence, outputTokens: sequence });
 const codingPlanFailure = z.object({ error: z.object({ attribution: z.object({
   source: z.literal("provider"), reason: z.literal("rate_limited"), exceptionKind: z.literal("provider_business"),
   providerId: z.literal(zCodePlanProvider), providerKind: z.literal("anthropic"), modelId: id,
@@ -96,11 +99,12 @@ export async function observeZCodeTurn(
   let assignmentId: string = randomUUID();
   let followUp: FollowUp | undefined;
   let guided = false;
+  let usage: Extract<CodeNativeUsage, { source: "zcode_turn" }> | undefined;
   const messages: AcpTurn["messages"] = [];
   const activeRow = () => acceptedPlan ? [...rows.values()].find((row) =>
     !row.cancelled && row.nativeStatus === "in_progress" && row.nativeAssignment?.turnId === assignmentId) : undefined;
   const snapshot = (status?: ZCodeStatus): Exclude<AcpTurn, { status: "blocked" }> => ({
-    session: session!, status, answer: !status && answer ? safeText(answer) : undefined,
+    session: session!, status, usage, answer: !status && answer ? safeText(answer) : undefined,
     messages: status && answer ? [...messages, { role: "assistant", text: safeText(answer) }] : [...messages],
     pendingFollowUp: followUp && !followUp.applied ? followUp.text : undefined,
     plan: snapshotNativePlan(rows, { activeId: streaming ? activeRow()?.id ?? null : null,
@@ -319,6 +323,8 @@ export async function observeZCodeTurn(
       if (event.type === "turn.started") {
         if (terminal && followUp && event.payload.inputId === followUp.commandId && event.turnId && event.turnId !== nativeTurn) {
           // The previous turn can finish before the CLI admits a guide.
+          if (usage) publish(snapshot(terminal));
+          usage = undefined;
           inputId = followUp.commandId;
           terminal = undefined;
           quota = undefined;
@@ -358,8 +364,14 @@ export async function observeZCodeTurn(
               eventId: eventId.data, threadId, turnId: session.turnId };
           }
         }
-        if (terminal === "completed" && (!guided || !answer.trim()) && typeof event.payload.response === "string") {
-          answer = event.payload.response.slice(0, 24_000);
+        if (terminal === "completed") {
+          const counts = providerUsage.safeParse(event.payload.usage).data;
+          const eventId = z.uuid().safeParse(event.eventId).data;
+          if (counts && eventId) usage = { source: "zcode_turn", nativeTurnId: nativeTurn, eventId,
+            reportedRequests: counts.modelRequestCount, inputTokens: counts.inputTokens, outputTokens: counts.outputTokens };
+          if ((!guided || !answer.trim()) && typeof event.payload.response === "string") {
+            answer = event.payload.response.slice(0, 24_000);
+          }
         }
         streaming = false;
         continue;

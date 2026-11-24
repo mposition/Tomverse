@@ -107,10 +107,12 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   const patchName = antigravity ? antigravityPatchFunction : grok ? grokPatchFunction : directMcp ? deepSeekPatchFunction : vibePatchFunction;
   const todoName = antigravity ? antigravityTaskListFunction : miniMax ? "todowrite" : deepSeek || grok ? "todo_write" : zcode ? "TodoWrite" : "todo";
   const read = (path: string) => invoke(readName, { path });
-  const sendModelResponse = (response: ServerResponse, serial: number, tool?: Tool) =>
-    antigravity ? sendAntigravityResponse(response, geminiApiModel, tool) :
-      deepSeek ? sendDeepSeekResponse(response, model, serial, tool) :
-        sendVibeResponse(response, model, serial, tool, undefined, !grok || phase !== "ask");
+  const sendModelResponse = (response: ServerResponse, serial: number, tool?: Tool) => {
+    if (antigravity) return sendAntigravityResponse(response, geminiApiModel, tool);
+    if (deepSeek) return sendDeepSeekResponse(response, model, serial, tool);
+    const omitUsage = ((grok || zcode) && phase === "ask") || (zcode && phase === "resume" && count.resume > 1);
+    return sendVibeResponse(response, model, serial, tool, undefined, !omitUsage);
+  };
   const temp = await realpath(await mkdtemp(join(tmpdir(), miniMax ? "tv-" : "tomverse-mcp-desktop-")));
   const project = join(temp, "project"), profile = join(temp, miniMax ? "p" : "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
@@ -371,9 +373,9 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.equal((await task())?.nativeSession?.provider, vendor.provider);
     assert.equal((await task())?.root, project);
     await assert.rejects(readFile(join(project, "ask-denied.txt")), { code: "ENOENT" });
-    if (grok) {
+    if (grok || zcode || deepSeek) {
       assert.equal((await task())?.nativeRuns?.at(-1)?.usage, undefined);
-      const usage = page.getByText("Provider usage · Grok Build", { exact: true });
+      const usage = page.getByText(`Provider usage · ${vendor.name}`, { exact: true });
       await usage.click();
       await expect(usage.locator("..")).toContainText("Token usage unconfirmed");
     }
@@ -498,6 +500,28 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.deepEqual(resumed?.changes, stopped.changes);
     assert.deepEqual(resumed?.references, references);
     assert.equal(gateway.completions.length, 0);
+    if (zcode) {
+      const run = resumed?.nativeRuns?.at(-1);
+      const usage = run?.usage;
+      assert.ok(run && usage?.source === "zcode_turn", "The completed ZCode turn must keep its provider usage.");
+      assert.equal(run.session.turnId, resumed?.nativeSession?.turnId);
+      const { nativeTurnId, eventId, ...counts } = usage;
+      assert.match(nativeTurnId, /^turn_/);
+      assert.match(eventId, /^[a-f0-9-]{36}$/i);
+      assert.deepEqual(counts, { source: "zcode_turn", reportedRequests: 1, inputTokens: 21, outputTokens: 4 });
+      assert.equal(resumed?.apiUsage, undefined);
+      assert.deepEqual(resumed?.transmission, []);
+      await app.close();
+      app = await launchNativeFixture(descriptor);
+      restored = await app.firstWindow();
+      await restored.getByRole("button", { name: "Open local folder" }).click();
+      await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: titles.allow, exact: true }).click();
+      const summary = restored.getByText("Provider usage · ZCode Agent", { exact: true });
+      await summary.click();
+      await expect(summary.locator("..")).toContainText("Reported model requests 1 · Input tokens 21 · Output tokens 4");
+      await expect(summary.locator("..")).toContainText("Billing source unconfirmed");
+      assert.deepEqual((await current())?.nativeRuns?.at(-1)?.usage, usage);
+    }
     if (antigravity || vendor.key === "vibe" || miniMax || grok) {
       const vibe = vendor.key === "vibe";
       const grokRequests = count.resume + (grokSearches.get("resume") ?? 0);
@@ -687,6 +711,8 @@ test("ZCode Agent applies a guide in the active task and restores the draft when
     const chunk = { id: "guide-held", object: "chat.completion.chunk", created: 1, model };
     held!.write("data: " + JSON.stringify({ ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: "Initial inspection." }, finish_reason: null }] }) + "\n\n");
     held!.write("data: " + JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) + "\n\n");
+    held!.write("data: " + JSON.stringify({ ...chunk, choices: [],
+      usage: { prompt_tokens: 17, completion_tokens: 6, total_tokens: 23 } }) + "\n\n");
     held!.end("data: [DONE]\n\n");
     await awaitStatus("completed");
     await expect(composer).toBeEmpty();
@@ -695,6 +721,11 @@ test("ZCode Agent applies a guide in the active task and restores the draft when
     assert.equal(finished?.nativeSession?.threadId, initial.nativeSession.threadId);
     assert.equal(finished?.nativeSession?.turnId, revisedTurn);
     assert.notEqual(revisedTurn, initial.nativeSession.turnId);
+    const usageRecords = finished?.nativeRuns?.flatMap(({ usage }) => usage?.source === "zcode_turn" ? [usage] : []) ?? [];
+    assert.equal(new Set(usageRecords.map(({ nativeTurnId }) => nativeTurnId)).size, usageRecords.length);
+    assert.deepEqual(usageRecords.reduce(({ requests, input, output }, usage) => ({
+      requests: requests + usage.reportedRequests, input: input + usage.inputTokens, output: output + usage.outputTokens,
+    }), { requests: 0, input: 0, output: 0 }), { requests: 3, input: 59, output: 14 });
     assert.deepEqual(finished?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : []), [planPrompt, guide]);
     assert.ok(finished?.entries.some((entry) => entry.role === "assistant" && entry.text === revisedAnswer));
     await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(guide);

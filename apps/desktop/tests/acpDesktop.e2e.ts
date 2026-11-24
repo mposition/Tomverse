@@ -104,7 +104,7 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
       const index = counts[phase]++;
       const serial = Object.values(counts).reduce((total, count) => total + count, 0);
       const reply = (output: Output) => sendModelResponse(response, model, serial, output,
-        !kimi && (phase !== "resume" || index === 0) ? [10 + index, 1 + index] : undefined);
+        kimi || phase !== "resume" || index === 0 ? [10 + index, 1 + index] : undefined);
       if ((phase === "plan" || phase === "drift" || phase === "agent" || phase === "followUp" || phase === "resume") && index === 0) {
         const user = body.messages.findLast((message: { role: string }) =>
           message.role === "user" && JSON.stringify(message).includes("Desktop instructions:"));
@@ -205,11 +205,10 @@ for (const vendor of vendors) test(`${vendor.name} uses the ACP file boundary an
     await expect(page.getByText(answer.text, { exact: true })).toBeVisible();
     assert.equal((await state()).task?.nativeSession?.provider, vendor.provider);
     assert.equal(counts.ask, kimi ? 2 : 3);
-    if (!kimi) {
-      const usage = page.getByText("Provider usage · Qwen Code", { exact: true });
-      await usage.click();
-      await expect(usage.locator("..")).toContainText("Reported usage for 3 of 3 model requests · Input tokens 33 · Output tokens 6");
-    }
+    const usage = page.getByText(`Provider usage · ${vendor.name}`, { exact: true });
+    await usage.click();
+    await expect(usage.locator("..")).toContainText(kimi ? "Token usage unconfirmed"
+      : "Reported usage for 3 of 3 model requests · Input tokens 33 · Output tokens 6");
     await assert.rejects(readFile(join(root, "ask-denied.txt")), { code: "ENOENT" });
 
     let planApproval = false;

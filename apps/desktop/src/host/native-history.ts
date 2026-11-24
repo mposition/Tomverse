@@ -17,7 +17,7 @@ const fixtureExecutions = { openai: codexFixtureExecution, anthropic: claudeFixt
 const historyPrefixes = { openai: "codex", anthropic: "claude", qwen: "qwen", moonshot: "kimi", mistral: "vibe", deepseek: "deepseek", zhipu: "zcode", minimax: "minimax", xai: "grok", google: "antigravity" };
 const quotaProviders = { codex: "openai", claude_code: "anthropic", grok_build: "xai", qwen_code: "qwen", zcode: "zhipu" } as const;
 const usageSources: Partial<Record<Provider, CodeNativeUsage["source"]>> = {
-  ...acpUsageSources, openai: "codex_thread", anthropic: "claude_turn", qwen: "qwen_requests",
+  ...acpUsageSources, openai: "codex_thread", anthropic: "claude_turn", qwen: "qwen_requests", zhipu: "zcode_turn",
 };
 const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optional(), items: z.array(z.object({
   id: nativeId, segmentId: nativeId.optional(), title: z.string().max(1600), complete: z.boolean(), cancelled: z.boolean(),
