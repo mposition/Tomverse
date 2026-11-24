@@ -216,7 +216,7 @@ export class Runner {
                     const snapshot = await options.browserSnapshot!(signal);
                     signal.throwIfAborted();
                     options.assertAllowed?.();
-                    return snapshot ? { status: "ok", text: options.redactText?.(snapshot) ?? snapshot }
+                    return snapshot !== null ? { status: "ok", text: options.redactText?.(snapshot) ?? snapshot }
                         : { status: "error", message: "No local browser tab is shared with this task." };
                 },
             });

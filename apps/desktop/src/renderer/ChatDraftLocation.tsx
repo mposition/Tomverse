@@ -7,12 +7,12 @@ import type { Language } from "../../../../lib/language";
 import { mobileCopy } from "../../../../locales/mobile";
 
 const copy = {
-  en: { title: "Use current location", disclosure: "Share an approximate location with your next question about nearby places.",
+  en: { manualTitle: "Add a place", title: "Use current location", disclosure: "Share an approximate location with your next question about nearby places.",
     attach: "Attach current location", attached: "Location attached", remove: "Remove location",
     manual: "Enter a place manually", place: "City or area", add: "Add place to draft", placePrefix: "My location: ",
     denied: "Location permission was denied.", timeout: "The location request timed out.",
     unavailable: "A usable location is unavailable. You can enter a place manually.", stale: "Location expired. Attach it again if needed." },
-  ko: { title: "현재 위치 활용", disclosure: "주변 장소를 묻는 다음 질문에 대략적인 현재 위치를 첨부합니다.",
+  ko: { manualTitle: "장소 추가", title: "현재 위치 활용", disclosure: "주변 장소를 묻는 다음 질문에 대략적인 현재 위치를 첨부합니다.",
     attach: "현재 위치 첨부", attached: "위치 첨부됨", remove: "위치 제거",
     manual: "장소 직접 입력", place: "도시 또는 지역", add: "입력창에 장소 추가", placePrefix: "현재 위치: ",
     denied: "위치 사용이 거부되었습니다.", timeout: "위치 요청 시간이 초과되었습니다.",
@@ -67,25 +67,27 @@ export function useChatDraftLocation(scope: string) {
   };
 }
 
-export function ChatDraftLocation({ location, language, draft, setDraft, disabled }: {
+export function ChatDraftLocation({ location, language, draft, setDraft, disabled, deviceLocation }: {
   location: ReturnType<typeof useChatDraftLocation>;
   language: Language;
   draft: string;
   setDraft: (value: string) => void;
   disabled: boolean;
+  deviceLocation: boolean;
 }) {
-  return <LocationDialog key={location.scope} {...{ location, language, draft, setDraft, disabled }} />;
+  return <LocationDialog key={location.scope} {...{ location, language, draft, setDraft, disabled, deviceLocation }} />;
 }
 
-function LocationDialog({ location, language, draft, setDraft, disabled }: Parameters<typeof ChatDraftLocation>[0]) {
+function LocationDialog({ location, language, draft, setDraft, disabled, deviceLocation }: Parameters<typeof ChatDraftLocation>[0]) {
   const text = language === "ko" ? copy.ko : copy.en;
   const common = mobileCopy[language];
   const dialog = useRef<HTMLDialogElement>(null);
   const [manual, setManual] = useState(false);
   const [place, setPlace] = useState("");
   const error = location.state.error;
+  const title = deviceLocation ? text.title : text.manualTitle;
   return <div className="chat-location-control">
-    <button className="icon" type="button" aria-label={text.title} title={text.title} disabled={disabled}
+    <button className="icon" type="button" aria-label={title} title={title} disabled={disabled}
       onClick={() => dialog.current?.showModal()}><MapPin size={17} /></button>
     {location.attached && <button type="button" className="soft" aria-label={text.remove} disabled={disabled}
       onClick={location.remove}>{text.attached}<X size={14} /></button>}
@@ -93,13 +95,13 @@ function LocationDialog({ location, language, draft, setDraft, disabled }: Param
     <dialog ref={dialog} className="task-github-dialog chat-location-dialog" aria-labelledby="chat-location-title"
       onClose={() => { if (location.state.pending) location.remove(); }}>
       <header>
-        <h2 id="chat-location-title">{text.title}</h2>
+        <h2 id="chat-location-title">{title}</h2>
         <button type="button" className="icon" aria-label={common.close} onClick={() => dialog.current?.close()}><X size={17} /></button>
       </header>
-      <p>{text.disclosure}</p>
+      {deviceLocation && <p>{text.disclosure}</p>}
       {error && <p role="alert">{text[error]}</p>}
       {location.state.pending && <p role="status">{common.loading}</p>}
-      {!manual ? <div className="chat-location-manual">
+      {deviceLocation && !manual ? <div className="chat-location-manual">
         <button type="button" className="soft" onClick={() => setManual(true)}>{text.manual}</button>
         <button type="button" className="primary" disabled={disabled || location.state.pending} onClick={() => {
           void location.attach().then((ok) => { if (ok && dialog.current?.open) dialog.current.close(); });

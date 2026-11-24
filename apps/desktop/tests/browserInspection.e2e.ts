@@ -21,11 +21,12 @@ test("Code reads the live loopback tab only after a task-specific share and lose
   const profile = join(folder, "profile");
   const loaded = gate();
   const shared = gate();
+  const empty = gate();
   const revoked = gate();
   const gateway = await new FakeGateway({
     async script(_body, index) {
-      if (index <= 2) {
-        await [loaded, shared, revoked][index].wait;
+      if (index <= 3) {
+        await [loaded, shared, empty, revoked][index].wait;
         return { toolCalls: [{ id: "snapshot-" + index, name: "snapshot_browser", args: {} }] };
       }
       return { text: "Browser inspection complete." };
@@ -72,14 +73,22 @@ test("Code reads the live loopback tab only after a task-specific share and lose
     const observed = replies(2).at(-1)!;
     assert.match(observed, /Text from the running local site/);
     assert.doesNotMatch(observed, /fixture-secret-value/);
+    const inspected = application.context().pages().find((candidate) => candidate.url() === href);
+    assert.ok(inspected);
+    await inspected.evaluate(() => { document.body.replaceChildren(); });
+    empty.release();
+    await expect.poll(() => gateway.completions.length).toBe(4);
+    assert.match(replies(3).at(-1)!, /status.*ok.*text/);
+    assert.doesNotMatch(replies(3).at(-1)!, /No local browser tab/);
     await stopSharing.click();
     await expect(share).toBeVisible();
     revoked.release();
     await expect(page.getByText("Browser inspection complete.", { exact: true })).toBeVisible();
-    assert.match(replies(3).at(-1)!, /No local browser tab is shared/);
+    assert.match(replies(4).at(-1)!, /No local browser tab is shared/);
   } finally {
     loaded.release();
     shared.release();
+    empty.release();
     revoked.release();
     await application?.close();
     site.close();

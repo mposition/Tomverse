@@ -27,12 +27,13 @@ test("GitHub PRs are attached to the selected saved task with accessible current
     const page = await open();
     await app!.evaluate(() => {
       const pass = globalThis.fetch;
-      globalThis.fetch = (input, options) => {
+      globalThis.fetch = async (input, options) => {
         const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
         if (url.hostname !== "api.github.com") return pass(input, options);
         if (options?.method !== "GET" || new Headers(options.headers).has("authorization")) {
           return Promise.reject(new Error("Expected an unauthenticated read"));
         }
+        await new Promise((resolve) => setTimeout(resolve, 40));
         const head = "a".repeat(40);
         if (url.pathname === "/repos/example/site/pulls/34") return Promise.resolve(Response.json({
           number: 34, head: { sha: head }, base: { ref: "main", repo: { full_name: "example/site" } },
@@ -55,6 +56,14 @@ test("GitHub PRs are attached to the selected saved task with accessible current
     await modal.getByRole("button", { name: "Link and check" }).click();
     await expect(modal.getByText("Current commit has failing checks", { exact: true })).toBeVisible();
     await expect(modal.getByText("example/site · #34", { exact: true })).toBeVisible();
+    const raced = await page.evaluate(async () => {
+      const link = { url: "https://github.com/example/site/pull/34", environment: "" };
+      const operations = await Promise.allSettled([
+        window.desktop.taskPulls({ type: "read", link }), window.desktop.taskPulls({ type: "read", link }),
+      ]);
+      return operations.map(({ status }) => status).sort();
+    });
+    assert.deepEqual(raced, ["fulfilled", "rejected"]);
     await modal.getByRole("button", { name: "Close", exact: true }).click();
     await app!.close();
     const resumed = await open();

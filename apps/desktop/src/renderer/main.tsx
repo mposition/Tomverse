@@ -889,8 +889,8 @@ function Desktop() {
                     <small>{copy.effortFallback}</small>}
                 </div>
               </details>}
-              {snapshot?.dictationAvailable && snapshot.draftNamespace && <DraftDictation language={language} disabled={busy}
-                scope={snapshot.draftNamespace + ":" + (task?.id ?? "new")} draft={prompt} setDraft={changeDraft} />}
+              {snapshot?.deviceFixtureAvailable && snapshot.draftNamespace && <DraftDictation language={language} disabled={busy}
+                maxLength={MAX_CODE_PROMPT_CHARACTERS} scope={snapshot.draftNamespace + ":" + (task?.id ?? "new")} draft={prompt} setDraft={changeDraft} />}
               <button className="send" type="submit" aria-label={snapshot?.busy || pausedForInput ? copy.sendFollowUp : copy.sendCode}
                 disabled={!canSendCode}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
@@ -913,11 +913,11 @@ function Desktop() {
         </div>}<ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
         autoOffered={snapshot?.capabilities?.autoSelection === true} chatImport={snapshot?.capabilities?.chatImport === true}
         starters={snapshot?.capabilities?.chatStarters} attachments={chatAttachments} online={online}
-        dictation={snapshot?.dictationAvailable === true}
+        deviceFixture={snapshot?.deviceFixtureAvailable === true}
         handoff={handoff?.target === "chat" ? handoff : undefined} /></> : nativeReview ? <ReviewWorkspace history={review}
           capability={snapshot?.capabilities?.review ?? null} run={reviewRun}
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
-          attachments={reviewAttachments} online={online} dictation={snapshot?.dictationAvailable === true}
+          attachments={reviewAttachments} online={online} dictation={snapshot?.deviceFixtureAvailable === true}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} />
         : webSettingsTab && snapshot?.accountSettingsPreview && account?.stage === "connected" &&
           settingsPreviewFailure !== webSettingsTab && !(historyOpen && matchMedia(compactHistoryQuery).matches)

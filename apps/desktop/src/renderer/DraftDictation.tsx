@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Mic, Square, X } from "lucide-react";
 import { useVoiceRecorder } from "../../../../components/chat/useVoiceRecorder";
 import { VOICE_CLIP_MAX_BYTES } from "../../../../lib/voiceInputFormats";
-import { MAX_CODE_PROMPT_CHARACTERS } from "../contract";
+import { CHAT_MAX_MESSAGE_CHARACTERS } from "../../../../lib/chatRequestLimits";
 import type { Language } from "../../../../lib/language";
 
 const copy = {
@@ -14,6 +14,7 @@ const copy = {
 
 export function DraftDictation(props: {
   language: Language;
+  maxLength?: number;
   scope: string;
   disabled: boolean;
   draft: string;
@@ -22,7 +23,7 @@ export function DraftDictation(props: {
   return <ScopedDraftDictation key={props.scope} {...props} />;
 }
 
-function ScopedDraftDictation({ language, scope, disabled, draft, setDraft }: Parameters<typeof DraftDictation>[0]) {
+function ScopedDraftDictation({ language, maxLength = CHAT_MAX_MESSAGE_CHARACTERS, scope, disabled, draft, setDraft }: Parameters<typeof DraftDictation>[0]) {
   const text = language === "ko" ? copy.ko : copy.en;
   const grant = useRef<string | null>(null);
   const alive = useRef(true);
@@ -48,7 +49,8 @@ function ScopedDraftDictation({ language, scope, disabled, draft, setDraft }: Pa
     scopeId: scope, endpoint: "/api/chat/voice-transcription", fetchImpl,
     onTranscript: (transcript) => {
       const separator = draft && !/\s$/.test(draft) ? " " : "";
-      setDraft((draft + separator + transcript).slice(0, MAX_CODE_PROMPT_CHARACTERS));
+      const available = maxLength - draft.length - separator.length;
+      if (available > 0) setDraft(draft + separator + transcript.slice(0, available));
     },
   });
   const cancelVoice = useRef(voice.cancel);

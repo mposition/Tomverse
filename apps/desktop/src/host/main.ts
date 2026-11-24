@@ -98,6 +98,7 @@ declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_PACKAGED_TASK_QA: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
 declare const DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED: boolean;
+declare const DESKTOP_ACCOUNT_DEVICE_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
 declare const DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_CLI_PROTOCOL_CHECK_ALLOWED: boolean;
@@ -376,8 +377,8 @@ function broadcast() {
   if (codeBrowser && codeBrowser.scope !== scope) closeCodeBrowser();
   state.codeBrowserAvailable = scope !== null;
   state.codeBrowserInspection = scope !== null && fixture?.browserInspection === true;
-  state.dictationAvailable = dictationAvailable();
-  if (!state.dictationAvailable) stopDictation(true);
+  state.deviceFixtureAvailable = accountPermissionsFixture();
+  if (!state.deviceFixtureAvailable) stopDictation(true);
   refreshCodeFallbackSettings();
   state.draftNamespace = workspaceNamespace();
   state.handoff = currentHandoff();
@@ -2445,6 +2446,8 @@ function taskPulls() {
   } catch { return null; }
 }
 
+const taskPullsInFlight = new Set<string>();
+
 async function readTaskPullCommand(value: unknown) {
   const command = taskPullCommand.parse(value);
   const location = taskPulls();
@@ -2463,24 +2466,27 @@ async function readTaskPullCommand(value: unknown) {
     if (link && saved.some((row) => row.url === link.url)) await shell.openExternal(link.url);
     return saved;
   }
-  const session = chatSession.signal;
-  const result = await readGithubPull(command.link, session);
-  const current = taskPulls();
-  if (session.aborted || current?.file !== location.file || current.identity !== location.identity) return [];
-  const updated = [{ ...result }, ...readSaved().filter((row) => row.url.toLowerCase() !== result.url.toLowerCase() ||
-    row.environment !== result.environment)].slice(0, 10);
-  writeFileAtomic(location.file, JSON.stringify(updated));
-  return updated;
+  if (taskPullsInFlight.has(location.file)) throw new Error("A GitHub check is already running for this task.");
+  taskPullsInFlight.add(location.file);
+  try {
+    const session = chatSession.signal;
+    const result = await readGithubPull(command.link, session);
+    const current = taskPulls();
+    if (session.aborted || current?.file !== location.file || current.identity !== location.identity) return [];
+    const updated = [result, ...readSaved().filter((row) => row.url.toLowerCase() !== result.url.toLowerCase() ||
+      row.environment !== result.environment)].slice(0, 10);
+    writeFileAtomic(location.file, JSON.stringify(updated));
+    return updated;
+  } finally { taskPullsInFlight.delete(location.file); }
 }
 
 let dictation: { id: string; session: AbortSignal; expiry: number; mediaGranted: boolean; sent: boolean; controller: AbortController } | undefined;
 
 function accountPermissionsFixture() {
-  return DESKTOP_FIXTURE_ALLOWED && Boolean(DESKTOP_AUTH_FIXTURE_ORIGIN) && accountOrigin === DESKTOP_AUTH_FIXTURE_ORIGIN &&
+  return DESKTOP_FIXTURE_ALLOWED && DESKTOP_ACCOUNT_DEVICE_FIXTURE_ALLOWED && Boolean(DESKTOP_AUTH_FIXTURE_ORIGIN) &&
+    accountOrigin === DESKTOP_AUTH_FIXTURE_ORIGIN &&
     Boolean(browserSession) && !suspended && !signingOut && !closing;
 }
-
-function dictationAvailable() { return accountPermissionsFixture() && state.capabilities?.dictation === true; }
 
 let geolocationGrant: { session: AbortSignal; expiry: number } | undefined;
 
@@ -2500,7 +2506,7 @@ function stopDictation(notify = false) {
 }
 
 function mayRequestDictation(contents: Electron.WebContents | null) {
-  return Boolean(dictationAvailable() && dictation && !dictation.session.aborted && !dictation.sent &&
+  return Boolean(accountPermissionsFixture() && dictation && !dictation.session.aborted && !dictation.sent &&
     !dictation.mediaGranted && Date.now() < dictation.expiry && mainWindow && !mainWindow.isDestroyed() &&
     contents === mainWindow.webContents && contents.getURL() === shellUrl);
 }
@@ -2522,7 +2528,7 @@ function registerIpc() {
     return true;
   });
   main("desktop:dictation-arm", () => {
-    if (!dictationAvailable()) return null;
+    if (!accountPermissionsFixture()) return null;
     stopDictation();
     const id = randomUUID();
     dictation = { id, session: chatSession.signal, expiry: Date.now() + 15_000, mediaGranted: false, sent: false,
@@ -2533,7 +2539,7 @@ function registerIpc() {
   main("desktop:dictation-transcribe", async (value) => {
     const input = dictationClip.parse(value);
     const active = dictation;
-    if (!dictationAvailable() || !active || active.id !== input.id || active.session.aborted || active.sent || !active.mediaGranted) {
+    if (!accountPermissionsFixture() || !active || active.id !== input.id || active.session.aborted || active.sent || !active.mediaGranted) {
       return { status: 403, code: "VOICE_INPUT_DISABLED" };
     }
     active.sent = true;

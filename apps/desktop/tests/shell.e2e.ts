@@ -15,6 +15,7 @@ const executablePath: string = process.env.TOMVERSE_DESKTOP_TEST_ELECTRON ?? req
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const shellUrl = "tomverse://desktop/";
 const authOrigin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
+const accountDevicesFixture = process.env.TOMVERSE_DESKTOP_DEVICE_FIXTURE === "true";
 const accountSettingsPreview = process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_PREVIEW === "true";
 
 test("Desktop settings follow the account tab order and return to the workspace that opened them", { timeout: 60_000 }, async () => {
@@ -155,7 +156,7 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
           return Response.json({ ok: true, account });
         }
         if (target.pathname === "/api/products/chat/capabilities") return Response.json({
-          autoSelection: { offered: false }, desktopWrite: true, desktopPlugins: true, desktopDictation: true,
+          autoSelection: { offered: false }, desktopWrite: true, desktopPlugins: true,
         });
         if (target.pathname === "/api/chat/voice-transcription") {
           const headers = new Headers(options?.headers);
@@ -198,48 +199,61 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     await expect(transcript.getByText("Saved transcript message 48.", { exact: true })).toBeVisible();
     const message = page.getByRole("textbox", { name: "Chat message", exact: true });
     await message.fill("A draft for the selected conversation");
-    const startDictation = page.getByRole("button", { name: "Record voice input", exact: true });
-    await expect(startDictation).toBeVisible();
-    await assert.rejects(page.evaluate(async () => {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((track) => track.stop());
-    }), /NotAllowedError|Permission denied/);
-    await startDictation.click();
-    await expect(page.getByRole("status").filter({ hasText: /^Recording [1-9][0-9]*s$/ })).toBeVisible();
-    await page.getByRole("button", { name: "Use recording as text", exact: true }).click();
-    await expect(message).toHaveValue("A draft for the selected conversation fixture transcript");
-    await startDictation.click();
-    await expect(page.getByRole("button", { name: "Use recording as text", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(startDictation).toBeEnabled();
-    assert.deepEqual(await application.evaluate(() => {
-      const host = globalThis as typeof globalThis & { clips?: number; sent?: number };
-      return [host.clips ?? 0, host.sent ?? 0];
-    }), [1, 0]);
-    await message.fill("A draft for the selected conversation");
-    const location = page.getByRole("button", { name: "Use current location", exact: true });
-    await page.evaluate(`Object.defineProperty(navigator.geolocation, "getCurrentPosition", {
-      configurable: true, value: (_success, failure) => failure({ code: 1 }),
-    })`);
-    await location.click();
-    const locationDialog = page.getByRole("dialog", { name: "Use current location", exact: true });
-    await locationDialog.getByRole("button", { name: "Attach current location" }).click();
-    await expect(locationDialog.getByRole("alert")).toHaveText("Location permission was denied.");
-    await locationDialog.getByRole("button", { name: "Enter a place manually" }).click();
-    await locationDialog.getByRole("textbox", { name: "City or area" }).fill("Brisbane");
-    await locationDialog.getByRole("button", { name: "Add place to draft" }).click();
-    await expect(message).toHaveValue("A draft for the selected conversation\n\nMy location: Brisbane");
-    await page.evaluate(`Object.defineProperty(navigator.geolocation, "getCurrentPosition", {
-      configurable: true, value: (success) => success({
-        coords: { latitude: -27.46551, longitude: 153.025879, accuracy: 23 }, timestamp: Date.now(),
-      }),
-    })`);
-    await location.click();
-    await locationDialog.getByRole("button", { name: "Attach current location" }).click();
-    const removeLocation = page.getByRole("button", { name: "Remove location" });
-    await expect(removeLocation).toBeVisible();
-    await removeLocation.click();
-    await expect(removeLocation).toHaveCount(0);
+    if (accountDevicesFixture) {
+      const startDictation = page.getByRole("button", { name: "Record voice input", exact: true });
+      await expect(startDictation).toBeVisible();
+      await assert.rejects(page.evaluate(async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((track) => track.stop());
+      }), /NotAllowedError|Permission denied/);
+      const longDraft = "x".repeat(24_005);
+      await message.fill(longDraft);
+      await startDictation.click();
+      await expect(page.getByRole("status").filter({ hasText: /^Recording [1-9][0-9]*s$/ })).toBeVisible();
+      await page.getByRole("button", { name: "Use recording as text", exact: true }).click();
+      await expect(message).toHaveValue(longDraft + " fixture transcript");
+      await startDictation.click();
+      await expect(page.getByRole("button", { name: "Use recording as text", exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(startDictation).toBeEnabled();
+      assert.deepEqual(await application.evaluate(() => {
+        const host = globalThis as typeof globalThis & { clips?: number; sent?: number };
+        return [host.clips ?? 0, host.sent ?? 0];
+      }), [1, 0]);
+      await message.fill("A draft for the selected conversation");
+      await message.fill("A draft for the selected conversation");
+      const location = page.getByRole("button", { name: "Use current location", exact: true });
+      await page.evaluate(`Object.defineProperty(navigator.geolocation, "getCurrentPosition", {
+        configurable: true, value: (_success, failure) => failure({ code: 1 }),
+      })`);
+      await location.click();
+      const locationDialog = page.getByRole("dialog", { name: "Use current location", exact: true });
+      await locationDialog.getByRole("button", { name: "Attach current location" }).click();
+      await expect(locationDialog.getByRole("alert")).toHaveText("Location permission was denied.");
+      await locationDialog.getByRole("button", { name: "Enter a place manually" }).click();
+      await locationDialog.getByRole("textbox", { name: "City or area" }).fill("Brisbane");
+      await locationDialog.getByRole("button", { name: "Add place to draft" }).click();
+      await expect(message).toHaveValue("A draft for the selected conversation\n\nMy location: Brisbane");
+      await page.evaluate(`Object.defineProperty(navigator.geolocation, "getCurrentPosition", {
+        configurable: true, value: (success) => success({
+          coords: { latitude: -27.46551, longitude: 153.025879, accuracy: 23 }, timestamp: Date.now(),
+        }),
+      })`);
+      await location.click();
+      await locationDialog.getByRole("button", { name: "Attach current location" }).click();
+      const removeLocation = page.getByRole("button", { name: "Remove location" });
+      await expect(removeLocation).toBeVisible();
+      await removeLocation.click();
+      await expect(removeLocation).toHaveCount(0);
+    } else {
+      await expect(page.getByRole("button", { name: "Record voice input" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Add a place", exact: true }).click();
+      const placeDialog = page.getByRole("dialog", { name: "Add a place", exact: true });
+      await expect(placeDialog.getByRole("button", { name: "Attach current location" })).toHaveCount(0);
+      await placeDialog.getByRole("textbox", { name: "City or area" }).fill("Brisbane");
+      await placeDialog.getByRole("button", { name: "Add place to draft" }).click();
+      await expect(message).toHaveValue("A draft for the selected conversation\n\nMy location: Brisbane");
+    }
     await message.fill("A draft for the selected conversation");
     await settings.click();
     if (accountSettingsPreview) {

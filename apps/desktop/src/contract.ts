@@ -230,7 +230,7 @@ export type CodeKeyState = ({ stage: "missing" | "checking" } | { stage: "connec
 export type Snapshot = {
   codeBrowserAvailable?: boolean;
   codeBrowserInspection?: boolean;
-  dictationAvailable?: boolean;
+  deviceFixtureAvailable?: boolean;
   root: string | null;
   project: string | null;
   draftNamespace: string | null;
@@ -270,7 +270,7 @@ export type Snapshot = {
   account: AccountState;
   capabilities: {
     autoSelection: boolean; chatWrite: boolean; chatImport: boolean; chatStarters: ChatStarter[];
-    review: ReviewCapability | null; images: ImageCapability | null; attachments: boolean; plugins?: boolean; dictation?: boolean;
+    review: ReviewCapability | null; images: ImageCapability | null; attachments: boolean; plugins?: boolean;
   } | null;
   codeKey: CodeKeyState;
 };

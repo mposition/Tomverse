@@ -438,12 +438,12 @@ export function ImportedSource({ id, language }: { id: string; language: Languag
   </section>;
 }
 
-export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments, online, handoff, dictation }: {
+export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starters, attachments, online, handoff, deviceFixture }: {
   chat: History; chatWrite: boolean; autoOffered: boolean; chatImport: boolean; starters?: ChatStarter[];
   attachments: DesktopAttachmentDraft;
   online: boolean;
   handoff?: WorkspaceHandoff;
-  dictation: boolean;
+  deviceFixture: boolean;
 }) {
   const { language } = chat;
   const copy = desktopChatCopy[language];
@@ -585,7 +585,8 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
           }} />
         <div className="composer-actions">
           <AttachmentPicker draft={attachments} busy={chat.sending} />
-          <ChatDraftLocation location={location} language={language} draft={chat.draft} setDraft={chat.setDraft} disabled={chat.sending || attachments.uploading} />
+          <ChatDraftLocation location={location} language={language} draft={chat.draft} setDraft={chat.setDraft}
+            deviceLocation={deviceFixture} disabled={chat.sending || attachments.uploading} />
           <span className="spacer" />
           <details className="model-menu">
             <summary aria-label={copy.modelEffort}>
@@ -608,7 +609,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, chatImport, starte
               </select></label>}
             </div>
           </details>
-          {dictation && <DraftDictation language={language} scope={"chat:" + (activeId ?? "new")}
+          {deviceFixture && <DraftDictation language={language} scope={"chat:" + (activeId ?? "new")}
             disabled={chat.sending || attachments.uploading} draft={chat.draft} setDraft={chat.setDraft} />}
           {chat.sending
             ? <button className="send stop" type="button" aria-label={copy.stop} onClick={() => void window.desktop.stopChat()}><Square size={17} /></button>
