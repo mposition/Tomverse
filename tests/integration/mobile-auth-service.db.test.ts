@@ -279,10 +279,11 @@ test("Desktop plugin inventory lists the authenticated account and rejects conne
 test("Desktop Code reads one explicitly granted MCP connection over real loopback HTTP", async () => {
   const { issueMobileSession } = await service();
   const { POST } = await import("@/app/api/mcp/desktop-code/route");
-  const { connectMcp, disconnectMcp, grantMcpTools, ownMcpConnection } = await import("@/lib/mcpConnectorStore");
+  const { connectMcp, disconnectMcp, grantMcpTools, mcpPolicyDigest, ownMcpConnection } = await import("@/lib/mcpConnectorStore");
+  const { mcpServer } = await import("@/lib/mcpConnectorPolicy");
   const { startMcpSyntheticServer } = await import("../fixtures/mcpSyntheticServer");
   const names = ["TOMVERSE_DESKTOP_AUTH_ENABLED", "TOMVERSE_DESKTOP_PLUGIN_READ_ENABLED", "TOMVERSE_DESKTOP_MCP_CODE_ENABLED",
-    "MCP_CONNECTOR_PREVIEW_ENABLED", "MCP_CONNECTOR_SYNTHETIC_PORT", "OAUTH_TOKEN_ENCRYPTION_KEY", "NEXTAUTH_SECRET"];
+    "MCP_CONNECTOR_PREVIEW_ENABLED", "MCP_CONNECTOR_SYNTHETIC_PORT", "OAUTH_TOKEN_ENCRYPTION_KEY", "NEXTAUTH_SECRET", "MCP_CONNECTOR_SERVERS"];
   const prior = names.map(name => process.env[name]);
   const fixture = await startMcpSyntheticServer();
   try {
@@ -290,6 +291,8 @@ test("Desktop Code reads one explicitly granted MCP connection over real loopbac
     process.env.MCP_CONNECTOR_SYNTHETIC_PORT = String(fixture.port);
     process.env.OAUTH_TOKEN_ENCRYPTION_KEY = "synthetic-desktop-mcp-fixture-key-32";
     process.env.NEXTAUTH_SECRET = "synthetic-desktop-mcp-audit-fixture";
+    process.env.MCP_CONNECTOR_SERVERS = JSON.stringify([{ id: "scoped-fixture", name: "Scoped fixture",
+      url: "https://api.githubcopilot.com/mcp/x/issues", auth: "bearer", readTools: ["issue_read"], githubRepository: "fixture-owner/fixture-repo" }]);
     const user = await createUser();
     const other = await createUser();
     const issue = (userId: string, platform: "desktop" | "ios" = "desktop") =>
@@ -300,8 +303,8 @@ test("Desktop Code reads one explicitly granted MCP connection over real loopbac
     const connected = await connectMcp(user.id, "synthetic");
     await grantMcpTools(user.id, connected.id, ["read", "search", "create_note"], connected.version);
     const connection = await ownMcpConnection(user.id, connected.id);
-    const invoke = (action: object, options: { token?: string; cookie?: string; signal?: AbortSignal } = {}) => POST(new Request(
-      "https://tomverse.test/api/mcp/desktop-code", { method: "POST", body: JSON.stringify({ connectionId: connection.id, action }),
+    const invoke = (action: object, options: { token?: string; cookie?: string; signal?: AbortSignal; connectionId?: string } = {}) => POST(new Request(
+      "https://tomverse.test/api/mcp/desktop-code", { method: "POST", body: JSON.stringify({ connectionId: options.connectionId ?? connection.id, action }),
         headers: { Origin: "tomverse://desktop", Authorization: "Bearer " + (options.token ?? tokens.accessToken),
           "Content-Type": "application/json", ...(options.cookie ? { Cookie: options.cookie } : {}) }, signal: options.signal }));
     const list = { type: "list" };
@@ -316,6 +319,17 @@ test("Desktop Code reads one explicitly granted MCP connection over real loopbac
     const catalog = await listed.json();
     assert.deepEqual(catalog.tools.map((tool: { name: string }) => tool.name).sort(), ["read", "search"]);
     assert.equal(catalog.version, connection.version);
+    const github = mcpServer("scoped-fixture");
+    const issueRead = { name: "issue_read", mode: "read", inputSchema: { type: "object", properties: {}, required: ["method"] } };
+    const scoped = await prisma.mcpConnection.create({ data: { userId: user.id, serverId: github.id, policyDigest: mcpPolicyDigest(github),
+      catalog: [issueRead], grants: [issueRead] } });
+    const scopedCatalog = await invoke(list, { connectionId: scoped.id });
+    assert.equal(scopedCatalog.status, 200);
+    const scopedTools = (await scopedCatalog.json()).tools;
+    assert.deepEqual(scopedTools[0].inputSchema.properties, {
+      owner: { type: "string", const: "fixture-owner" }, repo: { type: "string", const: "fixture-repo" },
+      method: { type: "string", const: "get" },
+    });
     const call = (name: string, args: object, version = catalog.version) => ({ type: "call", name, args, version });
     const preflightRequests = fixture.requests;
     assert.equal((await invoke(call("create_note", { text: "Refuse before requesting approval" }))).status, 403);

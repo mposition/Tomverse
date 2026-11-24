@@ -1954,8 +1954,13 @@ async function replyToCodePlugin(event: Extract<WorkerEvent, { type: "code-plugi
   };
   const account = browserSession;
   const codeKey = codeConnection()?.key;
-  if (!scope || !account || !codeKey || !currentCodePlugin(scope) || event.runId !== scope.runId || scope.active ||
-    scope.calls >= 6 || (event.action.type === "call" && hasCredential(JSON.stringify(event.action.args), codeKey))) {
+  if (!scope || !account || !codeKey || !currentCodePlugin(scope) || event.runId !== scope.runId || scope.active || scope.calls >= 6) {
+    sendResult(null);
+    return;
+  }
+  const containsCredential = (text: string) => hasCredential(text, codeKey) ||
+    text.includes(account.accessToken) || Boolean(account.refreshToken && text.includes(account.refreshToken));
+  if (event.action.type === "call" && containsCredential(JSON.stringify(event.action.args))) {
     sendResult(null);
     return;
   }
@@ -1967,7 +1972,7 @@ async function replyToCodePlugin(event: Extract<WorkerEvent, { type: "code-plugi
     const api = desktopChatApi(account.accessToken, scope.signal, accountOrigin);
     const result = await api.codePlugin(scope.connectionId, event.action, controller.signal);
     const text = JSON.stringify(result);
-    sendResult(currentCodePlugin(scope) && !controller.signal.aborted && !hasCredential(text, codeKey) ? result : null);
+    sendResult(currentCodePlugin(scope) && !controller.signal.aborted && !containsCredential(text) ? result : null);
   } catch {
     sendResult(null);
   } finally {
@@ -2654,9 +2659,9 @@ function registerIpc() {
     if (draft.permissionProfile === "accept_edits" && (readProjectPermissionProfile() !== "accept_edits" || draft.mode !== "agent" || preference !== "tomverse_api")) {
       throw new Error("Accept Edits is unavailable for this execution route.");
     }
-    if (draft.pluginConnectionId && (preference !== "tomverse_api" || draft.saveHistory !== false ||
+    if (draft.pluginConnectionId && (draft.mode !== "ask" || preference !== "tomverse_api" || draft.saveHistory !== false ||
       !state.capabilities?.codeMcp || !browserSession || !workspaceNamespace())) {
-      throw new Error("Code plugins require a connected account and a task without local history.");
+      throw new Error("Code plugins require a connected account and an Ask task without local history.");
     }
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
       const home = draft.saveHistory === true ? currentNativeHistoryHome(scope) : null;

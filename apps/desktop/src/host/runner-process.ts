@@ -593,6 +593,7 @@ function requestCodePlugin(control: ActiveRun, action: PluginRequest["action"], 
 async function execute(command: Extract<WorkerCommand, { type: "start" | "resume" }>) {
   if (active) return;
   const resuming = command.type === "resume";
+  const usesCodePlugin = command.type === "start" && Boolean(command.input.pluginConnectionId);
   const continuation = command.type === "start" ? command.continuation : undefined;
   const afterQuota = resuming ? command.afterQuota : undefined;
   const afterClarification = resuming ? command.afterClarification : undefined;
@@ -601,7 +602,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   const task: Task = resuming ? { ...command.previous, entries: [...command.previous.entries] } : {
     id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
     entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [], transmission: [],
-    readOnly: command.input.mode !== "agent", savedLocally: command.input.saveHistory !== false,
+    readOnly: command.input.mode !== "agent", savedLocally: !usesCodePlugin && command.input.saveHistory !== false,
   };
   if (recovery) {
     if (!resuming) task.status = "failed";
@@ -642,6 +643,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   };
   try {
     assertAllowed();
+    if (usesCodePlugin && command.type === "start" && (command.input.mode !== "ask" || command.input.saveHistory !== false)) {
+      throw new Error("Code plugins require an Ask task without local history.");
+    }
     unlockProject = lockProject(command.project);
     if (resuming) {
       if ((command.storage !== null && command.storage !== command.scope.home) ||
@@ -826,8 +830,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
       assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
       taskPlan: mode === "ask" ? undefined : mode,
-      codePlugin: command.type === "start" && command.input.pluginConnectionId && command.input.saveHistory === false
-        ? (action, signal) => requestCodePlugin(control, action, signal) : undefined,
+      codePlugin: usesCodePlugin ? (action, signal) => requestCodePlugin(control, action, signal) : undefined,
       browserSnapshot: DESKTOP_FIXTURE_ALLOWED && command.type === "start" && command.browserSnapshot &&
         /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(gateway.endpoint.origin)
         ? (signal) => requestBrowserSnapshot(control, signal) : undefined,
@@ -924,11 +927,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         task.status = journal.broken ? "unknown" : journalStatus(journal.state);
         task.quota = task.status === "blocked" ? journalQuota(journal.state) : undefined;
       }
-      task.canCheckRecovery = task.status === "unknown" || undefined;
-      task.canResume = (!journal.broken && canResumeJournal(journal.state)) || undefined;
+      task.canCheckRecovery = (!usesCodePlugin && task.status === "unknown") || undefined;
+      task.canResume = (!usesCodePlugin && !journal.broken && canResumeJournal(journal.state)) || undefined;
       task.canResumeAfterQuota = (journal.persisted && !journal.broken && canResumeQuotaJournal(journal.state)) || undefined;
-      task.canAnswerClarification = (!journal.broken && canAnswerClarification(journal.state)) || undefined;
-      if (!journal.persisted) transient = { journal, scopeHome: command.scope.home };
+      task.canAnswerClarification = (!usesCodePlugin && !journal.broken && canAnswerClarification(journal.state)) || undefined;
+      if (!usesCodePlugin && !journal.persisted) transient = { journal, scopeHome: command.scope.home };
       journal.release();
     }
     if (recorded && recorded !== journal) recorded.release();

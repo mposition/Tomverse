@@ -221,7 +221,6 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
         return [host.clips ?? 0, host.sent ?? 0];
       }), [1, 0]);
       await message.fill("A draft for the selected conversation");
-      await message.fill("A draft for the selected conversation");
       const location = page.getByRole("button", { name: "Use current location", exact: true });
       await page.evaluate(`Object.defineProperty(navigator.geolocation, "getCurrentPosition", {
         configurable: true, value: (_success, failure) => failure({ code: 1 }),

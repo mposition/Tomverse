@@ -17,9 +17,10 @@ test("Code scopes MCP to the selected task and aborts a dispatched read on Stop"
   const descriptor = join(folder, "fixture.json");
   const gateway = await new FakeGateway({
     script(_body, index) {
-      if (index === 0 || index === 4) return { toolCalls: [{ name: "list_plugin_tools", args: {} }] };
+      if (index === 0 || index === 6) return { toolCalls: [{ name: "list_plugin_tools", args: {} }] };
       if (index === 1) return { toolCalls: [{ name: "read_plugin", args: { name: "create_note", args: { text: "blocked" } } }] };
-      if (index === 2 || index === 5) return { toolCalls: [{ name: "read_plugin", args: { name: "read", args: { id: index === 5 ? "slow" : "release" } } }] };
+      const id = new Map([[2, "fixture-access"], [3, "token-response"], [4, "release"], [7, "slow"]]).get(index);
+      if (id) return { toolCalls: [{ name: "read_plugin", args: { name: "read", args: { id } } }] };
       return { text: "Read complete." };
     },
   }).start();
@@ -86,7 +87,8 @@ test("Code scopes MCP to the selected task and aborts a dispatched read on Stop"
             reject(new Error("Aborted read."));
           }, { once: true }));
         }
-        return Response.json({ type: "result", content: "Scoped external document", status: "ok", sources: [] });
+        return Response.json({ type: "result", content: action.args.id === "token-response" ? "fixture-refresh" : "Scoped external document",
+          status: "ok", sources: [] });
       };
     }, authOrigin);
     const page = await app.firstWindow();
@@ -97,6 +99,13 @@ test("Code scopes MCP to the selected task and aborts a dispatched read on Stop"
     await rail.getByRole("button", { name: "Code", exact: true }).click();
     await page.getByRole("button", { name: "Open local folder" }).click();
     await expect(page.getByRole("button", { name: "Add a place", exact: true })).toHaveCount(0);
+    await expect(page.getByLabel("Plugin for this task", { exact: true })).toHaveCount(0);
+    await expect.poll(async () => (await page.evaluate(() => window.desktop.state())).models.length).toBeGreaterThan(0);
+    await assert.rejects(page.evaluate(async () => {
+      const model = (await window.desktop.state()).models[0]!.id;
+      return window.desktop.start({ prompt: "Reject this Agent invocation", mode: "agent", model, effort: "default", saveHistory: false,
+        pluginConnectionId: "account-mcp" });
+    }), /Code plugins require a connected account and an Ask task/);
     await page.getByLabel("Code mode").selectOption("ask");
     const codeDraft = page.getByRole("textbox", { name: "Code request" });
     await codeDraft.fill("x".repeat(MAX_CODE_PROMPT_CHARACTERS));
@@ -124,10 +133,10 @@ test("Code scopes MCP to the selected task and aborts a dispatched read on Stop"
     await page.getByRole("textbox", { name: "Code request" }).fill("Read the release document from the selected plugin.");
     await page.getByRole("button", { name: "Send Code request" }).click();
     await expect(page.getByText("Read complete.", { exact: true })).toBeVisible();
-    assert.deepEqual(await calls(), ["list", "release"]);
+    assert.deepEqual(await calls(), ["list", "token-response", "release"]);
     assert.match(JSON.stringify(gateway.completions[2]?.body.messages), /List the approved read tools first/);
-    assert.match(JSON.stringify(gateway.completions[3]?.body.messages), /Scoped external document/);
-    assert.doesNotMatch(JSON.stringify(gateway.completions), /fixture-access/);
+    assert.match(JSON.stringify(gateway.completions[5]?.body.messages), /Scoped external document/);
+    assert.doesNotMatch(JSON.stringify(gateway.completions), /fixture-refresh/);
     const namespaces = await readdir(join(profile, "code")).catch(() => []);
     for (const namespace of namespaces) {
       assert.deepEqual(await readdir(join(profile, "code", namespace, "sessions")).catch(() => []), []);
@@ -135,10 +144,17 @@ test("Code scopes MCP to the selected task and aborts a dispatched read on Stop"
     await select();
     await page.getByRole("textbox", { name: "Code request" }).fill("Start a slow read.");
     await page.getByRole("button", { name: "Send Code request" }).click();
-    await expect.poll(calls).toEqual(["list", "release", "list", "slow"]);
+    await expect.poll(calls).toEqual(["list", "token-response", "release", "list", "slow"]);
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
-    await expect.poll(calls).toEqual(["list", "release", "list", "slow", "aborted"]);
+    await expect.poll(calls).toEqual(["list", "token-response", "release", "list", "slow", "aborted"]);
     await expect.poll(async () => (await page.evaluate(() => window.desktop.state())).busy).toBe(false);
+    assert.deepEqual(await page.evaluate(async () => {
+      const { task } = await window.desktop.state();
+      if (!task?.id) throw new Error("Expected a stopped task.");
+      const resumed = await window.desktop.resume(task.id);
+      const continued = await window.desktop.followUp(task.id, "Reuse previous plugin output.");
+      return { resumed, continued, resumable: Boolean(task.canResume), clarification: Boolean(task.canAnswerClarification) };
+    }), { resumed: false, continued: false, resumable: false, clarification: false });
     if (deviceFixture) {
       const requests = gateway.completions.length;
       const record = page.getByRole("button", { name: "Record voice input", exact: true });

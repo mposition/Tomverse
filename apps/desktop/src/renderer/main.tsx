@@ -419,12 +419,12 @@ function Desktop() {
   const models: Model[] = cliFixtureModel ? [{ id: cliFixtureModel, name: cliFixtureModel, provider: cliFixture.provider, efforts: [] }] : snapshot?.models ?? [];
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
   const codeRoute = codeRouteFor(snapshot?.codeExecutionPreference ?? "tomverse_api", selectedModel);
-  const pluginNamespace = codeRoute.executionMode === "tomverse_api" && snapshot?.capabilities?.codeMcp &&
-    snapshot?.account.stage === "connected" ? snapshot.draftNamespace : null;
-  const pluginConnectionId = pluginNamespace && codePlugin?.namespace === pluginNamespace ? codePlugin.id : undefined;
   const waitingForAnswer = task?.status === "clarification";
   const codeMode = waitingForAnswer ? task.plan?.proposalOnly ? "plan" : "agent"
     : cliFixtureModel && mode === "agent" && !snapshot?.nativeFixtureEdits ? "ask" : mode;
+  const pluginNamespace = codeMode === "ask" && codeRoute.executionMode === "tomverse_api" && snapshot?.capabilities?.codeMcp &&
+    snapshot?.account.stage === "connected" ? snapshot.draftNamespace : null;
+  const pluginConnectionId = pluginNamespace && codePlugin?.namespace === pluginNamespace ? codePlugin.id : undefined;
   const update = snapshot?.update;
   const account = snapshot?.account;
   const chatActive = workspace === "chat" && account?.stage === "connected";

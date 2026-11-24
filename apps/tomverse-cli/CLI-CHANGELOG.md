@@ -2,7 +2,7 @@
 
 ## Desktop host integration
 
-- The optional Desktop host adapter can list and call reviewed read-only MCP tools for a selected task. Calls are versioned against the approved tool list and cancelled when the task stops. Terminal CLI and VS Code hosts without the adapter advertise neither tool. Desktop does not resume or save a task with a connected plugin.
+- The optional Desktop host adapter can list and call reviewed read-only MCP tools for a selected Ask task. Calls are versioned against the approved tool list and cancelled when the task stops. Terminal CLI and VS Code hosts without the adapter advertise neither tool. Desktop does not resume or save a task with a connected plugin.
 
 - The headless runner accepts an optional browser snapshot callback. The Desktop loopback fixture can supply a user-shared tab. Hosts without a callback advertise no browser tool, and the runtime keeps its existing approval rules.
 

@@ -27,8 +27,8 @@ export function CodePluginPicker({ language, value, disabled, select }: {
         </select>
       </label>
       <small>{failed ? (ko ? "연결을 불러올 수 없습니다." : "Could not load connections.") : ko
-        ? "플러그인에 읽기 요청을 보냅니다. 이 작업은 로컬 기록에 저장되지 않습니다."
-        : "Sends read requests to the selected plugin. This task is kept out of local history."}</small>
+        ? "플러그인 읽기 결과가 Code 모델에 전달됩니다. 이 작업은 저장하거나 재개할 수 없습니다."
+        : "Read results are shared with the Code model. This task cannot be saved or resumed."}</small>
     </div>
   </details>;
 }
