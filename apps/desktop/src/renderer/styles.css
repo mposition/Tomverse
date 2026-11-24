@@ -52,7 +52,7 @@ button:disabled, select:disabled { cursor: default; opacity: .5; }
 h1, h2, h3, p { margin: 0; }
 pre { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 pre, code { font-family: var(--font-code); }
-.desktop { --rail-width: 72px; height: 100dvh; display: flex; overflow: hidden; position: relative; }
+.desktop { --rail-width: 72px; --header-height: 54px; height: 100dvh; display: flex; overflow: hidden; position: relative; }
 .rail { width: var(--rail-width); flex: none; display: flex; flex-direction: column; align-items: center; padding: 24px 8px 19px; background: var(--rail); color: var(--rail-text); }
 .logo { display: block; object-fit: contain; border-radius: 10px; background: #fff; }
 .rail-tools { display: grid; gap: 8px; margin-top: 36px; }
@@ -79,7 +79,7 @@ pre, code { font-family: var(--font-code); }
 .resize { width: 7px; right: -3px; top: 0; bottom: 0; cursor: col-resize; position: absolute; z-index: 1; touch-action: none; }
 .resize:hover { background: var(--accent, var(--line)); }
 .work { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
-.header { flex: 0 0 54px; min-width: 0; padding: 0 19px 0 28px; display: flex; gap: 10px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+.header { flex: 0 0 var(--header-height); min-width: 0; padding: 0 19px 0 28px; display: flex; gap: 10px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
 .header strong { font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .header-tools, .project-label { display: flex; align-items: center; gap: 10px; color: var(--muted); white-space: nowrap; }
 .project-label { margin-right: 26px; max-width: 22vw; overflow: hidden; font-size: 12px; }
@@ -304,7 +304,7 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 }
 @media (max-width: 700px) {
   .history {
-    position: absolute; z-index: 4; inset: 0 auto 0 var(--rail-width);
+    position: absolute; z-index: 4; inset: var(--header-height) auto 0 var(--rail-width);
     max-width: calc(100% - var(--rail-width) - 42px);
     overflow-y: auto;
   }
@@ -316,7 +316,8 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 }
 @media (max-height: 420px) {
   .rail { overflow-y: auto; scrollbar-width: thin; gap: 14px; padding-block: 12px; }
-  .rail-tools { margin-top: 0; }
+  .rail-tools { width: 100%; grid-template-columns: minmax(0, 1fr); justify-items: center; margin-top: 0; }
+  .rail-tool { max-width: 100%; }
   .rail-settings { flex: none; }
   .composer-slot { padding-bottom: 6px; }
   .composer { padding-block: 8px; }

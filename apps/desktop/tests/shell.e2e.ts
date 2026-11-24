@@ -8,11 +8,81 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
+import { expectWindowsAccessibleNames } from "./windows-accessibility";
 
 const require = createRequire(import.meta.url);
-const executablePath: string = require("electron");
+const executablePath: string = process.env.TOMVERSE_DESKTOP_TEST_ELECTRON ?? require("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const shellUrl = "tomverse://desktop/";
+
+test("Desktop keeps the compact history drawer reachable at 200 percent zoom", { timeout: 90_000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), "tomverse-compact-history-"));
+  let application: ElectronApplication | undefined;
+  try {
+    await writeFile(join(profile, "language.txt"), "en");
+    application = await electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
+    const page = await application.firstWindow();
+    await application.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]!;
+      window.setSize(690, 560);
+      window.webContents.setZoomFactor(2);
+    });
+    const history = page.getByRole("complementary", { name: "History", exact: true });
+    const toggle = page.getByRole("button", { name: /^(Show|Hide) history$/ });
+    const captures = process.env.TOMVERSE_DESKTOP_COMPACT_HISTORY_QA;
+    async function capture(name: string) {
+      if (!captures || !application) return;
+      await page.evaluate(() => new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
+      const png = await application.evaluate(async ({ BrowserWindow }) => {
+        const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+        return (await contents.capturePage()).toPNG().toString("base64");
+      });
+      await writeFile(join(captures, name), Buffer.from(png, "base64"));
+    }
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.press("Enter");
+    const heading = history.getByRole("heading", { name: "Tomverse Code" });
+    await expect(heading).toBeFocused();
+    await expectWindowsAccessibleNames(application, page, {
+      "Hide history": "ControlType.Button", "Search history": "ControlType.Button", "Open local folder": "ControlType.Button",
+    });
+    await capture("history-zoom-dark.png");
+    await page.keyboard.press("Tab");
+    const search = history.getByRole("button", { name: "Search history" });
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Enter");
+    const field = history.getByRole("textbox", { name: "Filter task history" });
+    await expect(field).toBeFocused();
+    await field.dispatchEvent("keydown", { key: "Escape", isComposing: true, bubbles: true });
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(toggle).toBeFocused();
+    await expect(history).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Use light theme" }).click();
+    await toggle.click();
+    await expect(heading).toBeFocused();
+    await capture("history-zoom-light.png");
+    await toggle.click();
+    await expect(history).toHaveCount(0);
+    await toggle.press("Enter");
+    await expect(heading).toBeFocused();
+    await history.getByRole("button", { name: "Open local folder" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "Use dark theme" })).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("button", { name: "Send Code request" })).toBeInViewport({ ratio: 1 });
+    assert.ok(await page.getByRole("navigation", { name: "Workspaces" })
+      .evaluate((rail) => rail.scrollWidth <= rail.clientWidth + 1), "The workspace rail fits beside the composer");
+  } finally {
+    if (application) await application.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
 
 test("Desktop isolates its shell and restores its preferences after a renderer crash and restart", { timeout: 60_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "tomverse-shell-"));

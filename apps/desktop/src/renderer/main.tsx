@@ -231,6 +231,7 @@ function Desktop() {
   const scroll = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const historyHeading = useRef<HTMLHeadingElement>(null);
   const historyToggle = useRef<HTMLButtonElement>(null);
   const historySearchToggle = useRef<HTMLButtonElement>(null);
   const connectionHeading = useRef<"desktop-account" | "desktop-code-key" | null>(null);
@@ -271,6 +272,9 @@ function Desktop() {
   }, []);
   useEffect(() => applyTheme(theme), [theme]);
   useLayoutEffect(() => applyLanguage(language), [language]);
+  useLayoutEffect(() => {
+    if (historyOpen && matchMedia(compactHistoryQuery).matches) historyHeading.current?.focus();
+  }, [historyOpen]);
   useLayoutEffect(() => {
     if (surface === "settings" && connectionHeading.current) {
       document.getElementById(connectionHeading.current)?.focus();
@@ -547,14 +551,22 @@ function Desktop() {
         <SlidersHorizontal size={19} aria-hidden="true" /><span>{common.settings}</span>
       </button>
     </nav>
-    {historyOpen && <aside id="desktop-history" className="history" aria-label={copy.history} onKeyDown={(event) => {
-      if (!event.defaultPrevented && event.key === "Escape" && matchMedia(compactHistoryQuery).matches) {
+    {historyOpen && <aside id="desktop-history" className="history" aria-label={copy.history}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next && next !== historyToggle.current && !event.currentTarget.contains(next) && matchMedia(compactHistoryQuery).matches) {
+          setHistoryOpen(false);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing ||
+            event.nativeEvent.keyCode === 229 || !matchMedia(compactHistoryQuery).matches) return;
+        event.preventDefault();
         setHistoryOpen(false);
         historyToggle.current?.focus();
-      }
-    }}>
+      }}>
       <div className="history-header">
-        <h1>{names[surface]}</h1>
+        <h1 ref={historyHeading} tabIndex={-1}>{names[surface]}</h1>
         {surface === "code" && <button ref={historySearchToggle} className="icon" type="button" aria-label={copy.searchHistory} aria-expanded={searchOpen}
           aria-controls={searchOpen ? "code-history-filter" : undefined}
           onClick={() => searchOpen ? closeCodeHistorySearch() : setSearchOpen(true)}><Search size={18} /></button>}
