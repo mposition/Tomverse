@@ -3198,7 +3198,9 @@ function createLoginWindow() {
     loginAttempt?.abort();
     app.quit();
   });
-  void window.loadURL(loginUrl).catch(() => { if (!window.isDestroyed()) window.close(); });
+  void window.loadURL(loginUrl).then(() => {
+    if (!window.isDestroyed()) window.show();
+  }, () => { if (!window.isDestroyed()) window.close(); });
 }
 
 function syncAccountWindow() {
