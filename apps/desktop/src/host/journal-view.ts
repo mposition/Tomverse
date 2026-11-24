@@ -115,7 +115,8 @@ export function journalReferences(state: SessionState, key?: string) {
 export function journalStatus(state: SessionState): RunStatus {
   if (state.changes.some((change) => change.state === "writing") || state.tools.some(hasUnconfirmedToolOutcome)) return "unknown";
   switch (state.status) {
-    case "completed": return "completed";
+    case "completed":
+      return taskPlanSchema.safeParse(state.tasks.at(-1)?.plan).data?.clarification ? "clarification" : "completed";
     case "cancelled": return "stopped";
     case "unknown_outcome": return "unknown";
     case "error": return journalQuota(state) ? "blocked" : "failed";
@@ -161,6 +162,11 @@ function canRunSavedTask(state: SessionState): boolean {
 export function canResumeJournal(state: SessionState): boolean {
   return !state.codeContinuation && !state.readOnly && state.tasks.at(-1)?.status === "cancelled" &&
     journalStatus(state) === "stopped" && canRunSavedTask(state);
+}
+
+export function canAnswerClarification(state: SessionState): boolean {
+  return !state.codeContinuation && state.tasks.at(-1)?.status === "completed" && journalStatus(state) === "clarification" &&
+    !journalPendingFollowUp(state) && canRunSavedTask(state);
 }
 
 export function canResumeQuotaJournal(state: SessionState): boolean {

@@ -24,10 +24,11 @@ export function parseTaskAnalysis(value: unknown): TaskAnalysis | undefined {
 
 export const taskPlanInput = z.object({
     revision,
-    items: z.array(item).min(1).max(12),
+    items: z.array(item).max(12),
     activeId: itemId.nullable(),
     completeId: itemId.optional(),
     analysis: taskAnalysisSchema.optional(),
+    clarification: analysisText.optional(),
 }).strict();
 
 const tool = z.enum(["list_files", "search_text", "read_file", "apply_patch", "run_command"]);
@@ -41,12 +42,14 @@ const itemState = item.extend({
     evidenceStart: z.number().int().nonnegative().max(32).optional(),
 }).refine((row) => (row.evidenceStart ?? 0) <= row.evidence.length);
 export const taskPlanSchema = z.object({
-    revision, firstCallId: callId, activeId: itemId.nullable(), items: z.array(itemState).min(1).max(12),
+    revision, firstCallId: callId, activeId: itemId.nullable(), items: z.array(itemState).max(12),
     analysis: taskAnalysisSchema.optional(),
+    clarification: analysisText.optional(),
 }).strict().refine((plan) => {
     const ids = new Set(plan.items.map((row) => row.id));
     const calls = plan.items.flatMap((row) => row.evidence.map((entry) => entry.callId));
-    return ids.size === plan.items.length && new Set(calls).size === calls.length && (plan.activeId === null || ids.has(plan.activeId));
+    return ids.size === plan.items.length && new Set(calls).size === calls.length && (plan.activeId === null || ids.has(plan.activeId)) &&
+        (!plan.clarification || plan.activeId === null && !!plan.analysis);
 });
 export type TaskPlan = z.infer<typeof taskPlanSchema>;
 export type TaskPlanEvidence = z.infer<typeof evidenceSchema>;
@@ -72,9 +75,13 @@ export function updatePlanAssignments(current: TaskPlan | undefined, recorded: T
 
 export function updateTaskPlan(current: TaskPlan | undefined, update: z.infer<typeof taskPlanInput>, toolCallId: string) {
     const revision = current?.revision ?? 0;
-    const nextIds = new Set(update.items.map(({ id }) => id));
+    const proposals = update.clarification && update.items.length === 0 && current ? current.items : update.items;
+    const nextIds = new Set(proposals.map(({ id }) => id));
     if (update.revision !== revision) return { error: "The plan revision changed.", revision };
-    if (!callId.safeParse(toolCallId).success || nextIds.size !== update.items.length ||
+    if (current?.clarification) return { error: "Wait for the user's answer before revising this plan.", revision };
+    if (update.clarification ? update.activeId !== null || update.completeId !== undefined || !update.analysis
+        : update.items.length === 0) return { error: "A clarification requires fresh analysis and no active or completed item. Otherwise provide work items.", revision };
+    if (!callId.safeParse(toolCallId).success || nextIds.size !== proposals.length ||
         (update.activeId !== null && !nextIds.has(update.activeId))) return { error: "Invalid or duplicate plan items.", revision };
 
     const previous = new Map(current?.items.map((row) => [row.id, row]));
@@ -86,13 +93,13 @@ export function updateTaskPlan(current: TaskPlan | undefined, update: z.infer<ty
         update.activeId === update.completeId)) return { error: "Choose an open item as active.", revision };
 
     const items: TaskPlan["items"] = [];
-    for (const proposal of update.items) {
+    for (const proposal of proposals) {
         const existing = previous.get(proposal.id);
         if (existing && (existing.complete || existing.cancelled || complete && existing.id === complete.id) && existing.title !== proposal.title) {
             return { error: "Keep the title of a finished item.", revision };
         }
         const evidenceStart = existing && existing.title !== proposal.title ? existing.evidence.length : existing?.evidenceStart;
-        items.push({ ...proposal, complete: existing?.complete === true || !!complete && proposal.id === complete.id,
+        items.push({ id: proposal.id, title: proposal.title, complete: existing?.complete === true || !!complete && proposal.id === complete.id,
             cancelled: existing?.cancelled === true, evidence: existing?.evidence ?? [], ...(evidenceStart ? { evidenceStart } : {}) });
     }
     // Preserve evidence and terminal rows when a plan is shortened.
@@ -105,13 +112,14 @@ export function updateTaskPlan(current: TaskPlan | undefined, update: z.infer<ty
     if (items.length > 12) return { error: "The plan already contains twelve items.", revision };
     const analysis = update.analysis ?? current?.analysis;
     if (analysis && !taskAnalysisSchema.safeParse(analysis).success) return { error: "The public analysis is invalid.", revision };
-    return { plan: { revision: revision + 1, firstCallId: current?.firstCallId ?? toolCallId, activeId: update.activeId, items,
-        ...(analysis ? { analysis } : {}) } };
+    return { plan: { revision: revision + 1, firstCallId: current?.items.length ? current.firstCallId : toolCallId, activeId: update.activeId, items,
+        ...(analysis ? { analysis } : {}), ...(update.clarification ? { clarification: update.clarification } : {}) } };
 }
 
 export function resetActivePlanEvidence(plan: TaskPlan) {
     plan.activeId = null;
     delete plan.analysis;
+    delete plan.clarification;
     for (const row of plan.items) {
         if (!row.complete && !row.cancelled) row.evidenceStart = row.evidence.length;
     }

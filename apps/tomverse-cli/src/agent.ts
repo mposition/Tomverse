@@ -204,7 +204,7 @@ export class Runner {
         this.tools = createTools(this.toolContext, options.journal.state.readOnly || options.taskPlan === "plan");
         if (options.taskPlan) {
             this.tools.update_task_plan = tool({
-                description: "Publish or revise the public work plan after read-only analysis. Include analysis the first time and when the user's follow-up requires reanalysis. Use revision 0 first and the returned revision for updates. Select activeId for the next work item. completeId refers to the preceding active item and requires successful recorded tool evidence. This tool cannot grant approval.",
+                description: "Publish or revise the public work plan after read-only analysis. Include analysis the first time and when the user's follow-up requires reanalysis. For an unresolved decision include analysis and a focused clarification question, set activeId to null, omit completeId and use an empty items array if no work is defined. Use revision 0 first and the returned revision for updates. Select activeId for the next work item. completeId refers to the preceding active item and requires successful recorded tool evidence. This tool cannot grant approval.",
                 inputSchema: taskPlanInput,
                 execute: (input, { toolCallId }) => {
                     options.assertAllowed?.();
@@ -213,6 +213,9 @@ export class Runner {
                     const revision = task.plan?.revision ?? 0;
                     if (options.taskPlan === "plan" && (input.activeId !== null || input.completeId !== undefined)) {
                         return { status: "error", error: "Plan mode only publishes proposed items. Use activeId null and omit completeId.", revision };
+                    }
+                    if (input.clarification && options.journal.state.codeContinuation) {
+                        return { status: "error", error: "Ask the question in ordinary assistant text for this continuation.", revision };
                     }
                     if (!input.analysis && !task.plan?.analysis) {
                         return { status: "error", error: "Include the public analysis with the plan.", revision };
@@ -227,7 +230,9 @@ export class Runner {
                         verification: redact(input.analysis.verification),
                         completion: redact(input.analysis.completion),
                     };
-                    const result = updateTaskPlan(task.plan, { ...input, items, analysis }, toolCallId);
+                    const clarification = input.clarification && redact(input.clarification).slice(0, 480).trim();
+                    if (input.clarification && !clarification) return { status: "error", error: "Provide a visible clarification question.", revision };
+                    const result = updateTaskPlan(task.plan, { ...input, items, analysis, clarification }, toolCallId);
                     if (!result.plan) return { status: "error", ...result };
                     if (options.taskPlan === "agent") {
                         task.planAssignments = updatePlanAssignments(task.plan, task.planAssignments, result.plan, this.currentPlanAssignment());
@@ -280,7 +285,11 @@ export class Runner {
             "Files that can hold credentials (.env, keys, .git internals) cannot be read; do not ask for them.",
             "When the task is done, say briefly what changed and what you ran, with the result.",
             ...(this.options.taskPlan ? [
-                "For work that needs implementation or verification, first inspect relevant workspace files with read-only tools. If uncertainty remains about the requested outcome or files to change after that inspection, ask a focused question and wait. State any other reasonable assumptions. Briefly publish the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text and the update_task_plan analysis. Keep facts separate from unverified assumptions. Then show the ordered work items. A simple answer does not need a work plan.",
+                "For work that needs implementation or verification, first inspect relevant workspace files with read-only tools.",
+                continued
+                    ? "If uncertainty remains about the requested outcome or files to change, ask a focused question in ordinary assistant text and wait."
+                    : "If uncertainty remains about the requested outcome or files to change, use update_task_plan's clarification field for the question. Include the public analysis and wait for the user's answer.",
+                "When you can plan the work, state any other reasonable assumptions. Briefly publish the objective, verified facts, assumptions, scope, verification and completion conditions in ordinary assistant text and the update_task_plan analysis. Keep facts separate from unverified assumptions. Then show the ordered work items. A simple answer does not need a work plan.",
                 this.options.taskPlan === "plan" ? "Publish the proposed items with activeId null and without completeId, then stop after planning."
                     : "Select the active item before the tools that support it. Update the same plan as your work changes. Request completion only when the goal of that item was met and the supporting tools succeeded. Keep task titles free of raw input, secrets and hidden reasoning.",
                 ...(plan ? [`The saved plan revision is ${plan.revision}. When the user sends a follow-up, account for it in this plan and collect fresh evidence for open items.`] : []),
@@ -530,10 +539,13 @@ export class Runner {
                 task.activeMs = task.activeMs + (Date.now() - started);
                 journal.commit();
                 if (step.kind === "approvals") {
-                    const handled = await this.answerApprovals(step.pending, this.pendingFollowUp()
+                    const clarification = task.plan?.clarification;
+                    const reason = clarification ? ANALYSIS_READ_ONLY : this.pendingFollowUp()
                         ? "A user follow-up arrived before this proposal was approved. Review it before proposing new actions."
-                        : undefined);
+                        : undefined;
+                    const handled = await this.answerApprovals(step.pending, reason);
                     if (handled === "needs_approval") return this.finish("needs_approval");
+                    if (clarification && !this.pendingFollowUp()) return this.finish("success");
                     continue;
                 }
                 if (step.kind === "continue") continue;
@@ -670,13 +682,21 @@ export class Runner {
             return this.failedStep(error, journal.state.generations.slice(before).at(-1), signal);
         }
         journal.state.messages.push(...responseMessages.slice(savedToolMessages));
+        const clarification = this.currentTask().plan?.clarification;
+        const showClarification = clarification && text.trim() !== clarification;
+        if (showClarification) journal.state.messages.push({ role: "assistant", content: clarification });
         // The answer is in the history in the same checkpoint that closes its request.
         journal.closeGenerations(journal.state.generations.slice(before));
         // The approvals this answer asks for go into the same checkpoint as the
         // answer itself, so a crash in between cannot lose them.
         if (pending.length) journal.state.pendingApprovals = pending;
         journal.commit();
+        if (showClarification) {
+            if (!options.output.json) options.output.stream(clarification + "\n");
+            options.output.event({ type: "assistant", text: clarification });
+        }
         if (pending.length) return { kind: "approvals", pending };
+        if (clarification) return { kind: "done" };
         if (finishReason === "tool-calls") return { kind: "continue" };
         if (finishReason === "length") options.output.info("The answer reached the output limit and may be cut short.");
         if (finishReason === "content-filter") return { kind: "stop", outcome: "error", message: "The provider's content filter stopped the answer." };

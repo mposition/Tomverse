@@ -299,3 +299,95 @@ if (first) setInterval(() => {}, 1000);
     await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
+
+test("Code waits for a clarification and keeps the answer in the saved conversation", {
+  timeout: process.platform === "linux" ? 150_000 : 70_000,
+  skip: packaged && !codex ? "Requires the pinned Codex file to start the Task QA package" : false,
+}, async () => {
+  const tmp = await mkdtemp(join(tmpdir(), "tomverse-desktop-clarification-"));
+  const root = join(tmp, "project");
+  const profile = join(tmp, "profile");
+  const question = "Should search include archived records?";
+  const reply = "Include archived records in this report.";
+  const original = "Check whether search is missing records.";
+  const marker = "Search currently excludes archived records.";
+  const analysis = { ...fixtureWorkAnalysis, verifiedFacts: [marker], assumptions: ["The report may need archived records."] };
+  const gateway = await new FakeGateway({
+    script(body, index) {
+      const names = body.tools.map((tool: { function: { name: string } }) => tool.function.name);
+      const transcript = JSON.stringify(body.messages);
+      if (index < 3) assert.deepEqual(names.sort(), ["list_files", "read_file", "search_text", "update_task_plan"]);
+      if (index === 0) return { toolCalls: [{ name: "read_file", args: { path: "search.txt" } }] };
+      assert.ok(transcript.includes(marker));
+      if (index === 1) return { toolCalls: [{ name: "update_task_plan", args: {
+        revision: 0, items: [], activeId: null, analysis, clarification: question,
+      } }] };
+      assert.ok(transcript.includes(question) && transcript.includes(original) && transcript.includes(reply));
+      if (index === 2) return { toolCalls: [{ name: "update_task_plan", args: {
+        revision: 1, items: [{ id: "inspect", title: "Check archived search records" }], activeId: "inspect", analysis,
+      } }] };
+      assert.ok(names.includes("apply_patch") && names.includes("run_command"));
+      return { text: "The archive scope is confirmed." };
+    },
+  }).start();
+  let application: Awaited<ReturnType<typeof launchNativeFixture>> | undefined;
+  try {
+    await Promise.all([mkdir(root), mkdir(profile)]);
+    await writeFile(join(profile, "language.txt"), "en");
+    await writeFile(join(root, "search.txt"), marker);
+    const descriptor = join(tmp, "fixture.json");
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY,
+      ...(packaged && { codex: { executable: codex, version: "0.171.0-alpha.13", model: "fake-coder",
+        origin: new URL(gateway.base).origin } }),
+    }));
+    application = await launchNativeFixture(descriptor, launchWait);
+    let page = await application.firstWindow();
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    await page.getByLabel("Code mode").selectOption("agent");
+    await page.getByRole("textbox", { name: "Code request" }).fill(original);
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect.poll(async () => (await page.evaluate(() => window.desktop.state())).task?.status).toBe("clarification");
+    const held = (await page.evaluate(() => window.desktop.state())).task!;
+    await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(marker);
+    await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(analysis.assumptions[0]!);
+    await expect(page.getByText(question, { exact: true })).toHaveCount(1);
+    await expect(page.locator(".code-task-list")).toHaveCount(0);
+    const store = join(profile, "code");
+    const [scope] = await readdir(store);
+    const directory = join(store, scope!, "sessions", held.id!);
+    const pausedJournal = Journal.read(directory);
+    assert.equal(gateway.completions.length, 2);
+    assert.equal(application.windows().length, 1);
+    assert.equal(await readFile(join(root, "search.txt"), "utf8"), marker);
+    await application.close();
+    application = await launchNativeFixture(descriptor, launchWait);
+    page = await application.firstWindow();
+    await page.getByRole("button", { name: "Open local folder" }).click();
+    const showHistory = page.getByRole("button", { name: "Show history", exact: true });
+    if (await showHistory.isVisible()) await showHistory.click();
+    await page.getByRole("button", { name: original, exact: true }).click();
+    await expect(page.getByText(question, { exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(marker);
+    assert.equal(gateway.completions.length, 2);
+    await page.getByRole("textbox", { name: "Code request" }).fill(reply);
+    await page.getByRole("button", { name: "Send follow-up instruction" }).click();
+    await expect(page.getByText("The archive scope is confirmed.", { exact: true })).toBeVisible();
+    await expect(page.locator(".code-task-list").getByText("Check archived search records", { exact: true })).toBeVisible();
+    await expect.poll(async () => (await page.evaluate(() => window.desktop.state())).task?.status).toBe("completed");
+    const finished = (await page.evaluate(() => window.desktop.state())).task!;
+    assert.equal(finished.id, held.id);
+    const completedJournal = Journal.read(directory);
+    assert.equal(completedJournal.tasks.length, 1);
+    assert.equal(completedJournal.tasks[0]?.allowance, pausedJournal.tasks[0]?.allowance);
+    assert.equal(completedJournal.tasks[0]?.timeAllowanceMs, pausedJournal.tasks[0]?.timeAllowanceMs);
+    assert.equal(completedJournal.tasks[0]?.requests, 4);
+    assert.equal(gateway.completions.length, 4);
+    const userAnswer = page.getByText(reply, { exact: true });
+    assert.ok(await userAnswer.evaluate((element) => Boolean(
+      element.compareDocumentPosition(document.querySelector(".code-task-list")!) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  } finally {
+    await application?.close();
+    await gateway.stop();
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});

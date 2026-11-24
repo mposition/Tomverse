@@ -2,6 +2,8 @@
 
 ## Desktop host integration
 
+- Desktop can pause a task at a clarification saved by the public plan tool and continue in the same journal after the user answers. The answer reuses the pinned model, effort, and remaining task limits. The optional journal field preserves older records.
+
 - Desktop can queue a follow-up on the current task. The runtime checkpoints the instruction and includes it after preceding tool results at the next model request, within the existing task limits. It preserves earlier plan evidence and requires fresh evidence for revised work.
 - Desktop can continue a confirmed stopped Agent task through the existing `Runner.loop()` with its saved limits, effort and pinned model. The loop marks the current journal task as running and clears its previous end time before continuing.
 - The Desktop host can enable the public `update_task_plan` tool in the existing request loop. Optional per-task journal metadata saves ordered items and tool evidence, with the execution model taken from the existing generation record. Older journals and hosts without this tool remain supported.

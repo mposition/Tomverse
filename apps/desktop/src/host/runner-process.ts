@@ -11,7 +11,7 @@ import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { asProposedCodePlan, sessionId as taskIdSchema, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary,
   type CodeNativeUsage, type Decision, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution } from "../code-execution";
-import { canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanPlanAnalysis, cleanText, hasCredential, journalChanges,
+import { canAnswerClarification, canContinueApiQuota, canResumeJournal, canResumeQuotaJournal, cleanPlanAnalysis, cleanText, hasCredential, journalChanges,
   journalChecks, journalCommand, journalApiUsage, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
@@ -554,6 +554,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   const resuming = command.type === "resume";
   const continuation = command.type === "start" ? command.continuation : undefined;
   const afterQuota = resuming ? command.afterQuota : undefined;
+  const afterClarification = resuming ? command.afterClarification : undefined;
+  const resumedInstruction = afterQuota ?? afterClarification;
   const clean = (text: string) => cleanText(text, command.connection.key);
   const task: Task = resuming ? { ...command.previous, entries: [...command.previous.entries] } : {
     id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
@@ -581,7 +583,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   let sourceLock: string | undefined;
   let sourceEdits: Journal | undefined;
   let continuationPrompt: string | undefined;
-  let quotaInstructionSaved = false;
+  let resumedInstructionSaved = false;
   let catalog: CatalogModel[] | undefined;
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
@@ -613,6 +615,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
             savedContinuation?.segmentId !== afterQuota.continuation?.segmentId ||
             savedContinuation?.maximumKeyCreditCap !== afterQuota.continuation?.maximumKeyCreditCap) {
           throw new Error("The saved quota pause cannot be resumed.");
+        }
+      } else if (afterClarification) {
+        if (!canAnswerClarification(recorded.state) || hasCredential(afterClarification.text, command.connection.key)) {
+          throw new Error("The saved clarification cannot be answered.");
         }
       } else if (!canResumeJournal(recorded.state)) throw new Error("The saved task cannot be resumed.");
     }
@@ -703,6 +709,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     task.quota = undefined;
     task.canResume = false;
     task.canResumeAfterQuota = false;
+    task.canAnswerClarification = false;
     task.pendingFollowUp = journalPendingFollowUp(journal.state, command.connection.key);
     assertAllowed();
     const instructions = continuation || savedCap !== undefined ? null : readProjectInstructions(workspace);
@@ -745,7 +752,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
           publish();
         }
         if (event.type === "task_plan" && journal) {
+          const previousPlan = task.plan;
           task.plan = journalPlan(journal.state, command.connection.key);
+          if (previousPlan && !previousPlan.items.length && task.plan?.items.length) {
+            task.entries = task.entries.filter((entry) => entry.role !== "plan");
+          }
           if (task.plan && !task.entries.some((entry) => entry.role === "plan")) task.entries.push({ role: "plan" });
           publish();
         }
@@ -807,9 +818,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       return true;
     };
     if (resuming) {
-      await control.runner.loop(afterQuota && { text: afterQuota.text, confirmed: () => {
-        quotaInstructionSaved = true;
-        send({ type: "follow-up-queued", runId: command.runId, requestId: afterQuota.requestId, queued: true });
+      await control.runner.loop(resumedInstruction && { text: resumedInstruction.text, confirmed: () => {
+        resumedInstructionSaved = true;
+        send({ type: "follow-up-queued", runId: command.runId, requestId: resumedInstruction.requestId, queued: true });
       } });
     } else {
       const prompt = continuationPrompt ?? (command.input.mode === "plan"
@@ -832,7 +843,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
     }
   } catch (error) {
-    task.status = afterQuota && !quotaInstructionSaved && !journal?.broken ? "blocked"
+    task.status = resumedInstruction && !resumedInstructionSaved && !journal?.broken
+      ? afterClarification ? "clarification" : "blocked"
       : !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
     addEvent(desktopCodeNotice(error instanceof SessionLockedError ? "workspaceBusy"
       : task.status === "unknown" ? "runUnknown" : control.cancelled ? "runStoppedEarly" : "runtimeFailed"));
@@ -840,7 +852,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     control.queueFollowUp = undefined;
     clearTimeout(streamTimer);
     if (journal) {
-      if (!control.cancelled && (!afterQuota || quotaInstructionSaved) && journal.state.generations.length) {
+      if (!control.cancelled && (!resumedInstruction || resumedInstructionSaved) && journal.state.generations.length) {
         // Receipt reads may fail or lag while the server settles. Finish with the evidence available.
         const receiptSignal = AbortSignal.any([control.abort.signal, AbortSignal.timeout(3_000)]);
         await sessionCost(gatewayFor(command.connection, receiptSignal), journal, catalog).catch(() => undefined);
@@ -858,6 +870,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.canCheckRecovery = task.status === "unknown" || undefined;
       task.canResume = (!journal.broken && canResumeJournal(journal.state)) || undefined;
       task.canResumeAfterQuota = (journal.persisted && !journal.broken && canResumeQuotaJournal(journal.state)) || undefined;
+      task.canAnswerClarification = (!journal.broken && canAnswerClarification(journal.state)) || undefined;
       if (!journal.persisted) transient = { journal, scopeHome: command.scope.home };
       journal.release();
     }

@@ -43,6 +43,23 @@ test("Order and completion follow the revision and evidence from the active task
     assert.equal(taskPlanSchema.safeParse({ ...shortened, items: [shortened.items[0], shortened.items[0]] }).success, false);
 });
 
+test("A clarification pauses work without cancelling retained rows or letting the model reactivate them", () => {
+    const analysis = { objective: "Check the report", verifiedFacts: [], assumptions: [],
+        scope: "Inspect search behavior", verification: "Compare the search results", completion: "Agree on archive scope" };
+    const plan = updateTaskPlan(undefined, { revision: 0, items: [inspect], activeId: inspect.id, analysis }, "call_plan").plan!;
+    const question = { revision: 1, items: [], activeId: null, analysis, clarification: "Include archived records?" };
+    assert.equal(updateTaskPlan(plan, { ...question, items: [inspect], activeId: inspect.id }, "call_invalid").plan, undefined);
+    const waiting = updateTaskPlan(plan, question, "call_ask").plan!;
+    assert.equal(waiting.activeId, null);
+    assert.equal(waiting.items[0]?.cancelled, false);
+    assert.equal(taskPlanSchema.safeParse(waiting).success, true);
+    const reactivate = { revision: 2, items: [inspect], activeId: inspect.id, analysis };
+    assert.equal(updateTaskPlan(waiting, reactivate, "call_without_answer").plan, undefined);
+    resetActivePlanEvidence(waiting);
+    assert.equal(waiting.clarification, undefined);
+    assert.equal(updateTaskPlan(waiting, reactivate, "call_after_answer").plan?.activeId, inspect.id);
+});
+
 test("Command errors and an unconfirmed process tree cannot complete a task", () => {
     const plan = updateTaskPlan(undefined, { revision: 0, items: [check], activeId: "verify" }, "call_plan").plan!;
     const completion = { revision: 1, items: [check], activeId: null, completeId: "verify" };

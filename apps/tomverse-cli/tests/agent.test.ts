@@ -139,10 +139,13 @@ test("Desktop Agent can inspect an ambiguous request and ask before choosing wor
         script(body, index) {
             assert.deepEqual(body.tools.map((tool: any) => tool.function.name).sort(),
                 ["list_files", "read_file", "search_text", "update_task_plan"]);
-            assert.match(body.messages[0].content, /ask a focused question and wait/);
+            assert.match(body.messages[0].content, /clarification field/);
             if (index === 0) return { toolCalls: [{ name: "read_file", args: { path: "sum.js" } }] };
             assert.match(JSON.stringify(toolResultsSinceUser(body)), /return a - b/);
-            return { text: "Should the function add the inputs or keep subtracting?" };
+            return { toolCalls: [{ name: "update_task_plan", args: {
+                revision: 0, items: [], activeId: null, analysis: fixtureWorkAnalysis,
+                clarification: "Should the function add the inputs or keep subtracting?",
+            } }] };
         },
     }).start();
     try {
@@ -154,7 +157,12 @@ test("Desktop Agent can inspect an ambiguous request and ask before choosing wor
         assert.equal(await runner.runTask("The result looks wrong. Can you check it?"), "success");
         assert.match(captured.out.join(""), /Should the function add the inputs or keep subtracting\?/);
         assert.equal(gateway.completions.length, 2);
-        assert.equal(journal.state.tasks[0]?.plan, undefined);
+        assert.deepEqual(journal.state.tasks[0]?.plan?.items, []);
+        assert.equal(journal.state.tasks[0]?.plan?.activeId, null);
+        assert.equal(journal.state.tasks[0]?.plan?.clarification, "Should the function add the inputs or keep subtracting?");
+        assert.deepEqual(journal.state.messages.at(-1), {
+            role: "assistant", content: "Should the function add the inputs or keep subtracting?",
+        });
         assert.equal(journal.state.tools.length, 0);
         assert.equal(seen.length, 0);
         assert.match(readFileSync(join(root, "sum.js"), "utf8"), /return a - b/);

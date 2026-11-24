@@ -68,7 +68,7 @@ const nav = [
 ] as const;
 const statusLabels = {
   starting: "starting", running: "running", approval: "approval", stopping: "stopping", completed: "completed",
-  blocked: "waiting", stopped: "stopped", unknown: "unconfirmed", failed: "failed",
+  clarification: "waiting", blocked: "waiting", stopped: "stopped", unknown: "unconfirmed", failed: "failed",
 } as const satisfies Record<Task["status"], keyof ShellCopy>;
 const effortLabels = {
   default: "defaultEffort", low: "lowEffort", high: "highEffort",
@@ -136,7 +136,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
     <ol className="thread" aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => <Fragment key={index}>
       {analysis && index === analysisPosition && <CodePlanAnalysis analysis={analysis} language={language} />}
-      <li className={`entry entry--${entry.role}`}>
+      {(entry.role !== "plan" || !!task.plan?.items.length) && <li className={`entry entry--${entry.role}`}>
         {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort}
           models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
           : entry.role === "event"
@@ -147,7 +147,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
               {task.references.map((reference) => <li key={reference.path}><CodeReferenceLabel reference={reference} copy={copy} /></li>)}
             </ul>}
           </div>}
-      </li>
+      </li>}
       {index === 0 && stage && <li className="entry code-continuation" role="status">
         <strong>{continued ? continuationCopy.continued : destinationCli
           ? continuationCopy[stage === "checking" ? "checkingCli" : "unavailableCli"].replace("{cli}", destinationCli)
@@ -403,7 +403,9 @@ function Desktop() {
   const models: Model[] = cliFixtureModel ? [{ id: cliFixtureModel, name: cliFixtureModel, provider: cliFixture.provider, efforts: [] }] : snapshot?.models ?? [];
   const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === "smart-adaptive") ?? models[0];
   const codeRoute = codeRouteFor(snapshot?.codeExecutionPreference ?? "tomverse_api", selectedModel);
-  const codeMode = cliFixtureModel && mode === "agent" && !snapshot?.nativeFixtureEdits ? "ask" : mode;
+  const waitingForAnswer = task?.status === "clarification";
+  const codeMode = waitingForAnswer ? task.plan?.proposalOnly ? "plan" : "agent"
+    : cliFixtureModel && mode === "agent" && !snapshot?.nativeFixtureEdits ? "ask" : mode;
   const update = snapshot?.update;
   const account = snapshot?.account;
   const chatActive = workspace === "chat" && account?.stage === "connected";
@@ -425,17 +427,19 @@ function Desktop() {
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
   const nativeTask = task?.nativeSession;
   const pausedByQuota = task?.status === "blocked" && !!task.quota;
-  const taskSelectionLocked = !!task && (snapshot?.busy || pausedByQuota);
+  const pausedForInput = pausedByQuota || waitingForAnswer;
+  const taskSelectionLocked = !!task && (snapshot?.busy || pausedForInput);
   const composerModelId = (taskSelectionLocked && task.model) || selectedModel?.id || "";
   const composerModelName = models.find(({ id }) => id === composerModelId)?.name || composerModelId || copy.modelsUnavailable;
   const composerEffort = taskSelectionLocked ? task.effort ?? "default" : cliFixtureModel ? "default" : effort;
   const followUpTarget = !pausedByQuota && nativeTask ? { threadId: nativeTask.threadId, turnId: nativeTask.turnId } : task?.id;
-  const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" : pausedByQuota && task.canResumeAfterQuota) &&
+  const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" :
+    pausedByQuota ? task.canResumeAfterQuota : waitingForAnswer && task.canAnswerClarification) &&
     !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
   const canStartCode = cliFixtureModel ? (prompt.trim() || codeHandoff) &&
     (codeMode !== "agent" || (snapshot?.nativeFixtureEdits && saveNativeHistory))
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api";
-  const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy || pausedByQuota ? canFollowUp && prompt.trim() : canStartCode);
+  const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy || pausedForInput ? canFollowUp && prompt.trim() : canStartCode);
   const handoffSource = account?.stage === "connected" && !nativeImages && (snapshot?.localFixture || snapshot?.codeKey.stage === "connected")
     ? nativeChat && chat.conversation ? "chat" : surface === "code" && snapshot?.capabilities?.chatWrite && task?.id ? "code" : null : null;
   const selectedExcerpt = useHandoffSelection(handoffSource, handoffSource === "chat" ? chat.conversation?.id : task?.id);
@@ -455,7 +459,7 @@ function Desktop() {
     (snapshot?.localFixture || codeKey?.stage === "connected");
   const needsCodeConnection = snapshot && !snapshot.localFixture && codeKey?.stage === "missing" && !selectedModel;
   const needsCodeProject = !busy && online && selectedModel && !snapshot?.root;
-  const canChooseApi = !busy && online && !pausedByQuota && !cliFixtureModel && snapshot?.root &&
+  const canChooseApi = !busy && online && !pausedForInput && !cliFixtureModel && snapshot?.root &&
     selectedModel && codeRoute.executionMode !== "tomverse_api";
   let codeStatus = "";
   if (!busy && snapshot && online) {
@@ -609,7 +613,7 @@ function Desktop() {
 
   const codeHistoryControl = <label className="code-retention">
     <input type="checkbox" checked={cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory}
-      disabled={busy || pausedByQuota || (!!cliFixtureModel && !snapshot?.cliFixtureHistory)}
+      disabled={busy || pausedForInput || (!!cliFixtureModel && !snapshot?.cliFixtureHistory)}
       onChange={(event) => (cliFixtureModel ? setSaveNativeHistory : changeSaveHistory)(event.currentTarget.checked)} />
     {copy.saveHistory}
   </label>;
@@ -829,13 +833,13 @@ function Desktop() {
               {snapshot?.draftNamespace && <details className="model-menu code-attach-menu">
                 <summary className="icon" aria-label={copy.attachReferences}><Plus size={18} /></summary>
                 <div className="model-popover">
-                  <button className="soft" type="button" disabled={busy || pausedByQuota || codeReferences.length >= MAX_CODE_REFERENCES}
+                  <button className="soft" type="button" disabled={busy || pausedForInput || codeReferences.length >= MAX_CODE_REFERENCES}
                     onClick={(event) => void attachCodeReferences("file", event.currentTarget)}><File size={15} /> {copy.attachFiles}</button>
-                  <button className="soft" type="button" disabled={busy || pausedByQuota || codeReferences.length >= MAX_CODE_REFERENCES}
+                  <button className="soft" type="button" disabled={busy || pausedForInput || codeReferences.length >= MAX_CODE_REFERENCES}
                     onClick={(event) => void attachCodeReferences("folder", event.currentTarget)}><Folder size={15} /> {copy.attachFolders}</button>
                 </div>
               </details>}
-              <select aria-label={copy.codeMode} value={codeMode} disabled={busy || pausedByQuota}
+              <select aria-label={copy.codeMode} value={codeMode} disabled={busy || pausedForInput}
                 onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
                 <option value="agent" disabled={!!cliFixtureModel && !snapshot?.nativeFixtureEdits}>{copy.agent}</option>
                 <option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
@@ -849,13 +853,13 @@ function Desktop() {
                     {composerEffort !== "default" && ` · ${copy[effortLabels[composerEffort]]}`}</span><ChevronDown size={14} />
                 </summary>
                 <div className="model-popover">
-                  <label>{copy.model}<select aria-label={copy.model} value={composerModelId} disabled={busy || pausedByQuota || !models.length}
+                  <label>{copy.model}<select aria-label={copy.model} value={composerModelId} disabled={busy || pausedForInput || !models.length}
                     onChange={(event) => setModelId(event.currentTarget.value)}>
                     {!models.length && !composerModelId && <option value="">{copy.noConnectedModels}</option>}
                     {composerModelId && !models.some(({ id }) => id === composerModelId) && <option value={composerModelId}>{composerModelName}</option>}
                     {models.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                   </select></label>
-                  <label>{copy.reasoningEffort}<select aria-label={copy.reasoningEffort} value={composerEffort} disabled={busy || pausedByQuota || !!cliFixtureModel}
+                  <label>{copy.reasoningEffort}<select aria-label={copy.reasoningEffort} value={composerEffort} disabled={busy || pausedForInput || !!cliFixtureModel}
                     onChange={(event) => setEffort(event.currentTarget.value as StartInput["effort"])}>
                     {Object.entries(effortLabels).map(([value, key]) => <option value={value} key={value}>{copy[key]}</option>)}
                   </select></label>
@@ -863,7 +867,7 @@ function Desktop() {
                     <small>{copy.effortFallback}</small>}
                 </div>
               </details>}
-              <button className="send" type="submit" aria-label={snapshot?.busy || pausedByQuota ? copy.sendFollowUp : copy.sendCode}
+              <button className="send" type="submit" aria-label={snapshot?.busy || pausedForInput ? copy.sendFollowUp : copy.sendCode}
                 disabled={!canSendCode}><ArrowUp size={19} /></button>
               {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
             </div>

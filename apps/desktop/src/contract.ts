@@ -71,7 +71,7 @@ export type Decision = z.infer<typeof decisions>;
 export type WebDestination = z.infer<typeof webDestination>;
 export type AccountWebDestination = z.infer<typeof accountWebDestination>;
 export type Model = { id: string; name: string; provider: string; efforts: Array<"low" | "high"> };
-export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "blocked" | "stopped" | "unknown" | "failed";
+export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "clarification" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 export type Entry = { role: "user" | "assistant"; text: string } | { role: "plan" } | CodeEventEntry;
 export const kimiNativeSessionId = z.string().regex(/^session_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
@@ -202,6 +202,7 @@ export type Task = {
   canCheckRecovery?: boolean;
   canResume?: boolean;
   canResumeAfterQuota?: boolean;
+  canAnswerClarification?: boolean;
   pendingFollowUp?: string;
   unreadable?: true;
   savedLocally?: boolean;

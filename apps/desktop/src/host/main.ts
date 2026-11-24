@@ -26,7 +26,7 @@ import {
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalApiUsage, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus } from "./journal-view";
+import { canAnswerClarification, canResumeJournal, canResumeQuotaJournal, cleanText, hasCredential, journalApiUsage, journalChanges, journalChecks, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput, qwenFixtureInput, zCodeFixtureInput } from "./cli-fixture-input";
 import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
@@ -1316,6 +1316,7 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
     transmission, apiUsage, readOnly: saved.readOnly, references: journalReferences(saved, key),
     canResume: record.storage === record.scope.home && canResumeJournal(saved),
     canResumeAfterQuota: record.storage === record.scope.home && canResumeQuotaJournal(saved),
+    canAnswerClarification: record.storage === record.scope.home && canAnswerClarification(saved),
     pendingFollowUp: journalPendingFollowUp(saved, key),
   };
   if (apiOnly) return task;
@@ -1334,6 +1335,37 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
     }
   }
   return task;
+}
+
+function answerCodeClarification(id: string, text: string) {
+  const task = state.task;
+  const connection = codeConnection();
+  if (task?.id !== id || task.status !== "clarification" || !task.canAnswerClarification ||
+      task.execution?.executionMode !== "tomverse_api" || !connection || !worker ||
+      state.busy || pendingMutation || pendingFollowUp || confirmingMutation || recoveryCheckPending() || signingOut ||
+      invalidatingSession || linkAttempt || suspended || closing || state.update.stage === "installing" || choosing ||
+      hasCredential(text, connection.key)) return false;
+  const record = selectedRecord();
+  if (!record || record.storage !== null && record.storage !== record.scope.home) return false;
+  assertProjectRoot(record.project);
+  return new Promise<boolean>((resolve) => {
+    const requestId = randomUUID();
+    runId = randomUUID();
+    pendingFollowUp = { requestId, resolve };
+    state.busy = true;
+    state.task = { ...task, status: "starting", canAnswerClarification: false };
+    try {
+      send({ ...record, type: "resume", runId, protectedRoot: app.getPath("userData"), connection,
+        previous: task, afterClarification: { requestId, text } });
+    } catch {
+      runId = null;
+      pendingFollowUp = null;
+      state.busy = false;
+      state.task = task;
+      resolve(false);
+    }
+    broadcast();
+  });
 }
 
 function resumeQuotaTask(id: string, text: string) {
@@ -2383,6 +2415,7 @@ function registerIpc() {
   main("desktop:follow-up", (value) => {
     const { id, text } = followUpInput.parse(value);
     const task = state.task;
+    if (typeof id === "string" && task?.status === "clarification") return answerCodeClarification(id, text);
     if (typeof id === "string" && task?.status === "blocked") return resumeQuotaTask(id, text);
     const connection = codeConnection();
     const activeRunId = runId;
