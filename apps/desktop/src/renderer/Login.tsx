@@ -26,6 +26,7 @@ export function Login() {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [quitting, setQuitting] = useState(false);
   const [failure, setFailure] = useState<Extract<DesktopEmailResult, { ok: false }>["status"]>();
   const [retryAfter, setRetryAfter] = useState(0);
   const language = state?.language ?? "en";
@@ -33,7 +34,7 @@ export function Login() {
   const controls = desktopControlsCopy[language];
   const waiting = state?.account.stage === "waiting";
   const normalizedEmail = email.trim();
-  const canSend = !busy && !retryAfter && isValidLoginEmail(normalizedEmail);
+  const canSend = !busy && !quitting && !retryAfter && isValidLoginEmail(normalizedEmail);
 
   useEffect(() => {
     const unsubscribe = window.loginHost.subscribe(setState);
@@ -69,7 +70,20 @@ export function Login() {
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (step === "address" && canSend) void submit({ action: "request", email: normalizedEmail });
-    if (step === "code" && !busy && /^\d{6}$/.test(code)) void submit({ action: "verify", email: normalizedEmail, code });
+    if (step === "code" && !busy && !quitting && /^\d{6}$/.test(code)) void submit({ action: "verify", email: normalizedEmail, code });
+  }
+
+  async function chooseProvider(provider: Parameters<LoginApi["provider"]>[0]) {
+    setBusy(true);
+    setFailure(undefined);
+    try { await window.loginHost.provider(provider); }
+    catch { setFailure("failed"); }
+    finally { setBusy(false); }
+  }
+
+  function quit() {
+    setQuitting(true);
+    void window.loginHost.quit().catch(() => { setQuitting(false); setFailure("failed"); });
   }
 
   const status = failure ? copy[failure] : state?.account.stage === "failed" && step === "methods" ? copy.failed : null;
@@ -77,8 +91,8 @@ export function Login() {
     <section className={`login-card login-card--${step}`} aria-labelledby="desktop-login-title">
       <div className="login-drag" aria-hidden="true" />
       <button className="icon login-quit" type="button" aria-label={copy.quit} title={copy.quit}
-        onClick={() => void window.loginHost.quit()}><X size={20} aria-hidden="true" /></button>
-      {step !== "methods" && <button className="login-back" type="button" disabled={busy} onClick={() => {
+        aria-busy={quitting} disabled={quitting} onClick={quit}><X size={20} aria-hidden="true" /></button>
+      {step !== "methods" && <button className="login-back" type="button" disabled={busy || quitting} onClick={() => {
         setFailure(undefined); setCode(""); setStep(step === "code" ? "address" : "methods");
       }}><ArrowLeft size={15} aria-hidden="true" />{step === "code" ? copy.changeEmail : copy.methods}</button>}
       <img className="logo login-logo" src={logo} width={step === "methods" ? 56 : 40} height={step === "methods" ? 56 : 40} alt="" />
@@ -86,13 +100,14 @@ export function Login() {
       <p className="login-intro">{step === "methods" ? copy.intro : step === "address" ? copy.emailHint : copy.codeHint.replace("{email}", () => normalizedEmail)}</p>
       {step === "methods" ? waiting ? <div className="login-actions">
         <p className="login-intro" role="status">{controls.continueSignin}</p>
-        <button type="button" className="soft" onClick={() => void window.loginHost.cancel()}>{controls.cancelSignin}</button>
+        <button type="button" className="soft" disabled={quitting} onClick={() => void window.loginHost.cancel()}>{controls.cancelSignin}</button>
       </div> : <div className="login-actions">
-        {providers.map(({ id, name, icon }) => <button className="login-option" type="button" key={id} disabled={!state}
-          onClick={() => { setFailure(undefined); void window.loginHost.provider(id).catch(() => setFailure("failed")); }}>
+        {providers.map(({ id, name, icon }) => <button className="login-option" type="button" key={id} disabled={!state || busy || quitting}
+          onClick={() => void chooseProvider(id)}>
           {icon}{copy.provider.replace("{provider}", name)}
         </button>)}
-        <button className="primary login-option login-email-option" type="button" onClick={() => { setFailure(undefined); setStep("address"); }}>
+        <button className="primary login-option login-email-option" type="button" disabled={busy || quitting}
+          onClick={() => { setFailure(undefined); setStep("address"); }}>
           <Mail size={18} aria-hidden="true" />{copy.email}
         </button>
         <p className="login-provider-note">{copy.providerNote}</p>
@@ -104,12 +119,13 @@ export function Login() {
           <input className="login-code" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} required disabled={busy} autoFocus
             value={code} onChange={(event) => { setCode(event.currentTarget.value.replace(/\D/g, "")); setFailure(undefined); }} />
         </label>}
-        <button type="submit" className="primary" disabled={step === "address" ? !canSend : busy || code.length !== 6}>
+        <button type="submit" className="primary" disabled={step === "address" ? !canSend : busy || quitting || code.length !== 6}>
           {busy ? copy.working : step === "address" ? copy.send : copy.verify}
         </button>
         {step === "code" && <button type="button" className="login-resend" disabled={!canSend}
           onClick={() => void submit({ action: "request", email: normalizedEmail })}>{copy.resend}</button>}
       </form>}
+      {quitting && <p className="login-status" role="status">{copy.working}</p>}
       {status && <p className="login-status" role="alert">{status}</p>}
     </section>
   </main>;

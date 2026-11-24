@@ -120,9 +120,13 @@ test("the compact Desktop window routes providers and completes email code sign-
     await page.getByRole("button", { name: "Sign out of Desktop", exact: true }).click();
     const fresh = await signedOut;
     await expect(fresh.getByRole("button", { name: "Continue with email", exact: true })).toBeVisible();
+    const desktopProcess = app.process();
     const exited = app.waitForEvent("close");
-    await fresh.getByRole("button", { name: "Quit Tomverse Desktop", exact: true }).click();
+    await fresh.getByRole("button", { name: "Quit Tomverse Desktop", exact: true }).click().catch((error: unknown) => {
+      if (!fresh.isClosed()) throw error;
+    });
     await exited;
+    await expect.poll(() => desktopProcess.exitCode).toBe(0);
     app = undefined;
   } finally {
     await app?.close();

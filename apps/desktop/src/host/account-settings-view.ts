@@ -76,12 +76,20 @@ export function createAccountSettingsPreview(owner: BrowserWindow, origin: strin
     }
     expiresAt = next.expiresAt;
     clearTimeout(renewal);
-    renewal = setTimeout(() => { void ensureCredential().catch(() => {}); }, Math.max(1_000, expiresAt - Date.now() - 45_000));
+    renewal = setTimeout(renewCredential, Math.max(1_000, expiresAt - Date.now() - 45_000));
   }
 
   function ensureCredential() {
     inFlight ??= authenticate().finally(() => { inFlight = undefined; });
     return inFlight;
+  }
+
+  function renewCredential() {
+    void ensureCredential().catch(() => {
+      if (lifetime.signal.aborted) return;
+      if (expiresAt <= Date.now()) exit();
+      else renewal = setTimeout(renewCredential, Math.min(8_000, expiresAt - Date.now()));
+    });
   }
 
   return {
