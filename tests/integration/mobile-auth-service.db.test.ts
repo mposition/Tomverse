@@ -1291,6 +1291,10 @@ test("Desktop Chat prepares signed memory only for its current saved question an
     } });
     assert.equal((await context.POST(prepare(replacementPayload))).status, 409);
     await prisma.conversation.update({ where: { id: own.id }, data: {
+      selectedModels: JSON.stringify([replacementModel]),
+    } });
+    assert.equal((await context.POST(prepare(replacementPayload))).status, 409);
+    await prisma.conversation.update({ where: { id: own.id }, data: {
       selectedModels: JSON.stringify([modelId]), disabledPanels: "[]", selectionMode: "manual",
     } });
     await prisma.userMemorySettings.upsert({ where: { userId: user.id },

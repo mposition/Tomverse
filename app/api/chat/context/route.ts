@@ -196,9 +196,8 @@ export async function POST(request: Request) {
                 }
                 const models = await getRuntimeModels();
                 const visible = clampSelectedModelsAgainstRuntime(selected, models);
-                const active = clampSelectedModelsAgainstRuntime(selected.filter((id) => !disabled.includes(id)), models);
-                if (!visible.includes(desktopPayload.modelId) || !active.includes(desktopPayload.modelId) ||
-                    disabled.includes(desktopPayload.modelId)) {
+                const disabledModels = clampSelectedModelsAgainstRuntime(disabled, models, disabled.length);
+                if (!visible.includes(desktopPayload.modelId) || disabledModels.includes(desktopPayload.modelId)) {
                     throw new ChatAccessError(409, "DESKTOP_CHAT_DRAFT_CHANGED", "The saved Chat question or model changed.");
                 }
                 query = saved.content;
