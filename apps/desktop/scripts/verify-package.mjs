@@ -273,6 +273,7 @@ async function verifyWindows() {
       assert.ok(manifest.version.localeCompare(prior.version, "en", { numeric: true }) > 0);
       previousBinary = join(previous, name + ".exe");
       await writeFile(join(profile, "language.txt"), "de");
+      await writeFile(join(profile, "window-bounds.json"), JSON.stringify({ x: 40, y: 40, width: 860, height: 640 }));
       await verifySavedLanguage(previousBinary);
       const before = await readFile(join(profile, "window-bounds.json"), "utf8");
       await verifySavedLanguage(binary);
