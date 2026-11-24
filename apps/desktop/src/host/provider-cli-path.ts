@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, createWriteStream, watch, type FSWatcher } from "node:fs";
+import { constants, createWriteStream, watch, type FSWatcher, type Stats } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, normalize } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -64,7 +64,8 @@ const appleSiliconReleases: Partial<Record<CliProvider, CliRelease>> = {
     archive: "deepseek_harness_runtime_bin-0.2.2rc2-py3-none-macosx_14_0_arm64.whl" },
 };
 
-type CliPathInspection = Exclude<CliPathCheck, { status: "pathVerified" }> | { status: "pathVerified"; version: string; file: string };
+type VerifiedCliPathInspection = { status: "pathVerified"; version: string; file: string; fileStamp?: string };
+type CliPathInspection = Exclude<CliPathCheck, { status: "pathVerified" }> | VerifiedCliPathInspection;
 
 const windows = process.platform === "win32";
 const windowsShim = /\.(?:cmd|bat|com|ps1|js|vbs|lnk)$/i;
@@ -82,6 +83,10 @@ export function supportsCliPath(provider: CliProvider): boolean {
 function isLocalPath(path: string) {
   if (!isAbsolute(path) || /[\u0000-\u001f\u007f]/u.test(path)) return false;
   return !windows || (/^[a-z]:[\\/]/i.test(path) && !path.slice(2).includes(":"));
+}
+
+function fileStamp({ dev, ino, size, mode, mtimeMs, ctimeMs }: Stats) {
+  return JSON.stringify([dev, ino, size, mode, mtimeMs, ctimeMs]);
 }
 
 async function matchesFileFormat(file: FileHandle, size: number, nodeBundle: boolean, archive?: string) {
@@ -158,17 +163,30 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
         signal?.throwIfAborted();
         hash.update(chunk);
       }
-      const current = await lstat(target);
-      if (current.dev !== opened.dev || current.ino !== opened.ino || current.size !== opened.size || current.mtimeMs !== opened.mtimeMs ||
+      const stamp = fileStamp(opened);
+      if (fileStamp(await lstat(target)) !== stamp ||
           await realpath(selectedPath) !== target) return { status: "checkFailed" };
       return hash.digest("hex") === release.sha256
-        ? { status: "pathVerified", version: release.version, file: target } : { status: "versionUnverified" };
+        ? { status: "pathVerified", version: release.version, file: target, fileStamp: stamp } : { status: "versionUnverified" };
     } finally {
       await file.close();
     }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return { status: code === "ENOENT" || code === "ENOTDIR" ? "fileMissing" : "checkFailed" };
+  }
+}
+
+export async function cliPathStillMatches(provider: CliProvider, selected: string, checked: VerifiedCliPathInspection) {
+  try {
+    if (checked.fileStamp !== undefined) {
+      return await realpath(selected) === checked.file && fileStamp(await lstat(checked.file)) === checked.fileStamp;
+    }
+    // Verify a multi-file installation once more with its watcher already active.
+    const current = await inspectCliPath(provider, selected);
+    return current.status === "pathVerified" && current.file === checked.file && current.version === checked.version;
+  } catch {
+    return false;
   }
 }
 

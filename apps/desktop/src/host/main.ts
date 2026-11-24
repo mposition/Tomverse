@@ -17,7 +17,7 @@ import { antigravityFixtureExecution, claudeFixtureExecution, cliFilePath, cliPa
 import { codeFallbackModelAvailable, codeCliContinuation, codeContinuation, codeFallbackSettings, codeFallbackUpdate, defaultCodeFallbackSettings, updateCodeFallbackSettings,
   type CodeCliContinuation, type CodeFallbackSettings, type CodeFallbackUpdate } from "../code-fallback";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
-import { inspectCliPath, releaseArchiveName, supportsCliPath, watchVerifiedCliPath } from "./provider-cli-path";
+import { cliPathStillMatches, inspectCliPath, releaseArchiveName, supportsCliPath, watchVerifiedCliPath } from "./provider-cli-path";
 import { probeIsolatedClaudeAccount } from "./claude-account";
 import { probeIsolatedAcpAccount, probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
 import {
@@ -450,24 +450,35 @@ async function chooseCliPath(provider?: CliProvider) {
 async function saveCliPath({ provider, path }: z.infer<typeof cliPathInput>) {
   if (configuringCli || closing) throw new Error("The CLI settings are busy.");
   configuringCli = true;
+  let watching: (() => void) | undefined;
+  let saved: SavedCliPath | undefined;
+  let changed = false;
   try {
-    const inspection = await inspectCliPath(provider, path);
+    let inspection = await inspectCliPath(provider, path);
+    if (inspection.status === "pathVerified") {
+      watching = watchVerifiedCliPath(provider, path, inspection.file, () => {
+        changed = true;
+        if (saved) invalidateCliPath(provider, saved);
+      });
+      if (!await cliPathStillMatches(provider, path, inspection) || changed) inspection = { status: "checkFailed" };
+    }
     const result = inspection.status === "pathVerified" ? { status: inspection.status, version: inspection.version } : inspection;
     if (closing) return { status: "checkFailed" } as const;
     if (result.status === "pathVerified" || result.status === "versionUnverified") {
-      const saved: SavedCliPath = result.status === "pathVerified" ? { path, ...result } : { path, status: "versionUnverified" };
+      saved = result.status === "pathVerified" ? { path, ...result } : { path, status: "versionUnverified" };
       delete state.codeFallbackCliModels[provider];
       writeCliPaths({ ...state.cliPaths, [provider]: saved });
-      if (inspection.status === "pathVerified") {
-        const close = watchVerifiedCliPath(provider, path, inspection.file, () => invalidateCliPath(provider, saved));
-        if (close) cliPathWatches.set(provider, close);
+      if (watching) {
+        cliPathWatches.set(provider, watching);
+        watching = undefined;
       }
     } else {
-      const saved = state.cliPaths[provider];
-      if (saved?.path === path) invalidateCliPath(provider, saved);
+      const previous = state.cliPaths[provider];
+      if (previous?.path === path) invalidateCliPath(provider, previous);
     }
     return result;
   } finally {
+    watching?.();
     configuringCli = false;
   }
 }

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
 import { TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { cliUsesInstallationFolder, cliUsesReleaseArchive, type CliProvider } from "../src/code-execution";
+import { cliPathStillMatches, inspectCliPath } from "../src/host/provider-cli-path";
 import { launchNativeFixture } from "./launch-native-fixture";
 import { cancelWindowsDialog } from "./windows-accessibility";
 
@@ -180,10 +181,14 @@ test("An installed CLI replacement invalidates its displayed protocol and keeps 
     await expect(page.getByText("Protocol verified", { exact: true })).toBeVisible({ timeout: 70_000 });
     const advertised = page.getByText(/^Advertised models \([1-9]/);
     await expect(advertised).toBeVisible();
+    const verified = await inspectCliPath("openai", selected);
+    assert.equal(verified.status, "pathVerified");
+    assert.equal(await cliPathStillMatches("openai", selected, verified), true);
     const replacement = join(temporary, "replacement");
     await copyFile(process.execPath, replacement);
     await expect(page.getByText("Protocol verified", { exact: true })).toBeVisible();
     await rename(replacement, selected);
+    assert.equal(await cliPathStillMatches("openai", selected, verified), false);
     await expect(page.getByText("Check required", { exact: true })).toBeVisible();
     await expect(page.getByText("Protocol verified", { exact: true })).toHaveCount(0);
     await expect(advertised).toHaveCount(0);
