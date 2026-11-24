@@ -88,7 +88,10 @@ export const grokSession = z.object({
   models: z.object({ currentModelId: toolId }),
   _meta: z.object({ "x.ai/sessionDetail": z.object({ sessionId: z.uuid(), cwd: z.string(), currentModelId: toolId }) }),
 });
-export const grokResult = z.object({ _meta: z.object({ sessionId: z.uuid(), modelId: toolId }) });
+const grokUsage = z.object({ inputTokens: z.int().nonnegative(), outputTokens: z.int().nonnegative() });
+export const grokResult = z.object({ _meta: z.object({ sessionId: z.uuid(), modelId: toolId,
+  usage: grokUsage.optional().catch(undefined),
+}) });
 export const grokRateLimit = z.object({
   sessionId: z.uuid(), promptId: z.uuid(), stopReason: z.literal("rate_limit"), agentResult: z.null(),
 });

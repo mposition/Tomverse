@@ -73,7 +73,8 @@ function sendAntigravityResponse(response: ServerResponse, model: string, tool?:
   }) + "\n\n");
 }
 
-function sendVibeResponse(response: ServerResponse, model: string, index: number, tool?: Tool, text = "The workspace task finished.") {
+function sendVibeResponse(response: ServerResponse, model: string, index: number, tool?: Tool,
+  text = "The workspace task finished.", includeUsage = true) {
   const chunk = { id: "desktop-" + index, object: "chat.completion.chunk", created: 1, model };
   const send = (delta: object, finish_reason: string | null = null) =>
     response.write("data: " + JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
@@ -82,7 +83,7 @@ function sendVibeResponse(response: ServerResponse, model: string, index: number
   send(tool ? { tool_calls: [{ index: 0, id: "call_" + index, type: "function",
     function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { content: text });
   send({}, tool ? "tool_calls" : "stop");
-  response.write("data: " + JSON.stringify({ ...chunk, choices: [],
+  if (includeUsage) response.write("data: " + JSON.stringify({ ...chunk, choices: [],
     usage: { prompt_tokens: 21, completion_tokens: 4, total_tokens: 25 } }) + "\n\n");
   response.end("data: [DONE]\n\n");
 }
@@ -108,7 +109,8 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   const read = (path: string) => invoke(readName, { path });
   const sendModelResponse = (response: ServerResponse, serial: number, tool?: Tool) =>
     antigravity ? sendAntigravityResponse(response, geminiApiModel, tool) :
-      (deepSeek ? sendDeepSeekResponse : sendVibeResponse)(response, model, serial, tool);
+      deepSeek ? sendDeepSeekResponse(response, model, serial, tool) :
+        sendVibeResponse(response, model, serial, tool, undefined, !grok || phase !== "ask");
   const temp = await realpath(await mkdtemp(join(tmpdir(), miniMax ? "tv-" : "tomverse-mcp-desktop-")));
   const project = join(temp, "project"), profile = join(temp, miniMax ? "p" : "profile"), descriptor = join(temp, "fixture.json");
   const gateway = new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) });
@@ -369,6 +371,12 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.equal((await task())?.nativeSession?.provider, vendor.provider);
     assert.equal((await task())?.root, project);
     await assert.rejects(readFile(join(project, "ask-denied.txt")), { code: "ENOENT" });
+    if (grok) {
+      assert.equal((await task())?.nativeRuns?.at(-1)?.usage, undefined);
+      const usage = page.getByText("Provider usage · Grok Build", { exact: true });
+      await usage.click();
+      await expect(usage.locator("..")).toContainText("Token usage unconfirmed");
+    }
     phase = "plan";
     await mode.selectOption("plan");
     await composer.fill(titles.plan);
@@ -490,10 +498,12 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     assert.deepEqual(resumed?.changes, stopped.changes);
     assert.deepEqual(resumed?.references, references);
     assert.equal(gateway.completions.length, 0);
-    if (antigravity || vendor.key === "vibe" || miniMax) {
+    if (antigravity || vendor.key === "vibe" || miniMax || grok) {
       const vibe = vendor.key === "vibe";
+      const grokRequests = count.resume + (grokSearches.get("resume") ?? 0);
       const reported = vibe ? { source: "vibe_session", inputTokens: 168, outputTokens: 32 }
-        : { source: antigravity ? "antigravity_turn" : "minimax_turn", inputTokens: 42, outputTokens: 8 };
+        : grok ? { source: "grok_turn", inputTokens: 21 * grokRequests, outputTokens: 4 * grokRequests }
+          : { source: antigravity ? "antigravity_turn" : "minimax_turn", inputTokens: 42, outputTokens: 8 };
       const interruptedUsage = resumed?.nativeRuns?.find(({ session }) => session.turnId === stopped.nativeSession?.turnId)?.usage;
       assert.deepEqual(interruptedUsage, vibe ? { source: "vibe_session", inputTokens: 126, outputTokens: 24 } : undefined);
       assert.deepEqual(resumed?.nativeRuns?.at(-1)?.usage, reported);
@@ -508,7 +518,8 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       const usage = restored.getByText("Provider usage · " + (vendor.key === "vibe" ? "Mistral Vibe" : vendor.name), { exact: true });
       await usage.click();
       const panel = usage.locator("..");
-      const displayedUsage = vibe ? "Reported session total · 168 input · 32 output tokens" : "Reported turn usage · 42 input · 8 output tokens";
+      const range = vibe ? "session total" : "turn usage";
+      const displayedUsage = `Reported ${range} · ${reported.inputTokens} input · ${reported.outputTokens} output tokens`;
       await expect(panel).toContainText(displayedUsage);
       await expect(panel).toContainText(vibe ? "Reported session total · 126 input · 24 output tokens" : "Token usage unconfirmed");
       await expect(panel).toContainText("Billing source unconfirmed");

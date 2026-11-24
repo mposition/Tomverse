@@ -183,6 +183,34 @@ test("Grok uses the current terminal quota code and rejects rate-limit lookalike
   }
 });
 
+test("Grok records structured usage from the current completed prompt and ignores a fallback total", { timeout: 10_000 }, async (context) => {
+  const project = bindProjectRoot(await realpath(await mkdtemp(join(tmpdir(), "tomverse-grok-usage-"))));
+  context.after(() => rm(project.path, { recursive: true, force: true }));
+  const reported = { inputTokens: 17, outputTokens: 6 };
+  for (const { usage, expected, modelId } of [
+    { usage: { ...reported, totalTokens: 23 }, expected: { source: "grok_turn", ...reported }, modelId: model },
+    { usage: undefined, expected: undefined, modelId: model },
+    { usage: { inputTokens: 17, outputTokens: -1 }, expected: undefined, modelId: model },
+    { usage: reported, expected: undefined, modelId: "another-model" },
+  ]) {
+    const { stdin, stdout, version, sessionId, send, onRequest } = acpFixture(context, "xai", "default");
+    onRequest((request) => {
+      if (request.method === "session/prompt") send({ id: request.id, result: { stopReason: "end_turn",
+        _meta: { sessionId, modelId, totalTokens: 939, usage },
+      } });
+    });
+    const turn = observeAcpTurn({ stdin, stdout }, { project, protectedRoots: [], connectionKey: "fixture-key",
+      version, clientVersion: "1.0.0", model, origin, prompt: "A fixture turn", mode: "ask", provider: "xai",
+      signal: new AbortController().signal }, () => undefined);
+    if (modelId !== model) await assert.rejects(turn, /different session or execution model/);
+    else {
+      const outcome = await turn;
+      assert.equal(outcome.status, "completed");
+      assert.deepEqual(outcome.usage, expected);
+    }
+  }
+});
+
 test("Kimi leaves silent and unsuccessful compaction responses unconfirmed", { timeout: 10_000 }, async (context) => {
   const project = bindProjectRoot(await realpath(await mkdtemp(join(tmpdir(), "tomverse-kimi-response-"))));
   context.after(() => rm(project.path, { recursive: true, force: true }));

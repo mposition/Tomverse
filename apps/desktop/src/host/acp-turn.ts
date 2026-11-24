@@ -132,6 +132,8 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
   const miniMax = input.provider === "minimax";
   const grok = input.provider === "xai";
   const antigravity = input.provider === "google";
+  const usageSource = antigravity ? acpUsageSources.google : vibe ? acpUsageSources.mistral
+    : miniMax ? acpUsageSources.minimax : grok ? acpUsageSources.xai : undefined;
   const planOnly = input.mode === "plan";
   const qwenSubscription = input.provider === "qwen" && input.qwenSubscription === true;
   const qwenUsage = input.provider === "qwen" ? new QwenUsage() : undefined;
@@ -759,13 +761,12 @@ export async function observeAcpTurn(child: { stdout: Readable; stdin: Writable 
             miniMaxResult.parse(frame.result)._meta["minimax-code/turn"].model.modelId !== input.model) {
           throw new Error("MiniMax Code returned a different execution model.");
         }
-        if (grok && stopReason === "end_turn") {
-          const { sessionId, modelId } = grokResult.parse(frame.result)._meta;
-          if (sessionId !== threadId || modelId !== input.model) throw new Error("Grok Build returned a different session or execution model.");
+        const grokCompletion = grok && stopReason === "end_turn" ? grokResult.parse(frame.result)._meta : undefined;
+        if (grokCompletion && (grokCompletion.sessionId !== threadId || grokCompletion.modelId !== input.model)) {
+          throw new Error("Grok Build returned a different session or execution model.");
         }
-        const usageSource = antigravity ? acpUsageSources.google : vibe ? acpUsageSources.mistral : miniMax ? acpUsageSources.minimax : undefined;
         // Vibe reports session totals on terminal responses, including cancellation.
-        const tokens = usageSource && (stopReason === "end_turn" || vibe && !failure)
+        const tokens = grok ? grokCompletion?.usage : usageSource && (stopReason === "end_turn" || vibe && !failure)
           ? acpResultUsage.safeParse(frame.result).data?.usage : undefined;
         if (antigravity && stopReason === "end_turn" && !tokens?.inputTokens) {
           throw new Error("Antigravity did not confirm input usage.");

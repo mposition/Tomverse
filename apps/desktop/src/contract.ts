@@ -122,7 +122,7 @@ export type CodeQuotaEvidence =
   | { source: "tomverse_api"; reason: ApiQuotaReason; requestId: string; resetAt?: string }
   | z.infer<typeof codeNativeQuota>;
 const tokenCount = z.int().nonnegative();
-export const acpUsageSources = { google: "antigravity_turn", mistral: "vibe_session", minimax: "minimax_turn" } as const;
+export const acpUsageSources = { google: "antigravity_turn", mistral: "vibe_session", minimax: "minimax_turn", xai: "grok_turn" } as const;
 export const MAX_QWEN_USAGE_REQUESTS = 128;
 const qwenTokenCount = tokenCount.max(2_147_483_647);
 export const qwenRequestUsage = z.object({ executionId: z.uuid(), inputTokens: qwenTokenCount, outputTokens: qwenTokenCount });
