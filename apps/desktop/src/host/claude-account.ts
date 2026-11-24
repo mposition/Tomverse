@@ -51,6 +51,7 @@ export async function probeIsolatedClaudeAccount(file: string, cancel: AbortSign
   try {
     profile = await realpath(directory);
     const executable = await stageCliExecutable("anthropic", file, profile, version, signal);
+    signal.throwIfAborted();
     await exec(executable, ["auth", "status"], {
       cwd: profile, env: { ...isolatedCliEnvironment(process.env, profile), CLAUDE_CONFIG_DIR: profile,
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" },

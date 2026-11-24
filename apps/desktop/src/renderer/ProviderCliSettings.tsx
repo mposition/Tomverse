@@ -175,9 +175,9 @@ function CliConnection({ provider, saved, supported, copy, accountCopy, protocol
           setFeedback(null);
           setProtocol(await window.desktop.checkCliProtocol(provider));
         })}>{pending === "protocol" ? copy.checking : protocolCopy.check}</button>}
-      {pending === "protocol" && <button className="soft" type="button" onClick={() => {
-        void window.desktop.cancelCliProtocolCheck().catch(() => setFeedback({ status: "checkFailed" }));
-      }}>{protocolCopy.cancel}</button>}
+      {(pending === "account" || pending === "protocol") && <button className="soft" type="button" onClick={() => {
+        void window.desktop.cancelCliCheck(pending).catch(() => setFeedback({ status: "checkFailed" }));
+      }}>{pending === "account" ? accountCopy.cancel : protocolCopy.cancel}</button>}
       <button className="soft" type="button" disabled={busy} onClick={onBack}>{copy.heading}</button>
     </div>
     {protocol && <div className="provider-cli-result">

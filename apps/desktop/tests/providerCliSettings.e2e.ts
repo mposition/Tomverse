@@ -266,6 +266,13 @@ test("Official CLI paths, sign-in guides and isolated account checks stay tied t
       const account = page.locator(".provider-cli-account");
       const checkSignIn = page.getByRole("button", { name: "Check isolated sign-in", exact: true });
       if (fixtureAccountChecks && ["openai", "anthropic", "google", "xai", "qwen", "moonshot", "mistral", "minimax"].includes(entry.id)) {
+        if (entry.id === "minimax") {
+          await checkSignIn.click();
+          await page.getByRole("button", { name: "Cancel sign-in check", exact: true }).click();
+          await expect(checkSignIn).toBeEnabled();
+          await expect(account.getByText("Sign-in unconfirmed", { exact: true })).toBeVisible();
+          await expect(account.getByText("Unknown", { exact: true })).toBeVisible();
+        }
         await checkSignIn.click();
         await expect(account.getByText("Sign-in required", { exact: true })).toBeVisible({ timeout: 45_000 });
         if (entry.id === "openai") await expect(account.getByText("Commercial integration approval required")).toBeVisible();

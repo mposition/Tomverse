@@ -472,6 +472,7 @@ async function runIsolatedProbe<T>(provider: CliProtocolProvider, file: string, 
     if (!address || typeof address === "string") return failure(false);
     const origin = `http://127.0.0.1:${address.port}`;
     const { executable, args, env } = await protocolLaunch(provider, file, profile, origin, version, signal);
+    signal.throwIfAborted();
     const child = spawn(executable, args, {
       cwd: profile, signal, killSignal: "SIGKILL", windowsHide: true, shell: false, stdio: ["pipe", "pipe", "ignore"],
       env: { ...env, HTTP_PROXY: origin, HTTPS_PROXY: origin, ALL_PROXY: origin, NO_PROXY: "127.0.0.1" },

@@ -285,7 +285,7 @@ export type DesktopApi = {
   checkCliAccount(provider: CliProvider): Promise<CliAccount>;
   openCliAuthGuide(provider: CliProvider): Promise<void>;
   checkCliProtocol(provider: CliProvider): Promise<CliProtocolCheck>;
-  cancelCliProtocolCheck(): Promise<void>;
+  cancelCliCheck(kind: "account" | "protocol"): Promise<void>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   chooseRoot(): Promise<boolean>;
   retryCodeCatalog(): Promise<void>;

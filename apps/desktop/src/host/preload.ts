@@ -21,7 +21,7 @@ if (trustedWindow) {
     checkCliAccount: (provider: Parameters<DesktopApi["checkCliAccount"]>[0]) => ipcRenderer.invoke("desktop:check-cli-account", provider),
     openCliAuthGuide: (provider: Parameters<DesktopApi["openCliAuthGuide"]>[0]) => ipcRenderer.invoke("desktop:open-cli-auth-guide", provider),
     checkCliProtocol: (provider: Parameters<DesktopApi["checkCliProtocol"]>[0]) => ipcRenderer.invoke("desktop:check-cli-protocol", provider),
-    cancelCliProtocolCheck: () => ipcRenderer.invoke("desktop:cancel-cli-protocol"),
+    cancelCliCheck: (kind: Parameters<DesktopApi["cancelCliCheck"]>[0]) => ipcRenderer.invoke("desktop:cancel-cli-check", kind),
     subscribe(listener: (snapshot: Snapshot) => void) {
       const onState = (_event: Electron.IpcRendererEvent, snapshot: Snapshot) => listener(snapshot);
       ipcRenderer.on("desktop:changed", onState);

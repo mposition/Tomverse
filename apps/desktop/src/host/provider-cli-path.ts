@@ -177,13 +177,13 @@ export async function inspectCliPath(provider: CliProvider, selectedPath: string
   }
 }
 
-export async function cliPathStillMatches(provider: CliProvider, selected: string, checked: VerifiedCliPathInspection) {
+export async function cliPathStillMatches(provider: CliProvider, selected: string, checked: VerifiedCliPathInspection, signal?: AbortSignal) {
   try {
     if (checked.fileStamp !== undefined) {
       return await realpath(selected) === checked.file && fileStamp(await lstat(checked.file)) === checked.fileStamp;
     }
     // Verify a multi-file installation once more with its watcher already active.
-    const current = await inspectCliPath(provider, selected);
+    const current = await inspectCliPath(provider, selected, signal);
     return current.status === "pathVerified" && current.file === checked.file && current.version === checked.version;
   } catch {
     return false;

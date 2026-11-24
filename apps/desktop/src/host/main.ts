@@ -513,7 +513,15 @@ async function checkVerifiedCli<T>(provider: CliProvider, kind: "account" | "pro
       return blocked("unavailable");
     }
     const result = await run(inspection.file, controller.signal, inspection.version);
-    return state.cliPaths[provider] === saved ? result : blocked("unavailable");
+    if (controller.signal.aborted || closing) return blocked("cancelled");
+    const current = await cliPathStillMatches(provider, saved.path, inspection, controller.signal);
+    if (state.cliPaths[provider] !== saved) return blocked("unavailable");
+    if (controller.signal.aborted || closing) return blocked("cancelled");
+    if (!current) {
+      invalidateCliPath(provider, saved);
+      return blocked("unavailable");
+    }
+    return result;
   } finally {
     configuringCli = false;
     cliInspection = undefined;
@@ -2295,7 +2303,10 @@ function registerIpc() {
   main("desktop:check-cli-account", (value) => readCliAccount(cliProvider.parse(value)));
   const readCliProtocol = DESKTOP_CLI_PROTOCOL_CHECK_ALLOWED ? checkCliProtocol : () => ({ status: "unavailable" });
   main("desktop:check-cli-protocol", (value) => readCliProtocol(cliProvider.parse(value)));
-  main("desktop:cancel-cli-protocol", () => { if (cliInspection?.kind === "protocol") cliInspection.controller.abort(); });
+  main("desktop:cancel-cli-check", (value) => {
+    const kind = z.enum(["account", "protocol"]).parse(value);
+    if (cliInspection?.kind === kind) cliInspection.controller.abort();
+  });
   main("desktop:open-cli-auth-guide", (value) => shell.openExternal(cliAuthGuides[cliProvider.parse(value)]));
   main("desktop:choose-root", chooseRoot);
   main("desktop:retry-code-catalog", retryCodeCatalog);
