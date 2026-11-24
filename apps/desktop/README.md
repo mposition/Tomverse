@@ -2,7 +2,7 @@
 
 This workspace contains the Electron main process, a sandboxed preload and local Vite renderer, and a separate Code runtime process that bundles the existing Tomverse CLI headless entry. The approval window is owned by the main process. The renderer receives app capabilities through named IPC methods.
 
-The default build starts with no signed-in Desktop account. Chat, Review, Plugins and the account surface open the existing Tomverse web app. The local-only integration fixture starts a temporary fake HTTP server and fresh application profile. It exercises the real Code runtime and is excluded from packaged builds.
+Desktop starts signed out. Once you connect your Tomverse account, Chat and Review can show your existing conversations. Availability of native actions depends on the account and server capabilities. The local integration fixture uses a temporary loopback server and profile and exercises the shared Code runtime. Standard packages exclude the fixture.
 
 A connected Desktop Chat account reads its web history through the same conversation API. The server-side `TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED` switch defaults off and requires Desktop authentication. Once enabled, Desktop uses the existing Chat model and credit checks for text questions. Deleting a conversation requires confirmation in the app.
 
@@ -59,6 +59,14 @@ On each supported Mac architecture, build two ascending local `.pkg` versions in
 sudo -v
 node apps/desktop/scripts/verify-mac-pkg-lifecycle.mjs --disposable --previous "<older pkg>" --update "<newer pkg>"
 ```
+
+## Release checks
+
+Record the OS, architecture, app version, artifact SHA-256, and the results of install, launch, update, removal, and reinstall. Check that settings and local Code history survive the applicable operations. For Windows, use the signed MSIX lifecycle check above. For Intel and Apple Silicon Macs, use the native PKG check. For Debian x64, use the package manager in a disposable graphical session.
+
+Run browser sign-in, same-account Code key binding, Chat and Review, image generation, approved Code edits and commands, cancellation, and recovery on the relevant packaged app. Record whether the run used a local fixture or an approved account and live service. Live verification requires an authorized account and spending scope. Check each live charge against its service receipt.
+
+Record distribution signing, the public update feed, and any unverified platform features in the release results.
 
 ## Update channel
 
