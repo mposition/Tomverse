@@ -31,6 +31,7 @@ test("Code saves fallback settings in the selected connection scope and can revo
     app = await launch(endpoint);
     const page = await app.firstWindow();
     await page.getByRole("button", { name: "Desktop settings" }).click();
+    await page.getByRole("button", { name: "Execution and limits", exact: true }).click();
     const state = () => page.evaluate(() => window.desktop.state());
     const scope = (await state()).codeFallback?.scope;
     assert.ok(scope);
@@ -80,6 +81,7 @@ test("Code saves fallback settings in the selected connection scope and can revo
     app = await launch(otherEndpoint);
     const other = await app.firstWindow();
     await other.getByRole("button", { name: "Desktop settings" }).click();
+    await other.getByRole("button", { name: "Execution and limits", exact: true }).click();
     const isolated = await other.evaluate(() => window.desktop.state()).then((snapshot) => snapshot.codeFallback);
     assert.notEqual(isolated?.scope, scope);
     assert.equal(isolated?.settings.automaticFrom, null);
@@ -90,6 +92,7 @@ test("Code saves fallback settings in the selected connection scope and can revo
     app = await launch(endpoint);
     const reopened = await app.firstWindow();
     await reopened.getByRole("button", { name: "Desktop settings" }).click();
+    await reopened.getByRole("button", { name: "Execution and limits", exact: true }).click();
     assert.deepEqual(await reopened.evaluate(() => window.desktop.state()).then((snapshot) => snapshot.codeFallback), alternate);
     await reopened.getByLabel("Switch automatically when limits are reached").selectOption("off");
     await expect(reopened.getByLabel("Switch automatically when limits are reached")).toHaveValue("off");

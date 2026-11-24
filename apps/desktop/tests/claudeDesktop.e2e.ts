@@ -338,6 +338,7 @@ test("Desktop resumes saved Claude Code work and inspects uncertain reads withou
     const state = () => page.evaluate(() => window.desktop.state());
     await page.getByRole("button", { name: "Open local folder" }).click();
     await page.getByRole("button", { name: "Desktop settings" }).click();
+    await page.getByRole("button", { name: "Execution and limits", exact: true }).click();
     await page.getByLabel("Preferred execution mode").selectOption("provider_cli");
     await page.evaluate(async () => {
       const scope = (await window.desktop.state()).codeFallback!.scope;

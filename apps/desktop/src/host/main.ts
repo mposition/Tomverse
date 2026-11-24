@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, deleteSession, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
-import { accountWebDestination, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
+import { accountWebDestination, settingsWebInput, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
@@ -55,9 +55,10 @@ import { IMAGE_QUALITY_BY_PRESET } from "../../../../lib/imageGenerationPricing"
 import { attachmentBytesInput, type AttachmentBytesInput, type AttachmentUpload } from "../attachment-contract";
 import { CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentLimits";
 import { requireArtifactFormat, sanitizeArtifactFilename } from "../../../../lib/generatedArtifactCore";
-import { SETTINGS_TAB_QUERY_PARAM, settingsSectionHref } from "../../../../lib/settingsNavigation";
+import { settingsTabHref, settingsSectionHref } from "../../../../lib/settingsNavigation";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
 import { desktopControlsCopy } from "../../../../locales/desktopControls";
+import { desktopSettingsCopy } from "../../../../locales/desktopSettings";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
 
 const origin = DESKTOP_APP_ORIGIN;
@@ -83,9 +84,9 @@ const unsafeSwitches = [
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api",
   image: IMAGE_WORKSPACE_WEB_PATH, imports: "/settings/imports", memory: settingsSectionHref("memory", "chat"), privacy: "/privacy" } as const;
 const accountWeb = {
-  billing: { label: "manageBilling", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=plan" },
+  billing: { label: "manageBilling", path: settingsTabHref("plan", "chat") },
   export: { label: "exportData", path: "/settings/data" },
-  delete: { label: "deleteAccount", path: "/chat?" + SETTINGS_TAB_QUERY_PARAM + "=account" },
+  delete: { label: "deleteAccount", path: settingsTabHref("account", "chat") },
 } as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_PACKAGED_TASK_QA: boolean;
@@ -1914,22 +1915,25 @@ async function removeChat(id: string) {
   }, "chat");
 }
 
-async function openAccountWeb(destination: AccountWebDestination) {
+async function confirmAccountWeb(path: string, label: string) {
   const account = state.account;
   const window = mainWindow;
   const accountSignal = chatSession.signal;
   if (account.stage !== "connected" || !window || window.isDestroyed() || signingOut || closing) return false;
-  const settings = accountWeb[destination];
   const copy = nativeCopy();
-  const label = desktopControlsCopy[state.language ?? "en"][settings.label];
   const { response } = await dialog.showMessageBox(window, {
     type: "question", title: label, message: copy.accountBrowser.replace("{action}", () => label),
     detail: copy.accountHint.replace("{account}", () => account.label),
     buttons: [copy.cancel, copy.openTomverse], cancelId: 0, defaultId: 0, noLink: true,
   });
   if (response !== 1 || window !== mainWindow || window.isDestroyed() || accountSignal.aborted || signingOut || closing) return false;
-  await shell.openExternal(DESKTOP_LIVE_ORIGIN + settings.path);
+  await shell.openExternal(DESKTOP_LIVE_ORIGIN + path);
   return true;
+}
+
+function openAccountWeb(destination: AccountWebDestination) {
+  const settings = accountWeb[destination];
+  return confirmAccountWeb(settings.path, desktopControlsCopy[state.language ?? "en"][settings.label]);
 }
 
 async function sendChat(request: ChatTurnInput): Promise<ChatTurnResult> {
@@ -2434,6 +2438,16 @@ function registerIpc() {
   main("desktop:code-notifications", (value) => setCodeNotifications(z.boolean().parse(value)));
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));
   main("desktop:account-web", (destination) => openAccountWeb(accountWebDestination.parse(destination)));
+  main("desktop:settings-web", async (value) => {
+    const { tab, product } = settingsWebInput.parse(value);
+    const path = `/auth/signin?${new URLSearchParams({ callbackUrl: settingsTabHref(tab, product) })}`;
+    if (state.account.stage === "connected") {
+      return confirmAccountWeb(path, desktopSettingsCopy(state.language ?? "en")[tab]);
+    }
+    if (signingOut || closing) return false;
+    await shell.openExternal(DESKTOP_LIVE_ORIGIN + path);
+    return true;
+  });
   main("desktop:check-update", update.check);
   main("desktop:install-update", update.install);
   main("desktop:sign-in", signIn);

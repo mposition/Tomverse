@@ -5,8 +5,8 @@ export function MemoryPrivacySettings({ language, openMemory, openPrivacy, openH
   language: Language; openMemory: () => void; openPrivacy: () => void; openHistory: () => void;
 }) {
   const copy = desktopPrivacyCopy(language);
-  return <section className="execution-settings memory-privacy">
-    <h2>{copy.title}</h2>
+  return <section className="memory-privacy desktop-setting-section">
+    <h3>{copy.title}</h3>
     <p>{copy.summary}</p>
     <ul>
       <li>

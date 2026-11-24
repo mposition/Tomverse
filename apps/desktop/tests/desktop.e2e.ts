@@ -109,6 +109,7 @@ test("Code shows only its task receipts and preserves Smart Adaptive pin and app
 
     const setNotifications = async (enabled: boolean) => {
       await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByTestId("desktop-settings-preferences").click();
       const checkbox = page.getByRole("checkbox", { name: "Notify me when Code tasks finish" });
       await expect(checkbox).toBeChecked({ checked: !enabled });
       await checkbox.click();
@@ -297,6 +298,7 @@ setTimeout(() => process.exit(0), 35000).unref();
       await rename(originalRoot, root);
     }
     await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByTestId("desktop-settings-preferences").click();
     await page.getByRole("combobox", { name: "Language", exact: true }).selectOption("ko");
     await expect(page.getByRole("heading", { name: "Desktop 업데이트" })).toBeVisible();
     await page.getByRole("button", { name: "Code", exact: true }).click();
@@ -318,6 +320,7 @@ setTimeout(() => process.exit(0), 35000).unref();
     await expect(page.getByText("The patch was declined.", { exact: true })).toBeVisible();
     assert.equal(await readFile(join(root, "sum.mjs"), "utf8"), original);
     await page.getByRole("button", { name: "설정", exact: true }).click();
+    await page.getByTestId("desktop-settings-preferences").click();
     await page.getByRole("combobox", { name: "언어", exact: true }).selectOption("en");
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await expect(page.getByRole("button", { name: "New task" })).toBeEnabled();
@@ -481,6 +484,7 @@ setTimeout(() => process.exit(0), 35000).unref();
     const bottom = await page.getByRole("form", { name: "Code composer" }).evaluate((element) => innerHeight - element.getBoundingClientRect().bottom);
     assert.ok(bottom > 0 && bottom <= 20, `composer gap: ${bottom}`);
     await page.getByRole("button", { name: "Desktop settings" }).click();
+    await page.getByTestId("desktop-settings-preferences").click();
     await expect(page.getByRole("heading", { name: "Desktop updates" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Check for updates" })).toBeDisabled();
 
@@ -496,6 +500,7 @@ setTimeout(() => process.exit(0), 35000).unref();
     await assert.rejects(readFile(join(root, "undo-deleted.txt")), { code: "ENOENT" });
     if (process.platform === "win32") {
       await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByTestId("desktop-settings-preferences").click();
       await page.getByRole("combobox", { name: "Language", exact: true }).selectOption("de");
       await page.getByRole("button", { name: "Code", exact: true }).click();
       await expect(page.getByRole("group", { name: "Modellantwort" })).toContainText("The reversible batch was applied.");
@@ -511,6 +516,7 @@ setTimeout(() => process.exit(0), 35000).unref();
       await expect(undo).toBeFocused();
       assert.equal(await readFile(join(root, "large-new.txt"), "utf8"), largeDiff);
       await page.getByRole("button", { name: "Einstellungen", exact: true }).click();
+      await page.getByTestId("desktop-settings-preferences").click();
       await page.getByRole("combobox", { name: "Sprache", exact: true }).selectOption("en");
       await page.getByRole("button", { name: "Code", exact: true }).click();
     }

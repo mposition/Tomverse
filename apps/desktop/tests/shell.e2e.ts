@@ -14,6 +14,156 @@ const require = createRequire(import.meta.url);
 const executablePath: string = process.env.TOMVERSE_DESKTOP_TEST_ELECTRON ?? require("electron");
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const shellUrl = "tomverse://desktop/";
+const authOrigin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
+
+test("Desktop settings follow the account tab order and return to the workspace that opened them", { timeout: 60_000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), "tomverse-settings-"));
+  let application: ElectronApplication | undefined;
+  try {
+    await writeFile(join(profile, "language.txt"), "en");
+    application = await electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
+    const page = await application.firstWindow();
+    await application.evaluate(({ shell }) => {
+      const host = globalThis as typeof globalThis & { settingsTargets: string[] };
+      host.settingsTargets = [];
+      shell.openExternal = async (href) => { host.settingsTargets.push(href); };
+    });
+    const rail = page.getByRole("navigation", { name: "Workspaces" });
+    const entry = rail.getByRole("button", { name: "Settings", exact: true });
+    const account = page.getByRole("navigation", { name: "Tomverse", exact: true });
+    const code = page.getByRole("navigation", { name: "Tomverse Code", exact: true });
+    await rail.getByRole("button", { name: "Review", exact: true }).click();
+    await entry.click();
+    await expect(account.getByRole("button")).toHaveText([
+      "Account", "Preferences", "AI assistants", "AI personalization", "Data", "Developer", "Plan",
+    ]);
+    await expect(code.getByRole("button")).toHaveText(["Execution and limits", "Development CLIs", "Task permissions", "Local task history"]);
+    await expect(account.getByRole("button", { name: "Account", exact: true })).toHaveAttribute("aria-current", "page");
+    const artifacts = process.env.TOMVERSE_DESKTOP_SETTINGS_QA;
+    if (artifacts) {
+      await page.screenshot({ path: join(artifacts, "desktop-settings-dark.png"), animations: "disabled" });
+      await page.getByRole("button", { name: "Use light theme" }).click();
+      await page.screenshot({ path: join(artifacts, "desktop-settings-light.png"), animations: "disabled" });
+    }
+
+    const tabs = [
+      ["account", "Open Tomverse account"], ["preferences", "Open Preferences"], ["assistants", "Open AI assistants"],
+      ["ai", "Open AI personalization"], ["data", "Open Data"], ["developer", "Open Developer"], ["plan", "Open Plan"],
+    ];
+    for (const [tab, action] of tabs) {
+      const button = page.getByTestId(`desktop-settings-${tab}`);
+      await button.click();
+      await expect(button).toHaveAttribute("aria-current", "page");
+      await page.getByRole("button", { name: action, exact: true }).click();
+    }
+    const targets = await application.evaluate(() =>
+      (globalThis as typeof globalThis & { settingsTargets: string[] }).settingsTargets);
+    assert.deepEqual(targets, tabs.map(([tab]) =>
+      `https://tomverse.app/auth/signin?callbackUrl=%2Freview%3Fsettings%3D${tab}`));
+    await assert.rejects(page.evaluate(() => window.desktop.openSettingsWeb({ tab: "other" as "plan", product: "chat" })));
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(page.getByRole("main").getByRole("heading", { name: "Review", exact: true })).toBeVisible();
+    await expect(entry).toBeFocused();
+    await entry.click();
+    await page.getByTestId("desktop-settings-preferences").press("Escape");
+    await expect(account).toHaveCount(0);
+    await expect(entry).toHaveAttribute("aria-pressed", "false");
+    await expect(entry).toBeFocused();
+
+    await rail.getByRole("button", { name: "Code", exact: true }).click();
+    await entry.click();
+    await code.getByRole("button", { name: "Task permissions", exact: true }).click();
+    await expect(page.getByRole("main").getByText("Manual", { exact: true })).toBeVisible();
+    await code.getByRole("button", { name: "Local task history", exact: true }).click();
+    const retention = page.getByRole("checkbox", { name: "Save to local history", exact: true });
+    await retention.uncheck();
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(retention).not.toBeChecked();
+  } finally {
+    await application?.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("Account settings preserve the signed-in Chat conversation and draft", { timeout: 60_000, skip: !authOrigin }, async () => {
+  assert.match(authOrigin!, /^http:\/\/127\.0\.0\.1:\d{4,5}$/);
+  const profile = await mkdtemp(join(tmpdir(), "tomverse-account-settings-"));
+  const conversation = { id: "account-settings-chat", title: "Chat before opening settings", kind: "chat", surface: "chat", productKey: "chat" };
+  let application: ElectronApplication | undefined;
+  try {
+    await writeFile(join(profile, "language.txt"), "en");
+    application = await electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
+    await application.evaluate(({ shell, dialog }, { origin, chat }) => {
+      const host = globalThis as typeof globalThis & { approved?: boolean; detail?: string; settingsTarget?: string };
+      const realFetch = globalThis.fetch;
+      shell.openExternal = async (href) => {
+        const target = new URL(href);
+        if (target.origin === "https://tomverse.app" && target.pathname === "/auth/signin") {
+          host.settingsTarget = href;
+          return;
+        }
+        if (target.origin !== origin || target.pathname !== "/auth/desktop") throw new Error("Unexpected browser destination.");
+        const callback = new URL(target.searchParams.get("redirect_uri")!);
+        if (callback.hostname !== "127.0.0.1" || callback.pathname !== "/desktop-login/callback") {
+          throw new Error("Unexpected test callback.");
+        }
+        callback.search = new URLSearchParams({ state: target.searchParams.get("state")!, grant: "a".repeat(43) }).toString();
+        if (!(await realFetch(callback)).ok) throw new Error("Unable to connect the test account.");
+      };
+      dialog.showMessageBox = async (_window: unknown, options?: Electron.MessageBoxOptions) => {
+        if (options?.title !== "AI assistants") throw new Error("Unexpected settings dialog.");
+        host.detail = options.detail;
+        return { response: host.approved ? 1 : 0, checkboxChecked: false };
+      };
+      globalThis.fetch = async (url) => {
+        const target = new URL(String(url));
+        if (target.origin !== origin) throw new Error("Unexpected Desktop request.");
+        if (target.pathname === "/api/auth/desktop/exchange") {
+          return Response.json({ ok: true, accessToken: "fixture-access", refreshToken: "fixture-refresh", expiresIn: 600 });
+        }
+        if (target.pathname === "/api/auth/desktop/session") {
+          return Response.json({ ok: true, account: { id: "fixture-account", name: "Settings Fixture", email: null } });
+        }
+        if (target.pathname === "/api/products/chat/capabilities") return Response.json({ autoSelection: { offered: false }, desktopWrite: true });
+        if (target.pathname === "/api/conversations") return Response.json([chat]);
+        if (target.pathname === `/api/conversations/${chat.id}`) return Response.json({ ...chat, messages: [],
+          messagePage: { nextCursor: null }, selectionMode: "manual", selectedModels: [], autoSelection: { offered: false },
+        });
+        return Response.json({}, { status: 404 });
+      };
+    }, { origin: authOrigin, chat: conversation });
+    const page = await application.firstWindow();
+    const rail = page.getByRole("navigation", { name: "Workspaces" });
+    const settings = rail.getByRole("button", { name: "Settings", exact: true });
+    await settings.click();
+    await page.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
+    await expect(page.getByText("Connected as Settings Fixture")).toBeVisible();
+    await rail.getByRole("button", { name: "Chat", exact: true }).click();
+    const chat = page.getByRole("button", { name: conversation.title, exact: true });
+    await chat.click();
+    const message = page.getByRole("textbox", { name: "Chat message", exact: true });
+    await message.fill("A draft for the selected conversation");
+    await settings.click();
+    await page.getByTestId("desktop-settings-assistants").click();
+    const launch = page.getByRole("button", { name: "Open AI assistants", exact: true });
+    const handoff = () => application!.evaluate(() => {
+      const host = globalThis as typeof globalThis & { detail?: string; settingsTarget?: string };
+      return { detail: host.detail, target: host.settingsTarget };
+    });
+    await launch.click();
+    await expect.poll(async () => (await handoff()).detail).toContain("Settings Fixture");
+    assert.equal((await handoff()).target, undefined);
+    await application.evaluate(() => { (globalThis as typeof globalThis & { approved?: boolean }).approved = true; });
+    await launch.click();
+    await expect.poll(async () => (await handoff()).target).toBe("https://tomverse.app/auth/signin?callbackUrl=%2Fchat%3Fsettings%3Dassistants");
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(chat).toHaveAttribute("aria-current", "page");
+    await expect(message).toHaveValue("A draft for the selected conversation");
+  } finally {
+    await application?.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 
 test("Desktop keeps the compact history drawer reachable at 200 percent zoom", { timeout: 90_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "tomverse-compact-history-"));
@@ -109,6 +259,7 @@ test("Desktop isolates its shell and restores its preferences after a renderer c
       assert.deepEqual(await readFile(icon), await readFile(join(desktopDir, "..", "..", "app", "favicon.ico")));
     }
     await page.getByRole("button", { name: "Desktop settings" }).click();
+    await page.getByTestId("desktop-settings-preferences").click();
     await expect(page.getByRole("button", { name: "Check for updates" })).toBeDisabled();
 
     await application.evaluate(({ shell, dialog }) => {
@@ -155,7 +306,7 @@ test("Desktop isolates its shell and restores its preferences after a renderer c
     await tools.getByRole("button", { name: "Plugins", exact: true }).click();
     await page.getByRole("button", { name: "Open Plugins", exact: true }).click();
     await page.getByRole("button", { name: "Desktop settings" }).click();
-    await page.getByRole("button", { name: "Memory and privacy" }).click();
+    await page.getByTestId("desktop-settings-ai").click();
     await expect(page.getByRole("heading", { name: "Memory and privacy" })).toBeVisible();
     await expect(page.getByText("Selected context only", { exact: true })).toBeVisible();
     const privacyArtifacts = process.env.TOMVERSE_DESKTOP_PRIVACY_QA;
@@ -274,6 +425,7 @@ test("Desktop loads all supported workspace languages and restores the selection
     let current: typeof options[number] = options[6];
     for (const next of options) {
       await page.getByRole("button", { name: current.settings, exact: true }).click();
+      await page.getByTestId("desktop-settings-preferences").click();
       const languages = page.getByRole("combobox", { name: current.language, exact: true });
       await expect(languages.getByRole("option")).toHaveCount(8);
       await languages.selectOption(next.id);

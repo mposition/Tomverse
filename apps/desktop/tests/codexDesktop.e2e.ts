@@ -151,6 +151,7 @@ test("Code steers, resumes and checks saved Codex work without replaying uncerta
     assert.equal((await state()).codexFixtureModel, model);
     await page.getByRole("button", { name: "Open local folder" }).click();
     await page.getByRole("button", { name: "Desktop settings" }).click();
+    await page.getByRole("button", { name: "Execution and limits", exact: true }).click();
     await page.getByLabel("Preferred execution mode").selectOption("provider_cli");
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await expect(page.getByText("Codex · Local test", { exact: true })).toBeVisible();

@@ -34,7 +34,10 @@ test("Code saves its execution preference and only sends requests through the sh
     const model = page.getByLabel("Model", { exact: true });
     const send = page.getByRole("button", { name: "Send Code request" });
     const request = page.getByRole("textbox", { name: "Code request", exact: true });
-    const settings = page.getByRole("button", { name: "Desktop settings" });
+    const settings = async () => {
+      await page.getByRole("button", { name: "Desktop settings" }).click();
+      await page.getByRole("button", { name: "Execution and limits", exact: true }).click();
+    };
     const preference = page.getByLabel("Preferred execution mode");
     const reload = page.getByRole("button", { name: "Reload Code models" });
     await expect(request).toHaveAccessibleDescription(/Code models could not load/);
@@ -68,7 +71,7 @@ test("Code saves its execution preference and only sends requests through the sh
     await page.getByRole("button", { name: "Show history", exact: true }).click();
     await page.getByRole("button", { name: "Open local folder" }).click();
     await expect(page.getByText("No saved tasks in this project yet.")).toBeVisible();
-    await settings.click();
+    await settings();
     await expect(preference).toHaveValue("tomverse_api");
     await preference.selectOption("provider_cli");
     await expect.poll(async () => (await state()).codeExecutionPreference).toBe("provider_cli");
@@ -92,7 +95,7 @@ test("Code saves its execution preference and only sends requests through the sh
     await expect(send).toBeEnabled();
     await expect.poll(async () => (await state()).codeExecutionPreference).toBe("tomverse_api");
     assert.equal(gateway.completions.length, 0);
-    await settings.click();
+    await settings();
     await preference.selectOption("provider_cli");
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await modelMenu.click();
@@ -132,7 +135,7 @@ test("Code saves its execution preference and only sends requests through the sh
     assert.equal(gateway.completions.length, 1);
     assert.equal((await state()).task?.execution, undefined);
 
-    await settings.click();
+    await settings();
     await preference.selectOption("tomverse_api");
     await expect.poll(async () => (await state()).codeExecutionPreference).toBe("tomverse_api");
     await page.getByRole("button", { name: "Code", exact: true }).click();
@@ -144,13 +147,14 @@ test("Code saves its execution preference and only sends requests through the sh
     await expect.poll(async () => (await state()).task?.status).toBe("completed");
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["api-only", "fake-coder"]);
 
-    await settings.click();
+    await settings();
     await preference.selectOption("provider_cli");
     await expect.poll(async () => (await state()).codeExecutionPreference).toBe("provider_cli");
     await app.close();
     app = await launch();
     const restarted = await app.firstWindow();
     await restarted.getByRole("button", { name: "Desktop settings" }).click();
+    await restarted.getByRole("button", { name: "Execution and limits", exact: true }).click();
     await expect(restarted.getByLabel("Preferred execution mode")).toHaveValue("provider_cli");
   } finally {
     await app?.close();

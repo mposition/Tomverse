@@ -9,6 +9,7 @@ import {
   settingsExitHref,
   settingsSectionElementId,
   settingsSectionHref,
+  settingsTabHref,
   stripSettingsDeepLink,
   settingsSectionGroupLabelKey,
   SETTINGS_TAB_LABEL_KEY,
@@ -22,6 +23,7 @@ import {
   settingsReturnProductFrom,
 } from "../lib/settingsNavigation.ts";
 import {
+  ACCOUNT_SETTINGS_TABS,
   consumePendingAccountSettingsRequest,
   isAccountSettingsTab,
   readAccountSettingsOpenRequest,
@@ -39,6 +41,16 @@ const LOCALES = { en, ko };
 // checked in every language rather than in the two the rest of this file
 // happens to assert on.
 const ALL_LOCALES = { de, en, es, fr, ko, pt, zh };
+
+test("product settings links round-trip every tab through the web deep-link parser", () => {
+  for (const product of ["chat", "review", "studio"]) {
+    for (const tab of ACCOUNT_SETTINGS_TABS) {
+      const url = new URL(settingsTabHref(tab, product), "https://tomverse.app");
+      assert.equal(url.pathname, `/${product}`);
+      assert.deepEqual(parseSettingsDeepLink(url.search), { tab, section: null });
+    }
+  }
+});
 
 test("every entry with a detail page addresses the settings list on Review", () => {
   for (const section of SETTINGS_SECTION_IDS) {

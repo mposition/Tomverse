@@ -158,6 +158,11 @@ export const isSettingsSectionId = (
 export const settingsSectionElementId = (section: SettingsSectionId) =>
     `settings-entry-${section}`;
 
+export const settingsTabHref = (
+    tab: AccountSettingsTab,
+    product: ConversationProductKey = "review"
+) => `${PRODUCT_SURFACE_PATH[product]}?${new URLSearchParams({ [SETTINGS_TAB_QUERY_PARAM]: tab })}`;
+
 export const settingsSectionHref = (
     section: SettingsSectionId,
     product: ConversationProductKey = "review"

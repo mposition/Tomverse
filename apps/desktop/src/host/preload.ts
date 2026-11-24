@@ -49,6 +49,7 @@ if (trustedWindow) {
     copyDiagnostics: () => ipcRenderer.invoke("desktop:copy-diagnostics"),
     openWeb: (destination: Parameters<DesktopApi["openWeb"]>[0]) => ipcRenderer.invoke("desktop:web", destination),
     openAccountWeb: (destination: Parameters<DesktopApi["openAccountWeb"]>[0]) => ipcRenderer.invoke("desktop:account-web", destination),
+    openSettingsWeb: (input: Parameters<DesktopApi["openSettingsWeb"]>[0]) => ipcRenderer.invoke("desktop:settings-web", input),
     checkUpdate: () => ipcRenderer.invoke("desktop:check-update"),
     installUpdate: () => ipcRenderer.invoke("desktop:install-update"),
     setCodeNotifications: (enabled: boolean) => ipcRenderer.invoke("desktop:code-notifications", enabled),

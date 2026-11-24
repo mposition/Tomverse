@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import "@tomverse/ui-tokens/tokens.css";
 import logo from "../../../../public/tomverse-logo.png";
+import { ACCOUNT_SETTINGS_TABS, isAccountSettingsTab, type AccountSettingsTab } from "../../../../lib/accountSettingsEvents";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
 import { desktopChatCopy } from "../../../../locales/desktopChat";
 import { desktopCliAccountCopy } from "../../../../locales/desktopCliAccount";
@@ -17,11 +18,12 @@ import { desktopNativeCopy } from "../../../../locales/desktopNative";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopReviewCopy } from "../../../../locales/desktopReview";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
+import { desktopSettingsCopy } from "../../../../locales/desktopSettings";
 import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type Model, type StartInput, type Task } from "../contract";
-import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
+import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
 import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
@@ -49,7 +51,9 @@ declare global {
   }
 }
 
-type Surface = "chat" | "review" | "code" | "plugins" | "settings";
+type Workspace = "chat" | "review" | "code" | "plugins";
+type Surface = Workspace | "settings";
+type SettingsView = AccountSettingsTab | "execution" | "list" | "permissions" | "local-history" | CliProvider;
 type Theme = "dark" | "light";
 type ShellCopy = (typeof desktopShellCopy)[Language];
 type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "rejectedReferences";
@@ -192,8 +196,12 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
 
 function Desktop() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [surface, setSurface] = useState<Surface>("code");
-  const [settingsView, setSettingsView] = useState<"list" | "memory-privacy" | CliProvider | null>(null);
+  const [workspace, setWorkspace] = useState<Workspace>("code");
+  const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
+  const surface: Surface = settingsView ? "settings" : workspace;
+  const webSettingsTab = isAccountSettingsTab(settingsView) ? settingsView : null;
+  const cliSettingsProvider = cliProviders.find((provider) => provider === settingsView);
+  const cliSettingsOpen = settingsView === "list" || Boolean(cliSettingsProvider);
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
   const [legacyLanguage] = useState(readLanguage);
   const language = snapshot?.language ?? legacyLanguage;
@@ -202,6 +210,16 @@ function Desktop() {
   const executionCopy = desktopCodeExecutionCopy[language];
   const cliCopy = desktopProviderCliCopy[language];
   const common = mobileCopy[language];
+  const settingsCopy = desktopSettingsCopy(language);
+  const privacyCopy = desktopPrivacyCopy(language);
+  const codeSettings = [
+    { id: "execution", name: executionCopy.heading },
+    { id: "list", name: cliCopy.heading },
+    { id: "permissions", name: settingsCopy.permissions },
+    { id: "local-history", name: privacyCopy.localHistory },
+  ] as const;
+  const settingsTitle = webSettingsTab ? settingsCopy[webSettingsTab] : cliSettingsProvider ? cliCopy.connection
+    : codeSettings.find(({ id }) => id === settingsView)?.name;
   const native = desktopNativeCopy[language];
   const chatCopy = desktopChatCopy[language];
   const filesCopy = desktopFilesCopy[language];
@@ -236,6 +254,8 @@ function Desktop() {
   const historyToggle = useRef<HTMLButtonElement>(null);
   const historySearchToggle = useRef<HTMLButtonElement>(null);
   const connectionHeading = useRef<"desktop-account" | "desktop-code-key" | null>(null);
+  const settingsTrigger = useRef<HTMLButtonElement>(null);
+  const settingsReturnFocus = useRef<HTMLElement | null>(null);
   const previousNamespace = useRef<string | null>(null);
   const previousAccount = useRef<string | undefined>(undefined);
   const previousCodeKey = useRef<string | undefined>(undefined);
@@ -277,11 +297,17 @@ function Desktop() {
     if (historyOpen && matchMedia(compactHistoryQuery).matches) historyHeading.current?.focus();
   }, [historyOpen]);
   useLayoutEffect(() => {
-    if (surface === "settings" && connectionHeading.current) {
+    if (!settingsView) {
+      const target = settingsReturnFocus.current;
+      if (target) (target.isConnected ? target : settingsTrigger.current)?.focus();
+      settingsReturnFocus.current = null;
+      return;
+    }
+    if (connectionHeading.current) {
       document.getElementById(connectionHeading.current)?.focus();
       connectionHeading.current = null;
     }
-  }, [surface]);
+  }, [settingsView]);
   const savedLanguage = snapshot?.language;
   useEffect(() => {
     if (savedLanguage === null && legacyLanguage !== "en") {
@@ -340,7 +366,25 @@ function Desktop() {
     }
   }, [codeDraft, snapshot?.draftNamespace]);
 
-  const select = (next: Surface) => { setSurface(next); setSettingsView(null); setImagesOpen(false); setNotice(null); setHandoffNotice(null); };
+  function select(next: Workspace) {
+    settingsReturnFocus.current = null;
+    setWorkspace(next);
+    setSettingsView(null);
+    setImagesOpen(false);
+    setNotice(null);
+    setHandoffNotice(null);
+  }
+
+  function openSettings(view: SettingsView = "account") {
+    if (!settingsView && document.activeElement instanceof HTMLElement) settingsReturnFocus.current = document.activeElement;
+    setSettingsView(view);
+    setNotice(null);
+  }
+
+  function closeSettings() {
+    setSettingsView(null);
+    setNotice(null);
+  }
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
   const cliFixture = snapshot?.antigravityFixtureModel ? antigravityFixtureExecution : snapshot?.grokFixtureModel ? grokFixtureExecution : snapshot?.miniMaxFixtureModel ? miniMaxFixtureExecution : snapshot?.zCodeFixtureModel ? zCodeFixtureExecution : snapshot?.deepSeekFixtureModel ? deepSeekFixtureExecution : snapshot?.vibeFixtureModel ? vibeFixtureExecution : snapshot?.kimiFixtureModel ? kimiFixtureExecution : snapshot?.qwenFixtureModel ? qwenFixtureExecution :
@@ -353,18 +397,21 @@ function Desktop() {
   const codeMode = cliFixtureModel && mode === "agent" && !snapshot?.nativeFixtureEdits ? "ask" : mode;
   const update = snapshot?.update;
   const account = snapshot?.account;
-  const nativeChat = surface === "chat" && account?.stage === "connected";
-  const chat = useChatHistory(nativeChat, "chat", accountDraft, language);
-  const nativeReview = surface === "review" && account?.stage === "connected";
-  const review = useChatHistory(nativeReview, "review", accountDraft, language);
+  const chatActive = workspace === "chat" && account?.stage === "connected";
+  const nativeChat = !settingsView && chatActive;
+  const chat = useChatHistory(chatActive, "chat", accountDraft, language);
+  const reviewActive = workspace === "review" && account?.stage === "connected";
+  const nativeReview = !settingsView && reviewActive;
+  const review = useChatHistory(reviewActive, "review", accountDraft, language);
   const reviewRun = useReviewRun(review);
   const chatAttachments = useAttachmentDraft(chat.selected?.id ?? "new",
     snapshot?.capabilities?.attachments === true && snapshot.capabilities.chatWrite, language);
   const reviewAttachments = useAttachmentDraft(review.selected?.id ?? "new",
     snapshot?.capabilities?.attachments === true && Boolean(snapshot.capabilities.review), language);
   const imageCapability = snapshot?.capabilities?.images ?? null;
-  const nativeImages = imagesOpen && !!imageCapability && (nativeChat || nativeReview);
-  const images = useImageWorkspace(nativeImages, language);
+  const imagesActive = imagesOpen && !!imageCapability && (chatActive || reviewActive);
+  const nativeImages = !settingsView && imagesActive;
+  const images = useImageWorkspace(imagesActive, language);
   const handoff = snapshot?.handoff;
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
   const nativeTask = task?.nativeSession;
@@ -551,16 +598,29 @@ function Desktop() {
     target.addEventListener("lostpointercapture", clear);
   }
 
+  const codeHistoryControl = <label className="code-retention">
+    <input type="checkbox" checked={cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory}
+      disabled={busy || pausedByQuota || (!!cliFixtureModel && !snapshot?.cliFixtureHistory)}
+      onChange={(event) => (cliFixtureModel ? setSaveNativeHistory : changeSaveHistory)(event.currentTarget.checked)} />
+    {copy.saveHistory}
+  </label>;
+  const openCodeHistory = () => { select("code"); setHistoryOpen(true); };
   const alertText = notice ? copy[notice].replace("{limit}", MAX_CODE_REFERENCES.toLocaleString(language)) : "";
-  return <div className="desktop" style={{ "--history-width": `${historyWidth}px` } as React.CSSProperties}>
+  return <div className="desktop" style={{ "--history-width": `${historyWidth}px` } as React.CSSProperties}
+    onKeyDown={(event) => {
+      if (!settingsView || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229) return;
+      event.preventDefault();
+      closeSettings();
+    }}>
     <nav className="rail" aria-label={copy.workspaces}>
       <img className="logo" src={logo} width="36" height="36" alt="Tomverse" />
       <div className="rail-tools">
         {nav.map(({ id, label, icon: Icon }) => <button key={id} className="rail-tool" type="button" aria-pressed={surface === id} title={names[id]}
           onClick={() => select(id)}><Icon size={21} aria-hidden="true" /><span>{label ?? names[id]}</span></button>)}
       </div>
-      <button type="button" className="rail-tool rail-settings" aria-pressed={surface === "settings"} title={common.settings}
-        onClick={() => select("settings")}>
+      <button ref={settingsTrigger} type="button" className="rail-tool rail-settings" aria-pressed={surface === "settings"} title={common.settings}
+        onClick={() => settingsView ? closeSettings() : openSettings()}>
         <SlidersHorizontal size={19} aria-hidden="true" /><span>{common.settings}</span>
       </button>
     </nav>
@@ -591,13 +651,20 @@ function Desktop() {
         onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
       {nativeReview && !nativeImages && <ChatHistory chat={review} product="review" busy={reviewRun.running || reviewAttachments.uploading}
         onImages={imageCapability ? () => setImagesOpen(true) : undefined} />}
-      {surface === "settings" && <nav className="settings-navigation" aria-label={common.settings}>
-        <button type="button" aria-current={settingsView === null ? "page" : undefined} onClick={() => setSettingsView(null)}>{executionCopy.heading}</button>
-        <button type="button" aria-current={settingsView && settingsView !== "memory-privacy" ? "page" : undefined}
-          disabled={!snapshot} onClick={() => setSettingsView("list")}>{cliCopy.heading}</button>
-        <button type="button" aria-current={settingsView === "memory-privacy" ? "page" : undefined}
-          onClick={() => setSettingsView("memory-privacy")}>{desktopPrivacyCopy(language).title}</button>
-      </nav>}
+      {settingsView && <div className="settings-navigation">
+        <nav aria-label="Tomverse">
+          <span aria-hidden="true">Tomverse</span>
+          {ACCOUNT_SETTINGS_TABS.map((tab) => <button key={tab} type="button" data-testid={`desktop-settings-${tab}`}
+            aria-current={tab === settingsView ? "page" : undefined}
+            onClick={() => openSettings(tab)}>{settingsCopy[tab]}</button>)}
+        </nav>
+        <nav aria-label="Tomverse Code">
+          <span aria-hidden="true">Tomverse Code</span>
+          {codeSettings.map(({ id, name }) => <button key={id} type="button"
+            aria-current={id === settingsView || (id === "list" && cliSettingsProvider) ? "page" : undefined}
+            disabled={id === "list" && !snapshot} onClick={() => openSettings(id)}>{name}</button>)}
+        </nav>
+      </div>}
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
           setHistoryDraft(false); void act(() => window.desktop.newTask()); composer.current?.focus();
@@ -649,8 +716,7 @@ function Desktop() {
           : nativeChat ? (chat.selected ? chatTitle(chat.selected, language) : common.newChat)
           : nativeReview ? (review.selected ? chatTitle(review.selected, language) : chatCopy.newReview)
             : surface === "code" ? (task?.unreadable ? native.unreadableTask : task?.title || copy.newCodeTask)
-              : surface === "settings" && settingsView && settingsView !== "list" && settingsView !== "memory-privacy"
-                ? cliCopy.connection : names[surface]}</strong>
+              : settingsTitle ?? names[surface]}</strong>
         <div className="header-tools">
           {selectedExcerpt && handoffSource && <button className="soft" type="button" disabled={busy || chat.sending || chat.writing}
             onMouseDown={(event) => event.preventDefault()} onClick={() => void handoffSelection()}>
@@ -673,9 +739,10 @@ function Desktop() {
           <button ref={historyToggle} className="icon" type="button" aria-label={historyOpen ? copy.hideHistory : copy.showHistory}
             aria-expanded={historyOpen} aria-controls={historyOpen ? "desktop-history" : undefined}
             onClick={() => setHistoryOpen(!historyOpen)}><PanelLeft size={18} /></button>
-          {nativeChat && !nativeImages && snapshot?.capabilities?.chatWrite && chat.selected && !chat.selected.isLocked
-            ? <ChatConversationActions key={chat.selected.id} chat={chat} />
-            : <button className="icon" type="button" aria-label={copy.desktopSettings} onClick={() => select("settings")}><Ellipsis size={18} /></button>}
+          {settingsView ? <button className="icon" type="button" aria-label={common.close} onClick={closeSettings}><X size={18} /></button>
+            : nativeChat && !nativeImages && snapshot?.capabilities?.chatWrite && chat.selected && !chat.selected.isLocked
+              ? <ChatConversationActions key={chat.selected.id} chat={chat} />
+              : <button className="icon" type="button" aria-label={copy.desktopSettings} onClick={() => openSettings()}><Ellipsis size={18} /></button>}
         </div>
       </header>
       {handoffNotice && <p className="offline-notice" role="alert">
@@ -694,7 +761,7 @@ function Desktop() {
         }}>
           <div className="content">
             {task ? <TaskConversation task={task} models={task.continuation?.stage === "started" ? snapshot?.models ?? [] : models}
-              language={language} openSettings={() => select("settings")} /> : <section className="welcome">
+              language={language} openSettings={() => openSettings()} /> : <section className="welcome">
               <h2>{copy.build}</h2>
               <div className="project-picker"><button type="button" className="soft" title={snapshot?.root ?? undefined} disabled={busy}
                 onClick={(event) => void openCodeProject(event.currentTarget)}>
@@ -720,8 +787,9 @@ function Desktop() {
             }}>{executionCopy.useApi}</button>}
             {!busy && online && needsCodeConnection && account?.stage !== "unavailable" &&
               <button className="soft" type="button" onClick={() => {
-                connectionHeading.current = account?.stage === "connected" ? "desktop-code-key" : "desktop-account";
-                select("settings");
+                const connected = account?.stage === "connected";
+                connectionHeading.current = connected ? "desktop-code-key" : "desktop-account";
+                openSettings(connected ? "developer" : "account");
               }}>
                 {account?.stage === "connected" ? copy.connectCodeKey : controls.account}
               </button>}
@@ -758,16 +826,13 @@ function Desktop() {
                     onClick={(event) => void attachCodeReferences("folder", event.currentTarget)}><Folder size={15} /> {copy.attachFolders}</button>
                 </div>
               </details>}
-              <select aria-label={copy.codeMode} value={codeMode} disabled={busy || pausedByQuota} onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
-                <option value="agent" disabled={!!cliFixtureModel && !snapshot?.nativeFixtureEdits}>{copy.agent}</option><option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
+              <select aria-label={copy.codeMode} value={codeMode} disabled={busy || pausedByQuota}
+                onChange={(event) => setMode(event.currentTarget.value as StartInput["mode"])}>
+                <option value="agent" disabled={!!cliFixtureModel && !snapshot?.nativeFixtureEdits}>{copy.agent}</option>
+                <option value="ask">{copy.ask}</option><option value="plan">{copy.plan}</option>
               </select>
               <span className="permission"><ShieldCheck size={15} /> {copy.manual}</span>
-              <label className="code-retention">
-                <input type="checkbox" checked={cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : saveHistory}
-                  disabled={busy || pausedByQuota || (!!cliFixtureModel && !snapshot?.cliFixtureHistory)}
-                  onChange={(event) => (cliFixtureModel ? setSaveNativeHistory : changeSaveHistory)(event.currentTarget.checked)} />
-                {copy.saveHistory}
-              </label>
+              {codeHistoryControl}
               <div className="spacer" />
               {(composerModelId || !catalogUnavailable) && <details className="model-menu">
                 <summary aria-label={copy.modelEffort}><Sparkles size={15} />
@@ -813,20 +878,30 @@ function Desktop() {
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
           attachments={reviewAttachments} online={online}
           onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
-        {surface === "settings" ? settingsView === "memory-privacy"
-          ? <MemoryPrivacySettings language={language} openMemory={() => void act(() => window.desktop.openWeb("memory"))}
-            openPrivacy={() => void act(() => window.desktop.openWeb("privacy"))} openHistory={() => { select("code"); setHistoryOpen(true); }} />
-          : settingsView && snapshot
+        {settingsView ? cliSettingsOpen && snapshot
           ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} supportedPaths={snapshot.supportedCliPaths}
-            provider={settingsView === "list" ? undefined : settingsView}
+            provider={cliSettingsProvider}
             goTo={setSettingsView} authFixture={snapshot.cliAuthFixture} protocolCheckAvailable={snapshot.cliProtocolCheckAvailable} />
-          : <section className="settings">
-          <CodeExecutionSettings key={snapshot?.codeFallback?.scope ?? "disconnected"} snapshot={snapshot} language={language}
-            actionFailed={notice === "actionFailed"} act={act} />
-          {!historyOpen && <div className="account-web-actions">
-            <button className="soft settings-cli-entry" type="button" disabled={!snapshot} onClick={() => setSettingsView("list")}>{cliCopy.heading}</button>
-            <button className="soft settings-cli-entry" type="button" onClick={() => setSettingsView("memory-privacy")}>{desktopPrivacyCopy(language).title}</button>
+          : settingsView === "execution" ? <CodeExecutionSettings key={snapshot?.codeFallback?.scope ?? "disconnected"}
+            snapshot={snapshot} language={language} actionFailed={notice === "actionFailed"} act={act} />
+          : <section className="execution-settings settings">
+          <h2 id={settingsView === "account" ? "desktop-account" : undefined} tabIndex={-1}>{settingsTitle}</h2>
+          {webSettingsTab && <div className="settings-launcher">
+            <p>{copy.webFallback}</p>
+            <button className="soft" type="button" onClick={() => void act(() => window.desktop.openSettingsWeb({
+              tab: webSettingsTab, product: workspace === "review" ? "review" : "chat",
+            }))}><ExternalLink size={16} /> {webSettingsTab === "account" ? controls.openAccount : copy.openSurface.replace("{surface}", () => settingsCopy[webSettingsTab])}</button>
           </div>}
+          {settingsView === "permissions" && <div className="desktop-setting-section">
+            <span className="permission"><ShieldCheck size={15} aria-hidden="true" /> {copy.manual}</span>
+          </div>}
+          {settingsView === "local-history" && <div className="execution-setting-row">
+            <div>{codeHistoryControl}<small>{privacyCopy.historyDetail}</small></div>
+            <button className="soft" type="button" onClick={openCodeHistory}>{privacyCopy.manageHistory}</button>
+          </div>}
+          {settingsView === "ai" && <MemoryPrivacySettings language={language} openMemory={() => void act(() => window.desktop.openWeb("memory"))}
+            openPrivacy={() => void act(() => window.desktop.openWeb("privacy"))} openHistory={openCodeHistory} />}
+          {settingsView === "preferences" && <section className="desktop-setting-section">
           <label className="desktop-language">{common.language}
             <select value={language} disabled={!snapshot} onChange={(event) => {
               const next = event.currentTarget.value;
@@ -835,19 +910,20 @@ function Desktop() {
               {SUPPORTED_LANGUAGES.map((option) => <option key={option} value={option} lang={option}>{languageNames[option]}</option>)}
             </select>
           </label>
-          <h2 id="desktop-account" tabIndex={-1}>{controls.account}</h2>
+          <label className="desktop-language">{common.theme}
+            <select value={theme} onChange={(event) => setTheme(event.currentTarget.value === "light" ? "light" : "dark")}>
+              <option value="light">{common.light}</option><option value="dark">{common.dark}</option>
+            </select>
+          </label>
+          </section>}
+          {settingsView === "account" && <section className="desktop-setting-section">
+          <h3>{controls.account}</h3>
           {account?.detail && <p role="status">{native[account.detail]}</p>}
           {account?.stage === "connected" ? <>
             <p role="status">{controls.connectedAs.replace("{account}", () => account.label)}</p>
             {account.storage === "session" && <p>{controls.sessionStorage}</p>}
             <button className="soft" type="button" onClick={() => void act(() => window.desktop.signOut())}>{controls.signOut}</button>
             <div className="account-web-actions">
-              <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("billing"))}>
-                <ExternalLink size={15} /> {controls.manageBilling}
-              </button>
-              <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("export"))}>
-                <ExternalLink size={15} /> {controls.exportData}
-              </button>
               <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb("delete"))}>
                 <ExternalLink size={15} /> {controls.deleteAccount}
               </button>
@@ -865,6 +941,13 @@ function Desktop() {
                   <ExternalLink size={16} /> {controls.signInBrowser}
                 </button>}
             </>}
+          </section>}
+          {account?.stage === "connected" && (settingsView === "data" || settingsView === "plan") && <div className="desktop-setting-section">
+            <button className="soft" type="button" onClick={() => void act(() => window.desktop.openAccountWeb(settingsView === "data" ? "export" : "billing"))}>
+              <ExternalLink size={15} /> {settingsView === "data" ? controls.exportData : controls.manageBilling}
+            </button>
+          </div>}
+          {settingsView === "preferences" && <section className="desktop-setting-section">
           {snapshot?.codeNotifications.available && <label className="code-retention">
             <input type="checkbox" checked={snapshot.codeNotifications.enabled} onChange={(event) => {
               const enabled = event.currentTarget.checked;
@@ -872,7 +955,7 @@ function Desktop() {
             }} />
             {controls.notifyCode}
           </label>}
-          <h2>{controls.updates}</h2><p>Tomverse Desktop {snapshot?.version}</p>
+          <h3>{controls.updates}</h3><p>Tomverse Desktop {snapshot?.version}</p>
           <p role="status">{update?.detail ? native[update.detail]
             : update?.stage === "ready" ? controls.updateReady : update?.stage === "downloading" ? controls.updateDownloading
               : update?.stage === "checking" ? controls.updateChecking : ""}</p>
@@ -880,9 +963,9 @@ function Desktop() {
             ? <button className="soft" disabled={busy} onClick={() => void act(() => window.desktop.installUpdate())}>{controls.restartUpdate}</button>
             : <button className="soft" disabled={update?.stage !== "idle" && update?.stage !== "failed"} onClick={() => void act(() => window.desktop.checkUpdate())}>{controls.checkUpdates}</button>}
           {busy && update?.stage === "ready" && <p>{controls.restartWait}</p>}
-          <p><button className="soft" type="button" onClick={() => void act(() => window.desktop.openWeb(surface))}><ExternalLink size={16} /> {controls.openAccount}</button></p>
-          {account?.stage === "connected" && <section>
-            <h2 id="desktop-code-key" tabIndex={-1}>{controls.codeKey}</h2>
+          </section>}
+          {settingsView === "developer" && account?.stage === "connected" && <section className="desktop-setting-section">
+            <h3 id="desktop-code-key" tabIndex={-1}>{controls.codeKey}</h3>
             {codeKey?.stage === "connected" && <p>{(codeKey.storage === "session" ? controls.sessionKey : controls.connectedAs)
               .replace("{account}", () => codeKey.prefix)}</p>}
             {codeKey?.detail && <p role="status">{native[codeKey.detail]}</p>}

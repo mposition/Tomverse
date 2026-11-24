@@ -116,6 +116,7 @@ test("Desktop connects the selected web account through Chromium and the local c
           return original(input, init);
         };
       }, { key: copiedCodeKey, origin });
+      await desktop.getByTestId("desktop-settings-developer").click();
       await desktop.getByRole("button", { name: "Connect copied key" }).click();
       const prefix = copiedCodeKey.split("_").slice(0, 2).join("_");
       await expect(desktop.getByText(`Connected as ${prefix}`)).toBeVisible();
@@ -202,7 +203,8 @@ test("Desktop connects the selected web account through Chromium and the local c
         await expect.poll(async () => (await settings()).details.length).toBe(1);
         assert.deepEqual((await settings()).targets, []);
         await application.evaluate(() => { (globalThis as typeof globalThis & { acceptSetting: boolean }).acceptSetting = true; });
-        for (const label of ["Manage billing", "Export account data", "Delete account"]) {
+        for (const [tab, label] of [["plan", "Manage billing"], ["data", "Export account data"], ["account", "Delete account"]]) {
+          await desktop.getByTestId(`desktop-settings-${tab}`).click();
           await desktop.getByRole("button", { name: label, exact: true }).click();
         }
         await expect.poll(async () => (await settings()).targets.length).toBe(3);
@@ -393,6 +395,7 @@ test("Desktop connects the selected web account through Chromium and the local c
       await expect(restored.getByText(`Connected as ${email}`)).toBeVisible();
       if (copiedCodeKey) {
         const prefix = copiedCodeKey.split("_").slice(0, 2).join("_");
+        await restored.getByTestId("desktop-settings-developer").click();
         await expect(restored.getByText(`Connected as ${prefix}`)).toBeVisible();
       }
       const renewed = await readFile(join(profile, "desktop-session.dat"));
