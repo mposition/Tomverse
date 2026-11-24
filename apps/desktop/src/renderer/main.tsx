@@ -24,6 +24,7 @@ import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type Model, type StartInput, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
+import { AccountSettingsPreview } from "./AccountSettingsPreview";
 import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { DiffPanel } from "./DiffPanel";
@@ -200,6 +201,7 @@ function Desktop() {
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
   const surface: Surface = settingsView ? "settings" : workspace;
   const webSettingsTab = isAccountSettingsTab(settingsView) ? settingsView : null;
+  const [settingsPreviewFailure, setSettingsPreviewFailure] = useState<AccountSettingsTab | null>(null);
   const cliSettingsProvider = cliProviders.find((provider) => provider === settingsView);
   const cliSettingsOpen = settingsView === "list" || Boolean(cliSettingsProvider);
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
@@ -293,6 +295,10 @@ function Desktop() {
   }, []);
   useEffect(() => applyTheme(theme), [theme]);
   useLayoutEffect(() => applyLanguage(language), [language]);
+  useEffect(() => window.desktop.subscribeAccountSettingsClose(() => {
+    setSettingsView(null);
+    setNotice(null);
+  }), []);
   useLayoutEffect(() => {
     if (historyOpen && matchMedia(compactHistoryQuery).matches) historyHeading.current?.focus();
   }, [historyOpen]);
@@ -376,7 +382,10 @@ function Desktop() {
   }
 
   function openSettings(view: SettingsView = "account") {
-    if (!settingsView && document.activeElement instanceof HTMLElement) settingsReturnFocus.current = document.activeElement;
+    if (!settingsView) {
+      if (document.activeElement instanceof HTMLElement) settingsReturnFocus.current = document.activeElement;
+      setSettingsPreviewFailure(null);
+    }
     setSettingsView(view);
     setNotice(null);
   }
@@ -877,7 +886,11 @@ function Desktop() {
           capability={snapshot?.capabilities?.review ?? null} run={reviewRun}
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
           attachments={reviewAttachments} online={online}
-          onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} /> : <div className="scroll"><div className="content">
+          onImages={(offer) => { images.offerImages(offer); setImagesOpen(true); }} />
+        : webSettingsTab && snapshot?.accountSettingsPreview && account?.stage === "connected" &&
+          settingsPreviewFailure !== webSettingsTab && !(historyOpen && matchMedia(compactHistoryQuery).matches)
+          ? <AccountSettingsPreview tab={webSettingsTab} product={workspace === "review" ? "review" : "chat"} onUnavailable={setSettingsPreviewFailure} />
+          : <div className="scroll"><div className="content">
         {settingsView ? cliSettingsOpen && snapshot
           ? <ProviderCliSettings language={language} paths={snapshot.cliPaths} supportedPaths={snapshot.supportedCliPaths}
             provider={cliSettingsProvider}

@@ -50,6 +50,12 @@ if (trustedWindow) {
     openWeb: (destination: Parameters<DesktopApi["openWeb"]>[0]) => ipcRenderer.invoke("desktop:web", destination),
     openAccountWeb: (destination: Parameters<DesktopApi["openAccountWeb"]>[0]) => ipcRenderer.invoke("desktop:account-web", destination),
     openSettingsWeb: (input: Parameters<DesktopApi["openSettingsWeb"]>[0]) => ipcRenderer.invoke("desktop:settings-web", input),
+    previewAccountSettings: (input: Parameters<DesktopApi["previewAccountSettings"]>[0]) => ipcRenderer.invoke("desktop:account-settings-preview", input),
+    subscribeAccountSettingsClose(listener: () => void) {
+      const onClose = () => listener();
+      ipcRenderer.on("desktop:account-settings-close", onClose);
+      return () => ipcRenderer.removeListener("desktop:account-settings-close", onClose);
+    },
     checkUpdate: () => ipcRenderer.invoke("desktop:check-update"),
     installUpdate: () => ipcRenderer.invoke("desktop:install-update"),
     setCodeNotifications: (enabled: boolean) => ipcRenderer.invoke("desktop:code-notifications", enabled),

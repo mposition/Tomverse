@@ -15,6 +15,7 @@ const executablePath: string = process.env.TOMVERSE_DESKTOP_TEST_ELECTRON ?? req
 const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const shellUrl = "tomverse://desktop/";
 const authOrigin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
+const accountSettingsPreview = process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_PREVIEW === "true";
 
 test("Desktop settings follow the account tab order and return to the workspace that opened them", { timeout: 60_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "tomverse-settings-"));
@@ -86,14 +87,38 @@ test("Desktop settings follow the account tab order and return to the workspace 
 });
 
 test("Account settings preserve the signed-in Chat conversation and draft", { timeout: 60_000, skip: !authOrigin }, async () => {
-  assert.match(authOrigin!, /^http:\/\/127\.0\.0\.1:\d{4,5}$/);
+  assert.ok(authOrigin);
+  assert.match(authOrigin, /^http:\/\/127\.0\.0\.1:\d{4,5}$/);
   const profile = await mkdtemp(join(tmpdir(), "tomverse-account-settings-"));
   const conversation = { id: "account-settings-chat", title: "Chat before opening settings", kind: "chat", surface: "chat", productKey: "chat" };
   let application: ElectronApplication | undefined;
   try {
     await writeFile(join(profile, "language.txt"), "en");
     application = await electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
-    await application.evaluate(({ shell, dialog }, { origin, chat }) => {
+    await application.evaluate(async ({ shell, dialog, session }, { origin, chat, preview }) => {
+      if (preview) {
+        const partition = session.fromPartition("tomverse-account-settings-qa");
+        partition.protocol.handle("http", (request) => {
+          const url = new URL(request.url);
+          if (url.origin !== origin) return new Response(null, { status: 403 });
+          if (url.pathname === "/api/auth/session") {
+            return Response.json({
+              user: { id: "qa-user", name: "QA User", email: "qa@tomverse.app", plan: "Free" },
+              expires: "2099-01-01T00:00:00.000Z",
+            });
+          }
+          if (url.pathname === "/api/memories/settings") {
+            return Response.json({ masterEnabled: true, styleEnabled: true, defaultConversationMode: "on" });
+          }
+          if (url.pathname === "/api/memories") {
+            return Response.json({ total: 0, offset: 0, limit: 100, memories: [] });
+          }
+          return partition.fetch(request, { bypassCustomProtocolHandlers: true });
+        });
+        await partition.cookies.set({
+          url: origin, name: "__tomverse_e2e_auth", value: "1", httpOnly: true,
+        });
+      }
       const host = globalThis as typeof globalThis & { approved?: boolean; detail?: string; settingsTarget?: string };
       const realFetch = globalThis.fetch;
       shell.openExternal = async (href) => {
@@ -122,7 +147,9 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
           return Response.json({ ok: true, accessToken: "fixture-access", refreshToken: "fixture-refresh", expiresIn: 600 });
         }
         if (target.pathname === "/api/auth/desktop/session") {
-          return Response.json({ ok: true, account: { id: "fixture-account", name: "Settings Fixture", email: null } });
+          const account = preview ? { id: "qa-user", name: "QA User", email: "qa@tomverse.app" }
+            : { id: "fixture-account", name: "Settings Fixture", email: null };
+          return Response.json({ ok: true, account });
         }
         if (target.pathname === "/api/products/chat/capabilities") return Response.json({ autoSelection: { offered: false }, desktopWrite: true });
         if (target.pathname === "/api/conversations") return Response.json([chat]);
@@ -131,32 +158,78 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
         });
         return Response.json({}, { status: 404 });
       };
-    }, { origin: authOrigin, chat: conversation });
+    }, { origin: authOrigin, chat: conversation, preview: accountSettingsPreview });
     const page = await application.firstWindow();
     const rail = page.getByRole("navigation", { name: "Workspaces" });
     const settings = rail.getByRole("button", { name: "Settings", exact: true });
     await settings.click();
     await page.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
-    await expect(page.getByText("Connected as Settings Fixture")).toBeVisible();
+    await expect.poll(() => page.evaluate(async () => (await window.desktop.state()).account))
+      .toMatchObject({ stage: "connected", label: accountSettingsPreview ? "qa@tomverse.app" : "Settings Fixture" });
     await rail.getByRole("button", { name: "Chat", exact: true }).click();
     const chat = page.getByRole("button", { name: conversation.title, exact: true });
     await chat.click();
     const message = page.getByRole("textbox", { name: "Chat message", exact: true });
     await message.fill("A draft for the selected conversation");
     await settings.click();
-    await page.getByTestId("desktop-settings-assistants").click();
-    const launch = page.getByRole("button", { name: "Open AI assistants", exact: true });
-    const handoff = () => application!.evaluate(() => {
-      const host = globalThis as typeof globalThis & { detail?: string; settingsTarget?: string };
-      return { detail: host.detail, target: host.settingsTarget };
-    });
-    await launch.click();
-    await expect.poll(async () => (await handoff()).detail).toContain("Settings Fixture");
-    assert.equal((await handoff()).target, undefined);
-    await application.evaluate(() => { (globalThis as typeof globalThis & { approved?: boolean }).approved = true; });
-    await launch.click();
-    await expect.poll(async () => (await handoff()).target).toBe("https://tomverse.app/auth/signin?callbackUrl=%2Fchat%3Fsettings%3Dassistants");
-    await page.getByRole("button", { name: "Close", exact: true }).click();
+    if (accountSettingsPreview) {
+      const settingsView = async (click?: string) => application!.evaluate(async ({ BrowserWindow, WebContentsView }, testId) => {
+        const owner = BrowserWindow.getAllWindows()[0];
+        const panel = owner.contentView.children.find((view): view is Electron.WebContentsView =>
+          view instanceof WebContentsView && view.webContents !== owner.webContents);
+        if (!panel || panel.webContents.isLoadingMainFrame()) return null;
+        const contents = panel.webContents;
+        const web = await contents.executeJavaScript(`({
+          accountAction: !!document.querySelector('[data-testid="settings-account-delete-action"]'),
+          accountDialog: !!document.querySelector('[data-testid="delete-account-dialog"]'),
+          settingsEntry: sessionStorage.getItem("tomverse.settings.returnEntry"),
+          canOpenMemory: !!document.querySelector('[data-testid="memory-entry-link"]'),
+          memoryBack: document.querySelector('[data-testid="memory-back"]')?.getAttribute("href"),
+          privileged: typeof window.desktop !== "undefined" || typeof window.require !== "undefined",
+        })`);
+        const details = { web, href: contents.getURL(), bounds: panel.getBounds() };
+        if (testId) {
+          try {
+            await contents.executeJavaScript(`document.querySelector('[data-testid="' + ${JSON.stringify(testId)} + '"]')?.click()`);
+          } catch (error) {
+            if (testId !== "settings-return-to-chat" || !contents.isDestroyed()) throw error;
+          }
+        }
+        return details;
+      }, click);
+      await expect.poll(async () => (await settingsView())?.web, { timeout: 25_000 })
+        .toMatchObject({ accountAction: true, settingsEntry: "desktop" });
+      await settingsView("settings-account-delete-action");
+      await expect.poll(async () => (await settingsView())?.web.accountDialog, { timeout: 20_000 }).toBe(true);
+      await page.getByTestId("desktop-settings-ai").click();
+      await expect.poll(async () => (await settingsView())?.web, { timeout: 30_000 })
+        .toMatchObject({ canOpenMemory: true, privileged: false });
+      const shown = await settingsView();
+      assert.match(shown!.href, /\/settings\?settings=ai&from=chat&desktop=1$/);
+      assert.ok(shown!.bounds.x > 0 && shown!.bounds.y > 0 && shown!.bounds.width > 0 && shown!.bounds.height > 0);
+      await settingsView("memory-entry-link");
+      await expect.poll(async () => (await settingsView())?.web.memoryBack, { timeout: 30_000 })
+        .toBe("/settings?settings=ai&settingsSection=memory&from=chat&desktop=1");
+      await settingsView("memory-back");
+      await expect.poll(async () => (await settingsView())?.href, { timeout: 30_000 })
+        .toMatch(/\/settings\?settings=ai&settingsSection=memory&from=chat&desktop=1$/);
+      await settingsView("settings-return-to-chat");
+      await expect.poll(settingsView, { timeout: 20_000 }).toBeNull();
+    } else {
+      await page.getByTestId("desktop-settings-assistants").click();
+      const launch = page.getByRole("button", { name: "Open AI assistants", exact: true });
+      const handoff = () => application!.evaluate(() => {
+        const host = globalThis as typeof globalThis & { detail?: string; settingsTarget?: string };
+        return { detail: host.detail, target: host.settingsTarget };
+      });
+      await launch.click();
+      await expect.poll(async () => (await handoff()).detail).toContain("Settings Fixture");
+      assert.equal((await handoff()).target, undefined);
+      await application.evaluate(() => { (globalThis as typeof globalThis & { approved?: boolean }).approved = true; });
+      await launch.click();
+      await expect.poll(async () => (await handoff()).target).toBe("https://tomverse.app/auth/signin?callbackUrl=%2Fchat%3Fsettings%3Dassistants");
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+    }
     await expect(chat).toHaveAttribute("aria-current", "page");
     await expect(message).toHaveValue("A draft for the selected conversation");
   } finally {

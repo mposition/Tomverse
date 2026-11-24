@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
+import { createAccountSettingsPreview } from "./account-settings-view";
 import { link, open, readFile, realpath, unlink } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
@@ -7,7 +8,7 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, deleteSession, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
-import { accountWebDestination, settingsWebInput, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
+import { accountSettingsPreviewInput, accountWebDestination, settingsWebInput, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
   type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
@@ -91,6 +92,7 @@ const accountWeb = {
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_PACKAGED_TASK_QA: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
+declare const DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
 declare const DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_CLI_PROTOCOL_CHECK_ALLOWED: boolean;
@@ -228,6 +230,7 @@ const state: Snapshot = {
   antigravityFixtureModel: antigravityRunFixture?.model,
   kimiFixtureModel: kimiRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
+  accountSettingsPreview: !app.isPackaged && DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED,
   capabilities: null,
   codeKey: { stage: "missing" },
   codeCatalog: "unavailable",
@@ -1931,6 +1934,34 @@ async function confirmAccountWeb(path: string, label: string) {
   return true;
 }
 
+let settingsPreview: ReturnType<typeof createAccountSettingsPreview> | undefined;
+
+function closeAccountSettingsPreview() {
+  const preview = settingsPreview;
+  settingsPreview = undefined;
+  preview?.close();
+}
+
+async function previewAccountSettings(value: unknown) {
+  if (value === null) { closeAccountSettingsPreview(); return false; }
+  if (!state.accountSettingsPreview || !accountOrigin || state.account.stage !== "connected" || signingOut || closing) return false;
+  const owner = mainWindow;
+  if (!owner || owner.isDestroyed()) return false;
+  const input = accountSettingsPreviewInput.parse(value);
+  if (!settingsPreview) {
+    const view = createAccountSettingsPreview(owner, accountOrigin, () => {
+      if (settingsPreview !== view) return;
+      closeAccountSettingsPreview();
+      if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.send("desktop:account-settings-close");
+    });
+    settingsPreview = view;
+  }
+  const view = settingsPreview;
+  const shown = await view.show(input);
+  if (!shown && view === settingsPreview) closeAccountSettingsPreview();
+  return shown;
+}
+
 function openAccountWeb(destination: AccountWebDestination) {
   const settings = accountWeb[destination];
   return confirmAccountWeb(settings.path, desktopControlsCopy[state.language ?? "en"][settings.label]);
@@ -2438,6 +2469,7 @@ function registerIpc() {
   main("desktop:code-notifications", (value) => setCodeNotifications(z.boolean().parse(value)));
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));
   main("desktop:account-web", (destination) => openAccountWeb(accountWebDestination.parse(destination)));
+  main("desktop:account-settings-preview", previewAccountSettings);
   main("desktop:settings-web", async (value) => {
     const { tab, product } = settingsWebInput.parse(value);
     const path = `/auth/signin?${new URLSearchParams({ callbackUrl: settingsTabHref(tab, product) })}`;
@@ -2609,6 +2641,7 @@ function createMainWindow() {
     screen.off("display-removed", keepWindowOnDisplay);
     screen.off("display-metrics-changed", keepWindowOnDisplay);
     if (mainWindow === window) {
+      closeAccountSettingsPreview();
       chatTurn?.abort();
       mainWindow = null;
     }

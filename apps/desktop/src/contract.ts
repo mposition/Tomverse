@@ -58,6 +58,11 @@ export const webDestination = z.enum(["chat", "review", "plugins", "settings", "
 export const accountWebDestination = z.enum(["billing", "export", "delete"]);
 export const settingsWebInput = z.object({ tab: z.enum(ACCOUNT_SETTINGS_TABS), product: z.enum(["chat", "review"]) }).strict();
 export type SettingsWebInput = z.infer<typeof settingsWebInput>;
+export const accountSettingsPreviewInput = settingsWebInput.extend({
+  bounds: z.object({ x: z.number().nonnegative(), y: z.number().nonnegative(),
+    width: z.number().nonnegative(), height: z.number().nonnegative() }).strict(),
+});
+export type AccountSettingsPreviewInput = z.infer<typeof accountSettingsPreviewInput>;
 
 export type StartInput = z.infer<typeof startInput>;
 export type WorkspaceHandoffInput = z.infer<typeof workspaceHandoffInput>;
@@ -227,6 +232,7 @@ export type Snapshot = {
   busy: boolean;
   localFixture: boolean;
   version: string;
+  accountSettingsPreview?: boolean;
   language: Language | null;
   update: UpdateState;
   codeNotifications: { available: boolean; enabled: boolean };
@@ -304,6 +310,8 @@ export type DesktopApi = {
   openWeb(destination: WebDestination): Promise<void>;
   openAccountWeb(destination: AccountWebDestination): Promise<boolean>;
   openSettingsWeb(input: SettingsWebInput): Promise<boolean>;
+  previewAccountSettings(input: AccountSettingsPreviewInput | null): Promise<boolean>;
+  subscribeAccountSettingsClose(listener: () => void): () => void;
   checkUpdate(): Promise<void>;
   installUpdate(): Promise<void>;
   setCodeNotifications(enabled: boolean): Promise<void>;

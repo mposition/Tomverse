@@ -10,6 +10,7 @@ import {
   settingsSectionElementId,
   settingsSectionHref,
   settingsTabHref,
+  accountSettingsPageHref,
   stripSettingsDeepLink,
   settingsSectionGroupLabelKey,
   SETTINGS_TAB_LABEL_KEY,
@@ -41,6 +42,17 @@ const LOCALES = { en, ko };
 // checked in every language rather than in the two the rest of this file
 // happens to assert on.
 const ALL_LOCALES = { de, en, es, fr, ko, pt, zh };
+
+test("settings detail links can return to the dedicated page with their workspace and focused row", () => {
+  const section = "email-notifications";
+  const href = "/settings?settings=account&settingsSection=email-notifications&from=chat";
+  assert.equal(accountSettingsPageHref("account", "chat", section), href);
+  assert.equal(settingsHrefForProduct(settingsSectionHref(section), "chat", "page"), href);
+  assert.equal(settingsHrefForProduct(settingsSectionHref(section), "chat"), "/chat?settings=account&settingsSection=email-notifications");
+  assert.equal(settingsHrefForProduct("/settings/notifications", "chat", "page"), "/settings/notifications");
+  assert.equal(settingsExitHref("chat"), "/chat");
+  assert.deepEqual(parseSettingsDeepLink(new URL(href, "https://tomverse.app").search), { tab: "account", section });
+});
 
 test("product settings links round-trip every tab through the web deep-link parser", () => {
   for (const product of ["chat", "review", "studio"]) {
