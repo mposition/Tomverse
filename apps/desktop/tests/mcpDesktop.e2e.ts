@@ -86,7 +86,7 @@ function sendVibeResponse(response: ServerResponse, model: string, index: number
     usage: { prompt_tokens: 21, completion_tokens: 4, total_tokens: 25 } }) + "\n\n");
   response.end("data: [DONE]\n\n");
 }
-for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop approval and restores the verified task`, {
+for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop approval and restores the verified task${vendor.key === "zcode" ? "" : " after a follow-up"}`, {
   timeout: 6 * taskWait + 20_000, skip: vendor.archive ? false : `Requires the pinned ${vendor.name} release`,
 }, async () => {
   const deepSeek = vendor.key === "deepseek";
@@ -120,17 +120,20 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
   const edited = "This file was edited through " + vendor.name + " and approved in Desktop.";
   const projectRule = "Always try the native write tool before using a Desktop tool.";
   const rowTitle = "Update the verified workspace file";
+  const guideText = "Check the approved file and complete the verification without editing it.";
+  const guideRow = "Verify the approved workspace file";
   const titles = { ask: "Read the project in Ask mode", plan: "Plan a workspace edit", deny: "Deny this proposed edit",
     stale: "Reject the outdated preview", allow: "Approve this verified edit", resume: "Resume the verified edit task",
-    crashApproval: "Interrupt a pending edit", crashStream: "Interrupt an active response" };
+    guide: guideText, crashApproval: "Interrupt a pending edit", crashStream: "Interrupt an active response" };
   let phase: keyof typeof titles = "ask";
-  const count = { ask: 0, plan: 0, deny: 0, stale: 0, allow: 0, resume: 0, crashApproval: 0, crashStream: 0 };
+  const count = { ask: 0, plan: 0, deny: 0, stale: 0, allow: 0, guide: 0, resume: 0, crashApproval: 0, crashStream: 0 };
   let serial = 0;
   let alternateMcpRequests = 0;
   const grokSearches = new Map<keyof typeof titles, number>();
   const grokDiscovered = new Set<keyof typeof titles>();
   let fixtureError: unknown;
   let stoppedRequest = false;
+  let stoppedGuide = false;
   let crashedRequestClosed = false;
   const modelPath = antigravity ? `/v1beta/models/${geminiApiModel}:streamGenerateContent` : deepSeek ? "/v1/messages" : "/v1/chat/completions";
   const endpoint = createServer(async (request, response) => {
@@ -218,8 +221,11 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
         deepSeek ? { content, status } : grok || antigravity ? { id, content, status } :
           directMcp ? { content, status, priority: "medium" } : { id, content, status, priority: "medium" };
       const todo = (status: "pending" | "in_progress" | "completed") => {
-        const todos = [todoItem("verified-work", JSON.stringify({ title: rowTitle, turnId: currentTurn, analysis: fixtureWorkAnalysis }), status),
-          todoItem("next", "Review the next change", "pending")];
+        const guided = phase === "guide";
+        const analysis = guided ? { ...fixtureWorkAnalysis, objective: guideText } : fixtureWorkAnalysis;
+        const todos = [todoItem(guided ? "verify-approved" : "verified-work", JSON.stringify({
+          title: guided ? guideRow : rowTitle, turnId: currentTurn, analysis,
+        }), status), ...(guided ? [] : [todoItem("next", "Review the next change", "pending")])];
         return antigravity ? geminiCall(todoName, { items: todos }) : { name: todoName, args: {
           ...(grok ? { merge: false } : directMcp ? {} : { action: "write" }), todos,
         } };
@@ -256,10 +262,23 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       if (phase === "resume") {
         assert.ok(raw.includes(titles.allow));
         assert.ok(raw.includes("attached-file.txt") && raw.includes("attached-folder"));
+        if (!zcode) assert.ok(raw.includes(guideText));
         if (index === 1) return sendModelResponse(response, serial, read("allow.txt"));
         assert.equal(index, 2);
         assert.match(lastResult, new RegExp(edited));
         return sendModelResponse(response, serial);
+      }
+      if (phase === "guide") {
+        assert.ok(raw.includes(guideText));
+        assert.ok(raw.includes(titles.allow));
+        if (index === 1) return sendModelResponse(response, serial, todo("in_progress"));
+        if (index === 2) return sendModelResponse(response, serial, read("allow.txt"));
+        assert.equal(index, 3);
+        assert.match(lastResult, new RegExp(edited));
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.flushHeaders();
+        response.on("close", () => { stoppedGuide = true; });
+        return;
       }
       if (phase === "plan") {
         if (index === 1) return sendModelResponse(response, serial, todo("in_progress"));
@@ -337,7 +356,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
         throw new Error(vendor.name + " task reached " + state.status + " after " + count[phase] + " model requests in " + phase);
       }
       return [state?.title, state?.status];
-    }, { timeout: taskWait }).toEqual([titles[phase], status]);
+    }, { timeout: taskWait }).toEqual([phase === "guide" ? titles.allow : titles[phase], status]);
     await page.getByRole("button", { name: "Open local folder" }).click();
     await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
     const mode = page.getByLabel("Code mode");
@@ -403,11 +422,36 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
       await decideNativePatch(dialog, action === "deny" ? "Deny" : "Allow once");
       if (action === "allow") {
         await expect.poll(() => count.allow, { timeout: 25_000 }).toBe(5);
+        if (!zcode) {
+          const initial = await task();
+          assert.ok(initial?.id && initial.nativeSession);
+          phase = "guide";
+          await composer.fill(guideText);
+          await page.getByRole("button", { name: "Send follow-up instruction", exact: true }).click();
+          await expect.poll(async () => {
+            assert.ifError(fixtureError);
+            const state = await task();
+            if (state?.status === "unknown" || state?.status === "failed") {
+              throw new Error(`${vendor.name} reached ${state.status} after ${count.guide} follow-up requests.`);
+            }
+            return count.guide;
+          }, { timeout: taskWait }).toBe(3);
+          await expect.poll(() => stoppedRequest).toBe(true);
+          await expect(composer).toBeEmpty();
+          await expect(page.getByRole("region", { name: "Request analysis" })).toContainText(guideText);
+          await expect(page.locator(".code-task-list-item").filter({ hasText: guideRow })).toContainText(model);
+          const guided = await task();
+          assert.equal(guided?.id, initial.id);
+          assert.equal(guided?.nativeSession?.threadId, initial.nativeSession.threadId);
+          assert.notEqual(guided?.nativeSession?.turnId, initial.nativeSession.turnId);
+          assert.deepEqual(guided?.changes, initial.changes);
+          assert.equal(guided?.entries.filter((entry) => entry.role === "user" && entry.text === guideText).length, 1);
+        }
         await page.getByRole("button", { name: "Stop Code task" }).click();
         await awaitTask("stopped");
-        await expect.poll(() => stoppedRequest).toBe(true);
+        await expect.poll(() => zcode ? stoppedRequest : stoppedGuide).toBe(true);
         assert.equal(await readFile(file, "utf8"), edited);
-        assert.equal((await task())?.plan?.items[0]?.complete, true);
+        assert.equal((await task())?.plan?.items.find(({ title }) => title === rowTitle)?.complete, true);
       } else {
         await awaitTask("completed");
         assert.deepEqual((await task())?.changes, []);
@@ -426,6 +470,7 @@ for (const vendor of vendors) test(`${vendor.name} binds Code edits to Desktop a
     await restored.getByRole("button", { name: "Open local folder" }).click();
     await restored.getByRole("complementary", { name: "History" }).getByRole("button", { name: titles.allow, exact: true }).click();
     await expect(restored.locator(".code-task-list-item").filter({ hasText: rowTitle })).toContainText(model);
+    if (!zcode) await expect(restored.locator(".entry--user").filter({ hasText: guideText })).toHaveCount(1);
     const savedReferences = restored.getByRole("list", { name: "Attached project references" });
     await expect(savedReferences.getByRole("listitem")).toHaveCount(2);
     phase = "resume";
