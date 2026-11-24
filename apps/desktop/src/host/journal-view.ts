@@ -4,7 +4,8 @@ import { hasUnconfirmedToolOutcome, safeText, type SessionState } from "../../..
 import { isEffort } from "../../../tomverse-cli/src/effort.js";
 import { confirmedApiQuota } from "../../../tomverse-cli/src/quota-refusal.js";
 import { reportedGenerationModel } from "../../../tomverse-cli/src/transmission.js";
-import { canComplete, taskAnalysisSchema, taskPlanSchema, type TaskAnalysis } from "../../../tomverse-cli/src/task-plan.js";
+import { canComplete, taskAnalysisSchema, taskPlanAssignmentsSchema, taskPlanSchema,
+  type TaskAnalysis, type TaskPlanEvidence } from "../../../tomverse-cli/src/task-plan.js";
 
 const credentialPattern = /tvk_[A-Za-z0-9_-]{12,}/;
 
@@ -63,27 +64,42 @@ export function journalPendingFollowUp(state: SessionState, key?: string): strin
 
 export function journalPlan(state: Pick<SessionState, "tasks" | "generations" | "id" | "codeContinuation" | "codeMode" | "readOnly">,
   key?: string): CodeTaskPlan | undefined {
-  const plan = taskPlanSchema.safeParse(state.tasks.at(-1)?.plan);
+  const task = state.tasks.at(-1);
+  const plan = taskPlanSchema.safeParse(task?.plan);
   if (!plan.success) return undefined;
   const proposedOnly = (state.codeMode ?? (state.readOnly ? "plan" : "agent")) === "plan";
   const generations = new Map(state.generations.map((generation) => [generation.seq, generation]));
-  return { activeId: proposedOnly ? null : plan.data.activeId, analysis: cleanPlanAnalysis(plan.data.analysis, key), items: plan.data.items.map((item) => ({
-    id: item.id, title: cleanText(item.title, key), complete: !proposedOnly && item.complete && !item.cancelled && canComplete(item.evidence, item.evidenceStart),
-    segmentId: state.codeContinuation?.segmentId ?? state.id,
-    evidenceStart: proposedOnly ? undefined : item.evidenceStart,
-    cancelled: item.cancelled, evidence: proposedOnly ? [] : item.evidence.map(({ tool, state, assignment }) => {
-      const generation = assignment && generations.get(assignment.requestSeq);
-      const actual = generation && reportedGenerationModel(generation);
-      return { tool, state,
-        ...(assignment ? { assignment: { ...assignment, model: cleanText(assignment.model, key) } } : {}),
-        ...(actual && actual !== "smart-adaptive" ? { reportedModel: {
-          model: cleanText(actual.slice(0, 160), key),
-          source: generation.routedModel ? "api_header" as const : "api_receipt" as const,
-        } } : {}),
-        appliedEffort: generation?.appliedEffort,
+  const recorded = taskPlanAssignmentsSchema.safeParse(task?.planAssignments).data;
+  const assignments = new Map(!proposedOnly && recorded?.revision === plan.data.revision ? recorded.rows.map((row) => [row.id, row]) : []);
+  const observeModel = (assignment: NonNullable<TaskPlanEvidence["assignment"]>) => {
+    const generation = generations.get(assignment.requestSeq);
+    const actual = generation && reportedGenerationModel(generation);
+    return {
+      assignment: { ...assignment, model: cleanText(assignment.model, key) },
+      ...(actual && actual !== "smart-adaptive" ? { reportedModel: {
+        model: cleanText(actual.slice(0, 160), key),
+        source: generation.routedModel ? "api_header" as const : "api_receipt" as const,
+      } } : {}),
+      appliedEffort: generation?.appliedEffort,
+    };
+  };
+  return { activeId: proposedOnly ? null : plan.data.activeId, ...(proposedOnly ? { proposalOnly: true as const } : {}),
+    analysis: cleanPlanAnalysis(plan.data.analysis, key), items: plan.data.items.map((item) => {
+      const recorded = assignments.get(item.id);
+      const generation = recorded && generations.get(recorded.assignment.requestSeq);
+      const apiAssignment = recorded?.title === item.title && recorded.assignment.model !== "smart-adaptive" &&
+        generation?.purpose === "agent" && generation.httpStatus && generation.httpStatus < 400 &&
+        (plan.data.analysis || item.complete || item.cancelled) ? observeModel(recorded.assignment) : undefined;
+      return {
+        id: item.id, title: cleanText(item.title, key), complete: !proposedOnly && item.complete && !item.cancelled && canComplete(item.evidence, item.evidenceStart),
+        segmentId: state.codeContinuation?.segmentId ?? state.id, ...(apiAssignment ? { apiAssignment } : {}),
+        evidenceStart: proposedOnly ? undefined : item.evidenceStart,
+        cancelled: item.cancelled, evidence: proposedOnly ? [] : item.evidence.map(({ tool, state, assignment }) => ({
+          tool, state, ...(assignment ? observeModel(assignment) : {}),
+        })),
       };
     }),
-  })) };
+  };
 }
 
 export function journalReferences(state: SessionState, key?: string) {

@@ -1,7 +1,7 @@
 import type { Language } from "../../../../lib/language";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { desktopTaskListCopy } from "../../../../locales/desktopTaskList";
-import type { CodeTaskPlan, Model, RunStatus, Task } from "../contract";
+import type { CodeApiModelObservation, CodeTaskPlan, Model, RunStatus, Task } from "../contract";
 import { providerClis } from "../code-execution";
 import lightCheck from "./task-list-icons/light-check.svg?no-inline";
 import lightCircle from "./task-list-icons/light-circle.svg?no-inline";
@@ -38,7 +38,7 @@ export function TaskList({ plan, run, taskId, effort, models, language, pendingN
   const levels = { default: shell.defaultEffort, low: shell.lowEffort, high: shell.highEffort };
   const sources = { api_header: copy.apiHeader, api_receipt: copy.apiReceipt,
     codex_reroute: "Codex model/rerouted", claude_assistant: "Claude Code assistant" };
-  const execution = (assignment: Assignment | undefined, record?: Row["evidence"][number]) => {
+  const execution = (assignment: Assignment | undefined, record?: CodeApiModelObservation) => {
     const native = assignment && "threadId" in assignment ? assignment : undefined;
     const reported = native?.reportedModel ?? record?.reportedModel;
     return <>
@@ -69,10 +69,11 @@ export function TaskList({ plan, run, taskId, effort, models, language, pendingN
       {plan.items.map((row) => {
         const evidence = plan.proposalOnly ? [] : row.evidence;
         const nativeAssignment = plan.proposalOnly ? undefined : row.nativeAssignment;
+        const apiAssignment = plan.proposalOnly ? undefined : row.apiAssignment;
         const currentEvidence = evidence.slice(row.evidenceStart ?? 0);
         const latest = currentEvidence.at(-1);
         const status = rowStatus(row, plan.activeId, run, latest, currentEvidence.some(waitingForApproval), plan.proposalOnly);
-        const assignment = nativeAssignment ?? latest?.assignment;
+        const assignment = nativeAssignment ?? apiAssignment?.assignment ?? latest?.assignment;
         const segmentId = row.segmentId ?? (assignment && "threadId" in assignment ? assignment.threadId : undefined);
         const lastReported = latest?.assignment && "threadId" in latest.assignment ? latest.assignment.reportedModel : undefined;
         const model = assignment ? modelLabel(assignment) : latest || row.completionUnverified ? copy.unknownModel : copy.assigning;
@@ -86,7 +87,7 @@ export function TaskList({ plan, run, taskId, effort, models, language, pendingN
           {(status === "approval" || status === "blocked" || status === "unconfirmed") && <span className="code-task-list-reason">{labels[status]}</span>}
         </>;
         return <li key={row.id} className="code-task-list-item" data-status={status}>
-          {evidence.length || nativeAssignment ? <details>
+          {evidence.length || nativeAssignment || apiAssignment ? <details>
             <summary className="code-task-list-row" aria-label={`${row.title} · ${labels[status]} · ${model} · ${copy.details}`}>{contents}</summary>
             <ul className="code-task-list-evidence">
               <li>{taskId && <>{copy.task} <code>{taskId}</code> · </>}
@@ -94,6 +95,7 @@ export function TaskList({ plan, run, taskId, effort, models, language, pendingN
                 {effort && shell.requestedEffort.replace("{effort}", levels[effort])}</li>
               {nativeAssignment && (!latest || nativeAssignment.reportedModel?.model !== lastReported?.model) &&
                 <li>{execution(nativeAssignment)}</li>}
+              {apiAssignment && <li>{execution(apiAssignment.assignment, apiAssignment)}</li>}
               {evidence.map((entry, index) => <li key={index}>
                 {entry.tool} · {waitingForApproval(entry) ? shell.approval : toolStates[entry.state]} · {execution(entry.assignment, entry)}
               </li>)}

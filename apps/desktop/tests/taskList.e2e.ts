@@ -1,18 +1,22 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { _electron as electron, expect, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { Journal } from "../../tomverse-cli/src/session.js";
 import { DEFAULT_MODELS, FakeGateway, fixtureWorkAnalysis, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { launchNativeFixture } from "./launch-native-fixture";
 
-const electronPath: string = createRequire(import.meta.url)("electron");
-const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
+const packaged = !!process.env.TOMVERSE_DESKTOP_TASK_QA_EXECUTABLE;
+const codex = process.env.TOMVERSE_DESKTOP_CODEX_TASK_BINARY;
+const launchWait = process.platform === "linux" ? 35_000 : 20_000;
+const approvalWait = process.platform === "linux" ? 35_000 : 10_000;
 
-test("Code adds a live task list with confirmed models, verified completion and history", { timeout: 60_000 }, async (context) => {
+test("Code adds a live task list with confirmed models, verified completion and history", {
+  timeout: process.platform === "linux" ? 150_000 : 60_000,
+  skip: packaged && !codex ? "Requires the pinned Codex file to start the Task QA package" : false,
+}, async (context) => {
   const tmp = await mkdtemp(join(tmpdir(), "tomverse-desktop-task-list-"));
   const root = join(tmp, "project");
   const profile = join(tmp, "profile");
@@ -47,7 +51,9 @@ if (first) setInterval(() => {}, 1000);
     script(body) {
       const prompt = body.messages.find((item: { role: string }) => item.role === "user")?.content ?? "";
       const tools = body.messages.filter((item: { role: string }) => item.role === "tool");
-      if (JSON.stringify(prompt).includes("Stop planned work")) return tools.length ? { fault: "hang" } : update(0, rows, "inspect");
+      if (JSON.stringify(prompt).includes("Stop planned work")) {
+        return tools.length ? { fault: "hang" } : { ...update(0, rows, "inspect"), routedModelHeader: "fake-coder" };
+      }
       if (JSON.stringify(prompt).includes("Resume the recorded work")) {
         const items = rows.slice(0, 2);
         switch (resumeStep++) {
@@ -85,8 +91,11 @@ if (first) setInterval(() => {}, 1000);
   }).start();
   context.after(() => gateway.stop());
   const descriptor = join(tmp, "fixture.json");
-  await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY }));
-  const application = await electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+  await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY,
+    ...(packaged && { codex: { executable: codex, version: "0.171.0-alpha.13", model: "fake-coder",
+      origin: new URL(gateway.base).origin } }),
+  }));
+  const application = await launchNativeFixture(descriptor, launchWait);
   const page = await application.firstWindow();
   try {
     await page.getByRole("button", { name: "Open local folder" }).click();
@@ -101,7 +110,7 @@ if (first) setInterval(() => {}, 1000);
     await page.getByLabel("Model and reasoning effort").click();
     await page.getByLabel("Model", { exact: true }).selectOption("smart-adaptive");
     await page.getByLabel("Model and reasoning effort").click();
-    const approvalWindow = application.waitForEvent("window", { predicate: (candidate) => candidate !== page, timeout: 10000 });
+    const approvalWindow = application.waitForEvent("window", { predicate: (candidate) => candidate !== page, timeout: approvalWait });
     void approvalWindow.catch(() => undefined);
     await send("Verify the search task list");
     const list = page.locator(".code-task-list");
@@ -183,7 +192,8 @@ if (first) setInterval(() => {}, 1000);
     await expect(list.locator('[data-status="pending"]')).toHaveCount(3);
     const planned = (await page.evaluate(() => window.desktop.state())).task!;
     assert.equal(planned.plan?.activeId, null);
-    assert.ok(planned.plan?.items.every((row) => !row.complete && row.evidence.length === 0));
+    assert.equal(planned.plan?.proposalOnly, true);
+    assert.ok(planned.plan?.items.every((row) => !row.complete && !row.apiAssignment && row.evidence.length === 0));
     const planTranscript = JSON.stringify(gateway.completions.at(-1)?.body.messages);
     assert.match(planTranscript, /Search behavior fixture/);
     assert.equal(planTranscript.match(/Plan mode only publishes proposed items/g)?.length, 2);
@@ -194,7 +204,7 @@ if (first) setInterval(() => {}, 1000);
     await page.getByLabel("Model and reasoning effort").click();
     await page.getByLabel("Task reasoning effort").selectOption("high");
     await page.getByLabel("Model and reasoning effort").click();
-    const [beforeStop] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send("Resume the recorded work")]);
+    const [beforeStop] = await Promise.all([application.waitForEvent("window", { timeout: approvalWait }), send("Resume the recorded work")]);
     await answer(beforeStop, "Allow for this run");
     const starts = join(root, "resume-starts.txt");
     await expect.poll(() => readFile(starts, "utf8").catch(() => "")).toBe("started\n");
@@ -216,7 +226,7 @@ if (first) setInterval(() => {}, 1000);
     await page.getByRole("button", { name: "Resume the recorded work", exact: true }).click();
     await expect(resume).toBeVisible();
     await expect(page.getByText("Queued for the next model request.")).toBeVisible();
-    const [afterStop] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), resume.click()]);
+    const [afterStop] = await Promise.all([application.waitForEvent("window", { timeout: approvalWait }), resume.click()]);
     assert.equal(await readFile(starts, "utf8"), "started\n");
     await answer(afterStop, "Allow once");
     await expect(page.getByText("The resumed work is verified.")).toBeVisible();
@@ -225,6 +235,8 @@ if (first) setInterval(() => {}, 1000);
     const resumed = (await page.evaluate(() => window.desktop.state())).task!;
     assert.equal(resumed.id, stopped.id);
     assert.equal(resumed.effort, "high");
+    assert.deepEqual(resumed.plan?.items[0]?.apiAssignment, stopped.plan?.items[0]?.apiAssignment);
+    assert.deepEqual(resumed.plan?.items[1]?.apiAssignment?.assignment, { model: "fake-small", requestSeq: 5 });
     const stoppedEvidence = stopped.plan?.items[0]?.evidence[0];
     const resumedEvidence = resumed.plan?.items[0]?.evidence[0];
     assert.ok(stoppedEvidence && resumedEvidence);
@@ -254,6 +266,16 @@ if (first) setInterval(() => {}, 1000);
     await send("Stop planned work");
     await expect(list.getByText("0/3 complete")).toBeVisible();
     await expect.poll(() => gateway.completions.filter(({ body }) => JSON.stringify(body.messages).includes("Stop planned work")).length).toBe(2);
+    const active = list.locator('.code-task-list-item[data-status="running"]');
+    await expect(active.locator(".code-task-list-model")).toHaveText("Fake Coder");
+    await expect(list.getByText("Awaiting assignment", { exact: true })).toHaveCount(2);
+    const assigned = (await page.evaluate(() => window.desktop.state())).task!;
+    assert.deepEqual(assigned.plan?.items[0]?.evidence, []);
+    const assignedRequests = gateway.completions.filter(({ body }) => JSON.stringify(body.messages).includes("Stop planned work"));
+    assert.deepEqual(assignedRequests.map(({ body }) => body.model), ["smart-adaptive", "fake-coder"]);
+    await active.locator("summary").click();
+    await expect(active.getByText(/Actual model Fake Coder \(Tomverse API response header\)/)).toBeVisible();
+    if (artifact) await list.screenshot({ path: join(artifact, "task-list-activation.png") });
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
     await expect(list.locator('[data-status="cancelled"]')).toHaveCount(3);
     await expect(resume).toHaveCount(0);
@@ -261,6 +283,9 @@ if (first) setInterval(() => {}, 1000);
       const state = await window.desktop.state();
       return window.desktop.resume(state.task!.id!);
     }), false);
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await page.getByRole("button", { name: "Stop planned work", exact: true }).click();
+    await expect(list.locator(".code-task-list-model").first()).toHaveText("Fake Coder");
   } catch (error) {
     const artifact = process.env.TOMVERSE_CODE_TASK_LIST_QA;
     if (artifact) {

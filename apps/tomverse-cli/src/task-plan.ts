@@ -51,6 +51,25 @@ export const taskPlanSchema = z.object({
 export type TaskPlan = z.infer<typeof taskPlanSchema>;
 export type TaskPlanEvidence = z.infer<typeof evidenceSchema>;
 
+export const taskPlanAssignmentsSchema = z.object({
+    revision,
+    rows: z.array(item.extend({ assignment: assignmentSchema })).max(12),
+}).strict().refine(({ rows }) => new Set(rows.map(({ id }) => id)).size === rows.length);
+export type TaskPlanAssignments = z.infer<typeof taskPlanAssignmentsSchema>;
+
+export function updatePlanAssignments(current: TaskPlan | undefined, recorded: TaskPlanAssignments | undefined,
+    plan: TaskPlan, assignment: TaskPlanEvidence["assignment"]): TaskPlanAssignments | undefined {
+    const parsed = taskPlanAssignmentsSchema.safeParse(recorded).data;
+    const previous = new Map(parsed?.revision === current?.revision ? parsed?.rows.map((row) => [row.id, row]) : []);
+    const rows: TaskPlanAssignments["rows"] = [];
+    for (const { id, title } of plan.items) {
+        const earlier = previous.get(id);
+        if (earlier?.title === title && (id !== plan.activeId || id === current?.activeId)) rows.push(earlier);
+        else if (id === plan.activeId && assignment) rows.push({ id, title, assignment });
+    }
+    if (rows.length) return { revision: plan.revision, rows };
+}
+
 export function updateTaskPlan(current: TaskPlan | undefined, update: z.infer<typeof taskPlanInput>, toolCallId: string) {
     const revision = current?.revision ?? 0;
     const nextIds = new Set(update.items.map(({ id }) => id));

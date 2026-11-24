@@ -64,9 +64,9 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
         return { fault: "http", status: 429, code: "key_credit_cap_reached", releasedReceipt: true };
       }
       switch (step++) {
-        case 0: return { toolCalls: [{ name: "update_task_plan", args: { revision: 0, items: rows, analysis: fixtureWorkAnalysis, activeId: "read" } }] };
+        case 0: return { toolCalls: [{ name: "update_task_plan", args: { revision: 0, items: rows, analysis: fixtureWorkAnalysis, activeId: null } }] };
         case 1: return { toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
-        case 2: return { toolCalls: [{ name: "update_task_plan", args: { revision: 1, items: rows, activeId: "report", completeId: "read" } }] };
+        case 2: return { toolCalls: [{ name: "update_task_plan", args: { revision: 1, items: rows, activeId: null } }] };
         default: {
           assert.equal(step, 4, `Unexpected API completion ${index}`);
           const latest = [...gateway.receipts.values()].at(-1);
@@ -105,9 +105,8 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
         response.end(JSON.stringify({ error: { type: "usage_limit_reached", code: "usage_limit_reached", message: "Synthetic limit" } }));
         return;
       }
-      assert.match(raw, /Check the marker/);
-      assert.match(raw, /verified/);
-      assert.match(raw, /Report remaining findings/);
+      const proposals = JSON.stringify(rows.map(({ title }) => ({ title, status: "pending" })));
+      assert.ok(raw.includes(JSON.stringify(proposals).slice(1, -1)), "The checkpoint must carry both proposals as pending work.");
       for (const value of [privateTail, marker, TEST_KEY]) assert.ok(!raw.includes(value));
       writeCodexResponse(response, model, codexRequests, codexFixtureAnswer(codexRequests, answer));
     } catch (error) {
@@ -147,7 +146,8 @@ test("A reconciled API refusal starts one confirmed read-only Codex continuation
     assert.equal(finished.cliContinuation.stage, "started");
     assert.equal(finished.execution?.billingSource, "unknown");
     assert.equal(finished.transmission.filter(({ receipt }) => receipt.status === "settled").length, 3);
-    assert.equal(finished.plan?.items.find(({ id }) => id === "read")?.complete, true);
+    assert.equal(finished.plan?.proposalOnly, true);
+    assert.deepEqual(finished.plan?.items.map(({ id, complete }) => [id, complete]), [["read", false], ["report", false]]);
     assert.equal(receiptReads, 2, "The earlier hold settles during the continuation's second reconciliation read");
     assert.equal(gateway.completions.length, 4);
     assert.equal(codexRequests, 1);

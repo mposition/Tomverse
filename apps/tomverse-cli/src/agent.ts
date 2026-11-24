@@ -3,7 +3,8 @@ import { generateText, isStepCount, streamText, tool, type ModelMessage, type To
 import { GatewayError, type CatalogModel, type Gateway, type GenerationHooks } from "./gateway.js";
 import { safeLine, type Output } from "./display.js";
 import { catalogProviderFor, reportedGenerationModel, requestTransmission } from "./transmission.js";
-import { resetActivePlanEvidence, settlePlanEvidence, startPlanEvidence, taskPlanInput, toolPlanOutcome, updateTaskPlan } from "./task-plan.js";
+import { resetActivePlanEvidence, settlePlanEvidence, startPlanEvidence, taskPlanAssignmentsSchema, taskPlanInput, toolPlanOutcome, updatePlanAssignments,
+    updateTaskPlan, type TaskPlanEvidence } from "./task-plan.js";
 import { JournalError, canonicalDigest, type GenerationRecord, type Journal, type PendingApproval } from "./session.js";
 import { confirmedApiQuota, quotaResetAt } from "./quota-refusal.js";
 import { createTools, planCommandCall, planPatchCall, READ_TOOLS, type ToolContext } from "./tools.js";
@@ -228,6 +229,9 @@ export class Runner {
                     };
                     const result = updateTaskPlan(task.plan, { ...input, items, analysis }, toolCallId);
                     if (!result.plan) return { status: "error", ...result };
+                    if (options.taskPlan === "agent") {
+                        task.planAssignments = updatePlanAssignments(task.plan, task.planAssignments, result.plan, this.currentPlanAssignment());
+                    }
                     task.plan = result.plan;
                     this.publishPlan();
                     return { status: "ok", revision: result.plan.revision };
@@ -300,17 +304,20 @@ export class Runner {
         this.options.output.event({ type: "task_plan" });
     }
 
+    private currentPlanAssignment(): TaskPlanEvidence["assignment"] {
+        const generation = this.journal.state.generations.findLast((row) => row.purpose === "agent");
+        const model = generation && generation.httpStatus && generation.httpStatus < 400
+            ? this.journal.state.model.pinned ?? reportedGenerationModel(generation) : undefined;
+        return generation && model && model !== SMART_ADAPTIVE ? {
+            requestSeq: generation.seq, model: (this.options.redactText?.(model) ?? model).slice(0, 160),
+        } : undefined;
+    }
+
     private observePlanCall(call: string, name: string, awaitingApproval = false) {
         if (this.options.taskPlan !== "agent") return;
         const plan = this.currentTask().plan;
         if (!plan) return;
-        const generation = this.journal.state.generations.findLast((row) => row.purpose === "agent");
-        const model = generation && generation.httpStatus && generation.httpStatus < 400
-            ? this.journal.state.model.pinned ?? reportedGenerationModel(generation) : undefined;
-        const assignment = generation && model && model !== SMART_ADAPTIVE ? {
-            requestSeq: generation.seq, model: (this.options.redactText?.(model) ?? model).slice(0, 160),
-        } : undefined;
-        if (startPlanEvidence(plan, call, name, awaitingApproval ? "approval" : "running", assignment) ||
+        if (startPlanEvidence(plan, call, name, awaitingApproval ? "approval" : "running", this.currentPlanAssignment()) ||
             awaitingApproval && settlePlanEvidence(plan, call, "approval")) this.publishPlan();
     }
 
@@ -585,8 +592,15 @@ export class Runner {
                 journal.state.messages.push(...responseMessages);
                 followUp.messageIndex = journal.state.messages.length;
                 journal.state.messages.push({ role: "user", content: followUp.text });
-                const plan = this.currentTask().plan;
-                if (plan) resetActivePlanEvidence(plan);
+                const task = this.currentTask();
+                const plan = task.plan;
+                if (plan) {
+                    resetActivePlanEvidence(plan);
+                    const previous = taskPlanAssignmentsSchema.safeParse(task.planAssignments).data;
+                    const finished = new Set(plan.items.filter((row) => row.complete || row.cancelled).map(({ id }) => id));
+                    task.planAssignments = previous?.revision === plan.revision
+                        ? { ...previous, rows: previous.rows.filter(({ id }) => finished.has(id)) } : undefined;
+                }
                 journal.commit();
                 savedToolMessages = responseMessages.length;
                 options.output.event({ type: "follow_up_included", text: followUp.text });

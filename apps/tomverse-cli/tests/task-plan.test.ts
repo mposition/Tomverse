@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resetActivePlanEvidence, settlePlanEvidence, startPlanEvidence, taskPlanInput, taskPlanSchema, toolPlanOutcome, updateTaskPlan } from "../src/task-plan";
+import { resetActivePlanEvidence, settlePlanEvidence, startPlanEvidence, taskPlanInput, taskPlanSchema, toolPlanOutcome,
+    updatePlanAssignments, updateTaskPlan } from "../src/task-plan";
 
 const inspect = { id: "inspect", title: "Inspect the implementation" };
 const check = { id: "verify", title: "Verify the change" };
+
+test("A model is assigned on activation and rebound when the work item changes", () => {
+    const items = [inspect, check];
+    const first = updateTaskPlan(undefined, { revision: 0, items, activeId: inspect.id }, "call_first").plan!;
+    const firstBinding = { model: "first-model", requestSeq: 1 };
+    const recorded = updatePlanAssignments(undefined, undefined, first, firstBinding)!;
+    assert.deepEqual(recorded.rows.map(({ id, assignment }) => [id, assignment]), [[inspect.id, firstBinding]]);
+    assert.deepEqual(first.items[0]?.evidence, []);
+    const sameItem = updateTaskPlan(first, { revision: 1, items, activeId: inspect.id }, "call_same").plan!;
+    const secondBinding = { model: "second-model", requestSeq: 2 };
+    assert.deepEqual(updatePlanAssignments(first, recorded, sameItem, secondBinding)?.rows, recorded.rows);
+    const renamed = { ...inspect, title: "Inspect the revised behavior" };
+    const changed = updateTaskPlan(first, { revision: 1, items: [renamed, check], activeId: inspect.id }, "call_changed").plan!;
+    assert.deepEqual(updatePlanAssignments(first, recorded, changed, secondBinding)?.rows, [{ ...renamed, assignment: secondBinding }]);
+    assert.deepEqual(updatePlanAssignments(sameItem, recorded, changed, undefined), undefined);
+});
 
 test("Order and completion follow the revision and evidence from the active task", () => {
     const input = { revision: 0, items: [inspect, check], activeId: "inspect" };

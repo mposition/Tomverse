@@ -73,17 +73,20 @@ export const codeNativeAssignment = nativeTurn.extend({
   model: nativeId, provider: z.enum(["anthropic", "qwen", "moonshot", "mistral", "deepseek", "zhipu", "minimax", "xai", "google"]).optional(), reportedModel: codeNativeReportedModel.optional(),
 });
 export type CodeNativeAssignment = z.infer<typeof codeNativeAssignment>;
+export type CodeApiModelObservation = {
+  reportedModel?: { model: string; source: "api_header" | "api_receipt" };
+  appliedEffort?: StartInput["effort"];
+};
 export type CodeTaskPlan = Pick<TaskPlan, "activeId" | "analysis"> & {
   proposalOnly?: true;
   items: Array<Omit<TaskPlan["items"][number], "evidence"> & {
     segmentId?: string;
     nativeAssignment?: CodeNativeAssignment;
+    apiAssignment?: CodeApiModelObservation & { assignment: NonNullable<TaskPlanEvidence["assignment"]> };
     nativeStatus?: "pending" | "in_progress" | "completed";
     completionUnverified?: boolean;
-    evidence: Array<Omit<TaskPlanEvidence, "callId" | "assignment"> & {
+    evidence: Array<Omit<TaskPlanEvidence, "callId" | "assignment"> & CodeApiModelObservation & {
       assignment?: TaskPlanEvidence["assignment"] | CodeNativeAssignment;
-      reportedModel?: { model: string; source: "api_header" | "api_receipt" };
-      appliedEffort?: StartInput["effort"];
       nativeItemId?: string;
       nativeCallId?: string;
       nativeReadBinding?: string;

@@ -174,6 +174,8 @@ export type SessionState = {
         prompt: string;
         references?: import("./workspace.js").WorkspaceReference[];
         plan?: import("./task-plan.js").TaskPlan;
+        /** Model routing at accepted plan activations, kept outside the plan for older journal readers. */
+        planAssignments?: import("./task-plan.js").TaskPlanAssignments;
         /** A missing index is queued. A null index was included before compaction. */
         followUps?: Array<{ text: string; messageIndex?: number | null }>;
         startedAt: string;
