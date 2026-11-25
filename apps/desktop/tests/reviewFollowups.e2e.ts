@@ -176,7 +176,7 @@ test("Desktop Review handles legacy writes, continuation history, and capped ima
       await desktop.getByRole("button", { name: "New review", exact: true }).click();
       await row.click();
       await expect(desktop.getByRole("heading", { name: prompt, exact: true })).toBeVisible();
-      await expect(desktop.getByRole("button", { name: "Open Review on the web" })).toBeVisible();
+      await expect(desktop.getByText("Sending is unavailable in this environment.", { exact: true })).toBeVisible();
       await expect(desktop.getByRole("textbox", { name: "Review question" })).toHaveCount(0);
       await expect(desktop.getByRole("region", { name: "Imported conversation" })).toHaveCount(0);
     });

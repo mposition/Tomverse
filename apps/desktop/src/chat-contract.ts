@@ -48,6 +48,7 @@ export const chatHistoryRow = z.object({
   updatedAt: z.string().nullish(),
   isLocked: z.boolean().optional(),
   shareEnabled: z.boolean().optional(),
+  projectId: chatId.nullish(),
   selectedModels: z.array(z.string()).optional(),
   sourceTitle: z.string().nullish(),
 });

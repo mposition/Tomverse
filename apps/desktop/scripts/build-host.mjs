@@ -38,7 +38,6 @@ const host = await build({
       (packaged || (!!testAuthOrigin && process.env.TOMVERSE_DESKTOP_LOGIN_FIXTURE === "true"))),
     DESKTOP_AUTH_FIXTURE_ORIGIN: JSON.stringify(testAuthOrigin),
     DESKTOP_ACCOUNT_DEVICE_FIXTURE_ALLOWED: String(!packaged && !!testAuthOrigin && process.env.TOMVERSE_DESKTOP_DEVICE_FIXTURE === "true"),
-    DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED: String(!packaged && !!testAuthOrigin && process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_PREVIEW === "true"),
     DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: String(!packaged && process.env.TOMVERSE_DESKTOP_CLI_AUTH_FIXTURE === "true"),
     DESKTOP_CLI_PROTOCOL_CHECK_ALLOWED: String(cliProtocolCheckAllowed),
   },

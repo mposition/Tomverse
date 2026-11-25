@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { AnswerMarkdown } from "@tomverse/chat-ui";
 import { ArrowRight, ArrowUp, ChevronDown, CodeXml, Ellipsis, FileSpreadsheet, FileText, Folder, FolderInput, ImagePlus, Lock, Plus, Search, SlidersHorizontal, Sparkles, Square } from "lucide-react";
 import { chatHelpCopy } from "../../../../components/chat/chatHelpCopy";
 import { continuationDisplayTitle } from "../../../../lib/continuationDisplayTitle";
 import { millisecondsUntilNextDay, partitionConversationRows } from "../../../../lib/conversationListGrouping";
+import { getPinOverrides, getServerPinOverrides, observeServerPins, reconcilePinStore, requestPin, subscribePinStore } from "../../../../lib/conversationPinStore";
 import { CONVERSATION_TITLE_MAX_LENGTH, renameDecision } from "../../../../lib/conversationRename";
 import { seededStarterOrder, STARTER_ORDER_SEED_LIMIT } from "../../../../lib/chatStarterAvailability";
 import { chatStarterCatalogFor } from "../../../../lib/chatStarterCatalog";
@@ -32,6 +33,7 @@ import { HandoffDraft } from "./WorkspaceHandoff";
 import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { readDesktopDraft, writeDesktopDraft } from "./draft-store";
 import type { WorkspaceHandoff } from "../contract";
+import type { AccountSettingsResult } from "../account-settings-contract";
 import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatStarter, ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct,
 } from "../chat-contract";
@@ -61,6 +63,9 @@ function mergeChatMessages(previous: ChatConversation["messages"], incoming: Cha
 
 export function useChatHistory(active: boolean, product: DesktopTextProduct, account: string | undefined, language: Language) {
   const [rows, setRows] = useState<ChatHistoryRow[]>([]);
+  const pins = useSyncExternalStore(subscribePinStore, getPinOverrides, getServerPinOverrides);
+  const [projects, setProjects] = useState<AccountSettingsResult<"projects">["projects"]>();
+  const [projectRefresh, setProjectRefresh] = useState(0);
   const [searchResult, setSearchResult] = useState<{ query: string; hits: ChatHistoryHit[]; failed: boolean } | null>(null);
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -82,6 +87,8 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
   const openVersion = useRef(0);
   const listQuery = searching ? query.trim() : "";
   const result = searchResult?.query === listQuery ? searchResult : null;
+  const selectedRow = selected && (rows.find(row => row.id === selected.id) ?? selected);
+  const selectedPinned = selectedRow && (pins[selectedRow.id] ?? selectedRow.pinned);
 
   function setDraft(value: string) {
     setDraftValue(value);
@@ -105,8 +112,10 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     }
     if (!wasConnected.current) return;
     wasConnected.current = false;
+    reconcilePinStore("desktop-signed-out");
     openVersion.current++;
     setRows([]);
+    setProjects(undefined);
     setSearchResult(null);
     setListStatus("loading");
     setQuery("");
@@ -131,11 +140,23 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     let current = true;
     void window.desktop.chatHistory(product).then((items) => {
       if (!current) return;
+      if (account) {
+        reconcilePinStore(account);
+        observeServerPins(items);
+      }
       setRows(items);
       setListStatus("ready");
     }, () => { if (current) setListStatus("failed"); });
     return () => { current = false; };
-  }, [active, product, refresh]);
+  }, [account, active, product, refresh]);
+  useEffect(() => {
+    if (!active || !account || product !== "chat") return;
+    let current = true;
+    void window.desktop.accountSettings<"projects">({ action: "projects" }).then(result => {
+      if (current) setProjects(result.projects);
+    }, () => {});
+    return () => { current = false; };
+  }, [account, active, product, projectRefresh]);
   useEffect(() => {
     if (!active) return;
     function reload() { setRefresh((value) => value + 1); }
@@ -243,6 +264,35 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     }
   }
 
+  async function togglePin() {
+    if (!account || !selectedRow) return;
+    await requestPin({ id: selectedRow.id, identity: account, ownerId: null, seen: selectedRow,
+      pinned: !selectedPinned, transport: ({ id, pinned, seq }) =>
+        window.desktop.accountSettings<"pinConversation">({ action: "pinConversation", id, pinned, seq, accountScope: account }),
+    });
+    setRefresh(value => value + 1);
+  }
+
+  function refreshProjects() {
+    setProjectRefresh(value => value + 1);
+    setRefresh(value => value + 1);
+  }
+
+  async function moveToProject(projectId: string | null) {
+    if (!selectedRow || selectedRow.isLocked || writing) return;
+    setWriting(true);
+    try {
+      const result = await window.desktop.accountSettings<"moveToProject">({
+        action: "moveToProject", id: selectedRow.id, projectId,
+      });
+      setRows(items => items.map(row => row.id === selectedRow.id ? { ...row, projectId: result.projectId } : row));
+      setSelected(row => row?.id === selectedRow.id ? { ...row, projectId: result.projectId } : row);
+    } finally {
+      setWriting(false);
+      refreshProjects();
+    }
+  }
+
   function applyConversation(saved: ChatConversation) {
     if (draftScope.current === "new") {
       const unsent = readDesktopDraft(draftAccount.current, `${product}:new`);
@@ -289,10 +339,12 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     }
   }
 
-  return { account, rows, hits: result?.hits ?? [], query, setQuery, searching, setSearching, listStatus, searchFailed: result?.failed === true, listQuery,
-    selected, conversation, language,
+  return { account, rows: rows.map(row => pins[row.id] === undefined ? row : { ...row, pinned: pins[row.id] }),
+    hits: result?.hits ?? [], query, setQuery, searching, setSearching, listStatus, searchFailed: result?.failed === true, listQuery,
+    selected: selectedRow && { ...selectedRow, pinned: selectedPinned ?? undefined },
+    conversation, language,
     notice: notice === "contextChanged" ? desktopPrivacyCopy(language).contextChanged : notice ? desktopChatCopy[language][notice] : "",
-    opening, writing, open, more, rename, remove, applyConversation,
+    opening, writing, open, more, rename, remove, togglePin, applyConversation, projects, refreshProjects, moveToProject,
     draft, setDraft, newDraft: () => readDesktopDraft(draftAccount.current, `${product}:new`),
     sending, send, live, starterSeed, reload: () => setRefresh((value) => value + 1) };
 }
@@ -313,6 +365,7 @@ export function ChatHistory({ chat, product = "chat", busy = false, onImages, on
   const help = chatHelpCopy[language];
   const [expanded, setExpanded] = useState(false);
   const [requestedFilter, setFilter] = useState<string | null>(null);
+  const [projectFilter, setProjectFilter] = useState<string>();
   const [day, setDay] = useState(() => new Date());
   useEffect(() => {
     const timer = setTimeout(() => setDay(new Date()), millisecondsUntilNextDay({ now: day }));
@@ -328,7 +381,8 @@ export function ChatHistory({ chat, product = "chat", busy = false, onImages, on
     id: `model:${id}`, label: getModel(id)?.name ?? id, matches: (row: ChatHistoryRow) => row.selectedModels?.includes(id) === true,
   })).sort((a, b) => a.label.localeCompare(b.label, language));
   const filter = [...statusFilters, ...modelFilters].find(({ id }) => id === requestedFilter);
-  const filteredRows = filter ? chat.rows.filter(filter.matches) : chat.rows;
+  const projectId = chat.projects?.some(project => project.id === projectFilter) ? projectFilter : undefined;
+  const filteredRows = chat.rows.filter(row => (!filter || filter.matches(row)) && (!projectId || row.projectId === projectId));
   const search = chat.listQuery.toLocaleLowerCase(language);
   const matching = filteredRows.filter((row) => !search || chatTitle(row, language).toLocaleLowerCase(language).includes(search));
   const byId = new Map(filteredRows.map((row) => [row.id, row]));
@@ -368,6 +422,7 @@ export function ChatHistory({ chat, product = "chat", busy = false, onImages, on
     {onImport && <button type="button" className="chat-history-import" onClick={onImport}>
       <Folder size={15} aria-hidden="true" /> {importedLabel[language]}
     </button>}
+    {product === "chat" && chat.projects && <ConversationProjects chat={chat} active={projectId} select={setProjectFilter} />}
     {chat.searching && <input autoFocus className="history-search" aria-label={copy.searchHistory}
       value={chat.query} maxLength={80} onChange={(event) => chat.setQuery(event.currentTarget.value)} />}
     {chat.rows.length > 0 && <div className="chat-organizer">
@@ -400,27 +455,110 @@ export function ChatHistory({ chat, product = "chat", busy = false, onImages, on
   </>;
 }
 
+function ConversationProjects({ chat, active, select }: { chat: History; active?: string; select(id?: string): void }) {
+  const copy = sidebarCopy[chat.language];
+  const common = reviewHandoffCopy[chat.language === "zh-Hant" ? "zhHant" : chat.language];
+  const addLabel = chat.projects?.length ? copy.newProject : chatHelpCopy[chat.language].createProject;
+  const [form, setForm] = useState<{ id?: string; name: string }>();
+  const [remove, setRemove] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [needsReload, setNeedsReload] = useState(false);
+  async function write(action: () => Promise<unknown>, failure: string) {
+    if (busy || needsReload) return;
+    setBusy(true); setError("");
+    try {
+      await action();
+      setForm(undefined); setRemove(undefined);
+    } catch {
+      setError(failure);
+      setNeedsReload(true);
+    } finally {
+      setBusy(false);
+      chat.refreshProjects();
+    }
+  }
+  return <details className="chat-history-projects">
+    <summary>{copy.projects}</summary>
+    <div aria-label={copy.projects}>
+      {chat.projects?.map(project => <div key={project.id} className="chat-project-row">
+        <button className="soft" type="button" aria-pressed={active === project.id} onClick={() => select(active === project.id ? undefined : project.id)}>
+          {project.name}
+        </button>
+        <button className="soft" type="button" title={copy.renameProject} aria-label={copy.renameProject + " · " + project.name}
+          disabled={busy} onClick={() => { setRemove(undefined); setForm(project); }}>✎</button>
+        <button className="soft" type="button" title={copy.deleteProject} aria-label={copy.deleteProject + " · " + project.name} disabled={busy}
+          onClick={() => { setForm(undefined); setRemove(project.id); }}>×</button>
+        {remove === project.id && <div className="chat-project-confirm">
+          <p>{copy.projectDeleteConfirm}</p>
+          <button className="soft" type="button" disabled={busy} onClick={() => setRemove(undefined)}>{common.cancel}</button>
+          <button className="soft" type="button" disabled={busy || needsReload} onClick={() => {
+            void write(() => window.desktop.accountSettings<"removeProject">({ action: "removeProject", id: project.id }), copy.projectDeleteFailed);
+          }}>{copy.deleteProjectArmed.replace("{project}", project.name)}</button>
+        </div>}
+      </div>)}
+      {form ? <form className="chat-project-form" onSubmit={event => {
+        event.preventDefault();
+        if (!form.name.trim()) return;
+        void write(() => form.id
+          ? window.desktop.accountSettings<"renameProject">({ action: "renameProject", id: form.id, name: form.name })
+          : window.desktop.accountSettings<"addProject">({ action: "addProject", name: form.name }), copy.projectRenameFailed);
+      }}>
+        <input autoFocus className="history-search" aria-label={copy.projectNamePlaceholder} required maxLength={32} value={form.name}
+          onChange={event => setForm({ ...form, name: event.currentTarget.value })} />
+        <button className="soft" type="button" disabled={busy} onClick={() => setForm(undefined)}>{common.cancel}</button>
+        <button className="primary" type="submit" disabled={busy || needsReload || !form.name.trim()}>
+          {form.id ? copy.renameProject : addLabel}
+        </button>
+      </form> : <button className="soft" type="button" disabled={busy} onClick={() => { setRemove(undefined); setForm({ name: "" }); }}>
+        {addLabel}
+      </button>}
+      {error && <p role="alert">{error}</p>}
+      {needsReload && <button className="soft" type="button" onClick={() => {
+        setNeedsReload(false); setForm(undefined); setRemove(undefined); setError(""); chat.refreshProjects();
+      }}>{desktopChatCopy[chat.language].retryHistory}</button>}
+    </div>
+  </details>;
+}
+
 export function chatTitle(row: ChatHistoryRow, language: Language) {
   return continuationDisplayTitle({ storedTitle: row.title || mobileCopy[language].newChat, isContinuation: row.surface === "continuation",
     sourceTitle: row.sourceTitle, fallback: desktopChatCopy[language].continuedChat });
 }
 
-export function ChatConversationActions({ chat }: { chat: History }) {
+export function ChatConversationActions({ chat, canModify = true }: { chat: History; canModify?: boolean }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const [projectError, setProjectError] = useState(false);
   const menu = useRef<HTMLDetailsElement>(null);
   const { language } = chat;
   const copy = desktopChatCopy[language];
   const handoff = reviewHandoffCopy[language === "zh-Hant" ? "zhHant" : language];
-  if (!chat.selected || chat.selected.isLocked) return null;
+  if (!chat.selected) return null;
+  const selected = chat.selected;
   return <details ref={menu} className="chat-conversation-actions">
     <summary className="icon" aria-label={copy.conversationActions}><Ellipsis size={18} /></summary>
     <div className="chat-action-menu">
       {draft === null ? <>
-        <button type="button" disabled={chat.writing || chat.sending} onClick={() => setDraft(chatTitle(chat.selected!, language))}>{copy.rename}</button>
+        <button type="button" disabled={chat.writing || chat.sending} onClick={() => { void chat.togglePin(); }}>
+          {selected.pinned ? sidebarCopy[language].unpinChat : sidebarCopy[language].pinChat}
+        </button>
+        {canModify && !selected.isLocked && <><button type="button" disabled={chat.writing || chat.sending}
+          onClick={() => setDraft(chatTitle(selected, language))}>{copy.rename}</button>
         <button type="button" disabled={chat.writing || chat.sending} onClick={() => {
           if (menu.current) menu.current.open = false;
           void chat.remove().finally(() => menu.current?.querySelector("summary")?.focus());
-        }}>{copy.deleteConversation}</button>
+        }}>{copy.deleteConversation}</button></>}
+        {canModify && !selected.isLocked && !!chat.projects?.length && <label className="chat-project-move">
+          {sidebarCopy[language].moveToProject}
+          <select aria-label={sidebarCopy[language].moveToProject} value={selected.projectId ?? ""} disabled={chat.writing || chat.sending} onChange={event => {
+            setProjectError(false);
+            void chat.moveToProject(event.currentTarget.value || null).catch(() => setProjectError(true));
+          }}>
+            <option value="">{sidebarCopy[language].uncategorizedProject}</option>
+            {chat.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </select>
+        </label>}
+        {projectError && <p role="alert">{desktopShellCopy[language].actionFailed}</p>}
       </> : <form onSubmit={(event) => {
         event.preventDefault();
         void chat.rename(draft).then((saved) => {
@@ -489,8 +627,9 @@ export function ImportedSource({ id, language }: { id: string; language: Languag
   </section>;
 }
 
-export function ChatWorkspace({ chat, chatWrite, autoOffered, onImport, starters, attachments, online, handoff, deviceFixture }: {
-  chat: History; chatWrite: boolean; autoOffered: boolean; onImport?: () => void; starters?: ChatStarter[];
+export function ChatWorkspace({ chat, chatWrite, autoOffered, onImport, onCompare, preferredModelId, starters, attachments, online, handoff, deviceFixture }: {
+  chat: History; chatWrite: boolean; autoOffered: boolean; onImport?: () => void; onCompare?: (prompt: string, continuationId?: string) => void; starters?: ChatStarter[];
+  preferredModelId?: string;
   attachments: DesktopAttachmentDraft;
   online: boolean;
   handoff?: WorkspaceHandoff;
@@ -510,7 +649,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, onImport, starters
   const draftExcerpt = activeId ? undefined : handoff;
   const availableAuto = chat.conversation?.autoSelection.offered ?? (!activeId && autoOffered);
   const currentPicker = picker?.conversation === activeId ? picker : undefined;
-  const selectedModel = models.find(({ id }) => id === (currentPicker?.id ?? chat.conversation?.selectedModels[0]))
+  const selectedModel = models.find(({ id }) => id === (currentPicker?.id ?? chat.conversation?.selectedModels[0] ?? (!activeId ? preferredModelId : undefined)))
     ?? models.find(({ id }) => id === "gpt-6-luna") ?? models[0];
   const mode = availableAuto ? currentPicker?.mode ?? chat.conversation?.selectionMode ?? "auto" : "manual";
   const effortEnabled = models.some((model) => model.reasoningEfforts !== undefined);
@@ -556,7 +695,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, onImport, starters
     <div className="content chat-content">
       {!chat.selected && !chat.sending && <section className="welcome chat-welcome">
         <h2>{copy.welcome}<br />{copy.welcomeHelp}</h2>
-        {!chatWrite && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("chat")}>{copy.openChatWeb}</button>}
+        {!chatWrite && <p role="status">{copy.sendUnavailable}</p>}
         {onImport && <button className="chat-import" type="button" onClick={onImport}>
           <FolderInput size={20} aria-hidden="true" /><span><strong>{copy.continueImported}</strong>
             <small>{copy.importDescription}</small></span><ArrowRight size={18} />
@@ -601,9 +740,10 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, onImport, starters
               {message.role === "assistant" && message.memoryUsedCount && <small className="chat-effort">
                 {desktopPrivacyCopy(language).memoriesUsed.replace("{count}", message.memoryUsedCount.toLocaleString(language))}
               </small>}
-              {review && chat.conversation && (chat.conversation.surface === "continuation"
-                ? <button className="chat-review-link" type="button" onClick={() => void window.desktop.openChatContinuation(chat.conversation!.id)}>{copy.compareWeb}</button>
-                : <button className="chat-review-link" type="button" onClick={() => void window.desktop.openReviewDraft(review)}>{copy.compareReview}</button>)}
+              {review && chat.conversation && onCompare && <button className="chat-review-link" type="button" onClick={() =>
+                onCompare(review, chat.conversation?.surface === "continuation" ? chat.conversation.id : undefined)}>
+                {copy.compareReview}
+              </button>}
             </li>;
           })}
           {live?.savedPrompt && <li className="entry entry--user">{live.savedPrompt}</li>}

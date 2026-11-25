@@ -79,14 +79,8 @@ if (trustedWindow) {
     exportDiagnostics: () => ipcRenderer.invoke("desktop:export-diagnostics"),
     copyDiagnostics: () => ipcRenderer.invoke("desktop:copy-diagnostics"),
     openWeb: (destination: Parameters<DesktopApi["openWeb"]>[0]) => ipcRenderer.invoke("desktop:web", destination),
-    openAccountWeb: (destination: Parameters<DesktopApi["openAccountWeb"]>[0]) => ipcRenderer.invoke("desktop:account-web", destination),
-    openSettingsWeb: (input: Parameters<DesktopApi["openSettingsWeb"]>[0]) => ipcRenderer.invoke("desktop:settings-web", input),
-    previewAccountSettings: (input: Parameters<DesktopApi["previewAccountSettings"]>[0]) => ipcRenderer.invoke("desktop:account-settings-preview", input),
-    subscribeAccountSettingsClose(listener: Parameters<DesktopApi["subscribeAccountSettingsClose"]>[0]) {
-      const onClose = (_event: unknown, continuation: Parameters<typeof listener>[0]) => listener(continuation);
-      ipcRenderer.on("desktop:account-settings-close", onClose);
-      return () => ipcRenderer.removeListener("desktop:account-settings-close", onClose);
-    },
+    accountSettings: (input: Parameters<DesktopApi["accountSettings"]>[0]) =>
+      ipcRenderer.invoke("desktop:account-settings", input),
     checkUpdate: () => ipcRenderer.invoke("desktop:check-update"),
     installUpdate: () => ipcRenderer.invoke("desktop:install-update"),
     setProjectPermissionProfile: (profile: Parameters<DesktopApi["setProjectPermissionProfile"]>[0]) =>
@@ -101,7 +95,6 @@ if (trustedWindow) {
     chatSearch: (query: string, product?: DesktopTextProduct) => ipcRenderer.invoke("chat:search", { query, product }),
     chatConversation: (input: Parameters<DesktopApi["chatConversation"]>[0]) => ipcRenderer.invoke("chat:conversation", input),
     chatImportedSource: (input: Parameters<DesktopApi["chatImportedSource"]>[0]) => ipcRenderer.invoke("chat:imported-source", input),
-    openReviewDraft: (prompt: string) => ipcRenderer.invoke("chat:review-draft", prompt),
     openChatContinuation: (id: string) => ipcRenderer.invoke("chat:open-continuation", id),
     renameChat: (input: Parameters<DesktopApi["renameChat"]>[0]) => ipcRenderer.invoke("chat:rename", input),
     removeChat: (id: string) => ipcRenderer.invoke("chat:remove", id),

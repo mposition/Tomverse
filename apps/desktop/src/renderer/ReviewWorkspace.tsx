@@ -98,7 +98,7 @@ export function useReviewRun(history: History) {
     clearImageOffer: () => setImageOffer(undefined), send };
 }
 
-export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, onImageStarter, attachments, online, dictation }: {
+export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, onImageStarter, attachments, online, dictation, preferredModelIds }: {
   history: History; capability: ReviewCapability | null; run: ReturnType<typeof useReviewRun>;
   onFollowUp?: (draft: string) => void;
   onImages: (offer: ReviewImageOffer) => void;
@@ -106,6 +106,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
   attachments: DesktopAttachmentDraft;
   online: boolean;
   dictation: boolean;
+  preferredModelIds?: readonly string[];
 }) {
   const { language } = history;
   const copy = desktopReviewCopy[language];
@@ -133,7 +134,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
   const providerIds = [...new Set(eligible.map((model) => model.provider))];
   const id = history.selected?.id;
   const options = mode === "easy" ? providerIds.map((provider) => ({ id: provider, name: provider })) : eligible;
-  const storedModelIds = history.conversation?.selectedModels ?? [];
+  const storedModelIds = history.conversation?.selectedModels ?? (!id ? preferredModelIds ?? [] : []);
   const selected = picked && picked.conversationId === id && picked.mode === mode ? picked.choices : mode === "easy"
     ? [...new Set(eligible.filter((model) => storedModelIds.includes(model.id)).map((model) => model.provider))]
     : storedModelIds.filter((modelId) => eligible.some((model) => model.id === modelId));
@@ -193,11 +194,11 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
             </button>}
           </div>
         </>}
-        {!capability && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("review")}>{copy.openWeb}</button>}
+        {!capability && <p role="status">{common.sendUnavailable}</p>}
       </section>}
       {history.opening && !history.conversation && <p role="status">{common.loadingConversation}</p>}
       {history.notice && <p className="notice" role="status">{history.notice}</p>}
-      {readOnly && <button className="soft" type="button" onClick={() => void window.desktop.openWeb("review")}>{copy.openWeb}</button>}
+      {readOnly && <p role="status">{common.sendUnavailable}</p>}
       {history.conversation?.surface === "continuation" &&
         <ImportedSource key={history.conversation.id} id={history.conversation.id} language={language} />}
       {history.conversation && !turns.length && !run.running && <p className="notice">{copy.empty}</p>}

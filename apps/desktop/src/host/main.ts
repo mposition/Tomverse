@@ -5,7 +5,8 @@ import { githubPullUrl, pullEvidence, taskPullCommand } from "../github-pr-contr
 import { dictationClip } from "../dictation-contract";
 import { createCodeBrowserView } from "./code-browser-view";
 import { browserCommand, loopbackBrowserUrl, MAX_CODE_BROWSER_TABS } from "../browser-contract";
-import { createAccountSettingsPreview } from "./account-settings-view";
+import { createAccountSettingsApi } from "./account-settings-api";
+import { desktopAccountSettingsInput } from "../account-settings-contract";
 import { solveEmailLoginChallenge } from "./login-challenge";
 import { desktopIdentityProvider, desktopLoginEmail, type DesktopEmailResult, type DesktopLoginEmail } from "../login-contract";
 import { link, open, readFile, realpath, unlink } from "node:fs/promises";
@@ -15,9 +16,9 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 import { Journal, deleteSession, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
-import { accountSettingsPreviewInput, accountWebDestination, settingsWebInput, codePermissionProfile, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
+import { codePermissionProfile, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, followUpInput, sessionId, startInput, webDestination, workspaceHandoffInput,
-  type AccountWebDestination, type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
+  type ApprovalRequest, type CodeReference, type DeleteHistoryResult,
   type Decision, type RecoveryResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, deepSeekFixtureExecution, zCodeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
   type NativeFixtureProvider,
@@ -57,7 +58,6 @@ import { IMAGE_WORKSPACE_WEB_PATH } from "../../../../lib/imageWorkspaceEntry";
 import { DESKTOP_APP_ORIGIN } from "../../../../lib/desktopReadApiContract";
 import { DesktopChatContextChanged, desktopChatApi } from "./chat-api";
 import { desktopCodeNotice } from "./desktop-notice";
-import { REVIEW_PREFILL_MAX_CHARS, reviewPrefillHref } from "../../../../lib/chatReviewHandoff";
 import { continuationPath } from "../../../../lib/continuationRoutes";
 import { CHAT_MAX_MESSAGE_CHARACTERS } from "../../../../lib/chatRequestLimits";
 import { imageRequest } from "../images-contract";
@@ -66,10 +66,8 @@ import { IMAGE_QUALITY_BY_PRESET } from "../../../../lib/imageGenerationPricing"
 import { attachmentBytesInput, type AttachmentBytesInput, type AttachmentUpload } from "../attachment-contract";
 import { CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentLimits";
 import { requireArtifactFormat, sanitizeArtifactFilename } from "../../../../lib/generatedArtifactCore";
-import { settingsTabHref, settingsSectionHref } from "../../../../lib/settingsNavigation";
+import { settingsSectionHref } from "../../../../lib/settingsNavigation";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
-import { desktopControlsCopy } from "../../../../locales/desktopControls";
-import { desktopSettingsCopy } from "../../../../locales/desktopSettings";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
 
 const origin = DESKTOP_APP_ORIGIN;
@@ -86,7 +84,7 @@ const loginUrl = origin + "/login";
 const approvalUrl = origin + "/approval";
 const contentPolicy = [
   "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob:", "font-src 'self'",
-  "base-uri 'none'", "form-action 'none'", "frame-src 'none'", "frame-ancestors 'none'",
+  "base-uri 'none'", "form-action 'none'", "worker-src 'self'", "frame-src 'none'", "frame-ancestors 'none'",
 ].join("; ");
 const unsafeSwitches = [
   "inspect", "inspect-brk", "inspect-port", "remote-debugging-port", "remote-debugging-pipe",
@@ -96,16 +94,10 @@ const unsafeSwitches = [
 const webPaths = { chat: "/chat", review: "/review", plugins: "/plugins", settings: "/chat", keys: "/settings/api",
   image: IMAGE_WORKSPACE_WEB_PATH, imports: "/settings/imports", memory: settingsSectionHref("memory", "chat"), privacy: "/privacy",
   help: "/support/help-centre" } as const;
-const accountWeb = {
-  billing: { label: "manageBilling", path: settingsTabHref("plan", "chat") },
-  export: { label: "exportData", path: "/settings/data" },
-  delete: { label: "deleteAccount", path: settingsTabHref("account", "chat") },
-} as const;
 declare const DESKTOP_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_PACKAGED_TASK_QA: boolean;
 declare const DESKTOP_AUTH_ALLOWED: boolean;
 declare const DESKTOP_LOGIN_WINDOW_REQUIRED: boolean;
-declare const DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED: boolean;
 declare const DESKTOP_ACCOUNT_DEVICE_FIXTURE_ALLOWED: boolean;
 declare const DESKTOP_AUTH_FIXTURE_ORIGIN: string;
 declare const DESKTOP_CLI_AUTH_FIXTURE_ALLOWED: boolean;
@@ -250,7 +242,6 @@ const state: Snapshot = {
   antigravityFixtureModel: antigravityRunFixture?.model,
   kimiFixtureModel: kimiRunFixture?.model,
   account: { stage: DESKTOP_AUTH_ALLOWED ? "idle" : "unavailable" },
-  accountSettingsPreview: DESKTOP_AUTH_ALLOWED && (app.isPackaged || DESKTOP_ACCOUNT_SETTINGS_PREVIEW_ALLOWED),
   capabilities: null,
   codeKey: { stage: "missing" },
   codeCatalog: "unavailable",
@@ -1830,7 +1821,7 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
 }
 
 function clearAccountWorkspace() {
-  closeAccountSettingsPreview();
+
   chatTurn?.abort();
   attachmentTransfer?.controller.abort();
   attachmentReceipts.clear();
@@ -2128,22 +2119,6 @@ async function removeChat(id: string) {
   }, "chat");
 }
 
-async function confirmAccountWeb(path: string, label: string) {
-  const account = state.account;
-  const window = mainWindow;
-  const accountSignal = chatSession.signal;
-  if (account.stage !== "connected" || !window || window.isDestroyed() || signingOut || closing) return false;
-  const copy = nativeCopy();
-  const { response } = await dialog.showMessageBox(window, {
-    type: "question", title: label, message: copy.accountBrowser.replace("{action}", () => label),
-    detail: copy.accountHint.replace("{account}", () => account.label),
-    buttons: [copy.cancel, copy.openTomverse], cancelId: 0, defaultId: 0, noLink: true,
-  });
-  if (response !== 1 || window !== mainWindow || window.isDestroyed() || accountSignal.aborted || signingOut || closing) return false;
-  await shell.openExternal(DESKTOP_LIVE_ORIGIN + path);
-  return true;
-}
-
 type CodeBrowser = {
   scope: string;
   tabs: Map<string, ReturnType<typeof createCodeBrowserView>>;
@@ -2231,56 +2206,31 @@ async function runCodeBrowser(value: unknown) {
   existing?.apply(command);
 }
 
-let settingsPreview: ReturnType<typeof createAccountSettingsPreview> | undefined;
+let accountSettingsApi: { signal: AbortSignal; request: ReturnType<typeof createAccountSettingsApi> } | undefined;
 
-function closeAccountSettingsPreview() {
-  const preview = settingsPreview;
-  settingsPreview = undefined;
-  preview?.close();
-}
-
-async function previewAccountSettings(value: unknown) {
-  if (value === null) { closeAccountSettingsPreview(); return false; }
+async function accountSettings(value: unknown) {
+  const input = desktopAccountSettingsInput.parse(value);
   const active = browserSession;
-  if (!state.accountSettingsPreview || !active || state.account.stage !== "connected" || signingOut || closing) return false;
-  const owner = mainWindow;
-  if (!owner || owner.isDestroyed()) return false;
-  const input = accountSettingsPreviewInput.parse(value);
-  if (input.entry === "imports" && !state.capabilities?.chatImport) return false;
-  if (!settingsPreview) {
-    const origin = accountOrigin ?? DESKTOP_LIVE_ORIGIN;
-    const view = createAccountSettingsPreview(owner, origin, (continuationId) => {
-      if (settingsPreview !== view) return;
-      void (async () => {
-        const continuation = continuationId ? await withChatAccount((api) => api.continuation(continuationId)).catch(() => undefined) : undefined;
-        if (settingsPreview !== view) return;
-        closeAccountSettingsPreview();
-        if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.send("desktop:account-settings-close", continuation);
-      })();
-    }, async (signal) => {
-      if (browserSession?.accountId !== active.accountId || signingOut || closing) throw new Error("The Desktop account changed.");
-      if (browserSession.expiresAt <= Date.now() + 30_000) await renewBrowserSession(browserSession);
-      if (browserSession?.accountId !== active.accountId || signingOut || closing) throw new Error("The Desktop account changed.");
-      const response = await fetch(origin + "/api/auth/desktop/settings-session", {
-        method: "POST", headers: { Origin: origin, Authorization: "Bearer " + browserSession.accessToken },
-        cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
-      });
-      if (!response.ok || browserSession?.accountId !== active.accountId || signingOut || closing) throw new Error("Account settings are unavailable.");
-      const credential = z.object({ token: z.string().max(3_500).regex(/^[\w-]+\.[\w-]*\.[\w-]+\.[\w-]+\.[\w-]+$/),
-        expiresAt: z.number().int().refine((value) => value > Date.now() && value <= Date.now() + 360_000) }).strict();
-      return credential.parse(await response.json());
-    }, Boolean(accountOrigin));
-    settingsPreview = view;
+  if (!active || state.account.stage !== "connected" || signingOut || closing) throw new Error("Connect your Tomverse account first.");
+  if (input.action === "pinConversation" && input.accountScope !== state.account.draftNamespace) {
+    return { kind: "refused" } as const;
   }
-  const view = settingsPreview;
-  const shown = await view.show(input);
-  if (!shown && view === settingsPreview) closeAccountSettingsPreview();
-  return shown;
-}
-
-function openAccountWeb(destination: AccountWebDestination) {
-  const settings = accountWeb[destination];
-  return confirmAccountWeb(settings.path, desktopControlsCopy[state.language ?? "en"][settings.label]);
+  const signal = chatSession.signal;
+  if (accountSettingsApi?.signal !== signal) {
+    const accountId = active.accountId;
+    accountSettingsApi = {
+      signal,
+      request: createAccountSettingsApi(accountOrigin ?? DESKTOP_LIVE_ORIGIN, async () => {
+        signal.throwIfAborted();
+        if (signingOut || closing || browserSession?.accountId !== accountId) throw new Error("The Desktop account changed.");
+        if (browserSession.expiresAt <= Date.now() + 30_000) await renewBrowserSession(browserSession);
+        signal.throwIfAborted();
+        if (signingOut || closing || browserSession?.accountId !== accountId) throw new Error("The Desktop account changed.");
+        return browserSession.accessToken;
+      }, signal),
+    };
+  }
+  return accountSettingsApi.request(input);
 }
 
 async function sendChat(request: ChatTurnInput): Promise<ChatTurnResult> {
@@ -3006,18 +2956,7 @@ function registerIpc() {
   main("desktop:copy-diagnostics", copyDiagnostics);
   main("desktop:code-notifications", (value) => setCodeNotifications(z.boolean().parse(value)));
   main("desktop:web", (destination) => shell.openExternal("https://tomverse.app" + webPaths[webDestination.parse(destination)]));
-  main("desktop:account-web", (destination) => openAccountWeb(accountWebDestination.parse(destination)));
-  main("desktop:account-settings-preview", previewAccountSettings);
-  main("desktop:settings-web", async (value) => {
-    const { tab, product } = settingsWebInput.parse(value);
-    const path = `/auth/signin?${new URLSearchParams({ callbackUrl: settingsTabHref(tab, product) })}`;
-    if (state.account.stage === "connected") {
-      return confirmAccountWeb(path, desktopSettingsCopy(state.language ?? "en")[tab]);
-    }
-    if (signingOut || closing) return false;
-    await shell.openExternal(DESKTOP_LIVE_ORIGIN + path);
-    return true;
-  });
+  main("desktop:account-settings", accountSettings);
   main("desktop:check-update", update.check);
   main("desktop:install-update", update.install);
   main("desktop:sign-in", () => signIn());
@@ -3044,8 +2983,6 @@ function registerIpc() {
     const input = chatSourceInput.parse(value);
     return withChatAccount((api) => api.importedSource(input));
   });
-  main("chat:review-draft", (value) =>
-    shell.openExternal(DESKTOP_LIVE_ORIGIN + reviewPrefillHref(z.string().trim().min(1).max(REVIEW_PREFILL_MAX_CHARS).parse(value))));
   main("chat:open-continuation", (value) =>
     shell.openExternal(DESKTOP_LIVE_ORIGIN + continuationPath(chatId.parse(value))));
   main("chat:rename", (value) => {
@@ -3185,7 +3122,7 @@ function createMainWindow() {
     screen.off("display-removed", keepWindowOnDisplay);
     screen.off("display-metrics-changed", keepWindowOnDisplay);
     if (mainWindow === window) {
-      closeAccountSettingsPreview();
+
       closeCodeBrowser();
       stopDictation();
       chatTurn?.abort();

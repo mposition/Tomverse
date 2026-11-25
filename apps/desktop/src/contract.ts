@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ACCOUNT_SETTINGS_TABS } from "../../../lib/accountSettingsEvents";
+import type { AccountSettingsAction, AccountSettingsResult, DesktopAccountSettingsInput } from "./account-settings-contract";
 import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatPageInput, ChatRenameInput, ChatSourceInput, ChatStarter,
   ChatTurnInput, ChatTurnProgress, ChatTurnResult, DesktopTextProduct, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult, SaveArtifactInput,
@@ -81,22 +81,11 @@ export const decisions = z.object({
   action: z.enum(["once", "run", "deny"]),
 }).strict();
 export const webDestination = z.enum(["chat", "review", "plugins", "settings", "image", "keys", "imports", "memory", "privacy", "help"]);
-export const accountWebDestination = z.enum(["billing", "export", "delete"]);
-export const settingsWebInput = z.object({ tab: z.enum(ACCOUNT_SETTINGS_TABS), product: z.enum(["chat", "review"]) }).strict();
-export type SettingsWebInput = z.infer<typeof settingsWebInput>;
-export const accountSettingsPreviewInput = settingsWebInput.extend({
-  entry: z.literal("imports").optional(),
-  bounds: z.object({ x: z.number().nonnegative(), y: z.number().nonnegative(),
-    width: z.number().nonnegative(), height: z.number().nonnegative() }).strict(),
-});
-export type AccountSettingsPreviewInput = z.infer<typeof accountSettingsPreviewInput>;
-
 export type StartInput = z.infer<typeof startInput>;
 export type WorkspaceHandoffInput = z.infer<typeof workspaceHandoffInput>;
 export type WorkspaceHandoff = { id: string; target: WorkspaceHandoffInput["target"]; excerpt: string; project: string };
 export type Decision = z.infer<typeof decisions>;
 export type WebDestination = z.infer<typeof webDestination>;
-export type AccountWebDestination = z.infer<typeof accountWebDestination>;
 export type Model = { id: string; name: string; provider: string; efforts: Array<"low" | "high"> };
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "clarification" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
@@ -265,7 +254,6 @@ export type Snapshot = {
   busy: boolean;
   localFixture: boolean;
   version: string;
-  accountSettingsPreview?: boolean;
   language: Language | null;
   update: UpdateState;
   codeNotifications: { available: boolean; enabled: boolean };
@@ -351,10 +339,9 @@ export type DesktopApi = {
   exportDiagnostics(): Promise<boolean>;
   copyDiagnostics(): Promise<boolean>;
   openWeb(destination: WebDestination): Promise<void>;
-  openAccountWeb(destination: AccountWebDestination): Promise<boolean>;
-  openSettingsWeb(input: SettingsWebInput): Promise<boolean>;
-  previewAccountSettings(input: AccountSettingsPreviewInput | null): Promise<boolean>;
-  subscribeAccountSettingsClose(listener: (continuation?: ChatHistoryRow) => void): () => void;
+  accountSettings<Action extends AccountSettingsAction>(
+    input: Extract<DesktopAccountSettingsInput, { action: Action }>,
+  ): Promise<AccountSettingsResult<Action>>;
   checkUpdate(): Promise<void>;
   installUpdate(): Promise<void>;
   setCodeNotifications(enabled: boolean): Promise<void>;
@@ -366,7 +353,6 @@ export type DesktopApi = {
   chatSearch(query: string, product?: DesktopTextProduct): Promise<ChatHistoryHit[]>;
   chatConversation(input: ChatPageInput): Promise<ChatConversation>;
   chatImportedSource(input: ChatSourceInput): Promise<ChatImportedSource>;
-  openReviewDraft(prompt: string): Promise<void>;
   openChatContinuation(id: string): Promise<void>;
   renameChat(input: ChatRenameInput): Promise<{ title: string }>;
   removeChat(id: string): Promise<boolean>;

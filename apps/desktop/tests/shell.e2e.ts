@@ -16,7 +16,6 @@ const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const shellUrl = "tomverse://desktop/";
 const authOrigin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
 const accountDevicesFixture = process.env.TOMVERSE_DESKTOP_DEVICE_FIXTURE === "true";
-const accountSettingsPreview = process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_PREVIEW === "true";
 
 test("Desktop settings follow the account tab order and return to the workspace that opened them", { timeout: 60_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "tomverse-settings-"));
@@ -63,21 +62,15 @@ test("Desktop settings follow the account tab order and return to the workspace 
       await page.screenshot({ path: join(artifacts, "desktop-settings-light.png"), animations: "disabled" });
     }
 
-    const tabs = [
-      ["account", "Open Tomverse account"], ["preferences", "Open Preferences"], ["assistants", "Open AI assistants"],
-      ["ai", "Open AI personalization"], ["data", "Open Data"], ["developer", "Open Developer"], ["plan", "Open Plan"],
-    ];
-    for (const [tab, action] of tabs) {
+    for (const tab of ["account", "preferences", "assistants", "ai", "data", "developer", "plan"]) {
       const button = page.getByTestId(`desktop-settings-${tab}`);
       await button.click();
       await expect(button).toHaveAttribute("aria-current", "page");
-      await page.getByRole("button", { name: action, exact: true }).click();
     }
     const targets = await application.evaluate(() =>
       (globalThis as typeof globalThis & { settingsTargets: string[] }).settingsTargets);
-    assert.deepEqual(targets, ["https://tomverse.app/support/help-centre", ...tabs.map(([tab]) =>
-      `https://tomverse.app/auth/signin?callbackUrl=%2Freview%3Fsettings%3D${tab}`)]);
-    await assert.rejects(page.evaluate(() => window.desktop.openSettingsWeb({ tab: "other" as "plan", product: "chat" })));
+    assert.deepEqual(targets, ["https://tomverse.app/support/help-centre"]);
+    await assert.rejects(page.evaluate(() => window.desktop.accountSettings({ action: "other" as "preferences" })));
     await page.getByRole("button", { name: "Close", exact: true }).click();
     await expect(page.getByRole("main").getByRole("heading", { name: "Review", exact: true })).toBeVisible();
     await expect(entry).toBeFocused();
@@ -114,48 +107,30 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     application = await electron.launch({
       executablePath, args: [desktopDir, `--user-data-dir=${profile}`, "--use-fake-device-for-media-stream"], timeout: 20_000,
     });
-    await application.evaluate(async ({ shell, dialog, session }, { origin, chat, preview }) => {
-      if (preview) {
-        const partition = session.fromPartition("tomverse-account-settings-qa");
-        partition.protocol.handle("http", (request) => {
-          const url = new URL(request.url);
-          if (url.origin !== origin) return new Response(null, { status: 403 });
-          if (url.pathname === "/api/auth/session") {
-            return Response.json({
-              user: { id: "qa-user", name: "QA User", email: "qa@tomverse.app", plan: "Free" },
-              expires: "2099-01-01T00:00:00.000Z",
-            });
-          }
-          if (url.pathname === "/api/memories/settings") {
-            return Response.json({ masterEnabled: true, styleEnabled: true, defaultConversationMode: "on" });
-          }
-          if (url.pathname === "/api/memories") {
-            return Response.json({ total: 0, offset: 0, limit: 100, memories: [] });
-          }
-          if (url.pathname === "/api/user/usage") {
-            return Response.json({
-              plan: "Free", timeZone: "UTC", usage: { creditsDay: 7, creditsMonth: 37 },
-              limits: { creditsDay: 10, creditsMonth: 100 },
-              balances: { planRemainingCredits: 63, purchasedRemainingCredits: 3 },
-              recommendation: { primary: "upgrade_pro", secondary: null },
-              creditDebt: { credits: 0 },
-            });
-          }
-          return partition.fetch(request, { bypassCustomProtocolHandlers: true });
-        });
-        await partition.cookies.set({
-          url: origin, name: "__tomverse_e2e_auth", value: "1", httpOnly: true,
-        });
-      }
-      const host = globalThis as typeof globalThis & { approved?: boolean; detail?: string; settingsTarget?: string;
-        clips?: number; sent?: number };
+    await application.evaluate(async ({ shell }, { origin, chat }) => {
+      const host = globalThis as typeof globalThis & { clips?: number; sent?: number; importRequests: string[]; pinWrites: boolean[] };
+      host.importRequests = [];
+      host.pinWrites = [];
+      const conversationDigest = "a".repeat(64);
+      let importCompleted = false;
+      let emailEnabled = true;
+      const assistants: Array<{ id: string; name: string; description: string | null; published: boolean }> = [];
+      let assistantName = "";
+      let assistantInstructions = "";
+      let assistantRevision = 1;
+      const assistantDate = new Date().toISOString();
+      const memory = { id: "memory-1", kind: "preference", statement: "The user prefers short answers.", pinned: false,
+        status: "active", expiresAt: null, sensitivity: "standard" };
+      let pinState = { pinned: false, pinSeq: 0 };
+      let projectName = "";
+      let projectId: string | null = null;
+      const keySummary = { id: "test-key", name: "Fixture key", keyPrefix: "tv_test", state: "active",
+        creditCap: 400, committedCredits: 0, expiresAt: null };
+      const preferences = { theme: "dark", language: "en", timeZone: "Australia/Brisbane",
+        timeZoneChangeAllowedAt: null, newConversationModelIds: ["gpt-6-luna"] };
       const realFetch = globalThis.fetch;
       shell.openExternal = async (href) => {
         const target = new URL(href);
-        if (target.origin === "https://tomverse.app" && target.pathname === "/auth/signin") {
-          host.settingsTarget = href;
-          return;
-        }
         if (target.origin !== origin || target.pathname !== "/auth/desktop") throw new Error("Unexpected browser destination.");
         const callback = new URL(target.searchParams.get("redirect_uri")!);
         if (callback.hostname !== "127.0.0.1" || callback.pathname !== "/desktop-login/callback") {
@@ -164,11 +139,6 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
         callback.search = new URLSearchParams({ state: target.searchParams.get("state")!, grant: "a".repeat(43) }).toString();
         if (!(await realFetch(callback)).ok) throw new Error("Unable to connect the test account.");
       };
-      dialog.showMessageBox = async (_window: unknown, options?: Electron.MessageBoxOptions) => {
-        if (options?.title !== "AI assistants") throw new Error("Unexpected settings dialog.");
-        host.detail = options.detail;
-        return { response: host.approved ? 1 : 0, checkboxChecked: false };
-      };
       globalThis.fetch = async (url, options) => {
         const target = new URL(String(url));
         if (target.origin !== origin) throw new Error("Unexpected Desktop request.");
@@ -176,9 +146,7 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
           return Response.json({ ok: true, accessToken: "fixture-access", refreshToken: "fixture-refresh", expiresIn: 600 });
         }
         if (target.pathname === "/api/auth/desktop/session") {
-          const account = preview ? { id: "qa-user", name: "QA User", email: "qa@tomverse.app" }
-            : { id: "fixture-account", name: "Settings Fixture", email: null };
-          return Response.json({ ok: true, account });
+          return Response.json({ ok: true, account: { id: "fixture-account", name: "Settings Fixture", email: null } });
         }
         if (target.pathname === "/api/auth/desktop/settings-session") {
           if (options?.method !== "POST" || new Headers(options.headers).get("authorization") !== "Bearer fixture-access") {
@@ -186,8 +154,161 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
           }
           return Response.json({ token: "fixture..settings.web.session", expiresAt: Date.now() + 300_000 });
         }
+        if (["/api/user/settings", "/api/user/login-methods", "/api/memories/settings", "/api/user/usage",
+          "/api/user/email-preferences", "/api/assistant-profiles", "/api/external-conversations", "/api/user/api-keys",
+          "/api/memories", "/api/memories/memory-1", `/api/conversations/${chat.id}/pin`].includes(target.pathname)
+          || target.pathname.startsWith("/api/assistant-profiles/")
+          || target.pathname.startsWith("/api/projects")
+          || (target.pathname === `/api/conversations/${chat.id}` && options?.method === "PATCH")
+          || target.pathname.startsWith("/api/imports/external")) {
+          const headers = new Headers(options?.headers);
+          if (headers.get("cookie") !== "next-auth.session-token=fixture..settings.web.session" ||
+              headers.get("origin") !== origin || headers.has("authorization")) throw new Error("Invalid settings credential transport");
+          if (target.pathname === "/api/projects") {
+            if (options?.method === "POST") {
+              projectName = JSON.parse(String(options.body)).name;
+              return Response.json({ id: "test-project", name: projectName, conversationCount: 0 }, { status: 201 });
+            }
+            return Response.json({ projects: projectName ? [
+              { id: "test-project", name: projectName, conversationCount: projectId === "test-project" ? 1 : 0 },
+            ] : [] });
+          }
+          if (target.pathname === "/api/projects/test-project") {
+            if (options?.method === "PATCH") {
+              projectName = JSON.parse(String(options.body)).name;
+              return Response.json({ id: "test-project", name: projectName, conversationCount: projectId === "test-project" ? 1 : 0 });
+            }
+            if (options?.method === "DELETE") {
+              projectName = ""; projectId = null;
+              return Response.json({ success: true });
+            }
+          }
+          if (target.pathname === `/api/conversations/${chat.id}`) {
+            projectId = JSON.parse(String(options?.body)).projectId;
+            return Response.json({ projectId });
+          }
+          if (target.pathname === `/api/conversations/${chat.id}/pin`) {
+            const input = JSON.parse(String(options?.body));
+            if (options?.method !== "PUT" || !Number.isSafeInteger(input.seq) || input.seq <= pinState.pinSeq) {
+              throw new Error("Invalid conversation pin");
+            }
+            pinState = { pinned: input.pinned, pinSeq: input.seq };
+            host.pinWrites.push(input.pinned);
+            return Response.json(pinState);
+          }
+          if (target.pathname.startsWith("/api/imports/external")) {
+            host.importRequests.push(target.pathname);
+            const body = options?.body ? JSON.parse(String(options.body)) : undefined;
+            switch (target.pathname) {
+              case "/api/imports/external/capacity":
+                return Response.json({ remaining: { normalizedTextBytes: 1_000_000, externalConversations: 20, externalMessages: 500 } });
+              case "/api/imports/external":
+                if (body.provider !== "claude" || typeof body.parserVersion !== "string") throw new Error("Invalid native import");
+                return Response.json({ importId: "fixture-import-id" }, { status: 201 });
+              case "/api/imports/external/fixture-import-id/batches":
+                if (body.sequence !== 0 || body.conversations.length !== 1 ||
+                    body.conversations[0].messages[0].content !== "Keep this private text") throw new Error("Unexpected imported text");
+                return Response.json({ results: [{ outcome: "staged", stagedConversationId: "staged-1", conversationDigest }] });
+              case "/api/imports/external/fixture-import-id/seal":
+                if (body.finalSequence !== 0 || body.expectedStagedConversationIds.join(",") !== "staged-1" ||
+                    body.expectedDuplicateCount !== 0) throw new Error("Incorrect seal receipt");
+                return Response.json({ status: "preview_ready", truncatedMessageCount: 0 });
+              case "/api/imports/external/fixture-import-id/finalize":
+                if (body.selectedConversationIds.join(",") !== "staged-1" || !/^[0-9a-f]{64}$/.test(body.expectedImportDigest) ||
+                    typeof body.idempotencyKey !== "string" || importCompleted) throw new Error("Incorrect or repeated finalize");
+                importCompleted = true;
+                return Response.json({}, { status: 503 });
+              case "/api/imports/external/fixture-import-id":
+                return Response.json({ status: importCompleted ? "completed" : "preview_ready", expired: false, counts: { conversations: 1 } });
+            }
+          }
+          if (target.pathname === "/api/user/email-preferences") {
+            if (options?.method === "PATCH") {
+              const body = JSON.parse(String(options.body));
+              if (body.purpose !== "service_status" || typeof body.enabled !== "boolean") throw new Error("Unexpected email preference action");
+              emailEnabled = body.enabled;
+            }
+            return Response.json({ country: { selfDeclared: "AU" }, preferences: [
+              { purpose: "security", enabled: true, locked: true },
+              { purpose: "service_status", enabled: emailEnabled, locked: false },
+            ] });
+          }
+          if (target.pathname === "/api/assistant-profiles") {
+            if (options?.method === "POST") {
+              const body = JSON.parse(String(options.body));
+              if (body.instructions !== "Use concise answers.") throw new Error("Instructions were not sent");
+              const profile = { id: "fixture-assistant", name: body.name, description: null, published: true };
+              assistantName = body.name;
+              assistantInstructions = body.instructions;
+              assistants.push(profile);
+              return Response.json({ profile }, { status: 201 });
+            }
+            return Response.json({ profiles: assistants });
+          }
+          if (target.pathname === "/api/assistant-profiles/fixture-assistant") {
+            if (options?.method === "PATCH") {
+              const values = JSON.parse(String(options.body));
+              assistantName = values.name;
+              assistants[0]!.name = assistantName;
+              return Response.json({ profile: { id: "fixture-assistant" } });
+            }
+            const versions = Array.from({ length: assistantRevision }, (_, index) => ({
+              id: "version-" + (assistantRevision - index), revision: assistantRevision - index, createdAt: assistantDate,
+            }));
+            return Response.json({ profile: { id: "fixture-assistant", name: assistantName, icon: null, description: null, versions,
+              knowledgeFiles: [{ id: "saved-file", name: "Reference.txt", processingStatus: "ready" }],
+              currentVersion: { ...versions[0], instructions: assistantInstructions, models: [], starters: [], knowledgeManifest: [],
+                toolPolicy: { webSearch: false, deepResearch: false }, memoryPolicy: { useAccountMemory: false } },
+            } });
+          }
+          if (target.pathname === "/api/assistant-profiles/fixture-assistant/versions") {
+            const body = JSON.parse(String(options?.body));
+            if (options?.method !== "POST" || body.expectedRevision !== assistantRevision ||
+                body.knowledgeFileIds.join(",") !== "saved-file") throw new Error("Missing assistant revision or knowledge selection");
+            assistantInstructions = body.instructions;
+            assistantRevision++;
+            return Response.json({ outcome: "published" }, { status: 201 });
+          }
+          if (target.pathname === "/api/external-conversations") return Response.json({ total: 1, offset: 0, limit: 50,
+            continuationEnabled: true, conversations: [{ id: "fixture-import", title: "Saved external conversation",
+              provider: "ChatGPT", titleWithheld: false, messageCount: 3 }] });
+          if (target.pathname === "/api/user/api-keys") {
+            if (options?.method === "POST") return Response.json({ key: "synthetic-test-key", summary: keySummary }, { status: 201 });
+            return Response.json({ enabled: true, keys: [keySummary], limits: { maxKeys: 10, maxCreditCap: 10000, expiryDays: [7, 30, 90, 365] } });
+          }
+          if (target.pathname === "/api/user/settings") {
+            if (options?.method === "POST") {
+              const changes = JSON.parse(String(options.body));
+              if (Object.keys(changes).some(key => key !== "theme")) throw new Error("Unexpected preference change");
+              Object.assign(preferences, changes);
+              return Response.json({ success: true });
+            }
+            return Response.json(preferences);
+          }
+          if (target.pathname === "/api/user/login-methods") {
+            return Response.json({ methods: [{ type: "oauth", provider: "google", linked: true }] });
+          }
+          if (target.pathname === "/api/memories/settings") {
+            return Response.json({ masterEnabled: true, styleEnabled: true, defaultConversationMode: "on" });
+          }
+          if (target.pathname === "/api/memories") return Response.json({ memories: [memory], total: 1 });
+          if (target.pathname === "/api/memories/memory-1") {
+            if (options?.method === "PATCH") {
+              const values = JSON.parse(String(options.body));
+              if (values.action === "edit") memory.statement = values.statement;
+              else if (values.action === "pin") memory.pinned = true;
+              else throw new Error("Unexpected memory action");
+              return Response.json({ ok: true });
+            }
+            return Response.json({ memory: { ...memory, evidence: [
+              { id: "evidence-1", manualContent: "Manual preference fixture", externalConversationId: null, sourceTitle: null },
+            ] }, conflicts: [] });
+          }
+          return Response.json({ plan: "Free", balances: { dailyRemainingCredits: 3, planRemainingCredits: 63, purchasedRemainingCredits: 0 } });
+        }
         if (target.pathname === "/api/products/chat/capabilities") return Response.json({
           autoSelection: { offered: false }, desktopWrite: true, desktopPlugins: true,
+          desktopReview: { easy: true, plan: "Pro", modelLimit: 3 },
         });
         if (target.pathname === "/api/chat/voice-transcription") {
           const headers = new Headers(options?.headers);
@@ -205,26 +326,26 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
           servers: [{ id: "github", name: "GitHub", custom: false }, { id: "custom-1", name: "Custom GitHub", custom: true }],
           connections: [{ id: "test-connection", serverId: "github", name: "GitHub", status: "connected", tools: 3, granted: 1 }],
         });
-        if (target.pathname === "/api/conversations") return Response.json([chat, {
+        if (target.pathname === "/api/conversations") return Response.json([{ ...chat, ...pinState, projectId }, {
           ...chat, id: "older-shared-chat", title: "An older shared chat", updatedAt: "2025-01-01T09:00:00Z",
           shareEnabled: true, selectedModels: ["gpt-5-4-mini"],
         }]);
         if (target.pathname === `/api/conversations/${chat.id}`) return Response.json({ ...chat, messages: Array.from({ length: 48 }, (_, index) => ({
-          id: `message-${index + 1}`, role: index % 2 === 0 ? "user" : "assistant", content: `Saved transcript message ${index + 1}.`, artifacts: [],
+          id: `message-${index + 1}`, role: index % 2 === 0 ? "user" : "assistant", status: "normal", content: `Saved transcript message ${index + 1}.`, artifacts: [],
         })),
           messagePage: { nextCursor: null }, selectionMode: "manual", selectedModels: [], autoSelection: { offered: false },
         });
         return Response.json({}, { status: 404 });
       };
-    }, { origin: authOrigin, chat: conversation, preview: accountSettingsPreview });
+    }, { origin: authOrigin, chat: conversation });
     const page = await application.firstWindow();
     const rail = page.getByRole("navigation", { name: "Workspaces" });
     const settings = rail.getByRole("button", { name: "Settings", exact: true });
     await rail.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
     await expect.poll(() => page.evaluate(async () => (await window.desktop.state()).account))
-      .toMatchObject({ stage: "connected", label: accountSettingsPreview ? "qa@tomverse.app" : "Settings Fixture" });
-    await expect(rail.locator(".rail-footer button")).toHaveText(["Help", "Settings", accountSettingsPreview ? "Q" : "S"]);
+      .toMatchObject({ stage: "connected", label: "Settings Fixture" });
+    await expect(rail.locator(".rail-footer button")).toHaveText(["Help", "Settings", "S"]);
     await rail.getByRole("button", { name: "Chat", exact: true }).click();
     const chat = page.getByRole("button", { name: conversation.title, exact: true });
     const older = page.getByRole("button", { name: "An older shared chat", exact: true });
@@ -245,6 +366,40 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     await page.getByRole("button", { name: "New chat", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Chat message", exact: true })).toBeFocused();
     await chat.click();
+    const actions = page.getByLabel("Conversation actions", { exact: true });
+    await actions.click();
+    await page.getByRole("button", { name: "Pin chat", exact: true }).click();
+    const pinWrites = () => application!.evaluate(() => (globalThis as typeof globalThis & { pinWrites: boolean[] }).pinWrites);
+    await expect.poll(pinWrites).toEqual([true]);
+    await expect(page.getByRole("region", { name: "Pinned", exact: true }).getByRole("button", { name: conversation.title })).toBeVisible();
+    await page.getByRole("button", { name: "Unpin chat", exact: true }).click();
+    await expect.poll(pinWrites).toEqual([true, false]);
+    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title })).toBeVisible();
+    await actions.click();
+    const projects = page.locator(".chat-history-projects");
+    await projects.locator("summary").click();
+    await projects.getByRole("button", { name: "Create first project", exact: true }).click();
+    await projects.getByRole("textbox", { name: "Project name" }).fill("Fixture project");
+    await projects.getByRole("button", { name: "Create first project", exact: true }).click();
+    const project = projects.getByRole("button", { name: "Fixture project", exact: true });
+    await expect(project).toBeVisible();
+    await actions.click();
+    const projectPicker = page.getByLabel("Move to project", { exact: true });
+    await projectPicker.selectOption("test-project");
+    await expect(projectPicker).toHaveValue("test-project");
+    await actions.click();
+    await project.click();
+    await expect(older).toHaveCount(0);
+    await expect(chat).toBeVisible();
+    await projects.getByRole("button", { name: "Rename project · Fixture project", exact: true }).click();
+    await projects.getByRole("textbox", { name: "Project name" }).fill("Renamed project");
+    await projects.getByRole("button", { name: "Rename project", exact: true }).click();
+    await expect(projects.getByRole("button", { name: "Renamed project", exact: true })).toBeVisible();
+    await projects.getByRole("button", { name: "Delete project · Renamed project", exact: true }).click();
+    await projects.getByRole("button", { name: "Confirm deletion of Renamed project" }).click();
+    await expect(projects.getByRole("button", { name: "Renamed project", exact: true })).toHaveCount(0);
+    await expect(chat).toBeVisible();
+    await expect(older).toBeVisible();
     const transcript = page.locator(".long-thread");
     await expect(transcript.getByRole("listitem")).toHaveCount(48);
     await expect(transcript.getByRole("listitem").last()).toHaveCSS("content-visibility", "auto");
@@ -307,73 +462,103 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     }
     await message.fill("A draft for the selected conversation");
     await settings.click();
-    if (accountSettingsPreview) {
-      const settingsView = async (click?: string) => application!.evaluate(async ({ BrowserWindow, WebContentsView }, testId) => {
-        const owner = BrowserWindow.getAllWindows()[0];
-        const panel = owner.contentView.children.find((view): view is Electron.WebContentsView =>
-          view instanceof WebContentsView && view.webContents !== owner.webContents);
-        if (!panel || panel.webContents.isLoadingMainFrame()) return null;
-        const contents = panel.webContents;
-        const web = await contents.executeJavaScript(`({
-          accountAction: !!document.querySelector('[data-testid="settings-account-delete-action"]'),
-          accountDialog: !!document.querySelector('[data-testid="delete-account-dialog"]'),
-          settingsEntry: sessionStorage.getItem("tomverse.settings.returnEntry"),
-          canOpenMemory: !!document.querySelector('[data-testid="memory-entry-link"]'),
-          memoryBack: document.querySelector('[data-testid="memory-back"]')?.getAttribute("href"),
-            privileged: typeof window.desktop !== "undefined" || typeof window.require !== "undefined",
-            usage: document.body.textContent?.includes("37/100"),
-            canReadSessionCookie: document.cookie.includes("next-auth.session-token"),
-        })`);
-        const details = { web, href: contents.getURL(), bounds: panel.getBounds() };
-        if (testId) {
-          try {
-            await contents.executeJavaScript(`document.querySelector('[data-testid="' + ${JSON.stringify(testId)} + '"]')?.click()`);
-          } catch (error) {
-            if (testId !== "settings-return-to-chat" || !contents.isDestroyed()) throw error;
-          }
-        }
-        return details;
-      }, click);
-      await expect.poll(async () => (await settingsView())?.web, { timeout: 25_000 })
-        .toMatchObject({ accountAction: true, settingsEntry: "desktop" });
-      await page.getByTestId("desktop-settings-plan").click();
-      await expect.poll(async () => (await settingsView())?.web, { timeout: 25_000 })
-        .toMatchObject({ usage: true, canReadSessionCookie: false, privileged: false });
-      await page.getByTestId("desktop-settings-account").click();
-      await expect.poll(async () => (await settingsView())?.web.accountAction).toBe(true);
-      await settingsView("settings-account-delete-action");
-      await expect.poll(async () => (await settingsView())?.web.accountDialog, { timeout: 20_000 }).toBe(true);
-      await page.getByTestId("desktop-settings-ai").click();
-      await expect.poll(async () => (await settingsView())?.web, { timeout: 30_000 })
-        .toMatchObject({ canOpenMemory: true, privileged: false });
-      const shown = await settingsView();
-      assert.match(shown!.href, /\/settings\?settings=ai&from=chat&desktop=1$/);
-      assert.ok(shown!.bounds.x > 0 && shown!.bounds.y > 0 && shown!.bounds.width > 0 && shown!.bounds.height > 0);
-      await settingsView("memory-entry-link");
-      await expect.poll(async () => (await settingsView())?.web.memoryBack, { timeout: 30_000 })
-        .toBe("/settings?settings=ai&settingsSection=memory&from=chat&desktop=1");
-      await settingsView("memory-back");
-      await expect.poll(async () => (await settingsView())?.href, { timeout: 30_000 })
-        .toMatch(/\/settings\?settings=ai&settingsSection=memory&from=chat&desktop=1$/);
-      await settingsView("settings-return-to-chat");
-      await expect.poll(settingsView, { timeout: 20_000 }).toBeNull();
-    } else {
-      await page.getByTestId("desktop-settings-assistants").click();
-      const launch = page.getByRole("button", { name: "Open AI assistants", exact: true });
-      const handoff = () => application!.evaluate(() => {
-        const host = globalThis as typeof globalThis & { detail?: string; settingsTarget?: string };
-        return { detail: host.detail, target: host.settingsTarget };
-      });
-      await launch.click();
-      await expect.poll(async () => (await handoff()).detail).toContain("Settings Fixture");
-      assert.equal((await handoff()).target, undefined);
-      await application.evaluate(() => { (globalThis as typeof globalThis & { approved?: boolean }).approved = true; });
-      await launch.click();
-      await expect.poll(async () => (await handoff()).target).toBe("https://tomverse.app/auth/signin?callbackUrl=%2Fchat%3Fsettings%3Dassistants");
-      await page.getByRole("button", { name: "Close", exact: true }).click();
-    }
+    await expect(page.getByTestId("native-account-login-methods")).toContainText("Google");
+    await page.getByRole("button", { name: "Open email notifications" }).click();
+    const email = page.getByTestId("native-account-email");
+    await expect(email.getByText("Always on")).toBeVisible();
+    const serviceNotices = email.getByRole("checkbox", { name: "Service status" });
+    await expect(serviceNotices).toBeChecked();
+    await serviceNotices.click();
+    await expect(serviceNotices).not.toBeChecked();
+    await page.getByTestId("desktop-settings-preferences").click();
+    const preferencesPanel = page.getByTestId("native-account-preferences");
+    await expect(preferencesPanel.getByLabel("Daily reset time zone")).toHaveValue("Australia/Brisbane");
+    const theme = preferencesPanel.getByLabel("Theme", { exact: true });
+    await theme.selectOption("light");
+    await preferencesPanel.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(theme).toHaveValue("dark");
+    await theme.selectOption("light");
+    await preferencesPanel.getByRole("button", { name: "OK", exact: true }).click();
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
+    await page.getByTestId("desktop-settings-plan").click();
+    await expect(page.getByTestId("native-account-plan")).toContainText("63");
+    await page.getByTestId("desktop-settings-ai").click();
+    await expect(page.getByTestId("native-account-memory").getByLabel("Use memory across all chats")).toBeChecked();
+    await page.getByRole("button", { name: "Manage memory", exact: true }).click();
+    await page.getByRole("button", { name: "Edit · The user prefers short answers.", exact: true }).click();
+    const memoryDetail = page.getByTestId("native-memory-detail");
+    await expect(memoryDetail).toContainText("Manual preference fixture");
+    await memoryDetail.getByRole("button", { name: "Pin", exact: true }).click();
+    await expect(memoryDetail.getByRole("button", { name: "Unpin", exact: true })).toBeVisible();
+    await memoryDetail.getByLabel("Memory statement").fill("The user prefers short summaries.");
+    await memoryDetail.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(memoryDetail.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await memoryDetail.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(page.getByTestId("native-account-memories")).toContainText("The user prefers short summaries.");
+    await page.getByTestId("desktop-settings-assistants").click();
+    const assistants = page.getByTestId("native-account-assistants");
+    await assistants.getByLabel("Name", { exact: true }).fill("Native QA assistant");
+    await assistants.getByLabel("Custom instructions", { exact: true }).fill("Use concise answers.");
+    await assistants.getByRole("button", { name: "Create assistant", exact: true }).click();
+    await expect(assistants).toContainText("Native QA assistant");
+    await assistants.getByRole("button", { name: "Edit AI assistant · Native QA assistant" }).click();
+    const editor = page.getByTestId("native-assistant-editor");
+    await expect(editor.getByLabel("Custom instructions")).toHaveValue("Use concise answers.");
+    await editor.getByLabel("Name", { exact: true }).fill("Renamed fixture assistant");
+    await editor.getByRole("button", { name: "Save name and description" }).click();
+    await expect(editor.getByRole("status")).toHaveText("Saved.");
+    await editor.getByLabel("Custom instructions").fill("Cite the most relevant source.");
+    await editor.getByLabel("Reference.txt").check();
+    await editor.getByRole("button", { name: "Save instructions and models" }).click();
+    await expect(editor.getByText("Revision 2 · current", { exact: true })).toBeVisible();
+    await expect(editor.getByText("Revision 1", { exact: true })).toBeVisible();
+    await expect(editor.getByLabel("Custom instructions")).toHaveValue("Cite the most relevant source.");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(assistants).toContainText("Renamed fixture assistant");
+    await page.getByTestId("desktop-settings-data").click();
+    await expect(page.getByTestId("native-account-imports")).toContainText("Saved external conversation");
+    await page.getByRole("button", { name: "Start a new import" }).click();
+    const importDialog = page.getByRole("region", { name: "Import conversations from another AI service" });
+    const rawExport = [
+      { uuid: "claude-selected", name: "Selected conversation", chat_messages: [{ uuid: "m1", sender: "human", text: "Keep this private text" }] },
+      { uuid: "claude-excluded", name: "Excluded conversation", chat_messages: [{ uuid: "m2", sender: "human", text: "Never upload this" }] },
+    ];
+    await importDialog.locator('input[type="file"]').setInputFiles({
+      name: "conversations.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(rawExport)),
+    });
+    await expect(importDialog.getByRole("heading", { name: "Choose conversations to import" })).toBeVisible();
+    assert.deepEqual(await application.evaluate(() =>
+      (globalThis as typeof globalThis & { importRequests: string[] }).importRequests), ["/api/imports/external/capacity"]);
+    await importDialog.getByRole("checkbox", { name: /Selected conversation/ }).check();
+    await importDialog.getByRole("button", { name: "Review the selection" }).click();
+    await expect(importDialog.getByRole("heading", { name: "Check what will be imported" })).toBeVisible();
+    assert.deepEqual(await application.evaluate(() =>
+      (globalThis as typeof globalThis & { importRequests: string[] }).importRequests.slice(-2)),
+    ["/api/imports/external/fixture-import-id/batches", "/api/imports/external/fixture-import-id/seal"]);
+    const finalize = importDialog.getByRole("button", { name: "Import 1 conversations" });
+    await finalize.click();
+    await expect(importDialog.getByRole("alert")).toBeVisible();
+    await finalize.click();
+    await expect(importDialog.getByRole("status")).toHaveText("Import completed: 1 conversations are now stored in your account.");
+    await importDialog.getByRole("button", { name: "Done" }).click();
+    await expect(page.getByTestId("native-account-imports")).toContainText("Saved external conversation");
+    await page.getByTestId("desktop-settings-developer").click();
+    const apiKeys = page.getByTestId("native-account-api-keys");
+    await expect(apiKeys).toContainText("Fixture key");
+    await apiKeys.getByRole("button", { name: "New key", exact: true }).click();
+    await apiKeys.getByLabel("Name", { exact: true }).fill("Electron test");
+    await apiKeys.getByRole("button", { name: "Create key", exact: true }).click();
+    await expect(apiKeys.getByLabel("Copy your key now")).toHaveValue("synthetic-test-key");
+    await apiKeys.getByRole("button", { name: "I've saved it", exact: true }).click();
+    await expect(apiKeys.getByLabel("Copy your key now")).toHaveCount(0);
+    assert.equal(await application.evaluate(({ BrowserWindow, WebContentsView }) =>
+      BrowserWindow.getAllWindows()[0].contentView.children.some(view => view instanceof WebContentsView)), false);
+    await page.getByRole("button", { name: "Close", exact: true }).click();
     await expect(chat).toHaveAttribute("aria-current", "page");
     await expect(message).toHaveValue("A draft for the selected conversation");
+    await transcript.getByRole("button", { name: "Compare in Review", exact: true }).last().click();
+    await expect(page.getByRole("textbox", { name: "Review question" })).toHaveValue(/Saved transcript message 47./);
+    assert.equal(await application.evaluate(() => (globalThis as typeof globalThis & { sent?: number }).sent ?? 0), 0);
     await rail.getByRole("button", { name: "Plugins", exact: true }).click();
     const plugins = page.getByRole("region", { name: "Plugins", exact: true });
     const connected = plugins.getByRole("listitem").filter({ hasText: /1\/3/ });
@@ -541,15 +726,12 @@ test("Desktop isolates its shell and restores its preferences after a renderer c
     await page.getByRole("button", { name: "Use light theme" }).click();
     if (privacyArtifacts) await page.screenshot({ path: join(privacyArtifacts, "memory-privacy-light.png"), animations: "disabled" });
     await page.getByRole("button", { name: "Use dark theme" }).click();
-    await page.getByRole("button", { name: "Account settings", exact: true }).click();
-    await page.getByRole("button", { name: "View policy", exact: true }).click();
     await page.getByRole("button", { name: "Manage history", exact: true }).click();
     await expect(page.getByRole("heading", { name: "What shall we build?" })).toBeVisible();
     assert.deepEqual(await application.evaluate(() =>
       (globalThis as typeof globalThis & { desktopDestinations: string[] }).desktopDestinations), [
       "https://tomverse.app/chat", "https://tomverse.app/chat?new=image",
       "https://tomverse.app/review", "https://tomverse.app/plugins",
-      "https://tomverse.app/chat?settings=ai&settingsSection=memory", "https://tomverse.app/privacy",
     ]);
     assert.equal(await tools.getByRole("button", { name: "Image", exact: true }).count(), 0);
     await application.evaluate(({ BrowserWindow }) => {

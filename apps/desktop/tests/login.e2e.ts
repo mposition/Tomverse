@@ -128,45 +128,11 @@ test("Desktop connects the selected web account through Chromium and the local c
     assert.equal(account.stage, "connected");
     assert.equal(account.label, email);
     assert.equal(await desktop.evaluate(() => Object.keys(localStorage).some((key) => /auth|token/i.test(key))), false);
-    if (process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_PREVIEW === "true") {
-      const settingsWeb = (action?: "toggleTheme" | "cancel" | "save" | "newImport" | "importBack" | "continueImport") =>
-        application!.evaluate(async ({ BrowserWindow, WebContentsView }, { expectedEmail, action }) => {
-          const owner = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === "tomverse://desktop/");
-          const panel = owner?.contentView.children.find((view): view is Electron.WebContentsView =>
-            view instanceof WebContentsView && view.webContents !== owner.webContents);
-          if (!panel || panel.webContents.isLoadingMainFrame()) return null;
-          return panel.webContents.executeJavaScript(`(() => {
-            const action = ${JSON.stringify(action ?? null)};
-            const body = document.body.textContent;
-            const theme = [...document.querySelectorAll("select")].find(select => select.querySelector('option[value="dark"]'));
-            if (action === "toggleTheme" && theme) {
-              theme.value = theme.value === "dark" ? "light" : "dark";
-              theme.dispatchEvent(new Event("change", { bubbles: true }));
-            }
-            const continueButton = document.querySelector('[data-testid="continuation-quick-action-create"], [data-testid="continuation-quick-action-open"]');
-            const actions = { newImport: "external-import-new", importBack: "external-import-back" };
-            if (action === "cancel" || action === "save") {
-              const label = action === "cancel" ? "Cancel" : "OK";
-              [...document.querySelectorAll("button")].find(button => button.textContent.trim() === label)?.click();
-            } else if (action === "continueImport") {
-              continueButton?.click();
-            } else if (action && actions[action]) {
-              document.querySelector('[data-testid="' + actions[action] + '"]')?.click();
-            }
-            return {
-              path: location.pathname,
-              preferences: body.includes(${JSON.stringify(expectedEmail)}) && body.includes("Language") && body.includes("Theme"),
-              theme: theme?.value,
-              isolated: typeof window.desktop === "undefined" && !document.cookie.includes("next-auth.session-token"),
-              importAvailable: Boolean(document.querySelector('[data-testid="external-import-new"]')),
-              wizard: Boolean(document.querySelector('[data-testid="external-import-wizard"]')),
-              canContinue: Boolean(continueButton),
-            };
-          })()`);
-        }, { expectedEmail: email, action });
-      await expect.poll(settingsWeb, { timeout: 25_000 }).toMatchObject({ path: "/settings", isolated: true });
+    if (process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_NATIVE_E2E === "true" ||
+        process.env.TOMVERSE_DESKTOP_ACCOUNT_SETTINGS_PREVIEW === "true") {
       await desktop.getByTestId("desktop-settings-preferences").click();
-      await expect.poll(settingsWeb, { timeout: 25_000 }).toMatchObject({ path: "/settings", preferences: true, isolated: true });
+      const preferences = desktop.getByTestId("native-account-preferences");
+      const theme = preferences.getByLabel("Theme", { exact: true });
       const readTheme = async () => {
         const response = await context.request.get(origin + "/api/user/settings");
         assert.equal(response.ok(), true, await response.text());
@@ -174,28 +140,27 @@ test("Desktop connects the selected web account through Chromium and the local c
       };
       const savedTheme = await readTheme();
       const alternate = savedTheme === "dark" ? "light" : "dark";
-      await expect.poll(async () => (await settingsWeb())?.theme).toBe(savedTheme);
-      await settingsWeb("toggleTheme");
-      await expect.poll(async () => (await settingsWeb())?.theme).toBe(alternate);
-      await settingsWeb("cancel");
-      await expect.poll(settingsWeb).toMatchObject({ path: "/settings", theme: savedTheme });
+      await expect(theme).toHaveValue(savedTheme, { timeout: 25_000 });
+      assert.equal(await desktop.evaluate(() => document.cookie.includes("next-auth.session-token")), false);
+      await theme.selectOption(alternate);
+      await preferences.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(theme).toHaveValue(savedTheme);
       assert.equal(await readTheme(), savedTheme);
-      await settingsWeb("toggleTheme");
-      await expect.poll(async () => (await settingsWeb())?.theme).toBe(alternate);
-      await settingsWeb("save");
-      await expect.poll(readTheme).toBe(alternate);
-      await expect.poll(settingsWeb).toMatchObject({ path: "/settings", theme: alternate });
-      await context.request.post(origin + "/api/user/settings", { headers: { origin }, data: { theme: savedTheme } });
+      try {
+        await theme.selectOption(alternate);
+        await preferences.getByRole("button", { name: "OK", exact: true }).click();
+        await expect.poll(readTheme).toBe(alternate);
+        await expect(theme).toHaveValue(alternate);
+      } finally {
+        const reset = await context.request.post(origin + "/api/user/settings", { headers: { origin }, data: { theme: savedTheme } });
+        assert.equal(reset.ok(), true);
+      }
       await desktop.getByRole("button", { name: "Close", exact: true }).click();
       if (process.env.DESKTOP_E2E_CHAT_IMPORT === "true") {
         await desktop.getByRole("button", { name: "Chat", exact: true }).click();
         await desktop.getByRole("button", { name: /Continue an AI conversation/ }).click();
-        await expect.poll(settingsWeb, { timeout: 25_000 }).toMatchObject({ path: "/settings/imports", isolated: true, importAvailable: true });
-        await settingsWeb("newImport");
-        await expect.poll(settingsWeb, { timeout: 25_000 }).toMatchObject({ path: "/settings/imports/new", wizard: true });
-        await settingsWeb("importBack");
-        await expect.poll(settingsWeb, { timeout: 25_000 }).toMatchObject({ path: "/settings/imports", canContinue: true });
-        await settingsWeb("continueImport");
+        const imports = desktop.getByTestId("native-account-imports");
+        await imports.getByRole("button", { name: /Continue an AI conversation/ }).first().click();
         await expect(desktop.getByText("A saved message from the imported chat", { exact: true })).toBeVisible({ timeout: 25_000 });
       }
     }
