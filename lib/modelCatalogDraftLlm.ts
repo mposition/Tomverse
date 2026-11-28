@@ -717,7 +717,10 @@ export class BenchmarkSearchOutcomeUnknown extends Error {
 /** The benchmark search over one search-capable language model. */
 export const benchmarkPageSearchWith = (languageModel: LanguageModel, modelId: string): BenchmarkPageSearch => ({
   findPages: async (input) => {
-    const signal = AbortSignal.timeout(Math.max(1, input.timeoutMs));
+    // A referenced timer, not AbortSignal.timeout: the SDK merges signals, and an unreferenced timeout can be dropped before it fires.
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const timer = setTimeout(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), Math.max(1, input.timeoutMs));
     let generated: Awaited<ReturnType<typeof generateText>>;
     try {
       generated = await generateText({
@@ -738,6 +741,8 @@ export const benchmarkPageSearchWith = (languageModel: LanguageModel, modelId: s
       const answered = (APICallError.isInstance(error) && typeof error.statusCode === "number") || NoObjectGeneratedError.isInstance(error);
       if (signal.aborted || !answered) throw new BenchmarkSearchOutcomeUnknown();
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
     const usage = generated.usage as { inputTokens?: number; outputTokens?: number } | undefined;
     console.info(
