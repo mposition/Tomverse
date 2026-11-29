@@ -87,9 +87,11 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
   const view = (): CodeProjectsView => {
     migrate();
     const entry = load();
-    return entry ? { items: sortCodeProjects(entry.data.projects.map(({ allowAllIdentity: _identity, ...project }) => project)),
-      selectedId: selectedOf(entry.data), platform: deps.platform }
-      : { items: [], selectedId: null, platform: deps.platform };
+    if (!entry) return { items: [], selectedId: null, platform: deps.platform };
+    const items = entry.data.projects.map(({ id, name, folder, favorite, createdAt, lastUsedAt, defaultLocation, permissionMode, worktree }) => ({
+      id, name, folder, favorite, createdAt, lastUsedAt, defaultLocation, permissionMode, worktree,
+    }));
+    return { items: sortCodeProjects(items), selectedId: selectedOf(entry.data), platform: deps.platform };
   };
 
   const done = (result: CodeProjectResult, extra: Partial<CodeProjectReply> = {}): CodeProjectReply => { deps.changed(); return { result, ...extra }; };
