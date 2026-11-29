@@ -201,7 +201,9 @@ export type Model = { id: string; name: string; provider: string; efforts: strin
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "clarification" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 /** turn: the position of a user message among the turns of a saved task, for rewinding and forking there. */
-export type Entry = { role: "user" | "assistant"; text: string; turn?: number; references?: WorkspaceReference[] } | { role: "plan" } | CodeEventEntry;
+export const cliAnswerSource = z.object({ cli: z.string().min(1).max(80), model: z.string().min(1).max(240).optional() });
+export const cliTestResult = z.object({ command: z.string().min(1).max(240), state: z.string().min(1).max(24), exitCode: z.number().int().nullable().optional() });
+export type Entry = { role: "user" | "assistant"; text: string; source?: z.infer<typeof cliAnswerSource>; turn?: number; references?: WorkspaceReference[] } | { role: "plan" } | CodeEventEntry;
 export const kimiNativeSessionId = z.string().regex(/^session_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
 export const miniMaxNativeSessionId = z.string().regex(/^mvs_[a-f\d]{32}$/);
 export const codeNativeAssignment = nativeTurn.extend({
@@ -342,6 +344,7 @@ export type Task = {
   liveCli?: true;
   /** A live CLI model label, or null when the CLI is using its default and has not supplied a model id. */
   liveCliModel?: string | null;
+  liveCliTests?: z.infer<typeof cliTestResult>[];
   liveCliSelection?: string;
   pendingNativeApproval?: { callId: string; turnId: string };
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };

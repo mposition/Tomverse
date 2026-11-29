@@ -422,6 +422,7 @@ dialog.desktop-review-analysis::backdrop { background: transparent; }
 .chat-thread { gap: 14px; }
 .chat-thread .entry { padding: 0; background: transparent; white-space: normal; }
 .chat-thread .entry--user { max-width: min(92%, 740px); min-width: 0; }
+.entry--assistant .answer-source { display: block; margin-bottom: 4px; color: var(--muted); font-size: 12px; }
 .chat-thread .entry--assistant { width: min(100%, 740px); }
 .desktop-chat-workspace[data-thread="true"] .chat-content, .desktop-chat-workspace .chat-composer-slot,
 .review-content--conversation, .review-composer-slot { width: 100%; padding-inline: clamp(13px, 2vw, 36px); }

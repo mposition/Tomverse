@@ -23,7 +23,7 @@ import { ACP_EXIT_GRACE_MS, acpArguments, acpCredentialPathsIn, createAcpClient 
 export type ExecFile = { path: string; kind: "create" | "update" | "delete" };
 export type ExecEvent =
   | { type: "session"; id: string; model?: string }
-  | { type: "message"; id: string; text: string }
+  | { type: "message"; id: string; text: string; model?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "command"; id: string; command: string; state: "running" | "done" | "failed" | "declined"; exitCode?: number | null; output?: string }
   | { type: "files"; id: string; files: ExecFile[]; state: "running" | "done" | "failed" }
@@ -249,7 +249,7 @@ const fileKinds: Record<string, ExecFile["kind"]> = { add: "create", create: "cr
 export function codexParser() {
   return (line: Json): ExecEvent[] => {
     const type = text(line.type);
-    if (type === "thread.started") return [{ type: "session", id: text(line.thread_id, 200) ?? "" }];
+    if (type === "thread.started") return [{ type: "session", id: text(line.thread_id, 200) ?? "", ...(text(line.model, 160) && { model: text(line.model, 160) }) }];
     if (type === "turn.completed") return [{ type: "turn", state: "completed" }];
     if (type === "turn.failed") return [{ type: "turn", state: "failed", ...(isRecord(line.error) ? { error: text(line.error.message, 600) } : {}) }];
     if (type === "error") return [{ type: "notice", text: text(line.message, 600) ?? "" }];
@@ -260,7 +260,7 @@ export function codexParser() {
     if (!id || !kind) return [];
     const finished = type === "item.completed";
     const status = text(item.status);
-    if (kind === "agent_message") return finished && typeof item.text === "string" ? [{ type: "message", id, text: item.text.slice(0, LIVE_CLI_LIMITS.message) }] : [];
+    if (kind === "agent_message") return finished && typeof item.text === "string" ? [{ type: "message", id, text: item.text.slice(0, LIVE_CLI_LIMITS.message), ...(text(item.model, 160) && { model: text(item.model, 160) }) }] : [];
     if (kind === "command_execution") {
       const state = !finished || status === "in_progress" ? "running" : status === "declined" ? "declined" : status === "completed" ? "done" : "failed";
       return [{ type: "command", id, command: text(item.command, 2_000) ?? "", state,
@@ -319,10 +319,12 @@ export function claudeParser() {
       const events: ExecEvent[] = [];
       const frameId = text(frame.uuid, 100) ?? randomUUID();
       streaming.block = -1;
+      const messageModel = text(frame.message.model, 160);
       frame.message.content.forEach((block, index) => {
         if (!isRecord(block)) return;
         if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
-          events.push({ type: "message", id: `${frameId}:${index}`, text: block.text.slice(0, LIVE_CLI_LIMITS.message) });
+          events.push({ type: "message", id: `${frameId}:${index}`, text: block.text.slice(0, LIVE_CLI_LIMITS.message),
+              ...(messageModel && { model: messageModel }) });
         } else if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
           const input = isRecord(block.input) ? block.input : {};
           const id = block.id.slice(0, 200);

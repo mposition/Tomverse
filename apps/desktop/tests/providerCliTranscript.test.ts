@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LIVE_CLI_LIMITS } from "../src/provider-cli-exec-contract";
-import { approvalRequestFor, createTranscript, holdsText, withoutKey } from "../src/host/provider-cli-transcript";
+import { approvalRequestFor, createTranscript, holdsText, liveCliContext, withoutKey } from "../src/host/provider-cli-transcript";
 import type { ExecEvent } from "../src/host/provider-cli-exec";
 
 // A made-up Z.ai key, put together at run time so no credential-shaped literal sits in the source.
@@ -14,6 +14,20 @@ const apply = (events: ExecEvent[]) => {
   for (const event of events) transcript.apply(event);
   return transcript;
 };
+
+test("handoff carries bounded dialogue, changed files and test outcomes without raw tool output", () => {
+  const entries = [{ role: "user", text: "Repair the parser" }, { role: "assistant", text: "The second case fails." },
+    { role: "event", text: "raw tool output" }] as const;
+  const task = { entries: [...entries], changes: [{ id: "one", path: "src/parser.ts", kind: "update", current: "applied" }],
+    liveCliTests: [{ command: "npm test", state: "failed", exitCode: 1 }] };
+  const context = liveCliContext(task, clean);
+  assert.match(context, /src\/parser.ts/);
+  assert.match(context, /"command":"npm test","state":"failed","exitCode":1/);
+  assert.doesNotMatch(context, /raw tool output/);
+  const route = liveCliContext(task, clean, true);
+  assert.match(route, /second case/);
+  assert.doesNotMatch(route, /src\/parser.ts|npm test|raw tool output/);
+});
 
 test("A run reads as messages and one line per command or tool call, in the order they happened", () => {
   const transcript = apply([

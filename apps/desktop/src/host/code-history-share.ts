@@ -18,6 +18,7 @@ type ShareSources = {
 export async function snapshotCodeTask(task: Task, title: string, sources: ShareSources, now = new Date()) {
   const stamp = task.id?.match(/^s-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-/);
   const createdAt = stamp ? `${stamp[1]}-${stamp[2]}-${stamp[3]}T${stamp[4]}:${stamp[5]}:${stamp[6]}.000Z` : now.toISOString();
+  const hasPerAnswerSource = task.liveCli && task.entries.some((row) => row.role === "assistant" && row.source);
   const captured: CodeTaskShareSnapshot = {
     version: SHARE_SNAPSHOT_VERSION, title: sources.clean(title), conversationCreatedAt: createdAt,
     sharedAt: now.toISOString(),
@@ -25,7 +26,7 @@ export async function snapshotCodeTask(task: Task, title: string, sources: Share
       if (entry.role !== "user" && entry.role !== "assistant") return [];
       const text = entry.role === "user" ? entry.text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]
         .split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0] : entry.text;
-      const model = task.liveCliModel ?? task.model;
+      const model = entry.source ? entry.source.model : hasPerAnswerSource ? undefined : task.liveCliModel ?? task.model;
       return [{ id: String(index), role: entry.role, content: sources.clean(text), createdAt,
         modelId: entry.role === "assistant" && model ? sources.clean(model).slice(0, 100) : null }];
     }),

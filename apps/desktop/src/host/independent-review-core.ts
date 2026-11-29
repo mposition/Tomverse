@@ -33,9 +33,10 @@ export function differentReviewProvider(provider: string, authors: readonly stri
 
 export type ReviewCheck = { command: string; state: string; exitCode?: number | null };
 
+export const verificationCommand = /(?:^|[\s/\\.-])(?:test(?:s|ing)?|pytest|vitest|jest|playwright|cargo\s+check|typecheck|lint|check|build|tsc|ctest)(?=[\s:./"'_-]|$)/i;
+
 export function reviewHasPassedChecks(checks: readonly ReviewCheck[]) {
-  const verification = /(?:^|[\s/\\.-])(?:test(?:s|ing)?|pytest|vitest|jest|playwright|cargo\s+check|typecheck|lint|check|build|tsc|ctest)(?=[\s:./"'_-]|$)/i;
-  const results = [...new Map(checks.filter(({ command }) => verification.test(command)).map((check) => [check.command, check])).values()];
+  const results = [...new Map(checks.filter(({ command }) => verificationCommand.test(command)).map((check) => [check.command, check])).values()];
   return results.some((check) => check.exitCode === 0) && results.every((check) =>
     check.exitCode === 0 && !["failed", "timeout", "unconfirmed", "started", "running", "declined"].includes(check.state));
 }
