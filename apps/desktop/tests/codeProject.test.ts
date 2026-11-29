@@ -231,6 +231,8 @@ function hostWith(extra: Partial<CodeProjectHostDeps> = {}) {
     pickFolder: async () => picks.shift() ?? null,
     open: async (path) => { opened.push(path); current = path; },
     current: () => current, permission: () => permission, setPermission: (mode) => { permission = mode; },
+    currentIdentity: () => current ? bindProjectRoot(current).identity + ":1" : null,
+    refreshHistory: () => undefined,
     historyFolders: () => [], wslList: async () => null, platform: "linux", changed: () => undefined, ...extra,
   };
   return { host: createCodeProjectHost(deps), file, picks, opened, permission: () => permission, setPermission: (mode: typeof permission) => { permission = mode; },
@@ -351,11 +353,12 @@ test("a project remembers the permission mode last picked in it, and a conversat
   const idA = first.result.ok ? first.result.id! : "";
   const idB = second.result.ok ? second.result.id! : "";
 
-  // In project B (open now) the person picks Read only; Allow all would be remembered as Ask.
+  // In project B (open now) the person picks Read only, then explicitly confirms Allow all.
   t.host.rememberPermission("read_only");
   assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.permissionMode, "read_only");
   t.host.rememberPermission("allow_all");
-  assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.permissionMode, "ask");
+  assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.permissionMode, "allow_all");
+  assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.allowAllIdentity, bindProjectRoot(b).identity + ":1");
   t.host.rememberPermission("read_only");
 
   // Project A has none yet: it keeps the mode in force, except that Allow all never follows to another project.
@@ -373,6 +376,70 @@ test("a project remembers the permission mode last picked in it, and a conversat
   t.picks.push(c);
   assert.ok((await t.host.run({ action: "add-existing" })).result.ok);
   assert.equal(t.permission(), "ask", "Allow all is switched back to Ask in a project that has no mode of its own");
+});
+
+test("a new host reopens the signed-in account's most recently opened project", async () => {
+  const first = hostWith();
+  const favorite = folder("favorite");
+  const recent = folder("recent");
+  first.picks.push(favorite, recent);
+  const added = await first.host.run({ action: "add-existing" });
+  assert.ok(added.result.ok && added.result.id);
+  await first.host.run({ action: "favorite", id: added.result.id, favorite: true });
+  assert.ok((await first.host.run({ action: "add-existing" })).result.ok);
+  first.host.rememberPermission("read_only");
+  const saved = readFileSync(first.file, "utf8");
+
+  const restarted = hostWith({ file: () => first.file });
+  await restarted.host.restoreLastProject();
+  assert.deepEqual(restarted.opened, [recent]);
+  assert.equal(restarted.permission(), "read_only");
+  assert.equal(readFileSync(first.file, "utf8"), saved);
+  assert.equal(restarted.host.view().items[0]?.folder, favorite);
+
+  restarted.setCurrent(favorite);
+  await restarted.host.restoreLastProject();
+  assert.equal(restarted.current(), favorite);
+  assert.deepEqual(restarted.opened, [recent]);
+});
+
+test("startup stays on the project picker when the saved project is unavailable or was never opened", async () => {
+  const t = hostWith();
+  const root = folder("unopened");
+  const data = emptyCodeProjectFile();
+  data.projects = [project("unopened", { folder: root }), project("missing", { folder: join(root, "gone"), lastUsedAt: 5 })];
+  writeCodeProjects(t.file, data);
+
+  await t.host.restoreLastProject();
+  assert.deepEqual(t.opened, []);
+  assert.equal(t.current(), null);
+  assert.equal(t.host.view().items.length, 2);
+});
+
+test("Allow all is restored for the same local project identity only", async () => {
+  const first = hostWith();
+  const root = folder("remember-allow-all");
+  first.picks.push(root);
+  const added = await first.host.run({ action: "add-existing" });
+  assert.ok(added.result.ok && added.result.id);
+  first.host.rememberPermission("allow_all");
+
+  const restarted = hostWith({ file: () => first.file });
+  await restarted.host.restoreLastProject();
+  assert.equal(restarted.permission(), "allow_all");
+
+  const replaced = hostWith({ file: () => first.file, currentIdentity: () => bindProjectRoot(root).identity + ":2" });
+  await replaced.host.restoreLastProject();
+  assert.equal(replaced.current(), root);
+  assert.equal(replaced.permission(), "ask");
+
+  const moved = folder("relocated-allow-all");
+  first.picks.push(moved);
+  assert.ok((await first.host.run({ action: "relocate", id: added.result.id })).result.ok);
+  const relocated = hostWith({ file: () => first.file });
+  await relocated.host.restoreLastProject();
+  assert.equal(relocated.current(), moved);
+  assert.equal(relocated.permission(), "ask");
 });
 
 test("the folders of earlier history move into the register once", async () => {

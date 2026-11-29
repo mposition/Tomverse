@@ -119,6 +119,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect.poll(async () => (await state()).providerCliModels?.openai?.map(({ id }) => id)).toContain("gpt-6.2-astra");
     await expect.poll(async () => (await state()).providerCliModels?.anthropic?.map(({ id }) => id)).toContain("claude-fable-5-2[1m]");
     await expect(page.getByText("Connect Codex / Claude Code to use this model.")).toHaveCount(0);
+    await expect(codeModelControl(page)).toContainText("Smart Adaptive");
     await openCodeProject(page);
     await expect.poll(async () => (await state()).root).toBeTruthy();
 
@@ -171,7 +172,9 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal((await state()).task?.liveCli, true);
 
     // Codex cannot ask, so Ask runs read-only and the task says so; Auto review is the CLI's own reviewer.
-    await newTask();
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await expect(codeModelControl(page)).toContainText("Smart Adaptive");
+    await chooseCli("GPT 6.2 Astra");
     await setPermission("ask");
     await send("Change the project");
     await expect(page.getByText("done: Change the project", { exact: true })).toBeVisible({ timeout: 30_000 });

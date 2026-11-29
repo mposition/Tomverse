@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowUp, ChartNoAxesColumnIncreasing, CircleHelp, CircleUserRound, Ellipsis, ExternalLink, File, Folder, Globe, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
+  ArrowUp, ChartNoAxesColumnIncreasing, CircleHelp, CircleUserRound, Ellipsis, ExternalLink, File, Folder, Globe, LoaderCircle, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
   Search, ShieldCheck, SlidersHorizontal, Sparkles, Square, SquareTerminal, Sun, X,
 } from "lucide-react";
 import "@tomverse/ui-tokens/tokens.css";
@@ -36,6 +36,7 @@ import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecut
 import { DraftDictation, useSpokenCommand } from "./DraftDictation";
 import { ChatDraftPlace } from "./ChatDraftLocation";
 import { TaskGithubPulls } from "./TaskGithubPulls";
+import { CodeHistoryRow } from "./CodeHistoryRow";
 import { GitPanel } from "./GitPanel";
 import { GitApprovalSection } from "./GitApproval";
 import { PromptAttachmentChips } from "./PromptAttachments";
@@ -269,7 +270,11 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
     {insertReview && canReview(task) && <ReviewPanel key={`review-${task.id}`} task={task} models={models} language={language} insert={insertReview} />}
     {engine}
     <footer className="task-status" aria-live="polite">
-      <span>{copy[statusLabels[task.status]]}</span>
+      <span className="task-status-label">
+        {(task.status === "starting" || task.status === "running") &&
+          <LoaderCircle className="code-running-spinner" size={15} aria-hidden="true" />}
+        {copy[statusLabels[task.status]]}
+      </span>
       {task.execution?.executionMode === "tomverse_api" && <span>Tomverse API</span>}
       {taskCli && <span>{desktopCodeExecutionCopy[language][task.liveCli ? "cliLive" : "cliFixture"].replace("{cli}",
         () => task.liveCliModel === undefined ? taskCli : `${taskCli} · ${task.liveCliModel ?? native.cliDefaultModel}`)}</span>}
@@ -377,6 +382,7 @@ function Desktop() {
   const [notice, setNotice] = useState<ShellNotice | null>(null);
   const [handoffNotice, setHandoffNotice] = useState<HandoffNotice | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [dispatchingCode, setDispatchingCode] = useState(false);
   const [historyDraft, setHistoryDraft] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const scroll = useRef<HTMLDivElement>(null);
@@ -550,7 +556,7 @@ function Desktop() {
   const models: Model[] = cliFixtureModel ? [{ id: cliFixtureModel, name: cliFixtureModel, provider: cliFixture.provider, efforts: [] }]
     : liveCli ? [...liveCliModels, ...(hybridModel ? [hybridModel] : [])] : liveCliOffered ? [] : snapshot?.models ?? [];
   const selectedModel = models.find((item) => item.id === modelId) ??
-    (!liveCli ? models.find((item) => item.id === SMART_ADAPTIVE_MODEL_ID) : undefined) ?? models[0];
+    models.find((item) => item.id === SMART_ADAPTIVE_MODEL_ID) ?? models[0];
   const hybridAdaptive = !!hybridModel && selectedModel?.id === hybridModel.id;
   const selectedCli = selectedModel && liveCliProviderForModel(selectedModel.id);
   const codeRoute = selectedCli ? { executionMode: "provider_cli" as const, provider: liveCliFile[selectedCli], cli: liveCliNames[selectedCli] }
@@ -703,7 +709,9 @@ function Desktop() {
   const historyFilter = search.trim().toLowerCase();
   const visibleCodeHistory = surface === "code" ? snapshot?.history
     .map((entry) => ({ ...entry, title: entry.unreadable ? native.unreadableTask : entry.title || copy.codeTask }))
-    .filter(({ title }) => title.toLowerCase().includes(historyFilter)) ?? [] : [];
+    .filter(({ title }) => title.toLowerCase().includes(historyFilter))
+    .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.id.localeCompare(a.id)) ?? [] : [];
+  const selectedHistoryTitle = snapshot?.history.find(({ id }) => id === task?.id)?.title;
   const catalogUnavailable = codeCatalog === "failed" || codeCatalog === "planRequired" || (codeCatalog === "ready" && !selectedModel);
   const canReloadCatalog = !busy && online && !cliRoute && !liveCliOffered && catalogUnavailable &&
     (snapshot?.localFixture || codeKey?.stage === "connected" || codeKey?.stage === "account");
@@ -773,6 +781,7 @@ function Desktop() {
       if (result.target === "chat") await chat.open(null);
       else {
         await window.desktop.newTask();
+        setModelId("");
         setHistoryDraft(false);
       }
       select(result.target);
@@ -798,7 +807,7 @@ function Desktop() {
     setRequesting(true);
     await act(async () => {
       const result = await window.desktop.deleteHistory(id);
-      if (result === "deleted") setHistoryDraft(false);
+      if (result === "deleted" && task?.id === id) setHistoryDraft(false);
       if (result === "locked") setNotice("taskLocked");
       if (result === "unconfirmed") setNotice("deleteUnconfirmed");
       if (result === "unavailable") setNotice("deleteUnavailable");
@@ -808,7 +817,11 @@ function Desktop() {
   }
 
   // Choosing the project that is already open keeps its attached references; another project starts without them.
-  const codeProjectOpened = (changed: boolean) => { if (changed) setCodeReferences([]); };
+  const codeProjectOpened = (changed: boolean) => {
+    if (!changed) return;
+    setCodeReferences([]);
+    setModelId("");
+  };
 
   async function attachCodeReferences(kind: CodeReference["kind"], button: HTMLButtonElement) {
     const menu = button.closest("details");
@@ -888,6 +901,7 @@ ${text}` : text;
       const submitted = prompt;
       const namespace = previousNamespace.current;
       setRequesting(true);
+      setDispatchingCode(true);
       nearBottom.current = true;
       await act(async () => {
         if (!await window.desktop.followUp(followUpTarget, withPromptAttachments(submitted, promptAttachmentsFor(attachmentScope)))) throw new Error("The instruction was not confirmed.");
@@ -895,12 +909,14 @@ ${text}` : text;
         if (previousNamespace.current === namespace && composer.current?.value === submitted) changeDraft("");
       });
       setRequesting(false);
+      setDispatchingCode(false);
       return;
     }
     const { executionMode } = codeRoute;
     if (!selectedModel || (!hybridAdaptive && executionMode !== "tomverse_api" && !(cliRoute && executionMode === "provider_cli"))) return;
     const namespace = previousNamespace.current;
     setRequesting(true);
+    setDispatchingCode(true);
     nearBottom.current = true;
     await act(async () => {
       await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
@@ -921,6 +937,7 @@ ${text}` : text;
       setHistoryDraft(false);
     });
     setRequesting(false);
+    setDispatchingCode(false);
   }
 
   function resizeHistory(event: PointerEvent<HTMLDivElement>) {
@@ -1019,6 +1036,7 @@ ${text}` : text;
       {surface === "code" && <>
         <button className="soft new-task" type="button" disabled={busy} onClick={() => {
           setHistoryDraft(false);
+          setModelId("");
           setRequesting(true);
           void act(() => window.desktop.newTask()).finally(() => {
             setRequesting(false);
@@ -1038,12 +1056,10 @@ ${text}` : text;
               {historyFilter ? copy.noHistoryMatches : copy.emptyCodeHistory}
             </p>}
             <ul>
-              {visibleCodeHistory.map((entry) => <li key={entry.id}>
-                <button type="button" disabled={busy} aria-current={task?.id === entry.id ? "page" : undefined} title={entry.title}
-                  onClick={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}>
-                  <span>{entry.title}</span>
-                </button>
-              </li>)}
+              {visibleCodeHistory.map((entry) => <CodeHistoryRow key={JSON.stringify([accountDraft, snapshot.root, entry.id])} row={entry} language={language}
+                current={task?.id === entry.id} busy={Boolean(busy)}
+                onOpen={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}
+                onDelete={(menu) => deleteLocalTask(entry.id, menu)} />)}
             </ul>
             {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>{copy.moreTasks}</button>}
           </details>}
@@ -1071,7 +1087,7 @@ ${text}` : text;
         <strong>{nativeImages ? (images.rows.find((row) => row.id === images.selected)?.title ?? chatCopy.imageWorkspace)
           : nativeChat ? (chat.selected ? chatTitle(chat.selected, language) : common.newChat)
           : nativeReview ? (review.selected ? chatTitle(review.selected, language) : chatCopy.newReview)
-            : surface === "code" ? (task?.unreadable ? native.unreadableTask : task?.title || copy.newCodeTask)
+            : surface === "code" ? (task?.unreadable ? native.unreadableTask : selectedHistoryTitle || task?.title || copy.newCodeTask)
               : settingsTitle ?? names[surface]}</strong>
         <div className="header-tools">
           {selectedExcerpt && handoffSource && <button className="soft" type="button" disabled={busy || chat.sending || chat.writing}
@@ -1163,7 +1179,11 @@ ${text}` : text;
           {(historyDraft || task?.liveCli) && !busy && !waitingForAnswer && !continueLiveCliId && <p className="notice">{copy.newHistoryRequest}</p>}
           {snapshot?.remote && <RemoteProjectStatus language={language} remote={snapshot.remote} />}
           <div className="code-readiness">
-            <span id="code-readiness" role="status">{needsCodeProject ? copy.chooseProjectToSend : codeStatus}</span>
+            <span id="code-readiness" role="status">
+              {dispatchingCode && !snapshot?.busy ? <span className="task-status-label">
+                <LoaderCircle className="code-running-spinner" size={15} aria-hidden="true" />{copy.starting}
+              </span> : needsCodeProject ? copy.chooseProjectToSend : codeStatus}
+            </span>
             {needsCodeProject && <span>{codeStatus}</span>}
             {canReloadCatalog && <button className="soft" type="button" onClick={() => {
               composer.current?.focus();

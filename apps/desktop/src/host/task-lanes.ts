@@ -61,7 +61,7 @@ export type LaneDeps = {
   /** Runs the open task (not a lane) holds: they count toward the limit and hold their folder. */
   external(): Array<{ folder: string }>;
   /** The permission message for lanes that follow the person's mode, or undefined when the runtime has none yet. */
-  permissionMessage(): PermissionMessage | undefined;
+  permissionMessage(start: StartCommand): PermissionMessage | undefined;
   changed(): void;
   settled?(result: LaneResult): void;
   /** An agent's commit or push from a lane: `ask` puts the approval card in the shared queue under this lane's name. */
@@ -146,7 +146,7 @@ export class TaskLanes {
       lane.process = child;
       child.onMessage((event) => this.onEvent(lane, event));
       child.onExit(() => this.onExit(lane));
-      const permission = lane.spec.permission ?? this.deps.permissionMessage();
+      const permission = lane.spec.permission ?? this.deps.permissionMessage(lane.spec.start);
       if (permission) child.postMessage(permission);
       child.postMessage(lane.spec.start);
     } catch {
@@ -278,10 +278,10 @@ export class TaskLanes {
 
   /** The person's permission mode changed: every lane that follows it hears the new one. */
   permissionChanged() {
-    const message = this.deps.permissionMessage();
-    if (!message) return;
     for (const lane of this.running()) {
       if (lane.spec.permission) continue;
+      const message = this.deps.permissionMessage(lane.spec.start);
+      if (!message) continue;
       try { lane.process?.postMessage(message); } catch { /* The runtime ended. */ }
     }
   }

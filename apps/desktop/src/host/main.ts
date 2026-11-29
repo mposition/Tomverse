@@ -3,6 +3,7 @@ import { desktopResearchAnswerId } from "../../../../lib/desktopResearchAnswerId
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
+import { readCodeHistoryDisplay, writeCodeHistoryDisplay } from "./code-history-display";
 import { readGithubPull } from "./github-pr-read";
 import { githubPullUrl, pullEvidence, taskPullCommand } from "../github-pr-contract";
 import { dictationClip } from "../dictation-contract";
@@ -69,7 +70,7 @@ import { Gateway } from "../../../tomverse-cli/src/gateway.js";
 import { resolveEndpoint } from "../../../tomverse-cli/src/config.js";
 import { subagentStopInput } from "../orchestrate-contract";
 import { DesktopPermissions } from "./permission-host";
-import { codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
+import { codeHistoryAction, codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, backgroundInput, codeExtensionsInput, codeMemoryInput, followUpInput, historyTurnInput, queueInput, sessionId, startInput, workspaceHandoffInput,
   type ApprovalRequest, type CodeReference, type CompactHistoryResult, type DeleteHistoryResult,
   type Decision, type ForkTurnResult, type RecoveryResult, type RewindTurnResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
@@ -114,7 +115,7 @@ import { codeSandboxInput } from "../code-sandbox-contract";
 import { codeSandboxView, readCodeSandboxSettings } from "./code-sandbox";
 import { remoteProjectInput } from "../remote-contract";
 import { createCodeProjectHost, runWslList } from "./code-project-host";
-import { codeProjectFile, foldersFromHistory } from "./code-project-store";
+import { codeProjectFile, codeProjectPermissionIdentity, foldersFromHistory } from "./code-project-store";
 import { desktopCodeProjectsCopy } from "../../../../locales/desktopCodeProjects";
 import { createRemoteProjectHost } from "./remote-project-host";
 import { isRemoteShadow, setRemoteShadowBase, sshEnvironmentForRuntime, sshRunnerFor } from "./remote-project";
@@ -566,6 +567,13 @@ function liveHistoryHome(provider: LiveCliProvider) {
   return join(app.getPath("userData"), "provider-cli-tasks", owner, provider);
 }
 
+function codeHistoryDisplayFile() {
+  if (!projectRoot) return null;
+  const scope = [codeProjectOwner(), projectRoot.path, fixture?.endpoint, fixture?.key];
+  const digest = createHash("sha256").update(JSON.stringify(scope)).digest("hex");
+  return join(app.getPath("userData"), "code-history-display", digest + ".json");
+}
+
 function refreshHistory(more = false) {
   if (more && historyCursor === null) return;
   const scope = currentHistoryScope();
@@ -606,11 +614,38 @@ function refreshHistory(more = false) {
       rows.push({ ...saved, title: cleanText(saved.title, key) });
     }
   }
-  const sorted = rows.sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
+  const display = readCodeHistoryDisplay(codeHistoryDisplayFile());
+  const sorted = rows.map((row) => ({ ...row, ...(!row.unreadable ? display[row.id] : undefined) }))
+    .sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
   const page = nextTaskPage(sorted, more ? historyCursor : null);
-  state.history = more ? appendTaskPage(state.history, page.items) : page.items;
+  state.history = appendTaskPage(sorted.filter((row) => row.pinnedAt), more ? appendTaskPage(state.history, page.items) : page.items);
   historyCursor = page.cursor;
   state.moreHistory = page.cursor !== null;
+}
+
+async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
+  const file = codeHistoryDisplayFile();
+  const row = state.history.find(({ id }) => id === input.id);
+  if (!file || !row || row.unreadable || state.busy || pendingMutation || confirmingMutation || choosing || signingOut || closing) return false;
+  if (input.action === "download") {
+    const saved = readTaskHistory(row.id);
+    if (!saved || saved.unreadable) return false;
+    const messages = saved.entries.flatMap((entry) => entry.role === "user" || entry.role === "assistant" ? [entry.text] : []);
+    return saveGeneratedFile(async () => ({
+      bytes: Buffer.from([row.title, ...messages].join("\n\n")),
+      suggestedName: sanitizeFileName(row.title) + ".txt", extension: "txt",
+    }), nativeCopy().saveGenerated, "TXT");
+  }
+  const display = readCodeHistoryDisplay(file);
+  const previous = display[row.id];
+  const title = input.action === "rename" ? cleanText(input.title, codeConnection()?.key) : previous?.title;
+  const pinnedAt = input.action === "pin" ? (input.pinned ? Date.now() : undefined) : previous?.pinnedAt;
+  if (title || pinnedAt) display[row.id] = { title, pinnedAt };
+  else delete display[row.id];
+  writeCodeHistoryDisplay(file, display);
+  state.history = state.history.map((entry) => entry.id === row.id ? { ...entry, title: title ?? row.title, pinnedAt } : entry);
+  broadcast();
+  return true;
 }
 
 function refreshParallel() {
@@ -1695,10 +1730,7 @@ async function chooseRemote(project: ProjectRoot) {
       referenceDraft++;
       workspaceHandoff = null;
       // Allow all never follows the person to another project, a remote one included.
-      if (permissionHost.current === "allow_all" && permissionHost.run({ action: "set-mode", mode: "ask" }).ok) {
-        worker?.postMessage(permissionHost.runtimeMessage());
-        parallel.permissionChanged();
-      }
+      if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
     }
     projectRoot = project;
     codeGitProject = null;
@@ -1718,6 +1750,12 @@ async function chooseRemote(project: ProjectRoot) {
 function codeProjectOwner() {
   const connection = codeConnection();
   return connection && linkedCode?.connection === connection ? linkedCode.accountId : browserSession?.accountId ?? null;
+}
+
+function setProjectPermissionMode(mode: PermissionModeId) {
+  permissionHost.applyProjectMode(mode);
+  worker?.postMessage(permissionHost.runtimeMessage());
+  parallel.permissionChanged();
 }
 
 /** The register of Code projects (Desktop > Code > project picker): per account, on this computer only. */
@@ -1741,13 +1779,10 @@ const codeProjectHost = createCodeProjectHost({
   },
   open: (folder) => chooseRoot(folder),
   current: () => (projectRoot && !projectRoot.remote ? projectRoot.path : null),
+  currentIdentity: () => projectRoot && !projectRoot.remote ? codeProjectPermissionIdentity(projectRoot) : null,
+  refreshHistory,
   permission: () => permissionHost.current,
-  setPermission: (mode) => {
-    if (permissionHost.run({ action: "set-mode", mode }).ok) {
-      worker?.postMessage(permissionHost.runtimeMessage());
-      parallel.permissionChanged();
-    }
-  },
+  setPermission: setProjectPermissionMode,
   historyFolders: () => {
     const connection = codeConnection();
     if (!connection) return null;
@@ -2006,6 +2041,7 @@ async function chooseRoot(target: string) {
     assertProjectRoot(project);
     const projectChanged = state.root !== root || projectRoot?.identity !== project.identity;
     if (projectChanged) {
+      if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
       codeReferences.clear();
       ownedCopies.clear();
       referenceDraft++;
@@ -2722,13 +2758,12 @@ async function compactSelectedTask(taskId: string): Promise<CompactHistoryResult
 }
 
 /** Deletes a saved task of a provider CLI run (the person confirms in the app's own dialog). */
-async function deleteLiveHistory(taskId: string): Promise<DeleteHistoryResult> {
+async function deleteLiveHistory(taskId: string, title: string, selection: Task | null): Promise<DeleteHistoryResult> {
   const provider = liveHistory.get(taskId);
   const storage = historyStorage.get(taskId);
   const owner = mainWindow;
   const project = projectRoot;
-  const task = state.task;
-  if (!provider || !storage || !owner || !project || task?.id !== taskId || task.savedLocally === false || state.busy || pendingMutation ||
+  if (!provider || !storage || !owner || !project || state.busy || pendingMutation ||
       confirmingMutation || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
   confirmingMutation = true;
   try {
@@ -2737,11 +2772,11 @@ async function deleteLiveHistory(taskId: string): Promise<DeleteHistoryResult> {
     const copy = nativeCopy();
     const { response } = await dialog.showMessageBox(owner, {
       type: "warning", title: copy.deleteHistoryTitle, message: copy.deleteHistoryPrompt,
-      detail: `${task.title}\n${copy.deleteHistoryDetail}`, buttons: [copy.cancel, copy.deleteHistoryAccept], defaultId: 0, cancelId: 0, noLink: true,
+      detail: `${title}\n${copy.deleteHistoryDetail}`, buttons: [copy.cancel, copy.deleteHistoryAccept], defaultId: 0, cancelId: 0, noLink: true,
     });
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || closing || signingOut || state.busy || pendingMutation || choosing ||
-        state.task !== task || projectRoot !== project || historyStorage.get(taskId) !== storage) return "unavailable";
+        state.task !== selection || projectRoot !== project || historyStorage.get(taskId) !== storage) return "unavailable";
     let verified = false;
     try {
       deleteSession(storage, taskId, (directory) => {
@@ -2750,7 +2785,7 @@ async function deleteLiveHistory(taskId: string): Promise<DeleteHistoryResult> {
           !!readNativeHistory(storage, taskId, project.path, liveCliFile[provider]);
         return verified;
       });
-      state.task = null;
+      if (selection?.id === taskId) state.task = null;
       refreshHistory();
       broadcast();
       return "deleted";
@@ -2766,15 +2801,20 @@ async function deleteLiveHistory(taskId: string): Promise<DeleteHistoryResult> {
   }
 }
 
-async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResult> {
-  if (liveHistory.has(taskId)) return deleteLiveHistory(taskId);
+async function deleteHistoryTask(taskId: string): Promise<DeleteHistoryResult> {
+  const row = state.history.find(({ id }) => id === taskId);
+  if (!row || state.busy || pendingMutation) return "unavailable";
+  const selection = state.task;
+  const task = selection?.id === taskId ? selection : readTaskHistory(taskId);
+  if (!task || task.savedLocally === false) return "unavailable";
+  const title = row.title || task.title;
+  if (liveHistory.has(taskId)) return deleteLiveHistory(taskId, title, selection);
   const native = DESKTOP_FIXTURE_ALLOWED ? nativeHistoryRecord(taskId) : null;
   const record = native ?? historyRecord(taskId);
   const owner = mainWindow;
   const runtime = worker;
   const session = chatSession.signal;
-  const task = state.task;
-  if (!record || !owner || !runtime || task?.id !== taskId || task.savedLocally === false ||
+  if (!record || !owner || !runtime ||
       state.busy || pendingMutation || recoveryCheckPending() || confirmingMutation || choosing || signingOut || closing || owner.isDestroyed()) return "unavailable";
   const { project, scope, storage } = record;
   const sourceProject = projectRoot;
@@ -2787,13 +2827,13 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
     const copy = nativeCopy();
     const { response } = await dialog.showMessageBox(owner, {
       type: "warning", title: copy.deleteHistoryTitle, message: copy.deleteHistoryPrompt,
-      detail: `${task.unreadable ? copy.unreadableTask : task.title}\n${copy.deleteHistoryDetail}`,
+      detail: `${task.unreadable ? copy.unreadableTask : title}\n${copy.deleteHistoryDetail}`,
       buttons: [copy.cancel, copy.deleteHistoryAccept], defaultId: 0, cancelId: 0, noLink: true,
     });
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
         state.busy || pendingMutation || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
-        state.task !== task || projectRoot !== sourceProject || currentHistoryScope()?.home !== scope.home) return "unavailable";
+        state.task !== selection || projectRoot !== sourceProject || currentHistoryScope()?.home !== scope.home) return "unavailable";
     if (DESKTOP_FIXTURE_ALLOWED && native) {
       if (currentNativeHistoryHome() !== storage || !nativeHistoryRecord(taskId)) return "unavailable";
       let verified = false;
@@ -2807,7 +2847,7 @@ async function deleteSelectedHistory(taskId: string): Promise<DeleteHistoryResul
             !!readNativeHistory(storage, taskId, project.path, native.saved.provider);
           return verified;
         });
-        state.task = null;
+        if (selection === task) state.task = null;
         refreshHistory();
         broadcast();
         return "deleted";
@@ -2869,14 +2909,17 @@ function scheduleSessionCheck(delay: number) {
 async function refreshDesktopCapabilities(session: StoredDesktopSession, { keepCurrentOnFailure = false } = {}) {
   const capabilities = await readDesktopCapabilities(session.accessToken, AbortSignal.timeout(5_000), accountOrigin).catch(() => null);
   if (browserSession !== session || signingOut || closing || (keepCurrentOnFailure && !capabilities)) return;
+  const cliHistoryChanged = Boolean(state.capabilities?.providerCliExec) !== Boolean(capabilities?.providerCliExec);
   state.capabilities = capabilities;
   syncCodeConnection(session);
+  if (cliHistoryChanged && projectRoot) refreshHistory();
   broadcast();
   void revalidateLiveCliPaths();
 }
 
 function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession, storage: StorageMode) {
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
+  const openingAccount = browserSession?.accountId !== saved.accountId;
   browserSession = saved;
   state.language = deviceLanguage ?? account.language ?? null;
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage,
@@ -2887,11 +2930,13 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
   if (linkedCode?.connection.session && linkedCode.accountId === saved.accountId) void refreshCodeToken(saved);
   if (fixture && state.codeCatalog === "unavailable") requestCodeCatalog();
   void refreshDesktopCapabilities(saved);
+  if (openingAccount && !projectRoot) void codeProjectHost.restoreLastProject();
   scheduleSessionCheck(Math.max(0, Math.min(15_000, saved.expiresAt - Date.now() - 30_000)));
 }
 
 function clearAccountWorkspace() {
 
+  if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
   chatTurn?.abort();
   for (const provider of cliProviders) clearCliModels(provider);
   attachmentTransfer?.controller.abort();
@@ -4367,7 +4412,15 @@ const parallel = createParallelHost({
   origin,
   fastClock: DESKTOP_FIXTURE_ALLOWED && fixture !== null,
   fork: forkRunner,
-  permissionMessage: () => permissionHost.runtimeMessage(),
+  permissionMessage: (start) => {
+    const message = permissionHost.runtimeMessage();
+    const source = start.sourceProject ?? start.project;
+    if (message.mode === "allow_all" && (!projectRoot || !same(projectRoot.path, source.path) ||
+        projectRoot.identity !== source.identity || currentHistoryScope()?.home !== start.scope.home)) {
+      return { ...message, mode: "ask" };
+    }
+    return message;
+  },
   language: () => state.language ?? "en",
   broadcast: () => {
     broadcast();
@@ -5058,7 +5111,20 @@ function registerIpc() {
     return true;
   });
   main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
-  main("desktop:delete-history", (id) => deleteSelectedHistory(sessionId.parse(id)));
+  main("desktop:code-history-action", (input) => changeCodeHistory(codeHistoryAction.parse(input)));
+  main("desktop:delete-history", async (value) => {
+    const id = sessionId.parse(value);
+    const file = codeHistoryDisplayFile();
+    const result = await deleteHistoryTask(id);
+    if (result === "deleted" && file) {
+      const display = readCodeHistoryDisplay(file);
+      if (display[id]) {
+        delete display[id];
+        try { writeCodeHistoryDisplay(file, display); } catch { /* The task was already deleted. */ }
+      }
+    }
+    return result;
+  });
   main("desktop:more-history", () => { refreshHistory(true); broadcast(); });
   main("desktop:read-change", (value) => {
     const id = z.string().min(1).max(128).parse(value);

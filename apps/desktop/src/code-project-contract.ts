@@ -17,7 +17,7 @@ export const codeProjectId = z.uuid();
 export const codeProjectLocation = z.enum(["local", "ssh", "cloud"]);
 export type CodeProjectLocation = z.infer<typeof codeProjectLocation>;
 /** The permission mode a project starts its conversations with. Allow all is never remembered (permission-host.ts). */
-export const codeProjectPermission = z.enum(["read_only", "ask", "auto_review"]);
+export const codeProjectPermission = z.enum(["read_only", "ask", "auto_review", "allow_all"]);
 export type CodeProjectPermission = z.infer<typeof codeProjectPermission>;
 
 const projectName = z.string().trim().min(1).max(CODE_PROJECT_NAME_MAX);
