@@ -111,18 +111,19 @@ test("Plugins lists the web's catalogue from the server, keeps it per its cache 
       await expect.poll(names).toEqual(["Custom MCP server", "GitHub", "Airtable", "Aikido"]);
       await expect(plugins.getByTestId("desktop-connector-provider")).toHaveCount(3);
       await expect(plugins.getByTestId("desktop-connector-custom")).toHaveCount(1);
-      // The app carries no catalogue or logos of its own: the list and the pictures came from the server, with the right credentials.
+      // The list came from the server. A logo the app carries is shown from the app (a gated dev server answers its public files
+      // with a sign-in page); only a platform the app does not carry has its logo fetched.
       const github = plugins.locator("[data-testid=desktop-connector-provider][data-provider=github]");
       await expect.poll(() => github.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+      assert.ok(!(await github.locator("img").getAttribute("src"))?.startsWith("tomverse://desktop/plugin-logo/"), "the app's own GitHub logo");
       await expect(plugins.locator("[data-provider=aikido] img")).toHaveCount(0);
       const catalogCalls = () => application!.evaluate(() => (globalThis as Host).catalogCalls);
       const logoCalls = () => application!.evaluate(() => (globalThis as Host).logoCalls);
       // The viewer also asks to sync its state when it mounts; only the request to open a page matters here.
       const webViewCommands = () => application!.evaluate(() => (globalThis as Host).webView.filter((command) => command.type === "open-link"));
       assert.deepEqual(await catalogCalls(), [{ ifNoneMatch: null, status: 200, authorization: "Bearer fixture-access", origin: "tomverse://desktop", cookie: false }]);
-      // A logo is a public read of the account origin: no token and no cookie, and none for a platform without one.
-      await expect.poll(async () => (await logoCalls()).map((call) => call.path).sort()).toEqual(["/plugins/providers/airtable.png", "/plugins/providers/github.png"]);
-      assert.ok((await logoCalls()).every((call) => !call.authorization && !call.cookie));
+      // Every logo here is one the app carries, so none is fetched.
+      assert.deepEqual(await logoCalls(), []);
 
       // Search matches an alias; the category and directory filters use the platform's own fields.
       const search = plugins.getByRole("searchbox", { name: "Search plugins" });
@@ -141,13 +142,70 @@ test("Plugins lists the web's catalogue from the server, keeps it per its cache 
       await plugins.getByRole("combobox", { name: "Directory" }).selectOption({ label: "All directories" });
       await expect.poll(names).toHaveLength(4);
 
-      // A platform with no server here shows what it is and its documentation, which opens in the app's link view.
-      await github.getByRole("button", { name: "Details", exact: true }).click();
-      const detail = plugins.getByTestId("desktop-provider-detail");
+      // A platform with no server here shows what it is and its documentation in a drawer on the right, which opens the link view.
+      // The list shrinks beside the drawer only in a window wide enough for both (see connector-workspace.css).
+      await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1400, 900));
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeGreaterThanOrEqual(1200);
+      const detailsOf = (card: typeof github) => card.getByRole("button", { name: "Details", exact: true });
+      await detailsOf(github).click();
+      const drawer = page.getByRole("dialog", { name: "GitHub", exact: true });
+      await expect(drawer).toBeVisible();
+      await expect(drawer).toHaveAttribute("aria-modal", "true");
+      // The drawer sits at the right edge of the window.
+      const viewportWidth = await page.evaluate(() => window.innerWidth);
+      // The slide-in takes a moment; the box settles at the right edge.
+      await expect.poll(async () => { const box = await drawer.boundingBox(); return box ? Math.round(box.x + box.width) : 0; }).toBe(viewportWidth);
+      const drawerWidth = (await drawer.boundingBox())!.width;
+      assert.ok(drawerWidth >= 420 && drawerWidth <= 480, `drawer width ${drawerWidth}`);
+      // The list gives way to it: every card ends to the left of the drawer, so each card's own buttons stay reachable.
+      const rightEdges = () => plugins.locator(".desktop-plugin-list > li").evaluateAll((items) => items.map((item) => item.getBoundingClientRect().right));
+      await expect.poll(async () => Math.max(...await rightEdges())).toBeLessThanOrEqual((await drawer.boundingBox())!.x);
+      // Focus starts inside the drawer, on its first control.
+      await expect(drawer.getByTestId("desktop-plugin-drawer-close")).toBeFocused();
+      const detail = drawer.getByTestId("desktop-provider-detail");
       await expect(detail).toContainText("GitHub");
       await expect(detail).toContainText("https://mcp.example.org/github");
+      // Tab and Shift+Tab cycle inside the drawer.
+      const controls = await drawer.locator("a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])").count();
+      const insideDrawer = () => drawer.evaluate((element) => element.contains(document.activeElement));
+      for (let step = 0; step < controls; step += 1) {
+        await page.keyboard.press("Tab");
+        assert.equal(await insideDrawer(), true, `Tab ${step + 1} stays in the drawer`);
+      }
+      await expect(drawer.getByTestId("desktop-plugin-drawer-close")).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(drawer.getByTestId("desktop-provider-docs")).toBeFocused();
       await detail.getByTestId("desktop-provider-docs").click();
       await expect.poll(webViewCommands).toEqual([{ type: "open-link", url: "https://docs.example.org/github" }]);
+      // Esc closes it and puts focus back on the card's Details button.
+      await drawer.getByTestId("desktop-plugin-drawer-close").focus();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(detailsOf(github)).toBeFocused();
+      // The close button does the same, and a card's Details pressed while the drawer is open swaps its content.
+      await detailsOf(github).click();
+      await drawer.getByRole("button", { name: "Close details", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(detailsOf(github)).toBeFocused();
+      const airtable = plugins.locator("[data-testid=desktop-connector-provider][data-provider=airtable]");
+      await detailsOf(airtable).click();
+      await expect(page.getByRole("dialog")).toHaveCount(1);
+      await expect(page.getByRole("dialog", { name: "Airtable", exact: true })).toBeVisible();
+      await detailsOf(github).click();
+      await expect(page.getByRole("dialog")).toHaveCount(1);
+      await expect(drawer).toBeVisible();
+      await expect(drawer.getByTestId("desktop-plugin-drawer-close")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(detailsOf(github)).toBeFocused();
+      // The custom connection form uses the same drawer.
+      const add = plugins.getByTestId("desktop-connector-add");
+      await add.click();
+      const form = page.getByRole("dialog", { name: "Custom MCP server", exact: true });
+      await expect(form.getByTestId("desktop-connector-url")).toBeFocused();
+      await form.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(add).toBeFocused();
 
       // Leaving and coming back within the lifetime the server named asks for nothing.
       await rail.getByRole("button", { name: "Chat", exact: true }).click();
@@ -166,9 +224,9 @@ test("Plugins lists the web's catalogue from the server, keeps it per its cache 
       await expect.poll(names).toEqual(["Custom MCP server", "GitHub", "Airtable", "Zeta Tools", "Aikido"]);
       await expect(plugins.getByTestId("desktop-connector-provider")).toHaveCount(4);
       assert.deepEqual((await catalogCalls()).map((call) => [call.ifNoneMatch, call.status]), [[null, 200], ["\"catalog-v1\"", 200]]);
-      // A new list gives the images new addresses: the pictures are asked for again (the old ones are not trusted), and the new platform's is fetched.
-      await expect.poll(async () => (await logoCalls()).map((call) => call.path).sort()).toEqual(["/plugins/providers/airtable.png", "/plugins/providers/airtable.png",
-        "/plugins/providers/github.png", "/plugins/providers/github.png", "/plugins/providers/zeta-tools.png"]);
+      // A platform the app does not carry has its logo fetched: a public read of the account origin, no token and no cookie.
+      await expect.poll(async () => (await logoCalls()).map((call) => call.path)).toEqual(["/plugins/providers/zeta-tools.png"]);
+      assert.ok((await logoCalls()).every((call) => !call.authorization && !call.cookie));
       await search.fill("zeta");
       await expect.poll(names).toEqual(["Zeta Tools"]);
       await search.fill("");
