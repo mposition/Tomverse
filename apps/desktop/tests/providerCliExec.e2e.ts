@@ -255,13 +255,45 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await newTask();
     await chooseCli("GPT 6.2 Astra");
     await send("Change the project [write-approval]");
+    await expect(writeCard).toBeVisible();
     const beforeApproval = (await state()).task?.id;
+    assert.ok(beforeApproval);
     await decideProjectWrite("Allow once");
     await expect(page.getByText("Wrote the file in this request.", { exact: true })).toBeVisible();
     assert.equal(await readFile(join(root, "write-approved.txt"), "utf8"), "Approved write fixture\n");
     assert.equal((await state()).task?.id, beforeApproval);
     assert.equal((await state()).permissions?.mode, "ask");
     assert.equal((await state()).task?.readOnly, false);
+    await rm(join(root, "write-approved.txt"));
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await send("Change the project [write-approval]");
+    await expect(writeCard).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => window.desktop.permissions({ action: "set-mode", mode: "read_only" })), { ok: true });
+    await decideProjectWrite("Allow once");
+    await expect(page.locator("summary", { hasText: "Project writes were not approved." })).toBeAttached();
+    await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
+
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await setPermission("ask");
+    const denyPatch = { effect: "deny", tool: "apply_patch" } as const;
+    assert.deepEqual(await page.evaluate((rule) => window.desktop.permissions({ action: "add-rule", scope: "project", rule }), denyPatch), { ok: true });
+    await send("Change the project [write-approval]");
+    await expect(page.locator("summary", { hasText: "Project writes were not approved." })).toBeAttached();
+    await expect(writeCard).toHaveCount(0);
+    await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
+    assert.deepEqual(await page.evaluate((rule) => window.desktop.permissions({ action: "remove-rule", scope: "project", rule }), denyPatch), { ok: true });
+    await newTask();
+    await page.evaluate(() => window.desktop.start({
+      model: "provider-cli:openai", prompt: "Use the Codex default", mode: "ask",
+      effort: "default", executionMode: "provider_cli", saveHistory: true,
+    }));
+    await expect(page.getByText("done: Use the Codex default", { exact: true })).toBeVisible();
+    await expect(page.locator(".task-status")).toContainText("Codex · GPT 6 Luna");
+    const defaultRun = (await seen()).args;
+    assert.equal(defaultRun[defaultRun.indexOf("--model") + 1], "gpt-6-luna");
+    assert.equal((await state()).task?.liveCliSelection, "provider-cli:openai");
     await newTask();
     await setPermission("auto_review");
     await send("Change the project with review");

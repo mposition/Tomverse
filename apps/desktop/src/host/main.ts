@@ -1473,7 +1473,6 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   const codexDefault = provider === "openai" && !choice?.localModelId && !choice?.catalogueModelId
     ? state.providerCliModels?.openai?.find(({ isDefault }) => isDefault) : undefined;
   const chosen = localModel?.id ?? catalogueModel?.providerModelId ?? codexDefault?.id;
-  const selection = codexDefault ? liveCliLocalModelId("openai", codexDefault.id) : draft.model;
   if ((choice?.catalogueModelId || choice?.localModelId) && !(chosen && cliModelArgumentPattern.test(chosen))) {
     throw new Error(previous ? "Choose another model from this CLI to continue the task, or start a new task."
       : "The selected model is unavailable on this CLI.");
@@ -1514,7 +1513,7 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   const mode = permission === "read_only" && before?.mode !== "agent" ? "ask" : "agent";
   const task: Task = { ...liveCliConversation(previous, text, references), id, root: project.path, status: "starting",
     execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
-    readOnly: cliPermissionPlan(provider, permission).grants === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: selection };
+    readOnly: cliPermissionPlan(provider, permission).grants === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model };
   if (home) saveNativeHistory(home, task, mode, true);
   pendingLiveHistory = home ? { home, mode, provider } : undefined;
   discardTransientTask(state.task);
@@ -1525,7 +1524,7 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   ownedCopies.clear();
   referenceDraft++;
   try {
-    send({ type: "start-provider-cli", runId, project, provider, file: resolved.file, prompt: draft.prompt, permission, selection,
+    send({ type: "start-provider-cli", runId, project, provider, file: resolved.file, prompt: draft.prompt, permission, selection: draft.model,
       ...(previous ? { previous: { title: previous.title, entries: previous.entries, changes: previous.changes, references: previous.references } } : {}),
       ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
       protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),

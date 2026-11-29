@@ -698,10 +698,9 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             const write = readCodexWriteRequest(event.text);
             proposals.ssh = offerSsh ? proposal : null;
             proposals.write = offerWrite ? write : null;
-            if (proposal || write) {
+            if (proposal || (write && offerWrite)) {
               transcript.clearStreaming();
               if (proposal && !offerSsh) transcript.apply({ ...event, text: "Read-only mode does not allow remote commands." });
-              if (write && !offerWrite) leading.push(desktopCodeNotice("cliProjectWriteDeclined"));
               refreshSoon();
               return;
             }
