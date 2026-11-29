@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { commandNamesSecretPath, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { PermissionModeId } from "../permission-contract";
@@ -230,14 +231,55 @@ export async function acpCredentialPathsIn(root: string): Promise<string[]> {
  * (`.e""nv`, `'.e'nv`, `.e\nv` and `` .e`nv `` are `.env`), once per brace expansion (`.{e,}nv`; more than 64 refuses), and a
  * wildcard in a word's last part is matched against what is in that folder (`.en?`, `.e*`). A wildcard in an earlier part
  * (`.q*\/settings.json`), and ANSI-C quoting with an escape (`$'\x2eenv'`), cannot be judged without running anything: they refuse.
+ * Variables are also read with the values this app's environment gives them (`$HOME/config`, `${HOME}`, `$env:USERPROFILE`,
+ * `%USERPROFILE%`, a leading `~`; an unset one is empty), and the words are judged again from every folder the command moves to
+ * (`cd sub && cat config`; `cd`, `pushd`, `chdir`, `Set-Location`, `sl`): a move to a place named with a variable or wildcard refuses.
  */
 export function commandNamesCredential(command: string, cwd: string): boolean {
   if (/\$'[^']*\\/.test(command) || /\$\(|[<>]\(/.test(command)) return true;
   const variants = braceVariants(command);
   if (!variants) return true;
-  return variants.some((variant) => gluedExpansion(variant) || [variant, variant.replace(/["'`\\]/g, "")].some((form) =>
-    commandNamesSecretPath(form, { everyWord: true }) ||
-    commandWords(form).some((word) => acpSecretPath(word) || (word.length <= 4_096 && (judgeCredential(word, cwd, false) || wildcardNamesCredential(word, cwd))))));
+  return variants.some((variant) => {
+    if (gluedExpansion(variant)) return true;
+    const stripped = variant.replace(/["'`\\]/g, "");
+    return [variant, stripped, withVariables(variant), withVariables(stripped)].some((form) => {
+      if (commandNamesSecretPath(form, { everyWord: true })) return true;
+      const words = commandWords(form);
+      const bases = folderMoves(words, cwd);
+      return !bases || bases.some((base) => words.some((word) =>
+        acpSecretPath(word) || (word.length <= 4_096 && (judgeCredential(word, base, false) || wildcardNamesCredential(word, base)))));
+    });
+  });
+}
+
+const envValue = (name: string) =>
+  process.env[name] ?? (windows ? Object.entries(process.env).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1] : undefined) ?? "";
+/** The command with each variable replaced by its value in this app's environment, and a leading `~` by the home folder. */
+function withVariables(text: string): string {
+  return text
+    .replace(/\$env:([A-Za-z_][A-Za-z0-9_]*)/gi, (_, name: string) => envValue(name))
+    .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, braced: string | undefined, bare: string | undefined) => envValue(braced ?? bare ?? ""))
+    .replace(/%([A-Za-z_][A-Za-z0-9_]*)%/g, (_, name: string) => envValue(name))
+    .replace(/(^|[\s"'=,;<>|&()`])~(?=[/\\\s]|$)/g, (_, edge: string) => edge + homedir());
+}
+
+const folderMoveWords = new Set(["cd", "pushd", "chdir", "set-location", "sl"]);
+/** The project and every folder the command moves to, in order; null when a move cannot be followed (a variable, a wildcard). */
+function folderMoves(words: readonly string[], cwd: string): string[] | null {
+  const bases = [cwd];
+  let current = cwd;
+  for (let index = 0; index < words.length; index += 1) {
+    if (!folderMoveWords.has(words[index]!.toLowerCase())) continue;
+    let next = index + 1;
+    while (next < words.length && words[next]!.startsWith("-")) next += 1;
+    const target = words[next];
+    if (target === undefined) continue;
+    if (wildcard.test(target) || target.includes("$") || target.includes("%")) return null;
+    current = resolve(current, target === "~" ? homedir() : target);
+    if (realPathOf(current, cwd) === null) return null;
+    bases.push(current);
+  }
+  return bases;
 }
 
 const wordEdge = /[\s"'=,;<>|&()`]/;

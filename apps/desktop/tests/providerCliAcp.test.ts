@@ -1078,6 +1078,17 @@ test("A command is judged from every working folder its request names", async (t
     // A working folder that is not a path refuses.
     assert.equal(ask({ command: "ls", cwd: 5 }), "refuse");
     assert.equal(ask({ command: "ls", cwd: "docs\u0000" }), "refuse");
+    // A move inside the command is followed; a move that cannot be followed refuses.
+    for (const command of ["cd docs && cat cfg/settings.json", "cd docs; head cfg/settings.json", "pushd docs && cat cfg/settings.json",
+      "Set-Location -Path docs; Get-Content cfg/settings.json", "cd $SOMEWHERE && ls", "cd do* && ls"]) assert.equal(ask({ command }), "refuse", command);
+    assert.equal(ask({ command: "cd docs && ls" }), "ask");
+    // A variable is read with its value: here one names the folder that holds the link.
+    process.env.TV_ACP_TEST_DOCS = join(cwd, "docs");
+    try {
+      for (const command of ["cat $TV_ACP_TEST_DOCS/cfg/settings.json", "cat ${TV_ACP_TEST_DOCS}/cfg/settings.json", "Get-Content $env:TV_ACP_TEST_DOCS/cfg/settings.json",
+        "type %TV_ACP_TEST_DOCS%/cfg/settings.json"]) assert.equal(ask({ command }), "refuse", command);
+      assert.equal(ask({ command: "ls $TV_ACP_TEST_DOCS" }), "ask");
+    } finally { delete process.env.TV_ACP_TEST_DOCS; }
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
