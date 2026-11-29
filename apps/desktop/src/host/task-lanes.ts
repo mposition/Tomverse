@@ -19,7 +19,11 @@ export interface LaneProcess {
   kill(): void;
 }
 
-type StartCommand = Extract<WorkerCommand, { type: "start" }>;
+type ApiStart = Extract<WorkerCommand, { type: "start" }>;
+type CliStart = Extract<WorkerCommand, { type: "start-provider-cli" }>;
+type StartCommand = ApiStart | CliStart;
+export type LaneWorkspace = Pick<ApiStart, "type" | "project" | "sourceProject" | "scope"> |
+  Pick<CliStart, "type" | "project" | "sourceProject">;
 type PermissionMessage = Extract<WorkerCommand, { type: "permissions" }>;
 
 export type LaneSpec = {
@@ -32,6 +36,9 @@ export type LaneSpec = {
   worktree?: CodeWorktree;
   /** `start.runId` is the lane's key: events and answers that carry another run id never reach this lane. */
   start: StartCommand;
+  initialTask?: Task;
+  /** Interactive CLI runs belong to the account session that started them. */
+  owner?: AbortSignal;
   /** A mode that belongs to this lane (a scheduled run). Without one the lane follows the mode the person chose in the app. */
   permission?: PermissionMessage;
   scheduleId?: string;
@@ -40,16 +47,16 @@ export type LaneSpec = {
 };
 
 export type LaneResult = {
-  key: string; spec: LaneSpec; outcome: LaneOutcome; task: Task | null; startedAt?: number; finishedAt: number; reason?: "approval-timeout";
+  key: string; outcome: LaneOutcome; task: Task | null; startedAt?: number; finishedAt: number; reason?: "approval-timeout";
 };
 
 type Approval = {
   id: string; key: string; request: ApprovalRequest; since: number; order: number;
-  settle: (action: Decision["action"]) => void;
+  settle: (action: Decision["action"], note?: string) => void;
 };
 
 type Lane = {
-  key: string; spec: LaneSpec; state: "queued" | "running" | "done"; process?: LaneProcess; task: Task | null;
+  key: string; spec: Omit<LaneSpec, "start" | "initialTask">; start?: StartCommand; workspace: LaneWorkspace; state: "queued" | "running" | "done"; process?: LaneProcess; task: Task | null;
   approvals: Approval[]; startedAt?: number; finishedAt?: number; outcome?: LaneOutcome;
   stopRequestedAt?: number; expired?: boolean; waitingSince?: number; order: number;
 };
@@ -61,7 +68,7 @@ export type LaneDeps = {
   /** Runs the open task (not a lane) holds: they count toward the limit and hold their folder. */
   external(): Array<{ folder: string }>;
   /** The permission message for lanes that follow the person's mode, or undefined when the runtime has none yet. */
-  permissionMessage(start: StartCommand): PermissionMessage | undefined;
+  permissionMessage(workspace: LaneWorkspace): PermissionMessage | undefined;
   changed(): void;
   settled?(result: LaneResult): void;
   /** An agent's commit or push from a lane: `ask` puts the approval card in the shared queue under this lane's name. */
@@ -73,6 +80,8 @@ export type LaneDeps = {
 export const STOP_GRACE_MS = 10_000;
 const KEEP_FINISHED = 30;
 const MAX_QUEUED = 20;
+
+const isInlineRequest = (request: ApprovalRequest) => !!(request.remote || request.projectWrite || request.inlineCodeApproval);
 
 const folderKey = (path: string) => {
   const trimmed = path.replace(/[\\/]+$/, "");
@@ -103,10 +112,18 @@ export class TaskLanes {
 
   /** Adds a task. It starts at once when there is room and its folder is free, and waits in the queue otherwise. */
   submit(spec: LaneSpec): string {
-    const key = spec.start.runId;
-    if (this.closed || this.lanes.has(key)) throw new Error("This task cannot start.");
-    this.lanes.set(key, { key, spec, state: "queued", task: null, approvals: [], order: this.sequence++ });
-    this.pump();
+    const { start, initialTask, ...metadata } = spec;
+    const key = start.runId;
+    if (this.closed || this.lanes.has(key) || spec.owner?.aborted) throw new Error("This task cannot start.");
+    // Interactive CLI jobs start immediately. The resolved executable or credential must not sit in a queue.
+    if (start.type === "start-provider-cli" && (this.full() || this.folderBusy(spec.folder))) throw new Error("The CLI workspace is busy.");
+    const { project, sourceProject } = start;
+    const workspace: LaneWorkspace = start.type === "start" ? { type: start.type, project, sourceProject, scope: start.scope }
+      : { type: start.type, project, sourceProject };
+    const lane: Lane = { key, spec: metadata, start, workspace, state: "queued", task: initialTask ?? null, approvals: [], order: this.sequence++ };
+    this.lanes.set(key, lane);
+    if (start.type === "start-provider-cli") this.launch(lane);
+    else this.pump();
     this.deps.changed();
     return key;
   }
@@ -146,23 +163,28 @@ export class TaskLanes {
       lane.process = child;
       child.onMessage((event) => this.onEvent(lane, event));
       child.onExit(() => this.onExit(lane));
-      const permission = lane.spec.permission ?? this.deps.permissionMessage(lane.spec.start);
+      const start = lane.start!;
+      lane.start = undefined;
+      const permission = lane.spec.permission ?? this.deps.permissionMessage(lane.workspace);
       if (permission) child.postMessage(permission);
-      child.postMessage(lane.spec.start);
+      child.postMessage(start);
     } catch {
-      this.finish(lane, null, "launch-failed");
+      const task = lane.task && { ...lane.task, status: "unknown" as const,
+        entries: [...lane.task.entries, desktopCodeNotice("runUnknown")] };
+      this.finish(lane, task, "launch-failed");
     }
   }
 
   private onEvent(lane: Lane, event: WorkerEvent) {
     if (lane.state !== "running" || !("runId" in event) || event.runId !== lane.key) return;
     if (event.type === "task") {
-      lane.task = this.shaped(lane, event.task);
+      const task = this.shaped(lane, event.task);
+      lane.task = lane.stopRequestedAt === undefined ? task : { ...task, status: "stopping", streamingAnswer: undefined };
     } else if (event.type === "approval") {
-      if (lane.stopRequestedAt !== undefined) return;
+      if (lane.stopRequestedAt !== undefined || lane.spec.owner?.aborted) return;
       const request = event.request;
-      this.addApproval(lane, request, (action) => {
-        try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action } }); }
+      this.addApproval(lane, request, (action, note) => {
+        try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action, ...(note ? { note } : {}) } }); }
         catch { /* The runtime ended; the exit handler finishes the lane. */ }
       });
     } else if (event.type === "finished") {
@@ -181,7 +203,7 @@ export class TaskLanes {
   private async runGit(lane: Lane, event: Extract<WorkerEvent, { type: "git-action" }>) {
     let result: AgentGitResult = { status: "error" };
     if (this.deps.gitAction) {
-      try { result = await this.deps.gitAction({ key: lane.key, folder: lane.spec.folder, title: lane.spec.title, isolated: lane.spec.isolated, project: lane.spec.start.project }, event.action, (request) => this.ask(lane, request)); }
+      try { result = await this.deps.gitAction({ key: lane.key, folder: lane.spec.folder, title: lane.spec.title, isolated: lane.spec.isolated, project: lane.workspace.project }, event.action, (request) => this.ask(lane, request)); }
       catch { result = { status: "error" }; }
     }
     if (lane.state !== "running") return;
@@ -200,7 +222,7 @@ export class TaskLanes {
     this.finish(lane, task, "crashed");
   }
 
-  private addApproval(lane: Lane, request: ApprovalRequest, settle: (action: Decision["action"]) => void) {
+  private addApproval(lane: Lane, request: ApprovalRequest, settle: (action: Decision["action"], note?: string) => void) {
     const labelled: ApprovalRequest = { ...request, task: { title: lane.spec.title, folder: lane.spec.folder, kind: lane.spec.kind } };
     const now = this.deps.now();
     lane.approvals.push({ id: request.id, key: lane.key, request: labelled, since: now, order: this.sequence++, settle });
@@ -230,6 +252,7 @@ export class TaskLanes {
     this.denyAll(lane);
     this.revealed.delete(lane.key);
     lane.state = "done";
+    lane.start = undefined;
     lane.finishedAt = this.deps.now();
     if (task) lane.task = task;
     lane.outcome = timedOut ? "approval-timeout" : outcome ?? (task ? outcomeOf(task.status) : "cancelled");
@@ -240,7 +263,7 @@ export class TaskLanes {
     for (const old of finished.slice(0, Math.max(0, finished.length - KEEP_FINISHED))) this.lanes.delete(old.key);
     this.pump();
     this.deps.changed();
-    this.deps.settled?.({ key: lane.key, spec: lane.spec, outcome: lane.outcome, task: lane.task, startedAt: lane.startedAt, finishedAt: lane.finishedAt,
+    this.deps.settled?.({ key: lane.key, outcome: lane.outcome, task: lane.task, startedAt: lane.startedAt, finishedAt: lane.finishedAt,
       ...(timedOut ? { reason: "approval-timeout" as const } : {}) });
   }
 
@@ -280,7 +303,7 @@ export class TaskLanes {
   permissionChanged() {
     for (const lane of this.running()) {
       if (lane.spec.permission) continue;
-      const message = this.deps.permissionMessage(lane.spec.start);
+      const message = this.deps.permissionMessage(lane.workspace);
       if (!message) continue;
       try { lane.process?.postMessage(message); } catch { /* The runtime ended. */ }
     }
@@ -294,10 +317,11 @@ export class TaskLanes {
     for (const lane of this.lanes.values()) {
       const approval = lane.approvals.find((entry) => entry.id === decision.id);
       if (!approval) continue;
-      if (lane.state !== "running" || (decision.action === "run" && !approval.request.canRemember)) return false;
+      if (lane.state !== "running" || lane.spec.owner?.aborted || (decision.action === "run" && !approval.request.canRemember) ||
+          (decision.note && !approval.request.codeReply)) return false;
       lane.approvals = lane.approvals.filter((entry) => entry !== approval);
       if (!lane.approvals.length) lane.waitingSince = undefined;
-      approval.settle(decision.action);
+      approval.settle(decision.action, decision.note);
       this.deps.changed();
       return true;
     }
@@ -306,11 +330,18 @@ export class TaskLanes {
 
   /** The next card for the window: the oldest request whose card may open (a scheduled run's waits until the person asks for it). */
   nextApproval(): ApprovalRequest | null {
-    return this.openApprovals()[0]?.request ?? null;
+    return this.openApprovals().find(({ key, request }) => {
+      const lane = this.lanes.get(key);
+      return lane?.workspace.type !== "start-provider-cli" || !isInlineRequest(request);
+    })?.request ?? null;
+  }
+
+  inlineApproval(key: string) {
+    return this.openApprovals().find((entry) => entry.key === key && isInlineRequest(entry.request))?.request;
   }
 
   private openApprovals() {
-    return [...this.lanes.values()].filter((lane) => lane.spec.kind !== "scheduled" || this.revealed.has(lane.key))
+    return [...this.lanes.values()].filter((lane) => !lane.spec.owner?.aborted && (lane.spec.kind !== "scheduled" || this.revealed.has(lane.key)))
       .flatMap((lane) => lane.approvals).sort((a, b) => a.order - b.order);
   }
 
@@ -399,15 +430,16 @@ export class TaskLanes {
 
   info(key: string) {
     const lane = this.lanes.get(key);
-    return lane && { state: lane.state, outcome: lane.outcome, task: lane.task, hasApproval: lane.approvals.length > 0 };
+    return lane && !lane.spec.owner?.aborted ? { state: lane.state, outcome: lane.outcome, task: lane.task, hasApproval: lane.approvals.length > 0 } : undefined;
   }
 
   task(key: string) {
-    return this.lanes.get(key)?.task ?? null;
+    const lane = this.lanes.get(key);
+    return lane && !lane.spec.owner?.aborted ? lane.task : null;
   }
 
   rows(): LaneRow[] {
-    return [...this.lanes.values()].sort((a, b) => a.order - b.order).map((lane): LaneRow => {
+    return [...this.lanes.values()].filter((lane) => !lane.spec.owner?.aborted).sort((a, b) => a.order - b.order).map((lane): LaneRow => {
       const approvals = lane.approvals.length;
       const state = lane.state === "done" ? "done" : lane.state === "queued" ? "queued" : approvals ? "approval" : "running";
       const first = lane.approvals[0]?.request;
@@ -434,7 +466,7 @@ export class TaskLanes {
   observedTasks(): Record<string, Task> {
     const tasks: Record<string, Task> = {};
     for (const key of this.observed) {
-      const task = this.lanes.get(key)?.task;
+      const task = this.task(key);
       if (task) tasks[key] = task;
     }
     return tasks;

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -63,10 +64,13 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
   const vibeModel = { id: "vibe-large", object: "model", tomverse: { ...opus.tomverse, name: "Vibe Large", provider: "mistral", provider_model_id: "vibe/large" } };
   const absentModel = { ...vibeModel, id: "vibe-newer", tomverse: { ...vibeModel.tomverse, name: "Vibe Newer", provider_model_id: "vibe/newer" } };
   const catalogueAlias = { ...opus, id: "claude-fable-fixture", tomverse: { ...opus.tomverse, name: "Fable 5.2", provider_model_id: "claude-fable-5-2" } };
+  let releaseParallelRoute: () => void = () => undefined;
+  const parallelRoute = new Promise<void>((resolve) => { releaseParallelRoute = resolve; });
   const gateway = await new FakeGateway({
     models: [...DEFAULT_MODELS, opus, vibeModel, absentModel, catalogueAlias],
-    codeRoute: ({ body }) => {
+    codeRoute: async ({ body }) => {
       const prompt = JSON.stringify(body.messages);
+      if (prompt.includes("Route to a Claude catalogue alias [hang]")) await parallelRoute;
       const model = prompt.includes("Route to Vibe") ? vibeModel : prompt.includes("Route to a Claude catalogue alias")
         ? catalogueAlias : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
       return model
@@ -81,6 +85,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await Promise.all([mkdir(root), mkdir(profile), mkdir(bin)]);
     await writeFile(join(profile, "language.txt"), "en");
     await writeFile(join(root, "notes.txt"), "Project notes\n");
+    await writeFile(join(root, "other.txt"), "Other notes\n");
     saveNativeHistory(legacyHome, {
       id: legacyId, root: await realpath(root), title: "Legacy Codex task", status: "completed", execution: codexFixtureExecution,
       entries: [{ role: "user", text: "Inspect the project." }, { role: "assistant", text: "I inspected the project." }],
@@ -190,7 +195,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
       await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
       await page.evaluate(() => window.desktop.newTask());
     };
-    const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; prompt: string; response?: { response: { response: Record<string, unknown> } } };
+    const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
     const legacy = page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Legacy Codex task", exact: true });
@@ -416,8 +421,8 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect(page.locator(".saved-attachments .code-reference-thumb")).toBeVisible();
     assert.equal((await state()).task?.id, original.id);
 
-    // Claude Code, Ask: each approval comes to the person's card; a denial reaches the CLI, an approval runs the tool.
-    await setPermission("ask");
+    // Claude Code commands still need a decision in Allow all. The card above the composer has its own WebContents.
+    await setPermission("allow_all");
     // Claude Code lists the catalogue's Anthropic model by its Tomverse name, with the CLI that runs it, not the CLI itself.
     await codeModelControl(page).click();
     await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic"]')).toHaveCount(0);
@@ -425,26 +430,55 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic:local:claude-fable-5-2[1m]"]')).toContainText("Fable 5.2");
     await page.keyboard.press("Escape");
     await chooseCli("Claude Fixture Opus");
-    const [denyWindow] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the build")]);
-    await expect(denyWindow.getByText("echo hi")).toBeVisible();
+    const cardSlot = page.getByTestId("code-approval-slot");
+    async function openCard() {
+      const card = () => app!.windows().find((window) => !window.isClosed() && window.url().endsWith("/approval"));
+      await expect.poll(() => !!card()).toBe(true);
+      return card()!;
+    }
+    async function answerCard(label: string, note?: string) {
+      const card = await openCard();
+      if (note) await card.getByRole("textbox", { name: "Note to the model (optional)" }).fill(note);
+      try { await card.getByRole("button", { name: label, exact: true }).click(); }
+      catch (error) { if (!card.isClosed()) throw error; }
+    }
+    await send("Run the build");
+    await expect(cardSlot).toBeVisible();
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1, "the approval does not open another native window");
+    assert.equal(await page.evaluate(() => typeof window.approvalHost), "undefined", "the main renderer cannot answer approvals");
+    await expect((await openCard()).getByText("echo hi", { exact: true })).toBeVisible();
     await expect(page.locator(".task-status")).toContainText("Claude Code · Claude Fixture Opus");
-    await expect(denyWindow.getByRole("button", { name: "Allow always" })).toHaveCount(0);
-    await decide(denyWindow, "Deny");
-    await expect(page.getByText("denied: The person declined this action in Tomverse Desktop.")).toBeVisible({ timeout: 30_000 });
+    assert.equal((await state()).taskApproval?.canRemember, false, "a shell command cannot be remembered");
+    await answerCard("Skip and send note", "Continue with project files instead.");
+    await expect(page.getByText(/denied: The person declined this action in Tomverse Desktop/)).toBeVisible({ timeout: 30_000 });
     // The note about a CLI's own rules is for the ACP CLIs that have some; Claude Code has none.
     await expect(page.locator("summary", { hasText: "under its own rules" })).toHaveCount(0);
     run = await seen();
     assert.equal(run.response?.response.response.behavior, "deny");
+    assert.match(String(run.response?.response.response.message), /Continue with project files instead/);
     // The model runs by its provider's own id, read from the catalogue by the host.
     assert.equal(run.args[run.args.indexOf("--model") + 1], "claude-fixture-opus-upstream");
     assert.ok(run.args.includes("--restricted") && run.args.includes("--no-session-persistence"));
     assert.equal(run.args[run.args.indexOf("--tools") + 1], "Read,Glob,Edit,Write,Bash,PowerShell".split(",").filter((tool) => tool !== "PowerShell" || process.platform === "win32").join(","));
-    assert.ok(!run.args.includes("--allowedTools"));
-    const [allowWindow] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the build again")]);
-    await decide(allowWindow, "Allow once");
+    const allowed = run.args[run.args.indexOf("--allowedTools") + 1]?.split(",") ?? [];
+    assert.ok(allowed.includes("Edit") && !allowed.includes("Bash") && !allowed.includes("PowerShell"));
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    await setPermission("ask");
+    await send("Run the build again");
+    await answerCard("Allow once");
     await expect(page.getByText("ran it", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(page.locator("code", { hasText: "docs/new.md" })).toBeAttached();
     assert.equal((await seen()).response?.response.response.behavior, "allow");
+
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    await send("Read exactly the same project file twice [repeat-read]");
+    await expect.poll(async () => (await state()).taskApproval?.explanation).toContain("notes.txt");
+    await answerCard("Auto-allow this file for this run");
+    await expect.poll(async () => (await state()).taskApproval?.explanation).toContain("other.txt");
+    await answerCard("Skip action");
+    await expect(page.getByText("Read checks complete.", { exact: true })).toBeVisible({ timeout: 30_000 });
+    const reads = JSON.parse(await readFile(record, "utf8")).reads;
+    assert.deepEqual(reads, ["allow", "allow", "deny"]);
 
     // Claude Code, Read only: no tool but the three readers, and no approvals at all.
     await newTask();
@@ -518,10 +552,11 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
       initialize: { clientCapabilities: unknown }; configSets: Array<{ configId: string; value: string }> });
     await setPermission("ask");
     await rm(record, { force: true });
-    const [vibeDeny] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the tool [simple]")]);
-    await expect(vibeDeny.getByText("echo hi")).toBeVisible();
-    await expect(vibeDeny.getByRole("button", { name: "Allow always" })).toHaveCount(0);
-    await decide(vibeDeny, "Deny");
+    await send("Run the tool [simple]");
+    const vibeCard = await openCard();
+    await expect(vibeCard.getByText("echo hi", { exact: true })).toBeVisible();
+    assert.equal((await state()).taskApproval?.canRemember, false);
+    await answerCard("Skip action");
     await expect(page.getByText("I will work. denied it", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(page.locator("summary", { hasText: "under its own rules" })).toBeAttached();
     const vibeRun = await outcomes();
@@ -531,8 +566,8 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.ok(vibeRun.env.every((name) => !/^TOMVERSE_|^ELECTRON|TOKEN|KEY/i.test(name)), "no Tomverse or secret variable reaches the CLI");
     assert.deepEqual(vibeRun.initialize.clientCapabilities, { fs: { readTextFile: false, writeTextFile: false }, terminal: false });
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
-    const [vibeAllow] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the tool again [simple]")]);
-    await decide(vibeAllow, "Allow once");
+    await send("Run the tool again [simple]");
+    await answerCard("Allow once");
     await expect(page.getByText("I will work. ran it", { exact: true })).toBeVisible({ timeout: 30_000 });
     assert.equal((await outcomes()).outcomes[0]!.outcome.optionId, "allow");
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
@@ -603,6 +638,70 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect(writeCard).toHaveCount(0);
     await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
 
+    // A new task is independently routed while the earlier CLI is still running, even in the same project.
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "ignore", windowsHide: true });
+    git("init");
+    git("add", "--", "notes.txt");
+    git("-c", "user.name=Desktop fixture", "-c", "user.email=desktop@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Initial notes");
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await setPermission("allow_all");
+    const first = "Keep Codex running [hang]";
+    const second = "Route to a Claude catalogue alias [hang]";
+    const readPids = async () => { try {
+      return JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
+    } catch { return null; } };
+    const sidebar = page.getByRole("complementary", { name: "History" });
+    const firstRow = sidebar.locator("button.code-history-title").filter({ hasText: first });
+    const secondRow = sidebar.locator("button.code-history-title").filter({ hasText: second });
+    const startNew = page.getByRole("button", { name: "New task", exact: true });
+    const stopCurrent = page.getByRole("button", { name: "Stop Code task", exact: true });
+    await send(first);
+    await expect.poll(async () => (await readPids())?.parent ?? 0).toBeGreaterThan(0);
+    const firstProcess = (await readPids())!;
+    assert.equal((await state()).task?.root, await realpath(root));
+    await expect(firstRow).toBeVisible();
+    await expect(startNew).toBeEnabled();
+    await startNew.click();
+    await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
+    await send(second);
+    try {
+      await expect(secondRow).toBeVisible();
+      await expect(secondRow).toBeDisabled();
+      await expect.poll(async () => (await state()).activeCodeRuns?.length).toBe(1);
+      assert.equal((await readPids())?.parent, firstProcess.parent);
+    } finally {
+      releaseParallelRoute();
+    }
+    await expect.poll(async () => (await readPids())?.parent ?? firstProcess.parent).not.toBe(firstProcess.parent);
+    const secondProcess = (await readPids())!;
+    await expect.poll(async () => (await state()).activeCodeRuns?.length).toBe(2);
+    const other = (await state()).task!;
+    assert.equal(other.liveCliModel, "Fable 5.2");
+    assert.ok(other.worktree && other.root === other.worktree.path && other.root !== await realpath(root));
+    assert.equal((await seen()).cwd, other.root);
+    assert.equal(await readFile(join(other.root, "notes.txt"), "utf8"), "Project notes\n");
+    assert.ok(alive(firstProcess.parent) && alive(secondProcess.parent), "both CLI processes are live");
+    assert.deepEqual(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").at(-1)?.body.messages,
+      [{ role: "user", content: second }]);
+    await expect(secondRow).toHaveAttribute("aria-current", "page");
+    await firstRow.click();
+    await expect(firstRow).toHaveAttribute("aria-current", "page");
+    await stopCurrent.click();
+    await expect.poll(async () => (await state()).task?.status).toBe("stopped");
+    assert.ok(await dead(firstProcess.parent) && await dead(firstProcess.child), "stop only ends the selected task's process tree");
+    assert.ok(alive(secondProcess.parent) && alive(secondProcess.child), "the other task keeps running");
+    await secondRow.click();
+    await stopCurrent.click();
+    await expect.poll(async () => (await state()).task?.status).toBe("stopped");
+    assert.ok(await dead(secondProcess.parent) && await dead(secondProcess.child));
+    await expect.poll(async () => (await state()).history.find(({ id }) => id === other.id)?.status).toBe("stopped");
+    await newTask();
+    await secondRow.click();
+    await expect.poll(async () => (await state()).task?.id).toBe(other.id);
+    assert.equal((await state()).task?.worktree?.path, other.root);
+    await rm(pidFile);
+
     // Closing the app while a task runs ends the CLI tree too.
     await newTask();
     await chooseCli("GPT 6.2 Astra");
@@ -617,6 +716,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
 
     assert.equal(gateway.completions.length, 2, "Only the two Smart Adaptive API paths send completions");
   } finally {
+    releaseParallelRoute();
     if (!closed) await app?.close().catch(() => undefined);
     await gateway.stop().catch(() => undefined);
     await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }).catch(() => undefined);

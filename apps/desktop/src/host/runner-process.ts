@@ -32,6 +32,7 @@ import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-to
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
+import { bindClaudeRead, claudeReadInput } from "./claude-read";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withLiveCliHistory, withoutKey } from "./provider-cli-transcript";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
@@ -69,7 +70,7 @@ type ActiveRun = {
   queueOperation?: (operation: QueueOperation) => boolean;
   /** Sends the task to the window again (a background command printed something or ended). */
   refresh?: () => void;
-  approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"]) => void; /** The subtask or subagent that asked, when one did. */ origin?: string };
+  approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"], note?: string) => void; /** The subtask or subagent that asked, when one did. */ origin?: string };
 };
 let active: ActiveRun | undefined;
 /** What the main process last said: the permission mode and where the user's rules are. Ask until it says otherwise. */
@@ -617,12 +618,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   };
   // The CLI can print faster than the window can draw: updates are sent at most this often.
   const refreshSoon = () => { timer ??= setTimeout(refresh, liveCliPublishMs); };
-  // The person's answer to one card: only "once" allows, and a stopped task answers no.
-  const ask = async (request: ApprovalRequest, signal: AbortSignal) => {
-    const action = await new Promise<Decision["action"]>((resolve) => {
+  const askDecision = async (request: ApprovalRequest, signal: AbortSignal) => {
+    const decision = await new Promise<Pick<Decision, "action" | "note">>((resolve) => {
       const cancel = () => settle("deny");
-      const settle = (choice: Decision["action"]) => { signal.removeEventListener("abort", cancel); resolve(choice); };
-      control.approval = { id: request.id, canRemember: false, settle };
+      const settle = (action: Decision["action"], note?: string) => {
+        signal.removeEventListener("abort", cancel);
+        resolve({ action, ...(request.codeReply && action === "deny" && note ? { note: withoutKey(clean(note), zaiKey) } : {}) });
+      };
+      control.approval = { id: request.id, canRemember: request.canRemember, settle };
       if (signal.aborted) { cancel(); return; }
       signal.addEventListener("abort", cancel, { once: true });
       refresh();
@@ -630,8 +633,15 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     });
     control.approval = undefined;
     refresh();
-    return action === "once" && !signal.aborted;
+    return signal.aborted ? { action: "deny" as const } : decision;
   };
+  const ask = async (request: ApprovalRequest, signal: AbortSignal) => (await askDecision(request, signal)).action === "once";
+  const rememberedReads = new Set<string>();
+  const claude = command.provider === "anthropic" || command.provider === "zai";
+  const readWorkspace = () => new Workspace(command.project.path, [
+    ...protectedRoots(command.protectedRoot), tomverseHome(permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {}),
+    join(command.project.path, ".git"), join(command.project.path, ".tomverse"),
+  ]);
   try {
     unlockProject = lockProject(command.project);
     lock = claimNativeHistory(command.history);
@@ -726,16 +736,32 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             refresh();
             return false;
           }
-          refresh();
-          return ask(request, signal);
+          if (!claude) return ask(request, signal);
+          const input = approval.tool === "Read" ? claudeReadInput.strict().safeParse(approval.input) : undefined;
+          const readKey = () => input?.success && clean(input.data.file_path) === input.data.file_path && permissionSetting?.mode !== "read_only"
+            ? bindClaudeRead(readWorkspace(), command.project, input.data.file_path) : undefined;
+          const initial = readKey();
+          if (initial && rememberedReads.has(initial)) return true;
+          const decision = await askDecision({ ...request, inlineCodeApproval: true, codeReply: true, atPcOnly: true,
+            canRemember: !!initial }, signal);
+          if (decision.action === "run") {
+            if (!initial || readKey() !== initial) return false;
+            if (rememberedReads.size < 64) rememberedReads.add(initial);
+            return true;
+          }
+          return decision.action === "once" ? true : decision.note ? { denied: true as const, note: decision.note } : false;
         },
       });
     };
     const originalPrompt = text;
     let currentPrompt = originalPrompt;
     let result = await runCli(currentPrompt);
-    const projectRules = () => new PermissionRuleStore({ root: command.project.path,
-      env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective();
+    const projectRules = () => {
+      const source = command.sourceProject ?? command.project;
+      assertProjectRoot(source);
+      return new PermissionRuleStore({ root: source.path,
+        env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective();
+    };
     const sshPermissions = new PermissionGate({
       mode: () => permissionSetting?.mode === "read_only" ? "read_only" : "ask",
       rules: projectRules,
@@ -2198,6 +2224,6 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
   } else if (data.type === "answer" && active?.runId === data.runId) {
     const approval = active.approval;
     if (!approval || approval.id !== data.decision.id || (data.decision.action === "run" && !approval.canRemember)) return;
-    approval.settle(data.decision.action);
+    approval.settle(data.decision.action, data.decision.note);
   }
 });
