@@ -1,3 +1,4 @@
+import type { IndependentReviewCandidate, IndependentReviewRoute } from "../independent-review-contract";
 import type { ApprovalRequest, Change, CodeRewindMode, CodeRewindPlan, CompactHistoryResult, ChangeInspection, CodeNativeAssignment, CommandInspection, Decision, DeleteHistoryResult, Model, QueueOperation, RecoveryResult, StartInput, Task, UndoChangeResult } from "../contract";
 import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { BrowserAgentReply, BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tools";
@@ -50,7 +51,7 @@ export type WorkerCommand =
    * connection or token is part of this command, and the run calls no Tomverse API.
    */
   | { type: "start-provider-cli"; runId: string; project: ProjectRoot; sourceProject?: ProjectRoot; provider: LiveCliProvider; file: string; prompt: string;
-    permission: PermissionModeId; protectedRoot: string; references?: WorkspaceReference[]; history?: { id: string; directory: string };
+    permission: PermissionModeId; independentReview?: IndependentReviewRoute; protectedRoot: string; references?: WorkspaceReference[]; history?: { id: string; directory: string };
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;
     modelName?: string;
@@ -118,7 +119,7 @@ export type WorkerEvent =
   | { type: "approval"; runId: string; request: ApprovalRequest }
   | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }
   | { type: "queue-result"; runId: string; requestId: string; ok: boolean }
-  | { type: "finished"; runId: string; task: Task }
+  | { type: "finished"; runId: string; task: Task; independentReview?: IndependentReviewCandidate }
   | { type: "change-diff"; requestId: string; inspection: ChangeInspection | null }
   | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "apiUsage" | "actual"> }
   | { type: "command-detail"; requestId: string; inspection: CommandInspection | null }

@@ -13,7 +13,7 @@ import {
 import type { SandboxFacts } from "../schedule-policy";
 import type { WorkerCommand } from "./messages";
 import { ScheduleEngine, type LaunchOutcome } from "./schedule-engine";
-import { TaskLanes, type LaneProcess, type LaneSpec, type LaneWorkspace } from "./task-lanes";
+import { TaskLanes, type LaneProcess, type LaneResult, type LaneSpec, type LaneWorkspace } from "./task-lanes";
 
 /**
  * The Electron side of parallel tasks and scheduled runs: one runtime process per lane, the clock, the notifications, the windows a
@@ -34,7 +34,7 @@ export type ParallelEnv = {
   foreground(): { key: string; busy: boolean; folder: string; title: string; status: RunStatus; taskId: string | null; changes: number; detail?: string; startedAt?: number } | null;
   stopForeground(): void;
   /** A task that ran next to the open one ended: its saved history is new to the list. */
-  taskSaved(task: Task | null, key: string): void;
+  taskSaved(task: Task | null, key: string, review?: LaneResult["independentReview"]): void;
   /** Shows the next waiting card in the approval window when nothing else is shown. */
   pumpApprovals(): void;
   newWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow;
@@ -100,7 +100,7 @@ export function createParallelHost(env: ParallelEnv) {
     external: () => { const open = env.foreground(); return open?.busy ? [{ folder: open.folder }] : []; },
     permissionMessage: env.permissionMessage,
     changed: () => changed(),
-    settled: (result) => { env.taskSaved(result.task, result.key); engine.settled(result); },
+    settled: (result) => { env.taskSaved(result.task, result.key, result.independentReview); engine.settled(result); },
     gitAction: env.gitAction,
   });
 
