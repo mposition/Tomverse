@@ -67,7 +67,7 @@ import { Journal, deleteSession, listSessions, Workspace, writeFileAtomic } from
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { permissionCommand, type PermissionModeId } from "../permission-contract";
 import { canContinueLiveCliStatus, cliModelArgumentPattern, isLiveAcpProvider, liveCliCatalogProvider, liveCliChoiceForModel, liveCliExecution, liveCliFile, liveCliLocalModelId,
-  liveCliModelId, liveCliProviderForModel, liveCliProviders, liveCliRunnable, type LiveCliProvider } from "../provider-cli-exec-contract";
+  cliPermissionPlan, liveCliModelId, liveCliProviderForModel, liveCliProviders, liveCliRunnable, type LiveCliProvider } from "../provider-cli-exec-contract";
 import { SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
 import { liveCliConversation } from "./provider-cli-transcript";
 import { Gateway } from "../../../tomverse-cli/src/gateway.js";
@@ -1470,7 +1470,9 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
     ? state.providerCliModels?.[choice.provider]?.find(({ id }) => id === choice.localModelId) : undefined;
   const catalogueModel = choice?.catalogueModelId && !isLiveAcpProvider(choice.provider)
     ? state.models.find(({ id, provider: owner }) => id === choice.catalogueModelId && owner === liveCliCatalogProvider[choice.provider]) : undefined;
-  const chosen = localModel?.id ?? catalogueModel?.providerModelId;
+  const codexDefault = provider === "openai" && !choice?.localModelId && !choice?.catalogueModelId
+    ? state.providerCliModels?.openai?.find(({ isDefault }) => isDefault) : undefined;
+  const chosen = localModel?.id ?? catalogueModel?.providerModelId ?? codexDefault?.id;
   if ((choice?.catalogueModelId || choice?.localModelId) && !(chosen && cliModelArgumentPattern.test(chosen))) {
     throw new Error(previous ? "Choose another model from this CLI to continue the task, or start a new task."
       : "The selected model is unavailable on this CLI.");
@@ -1482,7 +1484,7 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
     throw new Error("The selected Code execution route is unavailable.");
   }
   const key = codeConnection()?.key;
-  const modelName = localModel?.name ?? catalogueModel?.name;
+  const modelName = localModel?.name ?? catalogueModel?.name ?? codexDefault?.name;
   const liveCliModel = modelName ? cleanText(cleanText(modelName, key), zai?.key).slice(0, 240) : null;
   if (key && hasCredential(draft.prompt, key)) throw new Error("The Code request contains a Tomverse credential.");
   // The Z.ai key is refused the same way: the request is saved and shown before the run, so it must not hold the key.
@@ -1511,7 +1513,7 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   const mode = permission === "read_only" && before?.mode !== "agent" ? "ask" : "agent";
   const task: Task = { ...liveCliConversation(previous, text, references), id, root: project.path, status: "starting",
     execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
-    readOnly: permission === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model };
+    readOnly: cliPermissionPlan(provider, permission).grants === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model };
   if (home) saveNativeHistory(home, task, mode, true);
   pendingLiveHistory = home ? { home, mode, provider } : undefined;
   discardTransientTask(state.task);
@@ -1591,7 +1593,7 @@ function requestQuit() {
 }
 
 function showForegroundApproval(currentRun: string, request: ApprovalRequest) {
-  if (request.remote) {
+  if (request.remote || request.projectWrite) {
     pending = request;
     inlineApprovalRun = currentRun;
     broadcast();
@@ -2013,7 +2015,7 @@ const codeProjectHost = createCodeProjectHost({
     });
     return picked.filePaths[0] ?? null;
   },
-  open: (folder) => chooseRoot(folder),
+  open: (folder, restorePermission) => chooseRoot(folder, restorePermission),
   current: () => (projectRoot && !projectRoot.remote ? projectRoot.path : null),
   currentIdentity: () => projectRoot && !projectRoot.remote ? codeProjectPermissionIdentity(projectRoot) : null,
   refreshHistory,
@@ -2258,7 +2260,7 @@ function retryCodeCatalog(refresh = false) {
 }
 
 /** Opens a folder of the register as the project. The folder dialogs are the register's (code-project-host.ts). */
-async function chooseRoot(target: string) {
+async function chooseRoot(target: string, restorePermission: () => void) {
   if (state.busy || pendingMutation || choosing) return false;
   choosing = true;
   const owner = browserSession?.accountId;
@@ -2288,6 +2290,7 @@ async function chooseRoot(target: string) {
     codeWorktreeDraft = undefined;
     state.root = root;
     state.project = basename(root);
+    restorePermission();
     discardTransientTask(state.task);
     state.task = null;
     refreshHistory();

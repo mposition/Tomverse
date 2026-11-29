@@ -11,8 +11,9 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codexFixtureExecution } from "../src/code-execution";
-import { codeProjectFile, writeCodeProjects } from "../src/host/code-project-store";
+import { codeProjectFile, codeProjectPermissionIdentity, writeCodeProjects } from "../src/host/code-project-store";
 import { saveNativeHistory } from "../src/host/native-history";
+import { bindProjectRoot } from "../src/host/project-root";
 import { openCodeProject, selectCodeMode } from "./code-project-fixture";
 
 /**
@@ -55,9 +56,11 @@ test("Desktop restarts with the last local project and its saved CLI history", {
     await new Promise<void>((listen, reject) => server.once("error", reject).listen(Number(new URL(authOrigin).port), "127.0.0.1", listen));
     await Promise.all([mkdir(profile), mkdir(root)]);
     await writeFile(join(profile, "language.txt"), "en");
+    const allowAllIdentity = codeProjectPermissionIdentity(bindProjectRoot(root));
+    assert.ok(allowAllIdentity);
     writeCodeProjects(codeProjectFile(profile, ACCOUNT), { version: 1, migratedHistory: true, projects: [{
       id: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", name: "project", folder: root, favorite: false, createdAt: 1,
-      lastUsedAt: 2, defaultLocation: "local", permissionMode: "read_only", worktree: null,
+      lastUsedAt: 2, defaultLocation: "local", permissionMode: "allow_all", allowAllIdentity, worktree: null,
     }] });
     const accountHash = createHash("sha256").update(ACCOUNT).digest("hex").slice(0, 32);
     saveNativeHistory(join(profile, "provider-cli-tasks", accountHash, "openai"), {
@@ -79,7 +82,8 @@ test("Desktop restarts with the last local project and its saved CLI history", {
     await rail.getByRole("button", { name: "Code", exact: true }).click();
     const state = () => page.evaluate(() => window.desktop.state());
     await expect.poll(async () => (await state()).root).toBe(root);
-    await expect(page.getByTestId("permission-picker")).toHaveAttribute("data-mode", "read_only");
+    assert.equal((await state()).permissions?.mode, "allow_all");
+    await expect(page.getByTestId("permission-picker")).toHaveAttribute("data-mode", "allow_all");
     allowCapabilities();
     const task = page.getByRole("complementary", { name: "History" }).getByRole("button", { name: title, exact: true });
     await expect(task).toBeVisible();

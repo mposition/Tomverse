@@ -26,6 +26,17 @@ async function codex() {
   const prompt = taskPrompt(wirePrompt);
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
   record({ prompt, wirePrompt });
+  if (prompt.includes("[write-approval]")) {
+    const marker = "```";
+    const writable = args.includes('default_permissions="tomverse"');
+    if (writable) fs.writeFileSync(path.join(process.cwd(), "write-approved.txt"), "Approved write fixture\n");
+    const text = writable ? "Wrote the file in this request."
+      : `${marker}tomverse-write\n${JSON.stringify({ reason: "Write write-approved.txt for this request." })}\n${marker}`;
+    out({ type: "thread.started", thread_id: "thread-project-write" });
+    out({ type: "item.completed", item: { id: "final", type: "agent_message", text } });
+    out({ type: "turn.completed" });
+    return;
+  }
   if (options.taskSshFolder && (prompt.includes("[ssh-task]") || prompt.includes("[ssh-manual]"))) {
     const marker = "```";
     const request = { destination: prompt.includes("[ssh-manual]") ? "badauth" : "builder@devbox",
@@ -162,7 +173,7 @@ else if (args[0] === "app-server") {
         platformOs: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform } });
       if (method === "model/list") out({ id, result: params.cursor
         ? { data: [{ id: "gpt-6.2-astra", displayName: "GPT-6.2-Astra" }], nextCursor: null }
-        : { data: [{ id: "gpt-6-luna", displayName: "GPT 6 Luna" }], nextCursor: "second-page" } });
+        : { data: [{ id: "gpt-6-luna", displayName: "GPT 6 Luna", isDefault: true }], nextCursor: "second-page" } });
     });
   }
 }

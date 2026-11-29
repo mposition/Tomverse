@@ -7,12 +7,21 @@ import { fileURLToPath } from "node:url";
 import { permissionModes, type PermissionModeId } from "../src/permission-contract";
 import { cliPermissionPlan, cliPermissionPlans, liveCliFile, liveCliModelId, liveCliProviderForModel, liveCliProviders, permissionRank, ZAI_ANTHROPIC_BASE_URL } from "../src/provider-cli-exec-contract";
 import { claudeArguments, claudeParser, claudeSecretRules, claudeTools, cliExecEnvironment, codexArguments, codexParser, codexWriteProfile,
-  credentialPathsIn, runProviderCli, type CliApproval, type ExecEvent, type ExecRun } from "../src/host/provider-cli-exec";
+  credentialPathsIn, readCodexWriteRequest, runProviderCli, type CliApproval, type ExecEvent, type ExecRun } from "../src/host/provider-cli-exec";
 
 // A made-up Z.ai key, put together at run time so no credential-shaped literal sits in the source.
 const sampleZai = ["zai", "key", "0123456789"].join("-");
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-provider-cli.mjs");
+
+test("Codex can propose project writes only in a complete final request with a plain reason", () => {
+  const proposal = (input: unknown) => "```tomverse-write\n" + JSON.stringify(input) + "\n```";
+  const reason = "Update the tests for the bug.";
+  assert.equal(readCodexWriteRequest(proposal({ reason })), reason);
+  assert.equal(readCodexWriteRequest(proposal({ reason, approved: true })), null);
+  assert.equal(readCodexWriteRequest("An example:\n" + proposal({ reason })), null);
+  assert.equal(readCodexWriteRequest(proposal({ reason: "Apply\nextra text" })), null);
+});
 
 // ------------------------------------------------------------ permission table
 

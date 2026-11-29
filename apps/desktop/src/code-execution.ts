@@ -69,7 +69,7 @@ export type CliLoginOpen = "opened" | "terminalOff" | "noTask" | "unavailable";
 export const cliLoginArguments: Partial<Record<CliProvider, readonly string[]>> = { openai: ["login"], anthropic: ["auth", "login"] };
 export const isCliProtocolProvider = (provider: CliProvider): provider is CliProtocolProvider =>
   cliProtocolProviders.some((candidate) => candidate === provider);
-export type CliProtocolModel = { id: string; name: string; efforts: string[] };
+export type CliProtocolModel = { id: string; name: string; efforts: string[]; isDefault?: true };
 export type CliProtocolCheck =
   | { status: "verified"; protocol: "codex_app_server" | "claude_control"; models: CliProtocolModel[]; catalogComplete: boolean }
   | { status: "verified"; protocol: "acp"; protocolVersion: 1; models: null }
