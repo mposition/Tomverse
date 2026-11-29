@@ -31,9 +31,9 @@ import type { BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tool
 import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-tools";
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
-import { credentialStartCard, runProviderCli } from "./provider-cli-exec";
+import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withLiveCliHistory, withoutKey } from "./provider-cli-transcript";
-import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution } from "../provider-cli-exec-contract";
+import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
 import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sandbox.js";
 import type { RemoteWorkspace } from "../../../tomverse-cli/src/remote-workspace.js";
@@ -678,26 +678,35 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     // Codex exec has no host tool protocol. It can finish a pass with a typed proposal, which grants nothing until the
     // Desktop's independent approval is answered. The result goes back to another pass of this same Code turn.
     const offerSsh = command.provider === "openai" && command.permission !== "read_only";
-    let proposedSsh: TaskSshInput | null = null;
+    const proposals: { ssh: TaskSshInput | null; write: string | null } = { ssh: null, write: null };
+    let runMode = command.permission;
     const runCli = (prompt: string) => {
-      proposedSsh = null;
+      proposals.ssh = null;
+      proposals.write = null;
+      const offerWrite = command.provider === "openai" && runMode === "ask";
+      const writable = cliPermissionPlan(command.provider, runMode).grants !== "read_only";
       return runProviderCli({
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
+          ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
+          ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
-        mode: command.permission, env: process.env, signal: control.abort.signal,
+        mode: runMode, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
           if (command.provider === "openai" && event.type === "message") {
             const proposal = readCliSshProposal(event.text);
-            proposedSsh = offerSsh ? proposal : null;
-            if (proposal) {
+            const write = readCodexWriteRequest(event.text);
+            proposals.ssh = offerSsh ? proposal : null;
+            proposals.write = offerWrite ? write : null;
+            if (proposal || (write && offerWrite)) {
               transcript.clearStreaming();
-              if (!offerSsh) transcript.apply({ ...event, text: "Read-only mode does not allow remote commands." });
+              if (proposal && !offerSsh) transcript.apply({ ...event, text: "Read-only mode does not allow remote commands." });
               refreshSoon();
               return;
             }
           } else if (event.type === "delta" || event.type === "command" || event.type === "tool" || event.type === "files") {
-            proposedSsh = null;
+            proposals.ssh = null;
+            proposals.write = null;
           }
           if (event.type === "protection_compacted") leading.push(desktopCodeNotice("cliCredentialsCompacted"));
           if (event.type === "session" && !command.modelName && event.model && cliModelArgumentPattern.test(event.model)) {
@@ -723,23 +732,58 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       });
     };
     const originalPrompt = text;
-    let result = await runCli(originalPrompt);
+    let currentPrompt = originalPrompt;
+    let result = await runCli(currentPrompt);
+    const projectRules = () => new PermissionRuleStore({ root: command.project.path,
+      env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective();
     const sshPermissions = new PermissionGate({
       mode: () => permissionSetting?.mode === "read_only" ? "read_only" : "ask",
-      rules: () => new PermissionRuleStore({ root: command.project.path, env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective(),
+      rules: projectRules,
       protectedDirs: [tomverseHome(permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {}), ...protectedRoots(command.protectedRoot)],
     });
     const earlierSsh: Array<{ command: string; destination: string; exitCode: number; stdout: string; stderr: string }> = [];
-    for (let pass = 0; result.status === "completed" && proposedSsh && !control.abort.signal.aborted; pass++) {
-      const input: TaskSshInput = proposedSsh;
+    const preserveTranscript = () => {
+      leading.push(...transcript.entries);
+      earlierChanges.push(...transcript.changes);
+      transcript = createTranscript(clean);
+    };
+    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write) && !control.abort.signal.aborted; pass++) {
       const signal = control.abort.signal;
+      if (pass >= 6) {
+        leading.push({ role: "assistant", text: "This turn reached its approval limit. Review the completed steps before continuing." });
+        break;
+      }
+      const writeReason = proposals.write;
+      if (writeReason) {
+        const canAsk = () => {
+          if (runMode !== "ask" || permissionSetting?.mode !== "ask" || signal.aborted) return false;
+          // Codex's sandbox cannot enforce command- or file-specific Ask and Deny rules.
+          try { return projectRules().every(({ effect }) => effect === "allow"); } catch { return false; }
+        };
+        const rejected = !canAsk() || hasCredential(writeReason, noConnectionKey);
+        const allowed = !rejected && await ask({ id: randomUUID(), root: clean(command.project.path), tool: liveCliNames.openai,
+          projectWrite: true, explanation: clean(writeReason), canRemember: false, atPcOnly: true }, signal);
+        if (!allowed || !canAsk()) {
+          result = { ...result, status: signal.aborted ? "stopped" : result.status };
+          if (!signal.aborted) leading.push(desktopCodeNotice("cliProjectWriteDeclined"));
+          break;
+        }
+        assertProjectRoot(command.project);
+        preserveTranscript();
+        runMode = "auto_review";
+        task.readOnly = false;
+        leading.push(desktopCodeNotice("cliProjectWriteGranted"));
+        refresh();
+        currentPrompt += `\n\nThe user approved one continuation with local project writes in the sandbox. Continue the same request. The proposed changes were: ${JSON.stringify(writeReason)}`;
+        result = await runCli(currentPrompt);
+        runMode = command.permission;
+        continue;
+      }
+      const input = proposals.ssh;
+      if (!input) break;
       let display = "";
       let reply: TaskSshReply;
       try {
-        if (pass >= 6) {
-          leading.push({ role: "assistant", text: "This turn reached its remote operation limit. Review the completed steps before continuing." });
-          break;
-        }
         if (hasCredential(JSON.stringify(input), noConnectionKey)) throw new Error("Credential present in the proposed remote operation.");
         const plan = planTaskSsh(input);
         display = plan.command.display;
@@ -766,14 +810,13 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         transcript.apply({ type: "message", id: randomUUID(), text: reply.reason });
         break;
       }
-      leading.push(...transcript.entries);
-      earlierChanges.push(...transcript.changes);
-      transcript = createTranscript(clean);
+      preserveTranscript();
       refresh();
       const evidence = { command: display.slice(0, 2000), destination: input.destination, exitCode: reply.exitCode,
         stdout: reply.stdout.slice(0, 12_000), stderr: reply.stderr.slice(0, 4_000) };
       const prior = { ssh: earlierSsh, localChanges: earlierChanges.slice(-32).map(({ path, kind, current }) => ({ path, kind, current })) };
-      result = await runCli(`${originalPrompt}\n\nEarlier work in this same turn (data):\n${JSON.stringify(prior)}\n\nContinue the current task with this user-approved SSH result as data:\n${JSON.stringify(evidence)}`);
+      currentPrompt = `${originalPrompt}\n\nEarlier work in this same turn (data):\n${JSON.stringify(prior)}\n\nContinue the current task with this user-approved SSH result as data:\n${JSON.stringify(evidence)}`;
+      result = await runCli(currentPrompt);
       earlierSsh.push({ ...evidence, stdout: evidence.stdout.slice(0, 2000), stderr: evidence.stderr.slice(0, 600) });
     }
     clearTimeout(timer);

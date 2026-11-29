@@ -502,6 +502,8 @@ export type ApprovalRequest = {
   root: string;
   /** The action is on another machine (SSH), and the card says which. */
   remote?: { target: string; folder: string };
+  /** Run the current request once more, with writes in this local project sandbox. */
+  projectWrite?: true;
   tool: string;
   explanation?: string;
   canRemember: boolean;

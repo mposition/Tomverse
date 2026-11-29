@@ -36,7 +36,7 @@ const effort = z.string().min(1).max(24).regex(/^[a-z][a-z0-9_-]*$/);
 const codexPlatform = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
 const codexInit = z.object({ codexHome: z.string(), platformOs: z.literal(codexPlatform) });
 const codexModels = z.object({
-  data: z.array(z.object({ id, displayName: name, hidden: z.boolean().optional(),
+  data: z.array(z.object({ id, displayName: name, hidden: z.boolean().optional(), isDefault: z.boolean().optional(),
     supportedReasoningEfforts: z.array(z.object({ reasoningEffort: effort })).max(12).optional() })).max(20),
   nextCursor: z.string().max(4096).nullable(),
 });
@@ -105,7 +105,8 @@ async function inspectCodex(io: ProtocolIo, profile: string | undefined, version
   for (let page = 0; page < pages; page += 1) {
     const catalog = await readCodexCatalog(io, page + 2, cursor);
     models.push(...catalog.data.filter((model) => !model.hidden).map((model) => ({ id: model.id, name: codexModelName(model),
-      efforts: model.supportedReasoningEfforts?.map(({ reasoningEffort }) => reasoningEffort) ?? [] })));
+      efforts: model.supportedReasoningEfforts?.map(({ reasoningEffort }) => reasoningEffort) ?? [],
+      ...(model.isDefault ? { isDefault: true as const } : {}) })));
     if (catalog.nextCursor === null) return { status: "verified", protocol: "codex_app_server", models: uniqueModels(models), catalogComplete: true };
     if (seen.has(catalog.nextCursor)) break;
     cursor = catalog.nextCursor;

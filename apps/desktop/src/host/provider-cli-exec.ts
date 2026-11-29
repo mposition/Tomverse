@@ -32,6 +32,20 @@ export type ExecEvent =
   | { type: "notice"; text: string }
   | { type: "turn"; state: "completed" | "failed"; error?: string };
 
+export const CODEX_PROJECT_WRITE_GUIDANCE = "This pass is read-only. If completing the current request requires changing the local project, finish with a fenced tomverse-write block containing exactly one JSON object, {\"reason\":\"what you will change and why\"}. Desktop will show it to the user. Send the block as your entire final message only when writes are necessary.";
+
+export function readCodexWriteRequest(message: string): string | null {
+  if (message.length > 1200) return null;
+  const block = /^```tomverse-write\r?\n([^\r\n]+)\r?\n```$/.exec(message.trim());
+  if (!block) return null;
+  try {
+    const value: unknown = JSON.parse(block[1]!);
+    if (!isRecord(value) || Object.keys(value).length !== 1 || typeof value.reason !== "string") return null;
+    const reason = value.reason.trim();
+    return reason && reason.length <= 600 && !/[\u0000-\u001f\u007f-\u009f]/.test(reason) ? reason : null;
+  } catch { return null; }
+}
+
 export type CliApproval = { id: string; tool: string; input: Record<string, unknown>;
   /** The request names a credential file or a provider settings folder: the card is never shown, and the answer is no. */
   refused?: boolean };

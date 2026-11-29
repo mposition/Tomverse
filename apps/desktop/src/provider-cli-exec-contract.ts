@@ -143,8 +143,8 @@ export type CliPermissionPlan = {
 };
 
 /**
- * Codex runs `codex exec`, which has no way to ask a person: it never asks for approval, so "ask" runs read-only (the
- * safer side) and says why. Auto review and Allow all stay inside Codex's project sandbox (writes in the project, no
+ * Codex runs `codex exec`, which has no interactive permission channel. Ask starts read-only and Desktop can approve
+ * a one-time writable continuation of the current request. Auto review and Allow all stay inside the project sandbox (writes in the project, no
  * network, nothing that needs an escalation), which is narrower than no sandbox. Codex's own automatic reviewer
  * (`--approve-for-me`) and Claude Code's auto mode are not used: they could approve a push or an upload that, in Tomverse,
  * stays the person's to approve.

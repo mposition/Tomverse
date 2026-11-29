@@ -668,7 +668,7 @@ function Desktop() {
   const pausedForInput = pausedByQuota || waitingForAnswer;
   const taskSelectionLocked = !!task && (snapshot?.busy || pausedForInput);
   const composerModelId = (taskSelectionLocked && task.model) || selectedModel?.id || "";
-  const composerModelName = models.find(({ id }) => id === composerModelId)?.name || composerModelId ||
+  const selectedCodeModelName = models.find(({ id }) => id === composerModelId)?.name || composerModelId ||
     (snapshot?.codeCatalog === "loading" ? copy.loadingCodeModels : copy.modelsUnavailable);
   const composerEffort = taskSelectionLocked ? task.effort ?? "default" : cliRoute ? "default" : effort;
   // A task run by the person's own CLI takes no instruction while it runs: the CLI reads one prompt.
@@ -680,6 +680,10 @@ function Desktop() {
   const continueLiveCliId = !busy && !codeHandoff && liveCli && task?.liveCli && task.id &&
     task.execution?.executionMode === "provider_cli" && canContinueLiveCliStatus(task.status) &&
     (hybridAdaptive || (selectedCli && task.execution.cli === liveCliNames[selectedCli])) ? task.id : undefined;
+  const previousCli = continueLiveCliId && hybridAdaptive && task?.execution?.executionMode === "provider_cli" ? task.execution.cli : undefined;
+  const composerModelName = previousCli
+    ? [cliName(previousCli, language), task?.liveCliModel].filter(Boolean).join(" · ")
+    : selectedCodeModelName;
   const queueTarget = task?.id && snapshot?.busy && (task.status === "running" || task.status === "approval") &&
     task.execution?.executionMode === "tomverse_api" && !codeHandoff && !codeReferences.length ? task.id : undefined;
   const canQueue = !!queueTarget && online && !requesting && !!prompt.trim();
@@ -1289,7 +1293,7 @@ ${text}` : text;
                 disabled={Boolean(busy || pausedForInput || canFollowUp)} select={(id) => setCodePlugin(id ? { id, namespace: pluginNamespace } : undefined)} />}
               <div className="spacer" />
               {(composerModelId || !catalogUnavailable) && <CodeModelPicker account={accountDraft} language={language} label={copy.modelEffort}
-                models={models} selectedId={composerModelId} name={composerModelName}
+                models={models} selectedId={composerModelId} name={composerModelName} continuing={Boolean(previousCli)}
                 detail={composerEffort !== "default" ? ` · ${effortLabel(language, composerEffort)}` : undefined}
                 disabled={Boolean(busy || pausedForInput)} onSelect={setModelId}
                 effort={<>
@@ -1492,6 +1496,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
 }) {
   const [answering, setAnswering] = useState(false);
   const copy = desktopControlsCopy[language];
+  const native = desktopNativeCopy[language];
   const engineCopy = desktopCodeEngineCopy[language];
   const extensionsCopy = desktopLocalExtensionsCopy[language];
   const inlineCard = useRef<HTMLElement>(null);
@@ -1505,7 +1510,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
   }
   return <section ref={inlineCard} className={inline ? "approval-card inline-approval" : "approval-card"}
     aria-label={copy.reviewAction} data-testid={inline ? "inline-approval" : undefined}>
-    <header><ShieldCheck size={24} /><h1>{copy.reviewAction}</h1></header>
+    <header><ShieldCheck size={24} /><h1>{request.projectWrite ? native.cliProjectWriteTitle : copy.reviewAction}</h1></header>
     <div className="approval-content">
       {request.task && <p className="approval-origin" data-testid="approval-origin">
         {desktopParallelCopy[language].approvalFrom.replace("{kind}", kindLabel(desktopParallelCopy[language], request.task.kind)).replace("{title}", request.task.title)}
@@ -1513,6 +1518,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
       </p>}
       <p><strong>{request.tool}</strong></p><p><code>{request.root}</code></p>
       {request.remote && <RemoteApprovalNote language={language} remote={request.remote} />}
+      {request.projectWrite && <p role="note">{native.cliProjectWriteDetail}</p>}
       {request.explanation && <p>{request.explanation}</p>}
       {request.origin && <ApprovalOrigin origin={request.origin} language={language} />}
       {request.web && <section aria-label={request.tool === "browser_navigate" ? engineCopy.approvalBrowserOpenHeading : engineCopy.approvalWebHeading}>
