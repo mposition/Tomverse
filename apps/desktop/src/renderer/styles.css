@@ -619,13 +619,18 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .code-continuation-details > summary { width: fit-content; color: var(--focus); }
 .code-continuation-details code, .evidence code { overflow-wrap: anywhere; }
 .offline-notice { margin: 0; padding: 8px 16px; color: var(--muted); background: var(--raised); font-size: 12px; }
-.approval { height: 100dvh; display: flex; flex-direction: column; gap: 12px; padding: 20px; }
-.approval header { display: flex; gap: 9px; align-items: center; }
+.approval { height: 100dvh; display: flex; padding: 20px; }
+.approval-card { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 12px; }
+.approval-card header { display: flex; gap: 9px; align-items: center; }
+.approval-card pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.inline-approval { margin: 16px 0; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
+.inline-approval h1 { font-size: 16px; margin: 0; }
+.inline-approval .approval-content { max-height: 45vh; }
 .approval-content { flex: 1; min-height: 0; overflow: auto; }
 .approval-content p, .approval-content h2, .approval-content dl { margin: 12px 0; overflow-wrap: anywhere; }
 .approval-content h2 { font-size: 16px; }
 .approval-content dd { margin-left: 0; padding: 5px 0 10px; }
-.approval footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.approval-card footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .diff-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .diff-columns h3 { font-size: 12px; margin-bottom: 6px; }
 @media (max-width: 880px) {

@@ -29,7 +29,7 @@ import { mobileCopy } from "../../../../locales/mobile";
 import { desktopCodeBrowserCopy } from "../../../../locales/desktopCodeBrowser";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import type { AccountPreferences, AccountTheme } from "../account-settings-contract";
-import { isCodePreviewImagePath, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
+import { isCodePreviewImagePath, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type Decision, type DesktopApi, type Snapshot,
   type CodeWorktreeChoice, type Model, type StartInput, type Task } from "../contract";
 import { canContinueLiveCliStatus, liveCliFile, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
@@ -383,8 +383,7 @@ function Desktop() {
   }
   const [modelId, setModelId] = useState("");
   const [notice, setNotice] = useState<ShellNotice | null>(null);
-  const [delegationForm, setDelegationForm] = useState<"ssh" | "amux" | null>(null);
-  const [attachAmuxCard, setAttachAmuxCard] = useState(false);
+  const [delegationForm, setDelegationForm] = useState<"ssh" | null>(null);
   const [handoffNotice, setHandoffNotice] = useState<HandoffNotice | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [dispatchingCode, setDispatchingCode] = useState(false);
@@ -941,8 +940,6 @@ ${text}` : text;
     nearBottom.current = true;
     await act(async () => {
       await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
-        ...(attachAmuxCard && tomverseRoute && !cliRoute && !hybridAdaptive &&
-          snapshot?.delegations?.some((grant) => grant.kind === "amux") && { attachAmuxCard: true }),
         // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
         handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: workspaceChoice,
@@ -954,7 +951,6 @@ ${text}` : text;
         permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
       if (previousNamespace.current === namespace && composer.current?.value === prompt) changeDraft("");
       clearPromptAttachments(attachmentScope);
-      setAttachAmuxCard(false);
       setCodePlugin(undefined);
       setWorkspaceSelection(undefined);
       setCodeReferences([]);
@@ -1189,6 +1185,8 @@ ${text}` : text;
               </div>
               {snapshot?.remoteEnabled && <RemoteProjectPicker language={language} disabled={Boolean(busy)} />}
             </section>}
+            {snapshot?.taskApproval && <ApprovalCard key={snapshot.taskApproval.id} request={snapshot.taskApproval}
+              language={language} onReview={(id) => window.desktop.reviewTaskApproval(id)} />}
           </div>
         </div>
         {terminalOpen && <CodeTerminal key={terminalTask ?? "new"} language={language} task={terminalTask}
@@ -1203,11 +1201,9 @@ ${text}` : text;
           {task && surface === "code" && <QueuePanel task={task} language={language} live={!!queueTarget} />}
           {(historyDraft || task?.liveCli) && !busy && !waitingForAnswer && !continueLiveCliId && <p className="notice">{copy.newHistoryRequest}</p>}
           {snapshot?.remote && <RemoteProjectStatus language={language} remote={snapshot.remote} />}
-          <CodeDelegationPanel key={accountDraft} language={language} ssh={snapshot?.remoteEnabled === true}
-            amux={snapshot?.capabilities?.amuxDelegation === true} remote={snapshot?.remote} grants={snapshot?.delegations ?? []}
+          <CodeDelegationPanel key={accountDraft} language={language} ssh={snapshot?.remoteEnabled === true && Boolean(snapshot.remote)}
+            remote={snapshot?.remote} grants={snapshot?.delegations ?? []}
             form={delegationForm} setForm={setDelegationForm} busy={Boolean(busy)}
-            attach={attachAmuxCard} setAttach={setAttachAmuxCard}
-            canAttach={!canFollowUp && tomverseRoute && !cliRoute && !hybridAdaptive}
             onSshGranted={keepDraftAfterSshGrant} />
           <div className="code-readiness">
             <span id="code-readiness" role="status">
@@ -1476,25 +1472,39 @@ ${text}` : text;
 
 function Approval() {
   const [request, setRequest] = useState<ApprovalRequest | null>(null);
-  const [answering, setAnswering] = useState(false);
   const language = request?.language ?? readLanguage();
   const copy = desktopControlsCopy[language];
-  const engineCopy = desktopCodeEngineCopy[language];
-  const extensionsCopy = desktopLocalExtensionsCopy[language];
   useEffect(() => {
     applyTheme(localStorage.getItem("tomverse.theme") === "light" ? "light" : "dark");
     void window.approvalHost.approval().then(setRequest, () => setRequest(null));
   }, []);
   useLayoutEffect(() => { document.documentElement.lang = language; }, [language]);
   if (!request) return <main className="approval"><h1>{copy.reviewAction}</h1><p>{copy.waitingForApproval}</p></main>;
-  const current = request;
+  return <main className="approval"><ApprovalCard request={request} language={language}
+    onDecision={(decision) => window.approvalHost.decide(decision)} /></main>;
+}
+
+function ApprovalCard({ request, language, onReview, onDecision }: {
+  request: ApprovalRequest;
+  language: Language;
+  onReview?: (id: string) => Promise<boolean>;
+  onDecision?: (decision: Decision) => Promise<boolean>;
+}) {
+  const [answering, setAnswering] = useState(false);
+  const copy = desktopControlsCopy[language];
+  const engineCopy = desktopCodeEngineCopy[language];
+  const extensionsCopy = desktopLocalExtensionsCopy[language];
+  const inlineCard = useRef<HTMLElement>(null);
+  const inline = Boolean(onReview);
+  useEffect(() => { if (inline) inlineCard.current?.scrollIntoView({ block: "nearest" }); }, [inline]);
   async function decide(action: "once" | "run" | "deny") {
     setAnswering(true);
     try {
-      if (!await window.approvalHost.decide({ id: current.id, action })) setAnswering(false);
+      if (!await onDecision?.({ id: request.id, action })) setAnswering(false);
     } catch { setAnswering(false); }
   }
-  return <main className="approval">
+  return <section ref={inlineCard} className={inline ? "approval-card inline-approval" : "approval-card"}
+    aria-label={copy.reviewAction} data-testid={inline ? "inline-approval" : undefined}>
     <header><ShieldCheck size={24} /><h1>{copy.reviewAction}</h1></header>
     <div className="approval-content">
       {request.task && <p className="approval-origin" data-testid="approval-origin">
@@ -1561,11 +1571,13 @@ function Approval() {
       </section>)}
     </div>
     <footer>
-      <button className="soft" autoFocus disabled={answering} onClick={() => void decide("deny")}>{copy.deny}</button>
-      {request.canRemember && <button className="soft" disabled={answering} onClick={() => void decide("run")}>{copy.allowRun}</button>}
-      <button className="primary" disabled={answering} onClick={() => void decide("once")}>{copy.allowOnce}</button>
+      {onReview ? <button className="primary" onClick={() => void onReview(request.id).catch(() => undefined)}>{copy.reviewAction}</button> : <>
+        <button className="soft" autoFocus disabled={answering} onClick={() => void decide("deny")}>{copy.deny}</button>
+        {request.canRemember && <button className="soft" disabled={answering} onClick={() => void decide("run")}>{copy.allowRun}</button>}
+        <button className="primary" disabled={answering} onClick={() => void decide("once")}>{copy.allowOnce}</button>
+      </>}
     </footer>
-  </main>;
+  </section>;
 }
 
 /** A task's own window: one task, read-only, with Stop. The main process decides which task; this page never names one. */

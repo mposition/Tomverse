@@ -98,7 +98,6 @@ export const codeHistoryAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("download"), id: sessionId }).strict(),
 ]);
 export const startInput = z.object({
-  attachAmuxCard: z.boolean().optional(),
   pluginConnectionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   workspace: codeWorktreeChoice.optional(),
   prompt: z.string().trim().max(MAX_CODE_PROMPT_CHARACTERS),
@@ -388,6 +387,8 @@ export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "resto
 export type CodeKeyState = ({ stage: "missing" | "checking" | "account" } | { stage: "connected"; prefix: string; storage: "device" | "session" }) & { detail?: DesktopDetail };
 
 export type Snapshot = {
+  /** The open Code run's pending decision. Kept in memory by the host. */
+  taskApproval?: ApprovalRequest;
   codeGitWorkspace?: CodeGitWorkspace;
   codeBrowserAvailable?: boolean;
   /** Terminals: available when a project is open, enabled when the person turned them on. They belong to the open task. */
@@ -479,7 +480,6 @@ export type Snapshot = {
     codeTaskTitle?: boolean;
     codeTaskShare?: boolean;
     codeTaskShareManagement?: boolean;
-    amuxDelegation?: boolean;
   } | null;
   codeKey: CodeKeyState;
   /** Tasks that run next to the open one: the activity list and the full view of the tasks the window observes. */
@@ -533,6 +533,7 @@ export type ApprovalRequest = {
 };
 
 export type DesktopApi = {
+  reviewTaskApproval(id: string): Promise<boolean>;
   armChatLocation: () => Promise<boolean>;
   /** After a failed position read: whether Windows has location off for this app. Nothing is passed in. */
   osLocationStatus: () => Promise<"off" | "on" | "unknown">;

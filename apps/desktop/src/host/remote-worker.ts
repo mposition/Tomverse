@@ -34,6 +34,11 @@ const fixtureRunner = (text: string | undefined) => {
 /** Whether remote projects are switched on, as the runtime reads it (the main process refuses first; this is a second lock). */
 export const remoteProjectsEnabled = (env: NodeJS.ProcessEnv = process.env) => readRemoteSettings(env.TOMVERSE_DESKTOP_REMOTE_SETTINGS).enabled;
 
+export const desktopSshRunner = (fixtureAllowed: boolean, env: NodeJS.ProcessEnv = process.env) => sshRunnerFor({
+  forwardedEnvironment: env.TOMVERSE_DESKTOP_SSH_ENV,
+  fixture: fixtureAllowed ? fixtureRunner(env.TOMVERSE_DESKTOP_SSH_FIXTURE) : undefined,
+});
+
 const delegationSignals = new Map<string, { controller: AbortController; expiresAt: number }>();
 function delegationController({ id, expiresAt }: Pick<SshDelegation, "id" | "expiresAt">) {
   for (const [key, entry] of delegationSignals) if (entry.expiresAt <= Date.now()) delegationSignals.delete(key);
@@ -60,10 +65,7 @@ export async function openRemoteWorkspace(project: ProjectRoot, options: {
   // shadow folder (which only names the machine and the folder) cannot ask for a login shell.
   const shell = shellOf(readRemoteSettings(env.TOMVERSE_DESKTOP_REMOTE_SETTINGS), parsed);
   const target = { ...parsed, ...(shell !== "sh" ? { shell } : {}) };
-  const runner = sshRunnerFor({
-    forwardedEnvironment: env.TOMVERSE_DESKTOP_SSH_ENV,
-    fixture: options.fixtureAllowed ? fixtureRunner(env.TOMVERSE_DESKTOP_SSH_FIXTURE) : undefined,
-  });
+  const runner = desktopSshRunner(options.fixtureAllowed, env);
   const grant = options.delegation && activeSshDelegation(options.delegation, parsed);
   if (options.delegation && !grant) throw new RemoteRunError("remoteUnavailable", "The SSH delegation expired or the target changed.");
   const lease = grant ? AbortSignal.any([

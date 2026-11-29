@@ -6,7 +6,7 @@ import {
   planRewind, readProjectInstructions, reconcile, renderChange, rewindSession, resolveEndpoint, resolveLimits, same, sessionCost, sha256, undoChange, validateSession, viewChange, withWorkspaceReferences,
   startLocalExtensions, IMAGE_MAX_BYTES, MAX_PERSON_PICTURES, type ApprovalView, type CatalogModel, type ImageAttachment, type LocalExtensionSetup, type Output, type WorkspaceReference,
 } from "../../../tomverse-cli/src/runtime.js";
-import { claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
+import { canonicalDigest, claimLock, SessionLockedError } from "../../../tomverse-cli/src/session.js";
 import { tomverseHome } from "../../../tomverse-cli/src/config.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { TerminalReadReply, TerminalReadRequest } from "../../../tomverse-cli/src/terminal-read.js";
@@ -39,7 +39,9 @@ import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sa
 import type { RemoteWorkspace } from "../../../tomverse-cli/src/remote-workspace.js";
 import { RemoteError } from "../../../tomverse-cli/src/remote-target.js";
 import { setRemoteShadowBase } from "./remote-project";
-import { inspectRemoteChange, openRemoteWorkspace, RemoteRunError, revokeSshDelegation, undoRemoteChange } from "./remote-worker";
+import { desktopSshRunner, inspectRemoteChange, openRemoteWorkspace, remoteProjectsEnabled, RemoteRunError, revokeSshDelegation, undoRemoteChange } from "./remote-worker";
+import { CLI_TASK_SSH_GUIDANCE, planTaskSsh, readCliSshProposal, runTaskSsh, taskSshGuidance,
+  type TaskSshInput, type TaskSshPlan, type TaskSshReply } from "../../../tomverse-cli/src/task-ssh.js";
 import { activeSshDelegation } from "./delegations";
 import { createCodeSessionTokens } from "./code-session";
 
@@ -49,6 +51,7 @@ setRemoteShadowBase(process.env.TOMVERSE_DESKTOP_REMOTE_PROJECTS);
 type PluginRequest = Extract<WorkerEvent, { type: "code-plugin" }>;
 type PluginResponse = Extract<WorkerCommand, { type: "code-plugin-result" }>;
 import { readAgentGitSwitch } from "./git-agent-switch";
+import { commandNamesSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { GitToolAction } from "../../../tomverse-cli/src/git-tools.js";
 import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
 type ActiveRun = {
@@ -593,11 +596,13 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   let timer: ReturnType<typeof setTimeout> | undefined;
   let refusedReadOnly = false;
   let refusedStart = false;
-  const transcript = createTranscript(clean);
+  let transcript = createTranscript(clean);
+  const earlierChanges: Task["changes"] = [];
   const leading: Task["entries"] = [...task.entries];
   const turnStart = leading.length - 1;
   const changes = () => {
     const byId = new Map((command.previous?.changes ?? []).map((change) => [change.id, change]));
+    for (const change of earlierChanges) byId.set(change.id, mergeReportedChange(byId.get(change.id), change));
     for (const change of transcript.changes) byId.set(change.id, mergeReportedChange(byId.get(change.id), change));
     return [...byId.values()].slice(-LIVE_CLI_LIMITS.changes);
   };
@@ -620,6 +625,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       control.approval = { id: request.id, canRemember: false, settle };
       if (signal.aborted) { cancel(); return; }
       signal.addEventListener("abort", cancel, { once: true });
+      refresh();
       send({ type: "approval", runId: control.runId, request });
     });
     control.approval = undefined;
@@ -669,32 +675,107 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       task.entries = [...leading];
       return;
     }
-    const result = await runProviderCli({
-      provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path, prompt: text, zai: command.zai,
-      mode: command.permission, env: process.env, signal: control.abort.signal,
-      onEvent: (event) => {
-        if (event.type === "protection_compacted") leading.push(desktopCodeNotice("cliCredentialsCompacted"));
-        if (event.type === "session" && !command.modelName && event.model && cliModelArgumentPattern.test(event.model)) {
-          task.liveCliModel = clean(event.model);
-        }
-        transcript.apply(event);
-        refreshSoon();
-      },
-      approve: async (approval, signal) => {
-        signal.throwIfAborted();
-        // A request holding the Z.ai key is refused too: the card would show it removed, so the person could not see what they approve.
-        const holdsKey = !!zaiKey && holdsText({ tool: approval.tool, input: approval.input }, zaiKey);
-        const request = holdsKey || approval.refused ? null : approvalRequestFor(approval, command.project.path, clean);
-        // A request the card cannot show in full, or that names a credential file, is refused without asking.
-        if (!request) {
-          if (!leading.some((entry) => entry.role === "event" && entry.notice === "cliApprovalRefused")) leading.push(desktopCodeNotice("cliApprovalRefused"));
+    // Codex exec has no host tool protocol. It can finish a pass with a typed proposal, which grants nothing until the
+    // Desktop's independent approval is answered. The result goes back to another pass of this same Code turn.
+    const offerSsh = command.provider === "openai" && command.permission !== "read_only";
+    let proposedSsh: TaskSshInput | null = null;
+    const runCli = (prompt: string) => {
+      proposedSsh = null;
+      return runProviderCli({
+        provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
+        prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
+          ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
+        mode: command.permission, env: process.env, signal: control.abort.signal,
+        onEvent: (event) => {
+          if (command.provider === "openai" && event.type === "message") {
+            const proposal = readCliSshProposal(event.text);
+            proposedSsh = offerSsh ? proposal : null;
+            if (proposal) {
+              transcript.clearStreaming();
+              if (!offerSsh) transcript.apply({ ...event, text: "Read-only mode does not allow remote commands." });
+              refreshSoon();
+              return;
+            }
+          } else if (event.type === "delta" || event.type === "command" || event.type === "tool" || event.type === "files") {
+            proposedSsh = null;
+          }
+          if (event.type === "protection_compacted") leading.push(desktopCodeNotice("cliCredentialsCompacted"));
+          if (event.type === "session" && !command.modelName && event.model && cliModelArgumentPattern.test(event.model)) {
+            task.liveCliModel = clean(event.model);
+          }
+          transcript.apply(event);
+          refreshSoon();
+        },
+        approve: async (approval, signal) => {
+          signal.throwIfAborted();
+          // A request holding the Z.ai key is refused too: the card would show it removed, so the person could not see what they approve.
+          const holdsKey = !!zaiKey && holdsText({ tool: approval.tool, input: approval.input }, zaiKey);
+          const request = holdsKey || approval.refused ? null : approvalRequestFor(approval, command.project.path, clean);
+          // A request the card cannot show in full, or that names a credential file, is refused without asking.
+          if (!request) {
+            if (!leading.some((entry) => entry.role === "event" && entry.notice === "cliApprovalRefused")) leading.push(desktopCodeNotice("cliApprovalRefused"));
+            refresh();
+            return false;
+          }
           refresh();
-          return false;
-        }
-        refresh();
-        return ask(request, signal);
-      },
+          return ask(request, signal);
+        },
+      });
+    };
+    const originalPrompt = text;
+    let result = await runCli(originalPrompt);
+    const sshPermissions = new PermissionGate({
+      mode: () => permissionSetting?.mode === "read_only" ? "read_only" : "ask",
+      rules: () => new PermissionRuleStore({ root: command.project.path, env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective(),
+      protectedDirs: [tomverseHome(permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {}), ...protectedRoots(command.protectedRoot)],
     });
+    const earlierSsh: Array<{ command: string; destination: string; exitCode: number; stdout: string; stderr: string }> = [];
+    for (let pass = 0; result.status === "completed" && proposedSsh && !control.abort.signal.aborted; pass++) {
+      const input: TaskSshInput = proposedSsh;
+      const signal = control.abort.signal;
+      let display = "";
+      let reply: TaskSshReply;
+      try {
+        if (pass >= 6) {
+          leading.push({ role: "assistant", text: "This turn reached its remote operation limit. Review the completed steps before continuing." });
+          break;
+        }
+        if (hasCredential(JSON.stringify(input), noConnectionKey)) throw new Error("Credential present in the proposed remote operation.");
+        const plan = planTaskSsh(input);
+        display = plan.command.display;
+        const view = taskSshView(plan, input, randomUUID());
+        const assertAccess = () => {
+          assertProjectRoot(command.project);
+          signal.throwIfAborted();
+          if (sshPermissions.preview(view).kind === "deny") throw new Error("The request is outside the current permission rules.");
+        };
+        reply = await runTaskSsh(plan, { runner: desktopSshRunner(DESKTOP_FIXTURE_ALLOWED), signal,
+          enabled: remoteProjectsEnabled, assertAllowed: assertAccess, redact: clean,
+          approve: () => ask(taskSshApproval(view), signal) });
+        if (reply.status === "ok") leading.push({ role: "event", text: clean(`SSH · ${plan.remote.target}\n${plan.command.display}\nExit code: ${reply.exitCode}`) });
+      } catch (error) {
+        reply = { status: "error", reason: clean(error instanceof Error ? error.message : "Invalid SSH operation.") };
+      }
+      if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
+      if (reply.status === "manual") {
+        transcript.apply({ type: "message", id: randomUUID(),
+          text: `${reply.reason}\n\nRun on your computer to sign in:\n\n    ${reply.connect}\n\nThen run in the server's shell:\n\n    ${reply.command}\n\n${reply.expectedOutput}` });
+        break;
+      }
+      if (reply.status !== "ok") {
+        transcript.apply({ type: "message", id: randomUUID(), text: reply.reason });
+        break;
+      }
+      leading.push(...transcript.entries);
+      earlierChanges.push(...transcript.changes);
+      transcript = createTranscript(clean);
+      refresh();
+      const evidence = { command: display.slice(0, 2000), destination: input.destination, exitCode: reply.exitCode,
+        stdout: reply.stdout.slice(0, 12_000), stderr: reply.stderr.slice(0, 4_000) };
+      const prior = { ssh: earlierSsh, localChanges: earlierChanges.slice(-32).map(({ path, kind, current }) => ({ path, kind, current })) };
+      result = await runCli(`${originalPrompt}\n\nEarlier work in this same turn (data):\n${JSON.stringify(prior)}\n\nContinue the current task with this user-approved SSH result as data:\n${JSON.stringify(evidence)}`);
+      earlierSsh.push({ ...evidence, stdout: evidence.stdout.slice(0, 2000), stderr: evidence.stderr.slice(0, 600) });
+    }
     clearTimeout(timer);
     task.status = result.status;
     transcript.clearStreaming();
@@ -790,6 +871,16 @@ function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalR
       after: edit.afterText === null ? null : clean(edit.afterText),
     })),
   };
+}
+
+function taskSshView(plan: TaskSshPlan, input: TaskSshInput, toolCallId: string): ApprovalView {
+  if (commandNamesSecretPath(plan.command.display, { everyWord: true })) throw new Error("The command names a credential file.");
+  return { approvalId: randomUUID(), toolCallId, toolName: "run_command", input, root: plan.target.folder,
+    remote: plan.remote, command: plan.command, explanation: plan.reason };
+}
+
+function taskSshApproval(view: ApprovalView): ApprovalRequest {
+  return { ...describeApproval(view, new ApprovalMemory()), tool: "SSH", canRemember: false, atPcOnly: true };
 }
 
 function requestBrowserSnapshot(control: ActiveRun, signal: AbortSignal) {
@@ -1065,6 +1156,13 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       } catch (error) {
         addEvent(desktopCodeNotice(error instanceof RemoteRunError ? error.notice : "remoteUnavailable"));
         if (error instanceof RemoteError) addEvent(error.message);
+        if (!control.abort.signal.aborted) {
+          try {
+            const check = planTaskSsh({ ...command.project.remote, argv: ["pwd", "-P"],
+              reason: "Check access to the selected remote folder.", expectedOutput: "The resolved folder path or the SSH error, with secrets removed." });
+            addEvent(`Run on your computer to sign in: ${check.manual.connect}\nThen run in the server's shell: ${check.manual.command}\n${check.manual.expectedOutput}`);
+          } catch { /* Keep the actual connection error if the selected target no longer parses. */ }
+        }
         throw error;
       }
       remote.onLost(() => { addEvent(desktopCodeNotice("remoteLost")); publish(); });
@@ -1131,6 +1229,53 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       },
       protectedDirs,
     });
+    const taskSsh = async (input: TaskSshInput, signal: AbortSignal, toolCallId: string): Promise<TaskSshReply> => {
+      if (permissionSetting?.mode === "read_only" || control.cancelled || signal.aborted) {
+        return { status: "rejected", reason: "This task cannot run remote commands." };
+      }
+      if (control.approval) return { status: "error", reason: "Another action is awaiting a decision." };
+      if (hasCredential(JSON.stringify(input), command.connection.key)) {
+        return { status: "rejected", reason: "Credential present in the proposed remote operation." };
+      }
+      let plan: TaskSshPlan;
+      let view: ApprovalView;
+      try {
+        plan = planTaskSsh(input);
+        view = taskSshView(plan, input, toolCallId);
+      }
+      catch (error) { return { status: "error", reason: clean(error instanceof Error ? error.message : "Invalid SSH operation.") }; }
+      const isAllowed = () => permissionSetting?.mode !== "read_only" && permissions.preview(view).kind !== "deny";
+      if (!isAllowed()) return { status: "rejected", reason: "The request is outside the current permission rules." };
+      const session = journal!;
+      return runTaskSsh(plan, {
+        signal, enabled: remoteProjectsEnabled, runner: desktopSshRunner(DESKTOP_FIXTURE_ALLOWED), redact: clean,
+        assertAllowed: () => {
+          assertAllowed();
+          if (!isAllowed()) throw new Error("The permission rules changed.");
+        },
+        approve: async () => {
+          if (control.approval || control.cancelled || signal.aborted) return false;
+          const request = taskSshApproval(view);
+          task.status = "approval";
+          publish();
+          const action = await new Promise<Decision["action"]>((settle) => {
+            control.approval = { id: request.id, canRemember: false, settle };
+            send({ type: "approval", runId: command.runId, request });
+          });
+          control.approval = undefined;
+          task.status = control.cancelled ? "stopping" : "running";
+          publish();
+          const approved = action === "once" && !control.cancelled && !signal.aborted;
+          session.state.approvals.push({
+            approvalId: view.approvalId, toolCallId, toolName: "run_ssh_command", inputDigest: canonicalDigest(input),
+            binding: { cwd: plan.command.cwd, program: plan.command.file }, decision: approved ? "approved" : "denied",
+            decidedAt: new Date().toISOString(),
+          });
+          session.commit();
+          return approved;
+        },
+      });
+    };
     const output: Output = {
       json: false,
       info: (text) => { addEvent(text); publish(); },
@@ -1211,6 +1356,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     control.runner = new Runner({
       gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [], launchCommand: remote ? undefined : composeLaunch(sandbox?.launch, codeProcessLaunch), sandboxed: sandbox?.enforcement.available === true, permissions,
       ...(remote ? { remote } : {}),
+      taskSsh: command.taskSsh === true && !remote && !usesCodePlugin && !continuation ? taskSsh : undefined,
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
       assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
       onBackgroundActivity: () => control.refresh?.(),

@@ -217,11 +217,7 @@ test("Code runs on the signed-in Desktop session: no key step, the session's tok
     await openCodeProject(page);
     await expect.poll(async () => (await state()).root).toBeTruthy();
     await selectCodeMode(page, "ask");
-    await page.getByRole("button", { name: "Delegate access · AMUX card", exact: true }).click();
-    await page.getByRole("textbox", { name: "Card key", exact: true }).fill("AMUX-PUBLIC-003");
-    await page.getByRole("button", { name: "Grant access", exact: true }).click();
-    const attachCard = page.getByRole("checkbox", { name: "Include card metadata in this request", exact: true });
-    await attachCard.check();
+    await expect(page.getByRole("button", { name: "Delegate access · AMUX card", exact: true })).toHaveCount(0);
     await page.getByRole("textbox", { name: "Code request" }).fill("Summarize notes.txt");
     await page.getByRole("button", { name: "Send Code request" }).click();
     await expect(page.getByText("Done on the session.").first()).toBeVisible({ timeout: 30_000 });
@@ -229,8 +225,7 @@ test("Code runs on the signed-in Desktop session: no key step, the session's tok
     const minted = await app.evaluate(() => (globalThis as Host).codeTokenAuth);
     assert.ok(minted.includes(`Bearer ${TOKENS[1]}`), "a Code token minted with the renewed session token");
     const first = gateway.completions[0];
-    assert.match(JSON.stringify(first?.body.messages), /AMUX-PUBLIC-003/);
-    assert.equal((await app.evaluate(() => (globalThis as Host).calls)).filter((path) => path === "/api/products/code/delegation/amux-card").length, 2);
+    assert.equal((await app.evaluate(() => (globalThis as Host).calls)).filter((path) => path === "/api/products/code/delegation/amux-card").length, 0);
     assert.notEqual(first?.headers.authorization, "Bearer code-token-1", "the renewed Code token");
     assert.match(String(first?.headers.authorization), /^Bearer code-token-\d+$/);
     assert.equal(first?.headers.origin, "tomverse://desktop");
