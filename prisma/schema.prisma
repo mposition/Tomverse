@@ -827,12 +827,7 @@ model MessageArtifact {
   @@index([userId, createdAt])
 }
 
-/// A public, read-only page made from one previewed HTML page, SVG or React
-/// component (docs/policy/generated-artifacts.md section 19). The page is a
-/// snapshot taken when the link was made. It goes away when its owner stops
-/// sharing (the row is deleted), and with the account, conversation, answer or
-/// generated file it was made from (every relation cascades). An expired row
-/// is never served (the public read filters on `expiresAt`).
+/// An immutable snapshot published from a local Desktop Code task.
 model CodeTaskShare {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -847,6 +842,12 @@ model CodeTaskShare {
   @@index([expiresAt])
 }
 
+/// A public, read-only page made from one previewed HTML page, SVG or React
+/// component (docs/policy/generated-artifacts.md section 19). The page is a
+/// snapshot taken when the link was made. It goes away when its owner stops
+/// sharing (the row is deleted), and with the account, conversation, answer or
+/// generated file it was made from (every relation cascades). An expired row
+/// is never served (the public read filters on `expiresAt`).
 model ArtifactShare {
   id String @id @default(cuid())
 
