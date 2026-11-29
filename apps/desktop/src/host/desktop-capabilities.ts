@@ -48,6 +48,7 @@ const capabilities = z.object({
   desktopRemotePreview: z.boolean().optional(),
   // A Code task run by the person's own Codex or Claude Code (no Tomverse API, no credits). An older server names none, and Code then keeps its API route.
   desktopProviderCliExec: z.boolean().optional(),
+  desktopCodeRouteOnly: z.boolean().optional(),
   voiceConversation: z.object({ enabled: z.boolean(), maxSeconds: z.number().int().positive(), continuous: z.boolean().optional() }).optional().catch(undefined),
 });
 
@@ -88,6 +89,7 @@ export async function readDesktopCapabilities(accessToken: string, signal: Abort
     socialLink: data.desktopSocialLink ?? [],
     remotePreview: data.desktopRemotePreview === true,
     providerCliExec: data.desktopProviderCliExec === true,
+    codeRouteOnly: data.desktopCodeRouteOnly === true,
     // The conversation is offered only where Desktop's own switch and the server's voice switch are both on.
     voiceConversation: data.desktopVoiceConversation === true && data.voiceConversation?.enabled
       ? { continuous: data.voiceConversation.continuous === true, maxSeconds: data.voiceConversation.maxSeconds } : null };

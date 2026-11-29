@@ -74,12 +74,13 @@ export async function handleCodeRouteOnly(request: Request, deps: RouteOnlyDeps 
         });
 
         const raw = await readLimitedText(request, ROUTE_ONLY_MAX_BODY_BYTES);
-        const { request: completion, localClis } = parseRouteOnlyRequest(raw);
+        const { request: completion, localClis, nameableOnly } = parseRouteOnlyRequest(raw);
         if (completion.messages.at(-1)?.role !== "user") {
             return externalApiErrorResponse(400, "The route-only choice is made for a new task: the last message must be the person's.", "invalid_request", { requestId });
         }
 
-        const runnable = await (deps.runnable ?? externalApiRunnableModels)(account.plan.tier, { surface: "coding", smartAdaptive: true });
+        const pool = await (deps.runnable ?? externalApiRunnableModels)(account.plan.tier, { surface: "coding", smartAdaptive: true });
+        const runnable = nameableOnly ? pool.filter((entry) => entry.nameable !== false) : pool;
         const routerAllowed = deps.routerAllowed ?? smartAdaptiveRouterAllowed;
         const routed = await routeSmartAdaptive({
             request: completion,

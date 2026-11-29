@@ -95,7 +95,8 @@ export const providerConfigFolders = [".qwen", ".vibe", ".grok", ".kimi-code", "
 export const ZAI_ANTHROPIC_BASE_URL = "https://api.z.ai/api/anthropic";
 
 /** The Tomverse catalogue provider whose models each CLI runs on the person's own subscription. */
-export const liveCliCatalogProvider = { openai: "openai", anthropic: "anthropic", zai: "zhipu" } as const satisfies Record<LiveCliProvider, string>;
+export const liveCliCatalogProvider = { openai: "openai", anthropic: "anthropic", zai: "zhipu",
+  qwen: "qwen", xai: "xai", moonshot: "moonshot", mistral: "mistral", minimax: "minimax", google: "google" } as const satisfies Record<LiveCliProvider, string>;
 
 /**
  * The composer's model id for a provider CLI: with a Tomverse catalogue model id the CLI runs that model (its provider's own
@@ -104,14 +105,18 @@ export const liveCliCatalogProvider = { openai: "openai", anthropic: "anthropic"
 export const liveCliModelId = (provider: LiveCliProvider, catalogueModelId?: string) =>
   catalogueModelId ? `provider-cli:${provider}:${catalogueModelId}` : `provider-cli:${provider}`;
 /** A catalogue model id the composer may name: the coding catalogue's own id shape. */
-const catalogueModelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/;
-/** A provider model id the host may pass to a CLI as `--model`: never an option, a path or more than one argument. */
-export const cliModelArgumentPattern = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,159}$/;
-export function liveCliChoiceForModel(id: string): { provider: LiveCliProvider; catalogueModelId?: string } | null {
+const catalogueModelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/;
+/** One model argument. Claude Code advertises a literal [1m] suffix for its extended-context model IDs. */
+export const cliModelArgumentPattern = /^(?=.{1,160}$)[A-Za-z0-9][A-Za-z0-9._:/@-]*(?:\[1m\])?$/;
+export const liveCliLocalModelId = (provider: CliProvider, modelId: string) => `${liveCliModelId(provider)}:local:${modelId}`;
+export function liveCliChoiceForModel(id: string): { provider: LiveCliProvider; catalogueModelId?: string; localModelId?: string } | null {
   for (const provider of liveCliProviders) {
     const base = liveCliModelId(provider);
     if (id === base) return { provider };
     const rest = id.startsWith(base + ":") ? id.slice(base.length + 1) : "";
+    if (provider !== "zai" && rest.startsWith("local:") && cliModelArgumentPattern.test(rest.slice(6))) {
+      return { provider, localModelId: rest.slice(6) };
+    }
     if (catalogueModelIdPattern.test(rest)) return { provider, catalogueModelId: rest };
   }
   return null;

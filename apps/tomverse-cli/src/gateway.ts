@@ -303,6 +303,17 @@ export class Gateway {
         }
     }
 
+    async routeCodeTask(prompt: string, localClis: readonly string[], signal: AbortSignal): Promise<unknown> {
+        if (this.carriesKey(prompt)) throw new GatewayError("protocol", "The Code request contains a Tomverse credential.");
+        const response = await this.send(this.url("/route"), {
+            method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+            body: JSON.stringify({ messages: [{ role: "user", content: prompt }], localClis, nameableOnly: true }),
+            timeoutMs: 20_000, signal,
+        });
+        if (!response.ok) throw await readError(response);
+        return response.json();
+    }
+
     async models(): Promise<CatalogModel[]> {
         const body = await this.getJson<{ data?: CatalogEntry[] }>("/models");
         if (!Array.isArray(body.data)) throw new GatewayError("protocol", "The model list has an unexpected shape.");

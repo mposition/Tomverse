@@ -50,7 +50,7 @@ import { desktopBillingInput, isTomverseUrl, type BillingState } from "../billin
 import { desktopBillingCopy } from "../../../../locales/desktopBilling";
 import { solveEmailLoginChallenge } from "./login-challenge";
 import { desktopIdentityProvider, desktopLoginEmail, type DesktopEmailResult, type DesktopLoginEmail } from "../login-contract";
-import { link, open, readFile, realpath, unlink } from "node:fs/promises";
+import { link, mkdtemp, open, readFile, realpath, rm, unlink } from "node:fs/promises";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { carryAttachmentCopies, copyOutsideFile, discardAttachmentCopy, savePastedImage } from "./code-attachments";
@@ -61,7 +61,11 @@ import { readOsLocationStatus, WINDOWS_LOCATION_SETTINGS_URI, type OsLocationSta
 import { Journal, deleteSession, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { permissionCommand, type PermissionModeId } from "../permission-contract";
-import { cliModelArgumentPattern, liveCliCatalogProvider, liveCliChoiceForModel, liveCliExecution, liveCliFile, liveCliProviderForModel, liveCliProviders, liveCliRunnable, type LiveCliProvider } from "../provider-cli-exec-contract";
+import { cliModelArgumentPattern, isLiveAcpProvider, liveCliCatalogProvider, liveCliChoiceForModel, liveCliExecution, liveCliFile, liveCliLocalModelId,
+  liveCliModelId, liveCliProviderForModel, liveCliProviders, liveCliRunnable, type LiveCliProvider } from "../provider-cli-exec-contract";
+import { SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
+import { Gateway } from "../../../tomverse-cli/src/gateway.js";
+import { resolveEndpoint } from "../../../tomverse-cli/src/config.js";
 import { subagentStopInput } from "../orchestrate-contract";
 import { DesktopPermissions } from "./permission-host";
 import { codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
@@ -77,6 +81,7 @@ import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopProviderCliScanCopy } from "../../../../locales/desktopProviderCliScan";
 import { cliPathStillMatches, inspectCliPath, releaseArchiveName, supportsCliPath, applyCliReleaseFixture, watchVerifiedCliPath } from "./provider-cli-path";
 import { createProviderCliHost } from "./provider-cli-host";
+import { readProviderCliModels } from "./provider-cli-exec";
 import { loginShellKind } from "./provider-cli-login";
 import { probeIsolatedClaudeAccount } from "./claude-account";
 import { probeIsolatedAcpAccount, probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
@@ -719,11 +724,44 @@ function writeCliPaths(paths: CliPaths) {
   broadcast();
 }
 
+const cliModelRefresh = new Map<CliProvider, AbortController>();
+
+function clearCliModels(provider: CliProvider) {
+  cliModelRefresh.get(provider)?.abort();
+  cliModelRefresh.delete(provider);
+  delete state.providerCliModels?.[provider];
+}
+
+async function refreshCliModels(provider: CliProvider, saved: SavedCliPath) {
+  if (!state.capabilities?.providerCliExec || !liveCliRunnable(provider, saved) || state.providerCliModels?.[provider] ||
+      cliModelRefresh.has(provider) || signingOut || closing) return;
+  const controller = new AbortController();
+  cliModelRefresh.set(provider, controller);
+  const signal = AbortSignal.any([controller.signal, chatSession.signal, AbortSignal.timeout(20_000)]);
+  let folder: string | undefined;
+  try {
+    const resolved = await providerCli.resolveSaved(provider, saved);
+    if (!resolved || signal.aborted || state.cliPaths[provider] !== saved) return;
+    folder = await mkdtemp(join(tmpdir(), "tomverse-cli-models-"));
+    const models = await readProviderCliModels({ provider, file: resolved.file,
+      argsPrefix: providerCliExecFixture?.argsPrefix ?? resolved.args, cwd: folder, env: process.env, signal });
+    if (!models || signal.aborted || state.cliPaths[provider] !== saved || !state.capabilities?.providerCliExec) return;
+    state.providerCliModels ??= {};
+    state.providerCliModels[provider] = models.filter(({ id }) => cliModelArgumentPattern.test(id));
+    broadcast();
+  } catch { /* A CLI without a readable catalogue keeps its own default entry. */ }
+  finally {
+    if (cliModelRefresh.get(provider) === controller) cliModelRefresh.delete(provider);
+    if (folder) await rm(folder, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 function invalidateCliPath(provider: CliProvider, saved: SavedCliPath) {
   if (state.cliPaths[provider] !== saved) return;
   cliPathWatches.get(provider)?.();
   cliPathWatches.delete(provider);
   delete state.codeFallbackCliModels[provider];
+  clearCliModels(provider);
   state.cliPaths = { ...state.cliPaths, [provider]: { path: saved.path, status: "checkRequired" } };
   if (cliInspection?.provider === provider) cliInspection.controller.abort();
   broadcast();
@@ -775,11 +813,14 @@ async function saveCliPath({ provider, path }: z.infer<typeof cliPathInput>) {
     if (result.status === "pathVerified" || result.status === "versionUnverified" || result.status === "userTrusted") {
       saved = result.status === "pathVerified" ? { path, ...result } : { path, status: result.status };
       delete state.codeFallbackCliModels[provider];
+      clearCliModels(provider);
       writeCliPaths({ ...state.cliPaths, [provider]: saved });
       if (watching) {
         cliPathWatches.set(provider, watching);
         watching = undefined;
       }
+      void refreshCliModels(provider, saved);
+      if (liveCliRunnable(provider, saved) && state.capabilities?.providerCliExec) retryCodeCatalog(true);
     } else {
       const previous = state.cliPaths[provider];
       if (previous?.path === path) invalidateCliPath(provider, previous);
@@ -813,7 +854,9 @@ async function revalidateLiveCliPaths() {
   if (!state.capabilities?.providerCliExec) return;
   for (const provider of new Set(liveCliProviders.map((route) => liveCliFile[route]))) {
     const saved = state.cliPaths[provider];
-    if (closing || configuringCli || saved?.status !== "checkRequired") continue;
+    if (closing || !saved) continue;
+    if (saved.status !== "checkRequired") { void refreshCliModels(provider, saved); continue; }
+    if (configuringCli) continue;
     try { await saveCliPath({ provider, path: saved.path }); }
     catch { /* The CLI settings were busy; the next capability read tries again. */ }
   }
@@ -822,6 +865,7 @@ async function revalidateLiveCliPaths() {
 function removeCliPath(provider: CliProvider) {
   if (configuringCli || closing) throw new Error("The CLI settings are busy.");
   if (!state.cliPaths[provider]) return;
+  clearCliModels(provider);
   const paths = { ...state.cliPaths };
   delete paths[provider];
   delete state.codeFallbackCliModels[provider];
@@ -1218,8 +1262,11 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   const provider = choice?.provider;
   const file = provider ? liveCliFile[provider] : undefined;
   // A Tomverse model the person chose runs by its provider's own id, read from the catalogue this window was given; the window never names that id.
-  const chosen = choice?.catalogueModelId ? state.models.find(({ id, provider: owner }) => id === choice.catalogueModelId && owner === liveCliCatalogProvider[choice.provider]) : undefined;
-  if (choice?.catalogueModelId && !(chosen?.providerModelId && cliModelArgumentPattern.test(chosen.providerModelId))) {
+  const chosen = choice?.localModelId && choice.provider !== "zai"
+    ? state.providerCliModels?.[choice.provider]?.find(({ id }) => id === choice.localModelId)?.id
+    : choice?.catalogueModelId && !isLiveAcpProvider(choice.provider) ? state.models.find(({ id, provider: owner }) =>
+      id === choice.catalogueModelId && owner === liveCliCatalogProvider[choice.provider])?.providerModelId : undefined;
+  if ((choice?.catalogueModelId || choice?.localModelId) && !(chosen && cliModelArgumentPattern.test(chosen))) {
     throw new Error("The selected model is unavailable on this CLI.");
   }
   const saved = file ? state.cliPaths[file] : undefined;
@@ -1263,7 +1310,7 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   referenceDraft++;
   try {
     send({ type: "start-provider-cli", runId, project, provider, file: resolved.file, prompt: draft.prompt, permission,
-      ...(chosen?.providerModelId ? { model: chosen.providerModelId } : {}),
+      ...(chosen ? { model: chosen } : {}),
       protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),
       ...(providerCliExecFixture ? { argsPrefix: providerCliExecFixture.argsPrefix } : resolved.args ? { argsPrefix: resolved.args } : {}), ...(zai ? { zai } : {}) });
   } catch {
@@ -1307,6 +1354,7 @@ function startCliFixtureTask(task: Task, command: Extract<WorkerCommand, { type:
 function requestQuit() {
   if (closing) return;
   closing = true;
+  for (const refresh of cliModelRefresh.values()) refresh.abort();
   stop();
   parallel.lanes.stopAll();
   quitTimer = setTimeout(async () => {
@@ -1899,30 +1947,30 @@ function bootWorker() {
   requestCodeCatalog();
 }
 
-function requestCodeCatalog() {
+function requestCodeCatalog(keepVisible = false) {
   const connection = codeConnection();
-  state.models = [];
   catalogRequest = worker && connection ? randomUUID() : null;
+  if (!keepVisible || !catalogRequest) state.models = [];
   state.codeCatalog = catalogRequest ? "loading" : connection ? "failed" : "unavailable";
   if (catalogRequest && connection) send({ type: "catalog", requestId: catalogRequest, connection });
 }
 
-function retryCodeCatalog() {
-  if (!codeConnection() || state.busy || state.codeCatalog === "loading" || state.models.length ||
+function retryCodeCatalog(refresh = false) {
+  if (!codeConnection() || state.busy || state.codeCatalog === "loading" || (!refresh && state.models.length) ||
       signingOut || invalidatingSession || linkAttempt || suspended || closing || state.update.stage === "installing") return;
   if (browserSession && codeTokenDue()) {
     const linked = linkedCode;
     state.codeCatalog = "loading";
     void refreshCodeToken(browserSession).then(() => {
       if (linkedCode !== linked) return;
-      if (worker) requestCodeCatalog();
+      if (worker) requestCodeCatalog(refresh);
       else bootWorker();
       broadcast();
     });
     broadcast();
     return;
   }
-  if (worker) requestCodeCatalog();
+  if (worker) requestCodeCatalog(refresh);
   else bootWorker();
   broadcast();
 }
@@ -2801,6 +2849,7 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
 function clearAccountWorkspace() {
 
   chatTurn?.abort();
+  for (const provider of cliProviders) clearCliModels(provider);
   attachmentTransfer?.controller.abort();
   attachmentReceipts.clear();
   codeReferences.clear();
@@ -4565,7 +4614,7 @@ function registerIpc() {
   main("desktop:open-cli-auth-guide", (value) => webViewHost.openGuide(cliAuthGuides[cliProvider.parse(value)]));
   main("desktop:web-view", (value) => webViewHost.run(value));
   main("desktop:code-projects", (value) => codeProjectHost.run(value));
-  main("desktop:retry-code-catalog", retryCodeCatalog);
+  main("desktop:retry-code-catalog", () => retryCodeCatalog());
   main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));
   main("desktop:remove-handoff", (value) => removeWorkspaceHandoff(z.uuid().parse(value)));
   main("desktop:choose-code-references", (value) => chooseCodeReferences(codeReferenceKind.parse(value)));
@@ -4651,11 +4700,65 @@ function registerIpc() {
       if (handoffId) removeWorkspaceHandoff(handoffId);
       return;
     }
+    const hybrid = preference === "provider_cli" && draft.model === SMART_ADAPTIVE_MODEL_ID;
+    if (hybrid) {
+      if (!state.capabilities?.codeRouteOnly || !state.capabilities.providerCliExec || !connection || !scope ||
+          !state.models.some(({ id }) => id === draft.model) || executionMode || sourceProject.remote || workspace?.kind === "worktree") {
+        throw new Error("Smart Adaptive is unavailable for this Code connection.");
+      }
+      assertProjectRoot(sourceProject);
+      if (parallel.lanes.folderBusy(sourceProject.path)) throw new Error("Another task is using this folder.");
+      const prompt = withHandoffExcerpt("code", draft.prompt, handoffId);
+      if (browserSession && (prompt.includes(browserSession.accessToken) ||
+          (browserSession.refreshToken && prompt.includes(browserSession.refreshToken)))) {
+        throw new Error("The Code request contains a Tomverse credential.");
+      }
+      if (zaiKey && prompt.includes(zaiKey)) throw new Error("The Code request contains your Z.ai key.");
+      const providers = picturesOf(prompt).pictures?.length ? [] : (state.providerCliExec ?? []).filter((provider) =>
+        Boolean(provider !== "zai" && state.providerCliModels?.[provider]?.length) ||
+        (!isLiveAcpProvider(provider) && state.models.some((model) => model.provider === liveCliCatalogProvider[provider] && model.providerModelId)));
+      const session = chatSession.signal;
+      const paths = state.cliPaths;
+      let result;
+      choosing = true;
+      try {
+        const usesSession = "session" in connection && connection.session === true;
+        if (browserSession && usesSession && codeTokenDue()) await refreshCodeToken(browserSession);
+        if (session.aborted || codeConnection() !== connection || signingOut || closing) throw new Error("The Code connection changed.");
+        const credential = usesSession ? { identity: connection.key, bearer: () =>
+          codeToken?.accountId === browserSession?.accountId ? codeToken?.token ?? null : null, headers: { origin: DESKTOP_APP_ORIGIN } } : connection.key;
+        const gateway = new Gateway(resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: connection === fixture }, {}),
+          credential, undefined, `TomverseDesktop/${app.getVersion()}`);
+        result = z.object({ model: z.string().min(1).max(160), provider: z.string().min(1).max(80),
+          providerModel: z.string().max(160).optional(), execution: z.enum(["cli", "api"]) })
+          .parse(await gateway.routeCodeTask(prompt, providers.map((provider) => liveCliCatalogProvider[provider]), session));
+      } finally { choosing = false; }
+      if (session.aborted || projectRoot !== sourceProject || codeConnection() !== connection || !worker || state.busy || pendingMutation ||
+          state.cliPaths !== paths || signingOut || suspended || closing || installingUpdate() || state.codeExecutionPreference !== preference ||
+          !state.capabilities?.codeRouteOnly || !state.capabilities.providerCliExec) {
+        throw new Error("The Code connection changed.");
+      }
+      const selected = state.models.find(({ id, provider }) => id === result.model && provider === result.provider);
+      if (!selected || selected.id === SMART_ADAPTIVE_MODEL_ID) throw new Error("The routed Code model is unavailable. Refresh the catalogue and try again.");
+      const provider = result.execution === "cli" ? providers.find((item) => liveCliCatalogProvider[item] === result.provider) : undefined;
+      const providerModel = result.providerModel === selected.providerModelId ? result.providerModel : undefined;
+      const model = provider && providerModel && cliModelArgumentPattern.test(providerModel)
+        ? !isLiveAcpProvider(provider) ? liveCliModelId(provider, selected.id)
+          : state.providerCliModels?.[provider]?.some(({ id }) => id === providerModel) ? liveCliLocalModelId(provider, providerModel) : undefined
+        : undefined;
+      if (model) {
+        await startProviderCliTask(sourceProject, { ...draft, model, prompt }, "provider_cli", references);
+        if (handoffId) removeWorkspaceHandoff(handoffId);
+        return;
+      }
+      draft.model = selected.id;
+    }
     const model = state.models.find((candidate) => candidate.id === draft.model);
     if (!connection || !scope || !model) {
       throw new Error("Choose an available project and Code connection first.");
     }
-    const route = codeRouteFor(preference, model);
+    const runPreference = hybrid ? "tomverse_api" : preference;
+    const route = codeRouteFor(runPreference, model);
     if (route.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
     if (executionMode && executionMode !== route.executionMode) throw new Error("The Code execution route changed. Check the selected route and try again.");
     const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
@@ -4665,7 +4768,7 @@ function registerIpc() {
     if (workspace?.kind === "worktree" && draft.mode !== "agent") throw new Error("Select Agent to start a worktree.");
     assertProjectRoot(sourceProject);
     let worktree: ManagedWorktree | undefined;
-    if (draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree")) {
+    if (!hybrid && draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree")) {
       if (hasCredential(input.prompt, connection.key)) throw new Error("The Code request contains a Tomverse credential.");
       const git = codeGitProject;
       const reservation = codeWorktreeDraft;
@@ -4738,7 +4841,7 @@ function registerIpc() {
       (input.mode !== "agent" || codexRunFixture.allowFileEdits) && input.saveHistory !== false &&
       approval?.settings.automaticFrom === "tomverse_api"
       ? { mode: input.mode, project, approval } : undefined;
-    send({ type: "start", runId: id, project, ...(worktree ? { sourceProject } : {}), scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference,
+    send({ type: "start", runId: id, project, ...(worktree ? { sourceProject } : {}), scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference: runPreference,
       ...picturesOf(input.prompt), ...codeRunTools() });
     if (handoffId) removeWorkspaceHandoff(handoffId);
     codeReferences.clear();

@@ -42,6 +42,7 @@ export const ROUTE_ONLY_LOCAL_CLI_PROVIDERS = [
     "moonshot",
     "mistral",
     "minimax",
+    "google",
 ] as const satisfies readonly AiProvider[];
 
 export type RouteOnlyLocalCli = (typeof ROUTE_ONLY_LOCAL_CLI_PROVIDERS)[number];
@@ -49,6 +50,7 @@ export type RouteOnlyLocalCli = (typeof ROUTE_ONLY_LOCAL_CLI_PROVIDERS)[number];
 const envelopeSchema = z
     .object({
         messages: z.array(z.unknown()).min(1),
+        nameableOnly: z.literal(true).optional(),
         localClis: z
             .array(z.enum(ROUTE_ONLY_LOCAL_CLI_PROVIDERS))
             .max(ROUTE_ONLY_LOCAL_CLI_PROVIDERS.length)
@@ -60,6 +62,7 @@ export type RouteOnlyRequest = {
     /** The messages as a Smart Adaptive request, which is what the router reads. */
     request: ChatCompletionRequest;
     localClis: readonly RouteOnlyLocalCli[];
+    nameableOnly: boolean;
 };
 
 /**
@@ -94,7 +97,7 @@ export const parseRouteOnlyRequest = (raw: string): RouteOnlyRequest => {
         throw new ProtocolError(400, "invalid_request", "Invalid request: localClis: each provider may be listed once.", "localClis");
     }
     const request = parseChatCompletionRequest({ model: SMART_ADAPTIVE_MODEL_ID, messages: parsed.data.messages });
-    return { request, localClis };
+    return { request, localClis, nameableOnly: parsed.data.nameableOnly === true };
 };
 
 /** CLI first: a provider whose CLI is connected on the PC runs there, anything else on the Tomverse API. */

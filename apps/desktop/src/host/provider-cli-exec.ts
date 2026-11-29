@@ -6,6 +6,8 @@ import { StringDecoder } from "node:string_decoder";
 import { killTree, killTreeSync } from "../../../tomverse-cli/src/commands.js";
 import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { PermissionModeId } from "../permission-contract";
+import type { CliProtocolModel } from "../code-execution";
+import { readLiveCliCatalogue } from "./cli-protocol";
 import type { ApprovalRequest } from "../contract";
 import { CLI_READ_ONLY_REFUSAL, CREDENTIAL_START_SHOWN, cliMayReadCredentials, cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, isLiveAcpProvider, LIVE_CLI_LIMITS, liveCliNames, ZAI_ANTHROPIC_BASE_URL, type CliPermissionPlan, type LiveCliProvider } from "../provider-cli-exec-contract";
 import { codeProcessLaunch } from "./code-process-launch";
@@ -351,6 +353,7 @@ export type ExecRun = {
   argsPrefix?: readonly string[];
   /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
   model?: string;
+  onCatalog?: (models: CliProtocolModel[]) => void;
   cwd: string;
   prompt: string;
   mode: PermissionModeId;
@@ -372,6 +375,42 @@ export type ExecResult = {
   skipped: number;
   stderr: string;
 };
+
+/** Opens only the catalogue handshake, using the trusted executable and its own sign-in from an empty folder. */
+export async function readProviderCliModels(input: Omit<ExecRun, "model" | "onCatalog" | "onEvent" | "mode" | "prompt">) {
+  if (isLiveAcpProvider(input.provider)) {
+    let models: CliProtocolModel[] = [];
+    const result = await runProviderCli({ ...input, prompt: "", mode: "ask",
+      onCatalog: (entries) => { models = entries; }, onEvent: () => {} });
+    return result.status === "completed" ? models : undefined;
+  }
+  if (input.provider === "zai" || input.signal.aborted) return undefined;
+  const args = input.provider === "openai"
+    ? ["app-server", "--listen", "stdio://", "--disable", "remote_control", "--disable", "plugins",
+      "-c", "check_for_update_on_startup=false"]
+    : ["--print", "--restricted", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--permission-mode", "plan", "--tools", "", "--disable-slash-commands", "--strict-mcp-config",
+      "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence"];
+  const launch = codeProcessLaunch(input.file, [...(input.argsPrefix ?? []), ...args]);
+  const child = spawn(launch.file, launch.args, {
+    cwd: input.cwd, env: cliExecEnvironment(input.env, input.provider, input.platform),
+    windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"],
+  });
+  let killing: Promise<unknown> | undefined;
+  const kill = () => { killing ??= killTree(child).catch(() => child.kill("SIGKILL")); return killing; };
+  const stop = () => { void kill(); };
+  const pid = child.pid;
+  const onExit = () => { if (pid) killTreeSync(pid); };
+  process.once("exit", onExit);
+  input.signal.addEventListener("abort", stop, { once: true });
+  if (input.signal.aborted) stop();
+  try { return await readLiveCliCatalogue(child, input.provider, input.signal); }
+  finally {
+    input.signal.removeEventListener("abort", stop);
+    process.removeListener("exit", onExit);
+    await kill();
+  }
+}
 
 const closeDeadline = 3_000;
 const stderrKeep = 4_000;
@@ -411,7 +450,8 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   let skipped = 0;
   let stderrTail = "";
   // A CLI that edits without asking and has no mode that stops it cannot honour Read only: the task is not started.
-  if (cliReadOnlyRefused(run.provider, run.mode)) return result("failed", null, { error: CLI_READ_ONLY_REFUSAL });
+  if (run.onCatalog && !isLiveAcpProvider(run.provider)) return result("failed", null);
+  if (!run.onCatalog && cliReadOnlyRefused(run.provider, run.mode)) return result("failed", null, { error: CLI_READ_ONLY_REFUSAL });
   // Codex changes files without asking in the write modes, so the credential files it may read are made read-only first.
   let readOnlyPaths: string[] = [];
   try { if (run.provider === "openai" && plan.grants !== "read_only") readOnlyPaths = await credentialPathsIn(run.cwd); } catch {
@@ -462,7 +502,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     run.onEvent(event);
   };
   const client = isLiveAcpProvider(run.provider) ? createAcpClient({ provider: run.provider, cwd: run.cwd, prompt: run.prompt, mode: run.mode, plan, send, emit, approve: run.approve, signal: run.signal,
-    handshakeMs: run.limits?.handshake, confirmMs: run.limits?.confirm }) : undefined;
+    model: run.model, onCatalog: run.onCatalog, handshakeMs: run.limits?.handshake, confirmMs: run.limits?.confirm }) : undefined;
 
   const answer = (requestId: string, request: Json) => {
     const input = isRecord(request.input) ? request.input : {};
