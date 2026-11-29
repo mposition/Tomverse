@@ -162,7 +162,10 @@ function CodeReferenceItem({ reference, copy, source, id, children }: {
   const Icon = reference.kind === "folder" ? Folder : File;
   const path = filePath === "." ? copy.rootFolder : filePath;
   return <li className={preview ? "has-preview" : undefined}>
-    {preview ? <img className="code-reference-thumb" src={preview} alt="" draggable={false} onError={() => setPreview(undefined)} />
+    {preview ? <img className="code-reference-thumb" src={preview} alt="" draggable={false} onError={() => {
+      URL.revokeObjectURL(preview);
+      setPreview(undefined);
+    }} />
       : <Icon size={14} aria-hidden="true" />}
     <span title={filePath}>{path}</span>
     {children}
