@@ -125,6 +125,9 @@ export function liveCliProviderForModel(id: string): LiveCliProvider | null {
   return liveCliChoiceForModel(id)?.provider ?? null;
 }
 
+export const canContinueLiveCliStatus = (status: string) =>
+  status === "completed" || status === "failed" || status === "stopped" || status === "unknown";
+
 /** How much each permission mode lets a task do, lowest first. The CLI is never started above the mode the person chose. */
 export const permissionRank: Record<PermissionModeId, number> = { read_only: 0, ask: 1, auto_review: 2, allow_all: 3 };
 

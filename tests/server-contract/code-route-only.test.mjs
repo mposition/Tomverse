@@ -219,9 +219,13 @@ test("the router's pick is the choice, for a Desktop session and for a key alike
   reset();
   process.env.EXTERNAL_API_SMART_ADAPTIVE_ROUTER_ENABLED = "true";
   routerPick = "claude-sonnet-x";
+  const runnable = runnableEntries.map((entry) => entry.model.id === routerPick ? {
+    ...entry,
+    codingNotes: { strengths: ["Tracing cross-module test failures"], weaknesses: ["Slow on short changes"], sources: [], draftedAt: "2026-11-28" },
+  } : entry);
   for (const caller of [desktopCaller, keyCaller]) {
     resetSmartAdaptiveMemory();
-    const response = await handleCodeRouteOnly(post(body({ localClis: ["anthropic"] })), makeDeps({ caller, routerAllowed: async () => true }));
+    const response = await handleCodeRouteOnly(post(body({ localClis: ["anthropic"] })), makeDeps({ caller, runnable, routerAllowed: async () => true }));
     assert.equal(response.status, 200);
     const answer = await response.json();
     assert.equal(answer.model, "claude-sonnet-x");
@@ -233,6 +237,8 @@ test("the router's pick is the choice, for a Desktop session and for a key alike
   // The router reads the task and the candidates, and keeps no conversation row.
   assert.equal(routerCalls[0].conversationId, null);
   assert.equal(routerCalls[0].taskKind, "external_api");
+  assert.ok(routerCalls[0].eligibleModelIds.includes("claude-sonnet-x"));
+  assert.match(routerCalls[0].models.find(({ id }) => id === "claude-sonnet-x").bestFor, /Tracing cross-module test failures.*Slow on short changes/);
   assert.deepEqual(prismaTouched, []);
 });
 
