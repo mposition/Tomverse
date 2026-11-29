@@ -1125,7 +1125,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     const protectedDirs = [tomverseHome(permissionEnv), ...protectedRoots(command.protectedRoot)];
     const permissions = new PermissionGate({
       mode: () => remote && permissionSetting?.mode !== "read_only" ? "ask" : permissionSetting?.mode ?? "ask",
-      rules: () => remote ? [] : rulesFor().effective(),
+      rules: () => {
+        const rules = rulesFor().effective();
+        return remote ? rules.filter(({ effect }) => effect !== "allow") : rules;
+      },
       protectedDirs,
     });
     const output: Output = {

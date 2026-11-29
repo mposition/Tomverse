@@ -5127,7 +5127,8 @@ function registerIpc() {
         const card = await withChatAccount((api) => api.amuxCard(grant.card));
         if (session.aborted || account !== delegationOwner() || !remoteDelegations.list(account).includes(grant) ||
             projectRoot !== sourceProject || codeConnection() !== connection || !worker || state.busy || closing ||
-            signingOut || suspended || !state.capabilities?.amuxDelegation || card.sourceKey !== grant.card) {
+            signingOut || suspended || pendingMutation || confirmingMutation || installingUpdate() || linkAttempt ||
+            state.codeExecutionPreference !== preference || !state.capabilities?.amuxDelegation || card.sourceKey !== grant.card) {
           throw new Error("The AMUX delegation or Code connection changed.");
         }
         promptWithContext += "\n\n" + AMUX_DELEGATION_CONTEXT + "\n" + JSON.stringify(card);

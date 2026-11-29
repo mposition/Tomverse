@@ -9,6 +9,7 @@ test("the Desktop AMUX adapter admits only the exact card of a recent owner sess
   let owner = true;
   let status = "active";
   let createdAt = new Date();
+  let sourceVersion = "a".repeat(40);
   const reads: string[] = [];
   const moduleUrl = (name: string) => new URL(`../../lib/${name}.ts`, import.meta.url).href;
   mock.module(moduleUrl("adminAuth"), { namedExports: { isAdminOwnerAccount: () => owner, adminSessionMaxAgeMs: () => 8 * 60 * 60 * 1000 } });
@@ -24,7 +25,7 @@ test("the Desktop AMUX adapter admits only the exact card of a recent owner sess
   mock.module(moduleUrl("amux/cardRead"), { namedExports: { readAmuxCardBySourceKey: async (sourceKey: string) => {
     reads.push(sourceKey);
     return { kind: "found", card: { sourceKey, status: "todo", priority: "high", archived: false,
-      importSource: { sourceVersion: "a".repeat(40), sourceDigest: "withheld" }, remainingGoal: { availability: "not_stored" },
+      importSource: { sourceVersion, sourceDigest: "withheld" }, remainingGoal: { availability: "not_stored" },
       dependencies: [{ sourceKey: "AMUX-OTHER", id: "private-id" }] } };
   } } });
   const { POST } = await import("../../app/api/products/code/delegation/amux-card/route");
@@ -57,4 +58,6 @@ test("the Desktop AMUX adapter admits only the exact card of a recent owner sess
   assert.deepEqual(await response.json(), { sourceKey: "AMUX-PUBLIC-003", status: "todo", priority: "high",
     archived: false, sourceVersion: "a".repeat(40), dependencies: ["AMUX-OTHER"] });
   assert.deepEqual(reads, ["AMUX-PUBLIC-003"]);
+  sourceVersion = "unknown";
+  assert.equal((await call()).status, 404);
 });

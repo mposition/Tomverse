@@ -855,6 +855,8 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
         });
     }
     if (ctx.remote) {
+        delete tools.apply_patch;
+        delete tools.run_command;
         const remoteTools = remoteWriteTools(ctx, ctx.remote);
         if (ctx.remote.operations.write) tools.apply_patch = remoteTools.apply_patch;
         if (ctx.remote.operations.command) tools.run_command = remoteTools.run_command;

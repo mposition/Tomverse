@@ -29,9 +29,9 @@ export async function POST(request: Request) {
     const result = await readAmuxCardBySourceKey(card);
     if (result.kind !== "found" || result.card.sourceKey !== card) return notFound();
     const { sourceKey, status, priority, archived, importSource, dependencies } = result.card;
-    const readback = desktopAmuxCard.parse({ sourceKey, status, priority, archived, sourceVersion: importSource.sourceVersion,
+    const readback = desktopAmuxCard.safeParse({ sourceKey, status, priority, archived, sourceVersion: importSource.sourceVersion,
       dependencies: dependencies.flatMap(({ sourceKey }) => amuxCardKey.safeParse(sourceKey).success ? [sourceKey] : []) });
-    return Response.json(readback, { headers });
+    return readback.success ? Response.json(readback.data, { headers }) : notFound();
   } catch (error) {
     return apiSecurityResponse(error) ?? Response.json({ error: "Card read could not be confirmed." }, { status: 503, headers });
   }

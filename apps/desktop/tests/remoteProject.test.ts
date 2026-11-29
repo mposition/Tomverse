@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { Journal } from "../../tomverse-cli/src/session.js";
 import { RemoteWorkspace } from "../../tomverse-cli/src/remote-workspace.js";
+import { createTools, type ToolContext } from "../../tomverse-cli/src/tools.js";
 import { HAS_SH, makeFakeRemote } from "../../tomverse-cli/tests/remote-fixture.js";
 import type { RemoteProjectInput } from "../src/remote-contract";
 import { bindProjectRoot, assertProjectRoot, type ProjectRoot } from "../src/host/project-root";
@@ -231,6 +232,10 @@ test("the runtime reaches a remote project only while the switch is on, and says
     operations: { write: false, command: false }, expiresAt: Date.now() + 30_000 };
   const scoped = await openRemoteWorkspace({ ...projectFor(fake), remote: { ...fake.target, folder: remote.root } },
     { env: fixtureEnv, fixtureAllowed: true, delegation: grant });
+  const scopedTools = createTools({ remote: scoped } as ToolContext, false);
+  assert.ok(scopedTools.read_file);
+  assert.equal(scopedTools.apply_patch, undefined, "a read-only delegation never falls back to a local edit");
+  assert.equal(scopedTools.run_command, undefined, "a read-only delegation never falls back to a local command");
   await assert.rejects(scoped.planPatch([]), /outside the delegated scope/);
   await assert.rejects(scoped.exec({} as never, new AbortController().signal), /outside the delegated scope/);
   revokeSshDelegation(grant);
