@@ -6,7 +6,7 @@ import {
   CODE_PROJECT_LIMIT, CODE_PROJECT_NAME_MAX, codeProjectLocation, codeProjectPermission,
   type CodeProject, type CodeProjectFailure, type CodeProjectLocation, type CodeProjectPermission,
 } from "../code-project-contract";
-import { bindProjectRoot } from "./project-root";
+import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
 
 /**
  * The register of Code projects, one file per signed-in account in the app's own data folder. The renderer never names a
@@ -18,7 +18,7 @@ export type CodeProjectFile = {
   version: 1;
   /** The folders this account opened before the register existed were moved in once. */
   migratedHistory: boolean;
-  projects: CodeProject[];
+  projects: (CodeProject & { allowAllIdentity?: string })[];
 };
 
 export const emptyCodeProjectFile = (): CodeProjectFile => ({ version: 1, migratedHistory: false, projects: [] });
@@ -32,7 +32,7 @@ const timestamp = (value: unknown) => typeof value === "number" && Number.isFini
 export function readCodeProjects(file: string): CodeProjectFile {
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as { migratedHistory?: unknown; projects?: unknown };
-    const projects: CodeProject[] = [];
+    const projects: CodeProjectFile["projects"] = [];
     if (Array.isArray(parsed.projects)) {
       for (const item of parsed.projects.slice(0, CODE_PROJECT_LIMIT)) {
         const raw = item as Record<string, unknown>;
@@ -42,9 +42,13 @@ export function readCodeProjects(file: string): CodeProjectFile {
         if (!id || !name || !isAbsolute(folder) || folder.length > 1_000 || projects.some((known) => known.id === id || same(known.folder, folder))) continue;
         const location = codeProjectLocation.safeParse(raw.defaultLocation);
         const permission = codeProjectPermission.safeParse(raw.permissionMode);
+        const allowAllIdentity = permission.data === "allow_all" && typeof raw.allowAllIdentity === "string" &&
+          /^\d+:\d+:[1-9]\d*$/.test(raw.allowAllIdentity) ? raw.allowAllIdentity : undefined;
         projects.push({
           id, name, folder, favorite: raw.favorite === true, createdAt: timestamp(raw.createdAt) ?? 0, lastUsedAt: timestamp(raw.lastUsedAt),
-          defaultLocation: location.success ? location.data : "local", permissionMode: permission.success ? permission.data : null,
+          defaultLocation: location.success ? location.data : "local",
+          permissionMode: permission.data === "allow_all" && !allowAllIdentity ? null : permission.data ?? null,
+          ...(allowAllIdentity ? { allowAllIdentity } : {}),
           worktree: typeof raw.worktree === "boolean" ? raw.worktree : null,
         });
       }
@@ -60,6 +64,15 @@ export function writeCodeProjects(file: string, data: CodeProjectFile) {
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, JSON.stringify({ ...data, projects: data.projects.slice(0, CODE_PROJECT_LIMIT) }), { mode: 0o600 });
   renameSync(temporary, file);
+}
+
+export function codeProjectPermissionIdentity(project: ProjectRoot) {
+  try {
+    assertProjectRoot(project);
+    const { dev, ino, birthtimeNs } = statSync(project.path, { bigint: true });
+    const identity = `${dev}:${ino}`;
+    return identity === project.identity && birthtimeNs > 0n ? `${identity}:${birthtimeNs}` : null;
+  } catch { return null; }
 }
 
 /** The folder as the app will bind it, or why it cannot be a project. Only a local, existing, absolute folder passes. */

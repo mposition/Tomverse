@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ApprovalRequest, Task } from "../src/contract";
-import { STOP_GRACE_MS, TaskLanes, type LaneProcess, type LaneResult, type LaneSpec } from "../src/host/task-lanes";
+import { STOP_GRACE_MS, TaskLanes, type LaneDeps, type LaneProcess, type LaneResult, type LaneSpec } from "../src/host/task-lanes";
 import type { WorkerCommand, WorkerEvent } from "../src/host/messages";
 
 class FakeProcess implements LaneProcess {
@@ -27,7 +27,7 @@ const task = (status: Task["status"], root = "/work"): Task => ({
 });
 const approval = (id = uuid(), over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({ id, root: "/work", tool: "run_command", canRemember: false, ...over });
 
-function setup(options: { limit?: number; external?: Array<{ folder: string }> } = {}) {
+function setup(options: { limit?: number; external?: Array<{ folder: string }>; permissionMessage?: LaneDeps["permissionMessage"] } = {}) {
   const processes: FakeProcess[] = [];
   const settled: LaneResult[] = [];
   let now = 1_000_000;
@@ -37,7 +37,7 @@ function setup(options: { limit?: number; external?: Array<{ folder: string }> }
   const lanes = new TaskLanes({
     spawn: () => { const child = new FakeProcess(); processes.push(child); return child; },
     now: () => now, limit: () => limit, external: () => external,
-    permissionMessage: () => ({ type: "permissions", mode: "ask", home: "/home" }),
+    permissionMessage: options.permissionMessage ?? (() => ({ type: "permissions", mode: "ask", home: "/home" })),
     changed: () => { changed++; },
     settled: (result) => { settled.push(result); },
   });
@@ -60,6 +60,22 @@ function setup(options: { limit?: number; external?: Array<{ folder: string }> }
     processOf: (key: string) => processes.find((child) => child.sent.some((message) => message.type === "start" && message.runId === key))!,
   };
 }
+
+test("parallel tasks report their own project when resolving permissions at launch and after a change", () => {
+  let allowedFolder = "/a";
+  const world = setup({ permissionMessage: ({ project }) => ({
+    type: "permissions", mode: project.path === allowedFolder ? "allow_all" : "ask", home: "/home",
+  }) });
+  const a = world.submit("/a");
+  const b = world.submit("/b");
+  const mode = (key: string) => world.processOf(key).sent.findLast((message) => message.type === "permissions")?.mode;
+  assert.equal(mode(a.key), "allow_all");
+  assert.equal(mode(b.key), "ask");
+  allowedFolder = "/b";
+  world.lanes.permissionChanged();
+  assert.equal(mode(a.key), "ask");
+  assert.equal(mode(b.key), "allow_all");
+});
 
 test("tasks above the limit wait in a queue and start as slots free up", () => {
   const world = setup({ limit: 2 });

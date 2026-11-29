@@ -132,6 +132,7 @@ if (trustedWindow) {
     start: (input: Parameters<DesktopApi["start"]>[0]) => ipcRenderer.invoke("desktop:start", input),
     stop: () => ipcRenderer.invoke("desktop:stop"),
     openHistory: (id: string) => ipcRenderer.invoke("desktop:history", id),
+    codeHistoryAction: (input: Parameters<DesktopApi["codeHistoryAction"]>[0]) => ipcRenderer.invoke("desktop:code-history-action", input),
     deleteHistory: (id: string) => ipcRenderer.invoke("desktop:delete-history", id),
     moreHistory: () => ipcRenderer.invoke("desktop:more-history"),
     readChange: (id: string) => ipcRenderer.invoke("desktop:read-change", id),
