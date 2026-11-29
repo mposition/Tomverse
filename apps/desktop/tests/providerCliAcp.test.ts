@@ -7,9 +7,11 @@ import { fileURLToPath } from "node:url";
 import { permissionModes } from "../src/permission-contract";
 import { acpArguments, acpSafety, acpSecretPath, classifyAcpPermission, commandNamesCredential, insideProject, namesCredential, realPathOf, trackToolCall, type TrackedCall } from "../src/host/provider-cli-acp";
 import { approvalRequestFor } from "../src/host/provider-cli-transcript";
-import { cliExecEnvironment, runProviderCli, type CliApproval, type ExecEvent, type ExecRun } from "../src/host/provider-cli-exec";
+import { cliExecEnvironment, credentialStartCard, runProviderCli, type CliApproval, type ExecEvent, type ExecRun } from "../src/host/provider-cli-exec";
+import { remoteAnswerable } from "../src/host/remote-control";
+import { desktopCodeEngineCopy } from "../../../locales/desktopCodeEngine";
 import { desktopNativeCopy } from "../../../locales/desktopNative";
-import { acpOwnRules, CLI_READ_ONLY_REFUSAL, cliReadOnlyRefused, cliRunsOwnRules, cliPermissionPlan, liveAcpProviders, liveCliFile, liveCliNames, liveCliProviderForModel, liveCliProviders, liveCliRunnable, providerConfigFolders,
+import { acpOwnRules, CLI_READ_ONLY_REFUSAL, CREDENTIAL_START_SHOWN, cliMayReadCredentials, cliReadOnlyRefused, cliRunsOwnRules, cliPermissionPlan, liveAcpProviders, liveCliFile, liveCliNames, liveCliProviderForModel, liveCliProviders, liveCliRunnable, providerConfigFolders,
   type LiveAcpProvider } from "../src/provider-cli-exec-contract";
 
 const fakeAgent = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-acp-agent.mjs");
@@ -883,6 +885,66 @@ test("The note about a CLI's own rules is for the CLIs seen to read, edit or run
   const body = runner.slice(start, runner.indexOf("async function approveNativePatch"));
   assert.equal(body.match(/cliOwnRules/g)?.length, 1);
   assert.match(body, /if \(cliRunsOwnRules\(command\.provider\)\) leading\.push\(desktopCodeNotice\("cliOwnRules"\)\);/);
+});
+
+test("A CLI that can read credential files without asking starts in a project holding them only after the person approves a card listing them", async () => {
+  // Qwen Code and Antigravity read project files without asking; Mistral Vibe runs commands it judges safe. The others ask first.
+  for (const provider of ["qwen", "google", "mistral"] as const) assert.equal(cliMayReadCredentials(provider), true, provider);
+  for (const provider of ["minimax", "moonshot", "xai", "openai", "anthropic", "zai"] as const) assert.equal(cliMayReadCredentials(provider), false, provider);
+  await withProject(async (directory) => {
+    // No credential files: no card, the task starts as before.
+    assert.equal(await credentialStartCard("qwen", directory), null);
+    await writeFile(join(directory, ".env"), "TOKEN=1\n");
+    await mkdir(join(directory, "docs", "keys"), { recursive: true });
+    await writeFile(join(directory, "docs", "keys", "id_rsa"), "x");
+    const card = await credentialStartCard("google", directory);
+    assert.ok(card);
+    assert.equal(card.tool, liveCliNames.google);
+    assert.equal(card.canRemember, false);
+    assert.equal(card.atPcOnly, true);
+    assert.deepEqual(card.credentialStart, { cli: liveCliNames.google, paths: [".env", "docs/keys/id_rsa"], more: 0 });
+    // It is never answered from another device.
+    assert.equal(remoteAnswerable(card), false);
+    // The file contents are never on the card.
+    assert.ok(!JSON.stringify(card).includes("TOKEN=1"));
+    // A CLI that asks first, or Codex and Claude Code, starts without one.
+    for (const provider of ["minimax", "moonshot", "xai", "openai", "anthropic"] as const) assert.equal(await credentialStartCard(provider, directory), null, provider);
+    // The text passes through the run's cleaning, as every card does.
+    const cleaned = await credentialStartCard("qwen", directory, (text) => text.replaceAll("id_rsa", "[x]"));
+    assert.deepEqual(cleaned?.credentialStart?.paths, [".env", "docs/keys/[x]"]);
+    // Many files: the first ones are named and the rest counted.
+    for (let index = 0; index < CREDENTIAL_START_SHOWN + 5; index += 1) await writeFile(join(directory, `k${String(index).padStart(3, "0")}.pem`), "x");
+    const many = await credentialStartCard("mistral", directory);
+    assert.equal(many?.credentialStart?.paths.length, CREDENTIAL_START_SHOWN);
+    assert.equal(many?.credentialStart?.more, 7);
+  });
+  // A project folder that cannot be searched counts as holding them.
+  const missing = await credentialStartCard("qwen", join(tmpdir(), `tomverse-missing-${Date.now()}`));
+  assert.deepEqual(missing?.credentialStart?.paths, ["**"]);
+  // The card's text and the refusal note are in every language.
+  for (const language of Object.keys(desktopNativeCopy) as Array<keyof typeof desktopNativeCopy>) {
+    const engine = desktopCodeEngineCopy[language];
+    assert.ok(engine.approvalCredentialStartNote.includes("{cli}"), language);
+    assert.ok(engine.approvalCredentialStartMore.includes("{count}"), language);
+    assert.ok(desktopNativeCopy[language].cliCredentialsDeclined.length > 20, language);
+    if (language !== "en") {
+      assert.notEqual(engine.approvalCredentialStartNote, desktopCodeEngineCopy.en.approvalCredentialStartNote, language);
+      assert.notEqual(desktopNativeCopy[language].cliCredentialsDeclined, desktopNativeCopy.en.cliCredentialsDeclined, language);
+    }
+  }
+  // The runner asks before the CLI is started, in every mode, and a declined card ends the task with its own note and no
+  // second "could not start" line; the CLI's own approvals use the same answer path.
+  const runner = await readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "host", "runner-process.ts"), "utf8");
+  const body = runner.slice(runner.indexOf("async function executeProviderCli"), runner.indexOf("async function approveNativePatch"));
+  const gate = body.indexOf("const credentialCard = await credentialStartCard(command.provider, command.project.path, clean);");
+  assert.ok(gate > 0);
+  assert.ok(gate < body.indexOf("await runProviderCli("), "asked before the CLI starts");
+  assert.match(body, /if \(credentialCard && !await ask\(credentialCard, control\.abort\.signal\)\) \{\s*refusedStart = true;\s*leading\.push\(desktopCodeNotice\("cliCredentialsDeclined"\)\);\s*task\.status = "failed";\s*task\.entries = \[\.\.\.leading\];\s*return;/);
+  assert.match(body, /!refusedReadOnly && !refusedStart &&/);
+  assert.match(body, /return ask\(request, signal\);/);
+  assert.match(body, /return action === "once" && !signal\.aborted;/);
+  assert.equal(body.match(/credentialStartCard\(/g)?.length, 1);
+  assert.ok(!/permission[^\n]*credentialStartCard|credentialStartCard[^\n]*permission/.test(body), "not tied to the mode");
 });
 
 test("A Read only task on Antigravity is refused before it starts, with the reason in every language; the other CLIs are not", async () => {

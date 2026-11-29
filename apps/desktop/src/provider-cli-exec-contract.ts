@@ -70,6 +70,17 @@ export const cliReadOnlyRefused = (provider: LiveCliProvider, mode: PermissionMo
 /** What the refused task says (the locale `cliNoReadOnly` has this text in English). */
 export const CLI_READ_ONLY_REFUSAL = "Antigravity cannot run a Read only task: it edits and reads without asking. Use Ask, or another CLI.";
 
+/**
+ * Whether this CLI can read a project's credential files without asking: it reads files, or runs commands it judges safe, under
+ * its own rules. Owner decision 2026-11-29 ("confirm each task"): in a project that holds credential files, a task on such a
+ * CLI starts only after the person approves it on a card that lists them, in every mode, Allow all too; without one it starts
+ * as before. The independent review of 2026-11-28 found the earlier note alone ("tell, then use") is not a person's approval.
+ */
+export const cliMayReadCredentials = (provider: LiveCliProvider) =>
+  isLiveAcpProvider(provider) && (acpOwnRules[provider].readsWithoutAsking || acpOwnRules[provider].safeCommandsWithoutAsking);
+/** At most this many credential paths are named on the start card; the rest are counted. */
+export const CREDENTIAL_START_SHOWN = 50;
+
 /** Whether a task on this route runs something under the CLI's own rules that Desktop cannot ask about. */
 export const cliRunsOwnRules = (provider: LiveCliProvider) => isLiveAcpProvider(provider) && Object.values(acpOwnRules[provider]).some(Boolean);
 
