@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ChatConversation } from "../src/chat-contract";
+import type { ChatConversation, ReviewTurnInput } from "../src/chat-contract";
 import { DesktopChatContextChanged, desktopChatApi } from "../src/host/chat-api";
 
 const origin = "http://127.0.0.1:44183";
@@ -148,4 +148,26 @@ test("a Review turn that one model answers alone prepares its own context where 
     "saved-question", "shared-answer", signal, () => {});
   assert.deepEqual(calls.slice(5).map(({ path }) => path), ["/api/chat"]);
   assert.equal(calls[5]?.body.contextBundle, "shared-bundle");
+});
+
+test("a plugin Review prices its tools in the shared admission, and one model alone still prepares its own context", async (t) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL, request: RequestInit) => {
+    calls.push({ path: url.pathname, body: JSON.parse(String(request.body)) });
+    if (url.pathname === "/api/chat/preflight") return Response.json({ ok: true, admissionToken: "plugin-admission", contextBundle: "plugin-bundle" });
+    if (url.pathname === "/api/chat/context") return Response.json({ ok: true, contextBundle: "own-bundle" });
+    return answer();
+  });
+  const signal = new AbortController().signal;
+  const api = desktopChatApi("fixture-bearer", signal, origin);
+  const review: ReviewTurnInput = { requestId: crypto.randomUUID(), prompt: "Compare the open issues", mode: "professional",
+    choices: [modelId, "claude-opus-5-5"], effort: "default", attachmentUploadIds: [], mcpConnectionId: "conn_1" };
+  await api.admitReview(current, review, [modelId, "claude-opus-5-5"], signal, []);
+  assert.equal(calls[0]?.path, "/api/chat/preflight");
+  assert.equal(calls[0]?.body.mcpConnectionId, "conn_1");
+  // One model alone: the plugin rides with the context this turn prepared, so a project Review is not refused for lacking it.
+  await api.stream(current, { ...input, review: true, reviewContext: true, mcpConnectionId: "conn_1" }, "saved-question", "plugin-answer", signal, () => {});
+  assert.deepEqual(calls.slice(1).map(({ path }) => path), ["/api/chat/context", "/api/chat"]);
+  assert.equal(calls[2]?.body.contextBundle, "own-bundle");
+  assert.equal(calls[2]?.body.mcpConnectionId, "conn_1");
 });
