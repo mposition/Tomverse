@@ -126,6 +126,7 @@ import { codeDelegationCopy } from "../../../../locales/codeDelegation";
 import { createDelegations } from "./delegations";
 import { parseRemoteTarget, targetLabel } from "../../../tomverse-cli/src/remote-target.js";
 import { createCodeProjectHost, runWslList } from "./code-project-host";
+import { codeProjectId, codeProjectInput } from "../code-project-contract";
 import { codeProjectFile, codeProjectPermissionIdentity, foldersFromHistory } from "./code-project-store";
 import { desktopCodeProjectsCopy } from "../../../../locales/desktopCodeProjects";
 import { createRemoteProjectHost } from "./remote-project-host";
@@ -527,11 +528,11 @@ function workspaceNamespace() {
   return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
 
-function currentHistoryScope() {
+function currentHistoryScope(project = projectRoot) {
   const connection = codeConnection();
-  if (!projectRoot || !connection) return null;
+  if (!project || !connection) return null;
   const owner = linkedCode?.connection === connection ? linkedCode.accountId : null;
-  return codeHistoryScope(app.getPath("userData"), owner, projectRoot, connection);
+  return codeHistoryScope(app.getPath("userData"), owner, project, connection);
 }
 
 function managedWorktreeHome(scope: HistoryScope) {
@@ -601,19 +602,17 @@ function liveCliWorktree(path: string, source = projectRoot) {
   catch { return null; }
 }
 
-function codeHistoryDisplayFile() {
-  if (!projectRoot) return null;
-  const scope = [codeProjectOwner(), projectRoot.path, fixture?.endpoint, fixture?.key];
+function codeHistoryDisplayFile(project = projectRoot) {
+  if (!project) return null;
+  const scope = [codeProjectOwner(), project.path, fixture?.endpoint, fixture?.key];
   const digest = createHash("sha256").update(JSON.stringify(scope)).digest("hex");
   return join(app.getPath("userData"), "code-history-display", digest + ".json");
 }
 
-function refreshHistory(more = false) {
-  if (more && historyCursor === null) return;
-  const scope = currentHistoryScope();
+function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<string, string>(),
+    worktreeById = new Map<string, string>(), providerById = new Map<string, LiveCliProvider>()) {
+  const scope = currentHistoryScope(project);
   const key = codeConnection()?.key;
-  historyStorage.clear();
-  historyWorktreePaths.clear();
   const rows: Snapshot["history"] = [];
   if (scope) for (const storage of [scope.home, scope.legacyHome]) {
     for (const { id, root, firstTask, status, readable } of listSessions(storage, (saved) => {
@@ -622,9 +621,9 @@ function refreshHistory(more = false) {
       const worktree = readManagedWorktree(managedWorktreeHome(scope), saved.workspace.root);
       return !!worktree && matchesHistory(saved, managedScope(scope, worktree.project), storage);
     })) {
-      if (!sessionId.safeParse(id).success || historyStorage.has(id) || (!readable && storage !== scope.home)) continue;
-      historyStorage.set(id, storage);
-      if (readable && root !== scope.root) historyWorktreePaths.set(id, root);
+      if (!sessionId.safeParse(id).success || storageById.has(id) || (!readable && storage !== scope.home)) continue;
+      storageById.set(id, storage);
+      if (readable && root !== scope.root) worktreeById.set(id, root);
       const cli = DESKTOP_FIXTURE_ALLOWED && readable && status === "error" && storage === scope.home && codexRunFixture?.allowSavedHistory
         ? readNativeCheckpoint(apiCliDirectory(storage, id), id, scope.root, "openai") : null;
       rows.push(readable ? { id, title: cleanText(firstTask, key),
@@ -634,33 +633,40 @@ function refreshHistory(more = false) {
   }
   const nativeHome = DESKTOP_FIXTURE_ALLOWED ? currentNativeHistoryHome(scope) : null;
   if (nativeHome && scope) for (const { id, title, status } of listNativeHistory(nativeHome, scope.root, nativeFixtureExecution.provider)) {
-    if (historyStorage.has(id)) continue;
-    historyStorage.set(id, nativeHome);
+    if (storageById.has(id)) continue;
+    storageById.set(id, nativeHome);
     rows.push({ id, status, title: cleanText(title, key) });
   }
-  liveHistory.clear();
   const active = new Set([...liveCliRuns.values()].map(({ taskId }) => taskId));
-  if (state.capabilities?.providerCliExec && projectRoot) for (const provider of liveCliProviders) {
+  if (state.capabilities?.providerCliExec && project) for (const provider of liveCliProviders) {
     const home = liveHistoryHome(provider);
-    const source = projectRoot;
-    for (const { root, ...saved } of listNativeHistory(home, (path) => same(path, source.path) || !!liveCliWorktree(path, source), liveCliFile[provider])) {
-      if (historyStorage.has(saved.id) || active.has(saved.id)) continue;
-      historyStorage.set(saved.id, home);
-      liveHistory.set(saved.id, provider);
-      if (!same(source.path, root)) historyWorktreePaths.set(saved.id, root);
+    for (const { root, ...saved } of listNativeHistory(home, (path) => same(path, project.path) || !!liveCliWorktree(path, project), liveCliFile[provider])) {
+      if (storageById.has(saved.id) || active.has(saved.id)) continue;
+      storageById.set(saved.id, home);
+      providerById.set(saved.id, provider);
+      if (!same(project.path, root)) worktreeById.set(saved.id, root);
       rows.push({ ...saved, title: cleanText(saved.title, key) });
     }
   }
-  const display = readCodeHistoryDisplay(codeHistoryDisplayFile());
-  const sorted = rows.map((row) => {
+  const display = readCodeHistoryDisplay(codeHistoryDisplayFile(project));
+  return rows.map((row) => {
     const item = row.unreadable ? undefined : display[row.id];
     return item ? { ...row, title: item.title ?? row.title, pinnedAt: item.pinnedAt } : row;
   })
     .sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
+}
+
+function refreshHistory(more = false) {
+  if (more && historyCursor === null) return;
+  historyStorage.clear();
+  historyWorktreePaths.clear();
+  liveHistory.clear();
+  const sorted = collectCodeHistory(projectRoot, historyStorage, historyWorktreePaths, liveHistory);
   const page = nextTaskPage(sorted, more ? historyCursor : null);
   state.history = appendTaskPage(sorted.filter((row) => row.pinnedAt), more ? appendTaskPage(state.history, page.items) : page.items);
   historyCursor = page.cursor;
   state.moreHistory = page.cursor !== null;
+  state.codeHistoryRevision = (state.codeHistoryRevision ?? 0) + 1;
 }
 
 async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
@@ -853,6 +859,14 @@ function refreshParallel() {
   state.parallel = parallel.parallelView();
   state.activeCodeRun = openLiveCliRun ?? undefined;
   state.activeCodeRuns = state.parallel.rows.filter((row) => liveCliRunInProject(row.key));
+  const projectRuns: NonNullable<Snapshot["codeProjectRuns"]> = {};
+  for (const row of state.parallel.rows) {
+    const run = liveCliRuns.get(row.key);
+    if (!run || run.owner.aborted) continue;
+    const project = state.codeProjects?.items.find(({ folder }) => same(folder, run.source.path));
+    if (project) (projectRuns[project.id] ??= []).push(row);
+  }
+  state.codeProjectRuns = projectRuns;
   state.schedules = parallel.scheduleView();
 }
 
@@ -901,6 +915,7 @@ function finishIndependentReview(task: Task | null, input?: IndependentReviewCan
 }
 
 function broadcast() {
+  state.codeProjects = codeProjectHost.view();
   refreshParallel();
   if (state.task) state.task.independentReview = state.task.id && state.task.status === "completed"
     ? independentReviews.view(state.task.id, state.task.root) : undefined;
@@ -926,7 +941,6 @@ function broadcast() {
   if (codeApprovalView && state.taskApproval?.id !== codeApprovalView.id) closeCodeApprovalView();
   for (const id of codeApprovalPlacements.keys()) if (!parallel.lanes.hasApproval(id)) codeApprovalPlacements.delete(id);
   state.delegations = remoteDelegations.list(delegationOwner());
-  state.codeProjects = codeProjectHost.view();
   // A task that was deleted or left behind (another project or account, or a session-only task) takes its terminals with it.
   void terminalHost.retainTasks(new Set([...historyStorage.keys(), ...(state.task?.id ? [state.task.id] : [])]));
   state.dictationAvailable = dictationAllowed();
@@ -2197,6 +2211,8 @@ function setProjectPermissionMode(mode: PermissionModeId) {
   parallel.permissionChanged();
 }
 
+const canChangeCodeProject = () => (!state.busy || !!openLiveCliRun) && !pendingMutation && !choosing && !closing && !signingOut && !suspended;
+
 /** The register of Code projects (Desktop > Code > project picker): per account, on this computer only. */
 const codeProjectHost = createCodeProjectHost({
   file: () => {
@@ -2205,7 +2221,7 @@ const codeProjectHost = createCodeProjectHost({
   },
   now: () => Date.now(),
   newId: () => randomUUID(),
-  canChange: () => !state.busy && !pendingMutation && !choosing && !closing && !signingOut && !suspended,
+  canChange: canChangeCodeProject,
   pickFolder: async (kind) => {
     if (fixture) return kind === "parent" ? fixture.projectParent ?? fixture.root : fixture.projectFolders?.shift() ?? fixture.root;
     if (!mainWindow) return null;
@@ -2462,12 +2478,11 @@ function retryCodeCatalog(refresh = false) {
 
 /** Opens a folder of the register as the project. The folder dialogs are the register's (code-project-host.ts). */
 async function chooseRoot(target: string, restorePermission: () => void) {
-  if (state.busy || pendingMutation || choosing) return false;
+  if (!target || !canChangeCodeProject()) return false;
   choosing = true;
-  const owner = browserSession?.accountId;
+  const session = chatSession.signal;
   try {
     const chosen = target;
-    if (!chosen || state.busy || pendingMutation || browserSession?.accountId !== owner) return false;
     const project = bindProjectRoot(chosen);
     const root = project.path;
     const protectedRoot = await realpath(app.getPath("userData"));
@@ -2476,7 +2491,7 @@ async function chooseRoot(target: string, restorePermission: () => void) {
     const reverse = relative(protectedRoot, root);
     if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
     const git = await readGitProject(project);
-    if (browserSession?.accountId !== owner) return false;
+    if (session.aborted || closing || signingOut || suspended || pendingMutation || (state.busy && !openLiveCliRun)) return false;
     assertProjectRoot(project);
     const projectChanged = state.root !== root || projectRoot?.identity !== project.identity;
     if (projectChanged) {
@@ -2486,12 +2501,14 @@ async function chooseRoot(target: string, restorePermission: () => void) {
       referenceDraft++;
       workspaceHandoff = null;
     }
+    leaveLiveCliRun();
     projectRoot = project;
     codeGitProject = git;
     codeWorktreeDraft = undefined;
     state.root = root;
     state.project = basename(root);
     restorePermission();
+    parallel.permissionChanged();
     discardTransientTask(state.task);
     state.task = null;
     refreshHistory();
@@ -2695,6 +2712,29 @@ function selectedRecord() {
 function discardTransientTask(task: Task | null) {
   if (task?.savedLocally !== false || !task.id || !worker) return;
   try { send({ type: "discard-transient", sessionId: task.id }); } catch { /* The worker may have exited. */ }
+}
+
+function previewCodeProjectHistory(id: string) {
+  const entry = codeProjectHost.view().items.find((project) => project.id === id);
+  if (!entry || closing || signingOut) return null;
+  try {
+    const project = bindProjectRoot(entry.folder);
+    if (project.remote || !same(project.path, entry.folder)) return null;
+    const rows = collectCodeHistory(project);
+    return appendTaskPage(rows.filter(({ pinnedAt }) => pinnedAt), nextTaskPage(rows, null).items);
+  } catch { return null; }
+}
+
+function openLiveCodeRun(key: string) {
+  if ((state.busy && !openLiveCliRun) || pendingMutation || choosing || !liveCliRunInProject(key)) return false;
+  const task = parallel.lanes.task(key);
+  if (!task) return false;
+  discardTransientTask(state.task);
+  openLiveCliRun = key;
+  state.task = task;
+  state.busy = true;
+  broadcast();
+  return true;
 }
 
 function loadHistory(id: string) {
@@ -5191,7 +5231,23 @@ function registerIpc() {
   });
   main("desktop:open-cli-auth-guide", (value) => webViewHost.openGuide(cliAuthGuides[cliProvider.parse(value)]));
   main("desktop:web-view", (value) => webViewHost.run(value));
-  main("desktop:code-projects", (value) => codeProjectHost.run(value));
+  main("desktop:code-project-history", (value) => previewCodeProjectHistory(codeProjectId.parse(value)));
+  main("desktop:code-projects", async (value) => {
+    const input = codeProjectInput.parse(value);
+    const session = chatSession.signal;
+    const item = input.action === "select" ? input.item : undefined;
+    // A run may finish while the requested project opens. Keep a reference to its saved conversation.
+    const live = item?.kind === "run" ? liveCliRuns.get(item.id) : undefined;
+    const reply = await codeProjectHost.run(input);
+    if (input.action !== "select" || !item || !reply.result.ok) return reply;
+    if (session.aborted || closing || signingOut || codeProjectHost.view().selectedId !== input.id) return { ...reply, itemOpened: false };
+    if (item.kind === "run" && openLiveCodeRun(item.id)) return { ...reply, itemOpened: true };
+    const finishedTask = live?.owner === session && projectRoot?.identity === live.source.identity &&
+      same(projectRoot.path, live.source.path) ? live.taskId : null;
+    const id = item.kind === "history" ? item.id : finishedTask;
+    if (id) loadHistory(id);
+    return { ...reply, itemOpened: !!id && state.task?.id === id };
+  });
   main("desktop:retry-code-catalog", () => retryCodeCatalog());
   main("desktop:confirm-handoff", (value) => confirmWorkspaceHandoff(workspaceHandoffInput.parse(value)));
   main("desktop:remove-handoff", (value) => removeWorkspaceHandoff(z.uuid().parse(value)));
@@ -5206,17 +5262,7 @@ function registerIpc() {
   });
   main("desktop:paste-code-image", (value) => pasteCodeImage(codePastedImage.parse(value)));
   main("desktop:preview-code-reference", (value) => previewCodeReference(codeReferencePreview.parse(value)));
-  main("desktop:open-code-run", (value) => {
-    const key = z.uuid().parse(value);
-    if ((state.busy && !openLiveCliRun) || pendingMutation || choosing || !liveCliRunInProject(key)) return;
-    const task = parallel.lanes.task(key);
-    if (!task) return;
-    discardTransientTask(state.task);
-    openLiveCliRun = key;
-    state.task = task;
-    state.busy = true;
-    broadcast();
-  });
+  main("desktop:open-code-run", (value) => { openLiveCodeRun(z.uuid().parse(value)); });
   main("desktop:new-task", async () => {
     if ((state.busy && !openLiveCliRun) || pendingMutation || choosing) return;
     leaveLiveCliRun();

@@ -1,15 +1,19 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
-import { ChevronDown, Cloud, Folder, GitBranch, Plus, Search, Server, Settings, Star, Terminal, Check } from "lucide-react";
+import { ChevronDown, ChevronRight, Cloud, Folder, GitBranch, LoaderCircle, Plus, Search, Server, Settings, Star, Terminal, Check } from "lucide-react";
 import type { Language } from "../../../../lib/language";
 import { desktopCodeProjectsCopy, type DesktopCodeProjectsCopy } from "../../../../locales/desktopCodeProjects";
 import { desktopRemoteCopy } from "../../../../locales/desktopRemoteProject";
+import { desktopShellCopy } from "../../../../locales/desktopShell";
+import { desktopNativeCopy } from "../../../../locales/desktopNative";
 import {
   buildEnvironmentGroups, pickerOrder,
-  type CodeProject, type CodeProjectInput, type CodeProjectLocation, type CodeProjectReply, type CodeProjectsView, type CodeWslState,
+  type CodeProject, type CodeProjectInput, type CodeProjectItem, type CodeProjectLocation, type CodeProjectReply, type CodeProjectsView, type CodeWslState,
   type EnvironmentDisabledReason, type EnvironmentRow,
 } from "../code-project-contract";
 import type { RemoteRecent } from "../remote-contract";
-import type { CodeGitWorkspace, CodeWorktreeChoice } from "../contract";
+import type { CodeGitWorkspace, CodeWorktreeChoice, TaskSummary } from "../contract";
+import type { LaneRow } from "../parallel-contract";
+import { HistoryActionMenu, openHistoryActionMenu } from "./HistoryActionMenu";
 import { RemoteProjectPanel } from "./RemoteProject";
 import "./code-projects.css";
 
@@ -183,6 +187,113 @@ function ProjectSettings({ project, language, onBack, onChanged, setMessage }: {
         <button className="primary" type="button" data-testid="project-settings-done" onClick={() => void save().then(onBack)}>{copy.settingsDone}</button>
       </div>}
   </div>;
+}
+
+export function CodeProjectRunItem({ run, language, current, disabled, onOpen }: {
+  run: LaneRow; language: Language; current: boolean; disabled: boolean; onOpen(): void;
+}) {
+  const copy = desktopShellCopy[language];
+  return <li className="code-history-row">
+    <button type="button" className="code-history-title" disabled={disabled} aria-current={current ? "page" : undefined}
+      title={run.title} onClick={onOpen}>
+      <span>{run.title}</span>
+      {run.state === "approval" || run.status === "stopping" ? <small>{run.state === "approval" ? copy.approval : copy.stopping}</small>
+        : <LoaderCircle size={13} className="code-running-spinner" aria-label={run.status === "starting" ? copy.starting : copy.running} />}
+    </button>
+  </li>;
+}
+
+export function CodeSidebarProject({ project, language, selected, disabled, runs, revision, filter, onOpen, children }: {
+  project: CodeProject; language: Language; selected: boolean; disabled: boolean; runs: readonly LaneRow[];
+  revision: number | undefined; filter: string; children?: ReactNode;
+  onOpen(item?: CodeProjectItem): Promise<CodeProjectReply>;
+}) {
+  const copy = desktopCodeProjectsCopy[language];
+  const shell = desktopShellCopy[language];
+  const [expanded, setExpanded] = useState(selected);
+  const [previousSelected, setPreviousSelected] = useState(selected);
+  if (selected !== previousSelected) {
+    setPreviousSelected(selected);
+    if (selected) setExpanded(true);
+  }
+  const [settings, setSettings] = useState(false);
+  const [message, setMessage] = useState("");
+  const [preview, setPreview] = useState<{ folder: string; rows: TaskSummary[] | null }>();
+  const body = useId();
+  const menu = useRef<HTMLDivElement>(null);
+  const { folder, id, name } = project;
+  useEffect(() => {
+    if (selected || !expanded) return;
+    let current = true;
+    void window.desktop.codeProjectHistory(id).then(
+      (rows) => { if (current) setPreview({ folder, rows }); },
+      () => { if (current) setPreview({ folder, rows: null }); },
+    );
+    return () => { current = false; };
+  }, [expanded, folder, id, revision, selected]);
+
+  async function open(item?: CodeProjectItem) {
+    setMessage("");
+    try {
+      const reply = await onOpen(item);
+      if (!reply.result.ok) setMessage(failureText(copy, reply));
+      else {
+        setExpanded(true);
+        if (item && !reply.itemOpened) setMessage(copy.failure["not-found"]);
+      }
+    } catch { setMessage(copy.failure.failed); }
+  }
+  async function favorite() {
+    setMessage("");
+    try {
+      const reply = await runProjects({ action: "favorite", id, favorite: !project.favorite });
+      if (reply.result.ok) menu.current?.hidePopover();
+      else setMessage(failureText(copy, reply));
+    } catch { setMessage(copy.failure.failed); }
+  }
+
+  const rows = (preview?.folder === folder ? preview.rows : undefined)
+    ?.map((row) => ({ ...row, title: row.unreadable ? desktopNativeCopy[language].unreadableTask : row.title || shell.codeTask }))
+    .filter(({ title }) => title.toLowerCase().includes(filter))
+    .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.id.localeCompare(a.id));
+  const visibleRuns = runs.filter(({ title }) => title.toLowerCase().includes(filter)).toReversed();
+  const favoriteLabel = (project.favorite ? copy.unfavorite : copy.favorite).replace("{name}", () => name);
+  return <section className="code-sidebar-project" data-testid={`code-sidebar-project-${id}`} aria-label={name}>
+    <div className="code-sidebar-project-header" onContextMenu={openHistoryActionMenu}>
+      <button className="icon code-project-disclosure" type="button" aria-label={copy.projectTasks.replace("{name}", () => name)}
+        aria-controls={body} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      </button>
+      <button className="code-sidebar-project-title" type="button" title={folder} aria-current={selected ? "true" : undefined}
+        disabled={disabled && !selected} onClick={() => { if (selected) setExpanded(true); else void open(); }}>
+        <Folder size={16} /><span>{name}</span>
+      </button>
+      <HistoryActionMenu panel={menu} label={copy.settingsFor.replace("{name}", () => name)} onClose={() => setSettings(false)}>
+        {settings ? <div className="sidebar-project-settings">
+          <ProjectSettings project={project} language={language} setMessage={setMessage}
+            onBack={() => menu.current?.hidePopover()} onChanged={() => undefined} />
+        </div> : <>
+          <button type="button" onClick={() => setSettings(true)}><Settings size={15} aria-hidden="true" />{copy.settingsTitle}</button>
+          <button type="button" onClick={() => void favorite()}><Star size={15} aria-hidden="true" />{favoriteLabel}</button>
+        </>}
+      </HistoryActionMenu>
+    </div>
+    {message && <p className="project-message" role="alert">{message}</p>}
+    <div id={body} hidden={!expanded}>
+      {expanded && (selected ? children : <>
+        {(visibleRuns.length > 0 || !!rows?.length) && <ul>
+          {visibleRuns.map((run) => <CodeProjectRunItem key={run.key} run={run} language={language} current={false} disabled={disabled}
+            onOpen={() => void open({ kind: "run", id: run.key })} />)}
+          {rows?.map(({ id, title }) => <li className="code-history-row" key={id}>
+            <button className="code-history-title" type="button" title={title} disabled={disabled}
+              onClick={() => void open({ kind: "history", id })}><span>{title}</span></button>
+          </li>)}
+        </ul>}
+        {rows?.length === 0 && visibleRuns.length === 0 && <p className="notice" role="status">{filter ? shell.noHistoryMatches : shell.emptyCodeHistory}</p>}
+        {preview?.folder === folder && preview.rows === null && <p className="notice" role="status">{copy.failure["missing-folder"]}</p>}
+      </>)}
+    </div>
+  </section>;
 }
 
 type PickerProps = {

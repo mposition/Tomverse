@@ -75,7 +75,8 @@ import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { ChatConversationActions, ChatHistory, ChatWorkspace, chatTitle, sidebarCopy, useChatHistory } from "./ChatWorkspace";
 import { PermissionProfileSelect } from "./PermissionProfileSelect";
 import { PermissionSettings } from "./PermissionSettings";
-import { CodeProjectPicker, CreateProjectMenu, WorktreeToggle } from "./CodeProjects";
+import { CodeProjectPicker, CodeProjectRunItem, CodeSidebarProject, CreateProjectMenu, WorktreeToggle } from "./CodeProjects";
+import type { CodeProjectItem } from "../code-project-contract";
 import { ComposerPermission } from "./ComposerPermission";
 import { CodeModelPicker } from "./CodeModelPicker";
 import { modelsForProviderCli, SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
@@ -849,6 +850,19 @@ function Desktop() {
     setModelId("");
   };
 
+  async function openSidebarProject(id: string, item?: CodeProjectItem) {
+    setRequesting(true);
+    try {
+      nearBottom.current = true;
+      const reply = await window.desktop.codeProjects({ action: "select", id, ...(item ? { item } : {}) });
+      if (reply.result.ok) {
+        codeProjectOpened(Boolean(reply.result.changed));
+        if (reply.result.changed || reply.itemOpened) setHistoryDraft(reply.itemOpened === true && item?.kind === "history");
+      }
+      return reply;
+    } finally { setRequesting(false); }
+  }
+
   async function attachCodeReferences(kind: CodeReference["kind"], button: HTMLButtonElement) {
     const menu = button.closest("details");
     menu?.removeAttribute("open");
@@ -1000,6 +1014,32 @@ ${text}` : text;
   const codeHistoryControl = pluginConnectionId ? <span className="code-retention">{copy.pluginRunNotSaved}</span> : fixtureHistoryControl;
   const openCodeHistory = () => { select("code"); setHistoryOpen(true); };
   const alertText = notice ? copy[notice].replace("{limit}", MAX_CODE_REFERENCES.toLocaleString(language)) : "";
+  const selectedId = snapshot?.codeProjects?.selectedId;
+  const currentHistory = surface === "code" && snapshot?.project && <>
+    {visibleCodeHistory.length === 0 && visibleActiveCodeRuns.length === 0 && !showStartingCode && <p className="notice" role="status">
+      {historyFilter ? copy.noHistoryMatches : copy.emptyCodeHistory}
+    </p>}
+    <ul>
+      {showStartingCode && <li className="code-history-row">
+        <button type="button" className="code-history-title" disabled aria-current="page" title={startingCodeTitle}>
+          <span>{startingCodeTitle}</span>
+          <LoaderCircle size={13} className="code-running-spinner" aria-label={copy.starting} />
+        </button>
+      </li>}
+      {visibleActiveCodeRuns.map((run) => <CodeProjectRunItem key={run.key} run={run} language={language}
+        current={run.kind === "foreground" || snapshot.activeCodeRun === run.key} disabled={!canSwitchCodeTask || run.kind === "foreground"}
+        onOpen={() => {
+          setHistoryDraft(false);
+          nearBottom.current = true;
+          void act(() => window.desktop.openCodeRun(run.key));
+        }} />)}
+      {visibleCodeHistory.map((entry) => <CodeHistoryRow key={JSON.stringify([accountDraft, snapshot.root, entry.id])} row={entry} language={language}
+        current={task?.id === entry.id} busy={Boolean(busy)} canOpen={canSwitchCodeTask} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
+        onOpen={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}
+        onDelete={() => deleteLocalTask(entry.id, null)} />)}
+    </ul>
+    {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>{copy.moreTasks}</button>}
+  </>;
   return <div className="desktop" style={{ "--history-width": `${historyWidth}px` } as React.CSSProperties}
     onKeyDown={(event) => {
       if (!settingsView || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing ||
@@ -1087,40 +1127,18 @@ ${text}` : text;
             closeCodeHistorySearch();
           }} />}
         <div className="projects">
-          {snapshot?.project && <details open>
+          {snapshot?.codeProjects?.items.map((project) => <CodeSidebarProject key={JSON.stringify([accountDraft, project.id])}
+            project={project} language={language} selected={selectedId === project.id} disabled={!canSwitchCodeTask}
+            runs={snapshot.codeProjectRuns?.[project.id] ?? []} revision={snapshot.codeHistoryRevision} filter={historyFilter}
+            onOpen={(item) => openSidebarProject(project.id, item)}>
+            {selectedId === project.id ? currentHistory : undefined}
+          </CodeSidebarProject>)}
+          {snapshot?.project && !selectedId && <details open>
             <summary><Folder size={16} /> <span>{projectLabel}</span></summary>
-            {visibleCodeHistory.length === 0 && visibleActiveCodeRuns.length === 0 && !showStartingCode && <p className="notice" role="status">
-              {historyFilter ? copy.noHistoryMatches : copy.emptyCodeHistory}
-            </p>}
-            <ul>
-              {showStartingCode && <li className="code-history-row">
-                <button type="button" className="code-history-title" disabled aria-current="page" title={startingCodeTitle}>
-                  <span>{startingCodeTitle}</span>
-                  <LoaderCircle size={13} className="code-running-spinner" aria-label={copy.starting} />
-                </button>
-              </li>}
-              {visibleActiveCodeRuns.map((run) => <li key={run.key} className="code-history-row">
-                <button type="button" className="code-history-title" disabled={!canSwitchCodeTask || run.kind === "foreground"}
-                  aria-current={run.kind === "foreground" || snapshot.activeCodeRun === run.key ? "page" : undefined}
-                  title={run.title} onClick={() => {
-                    setHistoryDraft(false);
-                    nearBottom.current = true;
-                    void act(() => window.desktop.openCodeRun(run.key));
-                  }}>
-                  <span>{run.title}</span>
-                  {run.state === "approval" || run.status === "stopping" ? <small>{run.state === "approval" ? copy.approval : copy.stopping}</small>
-                    : <LoaderCircle size={13} className="code-running-spinner" aria-label={run.status === "starting" ? copy.starting : copy.running} />}
-                </button>
-              </li>)}
-              {visibleCodeHistory.map((entry) => <CodeHistoryRow key={JSON.stringify([accountDraft, snapshot.root, entry.id])} row={entry} language={language}
-                current={task?.id === entry.id} busy={Boolean(busy)} canOpen={canSwitchCodeTask} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
-                onOpen={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}
-                onDelete={() => deleteLocalTask(entry.id, null)} />)}
-            </ul>
-            {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>{copy.moreTasks}</button>}
+            {currentHistory}
           </details>}
         </div>
-        <CreateProjectMenu language={language} variant="sidebar" disabled={Boolean(busy)} onOpened={codeProjectOpened} />
+        <CreateProjectMenu language={language} variant="sidebar" disabled={!canSwitchCodeTask} onOpened={codeProjectOpened} />
       </>}
       <div className="resize" role="separator" tabIndex={0} aria-label={copy.resizeHistory} aria-orientation="vertical"
         onPointerDown={resizeHistory} onKeyDown={(event) => {

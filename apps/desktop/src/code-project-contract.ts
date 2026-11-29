@@ -21,6 +21,11 @@ export const codeProjectPermission = z.enum(["read_only", "ask", "auto_review", 
 export type CodeProjectPermission = z.infer<typeof codeProjectPermission>;
 
 const projectName = z.string().trim().min(1).max(CODE_PROJECT_NAME_MAX);
+const projectItem = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("history"), id: z.string().regex(/^s-\d{8}-\d{6}-[a-f0-9]{6}$/) }).strict(),
+  z.object({ kind: z.literal("run"), id: z.uuid() }).strict(),
+]);
+export type CodeProjectItem = z.infer<typeof projectItem>;
 
 export type CodeProject = {
   id: string;
@@ -41,7 +46,7 @@ export const codeProjectInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("add-existing") }).strict(),
   /** The folder is made inside the parent the person picks next; the name is one folder name, never a path. */
   z.object({ action: z.literal("create-new"), name: projectName, initGit: z.boolean() }).strict(),
-  z.object({ action: z.literal("select"), id: codeProjectId }).strict(),
+  z.object({ action: z.literal("select"), id: codeProjectId, item: projectItem.optional() }).strict(),
   z.object({ action: z.literal("rename"), id: codeProjectId, name: projectName }).strict(),
   z.object({ action: z.literal("favorite"), id: codeProjectId, favorite: z.boolean() }).strict(),
   z.object({ action: z.literal("set-location"), id: codeProjectId, location: codeProjectLocation }).strict(),
@@ -66,7 +71,7 @@ export type CodeProjectResult =
 
 /** What the WSL submenu knows. Only Windows can have distributions. */
 export type CodeWslState = { state: "unsupported" } | { state: "unavailable" } | { state: "ready"; distributions: string[] };
-export type CodeProjectReply = { result: CodeProjectResult; wsl?: CodeWslState };
+export type CodeProjectReply = { result: CodeProjectResult; wsl?: CodeWslState; itemOpened?: boolean };
 
 /** What the snapshot carries: the register of the signed-in account and the project that is open now. */
 export type CodeProjectsView = { items: CodeProject[]; selectedId: string | null; platform: string };

@@ -418,6 +418,8 @@ export type Snapshot = {
   task: Task | null;
   activeCodeRun?: string;
   activeCodeRuns?: LaneRow[];
+  codeProjectRuns?: Record<string, LaneRow[]>;
+  codeHistoryRevision?: number;
   history: TaskSummary[];
   delegations?: CodeDelegation[];
   codeTaskTitles?: boolean;
@@ -606,6 +608,7 @@ export type DesktopApi = {
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   /** Code projects (code-project-contract.ts): the register of this account's folders, and opening one. */
   codeProjects(input: CodeProjectInput): Promise<CodeProjectReply>;
+  codeProjectHistory(id: string): Promise<TaskSummary[] | null>;
   retryCodeCatalog(): Promise<void>;
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;
   removeCodeReference(id: string): Promise<void>;
