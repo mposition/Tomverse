@@ -33,7 +33,7 @@ import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { credentialStartCard, runProviderCli } from "./provider-cli-exec";
 import { approvalRequestFor, createTranscript, holdsText, withoutKey } from "./provider-cli-transcript";
-import { cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, liveCliExecution } from "../provider-cli-exec-contract";
+import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, liveCliExecution } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
 import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sandbox.js";
 import type { RemoteWorkspace } from "../../../tomverse-cli/src/remote-workspace.js";
@@ -575,6 +575,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     entries: [{ role: "user", text: prompt }], effort: "default",
     execution: liveCliExecution(command.provider),
     readOnly: plan.grants === "read_only", savedLocally: !!command.history, references: command.references, liveCli: true,
+    liveCliModel: command.modelName ?? null,
     changes: [], checks: [], transmission: [],
   };
   if (recovery) {
@@ -652,7 +653,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const result = await runProviderCli({
       provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path, prompt: text, zai: command.zai,
       mode: command.permission, env: process.env, signal: control.abort.signal,
-      onEvent: (event) => { transcript.apply(event); refreshSoon(); },
+      onEvent: (event) => {
+        if (event.type === "protection_compacted") leading.push(desktopCodeNotice("cliCredentialsCompacted"));
+        if (event.type === "session" && !command.modelName && event.model && cliModelArgumentPattern.test(event.model)) {
+          task.liveCliModel = clean(event.model);
+        }
+        transcript.apply(event);
+        refreshSoon();
+      },
       approve: async (approval, signal) => {
         signal.throwIfAborted();
         // A request holding the Z.ai key is refused too: the card would show it removed, so the person could not see what they approve.
@@ -673,6 +681,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     transcript.clearStreaming();
     task.entries = [...leading, ...transcript.entries];
     task.changes = transcript.changes;
+    if (result.notice) task.entries.push(desktopCodeNotice(result.notice));
     if (result.status === "failed" || result.status === "unknown") {
       const detail = clean([result.error, result.stderr.trim()].filter(Boolean).join("\n")).slice(0, 1_500);
       if (detail) task.entries.push({ role: "event", text: detail });
@@ -689,7 +698,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
-    if (task.status === "failed" && !refusedReadOnly && !refusedStart && !task.entries.some((entry) => entry.role === "event" && entry.notice === "workspaceBusy")) {
+    if (task.status === "failed" && !refusedReadOnly && !refusedStart && !task.entries.some((entry) =>
+      entry.role === "event" && (entry.notice === "workspaceBusy" || entry.notice === "cliCredentialProfileTooLong"))) {
       task.entries.push(desktopCodeNotice("runtimeFailed"));
     }
     active = undefined;

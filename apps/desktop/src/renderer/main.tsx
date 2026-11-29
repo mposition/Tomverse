@@ -162,6 +162,7 @@ function CodePlanAnalysis({ analysis, language }: {
 function TaskConversation({ task, models, language, openSettings, engine, onRewound, insertReview }: { task: Task; models: Model[]; language: Language; openSettings: () => void; engine?: ReactNode; onRewound?: (text: string) => void; insertReview?: (text: string) => boolean }) {
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
+  const taskCli = task.execution?.executionMode === "provider_cli" ? cliName(task.execution.cli, language) : undefined;
   // What happened to the last rewind or fork: kept here, because the message it was started from may be gone after a rewind.
   const [turnNotice, setTurnNotice] = useState<{ key: string; text: string } | null>(null);
   const turnKey = `${task.id}:${task.status}`;
@@ -237,7 +238,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
     <footer className="task-status" aria-live="polite">
       <span>{copy[statusLabels[task.status]]}</span>
       {task.execution?.executionMode === "tomverse_api" && <span>Tomverse API</span>}
-      {task.execution?.executionMode === "provider_cli" && <span>{desktopCodeExecutionCopy[language][task.liveCli ? "cliLive" : "cliFixture"].replace("{cli}", cliName(task.execution.cli, language))}</span>}
+      {taskCli && <span>{desktopCodeExecutionCopy[language][task.liveCli ? "cliLive" : "cliFixture"].replace("{cli}",
+        () => task.liveCliModel === undefined ? taskCli : `${taskCli} · ${task.liveCliModel ?? native.cliDefaultModel}`)}</span>}
       {task.savedLocally === false && <span>{copy.sessionOnly}</span>}
       {task.effort && task.effort !== "default" && <span>{copy.requestedEffort.replace("{effort}", effortLabel(language, task.effort))}</span>}
       {task.actual && <span>{copy.appliedEffort.replace("{effort}", effortLabel(language, task.actual))}</span>}

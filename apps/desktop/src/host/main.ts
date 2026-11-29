@@ -1262,10 +1262,11 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   const provider = choice?.provider;
   const file = provider ? liveCliFile[provider] : undefined;
   // A Tomverse model the person chose runs by its provider's own id, read from the catalogue this window was given; the window never names that id.
-  const chosen = choice?.localModelId && choice.provider !== "zai"
-    ? state.providerCliModels?.[choice.provider]?.find(({ id }) => id === choice.localModelId)?.id
-    : choice?.catalogueModelId && !isLiveAcpProvider(choice.provider) ? state.models.find(({ id, provider: owner }) =>
-      id === choice.catalogueModelId && owner === liveCliCatalogProvider[choice.provider])?.providerModelId : undefined;
+  const localModel = choice?.localModelId && choice.provider !== "zai"
+    ? state.providerCliModels?.[choice.provider]?.find(({ id }) => id === choice.localModelId) : undefined;
+  const catalogueModel = choice?.catalogueModelId && !isLiveAcpProvider(choice.provider)
+    ? state.models.find(({ id, provider: owner }) => id === choice.catalogueModelId && owner === liveCliCatalogProvider[choice.provider]) : undefined;
+  const chosen = localModel?.id ?? catalogueModel?.providerModelId;
   if ((choice?.catalogueModelId || choice?.localModelId) && !(chosen && cliModelArgumentPattern.test(chosen))) {
     throw new Error("The selected model is unavailable on this CLI.");
   }
@@ -1276,6 +1277,8 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
     throw new Error("The selected Code execution route is unavailable.");
   }
   const key = codeConnection()?.key;
+  const modelName = localModel?.name ?? catalogueModel?.name;
+  const liveCliModel = modelName ? cleanText(cleanText(modelName, key), zai?.key) : null;
   if (key && hasCredential(draft.prompt, key)) throw new Error("The Code request contains a Tomverse credential.");
   // The Z.ai key is refused the same way: the request is saved and shown before the run, so it must not hold the key.
   if (zaiKey && draft.prompt.includes(zaiKey)) throw new Error("The Code request contains your Z.ai key.");
@@ -1298,7 +1301,7 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   const home = id ? liveHistoryHome(provider) : null;
   const task: Task = { id, root: project.path, title: text.slice(0, 80), status: "starting", entries: [{ role: "user", text }],
     execution: liveCliExecution(provider), effort: "default", changes: [], checks: [], transmission: [],
-    readOnly: permission === "read_only", savedLocally: !!home, references, liveCli: true };
+    readOnly: permission === "read_only", savedLocally: !!home, references, liveCli: true, liveCliModel };
   if (home) saveNativeHistory(home, task, mode, true);
   pendingLiveHistory = home ? { home, mode, provider } : undefined;
   discardTransientTask(state.task);
@@ -1310,7 +1313,7 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   referenceDraft++;
   try {
     send({ type: "start-provider-cli", runId, project, provider, file: resolved.file, prompt: draft.prompt, permission,
-      ...(chosen ? { model: chosen } : {}),
+      ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
       protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),
       ...(providerCliExecFixture ? { argsPrefix: providerCliExecFixture.argsPrefix } : resolved.args ? { argsPrefix: resolved.args } : {}), ...(zai ? { zai } : {}) });
   } catch {

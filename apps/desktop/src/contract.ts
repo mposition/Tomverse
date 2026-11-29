@@ -320,6 +320,8 @@ export type Task = {
   nativeRuns?: CodeNativeRunEvidence[];
   /** Run by the person's own provider CLI on this computer (no Tomverse API, no credits). */
   liveCli?: true;
+  /** A live CLI model label, or null when the CLI is using its default and has not supplied a model id. */
+  liveCliModel?: string | null;
   pendingNativeApproval?: { callId: string; turnId: string };
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
   cliContinuation?: CodeCliContinuation & { sourceModel?: string; stage: "checking" | "unavailable" | "started" };

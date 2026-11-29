@@ -191,6 +191,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await chooseCli("Claude Fixture Opus");
     const [denyWindow] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the build")]);
     await expect(denyWindow.getByText("echo hi")).toBeVisible();
+    await expect(page.locator(".task-status")).toContainText("Claude Code · Claude Fixture Opus");
     await expect(denyWindow.getByRole("button", { name: "Allow always" })).toHaveCount(0);
     await decide(denyWindow, "Deny");
     await expect(page.getByText("denied: The person declined this action in Tomverse Desktop.")).toBeVisible({ timeout: 30_000 });
@@ -252,8 +253,14 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     // Stop ends the CLI and its child.
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     await chooseCli("GPT 6.2 Astra");
+    await picker.click();
+    await page.getByTestId("permission-item-allow_all").click();
+    await page.getByTestId("permission-allow-all-accept").click();
+    await expect(picker).toHaveAttribute("data-mode", "allow_all");
     await send("Wait for a long time [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
+    await expect(page.locator(".task-status")).toContainText("Codex · GPT 6.2 Astra");
+    await expect(page.locator("summary", { hasText: /^Allow all runs in the project sandbox\./ })).toBeVisible();
     const pids = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
     assert.ok(alive(pids.parent) && alive(pids.child));
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
@@ -308,6 +315,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect(page.getByText("I will work. denied it", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     assert.deepEqual((await outcomes()).configSets, [{ configId: "model", value: "vibe/large" }]);
+    await expect(page.locator(".task-status")).toContainText("Mistral Vibe · Vibe Large");
     assert.equal(gateway.completions.length, 0);
     await send("Route to the API");
     await expect(page.getByText("Executed through the API.", { exact: true })).toBeVisible({ timeout: 30_000 });
