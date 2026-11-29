@@ -42,7 +42,8 @@ const codexModels = z.object({
 });
 const claudeControl = z.object({ subtype: z.literal("success"), request_id: z.string(), response: z.object({
   current_permission_mode: z.enum(["plan", "default"]),
-  models: z.array(z.object({ value: id, displayName: name, supportedEffortLevels: z.array(effort).max(12).optional() })).max(64),
+  models: z.array(z.object({ value: id, displayName: name, description: z.string().trim().max(400).optional().catch(undefined),
+    supportedEffortLevels: z.array(effort).max(12).optional() })).max(64),
 }) });
 const acpInit = z.object({ jsonrpc: z.literal("2.0"), result: z.object({
   protocolVersion: z.literal(1),
@@ -103,7 +104,7 @@ async function inspectCodex(io: ProtocolIo, profile: string | undefined, version
   let cursor: string | undefined;
   for (let page = 0; page < pages; page += 1) {
     const catalog = await readCodexCatalog(io, page + 2, cursor);
-    models.push(...catalog.data.filter((model) => !model.hidden).map((model) => ({ id: model.id, name: model.displayName,
+    models.push(...catalog.data.filter((model) => !model.hidden).map((model) => ({ id: model.id, name: codexModelName(model),
       efforts: model.supportedReasoningEfforts?.map(({ reasoningEffort }) => reasoningEffort) ?? [] })));
     if (catalog.nextCursor === null) return { status: "verified", protocol: "codex_app_server", models: uniqueModels(models), catalogComplete: true };
     if (seen.has(catalog.nextCursor)) break;
@@ -116,6 +117,12 @@ async function inspectCodex(io: ProtocolIo, profile: string | undefined, version
 function readCodexCatalog(io: ProtocolIo, id: number | string = 2, cursor?: string) {
   io.send({ method: "model/list", id, params: { limit: 20, includeHidden: false, ...(cursor ? { cursor } : {}) } });
   return io.read((message) => message.id === id).then((reply) => codexModels.parse(reply.result));
+}
+
+function codexModelName({ id, displayName }: { id: string; displayName: string }) {
+  const match = /^gpt-(\d+(?:\.\d+)?)-([a-z][a-z-]+)$/i.exec(id);
+  if (match && displayName.toLowerCase() === match[2]!.toLowerCase()) return `GPT ${match[1]} ${displayName}`;
+  return /^gpt-\d/i.test(id) && displayName.toLowerCase() === id.toLowerCase() ? displayName.replaceAll("-", " ") : displayName;
 }
 
 function readCodexAccount(io: ProtocolIo, id: string) {
@@ -162,8 +169,21 @@ export async function initializeClaude(io: ProtocolIo, permissionMode: "plan" | 
 
 async function inspectClaude(io: ProtocolIo): Promise<VerifiedProtocol> {
   const { models: advertised } = await initializeClaude(io);
-  const models = advertised.map((model) => ({ id: model.value, name: model.displayName, efforts: model.supportedEffortLevels ?? [] }));
+  const models = advertised.map((model) => ({ id: model.value, name: claudeModelName(model), efforts: model.supportedEffortLevels ?? [] }));
   return { status: "verified", protocol: "claude_control", models: uniqueModels(models), catalogComplete: true };
+}
+
+function claudeModelName({ value, displayName, description }: { value: string; displayName: string; description?: string }) {
+  const label = /^((?:Claude )?(Fable|Opus|Sonnet|Haiku))( \([^)]*\))?$/i.exec(displayName);
+  if (!label) return displayName;
+  // Explicit model IDs are authoritative. Claude's aliases describe the active version in their own catalogue.
+  const fromId = /^claude-(fable|opus|sonnet|haiku)-(\d+)(?:[.-](\d{1,2}))?(?:-\d{8})?(?:\[1m\])?$/i.exec(value);
+  const fromDescription = /^(?:Claude )?(Fable|Opus|Sonnet|Haiku) (\d+(?:\.\d+)?)(?=\s|$)/i.exec(description ?? "");
+  const family = label[2]!.toLowerCase();
+  const version = fromId && fromId[1]!.toLowerCase() === family
+    ? [fromId[2], fromId[3]].filter(Boolean).join(".")
+    : fromDescription?.[1]?.toLowerCase() === family ? fromDescription[2] : undefined;
+  return version ? `${label[1]} ${version}${label[3] ?? ""}` : displayName;
 }
 
 export async function initializeAcp(io: ProtocolIo, provider: AcpProvider, versions: Versions,

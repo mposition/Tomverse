@@ -94,7 +94,7 @@ function claude() {
       if (options.catalogue) out({ type: "control_response", response: { subtype: "success", request_id: first.request_id,
         response: { current_permission_mode: "plan", models: [
           { value: "claude-fixture-opus-upstream", displayName: "Claude Fixture Opus" },
-          { value: "claude-fable-5-1[1m]", displayName: "Fable" },
+          { value: "claude-fable-5-2[1m]", displayName: "Fable" },
         ] } } });
       else lines.close();
       return;
@@ -145,7 +145,7 @@ else if (args[0] === "app-server") {
       if (method === "initialize") out({ id, result: { codexHome: process.cwd(),
         platformOs: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform } });
       if (method === "model/list") out({ id, result: params.cursor
-        ? { data: [{ id: "gpt-6-astra", displayName: "GPT 6 Astra" }], nextCursor: null }
+        ? { data: [{ id: "gpt-6.2-astra", displayName: "GPT-6.2-Astra" }], nextCursor: null }
         : { data: [{ id: "gpt-6-luna", displayName: "GPT 6 Luna" }], nextCursor: "second-page" } });
     });
   }

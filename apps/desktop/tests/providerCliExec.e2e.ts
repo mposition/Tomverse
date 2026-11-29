@@ -109,8 +109,8 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
       assert.deepEqual(await page.evaluate((input) => window.desktop.trustCliPath(input), { provider, path }), { status: "userTrusted" });
     }
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic"]);
-    await expect.poll(async () => (await state()).providerCliModels?.openai?.map(({ id }) => id)).toContain("gpt-6-astra");
-    await expect.poll(async () => (await state()).providerCliModels?.anthropic?.map(({ id }) => id)).toContain("claude-fable-5-1[1m]");
+    await expect.poll(async () => (await state()).providerCliModels?.openai?.map(({ id }) => id)).toContain("gpt-6.2-astra");
+    await expect.poll(async () => (await state()).providerCliModels?.anthropic?.map(({ id }) => id)).toContain("claude-fable-5-2[1m]");
     await expect(page.getByText("Connect Codex / Claude Code to use this model.")).toHaveCount(0);
     await openCodeProject(page);
     await expect.poll(async () => (await state()).root).toBeTruthy();
@@ -123,14 +123,14 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
       await page.getByTestId(`permission-item-${mode}`).click();
       await expect(picker).toHaveAttribute("data-mode", mode);
     };
-    const chooseCli = async (name: "GPT 6 Astra" | "Claude Fixture Opus") => {
+    const chooseCli = async (name: "GPT 6.2 Astra" | "Claude Fixture Opus") => {
       // A provider CLI runs on the person's own subscription: its row shows no Tomverse credit usage and no estimate.
       await codeModelControl(page).click();
       await expect(codeModelPicker(page).locator('[data-testid="model-option"][data-model-id^="provider-cli:"]').first()).toBeVisible();
       await expect(codeModelPicker(page).getByTestId("model-credit-badge")).toHaveCount(0);
       await expect(codeModelPicker(page).getByTestId("model-selection-summary")).not.toContainText(/estimate/i);
       await page.keyboard.press("Escape");
-      await chooseCodeModel(page, { model: name === "GPT 6 Astra" ? "provider-cli:openai:local:gpt-6-astra" : "provider-cli:anthropic:claude-fixture-opus" });
+      await chooseCodeModel(page, { model: name === "GPT 6.2 Astra" ? "provider-cli:openai:local:gpt-6.2-astra" : "provider-cli:anthropic:claude-fixture-opus" });
       await expect(codeModelControl(page)).toContainText(name);
     };
     const send = async (prompt: string) => {
@@ -141,7 +141,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
     // Codex, Read only: the sandbox is read-only, its messages, command and file changes show as the task, and it is saved to history.
-    await chooseCli("GPT 6 Astra");
+    await chooseCli("GPT 6.2 Astra");
     await expect(page.getByText("Codex · Runs on this computer with your own sign-in")).toBeVisible();
     await expect(page.getByTestId("permission-item-auto_review")).toHaveCount(0);
     await setPermission("read_only");
@@ -153,7 +153,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     let run = await seen();
     assert.equal(sandbox(run.args), "read-only");
     assert.equal(run.prompt, "Read the project");
-    assert.equal(run.args[run.args.indexOf("--model") + 1], "gpt-6-astra");
+    assert.equal(run.args[run.args.indexOf("--model") + 1], "gpt-6.2-astra");
     assert.ok(run.env.every((name) => !/^TOMVERSE_|^ELECTRON|TOKEN|KEY/i.test(name)), "no Tomverse or secret variable reaches the CLI");
     // The task is saved when the run has ended, which includes the wait for the CLI's process tree to be gone.
     await expect.poll(async () => (await state()).history.map(({ title }) => title), { timeout: 30_000 }).toContain("Read the project");
@@ -186,7 +186,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await codeModelControl(page).click();
     await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic"]')).toHaveCount(0);
     await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic:claude-fixture-opus"]')).toContainText("Claude Code");
-    await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic:local:claude-fable-5-1[1m]"]')).toContainText("Fable");
+    await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic:local:claude-fable-5-2[1m]"]')).toContainText("Fable 5.2");
     await page.keyboard.press("Escape");
     await chooseCli("Claude Fixture Opus");
     const [denyWindow] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the build")]);
@@ -211,13 +211,13 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
 
     // Claude Code, Read only: no tool but the three readers, and no approvals at all.
     await setPermission("read_only");
-    await chooseCodeModel(page, { model: "provider-cli:anthropic:local:claude-fable-5-1[1m]" });
-    await expect(codeModelControl(page)).toContainText("Fable");
+    await chooseCodeModel(page, { model: "provider-cli:anthropic:local:claude-fable-5-2[1m]" });
+    await expect(codeModelControl(page)).toContainText("Fable 5.2");
     await rm(record, { force: true });
     await send("Read the project with Claude");
     await expect.poll(async () => { try { return (await seen()).prompt; } catch { return ""; } }, { timeout: 30_000 }).toBe("Read the project with Claude");
     const readOnly = await seen();
-    assert.equal(readOnly.args[readOnly.args.indexOf("--model") + 1], "claude-fable-5-1[1m]");
+    assert.equal(readOnly.args[readOnly.args.indexOf("--model") + 1], "claude-fable-5-2[1m]");
     assert.equal(readOnly.args[readOnly.args.indexOf("--tools") + 1], "Read,Glob");
     assert.equal(readOnly.args[readOnly.args.indexOf("--permission-prompts") + 1], "none");
     // The fake still asks; with no approver and no prompts allowed, the answer is a denial.
@@ -251,7 +251,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
 
     // Stop ends the CLI and its child.
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
-    await chooseCli("GPT 6 Astra");
+    await chooseCli("GPT 6.2 Astra");
     await send("Wait for a long time [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
     const pids = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
@@ -320,7 +320,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
 
     // Closing the app while a task runs ends the CLI tree too.
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
-    await chooseCli("GPT 6 Astra");
+    await chooseCli("GPT 6.2 Astra");
     await send("Wait again [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
     const open = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
