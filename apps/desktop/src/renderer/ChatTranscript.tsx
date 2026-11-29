@@ -3,6 +3,8 @@ import { Check, Copy } from "lucide-react";
 import rehypeHighlight from "rehype-highlight";
 import "highlight.js/styles/github-dark.css";
 import { AnswerMarkdown } from "@tomverse/chat-ui";
+import type { ExtraProps } from "react-markdown";
+import { splitLinkText } from "../link-text";
 import { linkViewUrl } from "../web-view-contract";
 import { openLink } from "./WebViewer";
 import { getModelBrand } from "../../../../lib/modelBranding";
@@ -51,20 +53,40 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   </div>;
 }
 
+type MarkdownLinkProps = { href?: string; children?: ReactNode } & ExtraProps;
+
+function MarkdownLink({ href, children }: MarkdownLinkProps) {
+  const target = href ? linkViewUrl(href) : null;
+  return target ? <a className="chat-answer-link" href={target.href} title={target.host}
+    onClick={(event) => { event.preventDefault(); void openLink(target.href).catch(() => {}); }}>{children}</a> : <span>{children}</span>;
+}
+
 const markdownComponents = {
   pre: CodeBlock,
-  a: ({ href, children }: { href?: string; children?: ReactNode }) => {
-    const target = href ? linkViewUrl(href) : null;
-    return target ? <a className="chat-answer-link" href={target.href} title={target.host}
-      onClick={(event) => { event.preventDefault(); void openLink(target.href).catch(() => {}); }}>{children}</a> : <span>{children}</span>;
-  },
+  a: MarkdownLink,
   img: ({ alt }: { alt?: string }) => <span>{alt}</span>,
 };
 
-export function ChatMarkdown({ content, language = "en" }: { content: string; language?: Language }) {
+export function ChatMarkdown({ content, language = "en", preserveBareLinkText = false }: {
+  content: string; language?: Language; preserveBareLinkText?: boolean;
+}) {
+  const components = preserveBareLinkText ? {
+    ...markdownComponents,
+    a: ({ node, href, children }: MarkdownLinkProps) => {
+      const start = node?.position?.start.offset;
+      const end = node?.position?.end.offset;
+      // A bare URL can run into a Korean particle. Explicit Markdown links keep their supplied destination.
+      if (typeof children === "string" && start !== undefined && end !== undefined &&
+          content.slice(start, end) === children && /^https:\/\//i.test(children)) {
+        return <>{splitLinkText(children).map((part, index) => part.url
+          ? <MarkdownLink key={index} href={part.url}>{part.text}</MarkdownLink> : part.text)}</>;
+      }
+      return <MarkdownLink href={href}>{children}</MarkdownLink>;
+    },
+  } : markdownComponents;
   return <TranscriptLanguage.Provider value={language}>
     <div className="chat-message-markdown">
-      <AnswerMarkdown components={markdownComponents} rehypePlugins={[rehypeHighlight]}>{content}</AnswerMarkdown>
+      <AnswerMarkdown components={components} rehypePlugins={[rehypeHighlight]}>{content}</AnswerMarkdown>
     </div>
   </TranscriptLanguage.Provider>;
 }

@@ -29,7 +29,7 @@ import { mobileCopy } from "../../../../locales/mobile";
 import { desktopCodeBrowserCopy } from "../../../../locales/desktopCodeBrowser";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import type { AccountPreferences, AccountTheme } from "../account-settings-contract";
-import { isCodePreviewImagePath, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type Decision, type DesktopApi, type Snapshot,
+import { isCodePreviewImagePath, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type CodeStartIssue, type Decision, type DesktopApi, type Snapshot,
   type CodeWorktreeChoice, type Model, type StartInput, type Task } from "../contract";
 import { canContinueLiveCliStatus, liveCliFile, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
@@ -110,7 +110,7 @@ type Surface = Workspace | "settings";
 type SettingsView = AccountSettingsTab | "imports" | "execution" | "list" | "permissions" | "local-history" | CliProvider;
 type Theme = AccountTheme;
 type ShellCopy = (typeof desktopShellCopy)[Language];
-type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "rejectedReferences";
+type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "rejectedReferences" | CodeStartIssue;
 type HandoffNotice = "excerptLimit" | "excerptFailed";
 const languagePreference = "tomverse.language";
 // The Z.ai route's name is translated; every other CLI keeps its product name.
@@ -939,7 +939,7 @@ ${text}` : text;
     setDispatchingCode(true);
     nearBottom.current = true;
     await act(async () => {
-      await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
+      const issue = await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
         // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
         handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: workspaceChoice,
@@ -949,6 +949,7 @@ ${text}` : text;
         ...(!cliRoute && engine.goal && codeMode === "agent" ? { goal: true } : {}),
         ...(!cliRoute && engine.orchestrate && executionMode === "tomverse_api" ? { orchestrate: true } : {}),
         permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
+      if (issue) { setNotice(issue); return; }
       if (previousNamespace.current === namespace && composer.current?.value === prompt) changeDraft("");
       clearPromptAttachments(attachmentScope);
       setCodePlugin(undefined);

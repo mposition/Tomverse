@@ -102,7 +102,12 @@ async function codex() {
   out({ type: "item.started", item: { id: "item_1", type: "command_execution", command: "git status", aggregated_output: "", exit_code: null, status: "in_progress" } });
   out({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: "git status", aggregated_output: "clean\n", exit_code: 0, status: "completed" } });
   out({ type: "item.completed", item: { id: "item_2", type: "file_change", changes: [{ path: "src/a.ts", kind: "update" }, { path: "src/new.ts", kind: "add" }], status: "completed" } });
-  out({ type: "item.completed", item: { id: "item_3", type: "agent_message", text: `done: ${prompt}` } });
+  const answer = prompt.endsWith("[markdown-reply]") ? [
+    "## Permit summary", "", "**Ready** with `context_paths`.", "", "| Field | Value |", "| --- | --- |", "| Permit | Approved |",
+    "", "```ts", "const permit = true;", "```", "", "[Documentation](https://example.com/docs) · [Local path](file:///C:/example)",
+    "", "https://example.org/permit을 참고",
+  ].join("\n") : `done: ${prompt}`;
+  out({ type: "item.completed", item: { id: "item_3", type: "agent_message", text: answer } });
   out({ type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } });
 }
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -11,6 +12,8 @@ import { openCodeProject } from "./code-project-fixture";
 import { launchNativeFixture } from "./launch-native-fixture";
 import type { Page } from "@playwright/test";
 import { chooseCodeModel, codeModelControl, codeModelPicker } from "./code-model-picker";
+import { codexFixtureExecution } from "../src/code-execution";
+import { nativeSessionDirectory, saveNativeHistory } from "../src/host/native-history";
 
 // A made-up Z.ai key, put together at run time so no credential-shaped literal sits in the source.
 const sampleZai = ["zai", "e2e", "key", "0123456789"].join("-");
@@ -44,6 +47,9 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
   const record = join(folder, "record.json");
   const pidFile = join(folder, "pids.json");
   const descriptor = join(folder, "fixture.json");
+  const legacyId = "s-20260101-010000-000001";
+  const owner = createHash("sha256").update("provider-cli-account").digest("hex").slice(0, 32);
+  const legacyHome = join(profile, "provider-cli-tasks", owner, "openai");
   const sshLog = join(folder, "ssh-log.jsonl");
   const fakeSsh = fileURLToPath(new URL("../../tomverse-cli/tests/fake-ssh.mjs", import.meta.url));
   const exe = process.platform === "win32" ? ".exe" : "";
@@ -75,6 +81,11 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await Promise.all([mkdir(root), mkdir(profile), mkdir(bin)]);
     await writeFile(join(profile, "language.txt"), "en");
     await writeFile(join(root, "notes.txt"), "Project notes\n");
+    saveNativeHistory(legacyHome, {
+      id: legacyId, root: await realpath(root), title: "Legacy Codex task", status: "completed", execution: codexFixtureExecution,
+      entries: [{ role: "user", text: "Inspect the project." }, { role: "assistant", text: "I inspected the project." }],
+      changes: [], checks: [], transmission: [], liveCli: true, liveCliSelection: "provider-cli:openai", liveCliModel: null, readOnly: true,
+    }, "agent");
     for (const file of [codex, claude, vibe]) {
       await copyFile(process.execPath, file);
       await chmod(file, 0o755);
@@ -153,11 +164,12 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect.poll(async () => (await state()).root).toBeTruthy();
 
     const picker = page.getByTestId("permission-picker");
-    const setPermission = async (mode: "read_only" | "ask" | "auto_review") => {
+    const setPermission = async (mode: "read_only" | "ask" | "auto_review" | "allow_all") => {
       if ((await picker.getAttribute("data-mode")) === mode) return;
       await picker.click();
       await expect(page.getByTestId(`permission-item-${mode}`)).not.toHaveAttribute("aria-disabled", "true");
       await page.getByTestId(`permission-item-${mode}`).click();
+      if (mode === "allow_all") await page.getByTestId("permission-allow-all-accept").click();
       await expect(picker).toHaveAttribute("data-mode", mode);
     };
     const chooseCli = async (name: "GPT 6.2 Astra" | "Claude Fixture Opus") => {
@@ -180,6 +192,40 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     };
     const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; prompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
+
+    const legacy = page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Legacy Codex task", exact: true });
+    await legacy.click();
+    await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
+    await setPermission("allow_all");
+    await send("Format a reply in this task [markdown-reply]");
+    const answer = page.getByRole("group", { name: "Model response" }).filter({ hasText: "Permit summary" });
+    await expect(answer.getByRole("heading", { name: "Permit summary" })).toBeVisible({ timeout: 30_000 });
+    await expect(answer.locator("strong")).toHaveText("Ready");
+    await expect(answer.getByRole("table").getByRole("cell", { name: "Approved" })).toBeVisible();
+    await expect(answer.locator("code").filter({ hasText: "context_paths" })).toBeVisible();
+    await expect(answer.locator("pre code")).toContainText("const permit = true;");
+    await expect(answer.getByRole("link", { name: "Documentation" })).toHaveAttribute("href", "https://example.com/docs");
+    await expect(answer.getByRole("link", { name: "https://example.org/permit", exact: true })).toHaveAttribute("href", "https://example.org/permit");
+    await expect(answer).toContainText("을 참고");
+    await expect(answer.getByRole("link", { name: "Local path" })).toHaveCount(0);
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    assert.equal((await state()).task?.id, legacyId);
+    assert.equal((await state()).task?.readOnly, false);
+    assert.ok((await seen()).args.includes('default_permissions="tomverse"'));
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 0);
+
+    const legacyCheckpoint = join(nativeSessionDirectory(legacyHome, legacyId), "session.json");
+    await rename(legacyCheckpoint, legacyCheckpoint + ".bak");
+    try {
+      await send("Keep this draft when the checkpoint is unavailable");
+      await expect(page.getByText("The saved CLI task could not be opened or updated. Reopen the task from its project and try again.")).toBeVisible();
+      await expect(page.getByRole("textbox", { name: "Code request" })).toHaveValue("Keep this draft when the checkpoint is unavailable");
+      assert.equal((await state()).task?.id, legacyId);
+    } finally {
+      await rename(legacyCheckpoint + ".bak", legacyCheckpoint);
+    }
+    await page.getByRole("textbox", { name: "Code request" }).fill("");
+    await newTask();
 
     // Codex, Read only: the sandbox is read-only, its messages, command and file changes show as the task, and it is saved to history.
     await chooseCli("GPT 6.2 Astra");

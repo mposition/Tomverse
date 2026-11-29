@@ -457,8 +457,9 @@ dialog.desktop-review-analysis::backdrop { background: transparent; }
 .chat-code-block .chat-copy-text { color: #b9c7dc; }
 .chat-compose-notice { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
 .chat-header-usage { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 12px; white-space: nowrap; }
-.chat-thread table { display: block; overflow-x: auto; border-collapse: collapse; }
-.chat-thread th, .chat-thread td { padding: 6px 10px; border: 1px solid var(--line); }
+:is(.chat-thread, .code-answer) table { display: block; overflow-x: auto; border-collapse: collapse; }
+:is(.chat-thread, .code-answer) :is(th, td) { padding: 6px 10px; border: 1px solid var(--line); }
+.code-answer { min-width: 0; white-space: normal; }
 .chat-history-group { margin: 16px 0 24px; }
 .chat-history-group h2, .chat-history > p { color: var(--muted); font-size: 12px; font-weight: 400; margin-bottom: 5px; }
 .chat-history-group ul { margin-left: 0; }
