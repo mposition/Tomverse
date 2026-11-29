@@ -447,6 +447,18 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1, "the approval does not open another native window");
     assert.equal(await page.evaluate(() => typeof window.approvalHost), "undefined", "the main renderer cannot answer approvals");
     await expect((await openCard()).getByText("echo hi", { exact: true })).toBeVisible();
+    const approvalBounds = () => app!.evaluate(({ BrowserWindow, WebContentsView }) => {
+      const owner = BrowserWindow.getAllWindows()[0];
+      return owner?.contentView.children.find((view) => view instanceof WebContentsView &&
+        view.webContents.getURL().endsWith("/approval"))?.getBounds();
+    });
+    const pinned = await approvalBounds();
+    assert.ok(pinned && pinned.width >= 400 && pinned.height >= 220, "the approval has room to review the command");
+    const approvalId = (await state()).taskApproval!.id;
+    await page.evaluate((id) => window.desktop.layoutCodeApproval(id, { x: 10, y: 10, width: 480, height: 230 }), approvalId);
+    assert.deepEqual(await approvalBounds(), pinned, "the main renderer cannot move an already placed approval");
+    await page.evaluate((id) => window.desktop.layoutCodeApproval(id, { x: 10, y: 10, width: 50, height: 40 }), approvalId);
+    assert.deepEqual(await approvalBounds(), pinned, "the main renderer cannot crop an already placed approval");
     await expect(page.locator(".task-status")).toContainText("Claude Code · Claude Fixture Opus");
     assert.equal((await state()).taskApproval?.canRemember, false, "a shell command cannot be remembered");
     await answerCard("Skip and send note", "Continue with project files instead.");

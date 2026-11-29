@@ -191,6 +191,7 @@ const windowIconPath = process.platform === "win32"
 const shellUrl = origin + "/";
 const loginUrl = origin + "/login";
 const approvalUrl = origin + "/approval";
+const CODE_APPROVAL_SETTLE_MS = 800;
 const codeApprovalLayout = z.object({
   id: z.uuid(),
   bounds: z.object({ x: z.number().nonnegative(), y: z.number().nonnegative(),
@@ -292,7 +293,9 @@ let mainWindow: BrowserWindow | null = null;
 let loginWindow: BrowserWindow | null = null;
 let accountWindowsReady = false;
 let approvalWindow: BrowserWindow | null = null;
-let codeApprovalView: { run: string; id: string; owner: BrowserWindow; view: WebContentsView } | undefined;
+let codeApprovalView: { run: string; id: string; owner: BrowserWindow; view: WebContentsView;
+  placement: { viewport: string; rectangle: Electron.Rectangle }; availableAt?: number } | undefined;
+const codeApprovalPlacements = new Map<string, NonNullable<typeof codeApprovalView>["placement"]>();
 let worker: Electron.UtilityProcess | null = null;
 /** Every Code runtime process alive now (the open task's and each parallel lane's): each hears the Desktop session's token. */
 const codeRuntimes = new Set<Electron.UtilityProcess>();
@@ -872,6 +875,7 @@ function broadcast() {
     : openLiveCliRun ? parallel.lanes.inlineApproval(openLiveCliRun)
     : inlineApprovalRun && inlineApprovalRun === runId ? pending ?? undefined : undefined;
   if (codeApprovalView && state.taskApproval?.id !== codeApprovalView.id) closeCodeApprovalView();
+  for (const id of codeApprovalPlacements.keys()) if (!parallel.lanes.hasApproval(id)) codeApprovalPlacements.delete(id);
   state.delegations = remoteDelegations.list(delegationOwner());
   state.codeProjects = codeProjectHost.view();
   // A task that was deleted or left behind (another project or account, or a session-only task) takes its terminals with it.
@@ -1595,10 +1599,6 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   const task: Task = { ...liveCliConversation(previous, text, references), id, root: project.path, status: "starting",
     worktree: worktree?.info, execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
     readOnly: cliPermissionPlan(provider, permission).grants === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model };
-  if (home) {
-    try { saveNativeHistory(home, task, mode, true); }
-    catch { throw new ProviderCliStartError("cliStartHistoryUnavailable"); }
-  }
   const selected = state.task;
   liveCliRuns.set(run, { source, owner: session, taskId: id, ...(home ? { history: { home, mode } } : {}) });
   openLiveCliRun = run;
@@ -1611,11 +1611,16 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
         ...(previous ? { previous: { title: previous.title, entries: previous.entries, changes: previous.changes, references: previous.references } } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
         protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),
-        ...(providerCliExecFixture ? { argsPrefix: providerCliExecFixture.argsPrefix } : resolved.args ? { argsPrefix: resolved.args } : {}), ...(zai ? { zai } : {}) } });
-  } catch {
+        ...(providerCliExecFixture ? { argsPrefix: providerCliExecFixture.argsPrefix } : resolved.args ? { argsPrefix: resolved.args } : {}), ...(zai ? { zai } : {}) } }, () => {
+      if (!home) return;
+      try { saveNativeHistory(home, task, mode, true); }
+      catch { throw new ProviderCliStartError("cliStartHistoryUnavailable"); }
+    });
+  } catch (error) {
     liveCliRuns.delete(run);
     leaveLiveCliRun();
     state.task = selected;
+    if (error instanceof ProviderCliStartError) throw error;
     throw new ProviderCliStartError("cliStartUnavailable");
   }
   discardTransientTask(selected);
@@ -1717,27 +1722,35 @@ function layoutCodeApproval({ id, bounds }: z.infer<typeof codeApprovalLayout>) 
   const run = openLiveCliRun;
   const request = run && parallel.lanes.inlineApproval(run);
   if (!owner || owner.isDestroyed() || !run || !request || request.id !== id || !request.inlineCodeApproval ||
-      closing || signingOut || suspended) return;
+      closing || signingOut || suspended || pending?.id === id) return;
   const zoom = owner.webContents.getZoomFactor();
   const [width, height] = owner.getContentSize();
-  const x = Math.round(bounds.x * zoom);
-  const y = Math.round(bounds.y * zoom);
-  const rectangle = { x, y, width: Math.min(Math.round(bounds.width * zoom), width - x),
-    height: Math.min(Math.round(bounds.height * zoom), height - y) };
-  if (rectangle.width < 240 || rectangle.height < 100) {
-    if (codeApprovalView?.id === id) closeCodeApprovalView();
-    return;
+  const viewport = `${width}x${height}`;
+  let placement = codeApprovalPlacements.get(id);
+  // Once placed, the renderer cannot reposition a decision at the same native window size, even by hiding and reopening it.
+  if (placement?.viewport !== viewport) {
+    const x = Math.round(bounds.x * zoom);
+    const y = Math.round(bounds.y * zoom);
+    const rectangle = { x, y, width: Math.min(Math.round(bounds.width * zoom), width - x),
+      height: Math.min(Math.round(bounds.height * zoom), height - y) };
+    if (rectangle.width < 400 || rectangle.height < 220) {
+      closeCodeApprovalView();
+      if (!pending && !approvalWindow) { shownLaneCard = id; showApproval(request); }
+      return;
+    }
+    placement = { viewport, rectangle };
+    codeApprovalPlacements.set(id, placement);
   }
-  if (codeApprovalView?.id !== id) {
+  if (codeApprovalView?.id !== id || codeApprovalView.placement !== placement) {
     closeCodeApprovalView();
     const view = new WebContentsView({ webPreferences: {
       preload: join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true,
       nodeIntegration: false, webviewTag: false, devTools: false,
     } });
     harden(view.webContents);
-    view.setBounds(rectangle);
+    view.setBounds(placement.rectangle);
     owner.contentView.addChildView(view);
-    codeApprovalView = { id, run, owner, view };
+    codeApprovalView = { id, run, owner, view, placement };
     const failed = () => {
       if (codeApprovalView?.view !== view) return;
       closeCodeApprovalView();
@@ -1745,7 +1758,7 @@ function layoutCodeApproval({ id, bounds }: z.infer<typeof codeApprovalLayout>) 
     };
     view.webContents.once("render-process-gone", failed);
     void view.webContents.loadURL(approvalUrl).catch(failed);
-  } else codeApprovalView.view.setBounds(rectangle);
+  }
 }
 
 function currentCodeApproval(event: Electron.IpcMainInvokeEvent) {
@@ -5759,13 +5772,17 @@ function registerIpc() {
     const inline = currentCodeApproval(event);
     if (!inline) trusted(event, approvalWindow, approvalUrl);
     const request = inline?.request ?? pending;
-    return request ? { ...request, language: state.language ?? "en" } : null;
+    if (!request) return null;
+    const delay = inline ? (inline.current.availableAt ??= performance.now() + CODE_APPROVAL_SETTLE_MS) - performance.now() : undefined;
+    return { ...request, language: state.language ?? "en", ...(delay !== undefined ? { decisionDelayMs: Math.max(0, Math.ceil(delay)) } : {}) };
   });
   ipcMain.handle("approval:decide", (event, value: unknown) => {
     const inline = currentCodeApproval(event);
     if (inline) {
       const decision = decisions.parse(value);
-      if (decision.id !== inline.request.id || !parallel.lanes.decide(decision)) return false;
+      if (decision.id !== inline.request.id || inline.current.availableAt === undefined ||
+          performance.now() < inline.current.availableAt || !parallel.lanes.decide(decision)) return false;
+      computer.host.noteApprovalAnswered();
       setImmediate(() => { if (codeApprovalView === inline.current) closeCodeApprovalView(); });
       return true;
     }

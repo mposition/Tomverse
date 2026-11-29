@@ -511,6 +511,8 @@ export type ApprovalRequest = {
   projectWrite?: true;
   /** A CLI tool decision in the isolated approval view above the composer. */
   inlineCodeApproval?: true;
+  /** The host temporarily holds decisions in a newly placed trusted approval view. */
+  decisionDelayMs?: number;
   /** The CLI accepts a short user note on a denied tool request. */
   codeReply?: true;
   tool: string;

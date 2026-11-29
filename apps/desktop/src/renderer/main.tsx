@@ -1539,7 +1539,7 @@ function Approval() {
   }, []);
   useLayoutEffect(() => { document.documentElement.lang = language; }, [language]);
   if (!request) return <main className="approval"><h1>{copy.reviewAction}</h1><p>{copy.waitingForApproval}</p></main>;
-  return <main className={request.inlineCodeApproval ? "approval code-approval-view" : "approval"}><ApprovalCard request={request} language={language}
+  return <main className={request.decisionDelayMs !== undefined ? "approval code-approval-view" : "approval"}><ApprovalCard request={request} language={language}
     onDecision={(decision) => window.approvalHost.decide(decision)} /></main>;
 }
 
@@ -1550,13 +1550,20 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
   onDecision?: (decision: Decision) => Promise<boolean>;
 }) {
   const [answering, setAnswering] = useState(false);
+  const [settling, setSettling] = useState(!!request.decisionDelayMs);
   const [note, setNote] = useState("");
+  useEffect(() => {
+    if (!request.decisionDelayMs) return;
+    const timer = window.setTimeout(() => setSettling(false), request.decisionDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [request.decisionDelayMs]);
   const copy = desktopControlsCopy[language];
   const native = desktopNativeCopy[language];
   const engineCopy = desktopCodeEngineCopy[language];
   const extensionsCopy = desktopLocalExtensionsCopy[language];
   const inlineCard = useRef<HTMLElement>(null);
   const inline = Boolean(onReview);
+  const compactCommand = request.decisionDelayMs !== undefined && !!request.command;
   useEffect(() => { if (inline) inlineCard.current?.scrollIntoView({ block: "nearest" }); }, [inline]);
   async function decide(action: "once" | "run" | "deny") {
     setAnswering(true);
@@ -1568,14 +1575,14 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
     aria-label={copy.reviewAction} data-testid={inline ? "inline-approval" : undefined}>
     <header><ShieldCheck size={24} /><h1>{request.projectWrite ? native.cliProjectWriteTitle : copy.reviewAction}</h1></header>
     <div className="approval-content">
-      {request.task && <p className="approval-origin" data-testid="approval-origin">
+      {!compactCommand && request.task && <p className="approval-origin" data-testid="approval-origin">
         {desktopParallelCopy[language].approvalFrom.replace("{kind}", kindLabel(desktopParallelCopy[language], request.task.kind)).replace("{title}", request.task.title)}
         <br />{desktopParallelCopy[language].approvalFolder}: <code>{request.task.folder}</code>
       </p>}
-      <p><strong>{request.tool}</strong></p><p><code>{request.root}</code></p>
+      {!compactCommand && <><p><strong>{request.tool}</strong></p><p><code>{request.root}</code></p></>}
       {request.remote && <RemoteApprovalNote language={language} remote={request.remote} />}
       {request.projectWrite && <p role="note">{native.cliProjectWriteDetail}</p>}
-      {request.explanation && <p>{request.explanation}</p>}
+      {!compactCommand && request.explanation && <p>{request.explanation}</p>}
       {request.origin && <ApprovalOrigin origin={request.origin} language={language} />}
       {request.web && <section aria-label={request.tool === "browser_navigate" ? engineCopy.approvalBrowserOpenHeading : engineCopy.approvalWebHeading}>
         <h2>{request.tool === "browser_navigate" ? engineCopy.approvalBrowserOpenHeading : engineCopy.approvalWebHeading}</h2>
@@ -1623,6 +1630,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
           <dt>{copy.environment}</dt><dd><code>{request.command.env.join(", ") || copy.none}</code></dd>
           <dt>{copy.timeout}</dt><dd>{request.command.background ? engineCopy.approvalNoTimeout : `${request.command.timeoutMs} ms`}</dd>
           </dl>
+          {compactCommand && request.explanation && <p>{request.explanation}</p>}
         </details>
         {request.command.background && <p role="note"><strong>{engineCopy.approvalBackground}</strong></p>}
       </section>}
@@ -1641,11 +1649,11 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
     </label>}
     <footer>
       {onReview ? <button className="primary" onClick={() => void onReview(request.id).catch(() => undefined)}>{copy.reviewAction}</button> : <>
-        <button className="soft" autoFocus={!request.inlineCodeApproval} disabled={answering} onClick={() => void decide("deny")}>
+        <button className="soft" autoFocus={!request.inlineCodeApproval} disabled={answering || settling} onClick={() => void decide("deny")}>
           {request.inlineCodeApproval ? (request.codeReply && note.trim() ? copy.skipWithNote : copy.skipAction) : copy.deny}
         </button>
-        {request.canRemember && <button className="soft" disabled={answering} onClick={() => void decide("run")}>{request.inlineCodeApproval ? copy.allowSameFileForRun : copy.allowRun}</button>}
-        <button className="primary" disabled={answering} onClick={() => void decide("once")}>{copy.allowOnce}</button>
+        {request.canRemember && <button className="soft" disabled={answering || settling} onClick={() => void decide("run")}>{request.inlineCodeApproval ? copy.allowSameFileForRun : copy.allowRun}</button>}
+        <button className="primary" disabled={answering || settling} onClick={() => void decide("once")}>{copy.allowOnce}</button>
       </>}
     </footer>
   </section>;

@@ -632,7 +632,7 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .approval-content h2 { font-size: 16px; }
 .approval-content dd { margin-left: 0; padding: 5px 0 10px; }
 .approval-card footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.code-approval-slot { flex: 0 0 clamp(170px, 34dvh, 336px); margin-bottom: 8px; }
+.code-approval-slot { flex: 0 0 clamp(230px, 34dvh, 336px); margin-bottom: 8px; }
 .code-approval-view { height: 100dvh; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; }
 .code-approval-view .approval-card { gap: 6px; }
 .code-approval-view .approval-card h1 { font-size: 15px; margin: 0; }

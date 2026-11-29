@@ -111,12 +111,13 @@ export class TaskLanes {
   constructor(private readonly deps: LaneDeps) {}
 
   /** Adds a task. It starts at once when there is room and its folder is free, and waits in the queue otherwise. */
-  submit(spec: LaneSpec): string {
+  submit(spec: LaneSpec, prepare?: () => void): string {
     const { start, initialTask, ...metadata } = spec;
     const key = start.runId;
     if (this.closed || this.lanes.has(key) || spec.owner?.aborted) throw new Error("This task cannot start.");
     // Interactive CLI jobs start immediately. The resolved executable or credential must not sit in a queue.
     if (start.type === "start-provider-cli" && (this.full() || this.folderBusy(spec.folder))) throw new Error("The CLI workspace is busy.");
+    prepare?.();
     const { project, sourceProject } = start;
     const workspace: LaneWorkspace = start.type === "start" ? { type: start.type, project, sourceProject, scope: start.scope }
       : { type: start.type, project, sourceProject };

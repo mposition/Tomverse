@@ -245,7 +245,7 @@ export function createParallelHost(env: ParallelEnv) {
 
   return {
     lanes, engine, start, shutdown, parallelView, scheduleView, command, schedules, permissionChanged, detach,
-    submit: (spec: LaneSpec) => lanes.submit(spec),
+    submit: (spec: LaneSpec, prepare?: () => void) => lanes.submit(spec, prepare),
   };
 }
 
