@@ -91,7 +91,7 @@ export async function readGitProject(project: ProjectRoot): Promise<GitProject |
 export const worktreeBranch = (id: string) => "tomverse-task-" + id;
 export const worktreePath = (home: string, id: string, subdirectory: string) => join(home, id, "checkout", subdirectory);
 
-async function verifyGitRepository(repo: GitProject) {
+export async function verifyGitRepository(repo: GitProject) {
   const [common, keys] = await Promise.all([gitCommonDirectory(repo), git(repo, ["config", "--local", "--no-includes", "--name-only", "--list", "-z"])]);
   if (!same(common, repo.commonDirectory.path) || pathIdentity(common, "directory") !== repo.commonDirectory.identity) {
     throw new Error("The selected Git repository changed.");

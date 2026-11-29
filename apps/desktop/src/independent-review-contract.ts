@@ -1,0 +1,22 @@
+import { z } from "zod";
+import type { ReviewModelResult } from "./review-contract";
+
+export const independentReviewRoute = z.enum(["cli", "api"]);
+export type IndependentReviewRoute = z.infer<typeof independentReviewRoute>;
+
+export type IndependentReviewReason =
+  | "workspace" | "dirty" | "diff" | "secret" | "no-checks" | "author"
+  | "no-cli" | "no-api" | "api-unconfirmed" | "timeout" | "provider" | "reviewer-independence" | "output" | "interrupted";
+
+export type IndependentReviewView =
+  | { status: "running"; route: IndependentReviewRoute; reviewer?: string }
+  | { status: "done"; route: IndependentReviewRoute; reviewer: string; result: ReviewModelResult }
+  | { status: "failed"; route: IndependentReviewRoute; reason: IndependentReviewReason; canRetry: boolean; canSwitch?: boolean; reviewer?: string }
+  | { status: "skipped"; route: IndependentReviewRoute };
+
+export type IndependentReviewCandidate =
+  | { route: IndependentReviewRoute; reason: IndependentReviewReason }
+  | { route: IndependentReviewRoute; providers: string[]; diff: string };
+
+export const independentReviewDecision = z.enum(["retry", "retry-cli", "retry-api", "skip"]);
+export type IndependentReviewDecision = z.infer<typeof independentReviewDecision>;

@@ -141,6 +141,11 @@ Code's own agent gets a read-only `read_terminal` tool for the terminals you lea
 
 ## Reviewing changes
 
+In **Settings > Execution and limits > Review completed Code tasks**, choose **Connected CLI** or **Tomverse API**. The default is Off. After you approve sharing for a project, completed local Code tasks with passing verification commands send their final diff to a provider that did not implement the changes. The API uses the existing Code connection and can charge credits for one request per attempt. The CLI route uses a connected Codex, Claude Code or Z.ai account in a run with its file and shell tools disabled. There is no automatic switch between the two.
+
+Start from a clean Git checkout or a new Code worktree so unrelated changes stay outside the diff. A diff containing credentials, unsupported files or too much content is withheld. The conversation shows the reviewer, findings or failure reason. You can retry the same diff, choose the other route, or decline. Review results and retry data are held for the current Desktop session.
+
+
 A saved Tomverse API task has a **Review changes** panel under its conversation, also opened by typing `/review` (optionally `/review turn` or `/review branch`) in the instruction box. Choose the scope: uncommitted changes (the working tree against HEAD, with new files), the agent's last turn (from the task's own record), or the branch against its base. The main process computes each diff; the renderer only names a scope and, for a revert, the id of a hunk.
 
 Click a line number to comment on it (Shift-click extends the range). **Add comments to the instruction** writes each comment into the instruction box with its file, lines and the code it is about. **Revert hunk** asks first, then writes through the same recorded edit as an agent patch, so the change appears in the task's list and the usual undo puts it back. It is refused when the file no longer has the hunk where the diff said, and credential files are never shown or sent to a reviewer.

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { bindProjectRoot } from "../src/host/project-root";
-import { readScopeDiff } from "../src/host/review-git";
+import { captureTaskReviewBase, readScopeDiff, readTaskReviewPatch } from "../src/host/review-git";
 import { planHunkRevert } from "../src/host/review-diff";
 
 const git = (root: string, ...args: string[]) => execFileSync("git",
@@ -126,4 +126,31 @@ test("a diff driver configured in the repository is never run", { skip: !gitAvai
   const result = await readScopeDiff(bindProjectRoot(root), "uncommitted");
   assert.equal(result.status, "ok");
   assert.throws(() => readFileSync(marker), /ENOENT/);
+});
+
+test("automatic review captures only changes since the clean starting commit, including new files and edits committed during the task", { skip: !gitAvailable }, async (t) => {
+  const { root } = makeRepo(t);
+  const project = bindProjectRoot(root);
+  const base = await captureTaskReviewBase(project);
+  assert.ok(typeof base === "object");
+  writeFileSync(join(root, "fresh.ts"), "export const fresh = 1;\n");
+  assert.equal(await captureTaskReviewBase(project), "dirty");
+  writeFileSync(join(root, "README.md"), "updated readme\n");
+  git(root, "add", "README.md");
+  git(root, "commit", "-m", "task edit");
+  const state = git(root, "status", "--porcelain");
+  const index = readFileSync(join(root, ".git", "index"));
+  const result = await readTaskReviewPatch(project, base);
+  assert.ok("diff" in result);
+  assert.match(result.diff, /\+updated readme/);
+  assert.match(result.diff, /fresh\.ts/);
+  assert.doesNotMatch(result.diff, /TOKEN=one|blob\.bin/);
+  assert.deepEqual(readFileSync(join(root, ".git", "index")), index);
+  assert.equal(git(root, "status", "--porcelain"), state);
+
+  writeFileSync(join(root, ".env"), "TOKEN=changed\n");
+  assert.deepEqual(await readTaskReviewPatch(project, base), { reason: "secret" });
+  git(root, "checkout", "--", ".env");
+  writeFileSync(join(root, "blob.bin"), Buffer.from([0, 255, 12]));
+  assert.deepEqual(await readTaskReviewPatch(project, base), { reason: "diff" });
 });

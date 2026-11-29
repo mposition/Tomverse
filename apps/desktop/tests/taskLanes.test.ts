@@ -80,6 +80,29 @@ test("an interactive CLI task is admitted immediately or refused before saving a
   assert.deepEqual(processes[0]!.sent.at(-1), cli.start);
 });
 
+test("parallel review results keep their account binding without retaining the launch command", () => {
+  const world = setup();
+  const api = world.spec("/api");
+  assert.equal(api.start.type, "start");
+  if (api.start.type !== "start") return;
+  api.start.scope.keyIdentity = "api-key-digest";
+  const apiKey = world.lanes.submit(api);
+  const cliKey = world.lanes.submit(cliSpec("/cli"));
+  const endedOwner = new AbortController();
+  const endedKey = world.lanes.submit(cliSpec("/ended", endedOwner));
+  const independentReview = { route: "api" as const, diff: "+change", providers: ["openai"] };
+  world.processes[0]!.emit({ type: "finished", runId: apiKey, task: task("completed", "/api"), independentReview });
+  world.processes[1]!.emit({ type: "finished", runId: cliKey, task: task("completed", "/cli"), independentReview });
+  endedOwner.abort();
+  world.processes[2]!.emit({ type: "finished", runId: endedKey, task: task("completed", "/ended"), independentReview });
+  assert.deepEqual(world.settled.map((result) => result.independentReview), [
+    { candidate: independentReview, keyIdentity: "api-key-digest" },
+    { candidate: independentReview },
+    undefined,
+  ]);
+  assert.ok(world.settled.every((result) => !("spec" in result)));
+});
+
 test("only eligible CLI approvals accept a note and an ended account cannot see or answer its card", () => {
   const { lanes, processes } = setup();
   const owner = new AbortController();

@@ -87,6 +87,9 @@ import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopProviderCliScanCopy } from "../../../../locales/desktopProviderCliScan";
 import { cliPathStillMatches, inspectCliPath, releaseArchiveName, supportsCliPath, applyCliReleaseFixture, watchVerifiedCliPath } from "./provider-cli-path";
 import { createProviderCliHost } from "./provider-cli-host";
+import { createIndependentReviews, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
+import { independentReviewDecision, type IndependentReviewCandidate } from "../independent-review-contract";
+import { desktopIndependentReviewCopy } from "../../../../locales/desktopIndependentReview";
 import { readProviderCliModels } from "./provider-cli-exec";
 import { loginShellKind } from "./provider-cli-login";
 import { probeIsolatedClaudeAccount } from "./claude-account";
@@ -853,8 +856,54 @@ function refreshParallel() {
   state.schedules = parallel.scheduleView();
 }
 
+const reviewAuthorizations = new Set<string>();
+const reviewOwner = () => state.account.stage === "connected" ? state.account.draftNamespace
+  : codeConnection() ? createHash("sha256").update(codeConnection()!.key).digest("hex") : "local";
+const independentReviews = createIndependentReviews({
+  owner: reviewOwner,
+  changed: broadcast,
+  async run(input, signal, reviewer) {
+    if (signingOut || closing) return { reason: "interrupted" };
+    const connection = codeConnection();
+    const keys = [connection?.key, browserSession?.accessToken, browserSession?.refreshToken, codeToken?.token, zaiKey];
+    if (keys.some((key) => key && input.diff.includes(key))) return { reason: "secret" };
+    if (input.route === "cli") return reviewThroughCli(input, {
+      providers: state.providerCliExec ?? [], signal, reviewer,
+      async resolve(provider) {
+        const kind = liveCliFile[provider];
+        const saved = state.cliPaths[kind];
+        if (!saved || !liveCliRunnable(provider, saved)) return null;
+        const found = await providerCli.resolveSaved(kind, saved);
+        if (!found || signal.aborted || state.cliPaths[kind] !== saved || !state.providerCliExec?.includes(provider)) return null;
+        const zai = provider === "zai" && zaiKey ? { key: zaiKey, configDir: zaiClaudeConfigDir() } : undefined;
+        if (provider === "zai" && !zai) return null;
+        return { file: found.file, args: providerCliExecFixture?.argsPrefix ?? found.args, zai };
+      },
+    });
+    if (!connection) return { reason: "no-api" };
+    const usesSession = "session" in connection && connection.session === true;
+    if (browserSession && usesSession && codeTokenDue()) await refreshCodeToken(browserSession);
+    if (signal.aborted || codeConnection() !== connection || signingOut || closing) return { reason: "interrupted" };
+    const credential = usesSession ? { identity: connection.key, bearer: () =>
+      codeToken?.accountId === browserSession?.accountId ? codeToken?.token ?? null : null,
+      headers: { origin: DESKTOP_APP_ORIGIN } } : connection.key;
+    const endpoint = resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: connection === fixture }, {});
+    return reviewThroughApi(input, { signal, reviewer, key: connection.key,
+      gateway: (abort) => new Gateway(endpoint, credential, (url, init) => fetch(url, { ...init, signal: AbortSignal.any([abort, ...(init?.signal ? [init.signal] : [])]) }), `TomverseDesktop/${app.getVersion()}`),
+    });
+  },
+});
+
+function finishIndependentReview(task: Task | null, input?: IndependentReviewCandidate, owner = chatSession.signal) {
+  if (task?.id && task.status === "completed" && input && owner === chatSession.signal && !owner.aborted && !closing && !signingOut) {
+    independentReviews.finish(task.id, task.root, input, owner);
+  }
+}
+
 function broadcast() {
   refreshParallel();
+  if (state.task) state.task.independentReview = state.task.id && state.task.status === "completed"
+    ? independentReviews.view(state.task.id, state.task.root) : undefined;
   refreshWorktreeDraft();
   if (codePluginScope && !currentCodePlugin(codePluginScope)) revokeCodePlugin();
   const scope = currentBrowserScope();
@@ -1517,7 +1566,7 @@ class ProviderCliStartError extends Error {
  * The permission mode in force picks the CLI's sandbox and approval options (provider-cli-exec-contract.ts); the run is never
  * wider than the mode. No Tomverse connection, token or credit is part of it.
  */
-async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typeof startInput>, "prompt" | "model" | "mode" | "saveHistory">,
+async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typeof startInput>, "prompt" | "model" | "mode" | "saveHistory" | "independentReview">,
     executionMode: CodeExecutionMode | undefined, references: NonNullable<Task["references"]>, copiedPaths: ReadonlySet<string>, previous?: Task) {
   const choice = liveCliChoiceForModel(draft.model);
   const provider = choice?.provider;
@@ -1607,7 +1656,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
-        provider, file: resolved.file, prompt: draft.prompt, permission, selection: draft.model,
+        provider, file: resolved.file, prompt: draft.prompt, permission, selection: draft.model, independentReview: draft.independentReview,
         ...(previous ? { previous: { title: previous.title, entries: previous.entries, changes: previous.changes, references: previous.references } } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
         protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),
@@ -1866,7 +1915,10 @@ function onWorkerMessage(event: WorkerEvent) {
       refreshHistory();
       if (!discarded) void generateSavedCodeTitle(state.task);
       if (!discarded) void pullLinker.flush(event.task.id);
-      if (!discarded) notifyCodeResult(event.task.status);
+      if (!discarded) {
+        notifyCodeResult(event.task.status);
+        finishIndependentReview(event.task, event.independentReview);
+      }
       // A Code connection change that waited for this task (or the discarded task's own account clear) happens now.
       if (browserSession && !fixture && ((discarded && !linkedCode) || codeConnectionSwitchPending())) syncCodeConnection(browserSession);
       if (closing && !parallel.lanes.busy()) app.quit();
@@ -4839,7 +4891,7 @@ const parallel = createParallelHost({
       ...(said && "text" in said ? { detail: said.text.replace(/\s+/g, " ").trim().slice(0, 160) } : {}) };
   },
   stopForeground: stop,
-  taskSaved: (task, key) => {
+  taskSaved: (task, key, review) => {
     const live = liveCliRuns.get(key);
     if (live) {
       liveCliRuns.delete(key);
@@ -4851,8 +4903,16 @@ const parallel = createParallelHost({
         leaveLiveCliRun();
         if (!live.owner.aborted) state.task = task;
       }
-      if (!live.owner.aborted) notifyCodeResult(task?.status ?? "unknown");
+      if (!live.owner.aborted) {
+        notifyCodeResult(task?.status ?? "unknown");
+        finishIndependentReview(task, review?.candidate, live.owner);
+      }
       if (browserSession && !fixture && codeConnectionSwitchPending()) syncCodeConnection(browserSession);
+    } else if (review?.keyIdentity) {
+      const connection = codeConnection();
+      if (connection && review.keyIdentity === createHash("sha256").update(connection.key).digest("hex")) {
+        finishIndependentReview(task, review.candidate);
+      }
     }
     refreshHistory();
     if (!live?.owner.aborted) void generateSavedCodeTitle(task);
@@ -5195,6 +5255,22 @@ function registerIpc() {
     }
     if (parallelStart ? preference !== "tomverse_api" || draft.pluginConnectionId || !parallel.lanes.mayQueue()
       : !parallel.lanes.hasRoomForOpenTask()) throw new Error("Too many tasks are running. Wait for one to finish or raise the limit.");
+    if (draft.mode !== "agent" || draft.saveHistory === false) delete draft.independentReview;
+    if (draft.independentReview) {
+      const signal = chatSession.signal;
+      const authorization = JSON.stringify([reviewOwner(), sourceProject.path, sourceProject.identity, draft.independentReview]);
+      if (!reviewAuthorizations.has(authorization)) {
+        const copy = desktopIndependentReviewCopy[state.language ?? "en"];
+        const accepted = await confirmNative({ title: copy.title, message: copy.consent, detail: draft.independentReview === "api" ? copy.apiDetail : copy.cliDetail,
+          accept: copy.enable, cancel: nativeCopy().cancel });
+        if (signal.aborted || projectRoot !== sourceProject || codeConnection() !== connection || !worker || signingOut ||
+            closing || suspended || installingUpdate() || (state.busy && !parallelStart) || pendingMutation) {
+          throw new Error("The Code connection changed.");
+        }
+        if (accepted) reviewAuthorizations.add(authorization);
+        else delete draft.independentReview;
+      }
+    }
     const references = (draft.referenceIds ?? []).map((referenceId) => {
       const reference = codeReferences.get(referenceId);
       if (!reference) throw new Error("Select the project references again.");
@@ -5636,6 +5712,23 @@ function registerIpc() {
   main("desktop:check-recovery", (id) => checkSelectedRecovery(sessionId.parse(id)));
   main("desktop:compact-task", (id) => compactSelectedTask(sessionId.parse(id)));
   main("desktop:undo-change", (id) => undoSelectedChange(z.string().min(1).max(128).parse(id)));
+  main("desktop:independent-review", async (value) => {
+    const { taskId, decision } = z.object({ taskId: sessionId, decision: independentReviewDecision }).strict().parse(value);
+    const task = state.task;
+    if (!task || task.id !== taskId || state.busy || signingOut || closing || confirmingMutation) return false;
+    const view = independentReviews.view(task.id, task.root);
+    if (view?.status !== "failed") return false;
+    if (decision !== "skip") {
+      const route = decision === "retry-api" ? "api" : decision === "retry-cli" ? "cli" : view.route;
+      const copy = desktopIndependentReviewCopy[state.language ?? "en"];
+      const signal = chatSession.signal;
+      const accepted = await confirmNative({ title: copy.title, message: copy.retryConsent, detail: route === "api" ? copy.apiDetail : copy.cliDetail,
+        accept: copy.retry, cancel: nativeCopy().cancel });
+      if (!accepted) return true;
+      if (signal.aborted || state.task !== task || state.busy || signingOut || closing) return false;
+    }
+    return independentReviews.decide(taskId, task.root, decision);
+  });
   main("desktop:review", createReviewActions({
     target: reviewTarget, ready: reviewReady, models: () => state.models, connection: codeConnection, protectedRoot: () => app.getPath("userData"),
     language: () => state.language ?? "en",

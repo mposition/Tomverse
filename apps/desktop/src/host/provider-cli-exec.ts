@@ -164,13 +164,14 @@ export async function credentialStartCard(provider: LiveCliProvider, root: strin
  * On Windows the sandbox is named here: without the config file Codex has none there and refuses every command, reads
  * included. The unelevated sandbox needs no administrator setup.
  */
-export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; platform?: NodeJS.Platform; readOnlyPaths?: readonly string[]; model?: string }): string[] {
+export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; platform?: NodeJS.Platform; readOnlyPaths?: readonly string[]; model?: string; diffOnly?: boolean }): string[] {
   const { grants } = input.plan;
   const permission = grants === "read_only" ? ["--sandbox", "read-only"]
     : grants === "auto_review" || grants === "allow_all" ? codexWriteProfile(input.readOnlyPaths ?? []) : null;
   if (!permission) throw new Error("Codex has no approval route for this permission.");
   const windows = (input.platform ?? process.platform) === "win32" ? ["-c", 'windows.sandbox="unelevated"'] : [];
   return ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", ...windows, "-C", input.cwd, ...permission,
+    ...(input.diffOnly ? ["--disable", "shell_tool", "--disable", "shell_snapshot", "--disable", "remote_control"] : []),
     ...modelArgument("--model", input.model), "-"];
 }
 
@@ -182,9 +183,9 @@ export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; pl
  * confined the way Codex's sandbox is. Claude Code itself still runs a few commands it classes as read-only (such as `echo`)
  * without asking; the credential deny rules apply to those too.
  */
-export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string }): string[] {
+export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string; diffOnly?: boolean }): string[] {
   const { grants } = input.plan;
-  const tools = claudeTools(grants, input.platform);
+  const tools = input.diffOnly ? [] : claudeTools(grants, input.platform);
   const mode = grants === "read_only" ? ["--permission-mode", "dontAsk", "--permission-prompts", "none"]
     : ["--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"];
   return ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -389,6 +390,7 @@ export type ExecRun = {
   onCatalog?: (models: CliProtocolModel[]) => void;
   cwd: string;
   prompt: string;
+  diffOnly?: true;
   mode: PermissionModeId;
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
@@ -484,6 +486,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   let skipped = 0;
   let stderrTail = "";
   // A CLI that edits without asking and has no mode that stops it cannot honour Read only: the task is not started.
+  if (run.diffOnly && (run.mode !== "read_only" || isLiveAcpProvider(run.provider))) return result("failed", null);
   if (run.onCatalog && !isLiveAcpProvider(run.provider)) return result("failed", null);
   if (!run.onCatalog && cliReadOnlyRefused(run.provider, run.mode)) return result("failed", null, { error: CLI_READ_ONLY_REFUSAL });
   // Codex changes files without asking in the write modes, so the credential files it may read are made read-only first.
@@ -494,8 +497,8 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   }
   const acp = isLiveAcpProvider(run.provider);
   const command = (paths: readonly string[]) => codeProcessLaunch(run.file, [...(run.argsPrefix ?? []),
-    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths: paths, model: run.model })
-      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model }))]);
+    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths: paths, model: run.model, diffOnly: run.diffOnly })
+      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model, diffOnly: run.diffOnly }))]);
   if (run.provider === "zai" && !run.zai?.key) return result("failed", null, { error: "Add the Z.ai Coding Plan key in Settings > Development CLIs." });
   if (run.signal.aborted) return result("stopped", null);
 
