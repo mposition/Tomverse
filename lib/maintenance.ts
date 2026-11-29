@@ -647,6 +647,8 @@ export async function cleanupExpiredData() {
   // Public share links past their expiry (docs/policy/generated-artifacts.md
   // section 19), removed and recorded the way stopping a share is.
   const expiredArtifactShares = await step("expired_artifact_shares", () => deleteExpiredArtifactShares(now));
+  const expiredCodeTaskShares = await step("expired_code_task_shares", () =>
+    prisma.codeTaskShare.deleteMany({ where: { expiresAt: { lte: now } }, limit: 5_000 }));
 
   const usageBuckets = await step("usage_buckets", () => prisma.$executeRaw`
     DELETE FROM "ChatUsageBucket"
@@ -1147,6 +1149,7 @@ export async function cleanupExpiredData() {
     assistantImportUploadClaimsReclaimed: importUploadClaims?.reclaimed ?? null,
     sessions: sessions?.count ?? null,
     expiredArtifactShares: expiredArtifactShares?.count ?? null,
+    expiredCodeTaskShares: expiredCodeTaskShares?.count ?? null,
     usageBuckets: usageBuckets === null ? null : Number(usageBuckets),
     requestLeases: requestLeases === null ? null : Number(requestLeases),
     storageCleanupQueues: storageCleanupQueues?.count ?? null,

@@ -1303,6 +1303,13 @@ export const EXPORT_DOMAIN_DECLARATIONS: ExportDomainDeclaration[] = [
       "Each public share link made from a previewed page: the page as it was shared, which conversation, answer and file it came from, its kind and when it was made and expires. The link token is withheld: it is the whole secret of a public page, and an export file holding it would hold a working key to it. The derived source key is withheld as an internal identity.",
   },
   {
+    domain: "codeTaskShare",
+    publicName: "shared_code_tasks",
+    prismaModel: "CodeTaskShare",
+    state: "included_filtered",
+    withheldReason: "Read-only Code snapshots shared by the account and their dates. The public link token and internal task key are withheld.",
+  },
+  {
     domain: "messageAttachment",
     publicName: "message_attachments",
     prismaModel: "MessageAttachment",

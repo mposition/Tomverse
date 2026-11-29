@@ -37,6 +37,8 @@ import { DraftDictation, useSpokenCommand } from "./DraftDictation";
 import { ChatDraftPlace } from "./ChatDraftLocation";
 import { TaskGithubPulls } from "./TaskGithubPulls";
 import { CodeHistoryRow } from "./CodeHistoryRow";
+import { CodeSharedLinks } from "./CodeSharedLinks";
+import { desktopCodeShareCopy } from "../../../../locales/desktopCodeShare";
 import { GitPanel } from "./GitPanel";
 import { GitApprovalSection } from "./GitApproval";
 import { PromptAttachmentChips } from "./PromptAttachments";
@@ -49,6 +51,7 @@ import { appendElementComments } from "../element-comment";
 import { useAgentBrowserReveal } from "./useAgentBrowserReveal";
 import { CodeTerminal } from "./CodeTerminal";
 import { RemoteApprovalNote, RemoteProjectPicker, RemoteProjectStatus } from "./RemoteProject";
+import { CodeDelegationPanel } from "./CodeDelegationPanel";
 import { desktopTerminalCopy } from "../../../../locales/desktopTerminal";
 import { AccountSettings, LocalMemoryPrivacy, LocalPreferences } from "./AccountSettings";
 import { Login } from "./Login";
@@ -380,6 +383,8 @@ function Desktop() {
   }
   const [modelId, setModelId] = useState("");
   const [notice, setNotice] = useState<ShellNotice | null>(null);
+  const [delegationForm, setDelegationForm] = useState<"ssh" | "amux" | null>(null);
+  const [attachAmuxCard, setAttachAmuxCard] = useState(false);
   const [handoffNotice, setHandoffNotice] = useState<HandoffNotice | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [dispatchingCode, setDispatchingCode] = useState(false);
@@ -797,6 +802,16 @@ function Desktop() {
     }
   }
 
+  async function keepDraftAfterSshGrant() {
+    if (!prompt.trim() || !codeDraft) return;
+    const next = await window.desktop.state();
+    const owner = next.account.stage === "connected" ? next.account.draftNamespace : next.localFixture ? "local-fixture" : undefined;
+    const namespace = next.draftNamespace;
+    if (!namespace || owner !== codeDraft || readCodeDraft(owner, namespace)) return;
+    writeDesktopDraft(owner, `code:${namespace}`, prompt);
+    if (previousNamespace.current === namespace && !composer.current?.value) setPrompt(prompt);
+  }
+
   // /review is the one command the composer handles itself, and only where it works: a saved task whose changes can be reviewed.
   const slashBuiltins = useMemo<SlashItem[]>(() => task && !snapshot?.remote && canReview(task) ? [{
     name: "review", kind: "builtin", argumentHint: "[turn|branch]", description: desktopCodeExtensionsCopy[language].slashReviewDescription,
@@ -897,6 +912,12 @@ ${text}` : text;
       return;
     }
     if (!canSendCode) return;
+    const remote = snapshot?.remote;
+    if (remote && !snapshot?.delegations?.some((grant) => grant.kind === "ssh" &&
+        grant.destination === remote.destination && grant.port === remote.port && grant.folder === remote.folder && grant.expiresAt > Date.now())) {
+      setDelegationForm("ssh");
+      return;
+    }
     if (canFollowUp && followUpTarget) {
       const submitted = prompt;
       const namespace = previousNamespace.current;
@@ -920,6 +941,8 @@ ${text}` : text;
     nearBottom.current = true;
     await act(async () => {
       await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
+        ...(attachAmuxCard && tomverseRoute && !cliRoute && !hybridAdaptive &&
+          snapshot?.delegations?.some((grant) => grant.kind === "amux") && { attachAmuxCard: true }),
         // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
         handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: workspaceChoice,
@@ -931,6 +954,7 @@ ${text}` : text;
         permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
       if (previousNamespace.current === namespace && composer.current?.value === prompt) changeDraft("");
       clearPromptAttachments(attachmentScope);
+      setAttachAmuxCard(false);
       setCodePlugin(undefined);
       setWorkspaceSelection(undefined);
       setCodeReferences([]);
@@ -1018,7 +1042,8 @@ ${text}` : text;
       {nativeImages && <ImageHistoryList workspace={images} onClose={() => setImagesOpen(false)} />}
       {chatRail && <ChatHistory key={`chat:${accountDraft}`} chat={chat} busy={chatAttachments.uploading} canModify={snapshot?.capabilities?.chatWrite === true}
         onImport={openImportedConversations} />}
-      {nativeReview && !nativeImages && <ChatHistory key={`review:${accountDraft}`} chat={review} product="review" busy={reviewRun.running || reviewAttachments.uploading} />}
+      {nativeReview && !nativeImages && <ChatHistory key={`review:${accountDraft}`} chat={review} product="review"
+        busy={reviewRun.running || reviewAttachments.uploading} canModify={!!snapshot?.capabilities?.review} />}
       {settingsView && <div className="settings-navigation">
         <nav aria-label="Tomverse">
           <span aria-hidden="true">Tomverse</span>
@@ -1057,9 +1082,9 @@ ${text}` : text;
             </p>}
             <ul>
               {visibleCodeHistory.map((entry) => <CodeHistoryRow key={JSON.stringify([accountDraft, snapshot.root, entry.id])} row={entry} language={language}
-                current={task?.id === entry.id} busy={Boolean(busy)}
+                current={task?.id === entry.id} busy={Boolean(busy)} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
                 onOpen={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}
-                onDelete={(menu) => deleteLocalTask(entry.id, menu)} />)}
+                onDelete={() => deleteLocalTask(entry.id, null)} />)}
             </ul>
             {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>{copy.moreTasks}</button>}
           </details>}
@@ -1133,7 +1158,7 @@ ${text}` : text;
             : nativeChat && !nativeImages && chat.selected
               ? <ChatConversationActions key={chat.selected.id} chat={chat} canModify={snapshot?.capabilities?.chatWrite === true} />
               : nativeReview && review.selected
-                ? <ChatConversationActions key={review.selected.id} chat={review} canModify={false} />
+                ? <ChatConversationActions key={review.selected.id} chat={review} canModify={!!snapshot?.capabilities?.review} busy={reviewRun.running} />
               : <button className="icon" type="button" aria-label={copy.desktopSettings} onClick={() => openSettings()}><Ellipsis size={18} /></button>}
         </div>
       </header>
@@ -1178,6 +1203,12 @@ ${text}` : text;
           {task && surface === "code" && <QueuePanel task={task} language={language} live={!!queueTarget} />}
           {(historyDraft || task?.liveCli) && !busy && !waitingForAnswer && !continueLiveCliId && <p className="notice">{copy.newHistoryRequest}</p>}
           {snapshot?.remote && <RemoteProjectStatus language={language} remote={snapshot.remote} />}
+          <CodeDelegationPanel key={accountDraft} language={language} ssh={snapshot?.remoteEnabled === true}
+            amux={snapshot?.capabilities?.amuxDelegation === true} remote={snapshot?.remote} grants={snapshot?.delegations ?? []}
+            form={delegationForm} setForm={setDelegationForm} busy={Boolean(busy)}
+            attach={attachAmuxCard} setAttach={setAttachAmuxCard}
+            canAttach={!canFollowUp && tomverseRoute && !cliRoute && !hybridAdaptive}
+            onSshGranted={keepDraftAfterSshGrant} />
           <div className="code-readiness">
             <span id="code-readiness" role="status">
               {dispatchingCode && !snapshot?.busy ? <span className="task-status-label">
@@ -1340,10 +1371,24 @@ ${text}` : text;
               : <span className="permission"><ShieldCheck size={15} aria-hidden="true" /> {copy.manual}</span>}
             <PermissionSettings view={snapshot?.permissions} language={language} act={act} />
           </div>}
-          {settingsView === "local-history" && <div className="execution-setting-row">
-            <div>{fixtureHistoryControl}<small>{privacyCopy.historyDetail}</small></div>
-            <button className="soft" type="button" onClick={openCodeHistory}>{privacyCopy.manageHistory}</button>
-          </div>}
+          {settingsView === "local-history" && <>
+            <div className="execution-setting-row">
+              <div>{fixtureHistoryControl}<small>{privacyCopy.historyDetail}</small></div>
+              <button className="soft" type="button" onClick={openCodeHistory}>{privacyCopy.manageHistory}</button>
+            </div>
+            {snapshot?.capabilities?.codeTaskTitle && <div className="execution-setting-row">
+              <label><input type="checkbox" checked={snapshot.codeTaskTitles === true}
+                onChange={(event) => {
+                  const enabled = event.currentTarget.checked;
+                  void act(() => window.desktop.setCodeTaskTitles(enabled));
+                }} /> {desktopCodeShareCopy[language].automaticTitles}
+                <small>{desktopCodeShareCopy[language].automaticTitlesDetail}</small>
+              </label>
+            </div>}
+            {snapshot?.capabilities?.codeTaskShareManagement && <div className="execution-setting-row">
+              <CodeSharedLinks language={language} key={accountDraft} />
+            </div>}
+          </>}
           {settingsView === "account" && <section className="desktop-setting-section">
           <h3>{controls.account}</h3>
           {account?.detail && <p role="status">{native[account.detail]}</p>}

@@ -876,7 +876,7 @@ export async function DELETE(req: Request, { params }: Params) {
           return NextResponse.json({ error: "You do not have access to this conversation." }, { status: 403 });
       }
     if (req.headers.get("origin") === DESKTOP_APP_ORIGIN &&
-        (existingConv.productKey !== "chat" || !desktopTextWriteEnabled("chat") || existingConv.kind !== "chat")) {
+        (!desktopTextWriteEnabled(existingConv.productKey) || existingConv.kind !== "chat")) {
       return NextResponse.json({ error: "This conversation belongs to another workspace." }, { status: 403 });
     }
     logSecurityAuditEvent("conversation.delete", {

@@ -28,6 +28,8 @@ export type SecurityAuditEvent =
     // A public page made from one previewed artifact (generated-artifacts.md §19).
     | "artifact.share.create"
     | "artifact.share.revoke"
+    | "code_task.share.create"
+    | "code_task.share.revoke"
     | "conversation.lock.set"
     | "conversation.lock.change"
     | "conversation.lock.remove"

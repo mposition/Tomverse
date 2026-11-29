@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { voiceConversationConfig } from "@tomverse/chat-core";
 import { randomUUID } from "node:crypto";
-import { desktopBillingEnabled, desktopCodeSessionEnabled, desktopDeepResearchEnabled, desktopReviewDeepResearchEnabled, desktopDriveEnabled, desktopPluginSourcesEnabled, desktopPluginsEnabled, desktopReviewPluginEnabled, desktopPromptRefinerEnabled, desktopProviderCliExecEnabled, desktopRemotePreviewEnabled, desktopVoiceEnabled } from "@/lib/nativeBearerGate";
+import { desktopAmuxDelegationEnabled, desktopBillingEnabled, desktopCodeSessionEnabled, desktopCodeTaskShareEnabled, desktopCodeTaskTitleEnabled, desktopDeepResearchEnabled, desktopReviewDeepResearchEnabled, desktopDriveEnabled, desktopPluginSourcesEnabled, desktopPluginsEnabled, desktopReviewPluginEnabled, desktopPromptRefinerEnabled, desktopProviderCliExecEnabled, desktopRemotePreviewEnabled, desktopVoiceEnabled } from "@/lib/nativeBearerGate";
 import { reasoningEffortStepsEnabled } from "@/lib/reasoningEffort";
 import { desktopManagedCodeEnabled } from "@/lib/desktopManagedCodeSwitch";
 import { codeWebSearchOffered } from "@/lib/codeWebSearch";
@@ -14,6 +14,7 @@ import { mcpPreviewEnabled } from "@/lib/mcpConnectorPolicy";
 import { readGooglePickerConfig } from "@/lib/googleDrivePickerConfig";
 import { resolveProviderApiKey } from "@/lib/modelRegistryShared";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
+import { isAdminOwnerAccount } from "@/lib/adminAuth";
 import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled, desktopChatWriteEnabled, desktopReviewWriteEnabled, desktopReviewAnalysisEnabled, desktopComposerToolsEnabled } from "@/lib/desktopReadApiContract";
 import {
   getOperationalFeatureFlags, isChatStarterEnabled, isExternalContinuationEnabledCached, isExternalImportEnabled, isImageGenerationEnabledCached, isVoiceInputEnabled,
@@ -47,7 +48,7 @@ import { promptRefinerChatExecutionRelease } from
 
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
-async function desktopChatCapabilities(userId: string, orderSeed: number | null) {
+async function desktopChatCapabilities(userId: string, orderSeed: number | null, email: string | null) {
   const desktopWrite = desktopChatWriteEnabled();
   const desktopReview = desktopReviewWriteEnabled();
   const attachmentAccess = desktopAttachmentEnabled();
@@ -122,6 +123,10 @@ async function desktopChatCapabilities(userId: string, orderSeed: number | null)
     desktopRemotePreview: desktopRemotePreviewEnabled(),
     // Code with the person's own Codex or Claude Code: a Desktop build offers the route only where this says so. The run itself calls no server route.
     desktopProviderCliExec: desktopProviderCliExecEnabled(),
+    desktopCodeTaskTitle: desktopCodeTaskTitleEnabled(),
+    desktopCodeTaskShare: desktopCodeTaskShareEnabled(),
+    desktopCodeTaskShareManagement: true,
+    desktopAmuxDelegation: desktopAmuxDelegationEnabled() && isAdminOwnerAccount({ id: userId, email }),
     desktopCodeRouteOnly: desktopProviderCliExecEnabled() && routeOnlySwitchOn(process.env) &&
       externalApiEnabled(process.env) && externalApiUserAllowed(process.env, userId),
     ...(reviewPlan ? { desktopReview: { easy: reviewEasyEnabled(), modelLimit: effectivePlanModelLimit(reviewPlan), plan: reviewPlan.tier } } : {}),
@@ -205,7 +210,7 @@ export async function GET(request: Request) {
     const [availability, desktop] = await Promise.all([
       autoAvailabilityFor(session.user.id),
       request.headers.get("origin") === DESKTOP_APP_ORIGIN
-        ? desktopChatCapabilities(session.user.id, parseStarterOrderSeed(new URL(request.url).searchParams.get("starterOrder")))
+        ? desktopChatCapabilities(session.user.id, parseStarterOrderSeed(new URL(request.url).searchParams.get("starterOrder")), session.user.email ?? null)
         : null,
     ]);
     const voice = voiceConversationConfig(process.env);

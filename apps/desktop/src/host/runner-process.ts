@@ -39,7 +39,8 @@ import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sa
 import type { RemoteWorkspace } from "../../../tomverse-cli/src/remote-workspace.js";
 import { RemoteError } from "../../../tomverse-cli/src/remote-target.js";
 import { setRemoteShadowBase } from "./remote-project";
-import { inspectRemoteChange, openRemoteWorkspace, RemoteRunError, undoRemoteChange } from "./remote-worker";
+import { inspectRemoteChange, openRemoteWorkspace, RemoteRunError, revokeSshDelegation, undoRemoteChange } from "./remote-worker";
+import { activeSshDelegation } from "./delegations";
 import { createCodeSessionTokens } from "./code-session";
 
 const parent = process.parentPort;
@@ -970,6 +971,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   };
   try {
     assertAllowed();
+    const delegation = command.project.remote ? activeSshDelegation(command.delegation, command.project.remote) : null;
+    if (command.project.remote && !delegation) throw new Error("Approve an SSH delegation for this account and project folder in Code.");
     if (usesCodePlugin && command.type === "start" && (command.input.mode !== "ask" || command.input.saveHistory !== false)) {
       throw new Error("Code plugins require an Ask task without local history.");
     }
@@ -1055,9 +1058,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     // A project on another machine: connect first, so a task never starts against a machine it cannot reach.
     let remote: RemoteWorkspace | undefined;
     if (command.project.remote) {
+      if (!delegation) throw new Error("Approve an SSH delegation for this account and project folder in Code.");
       if (command.type === "start" && command.input.orchestrate) throw new Error("Orchestration is not available in a remote project.");
       try {
-        remote = await openRemoteWorkspace(command.project, { fixtureAllowed: DESKTOP_FIXTURE_ALLOWED, signal: control.abort.signal });
+        remote = await openRemoteWorkspace(command.project, { fixtureAllowed: DESKTOP_FIXTURE_ALLOWED, signal: control.abort.signal, delegation });
       } catch (error) {
         addEvent(desktopCodeNotice(error instanceof RemoteRunError ? error.notice : "remoteUnavailable"));
         if (error instanceof RemoteError) addEvent(error.message);
@@ -1120,8 +1124,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     const memory = new ApprovalMemory();
     const protectedDirs = [tomverseHome(permissionEnv), ...protectedRoots(command.protectedRoot)];
     const permissions = new PermissionGate({
-      mode: () => permissionSetting?.mode ?? "ask",
-      rules: () => rulesFor().effective(),
+      mode: () => remote && permissionSetting?.mode !== "read_only" ? "ask" : permissionSetting?.mode ?? "ask",
+      rules: () => {
+        const rules = rulesFor().effective();
+        return remote ? rules.filter(({ effect }) => effect !== "allow") : rules;
+      },
       protectedDirs,
     });
     const output: Output = {
@@ -1184,7 +1191,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       },
     };
     const mode = journal.state.codeMode ?? (journal.state.readOnly ? journal.state.tasks.at(-1)?.plan ? "plan" : "ask" : "agent");
-    if (!usesCodePlugin) {
+    if (!usesCodePlugin && !remote) {
       // The person's own MCP servers and hooks, and the project's once approved in Settings; a failing one is reported, never fatal.
       extensions = await startLocalExtensions({
         root: workspace.root, sessionId: () => journal!.state.id, home: process.env.TOMVERSE_DESKTOP_EXTENSIONS_HOME,
@@ -1252,10 +1259,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
           if (codePermission && view.patch?.length && view.patch.every(({ action }) => action === "create" || action === "update")) {
             return { approved: true };
           }
-          const remembered = memory.match(view);
+          const remembered = remote ? null : memory.match(view);
           if (remembered) return { approved: true, remembered };
           // The boundary is read here, from the same request and with the same folders as the gate read it.
-          const request: ApprovalRequest = { ...describeApproval(view, memory), ...(checkBoundaries(view, { protectedDirs }) ? { atPcOnly: true as const } : {}) };
+          const request: ApprovalRequest = { ...describeApproval(view, memory), ...(remote ? { canRemember: false } : {}),
+            ...(checkBoundaries(view, { protectedDirs }) ? { atPcOnly: true as const } : {}) };
           task.status = "approval";
           publish();
           const action = await new Promise<Decision["action"]>((settle) => {
@@ -1573,13 +1581,15 @@ function readRecordedChange(journal: Journal, id: string, { undoAvailable = true
 /** A change of a task in a remote project: where it stands is asked of the remote machine. */
 async function readRemoteRecorded(command: Extract<WorkerCommand, { type: "read-change" }>): Promise<WorkerEvent> {
   const reply = { type: "change-diff", requestId: command.requestId } as const;
-  if (active) return { ...reply, inspection: null };
+  const delegation = command.project.remote && activeSshDelegation(command.delegation, command.project.remote);
+  if (active || !delegation) return { ...reply, inspection: null };
   let journal: Journal | undefined;
   try {
     journal = openRecordedSession(command, command.sourceProject ?? command.project);
     if (!journal) return { ...reply, inspection: null };
     return { ...reply, inspection: await inspectRemoteChange(journal, command.recordId, command.project, {
       clean: (text) => cleanText(text), unknown: journalStatus(journal.state) === "unknown", fixtureAllowed: DESKTOP_FIXTURE_ALLOWED,
+      delegation, undoAvailable: delegation.operations.write,
     }) };
   } catch {
     return { ...reply, inspection: null };
@@ -1591,7 +1601,8 @@ async function readRemoteRecorded(command: Extract<WorkerCommand, { type: "read-
 /** Puts one change of a remote task back on the remote machine. */
 async function undoRemoteRecorded(command: Extract<WorkerCommand, { type: "undo-change" }>): Promise<WorkerEvent> {
   const reply = { type: "change-undone", requestId: command.requestId } as const;
-  if (active || recovery) return { ...reply, result: "unavailable" };
+  const delegation = command.project.remote && activeSshDelegation(command.delegation, command.project.remote);
+  if (active || recovery || !delegation?.operations.write) return { ...reply, result: "unavailable" };
   let journal: Journal | undefined;
   let unlockProject: (() => void) | undefined;
   let undoStarted = false;
@@ -1601,7 +1612,7 @@ async function undoRemoteRecorded(command: Extract<WorkerCommand, { type: "undo-
     if (!journal || journalStatus(journal.state) === "unknown") return { ...reply, result: "unavailable" };
     assertProjectRoot(command.project);
     undoStarted = true;
-    const outcome = await undoRemoteChange(journal, command.recordId, command.project, { fixtureAllowed: DESKTOP_FIXTURE_ALLOWED });
+    const outcome = await undoRemoteChange(journal, command.recordId, command.project, { fixtureAllowed: DESKTOP_FIXTURE_ALLOWED, delegation });
     return outcome === "undone" ? { ...reply, result: "undone", changes: journalChanges(journal.state) } : { ...reply, result: outcome };
   } catch {
     return { ...reply, result: undoStarted ? "unconfirmed" : "unavailable" };
@@ -1976,6 +1987,8 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
       if (asking && (data.subtask === undefined || asking === data.subtask)) active.approval?.settle("deny");
       active.refresh?.();
     }
+  } else if (data.type === "revoke-ssh-delegation") {
+    revokeSshDelegation(data);
   } else if (data.type === "stop" && active?.runId === data.runId) {
     active.cancelled = true;
     active.abort.abort();
