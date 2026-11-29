@@ -394,7 +394,7 @@ export type ExecRun = {
   signal: AbortSignal;
   onEvent: (event: ExecEvent) => void;
   /** Claude Code and the ACP CLIs: asks the person; false denies. Called one request at a time. */
-  approve?: (request: CliApproval, signal: AbortSignal) => Promise<boolean>;
+  approve?: (request: CliApproval, signal: AbortSignal) => Promise<boolean | { denied: true; note: string }>;
   platform?: NodeJS.Platform;
   /** Lower limits for a test. */
   limits?: Partial<{ stream: number; line: number; handshake: number; confirm: number }>;
@@ -543,7 +543,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     }
     run.onEvent(event);
   };
-  const client = isLiveAcpProvider(run.provider) ? createAcpClient({ provider: run.provider, cwd: run.cwd, prompt: run.prompt, mode: run.mode, plan, send, emit, approve: run.approve, signal: run.signal,
+  const client = isLiveAcpProvider(run.provider) ? createAcpClient({ provider: run.provider, cwd: run.cwd, prompt: run.prompt, mode: run.mode, plan, send, emit, approve: run.approve ? async (request, signal) => (await run.approve?.(request, signal)) === true : undefined, signal: run.signal,
     model: run.model, onCatalog: run.onCatalog, handshakeMs: run.limits?.handshake, confirmMs: run.limits?.confirm }) : undefined;
 
   const answer = (requestId: string, request: Json) => {
@@ -553,14 +553,16 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     pendingApprovals.set(requestId, controller);
     const signal = AbortSignal.any([run.signal, controller.signal]);
     approvals = approvals.then(async () => {
-      let allowed = false;
+      let decision: boolean | { denied: true; note: string } = false;
       try {
-        allowed = !!run.approve && plan.approvals === "card" && !signal.aborted && await run.approve({ id: requestId, tool, input }, signal);
-      } catch { allowed = false; }
+        if (run.approve && plan.approvals === "card" && !signal.aborted) decision = await run.approve({ id: requestId, tool, input }, signal);
+      } catch { decision = false; }
+      const allowed = decision === true && !signal.aborted;
+      const note = typeof decision === "object" && !signal.aborted ? decision.note : undefined;
       pendingApprovals.delete(requestId);
       if (controller.signal.aborted && !run.signal.aborted) return;
       send({ type: "control_response", response: { subtype: "success", request_id: requestId,
-        response: allowed ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The person declined this action in Tomverse Desktop." } } });
+        response: allowed ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: ["The person declined this action in Tomverse Desktop.", note].filter(Boolean).join("\n") } } });
     });
   };
 

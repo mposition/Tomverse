@@ -134,6 +134,18 @@ function claude() {
     const prompt = taskPrompt(first.message.content[0].text);
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
     out({ type: "system", subtype: "init", session_id: first.session_id, model: "claude-test", permissionMode: "default" });
+    if (prompt.includes("[repeat-read]")) {
+      const reads = [];
+      for (const [index, file_path] of ["notes.txt", "notes.txt", "other.txt"].entries()) {
+        out({ type: "control_request", request_id: "read-" + index,
+          request: { subtype: "can_use_tool", tool_name: "Read", input: { file_path } } });
+        reads.push(JSON.parse(await next()).response.response.behavior);
+      }
+      record({ prompt, reads });
+      out({ type: "assistant", uuid: "a-read", message: { model: "claude-test", content: [{ type: "text", text: "Read checks complete." }] } });
+      out({ type: "result", subtype: "success", is_error: false, result: "finished" });
+      return;
+    }
     if (scenario === "claude-gone") {
       // The CLI asks, then ends without waiting for the answer.
       out({ type: "control_request", request_id: "r-gone", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" }, tool_use_id: "t-gone" } });
