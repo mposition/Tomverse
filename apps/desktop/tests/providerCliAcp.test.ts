@@ -1045,17 +1045,40 @@ test("A command that names a credential file through shell quoting, escapes, bra
     await writeFile(join(cwd, ".qwen", "settings.json"), "{}");
     const refused = ["cat .e\"\"nv", "cat '.e'nv", "cat .e\\nv", "cat .e`nv", "cat \".\"env", "cat .{e,}nv", "cat {notes.txt,.env}", "cat .en?", "cat .e*",
       "cat ./.[e]nv", "cat docs/../.e*", "cat .q*/settings.json", "cat */settings.json", "cat $'\\x2eenv'", "cat .e[nv", "cat .q\"\"wen/settings.json",
-      `echo ${Array.from({ length: 7 }, () => "{a,b}").join("")}`];
+      `echo ${Array.from({ length: 7 }, () => "{a,b}").join("")}`,
+      // A variable joined to its word, or a command or process substitution, cannot be judged by name.
+      "cat .${UNSET}env", "cat .e$X", "cat \"$X\"env", "cat .e${X:-}nv", "cat $(printf .e; printf nv)", "cat <(cat notes.txt)", "Get-Content \"$(\".e\")nv\""];
     for (const command of refused) {
       assert.ok(commandNamesCredential(command, cwd), command);
       assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan: cliPermissionPlan("qwen", "ask") }).verdict, "refuse", command);
     }
     // Quoting, braces and wildcards that reach no credential file still go to the card.
-    for (const command of ["cat \"notes.txt\"", "ls *.txt", "ls docs/*", "echo {a,b}", "git log --format='%h %s'", "cat no?es.txt"]) {
+    for (const command of ["cat \"notes.txt\"", "ls *.txt", "ls docs/*", "echo {a,b}", "git log --format='%h %s'", "cat no?es.txt",
+      "echo $HOME", "ls \"$HOME/docs\"", "echo $env:PATH", "echo ${HOME}"]) {
       assert.equal(commandNamesCredential(command, cwd), false, command);
       assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan: cliPermissionPlan("qwen", "ask") }).verdict, "ask", command);
     }
   });
+});
+
+test("A command is judged from every working folder its request names", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "tomverse-acp-workdir-"));
+  try {
+    const cwd = join(root, "project");
+    const home = join(root, "home");
+    await mkdir(join(cwd, "docs"), { recursive: true });
+    await mkdir(join(home, ".qwen"), { recursive: true });
+    await writeFile(join(home, ".qwen", "settings.json"), "{}");
+    try { await symlink(join(home, ".qwen"), join(cwd, "docs", "cfg"), process.platform === "win32" ? "junction" : "dir"); } catch { t.skip("This system does not allow links."); return; }
+    const ask = (rawInput: Record<string, unknown>) => classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput }), { cwd, plan: cliPermissionPlan("qwen", "ask") }).verdict;
+    // From the project the word leads nowhere; from `docs` it is the link to the settings folder.
+    assert.equal(ask({ command: "cat cfg/settings.json" }), "ask");
+    for (const key of ["cwd", "workdir", "Cwd", "directory", "working_directory"]) assert.equal(ask({ command: "cat cfg/settings.json", [key]: "docs" }), "refuse", key);
+    assert.equal(ask({ command: "ls", cwd: "docs" }), "ask");
+    // A working folder that is not a path refuses.
+    assert.equal(ask({ command: "ls", cwd: 5 }), "refuse");
+    assert.equal(ask({ command: "ls", cwd: "docs\u0000" }), "refuse");
+  } finally { await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
 test("A request that holds more than is looked at in part is refused, not judged on its first part", async () => {

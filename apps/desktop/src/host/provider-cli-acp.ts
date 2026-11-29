@@ -232,12 +232,32 @@ export async function acpCredentialPathsIn(root: string): Promise<string[]> {
  * (`.q*\/settings.json`), and ANSI-C quoting with an escape (`$'\x2eenv'`), cannot be judged without running anything: they refuse.
  */
 export function commandNamesCredential(command: string, cwd: string): boolean {
-  if (/\$'[^']*\\/.test(command)) return true;
+  if (/\$'[^']*\\/.test(command) || /\$\(|[<>]\(/.test(command)) return true;
   const variants = braceVariants(command);
   if (!variants) return true;
-  return variants.some((variant) => [variant, variant.replace(/["'`\\]/g, "")].some((form) =>
+  return variants.some((variant) => gluedExpansion(variant) || [variant, variant.replace(/["'`\\]/g, "")].some((form) =>
     commandNamesSecretPath(form, { everyWord: true }) ||
     commandWords(form).some((word) => acpSecretPath(word) || (word.length <= 4_096 && (judgeCredential(word, cwd, false) || wildcardNamesCredential(word, cwd))))));
+}
+
+const wordEdge = /[\s"'=,;<>|&()`]/;
+/**
+ * Whether a variable expansion is joined to other characters of its word (`.${UNSET}env`, `.e$X`, `$X.env`): what the word
+ * becomes depends on the variable, so it cannot be judged by name. An expansion that is a word of its own, or that only leads a
+ * path (`$HOME/.env`, PowerShell `$env:USERPROFILE\.env`), is judged by the rest of the word as usual.
+ */
+function gluedExpansion(text: string): boolean {
+  for (const match of text.matchAll(/\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]/g)) {
+    // A quote ends no word (`"$X"env` is one word): the neighbours are read past quotes.
+    let start = match.index - 1;
+    while (start >= 0 && `"'`.includes(text[start]!)) start -= 1;
+    let end = match.index + match[0].length;
+    while (end < text.length && `"'`.includes(text[end]!)) end += 1;
+    const before = start >= 0 ? text[start] : undefined;
+    const after = end < text.length ? text[end] : undefined;
+    if ((before !== undefined && !wordEdge.test(before)) || (after !== undefined && !wordEdge.test(after) && !"/\\:".includes(after))) return true;
+  }
+  return false;
 }
 
 const BRACE_LIMIT = 64;
@@ -279,6 +299,8 @@ const howToWrite = new Set(["overwrite", "replace_all", "replaceall"]);
 const pathKeys = new Set(["path", "file_path", "filepath", "absolute_path", "absolutepath", "file", "filename", "notebook_path", "target", "source",
   "destination", "dest", "old_path", "new_path", "directory", "dir", "cwd"]);
 const listKeys = new Set(["paths", "files", "file_paths"]);
+/** Arguments that name the folder a command runs in. */
+const workFolderKeys = new Set(["cwd", "workdir", "work_dir", "working_directory", "workingdirectory", "directory", "dir"]);
 /** A request to read or search is allowed in Read only when it names where, and every place is inside the project. */
 const readKinds = new Set(["read", "search"]);
 
@@ -620,7 +642,13 @@ export function classifyAcpPermission(params: unknown, context: { cwd: string; p
     approval = { id, tool: title ?? kind, input: { kind, ...(title ? { title } : {}), ...(paths.length ? { paths } : {}), ...(raw ? { rawInput: raw } : {}) } };
   }
 
-  const secret = paths.some((path) => namesCredential(path, context.cwd)) || commands.some((text) => commandNamesCredential(text, context.cwd));
+  // A command's words are judged from the project and from every working folder its request names (a `cwd` in a subfolder where
+  // `config` is a link to a `.env`); a working folder that cannot be resolved refuses.
+  const workFolders = Object.entries(raw ?? {}).filter(([key]) => workFolderKeys.has(key.toLowerCase())).map(([, value]) => value);
+  const commandBases = workFolders.every((value) => typeof value === "string" && realPathOf(value, context.cwd) !== null)
+    ? [context.cwd, ...workFolders.map((value) => resolve(context.cwd, value as string))] : null;
+  const secret = paths.some((path) => namesCredential(path, context.cwd)) ||
+    (commands.length > 0 && (!commandBases || commands.some((text) => commandBases.some((base) => commandNamesCredential(text, base)))));
   const inside = paths.every((path) => insideProject(path, context.cwd));
   const result = (verdict: AcpPermission["verdict"], marked = approval): AcpPermission => ({ verdict, approval: marked, allowOption, rejectOption });
   if (context.plan.approvals === "none") {
