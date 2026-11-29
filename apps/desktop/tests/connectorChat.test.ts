@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildMcpProgressChunk } from "../../../lib/mcpConnectorProgress";
 import { chatConversation, chatTurnInput, type ChatConversation } from "../src/chat-contract";
-import { desktopChatApi } from "../src/host/chat-api";
+import { DesktopChatContextChanged, desktopChatApi } from "../src/host/chat-api";
 
 const origin = "https://tomverse.example";
 const turn = { requestId: crypto.randomUUID(), prompt: "Find the open issues", modelId: "gpt-6-luna", selectionMode: "manual", effort: "default" } as const;
@@ -20,13 +20,19 @@ function conversation(): ChatConversation {
     messages: [{ id: "question-1", role: "user", content: "Find the open issues", status: "normal" }] });
 }
 
-async function streamWith(mcpConnectionId: string | undefined) {
+async function streamWith(mcpConnectionId: string | undefined, staleTurns = 0) {
   const requests: Array<{ path: string; body?: Record<string, unknown>; headers: Headers }> = [];
   const realFetch = globalThis.fetch;
+  let prepared = 0;
+  let turns = 0;
   globalThis.fetch = (async (input: Request | URL | string, init?: RequestInit) => {
     const url = new URL(String(input));
     requests.push({ path: url.pathname, body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined, headers: new Headers(init?.headers) });
-    if (url.pathname === "/api/chat/context") return Response.json({ ok: true, contextBundle: "signed-bundle" });
+    if (url.pathname === "/api/chat/context") return Response.json({ ok: true, contextBundle: prepared++ ? "fresh-bundle" : "signed-bundle" });
+    if (turns++ < staleTurns) {
+      // The project-context refusal a project conversation answers a turn whose prepared context went stale with.
+      return Response.json({ code: "CHAT_CONTEXT_BUNDLE_STALE", details: { requiresPreflight: true, refusalReason: "project_context_required" } }, { status: 409 });
+    }
     return new Response(buildMcpProgressChunk("searching") + "Here are the issues.", { headers: { "content-type": "text/plain" } });
   }) as typeof fetch;
   try {
@@ -40,15 +46,32 @@ async function streamWith(mcpConnectionId: string | undefined) {
   }
 }
 
-test("a chosen plugin rides on the Chat turn without a signed-context step and reports its progress", async () => {
+test("a chosen plugin rides on the Chat turn with its prepared context and reports its progress", async () => {
   const { requests, seen } = await streamWith("conn_1");
-  assert.deepEqual(requests.map(({ path }) => path), ["/api/chat"]);
-  assert.equal(requests[0].body?.mcpConnectionId, "conn_1");
-  assert.equal(requests[0].body?.contextBundle, undefined);
-  assert.equal(requests[0].headers.get("authorization"), "Bearer desktop-token");
-  assert.equal(requests[0].headers.get("cookie"), null);
+  assert.deepEqual(requests.map(({ path }) => path), ["/api/chat/context", "/api/chat"]);
+  assert.equal(requests[1].body?.mcpConnectionId, "conn_1");
+  assert.equal(requests[1].body?.contextBundle, "signed-bundle");
+  assert.equal("routerLocationFusion" in (requests[1].body ?? {}), false);
+  for (const { headers } of requests) {
+    assert.equal(headers.get("authorization"), "Bearer desktop-token");
+    assert.equal(headers.get("cookie"), null);
+  }
   assert.ok(seen.some(({ mcp }) => mcp === "searching"));
   assert.equal(seen.at(-1)?.text, "Here are the issues.");
+});
+
+test("a plugin turn whose context went stale prepares it once more and keeps its plugin", async () => {
+  const { requests, seen } = await streamWith("conn_1", 1);
+  assert.deepEqual(requests.map(({ path }) => path), ["/api/chat/context", "/api/chat", "/api/chat/context", "/api/chat"]);
+  assert.equal(requests[2].body?.previousContextBundle, "signed-bundle");
+  assert.equal(requests[3].body?.contextBundle, "fresh-bundle");
+  assert.equal(requests[3].body?.mcpConnectionId, "conn_1");
+  assert.equal(requests[3].body?.assistantMessageId, requests[1].body?.assistantMessageId);
+  assert.equal(seen.at(-1)?.text, "Here are the issues.");
+});
+
+test("a plugin turn refused twice for stale context stops rather than sending without it", async () => {
+  await assert.rejects(streamWith("conn_1", 2), DesktopChatContextChanged);
 });
 
 test("without a plugin the Chat turn is unchanged", async () => {

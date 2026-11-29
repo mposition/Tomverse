@@ -430,10 +430,10 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
           return null;
         }
       };
-      // A chosen plugin turn is never a signed-context (location fusion) turn, as on the web.
       const mcpConnectionId = input.review ? undefined : input.mcpConnectionId;
-      // Memory, the assistant and the project reach the model through this context. A Review of several models carries the one its admission was priced with.
-      const ownContext = !input.admission && !mcpConnectionId && (!input.review || input.reviewContext === true);
+      // Memory, the assistant and the project reach the model through this context, a chosen plugin turn included, as on
+      // the web; a project conversation is refused without it. A Review of several models carries the one its admission was priced with.
+      const ownContext = !input.admission && (!input.review || input.reviewContext === true);
       const contextBundle = input.admission ? input.admission.contextBundle : ownContext ? await prepare() : null;
       const timeout = new AbortController();
       const watchdog = createChatLivenessWatchdog({ onExpire: () => timeout.abort() });
