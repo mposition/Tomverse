@@ -510,7 +510,10 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     assert.deepEqual((await outcomes()).configSets, [{ configId: "model", value: "vibe/large" }]);
     await expect(page.locator(".task-status")).toContainText("Mistral Vibe · Vibe Large");
-    await expect(codeModelControl(page)).toContainText("Mistral Vibe · Vibe Large");
+    await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
+    await codeModelControl(page).click();
+    await expect(codeModelPicker(page).getByRole("switch", { name: "Smart Adaptive", exact: true })).toBeChecked();
+    await codeModelPicker(page).getByTestId("model-picker-done").click();
     assert.equal(gateway.completions.length, 0);
     const routedTaskId = (await state()).task?.id;
     await send("Follow up on the routed task [simple]");
@@ -519,6 +522,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal((await state()).task?.id, routedTaskId);
     assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 1);
     assert.deepEqual((await outcomes()).configSets, [{ configId: "model", value: "vibe/large" }]);
+    await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
     await newTask();
     await send("Route to the API");
     await expect(page.getByText("Executed through the API.", { exact: true })).toBeVisible({ timeout: 30_000 });

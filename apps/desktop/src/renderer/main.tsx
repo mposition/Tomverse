@@ -667,8 +667,8 @@ function Desktop() {
   const pausedByQuota = task?.status === "blocked" && !!task.quota;
   const pausedForInput = pausedByQuota || waitingForAnswer;
   const taskSelectionLocked = !!task && (snapshot?.busy || pausedForInput);
-  const composerModelId = (taskSelectionLocked && task.model) || selectedModel?.id || "";
-  const selectedCodeModelName = models.find(({ id }) => id === composerModelId)?.name || composerModelId ||
+  const composerModelId = (taskSelectionLocked && !hybridAdaptive && task.model) || selectedModel?.id || "";
+  const composerModelName = models.find(({ id }) => id === composerModelId)?.name || composerModelId ||
     (snapshot?.codeCatalog === "loading" ? copy.loadingCodeModels : copy.modelsUnavailable);
   const composerEffort = taskSelectionLocked ? task.effort ?? "default" : cliRoute ? "default" : effort;
   // A task run by the person's own CLI takes no instruction while it runs: the CLI reads one prompt.
@@ -680,10 +680,6 @@ function Desktop() {
   const continueLiveCliId = !busy && !codeHandoff && liveCli && task?.liveCli && task.id &&
     task.execution?.executionMode === "provider_cli" && canContinueLiveCliStatus(task.status) &&
     (hybridAdaptive || (selectedCli && task.execution.cli === liveCliNames[selectedCli])) ? task.id : undefined;
-  const previousCli = continueLiveCliId && hybridAdaptive && task?.execution?.executionMode === "provider_cli" ? task.execution.cli : undefined;
-  const composerModelName = previousCli
-    ? [cliName(previousCli, language), task?.liveCliModel].filter(Boolean).join(" · ")
-    : selectedCodeModelName;
   const queueTarget = task?.id && snapshot?.busy && (task.status === "running" || task.status === "approval") &&
     task.execution?.executionMode === "tomverse_api" && !codeHandoff && !codeReferences.length ? task.id : undefined;
   const canQueue = !!queueTarget && online && !requesting && !!prompt.trim();
@@ -1293,7 +1289,7 @@ ${text}` : text;
                 disabled={Boolean(busy || pausedForInput || canFollowUp)} select={(id) => setCodePlugin(id ? { id, namespace: pluginNamespace } : undefined)} />}
               <div className="spacer" />
               {(composerModelId || !catalogUnavailable) && <CodeModelPicker account={accountDraft} language={language} label={copy.modelEffort}
-                models={models} selectedId={composerModelId} name={composerModelName} continuing={Boolean(previousCli)}
+                models={models} selectedId={composerModelId} name={composerModelName}
                 detail={composerEffort !== "default" ? ` · ${effortLabel(language, composerEffort)}` : undefined}
                 disabled={Boolean(busy || pausedForInput)} onSelect={setModelId}
                 effort={<>
