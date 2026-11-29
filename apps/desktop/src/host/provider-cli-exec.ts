@@ -6,11 +6,14 @@ import { StringDecoder } from "node:string_decoder";
 import { killTree, killTreeSync } from "../../../tomverse-cli/src/commands.js";
 import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { PermissionModeId } from "../permission-contract";
-import { cliModelArgumentPattern, cliPermissionPlan, LIVE_CLI_LIMITS, ZAI_ANTHROPIC_BASE_URL, type CliPermissionPlan, type LiveCliProvider } from "../provider-cli-exec-contract";
+import type { ApprovalRequest } from "../contract";
+import { CLI_READ_ONLY_REFUSAL, CREDENTIAL_START_SHOWN, cliMayReadCredentials, cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, isLiveAcpProvider, LIVE_CLI_LIMITS, liveCliNames, ZAI_ANTHROPIC_BASE_URL, type CliPermissionPlan, type LiveCliProvider } from "../provider-cli-exec-contract";
 import { codeProcessLaunch } from "./code-process-launch";
+import { ACP_EXIT_GRACE_MS, acpArguments, acpCredentialPathsIn, createAcpClient } from "./provider-cli-acp";
 
 /**
- * Runs the person's own provider CLI (Codex `exec`, Claude Code's stream protocol) for one task and turns what it prints
+ * Runs the person's own provider CLI (Codex `exec`, Claude Code's stream protocol, or an ACP agent: Qwen Code, Grok Build, Kimi Code,
+ * Mistral Vibe, MiniMax Code; see provider-cli-acp.ts) for one task and turns what it prints
  * into the events the Code screen already shows. The file is the one the person saved and trusted (providerCli.resolveSaved);
  * this module never searches PATH and never takes a path from model output. It calls no Tomverse API and spends no credits.
  */
@@ -26,7 +29,9 @@ export type ExecEvent =
   | { type: "notice"; text: string }
   | { type: "turn"; state: "completed" | "failed"; error?: string };
 
-export type CliApproval = { id: string; tool: string; input: Record<string, unknown> };
+export type CliApproval = { id: string; tool: string; input: Record<string, unknown>;
+  /** The request names a credential file or a provider settings folder: the card is never shown, and the answer is no. */
+  refused?: boolean };
 
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -103,6 +108,22 @@ export async function credentialPathsIn(root: string): Promise<string[]> {
 }
 
 /**
+ * The card a task on a CLI that can read credential files without asking must have approved before it starts (cliMayReadCredentials),
+ * or null when it starts without one: another CLI, or a project with no credential files, judged as its permission requests
+ * are (acpCredentialPathsIn: provider settings folders and links too). A project folder that cannot be
+ * searched counts as holding them (`**`). It names up to CREDENTIAL_START_SHOWN of them and counts the rest; it is answered at this PC only.
+ */
+export async function credentialStartCard(provider: LiveCliProvider, root: string, clean: (text: string) => string = (text) => text): Promise<ApprovalRequest | null> {
+  if (!cliMayReadCredentials(provider)) return null;
+  let found: string[];
+  try { found = await acpCredentialPathsIn(root); } catch { found = ["**"]; }
+  if (!found.length) return null;
+  const cli = liveCliNames[provider];
+  return { id: randomUUID(), root: clean(root), tool: cli, canRemember: false, atPcOnly: true,
+    credentialStart: { cli, paths: found.slice(0, CREDENTIAL_START_SHOWN).map(clean), more: Math.max(0, found.length - CREDENTIAL_START_SHOWN) } };
+}
+
+/**
  * `codex exec` never asks for approval. The user's config file and exec-policy rules are not loaded (they could widen the
  * sandbox or add tools that run outside it); the flags below are the whole permission. The prompt comes on stdin.
  * On Windows the sandbox is named here: without the config file Codex has none there and refuses every command, reads
@@ -167,10 +188,12 @@ export function cliExecEnvironment(env: NodeJS.ProcessEnv, provider: LiveCliProv
     if (value) result[platform === "win32" && name.toLowerCase() === "path" ? "PATH" : name] = value;
   }
   result.NO_COLOR = "1";
-  if (provider !== "openai") {
+  if (provider === "anthropic" || provider === "zai") {
     result.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
     result.DISABLE_AUTOUPDATER = "1";
   }
+  // Antigravity: its own update switch (the fixture sets it too), so a run never replaces the person's file.
+  if (provider === "google") result.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   if (provider === "zai" && zai) {
     result.CLAUDE_CONFIG_DIR = zai.configDir;
     result.ANTHROPIC_BASE_URL = ZAI_ANTHROPIC_BASE_URL;
@@ -334,11 +357,11 @@ export type ExecRun = {
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
   onEvent: (event: ExecEvent) => void;
-  /** Claude Code only: asks the person; false denies. Called one request at a time. */
+  /** Claude Code and the ACP CLIs: asks the person; false denies. Called one request at a time. */
   approve?: (request: CliApproval, signal: AbortSignal) => Promise<boolean>;
   platform?: NodeJS.Platform;
   /** Lower limits for a test. */
-  limits?: Partial<{ stream: number; line: number }>;
+  limits?: Partial<{ stream: number; line: number; handshake: number; confirm: number }>;
 };
 export type ExecResult = {
   status: "completed" | "stopped" | "failed" | "unknown";
@@ -387,6 +410,8 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     ({ status, exitCode, plan, skipped, stderr: stderrTail, ...extra });
   let skipped = 0;
   let stderrTail = "";
+  // A CLI that edits without asking and has no mode that stops it cannot honour Read only: the task is not started.
+  if (cliReadOnlyRefused(run.provider, run.mode)) return result("failed", null, { error: CLI_READ_ONLY_REFUSAL });
   // Codex changes files without asking in the write modes, so the credential files it may read are made read-only first.
   let readOnlyPaths: string[] = [];
   try { if (run.provider === "openai" && plan.grants !== "read_only") readOnlyPaths = await credentialPathsIn(run.cwd); } catch {
@@ -395,8 +420,10 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   if (codexWriteProfile(readOnlyPaths).join(" ").length > PROFILE_CHARACTERS) {
     return result("failed", null, { error: "The project has too many credential files to protect. Use Read only, or another route." });
   }
+  const acp = isLiveAcpProvider(run.provider);
   const args = [...(run.argsPrefix ?? []),
-    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths, model: run.model }) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model }))];
+    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths, model: run.model })
+      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model }))];
   if (run.provider === "zai" && !run.zai?.key) return result("failed", null, { error: "Add the Z.ai Coding Plan key in Settings > Development CLIs." });
   if (run.signal.aborted) return result("stopped", null);
 
@@ -417,6 +444,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   const stdin = child.stdin!;
   stdin.on("error", () => undefined);
   const parse = run.provider === "openai" ? codexParser() : claudeParser();
+  let exitTimer: ReturnType<typeof setTimeout> | undefined;
   let turn: "completed" | "failed" | undefined;
   let error: string | undefined;
   let bytes = 0;
@@ -426,9 +454,15 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   const pendingApprovals = new Map<string, AbortController>();
   const send = (frame: Json) => { try { stdin.write(`${JSON.stringify(frame)}\n`); } catch { /* The CLI already ended. */ } };
   const emit = (event: ExecEvent) => {
-    if (event.type === "turn") { turn = event.state; error = event.error ?? error; }
+    if (event.type === "turn") {
+      turn = event.state; error = event.error ?? error;
+      // An ACP agent does not always leave when its input ends: after the turn it is given a moment, then ended with its tree.
+      if (acp) { stdin.end(); exitTimer ??= setTimeout(() => { void kill(); }, event.state === "failed" ? 0 : ACP_EXIT_GRACE_MS); }
+    }
     run.onEvent(event);
   };
+  const client = isLiveAcpProvider(run.provider) ? createAcpClient({ provider: run.provider, cwd: run.cwd, prompt: run.prompt, mode: run.mode, plan, send, emit, approve: run.approve, signal: run.signal,
+    handshakeMs: run.limits?.handshake, confirmMs: run.limits?.confirm }) : undefined;
 
   const answer = (requestId: string, request: Json) => {
     const input = isRecord(request.input) ? request.input : {};
@@ -452,6 +486,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     let frame: unknown;
     try { frame = JSON.parse(line); } catch { skipped += 1; return; }
     if (!isRecord(frame)) { skipped += 1; return; }
+    if (client) { client.handle(frame); return; }
     if (run.provider !== "openai") {
       if (frame.type === "control_request" && isRecord(frame.request) && frame.request.subtype === "can_use_tool" && typeof frame.request_id === "string") {
         answer(frame.request_id, frame.request);
@@ -500,17 +535,20 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
       // killTree lists the orphans of the exited process too: on Windows by the parent id they still record, on POSIX by the
       // process group (a command that started its own session is not found once its parent is gone).
       for (const controller of pendingApprovals.values()) controller.abort();
+      client?.cancelPending();
       void kill();
       // A grandchild that kept the pipes open must not hold the run: give the pipes a moment to flush, then let go.
       setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); done(code); }, closeDeadline).unref();
     });
   });
 
-  const onAbort = () => { for (const controller of pendingApprovals.values()) controller.abort(); void kill(); };
+  const onAbort = () => { for (const controller of pendingApprovals.values()) controller.abort(); client?.cancelPending(); void kill(); };
   run.signal.addEventListener("abort", onAbort, { once: true });
   if (run.signal.aborted) onAbort();
 
-  if (run.provider === "openai") {
+  if (client) {
+    client.start();
+  } else if (run.provider === "openai") {
     stdin.end(run.prompt);
   } else {
     send({ type: "user", session_id: sessionId, uuid: randomUUID(), parent_tool_use_id: null,
@@ -521,16 +559,22 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     const exitCode = await closed;
     stdout.end();
     await approvals.catch(() => undefined);
+    await client?.idle();
     if (spawnFailed) return result("failed", null, { error: "The CLI could not be started." });
     if (run.signal.aborted) return result("stopped", exitCode);
     if (overflow) return result("failed", exitCode, { error: "The CLI printed more than Tomverse Desktop reads." });
-    if (turn === "completed" && exitCode === 0) return result("completed", exitCode);
+    // An ACP agent that finished its turn is ended by this adapter when it does not leave itself, so its exit code says nothing.
+    if (turn === "completed" && (exitCode === 0 || acp)) return result("completed", exitCode);
+    // An ACP agent that ended before it was given the task changed nothing.
+    if (!turn && client && !client.prompted()) return result("failed", exitCode, { error: "The CLI ended before it accepted the task." });
     // A run that ended without saying how it went has an unknown outcome: it may have changed files.
     if (!turn) return result("unknown", exitCode, { error });
     return result("failed", exitCode, { error });
   } finally {
     run.signal.removeEventListener("abort", onAbort);
     process.removeListener("exit", onExit);
+    clearTimeout(exitTimer);
+    client?.dispose();
     await kill();
     stdin.destroy();
   }

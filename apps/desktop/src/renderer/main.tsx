@@ -1410,6 +1410,12 @@ function Approval() {
         </dl>
         <p role="note">{request.tool === "browser_navigate" ? engineCopy.approvalBrowserOpenNote : engineCopy.approvalWebNote}</p>
       </section>}
+      {request.credentialStart && <section aria-label={engineCopy.approvalCredentialStartHeading} data-testid="approval-credential-start">
+        <h2>{engineCopy.approvalCredentialStartHeading}</h2>
+        <ul>{request.credentialStart.paths.map((path) => <li key={path}><code>{path}</code></li>)}</ul>
+        {request.credentialStart.more > 0 && <p>{engineCopy.approvalCredentialStartMore.replace("{count}", String(request.credentialStart.more))}</p>}
+        <p role="note">{engineCopy.approvalCredentialStartNote.replace("{cli}", request.credentialStart.cli)}</p>
+      </section>}
       {request.webSearch && <section aria-label={engineCopy.approvalWebSearchHeading} data-testid="approval-web-search">
         <h2>{engineCopy.approvalWebSearchHeading}</h2>
         <dl>
