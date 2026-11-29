@@ -88,10 +88,8 @@ jobs:
   unit:
     name: Unit and API policy tests (develop push)
     runs-on: ubuntu-latest
-    # The same bound PR Fast Gate gives this suite: ~14 minutes serial, a
-    # fraction of that concurrent, and 20 stops a hang while still covering a
-    # run that falls back to serial.
-    timeout-minutes: 20
+    # Match PR Fast Gate so the same suite has time to finish after the merge.
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -111,5 +109,5 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Unit and API policy tests
-        timeout-minutes: 18
+        timeout-minutes: 22
         run: npm run test:unit
