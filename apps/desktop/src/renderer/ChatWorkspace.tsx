@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, CodeXml, Download, Ellipsis, FileSpreadsheet, FileText, Folder, FolderInput, ImagePlus, Link2Off, Lock, Mic, Paperclip, Pencil, Pin, Plus, Search, Share2, SlidersHorizontal, Sparkles, Square, Trash2, Unlock } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, CodeXml, Download, FileSpreadsheet, FileText, Folder, FolderInput, ImagePlus, Link2Off, Lock, Mic, Paperclip, Pencil, Pin, Plus, Search, Share2, SlidersHorizontal, Sparkles, Square, Trash2, Unlock } from "lucide-react";
+import { HistoryActionMenu, openHistoryActionMenu } from "./HistoryActionMenu";
 import { autoRoutingCopy } from "../../../../lib/autoRoutingCopy";
 import { chatHelpCopy } from "../../../../components/chat/chatHelpCopy";
 import { continuationDisplayTitle } from "../../../../lib/continuationDisplayTitle";
@@ -299,7 +300,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     try {
       return await withConversationWrite(async current => {
         setNotice(null);
-        const updated = await window.desktop.renameChat({ id, title: decision.title });
+        const updated = await window.desktop.renameChat({ id, product, title: decision.title });
         if (!current()) return;
         historyVersion.current++;
         setRows((items) => items.map((row) => row.id === id ? { ...row, title: updated.title } : row));
@@ -320,7 +321,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
     try {
       await withConversationWrite(async current => {
         setNotice(null);
-        if (await window.desktop.removeChat(id) && current()) {
+        if (await window.desktop.removeChat(id, product) && current()) {
           historyVersion.current++;
           writeDesktopDraft(draftAccount.current, `${product}:${id}`, "");
           setRows((items) => items.filter((row) => row.id !== id));
@@ -469,7 +470,7 @@ export function useChatHistory(active: boolean, product: DesktopTextProduct, acc
 
   const send = async (input: Parameters<typeof dispatch>[0]) => (await dispatch(input))?.savedQuestion ?? false;
 
-  return { account, rows: rows.map(row => pins[row.id] === undefined ? row : { ...row, pinned: pins[row.id] }),
+  return { account, product, rows: rows.map(row => pins[row.id] === undefined ? row : { ...row, pinned: pins[row.id] }),
     hits: result?.hits ?? [], query, setQuery, listStatus, searchFailed: result?.failed === true, listQuery,
     selected: selectedRow && { ...selectedRow, pinned: selectedPinned ?? undefined },
     conversation: selectedRow?.isLocked ? null : conversation, language,
@@ -522,13 +523,13 @@ export function ChatHistory({ chat, product = "chat", busy = false, canModify = 
       {!snippet && (row.selectedModels?.length ?? 0) > 1 && <span className="chat-history-badge">
         {sidebar.modelCount.replace("{count}", String(row.selectedModels?.length))}</span>}
       {snippet && <small>{snippet}</small>}
-    </button><ChatConversationActions chat={chat} row={row} canModify={product === "chat" && canModify} /></>;
+    </button><ChatConversationActions chat={chat} row={row} canModify={canModify} busy={busy} /></>;
   }
   function group(title: string, rows: ChatHistoryRow[]) {
     if (!rows.length) return null;
     return <section key={title} className="chat-history-group" aria-label={title}>
       <h2>{title}</h2>
-      <ul>{rows.map((row) => <li key={row.id}>{historyButton(row)}</li>)}</ul>
+      <ul>{rows.map((row) => <li key={row.id} onContextMenu={openHistoryActionMenu}>{historyButton(row)}</li>)}</ul>
     </section>;
   }
   function filterButton(option: (typeof statusFilters)[number]) {
@@ -571,11 +572,11 @@ export function ChatHistory({ chat, product = "chat", busy = false, canModify = 
       {chat.listStatus === "ready" && chat.rows.length > 0 && matching.length === 0 && hits.length === 0 &&
         <p>{sidebar.noConversations}</p>}
       {group(sidebar.pinnedSection, pinned.sort((first, second) => (second.pinSeq ?? 0) - (first.pinSeq ?? 0)))}
-      {filter || search ? <ul>{matching.filter((row) => !row.pinned).map((row) => <li key={row.id}>{historyButton(row)}</li>)}</ul>
+      {filter || search ? <ul>{matching.filter((row) => !row.pinned).map((row) => <li key={row.id} onContextMenu={openHistoryActionMenu}>{historyButton(row)}</li>)}</ul>
         : groups.map(({ bucket, conversations }) => group(dates[bucket], conversations))}
       {hits.length > 0 && <section className="chat-history-group" aria-label={copy.matching}>
         <h2>{copy.matching}</h2>
-        <ul>{hits.map((hit) => <li key={hit.id}>{historyButton(byId.get(hit.conversationId)!, hit.conversationTitle, hit.snippet)}</li>)}</ul>
+        <ul>{hits.map((hit) => <li key={hit.id} onContextMenu={openHistoryActionMenu}>{historyButton(byId.get(hit.conversationId)!, hit.conversationTitle, hit.snippet)}</li>)}</ul>
       </section>}
       {chat.searchFailed && <p role="status">{copy.searchUnavailable}</p>}
     </div>
@@ -659,7 +660,9 @@ export function chatTitle(row: ChatHistoryRow, language: Language) {
     sourceTitle: row.sourceTitle, fallback: desktopChatCopy[language].continuedChat });
 }
 
-export function ChatConversationActions({ chat, row, canModify = true }: { chat: History; row?: ChatHistoryRow; canModify?: boolean }) {
+export function ChatConversationActions({ chat, row, canModify = true, busy = false }: {
+  chat: History; row?: ChatHistoryRow; canModify?: boolean; busy?: boolean;
+}) {
   const [draft, setDraft] = useState<string | null>(null);
   const [projectError, setProjectError] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -668,7 +671,7 @@ export function ChatConversationActions({ chat, row, canModify = true }: { chat:
   const [password, setPassword] = useState("");
   const [actionError, setActionError] = useState(false);
   const [shareUrl, setShareUrl] = useState("");
-  const menu = useRef<HTMLDetailsElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const { language } = chat;
   const copy = desktopChatCopy[language];
   const sidebar = sidebarCopy[language];
@@ -681,7 +684,7 @@ export function ChatConversationActions({ chat, row, canModify = true }: { chat:
   }, [mayShowShareUrl]);
   if (!selected) return null;
   const target = selected;
-  const actionBusy = chat.writing || chat.sending;
+  const actionBusy = busy || chat.writing || chat.sending;
   const blockedShare = selected.isLocked || selected.surface === "continuation";
   const blockedSource = selected.sourceState === "locked" || selected.sourceState === "deleted";
   function download(includeSource: boolean) {
@@ -703,7 +706,7 @@ export function ChatConversationActions({ chat, row, canModify = true }: { chat:
           const { url } = await window.desktop.accountSettings<"shareConversation">({ action: "shareConversation", id: target.id });
           if (!current()) return;
           chat.updateConversationActions(target, { shareEnabled: true });
-          if (menu.current?.open) setShareUrl(url);
+          if (menu.current?.matches(":popover-open")) setShareUrl(url);
           await window.desktop.copyChatText(url).catch(() => {});
         } else {
           await window.desktop.accountSettings<"revokeConversationShare">({ action: "revokeConversationShare", id: target.id });
@@ -726,28 +729,15 @@ export function ChatConversationActions({ chat, row, canModify = true }: { chat:
     setActionError(false);
     setShareUrl("");
   }
-  return <details ref={menu} className={row ? "chat-conversation-actions chat-row-actions" : "chat-conversation-actions"}
-    onToggle={event => {
-      if (!event.currentTarget.open) {
-        setConfirming(undefined);
-        setPassword("");
-        setDraft(null);
-        setShareUrl("");
-      }
-    }}
-    onBlur={event => {
-      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-    }}
-    onKeyDown={event => {
-      if (event.key !== "Escape" || !event.currentTarget.open) return;
-      event.preventDefault();
-      event.currentTarget.open = false;
-      event.currentTarget.querySelector("summary")?.focus();
+  return <HistoryActionMenu row={!!row} panel={menu} label={row ? `${copy.conversationActions} · ${chatTitle(row, language)}` : copy.conversationActions}
+    onClose={() => {
+      setConfirming(undefined);
+      setPassword("");
+      setDraft(null);
+      setShareUrl("");
+      setActionError(false);
+      setExportError(false);
     }}>
-    <summary className="icon" aria-label={row ? `${copy.conversationActions} · ${chatTitle(row, language)}` : copy.conversationActions}>
-      <Ellipsis size={row ? 15 : 18} aria-hidden="true" />
-    </summary>
-    <div className="chat-action-menu">
       {confirming ? <form onSubmit={event => { event.preventDefault(); void runConversationAction(); }}>
         {confirming === "share" && <div className="chat-menu-confirmation">
           <strong>{help.shareDialogTitle}</strong><p>{help.shareDialogBody}</p><p>{help.shareDialogSnapshot}</p><p>{help.shareDialogVisibility}</p>
@@ -765,12 +755,12 @@ export function ChatConversationActions({ chat, row, canModify = true }: { chat:
           {confirming === "share" ? help.shareDialogConfirm : confirming === "revoke" ? sidebar.revokeShare : selected.isLocked ? sidebar.unlock : sidebar.lock}
         </button>
       </form> : draft === null ? <>
-        {canModify && !selected.isLocked && <button type="button" disabled={chat.writing || chat.sending}
+        {canModify && !selected.isLocked && <button type="button" disabled={actionBusy}
           onClick={() => setDraft(chatTitle(selected, language))}><Pencil size={15} aria-hidden="true" />{copy.rename}</button>}
-        <button type="button" disabled={chat.writing || chat.sending} onClick={() => { void chat.togglePin(selected); }}>
+        <button type="button" disabled={actionBusy} onClick={() => { void chat.togglePin(selected); }}>
           <Pin size={15} aria-hidden="true" />{selected.pinned ? sidebar.unpinChat : sidebar.pinChat}
         </button>
-        {canModify && !selected.isLocked && !!chat.projects?.length && <label className="chat-project-move">
+        {canModify && chat.product === "chat" && !selected.isLocked && !!chat.projects?.length && <label className="chat-project-move">
           {sidebarCopy[language].moveToProject}
           <select aria-label={sidebarCopy[language].moveToProject} value={selected.projectId ?? ""} disabled={chat.writing || chat.sending} onChange={event => {
             setProjectError(false);
@@ -806,11 +796,12 @@ export function ChatConversationActions({ chat, row, canModify = true }: { chat:
           </button>
         </>}
         {exportError && <p role="alert">{desktopShellCopy[language].actionFailed}</p>}
-        {canModify && !selected.isLocked && <button type="button" className="chat-menu-delete" disabled={chat.writing || chat.sending} onClick={() => {
-          if (menu.current) menu.current.open = false;
-          void chat.remove(selected).finally(() => menu.current?.querySelector("summary")?.focus());
+        {canModify && !selected.isLocked && <button type="button" className="chat-menu-delete"
+          disabled={actionBusy || (chat.product === "review" && selected.productKey !== "review")} onClick={() => {
+          menu.current?.hidePopover();
+          void chat.remove(selected);
         }}><Trash2 size={15} aria-hidden="true" />{copy.deleteConversation}</button>}
-        {canModify && <button type="button" disabled={chat.writing || chat.sending || actionBusy} onClick={() => prepareAction("lock")}>
+        {canModify && <button type="button" disabled={actionBusy} onClick={() => prepareAction("lock")}>
           {selected.isLocked ? <Unlock size={15} aria-hidden="true" /> : <Lock size={15} aria-hidden="true" />}
           {selected.isLocked ? sidebar.unlock : sidebar.lock}
         </button>}
@@ -819,16 +810,15 @@ export function ChatConversationActions({ chat, row, canModify = true }: { chat:
         void chat.rename(draft, selected).then((saved) => {
           if (!saved) return;
           setDraft(null);
-          if (menu.current) menu.current.open = false;
+          menu.current?.hidePopover();
         });
       }}>
         <input className="history-search" autoFocus aria-label={copy.conversationName} value={draft}
           maxLength={CONVERSATION_TITLE_MAX_LENGTH} onChange={(event) => setDraft(event.currentTarget.value)} />
         <button className="soft" type="button" onClick={() => setDraft(null)}>{handoff.cancel}</button>
-        <button className="primary" type="submit" disabled={!draft.trim() || chat.writing}>{copy.saveName}</button>
+        <button className="primary" type="submit" disabled={!draft.trim() || actionBusy}>{copy.saveName}</button>
       </form>}
-    </div>
-  </details>;
+  </HistoryActionMenu>;
 }
 
 export function ImportedSource({ id, language }: { id: string; language: Language }) {

@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { voiceConversationConfig } from "@tomverse/chat-core";
 import { randomUUID } from "node:crypto";
-import { desktopBillingEnabled, desktopCodeSessionEnabled, desktopDeepResearchEnabled, desktopReviewDeepResearchEnabled, desktopDriveEnabled, desktopPluginSourcesEnabled, desktopPluginsEnabled, desktopReviewPluginEnabled, desktopPromptRefinerEnabled, desktopProviderCliExecEnabled, desktopRemotePreviewEnabled, desktopVoiceEnabled } from "@/lib/nativeBearerGate";
+import { desktopBillingEnabled, desktopCodeSessionEnabled, desktopCodeTaskShareEnabled, desktopCodeTaskTitleEnabled, desktopDeepResearchEnabled, desktopReviewDeepResearchEnabled, desktopDriveEnabled, desktopPluginSourcesEnabled, desktopPluginsEnabled, desktopReviewPluginEnabled, desktopPromptRefinerEnabled, desktopProviderCliExecEnabled, desktopRemotePreviewEnabled, desktopVoiceEnabled } from "@/lib/nativeBearerGate";
 import { reasoningEffortStepsEnabled } from "@/lib/reasoningEffort";
 import { desktopManagedCodeEnabled } from "@/lib/desktopManagedCodeSwitch";
 import { codeWebSearchOffered } from "@/lib/codeWebSearch";
@@ -122,6 +122,8 @@ async function desktopChatCapabilities(userId: string, orderSeed: number | null)
     desktopRemotePreview: desktopRemotePreviewEnabled(),
     // Code with the person's own Codex or Claude Code: a Desktop build offers the route only where this says so. The run itself calls no server route.
     desktopProviderCliExec: desktopProviderCliExecEnabled(),
+    desktopCodeTaskTitle: desktopCodeTaskTitleEnabled(),
+    desktopCodeTaskShare: desktopCodeTaskShareEnabled(),
     desktopCodeRouteOnly: desktopProviderCliExecEnabled() && routeOnlySwitchOn(process.env) &&
       externalApiEnabled(process.env) && externalApiUserAllowed(process.env, userId),
     ...(reviewPlan ? { desktopReview: { easy: reviewEasyEnabled(), modelLimit: effectivePlanModelLimit(reviewPlan), plan: reviewPlan.tier } } : {}),

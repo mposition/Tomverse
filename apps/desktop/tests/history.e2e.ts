@@ -80,16 +80,23 @@ test("Code deletes one confirmed local journal and keeps unsaved task evidence i
     const otherCheckpoint = await readFile(join(sessionDirectory(otherId), "session.json"));
 
     const savedRow = page.getByRole("button", { name: "Saved change", exact: true });
+    const beforeMenu = await savedRow.boundingBox();
+    await page.getByRole("button", { name: "Another saved task", exact: true }).click({ button: "right" });
+    const popup = page.locator(".history-action-popover:popover-open");
+    await expect(popup).toBeVisible();
+    assert.equal((await savedRow.boundingBox())?.y, beforeMenu?.y);
+    await page.keyboard.press("Escape");
+    await expect(popup).toHaveCount(0);
     await savedRow.click({ button: "right" });
     await page.getByRole("button", { name: "Rename conversation", exact: true }).click();
     await page.getByLabel("Conversation name", { exact: true }).fill("Renamed saved task");
     await page.getByRole("button", { name: "Save name", exact: true }).click();
     await expect(page.getByRole("button", { name: "Renamed saved task", exact: true })).toBeVisible();
-    await page.getByLabel("Conversation actions · Renamed saved task", { exact: true }).click();
+    await page.getByRole("button", { name: "Conversation actions · Renamed saved task", exact: true }).click();
     await page.getByRole("button", { name: "Pin task", exact: true }).click();
     await expect(page.locator(".code-history-title").first()).toHaveText("Renamed saved task");
     assert.equal((await state()).task?.id, otherId, "row presentation actions keep the open conversation");
-    await page.getByLabel("Conversation actions · Renamed saved task", { exact: true }).click();
+    await page.getByRole("button", { name: "Conversation actions · Renamed saved task", exact: true }).click();
     await page.getByRole("button", { name: "Rename conversation", exact: true }).click();
     await page.getByLabel("Conversation name", { exact: true }).fill("Saved change");
     await page.getByRole("button", { name: "Save name", exact: true }).click();

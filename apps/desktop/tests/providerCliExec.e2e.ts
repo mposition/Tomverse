@@ -79,8 +79,10 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY,
       providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true })] } }));
     app = await launchNativeFixture(descriptor, 30_000);
-    await app.evaluate(({ shell, dialog }, origin) => {
+    await app.evaluate(({ shell, dialog, clipboard }, origin) => {
       const realFetch = globalThis.fetch;
+      const shared = globalThis as typeof globalThis & { testShare?: string; copiedCodeShare?: string };
+      clipboard.writeText = async (value) => { shared.copiedCodeShare = value; };
       // The person's own answer to "trust this file" is a native dialog; the test is that person.
       dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as unknown as typeof dialog.showMessageBox;
       shell.openExternal = async (href) => {
@@ -95,7 +97,20 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
         if (target.pathname === "/api/auth/desktop/exchange") return Response.json({ ok: true, accessToken: "cli-access", refreshToken: "cli-refresh", expiresIn: 600 });
         if (target.pathname === "/api/auth/desktop/session") return Response.json({ ok: true, account: { id: "provider-cli-account", name: "CLI fixture", email: null } });
         if (target.pathname === "/api/products/chat/capabilities") return Response.json({
-          autoSelection: { offered: false }, desktopProviderCliExec: true, desktopCodeRouteOnly: true });
+          autoSelection: { offered: false }, desktopProviderCliExec: true, desktopCodeRouteOnly: true,
+          desktopCodeTaskTitle: true, desktopCodeTaskShare: true });
+        if (target.pathname === "/api/products/code/task-title") {
+          const { message } = JSON.parse(String(options?.body));
+          return Response.json({ title: message === "Read the project" ? "Project inspection" : null });
+        }
+        if (target.pathname === "/api/products/code/task-share") {
+          const request = JSON.parse(String(options?.body));
+          if (request.action === "publish") shared.testShare = JSON.stringify(request.snapshot);
+          if (request.action === "revoke") delete shared.testShare;
+          return Response.json(shared.testShare
+            ? { url: "https://tomverse.app/share/fixture?product=code", expiresAt: "2030-01-01T00:00:00.000Z" }
+            : { url: null, expiresAt: null });
+        }
         return Response.json({}, { status: 404 });
       };
     }, authOrigin);
@@ -168,8 +183,39 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal(run.args[run.args.indexOf("--model") + 1], "gpt-6.2-astra");
     assert.ok(run.env.every((name) => !/^TOMVERSE_|^ELECTRON|TOKEN|KEY/i.test(name)), "no Tomverse or secret variable reaches the CLI");
     // The task is saved when the run has ended, which includes the wait for the CLI's process tree to be gone.
-    await expect.poll(async () => (await state()).history.map(({ title }) => title), { timeout: 30_000 }).toContain("Read the project");
+    await expect.poll(async () => (await state()).history.map(({ title }) => title), { timeout: 30_000 }).toContain("Project inspection");
     assert.equal((await state()).task?.liveCli, true);
+    const savedRow = page.getByRole("button", { name: "Project inspection", exact: true });
+    const share = async () => {
+      await savedRow.click({ button: "right" });
+      await page.locator(".history-action-popover:popover-open").getByRole("button", { name: "Share", exact: true }).click();
+    };
+    await share();
+    await expect(page.locator(".history-action-popover:popover-open").getByRole("button", { name: "Share", exact: true })).toBeEnabled();
+    assert.equal(await app.evaluate(() => (globalThis as typeof globalThis & { testShare?: string }).testShare), undefined,
+      "cancel does not upload");
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    await share();
+    await expect.poll(() => app!.evaluate(() => (globalThis as typeof globalThis & { copiedCodeShare?: string }).copiedCodeShare))
+      .toBe("https://tomverse.app/share/fixture?product=code");
+    const shared = await app.evaluate(() => (globalThis as typeof globalThis & { testShare?: string }).testShare);
+    assert.deepEqual(JSON.parse(shared!).messages.map(({ role, content }: { role: string; content: string }) => [role, content]), [
+      ["user", "Read the project"], ["assistant", "done: Read the project"],
+    ]);
+    const id = (await state()).task!.id!;
+    assert.equal(await page.evaluate((id) => window.desktop.deleteHistory(id), id), "shared");
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 2, checkboxChecked: false });
+    });
+    await share();
+    await expect.poll(() => app!.evaluate(() =>
+      (globalThis as typeof globalThis & { testShare?: string }).testShare)).toBeUndefined();
+    await page.keyboard.press("Escape");
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+    });
 
     // Codex cannot ask, so Ask runs read-only and the task says so; Auto review is the CLI's own reviewer.
     await page.getByRole("button", { name: "New task", exact: true }).click();
@@ -192,7 +238,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     // A saved task reopens from history with its messages, and reads as a provider CLI task.
     await newTask();
     await expect(page.getByText("done: Read the project", { exact: true })).toHaveCount(0);
-    await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Read the project", exact: true }).click();
+    await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Project inspection", exact: true }).click();
     await expect(page.getByText("done: Read the project", { exact: true })).toBeVisible();
     await expect(page.locator(".task-status")).toContainText("Runs on this computer with your own sign-in");
     const original = (await state()).task!;
@@ -214,7 +260,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.match((await seen()).prompt, /Current user request:\s*Explain the earlier answer with the image/);
     await expect(page.locator(".saved-attachments .code-reference-thumb")).toBeVisible();
     await newTask();
-    await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Read the project", exact: true }).click();
+    await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Project inspection", exact: true }).click();
     await expect(page.locator(".saved-attachments .code-reference-thumb")).toBeVisible();
     assert.equal((await state()).task?.id, original.id);
 

@@ -535,8 +535,8 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     if (chatQa) await page.screenshot({ path: join(chatQa, "home.png"), animations: "disabled" });
     const chat = page.getByRole("button", { name: conversation.title, exact: true });
     const older = page.getByRole("button", { name: "An older shared chat", exact: true });
-    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Older", exact: true }).getByRole("button", { name: "An older shared chat" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title, exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Older", exact: true }).getByRole("button", { name: "An older shared chat", exact: true })).toBeVisible();
     await page.getByRole("button", { name: /Organizer tools/ }).click();
     const shared = page.getByRole("group", { name: "Conversation states" }).getByRole("button", { name: "Share link active" });
     await shared.click();

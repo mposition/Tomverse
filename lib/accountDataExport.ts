@@ -1172,6 +1172,14 @@ const FETCHERS: Record<string, (userId: string) => Promise<unknown[]>> = {
       take: EXPORT_ROW_CAP,
     }),
 
+  codeTaskShare: (userId) =>
+    prisma.codeTaskShare.findMany({
+      where: { userId },
+      select: { snapshot: true, createdAt: true, expiresAt: true },
+      orderBy: [{ createdAt: "asc" }, { taskKey: "asc" }],
+      take: EXPORT_ROW_CAP,
+    }),
+
   // The files this account attached to its own messages. Same shape of gap as
   // the generated files above -- the bytes are in object storage, so the
   // export describes what exists rather than pretending it was delivered --

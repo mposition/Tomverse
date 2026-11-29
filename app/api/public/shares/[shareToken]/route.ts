@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { shareSnapshotSchema } from "@/lib/shareSnapshot";
+import { codeTaskShareSnapshot } from "@/lib/codeTaskShareContract";
+import { desktopCodeTaskShareEnabled } from "@/lib/nativeBearerGate";
 import { isStrongShareToken } from "@/lib/shareTokens";
 import { isConversationProductKey } from "@/lib/conversationProduct";
 import {
@@ -38,6 +40,19 @@ export async function GET(
       "public-share-read",
       { minute: 120, day: 5_000 }
     );
+
+    if (new URL(req.url).searchParams.get("product") === "code") {
+      const share = desktopCodeTaskShareEnabled() ? await prisma.codeTaskShare.findFirst({
+        where: { token: shareToken, expiresAt: { gt: new Date() }, user: { accountStatus: "active" } },
+        select: { snapshot: true, expiresAt: true },
+      }) : null;
+      const snapshot = codeTaskShareSnapshot.safeParse(share?.snapshot);
+      if (!share || !snapshot.success) {
+        return NextResponse.json({ error: "Shared task not found." }, { status: 404, headers: publicShareHeaders });
+      }
+      return NextResponse.json({ snapshot: snapshot.data, expiresAt: share.expiresAt.toISOString(), productKey: "code" },
+        { headers: publicShareHeaders });
+    }
 
     const conversation = await prisma.conversation.findFirst({
       where: {

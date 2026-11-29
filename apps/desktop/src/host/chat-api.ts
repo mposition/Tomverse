@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { codeTaskTitleReply } from "../../../../lib/codeTaskTitleContract";
+import { codeTaskShareReply, type codeTaskShareInput } from "../../../../lib/codeTaskShareContract";
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import type { DriveSelection } from "../../../../lib/desktopDrivePickerContract";
 import type { ComparisonReview, ReviewSetup } from "../../../../packages/chat-core/src/review";
@@ -6,7 +8,7 @@ import { parseChatLocation } from "@tomverse/chat-core";
 import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import {
   DESKTOP_APP_ORIGIN, DESKTOP_CHAT_CONTEXT, DESKTOP_CHAT_CREATE, DESKTOP_CHAT_HISTORY, DESKTOP_CHAT_SEARCH, DESKTOP_CHAT_TURN, DESKTOP_VOICE_CONVERSATION,
-  DESKTOP_DEEP_RESEARCH_STATUS, DESKTOP_IMAGE_GENERATIONS, DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_REVIEW_ROUTING,
+  DESKTOP_CODE_TASK_SHARE, DESKTOP_CODE_TASK_TITLE, DESKTOP_DEEP_RESEARCH_STATUS, DESKTOP_IMAGE_GENERATIONS, DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_REVIEW_ROUTING,
 } from "../../../../lib/nativeBearerGate";
 import { CHAT_INITIAL_SELECTION_MODE_HEADER } from "../../../../lib/chatWorkspaceEntry";
 import { getModel, isPubliclySelectableModel, MODEL_USAGE_CLASSES, type AiProvider } from "../../../../lib/models";
@@ -172,6 +174,8 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
   }
 
   return {
+    codeTaskTitle: (message: string) => request(DESKTOP_CODE_TASK_TITLE, codeTaskTitleReply, "POST", { message }),
+    codeTaskShare: (input: z.input<typeof codeTaskShareInput>) => request(DESKTOP_CODE_TASK_SHARE, codeTaskShareReply, "POST", input),
     async history(product: DesktopTextProduct = "chat") {
       const rows = await request(DESKTOP_CHAT_HISTORY, z.array(chatHistoryRow));
       return rows.filter(matchesProduct(product));

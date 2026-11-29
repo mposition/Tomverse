@@ -79,6 +79,8 @@ New Tomverse API Agent tasks in a Git project start in their own worktree when G
 
 A worktree keeps the path relative to the repository of the folder you opened. Attachments for an isolated task must exist in the selected commit. After restarting Desktop, open the source folder and select the saved task from history to resume in its worktree. If the worktree is missing or on a different branch, Desktop blocks resumption and undo until the original checkout is available. Saved diffs and command details can still be inspected. Worktree files stay on disk when you delete Desktop task history.
 
+**History titles and sharing.** For a signed-in, completed Code task, `TOMVERSE_DESKTOP_CODE_TASK_TITLE_ENABLED` lets Desktop send the first question to Chat and Review's title generator once. A user-set title takes precedence. `TOMVERSE_DESKTOP_CODE_TASK_SHARE_ENABLED` lets the task's Share menu publish its saved questions and answers as a read-only link for 30 days, subject to the account's sharing entitlement. In the confirmation, attached raster images and available recorded file diffs are optional. Tool events, shell output, project context and later turns stay local. Reopening Share lets the owner copy the existing link or stop sharing before deleting the local task. Both server switches default off.
+
 PNG, JPEG, WebP and GIF project attachments up to 3 MB show a local thumbnail in the composer and in the open task, including saved tasks. Desktop reads the file only for an attached reference in the current draft or task. When the file is unavailable or fails validation, the reference still shows its name.
 
 ## Permissions

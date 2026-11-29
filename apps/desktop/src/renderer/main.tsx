@@ -37,6 +37,7 @@ import { DraftDictation, useSpokenCommand } from "./DraftDictation";
 import { ChatDraftPlace } from "./ChatDraftLocation";
 import { TaskGithubPulls } from "./TaskGithubPulls";
 import { CodeHistoryRow } from "./CodeHistoryRow";
+import { desktopCodeShareCopy } from "../../../../locales/desktopCodeShare";
 import { GitPanel } from "./GitPanel";
 import { GitApprovalSection } from "./GitApproval";
 import { PromptAttachmentChips } from "./PromptAttachments";
@@ -107,7 +108,7 @@ type Surface = Workspace | "settings";
 type SettingsView = AccountSettingsTab | "imports" | "execution" | "list" | "permissions" | "local-history" | CliProvider;
 type Theme = AccountTheme;
 type ShellCopy = (typeof desktopShellCopy)[Language];
-type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "rejectedReferences";
+type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "deleteShared" | "rejectedReferences";
 type HandoffNotice = "excerptLimit" | "excerptFailed";
 const languagePreference = "tomverse.language";
 // The Z.ai route's name is translated; every other CLI keeps its product name.
@@ -811,6 +812,7 @@ function Desktop() {
       if (result === "locked") setNotice("taskLocked");
       if (result === "unconfirmed") setNotice("deleteUnconfirmed");
       if (result === "unavailable") setNotice("deleteUnavailable");
+      if (result === "shared") setNotice("deleteShared");
     });
     setRequesting(false);
     if (menu?.isConnected) menu.querySelector("summary")?.focus();
@@ -963,7 +965,8 @@ ${text}` : text;
   </label>;
   const codeHistoryControl = pluginConnectionId ? <span className="code-retention">{copy.pluginRunNotSaved}</span> : fixtureHistoryControl;
   const openCodeHistory = () => { select("code"); setHistoryOpen(true); };
-  const alertText = notice ? copy[notice].replace("{limit}", MAX_CODE_REFERENCES.toLocaleString(language)) : "";
+  const alertText = notice === "deleteShared" ? desktopCodeShareCopy[language].deleteShared
+    : notice ? copy[notice].replace("{limit}", MAX_CODE_REFERENCES.toLocaleString(language)) : "";
   return <div className="desktop" style={{ "--history-width": `${historyWidth}px` } as React.CSSProperties}
     onKeyDown={(event) => {
       if (!settingsView || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing ||
@@ -1018,7 +1021,8 @@ ${text}` : text;
       {nativeImages && <ImageHistoryList workspace={images} onClose={() => setImagesOpen(false)} />}
       {chatRail && <ChatHistory key={`chat:${accountDraft}`} chat={chat} busy={chatAttachments.uploading} canModify={snapshot?.capabilities?.chatWrite === true}
         onImport={openImportedConversations} />}
-      {nativeReview && !nativeImages && <ChatHistory key={`review:${accountDraft}`} chat={review} product="review" busy={reviewRun.running || reviewAttachments.uploading} />}
+      {nativeReview && !nativeImages && <ChatHistory key={`review:${accountDraft}`} chat={review} product="review"
+        busy={reviewRun.running || reviewAttachments.uploading} canModify={!!snapshot?.capabilities?.review} />}
       {settingsView && <div className="settings-navigation">
         <nav aria-label="Tomverse">
           <span aria-hidden="true">Tomverse</span>
@@ -1057,9 +1061,9 @@ ${text}` : text;
             </p>}
             <ul>
               {visibleCodeHistory.map((entry) => <CodeHistoryRow key={JSON.stringify([accountDraft, snapshot.root, entry.id])} row={entry} language={language}
-                current={task?.id === entry.id} busy={Boolean(busy)}
+                current={task?.id === entry.id} busy={Boolean(busy)} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
                 onOpen={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}
-                onDelete={(menu) => deleteLocalTask(entry.id, menu)} />)}
+                onDelete={() => deleteLocalTask(entry.id, null)} />)}
             </ul>
             {snapshot.moreHistory && <button className="soft" type="button" onClick={() => void act(() => window.desktop.moreHistory())}>{copy.moreTasks}</button>}
           </details>}
@@ -1133,7 +1137,7 @@ ${text}` : text;
             : nativeChat && !nativeImages && chat.selected
               ? <ChatConversationActions key={chat.selected.id} chat={chat} canModify={snapshot?.capabilities?.chatWrite === true} />
               : nativeReview && review.selected
-                ? <ChatConversationActions key={review.selected.id} chat={review} canModify={false} />
+                ? <ChatConversationActions key={review.selected.id} chat={review} canModify={!!snapshot?.capabilities?.review} busy={reviewRun.running} />
               : <button className="icon" type="button" aria-label={copy.desktopSettings} onClick={() => openSettings()}><Ellipsis size={18} /></button>}
         </div>
       </header>

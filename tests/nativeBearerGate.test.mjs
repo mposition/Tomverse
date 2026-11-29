@@ -157,6 +157,8 @@ test("Desktop prepares a turn's context with Chat or Review writes on, and with 
     process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED = "true";
     assert.equal(desktopWriteApiRoute("/api/chat/context", "POST"), true);
     assert.equal(desktopWriteApiRoute("/api/chat/context", "GET"), false);
+    assert.equal(desktopWriteApiRoute("/api/conversations/review-fixture", "DELETE"), true);
+    assert.equal(desktopWriteApiRoute("/api/conversations", "POST"), false);
     delete process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED;
     process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED = "true";
     assert.equal(desktopWriteApiRoute("/api/chat/context", "POST"), true);
@@ -164,6 +166,34 @@ test("Desktop prepares a turn's context with Chat or Review writes on, and with 
     assert.equal(desktopWriteApiRoute("/api/chat/context", "POST"), false);
   } finally {
     switches.forEach((key, index) => {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    });
+  }
+});
+
+test("Code title and sharing admit only the dedicated Desktop POST with the feature enabled", () => {
+  const auth = "TOMVERSE_DESKTOP_AUTH_ENABLED";
+  const switches = [
+    ["/api/products/code/task-title", "TOMVERSE_DESKTOP_CODE_TASK_TITLE_ENABLED"],
+    ["/api/products/code/task-share", "TOMVERSE_DESKTOP_CODE_TASK_SHARE_ENABLED"],
+  ];
+  const vars = [auth, ...switches.map(([, name]) => name)];
+  const previous = vars.map((key) => process.env[key]);
+  try {
+    vars.forEach((key) => { delete process.env[key]; });
+    for (const [path, name] of switches) {
+      process.env[auth] = "true";
+      assert.equal(desktopWriteApiRoute(path, "POST"), false);
+      process.env[name] = "true";
+      assert.equal(desktopWriteApiRoute(path, "POST"), true);
+      assert.equal(desktopWriteApiRoute(path, "GET"), false);
+      assert.equal(desktopWriteApiRoute(path + "/anything", "POST"), false);
+      delete process.env[auth];
+      assert.equal(desktopWriteApiRoute(path, "POST"), false);
+    }
+  } finally {
+    vars.forEach((key, index) => {
       if (previous[index] === undefined) delete process.env[key];
       else process.env[key] = previous[index];
     });

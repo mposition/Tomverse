@@ -240,7 +240,8 @@ export type RewindTurnResult = { result: "rewound" | "cancelled" | "unavailable"
 export const historyTurnInput = z.object({ id: sessionId, turn: z.int().min(0).max(100_000) }).strict();
 export type ForkTurnResult = { result: "forked" | "cancelled" | "unavailable" | "unconfirmed" };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
-export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavailable" | "unconfirmed";
+export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavailable" | "unconfirmed" | "shared";
+export type CodeHistoryShareResult = "copied" | "revoked" | "cancelled" | "unavailable" | "too_large" | "failed";
 export type CodeNativeRecoverySummary = { turn: "running" | "completed" | "stopped" | "failed" | "unconfirmed"; passed: number; failed: number; unconfirmed: number };
 export type RecoveryResult = { status: "checked"; notes: string[]; native?: CodeNativeRecoverySummary } | { status: "locked" | "unavailable" };
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
@@ -471,6 +472,8 @@ export type Snapshot = {
     /** The server lets this build run a Code task with the person's own Codex or Claude Code (no Tomverse API, no credits). */
     providerCliExec?: boolean;
     codeRouteOnly?: boolean;
+    codeTaskTitle?: boolean;
+    codeTaskShare?: boolean;
   } | null;
   codeKey: CodeKeyState;
   /** Tasks that run next to the open one: the activity list and the full view of the tasks the window observes. */
@@ -608,6 +611,7 @@ export type DesktopApi = {
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
   codeHistoryAction(input: z.input<typeof codeHistoryAction>): Promise<boolean>;
+  shareCodeHistory(id: string): Promise<CodeHistoryShareResult>;
   deleteHistory(id: string): Promise<DeleteHistoryResult>;
   compactTask(id: string): Promise<CompactHistoryResult>;
   moreHistory(): Promise<void>;
@@ -649,7 +653,7 @@ export type DesktopApi = {
   chatImportedSource(input: ChatSourceInput): Promise<ChatImportedSource>;
   chatUnlockImportedSource(input: ChatUnlockImportedInput): Promise<ChatUnlockImportedResult>;
   renameChat(input: ChatRenameInput): Promise<{ title: string }>;
-  removeChat(id: string): Promise<boolean>;
+  removeChat(id: string, product?: DesktopTextProduct): Promise<boolean>;
   chatModels(): Promise<ChatModel[]>;
   prepareReviewAnalysis(id: string): Promise<ReviewSetup>;
   runReviewAnalysis(input: ReviewAnalysisRequest): Promise<ComparisonReview>;

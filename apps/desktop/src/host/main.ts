@@ -4,6 +4,8 @@ import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { readCodeHistoryDisplay, writeCodeHistoryDisplay } from "./code-history-display";
+import { snapshotCodeTask } from "./code-history-share";
+import { CODE_GITHUB_PROMPT_CONTEXT, CODE_TASK_TITLE_INPUT_LIMIT } from "../../../../lib/codeTaskTitleContract";
 import { readGithubPull } from "./github-pr-read";
 import { githubPullUrl, pullEvidence, taskPullCommand } from "../github-pr-contract";
 import { dictationClip } from "../dictation-contract";
@@ -88,7 +90,7 @@ import { loginShellKind } from "./provider-cli-login";
 import { probeIsolatedClaudeAccount } from "./claude-account";
 import { probeIsolatedAcpAccount, probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
 import {
-  chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, chatUnlockImportedInput, desktopTextProduct, reviewAnalysisRequest, reviewTurnInput, saveArtifactInput,
+  chatConversationTarget, chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, chatUnlockImportedInput, desktopTextProduct, reviewAnalysisRequest, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
@@ -164,6 +166,7 @@ import { CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentL
 import { requireArtifactFormat, sanitizeArtifactFilename } from "../../../../lib/generatedArtifactCore";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
+import { desktopCodeShareCopy } from "../../../../locales/desktopCodeShare";
 import { desktopCodeEngineCopy } from "../../../../locales/desktopCodeEngine";
 import { createRemoteControl } from "./remote-control";
 import { desktopRemoteCopy } from "../../../../locales/desktopRemote";
@@ -615,7 +618,10 @@ function refreshHistory(more = false) {
     }
   }
   const display = readCodeHistoryDisplay(codeHistoryDisplayFile());
-  const sorted = rows.map((row) => ({ ...row, ...(!row.unreadable ? display[row.id] : undefined) }))
+  const sorted = rows.map((row) => {
+    const item = row.unreadable ? undefined : display[row.id];
+    return item ? { ...row, title: item.title ?? row.title, pinnedAt: item.pinnedAt } : row;
+  })
     .sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
   const page = nextTaskPage(sorted, more ? historyCursor : null);
   state.history = appendTaskPage(sorted.filter((row) => row.pinnedAt), more ? appendTaskPage(state.history, page.items) : page.items);
@@ -640,12 +646,133 @@ async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
   const previous = display[row.id];
   const title = input.action === "rename" ? cleanText(input.title, codeConnection()?.key) : previous?.title;
   const pinnedAt = input.action === "pin" ? (input.pinned ? Date.now() : undefined) : previous?.pinnedAt;
-  if (title || pinnedAt) display[row.id] = { title, pinnedAt };
+  if (title || pinnedAt || previous?.titleRequested || previous?.shareMayExist) display[row.id] = { ...previous, title, pinnedAt };
   else delete display[row.id];
   writeCodeHistoryDisplay(file, display);
   state.history = state.history.map((entry) => entry.id === row.id ? { ...entry, title: title ?? row.title, pinnedAt } : entry);
   broadcast();
   return true;
+}
+
+async function shareCodeHistory(id: string): Promise<import("../contract").CodeHistoryShareResult> {
+  const file = codeHistoryDisplayFile();
+  const row = state.history.find((entry) => entry.id === id);
+  const owner = mainWindow;
+  const project = projectRoot;
+  const session = chatSession.signal;
+  if (!file || !row || row.unreadable || !owner || owner.isDestroyed() || !project || project.remote ||
+      !state.capabilities?.codeTaskShare || state.busy || pendingMutation || confirmingMutation || choosing || signingOut || closing) {
+    return "unavailable";
+  }
+  const account = browserSession?.accountId;
+  if (!account) return "unavailable";
+  const stillCurrent = () => !session.aborted && !signingOut && !closing && !state.busy && !pendingMutation &&
+    !owner.isDestroyed() && mainWindow === owner && projectRoot === project && browserSession?.accountId === account &&
+    state.history.some((entry) => entry.id === id) && codeHistoryDisplayFile() === file;
+  const taskKey = createHash("sha256").update(JSON.stringify([file, id])).digest("hex");
+  const mark = (shared: boolean) => {
+    const display = readCodeHistoryDisplay(file);
+    const previous = display[id];
+    if (shared) display[id] = { ...previous, shareMayExist: true };
+    else if (!previous?.shareMayExist) return;
+    else if (previous.title || previous.pinnedAt || previous.titleRequested) display[id] = { ...previous, shareMayExist: undefined };
+    else delete display[id];
+    writeCodeHistoryDisplay(file, display);
+  };
+  const copy = desktopCodeShareCopy[state.language ?? "en"];
+  const cancel = nativeCopy().cancel;
+  confirmingMutation = true;
+  try {
+    const existing = await withChatAccount((api) => api.codeTaskShare({ action: "status", taskKey }));
+    if (!stillCurrent()) return "unavailable";
+    if (existing.url) {
+      mark(true);
+      const { response } = await dialog.showMessageBox(owner, { type: "info", title: copy.title,
+        message: copy.publicLink, detail: row.title, buttons: [cancel, copy.copy, copy.stop], defaultId: 0, cancelId: 0, noLink: true });
+      if (!response) return "cancelled";
+      if (!stillCurrent()) return "unavailable";
+      if (response === 2) {
+        await withChatAccount((api) => api.codeTaskShare({ action: "revoke", taskKey }));
+        if (!stillCurrent()) return "unavailable";
+        mark(false);
+        return "revoked";
+      }
+      clipboard.writeText(existing.url);
+      return "copied";
+    }
+    mark(false);
+    const task = readTaskHistory(id);
+    if (!task || task.unreadable) return "unavailable";
+    const record = historyRecord(id);
+    const captureRoot = record?.project ?? project;
+    if (!same(task.root, captureRoot.path)) return "unavailable";
+    assertProjectRoot(captureRoot);
+    const workspace = new Workspace(captureRoot.path, [app.getPath("userData"), codeProjectLocks()]);
+    const clean = (value: string) => cleanText(cleanText(value, codeConnection()?.key), zaiKey ?? undefined);
+    const snapshot = await snapshotCodeTask(task, row.title, {
+      clean,
+      image: async (path) => stillCurrent() ? readCodeAttachmentPreview(workspace, path).catch(() => null) : null,
+      diff: async (recordId) => {
+        if (!record || !stillCurrent() || task.changes.find(({ id }) => id === recordId)?.current !== "applied") return null;
+        const change = await requestInspection({ type: "read-change", requestId: randomUUID(), recordId, ...record },
+          (event) => event.type === "change-diff" ? event.inspection : null);
+        return change?.text ?? null;
+      },
+    });
+    if (!stillCurrent()) return "unavailable";
+    if (!snapshot) return "too_large";
+    const extras = snapshot.diffs.length > 0 || snapshot.messages.some((message) => message.images?.length);
+    const { response, checkboxChecked } = await dialog.showMessageBox(owner, { type: "warning", title: copy.title,
+      message: copy.publicLink, detail: `${row.title}\n\n${copy.description}`,
+      ...(extras && { checkboxLabel: copy.include, checkboxChecked: false }),
+      buttons: [cancel, copy.publish], defaultId: 0, cancelId: 0, noLink: true });
+    if (response !== 1) return "cancelled";
+    if (!stillCurrent()) return "unavailable";
+    if (!checkboxChecked) {
+      for (const message of snapshot.messages) delete message.images;
+      snapshot.diffs = [];
+    }
+    // Persist this before publishing, so an uncertain response still leaves a way to revoke.
+    mark(true);
+    const result = await withChatAccount((api) => api.codeTaskShare({ action: "publish", taskKey, snapshot }));
+    if (!stillCurrent() || !result.url) return "failed";
+    clipboard.writeText(result.url);
+    return "copied";
+  } catch {
+    return "failed";
+  } finally {
+    confirmingMutation = false;
+  }
+}
+
+// A completed saved task gets one title request. The journal and its messages remain untouched.
+async function generateSavedCodeTitle(task: Task | null) {
+  const id = task?.id;
+  const file = codeHistoryDisplayFile();
+  if (!id || !file || !browserSession || !state.capabilities?.codeTaskTitle || task.status !== "completed" ||
+      task.savedLocally === false || !historyStorage.has(id) || signingOut || closing) return;
+  const first = task.entries.find((entry) => entry.role === "user");
+  if (first?.role !== "user") return;
+  const input = first.text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0] ?? "";
+  const prompt = cleanText(cleanText(input, codeConnection()?.key), zaiKey ?? undefined).trim().slice(0, CODE_TASK_TITLE_INPUT_LIMIT);
+  if (!prompt) return;
+  const session = chatSession.signal;
+  try {
+    const display = readCodeHistoryDisplay(file);
+    if (display[id]?.title || display[id]?.titleRequested) return;
+    display[id] = { ...display[id], titleRequested: true };
+    writeCodeHistoryDisplay(file, display);
+    const { title } = await withChatAccount((api) => api.codeTaskTitle(prompt));
+    if (!title || session.aborted || signingOut || closing) return;
+    const current = readCodeHistoryDisplay(file);
+    if (!current[id]?.titleRequested || current[id].title) return; // Removed or renamed while the request was running.
+    current[id] = { ...current[id], title };
+    writeCodeHistoryDisplay(file, current);
+    if (codeHistoryDisplayFile() === file) {
+      state.history = state.history.map((row) => row.id === id && !row.unreadable ? { ...row, title } : row);
+      broadcast();
+    }
+  } catch { /* Keep the task's original title if generation or local storage is unavailable. */ }
 }
 
 function refreshParallel() {
@@ -1535,6 +1662,7 @@ function onWorkerMessage(event: WorkerEvent) {
       clearForegroundApproval();
       parallel.lanes.tick();
       refreshHistory();
+      if (!discarded) void generateSavedCodeTitle(state.task);
       if (!discarded) void pullLinker.flush(event.task.id);
       if (!discarded) notifyCodeResult(event.task.status);
       // A Code connection change that waited for this task (or the discarded task's own account clear) happens now.
@@ -3296,10 +3424,10 @@ async function importDriveAttachments(input: DriveImportInput): Promise<DriveImp
   }
 }
 
-async function removeChat(id: string) {
+async function removeChat({ id, product = "chat" }: z.infer<typeof chatConversationTarget>) {
   return withChatAccount(async (api) => {
     const owner = browserSession?.accountId;
-    const conversation = await api.conversation({ id });
+    const conversation = await api.conversation({ id, product });
     const window = mainWindow;
     if (!window || window.isDestroyed()) return false;
     const copy = nativeCopy();
@@ -3311,7 +3439,7 @@ async function removeChat(id: string) {
         browserSession?.accountId !== owner) return false;
     await api.remove(id);
     return true;
-  }, "chat");
+  }, product);
 }
 
 type CodeBrowser = {
@@ -4435,7 +4563,7 @@ const parallel = createParallelHost({
       ...(said && "text" in said ? { detail: said.text.replace(/\s+/g, " ").trim().slice(0, 160) } : {}) };
   },
   stopForeground: stop,
-  taskSaved: () => refreshHistory(),
+  taskSaved: (task) => { refreshHistory(); void generateSavedCodeTitle(task); },
   pumpApprovals: () => setImmediate(pumpApprovals),
   newWindow,
   gitAction: (lane, action, ask) => gitIntegration.agentFor(() => {
@@ -5112,9 +5240,11 @@ function registerIpc() {
   });
   main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
   main("desktop:code-history-action", (input) => changeCodeHistory(codeHistoryAction.parse(input)));
+  main("desktop:share-code-history", (id) => shareCodeHistory(sessionId.parse(id)));
   main("desktop:delete-history", async (value) => {
     const id = sessionId.parse(value);
     const file = codeHistoryDisplayFile();
+    if (readCodeHistoryDisplay(file)[id]?.shareMayExist) return "shared";
     const result = await deleteHistoryTask(id);
     if (result === "deleted" && file) {
       const display = readCodeHistoryDisplay(file);
@@ -5230,9 +5360,9 @@ function registerIpc() {
   });
   main("chat:rename", (value) => {
     const input = chatRenameInput.parse(value);
-    return withChatAccount((api) => api.rename(input), "chat");
+    return withChatAccount((api) => api.rename(input), input.product ?? "chat");
   });
-  main("chat:remove", (value) => removeChat(chatId.parse(value)));
+  main("chat:remove", (value) => removeChat(chatConversationTarget.parse(value)));
   main("chat:models", () => withChatAccount((api) => api.models({ reasoningSteps: state.capabilities?.reasoningSteps === true })));
   main("chat:copy-text", (value) => clipboard.writeText(z.string().min(1).max(1_000_000).parse(value)));
   main("chat:export", (value) => {

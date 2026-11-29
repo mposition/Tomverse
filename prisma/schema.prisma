@@ -96,6 +96,7 @@ model User {
   imageGenerations                     ImageGeneration[]
   messageArtifacts                     MessageArtifact[]
   artifactShares                       ArtifactShare[]
+  codeTaskShares                       CodeTaskShare[]
   messageAttachments                   MessageAttachment[]
   messageAttachmentUploads             MessageAttachmentUpload[]
   chatComposerDrafts                   ChatComposerDraft[]
@@ -832,6 +833,19 @@ model MessageArtifact {
 /// sharing (the row is deleted), and with the account, conversation, answer or
 /// generated file it was made from (every relation cascades). An expired row
 /// is never served (the public read filters on `expiresAt`).
+model CodeTaskShare {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  taskKey   String
+  token     String   @unique
+  snapshot  Json
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@id([userId, taskKey])
+  @@index([expiresAt])
+}
+
 model ArtifactShare {
   id String @id @default(cuid())
 

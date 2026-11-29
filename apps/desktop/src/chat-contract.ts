@@ -21,7 +21,8 @@ export const chatSearch = z.string().trim().min(2).max(80);
 export const chatHistorySearchInput = z.object({ query: chatSearch, product: desktopTextProduct.optional() }).strict();
 export const chatPageInput = z.object({ id: chatId, cursor: chatId.optional(), product: desktopTextProduct.optional() }).strict();
 export const chatSourceInput = z.object({ id: chatId, offset: z.number().int().nonnegative().optional() }).strict();
-export const chatRenameInput = z.object({ id: chatId, title: z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH) }).strict();
+export const chatConversationTarget = z.object({ id: chatId, product: desktopTextProduct.optional() }).strict();
+export const chatRenameInput = chatConversationTarget.extend({ title: z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH) });
 // `medium` is a step only a server that names `desktopReasoningSteps` takes; the host refuses to send it otherwise.
 export const chatEffort = z.enum(["low", "medium", "default", "high"]);
 export const composerOptions = z.object({

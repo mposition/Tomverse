@@ -34,7 +34,7 @@ export type ParallelEnv = {
   foreground(): { key: string; busy: boolean; folder: string; title: string; status: RunStatus; taskId: string | null; changes: number; detail?: string; startedAt?: number } | null;
   stopForeground(): void;
   /** A task that ran next to the open one ended: its saved history is new to the list. */
-  taskSaved(): void;
+  taskSaved(task: Task | null): void;
   /** Shows the next waiting card in the approval window when nothing else is shown. */
   pumpApprovals(): void;
   newWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow;
@@ -100,7 +100,7 @@ export function createParallelHost(env: ParallelEnv) {
     external: () => { const open = env.foreground(); return open?.busy ? [{ folder: open.folder }] : []; },
     permissionMessage: env.permissionMessage,
     changed: () => changed(),
-    settled: (result) => { env.taskSaved(); engine.settled(result); },
+    settled: (result) => { env.taskSaved(result.task); engine.settled(result); },
     gitAction: env.gitAction,
   });
 
