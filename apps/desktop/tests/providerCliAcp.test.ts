@@ -231,12 +231,13 @@ test("A command request without command text is refused unseen: the title is nev
       assert.equal(words.verdict, "ask");
       assert.equal(words.approval.input.command, "ls -la");
       // A list whose words would read differently once joined is no command the card can show: it is refused, never shown.
-      for (const command of [["rm", "-rf", "a b"], ["echo", ""], ["echo", "a;b"], ["cat", "it's"], ["ls", "*"], ["echo", "$HOME"], ["echo", "a\tb"]]) {
+      for (const command of [["rm", "-rf", "a b"], ["echo", ""], ["echo", "a;b"], ["cat", "it's"], ["ls", "*"], ["echo", "$HOME"], ["echo", "a\tb"],
+        ["FOO=bar", "command"], ["echo", "%TEMP%"], ["echo", "a^&b"]]) {
         const decision = classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan });
         assert.deepEqual([decision.verdict, decision.approval.refused], ["refuse", true], `${mode} ${JSON.stringify(command)}`);
       }
-      const plain = classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command: ["git", "log", "--oneline", "-n", "5", "src/a.ts"] } }), { cwd, plan });
-      assert.equal(plain.approval.input.command, "git log --oneline -n 5 src/a.ts");
+      const plain = classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command: ["git", "log", "--format=oneline", "-n", "5", "src/a.ts"] } }), { cwd, plan });
+      assert.equal(plain.approval.input.command, "git log --format=oneline -n 5 src/a.ts");
     }
     // The credential check reads the command itself, not its description.
     const plan = cliPermissionPlan("qwen", "ask");
