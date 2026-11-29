@@ -4803,7 +4803,7 @@ function registerIpc() {
       const localModels = provider && provider !== "zai" ? state.providerCliModels?.[provider] : undefined;
       // Codex and Claude Code also accept catalogue IDs beyond the aliases they advertise. Preserve their catalogue route.
       const model = provider && providerModel && cliModelArgumentPattern.test(providerModel)
-        ? localModels?.some(({ id }) => id === providerModel) ? liveCliLocalModelId(provider, providerModel)
+        ? provider !== "zai" && localModels?.some(({ id }) => id === providerModel) ? liveCliLocalModelId(provider, providerModel)
           : !isLiveAcpProvider(provider) ? liveCliModelId(provider, selected.id) : undefined
         : undefined;
       if (model) {
