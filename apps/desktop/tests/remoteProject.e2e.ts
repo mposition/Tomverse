@@ -127,16 +127,36 @@ test("a remote project over SSH: off until switched on, a connection test names 
 
     // The task works on the other machine.
     await page.getByRole("textbox", { name: "Code request" }).fill("Change the greeting");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    const delegation = page.getByRole("region", { name: "Delegate access", exact: true });
+    await expect(delegation.getByRole("textbox", { name: "SSH account" })).toBeVisible();
+    assert.equal(gateway.completions.length, 0, "opening a remote project does not delegate access for a task");
+    await delegation.getByRole("textbox", { name: "SSH account" }).fill("builder");
+    await delegation.getByRole("checkbox", { name: "Allow file changes with per-action approval" }).check();
+    await delegation.getByRole("checkbox", { name: "Allow commands with per-action approval" }).check();
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+    });
+    const grant = delegation.getByRole("button", { name: "Grant access", exact: true });
+    await grant.click();
+    await expect(grant).toBeEnabled();
+    assert.deepEqual((await page.evaluate(() => window.desktop.state())).delegations, []);
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    await grant.click();
+    await expect(delegation.getByText(/builder@devbox/)).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Code request" })).toHaveValue("Change the greeting");
     const [approval] = await Promise.all([app.waitForEvent("window", { timeout: 20_000 }), page.getByRole("button", { name: "Send Code request" }).click()]);
     await expect(approval.getByTestId("approval-remote")).toBeVisible();
-    await expect(approval.getByTestId("approval-remote-target")).toHaveText("devbox");
+    await expect(approval.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
     await expect(approval.getByText("outside the command sandbox", { exact: false })).toBeVisible();
     await expect(approval.getByText("hello from afar", { exact: false }).first()).toBeVisible();
     assert.equal(await readFile(join(machine, "src", "app.ts"), "utf8"), "export const greeting = \"hello\";\n", "nothing is written before the approval");
     const nextWindow = app.waitForEvent("window", { timeout: 20_000 });
     await press(approval, "Allow once");
     const command = await nextWindow;
-    await expect(command.getByTestId("approval-remote-target")).toHaveText("devbox");
+    await expect(command.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
     await expect(command.getByText("cat src/app.ts", { exact: false }).first()).toBeVisible();
     await press(command, "Allow once");
     await expect(page.getByText("The greeting now says hello from afar.", { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -154,6 +174,14 @@ test("a remote project over SSH: off until switched on, a connection test names 
     await expect(status.getByTestId("remote-lost")).toContainText("devbox");
     await status.getByTestId("remote-reconnect").click();
     await expect(status.getByTestId("remote-state")).toHaveText("Connected");
+
+    await delegation.getByRole("button", { name: "Revoke", exact: true }).click();
+    await expect.poll(async () => (await page.evaluate(() => window.desktop.state())).delegations).toEqual([]);
+    const completedCalls = gateway.completions.length;
+    await page.getByRole("textbox", { name: "Code request" }).fill("Read after revocation");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect(delegation.getByRole("textbox", { name: "SSH account" })).toBeVisible();
+    assert.equal(gateway.completions.length, completedCalls);
 
     // Every ssh call was made without ever being able to ask a question.
     const calls = (await readFile(log, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as { options: string[][] });

@@ -4,6 +4,10 @@ import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { readCodeHistoryDisplay, writeCodeHistoryDisplay } from "./code-history-display";
+import { snapshotCodeTask } from "./code-history-share";
+import { codeTaskShareManagement } from "../../../../lib/codeTaskShareContract";
+import { CODE_GITHUB_PROMPT_CONTEXT, CODE_TASK_TITLE_INPUT_LIMIT } from "../../../../lib/codeTaskTitleContract";
+import { AMUX_DELEGATION_CONTEXT } from "../../../../lib/desktopAmuxDelegation";
 import { readGithubPull } from "./github-pr-read";
 import { githubPullUrl, pullEvidence, taskPullCommand } from "../github-pr-contract";
 import { dictationClip } from "../dictation-contract";
@@ -88,7 +92,7 @@ import { loginShellKind } from "./provider-cli-login";
 import { probeIsolatedClaudeAccount } from "./claude-account";
 import { probeIsolatedAcpAccount, probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
 import {
-  chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, chatUnlockImportedInput, desktopTextProduct, reviewAnalysisRequest, reviewTurnInput, saveArtifactInput,
+  chatConversationTarget, chatId, chatHistorySearchInput, chatPageInput, chatRenameInput, chatSourceInput, chatTurnInput, chatUnlockImportedInput, desktopTextProduct, reviewAnalysisRequest, reviewTurnInput, saveArtifactInput,
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
@@ -114,6 +118,10 @@ import { localExtensionsCommand } from "../local-extensions-contract";
 import { codeSandboxInput } from "../code-sandbox-contract";
 import { codeSandboxView, readCodeSandboxSettings } from "./code-sandbox";
 import { remoteProjectInput } from "../remote-contract";
+import { delegationAction } from "../delegation-contract";
+import { codeDelegationCopy } from "../../../../locales/codeDelegation";
+import { createDelegations } from "./delegations";
+import { parseRemoteTarget, targetLabel } from "../../../tomverse-cli/src/remote-target.js";
 import { createCodeProjectHost, runWslList } from "./code-project-host";
 import { codeProjectFile, codeProjectPermissionIdentity, foldersFromHistory } from "./code-project-store";
 import { desktopCodeProjectsCopy } from "../../../../locales/desktopCodeProjects";
@@ -164,6 +172,7 @@ import { CHAT_MAX_TOTAL_ATTACHMENT_BYTES } from "../../../../lib/chatAttachmentL
 import { requireArtifactFormat, sanitizeArtifactFilename } from "../../../../lib/generatedArtifactCore";
 import { isLanguage, SUPPORTED_LANGUAGES, type Language } from "../../../../lib/language";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
+import { desktopCodeShareCopy } from "../../../../locales/desktopCodeShare";
 import { desktopCodeEngineCopy } from "../../../../locales/desktopCodeEngine";
 import { createRemoteControl } from "./remote-control";
 import { desktopRemoteCopy } from "../../../../locales/desktopRemote";
@@ -615,7 +624,10 @@ function refreshHistory(more = false) {
     }
   }
   const display = readCodeHistoryDisplay(codeHistoryDisplayFile());
-  const sorted = rows.map((row) => ({ ...row, ...(!row.unreadable ? display[row.id] : undefined) }))
+  const sorted = rows.map((row) => {
+    const item = row.unreadable ? undefined : display[row.id];
+    return item ? { ...row, title: item.title ?? row.title, pinnedAt: item.pinnedAt } : row;
+  })
     .sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
   const page = nextTaskPage(sorted, more ? historyCursor : null);
   state.history = appendTaskPage(sorted.filter((row) => row.pinnedAt), more ? appendTaskPage(state.history, page.items) : page.items);
@@ -640,12 +652,155 @@ async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
   const previous = display[row.id];
   const title = input.action === "rename" ? cleanText(input.title, codeConnection()?.key) : previous?.title;
   const pinnedAt = input.action === "pin" ? (input.pinned ? Date.now() : undefined) : previous?.pinnedAt;
-  if (title || pinnedAt) display[row.id] = { title, pinnedAt };
+  if (title || pinnedAt || previous?.titleRequested) display[row.id] = { ...previous, title, pinnedAt };
   else delete display[row.id];
   writeCodeHistoryDisplay(file, display);
   state.history = state.history.map((entry) => entry.id === row.id ? { ...entry, title: title ?? row.title, pinnedAt } : entry);
   broadcast();
   return true;
+}
+
+async function shareCodeHistory(id: string): Promise<import("../contract").CodeHistoryShareResult> {
+  const file = codeHistoryDisplayFile();
+  const row = state.history.find((entry) => entry.id === id);
+  const owner = mainWindow;
+  const project = projectRoot;
+  const session = chatSession.signal;
+  if (!file || !row || row.unreadable || !owner || owner.isDestroyed() || !project || project.remote ||
+      !state.capabilities?.codeTaskShare || state.busy || pendingMutation || confirmingMutation || choosing || signingOut || closing) {
+    return "unavailable";
+  }
+  const account = browserSession?.accountId;
+  if (!account || codeProjectOwner() !== account) return "unavailable";
+  const stillCurrent = () => !session.aborted && !signingOut && !closing && !state.busy && !pendingMutation &&
+    !owner.isDestroyed() && mainWindow === owner && projectRoot === project && browserSession?.accountId === account &&
+    codeProjectOwner() === account &&
+    state.history.some((entry) => entry.id === id) && codeHistoryDisplayFile() === file;
+  const taskKey = createHash("sha256").update(JSON.stringify([file, id])).digest("hex");
+  const copy = desktopCodeShareCopy[state.language ?? "en"];
+  const cancel = nativeCopy().cancel;
+  confirmingMutation = true;
+  try {
+    const existing = await withChatAccount((api) => api.codeTaskShare({ action: "status", taskKey }));
+    if (!stillCurrent()) return "unavailable";
+    if (existing.url) {
+      const { response } = await dialog.showMessageBox(owner, { type: "info", title: copy.title,
+        message: copy.publicLink, detail: row.title, buttons: [cancel, copy.copy, copy.stop], defaultId: 0, cancelId: 0, noLink: true });
+      if (!response) return "cancelled";
+      if (!stillCurrent()) return "unavailable";
+      if (response === 2) {
+        await withChatAccount((api) => api.codeTaskShare({ action: "revoke", taskKey }));
+        if (!stillCurrent()) return "unavailable";
+        return "revoked";
+      }
+      clipboard.writeText(existing.url);
+      return "copied";
+    }
+    const task = readTaskHistory(id);
+    if (!task || task.unreadable) return "unavailable";
+    const record = historyRecord(id);
+    const captureRoot = record?.project ?? project;
+    if (!same(task.root, captureRoot.path)) return "unavailable";
+    assertProjectRoot(captureRoot);
+    const workspace = new Workspace(captureRoot.path, [app.getPath("userData"), codeProjectLocks()]);
+    const clean = (value: string) => cleanText(cleanText(value, codeConnection()?.key), zaiKey ?? undefined);
+    const snapshot = await snapshotCodeTask(task, row.title, {
+      clean,
+      image: async (path) => stillCurrent() ? readCodeAttachmentPreview(workspace, path).catch(() => null) : null,
+      diff: async (recordId) => {
+        if (!record || !stillCurrent() || task.changes.find(({ id }) => id === recordId)?.current !== "applied") return null;
+        const change = await requestInspection({ type: "read-change", requestId: randomUUID(), recordId, ...record },
+          (event) => event.type === "change-diff" ? event.inspection : null);
+        return change?.text ?? null;
+      },
+    });
+    if (!stillCurrent()) return "unavailable";
+    if (!snapshot) return "too_large";
+    const extras = snapshot.diffs.length > 0 || snapshot.messages.some((message) => message.images?.length);
+    const { response, checkboxChecked } = await dialog.showMessageBox(owner, { type: "warning", title: copy.title,
+      message: copy.publicLink, detail: `${row.title}\n\n${copy.description}`,
+      ...(extras && { checkboxLabel: copy.include, checkboxChecked: false }),
+      buttons: [cancel, copy.publish], defaultId: 0, cancelId: 0, noLink: true });
+    if (response !== 1) return "cancelled";
+    if (!stillCurrent()) return "unavailable";
+    if (!checkboxChecked) {
+      for (const message of snapshot.messages) delete message.images;
+      snapshot.diffs = [];
+    }
+    const result = await withChatAccount((api) => api.codeTaskShare({ action: "publish", taskKey, snapshot }));
+    if (!stillCurrent() || !result.url) return "failed";
+    clipboard.writeText(result.url);
+    return "copied";
+  } catch {
+    return "failed";
+  } finally {
+    confirmingMutation = false;
+  }
+}
+
+async function manageCodeShares(input: z.infer<typeof codeTaskShareManagement>) {
+  if (!state.capabilities?.codeTaskShareManagement) return null;
+  if (input.action === "revokeLink") {
+    const owner = mainWindow;
+    const session = chatSession.signal;
+    const copy = desktopCodeShareCopy[state.language ?? "en"];
+    if (!owner || owner.isDestroyed() || confirmingMutation) return null;
+    confirmingMutation = true;
+    try {
+      const { response } = await dialog.showMessageBox(owner, { type: "warning", title: copy.stop,
+        message: copy.stopPrompt, buttons: [nativeCopy().cancel, copy.stop], defaultId: 0, cancelId: 0, noLink: true });
+      if (response !== 1 || session.aborted || owner.isDestroyed() || owner !== mainWindow) return null;
+      await withChatAccount((api) => api.codeTaskShare(input));
+    } finally {
+      confirmingMutation = false;
+    }
+  }
+  return (await withChatAccount((api) => api.codeTaskShare({ action: "list" }))).shares ?? [];
+}
+
+function codeTitleConsentPath(accountId: string) {
+  const key = createHash("sha256").update(accountId).digest("hex");
+  return join(app.getPath("userData"), "code-title-consent", key);
+}
+
+function setCodeTaskTitles(enabled: boolean) {
+  if (!browserSession || !state.capabilities?.codeTaskTitle || signingOut || closing) return;
+  const file = codeTitleConsentPath(browserSession.accountId);
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileAtomic(file, String(enabled));
+  state.codeTaskTitles = enabled;
+  broadcast();
+}
+
+// A completed saved task gets one title request. The journal and its messages remain untouched.
+async function generateSavedCodeTitle(task: Task | null) {
+  const id = task?.id;
+  const file = codeHistoryDisplayFile();
+  if (!id || !file || !browserSession || !state.capabilities?.codeTaskTitle || !state.codeTaskTitles ||
+      codeProjectOwner() !== browserSession.accountId || task.status !== "completed" ||
+      task.savedLocally === false || !historyStorage.has(id) || signingOut || closing) return;
+  const first = task.entries.find((entry) => entry.role === "user");
+  if (first?.role !== "user") return;
+  const input = first.text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]?.split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0] ?? "";
+  const prompt = cleanText(cleanText(input, codeConnection()?.key), zaiKey ?? undefined).trim().slice(0, CODE_TASK_TITLE_INPUT_LIMIT);
+  if (!prompt) return;
+  const session = chatSession.signal;
+  try {
+    const display = readCodeHistoryDisplay(file);
+    if (display[id]?.title || display[id]?.titleRequested) return;
+    display[id] = { ...display[id], titleRequested: true };
+    writeCodeHistoryDisplay(file, display);
+    const { title } = await withChatAccount((api) => api.codeTaskTitle(prompt));
+    if (!title || session.aborted || signingOut || closing) return;
+    const current = readCodeHistoryDisplay(file);
+    if (!current[id]?.titleRequested || current[id].title) return; // Removed or renamed while the request was running.
+    current[id] = { ...current[id], title };
+    writeCodeHistoryDisplay(file, current);
+    if (codeHistoryDisplayFile() === file) {
+      state.history = state.history.map((row) => row.id === id && !row.unreadable ? { ...row, title } : row);
+      broadcast();
+    }
+  } catch { /* Keep the task's original title if generation or local storage is unavailable. */ }
 }
 
 function refreshParallel() {
@@ -671,6 +826,7 @@ function broadcast() {
   state.codeTerminal = { available: terminalProjectOpen(), enabled: codeTerminalEnabled };
   state.remote = remoteHost.snapshot();
   state.remoteEnabled = remoteHost.enabled();
+  state.delegations = remoteDelegations.list(delegationOwner());
   state.codeProjects = codeProjectHost.view();
   // A task that was deleted or left behind (another project or account, or a session-only task) takes its terminals with it.
   void terminalHost.retainTasks(new Set([...historyStorage.keys(), ...(state.task?.id ? [state.task.id] : [])]));
@@ -1172,7 +1328,8 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
 
 function send(command: WorkerCommand) {
   if (!worker) throw new Error("The Code runtime is unavailable.");
-  worker.postMessage(command);
+  const delegation = "project" in command && command.project && activeRemoteDelegation(command.project);
+  worker.postMessage(delegation ? { ...command, delegation } : command);
 }
 
 function dismissApproval() {
@@ -1535,6 +1692,7 @@ function onWorkerMessage(event: WorkerEvent) {
       clearForegroundApproval();
       parallel.lanes.tick();
       refreshHistory();
+      if (!discarded) void generateSavedCodeTitle(state.task);
       if (!discarded) void pullLinker.flush(event.task.id);
       if (!discarded) notifyCodeResult(event.task.status);
       // A Code connection change that waited for this task (or the discarded task's own account clear) happens now.
@@ -1717,6 +1875,76 @@ const remoteHost = createRemoteProjectHost({
   current: () => (projectRoot?.remote ? { project: projectRoot, target: projectRoot.remote } : null),
   changed: () => broadcast(),
 });
+
+const delegationOwner = () => browserSession ? "account:" + browserSession.accountId : "device";
+const remoteDelegations = createDelegations((grant) => {
+  if (grant.kind === "ssh") {
+    try { worker?.postMessage({ type: "revoke-ssh-delegation", id: grant.id, expiresAt: grant.expiresAt } satisfies WorkerCommand); }
+    catch { /* The process has already ended. */ }
+    if (projectRoot?.remote?.destination === grant.destination &&
+        projectRoot.remote.port === grant.port && projectRoot.remote.folder === grant.folder && state.busy) stop();
+  }
+  broadcast();
+});
+const activeRemoteDelegation = (project: ProjectRoot) => project.remote && remoteHost.enabled()
+  ? remoteDelegations.ssh(delegationOwner(), project.remote) : null;
+
+async function changeDelegation(input: z.infer<typeof delegationAction>) {
+  if (input.action === "revoke") {
+    remoteDelegations.revoke(input.kind);
+    return "revoked" as const;
+  }
+  const owner = mainWindow;
+  if (!owner || owner.isDestroyed() || state.busy || pendingMutation || choosing || confirmingMutation ||
+      signingOut || closing || suspended) return "unavailable" as const;
+  const request = input.request;
+  const session = chatSession.signal;
+  const account = delegationOwner();
+  const current = () => !session.aborted && account === delegationOwner() && !owner.isDestroyed() &&
+    owner === mainWindow && !state.busy && !closing && !signingOut && !suspended;
+  const language = state.language ?? "en";
+  const copy = codeDelegationCopy[language];
+  confirmingMutation = true;
+  try {
+    if (request.kind === "amux") {
+      if (!state.capabilities?.amuxDelegation || !browserSession) return "unavailable" as const;
+      const result = await dialog.showMessageBox(owner, { type: "warning", title: copy.title,
+        message: copy.confirmAmux, detail: `${request.card}\n${copy.duration(request.minutes)}`,
+        buttons: [nativeCopy().cancel, copy.grant], cancelId: 0, defaultId: 0, noLink: true });
+      if (result.response !== 1) return "cancelled" as const;
+      if (!current()) return "unavailable" as const;
+      // Only the exact card is reachable. The server checks the signed-in owner's access again on use.
+      const card = await withChatAccount((api) => api.amuxCard(request.card));
+      if (!current() || card.sourceKey !== request.card) return "unavailable" as const;
+      remoteDelegations.set({ kind: "amux", card: request.card, expiresAt: Date.now() + request.minutes * 60_000 }, account);
+    } else {
+      if (!remoteHost.enabled()) return "unavailable" as const;
+      const target = parseRemoteTarget({ destination: request.account + "@" + request.host, folder: request.folder, port: request.port });
+      const probe = (await remoteHost.run({ action: "test", target })).result;
+      if (!current() || !probe?.ok) return "unavailable" as const;
+      const real = parseRemoteTarget({ ...target, folder: probe.folder });
+      const operations = [copy.read, ...(request.operations.write ? [copy.write] : []), ...(request.operations.command ? [copy.command] : [])];
+      const result = await dialog.showMessageBox(owner, { type: "warning", title: copy.title,
+        message: copy.confirmSsh, detail: [targetLabel(real), real.folder, ...operations, copy.duration(request.minutes),
+          ...(request.operations.command ? [copy.commandDetail] : [])].join("\n"),
+        buttons: [nativeCopy().cancel, copy.grant], cancelId: 0, defaultId: 0, noLink: true });
+      if (result.response !== 1) return "cancelled" as const;
+      if (!current() || !remoteHost.enabled()) return "unavailable" as const;
+      const open = projectRoot?.remote;
+      if (open?.destination !== real.destination || open.port !== real.port || open.folder !== real.folder) {
+        const opened = (await remoteHost.run({ action: "open", target: real })).result;
+        if (!current() || !opened?.ok || opened.folder !== real.folder) return "unavailable" as const;
+      }
+      remoteDelegations.set({ kind: "ssh", id: randomUUID(), ...real, operations: request.operations, expiresAt: Date.now() + request.minutes * 60_000 }, account);
+    }
+    broadcast();
+    return "granted" as const;
+  } catch {
+    return "unavailable" as const;
+  } finally {
+    confirmingMutation = false;
+  }
+}
 
 /** Makes a remote project the open project. There is no folder to look at on this computer and no Git project: the worktree choice is not offered. */
 async function chooseRemote(project: ProjectRoot) {
@@ -2920,7 +3148,12 @@ async function refreshDesktopCapabilities(session: StoredDesktopSession, { keepC
 function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession, storage: StorageMode) {
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
   const openingAccount = browserSession?.accountId !== saved.accountId;
+  if (openingAccount) remoteDelegations.clear();
   browserSession = saved;
+  if (openingAccount) {
+    try { state.codeTaskTitles = readFileSync(codeTitleConsentPath(saved.accountId), "utf8") === "true"; }
+    catch { state.codeTaskTitles = false; }
+  }
   state.language = deviceLanguage ?? account.language ?? null;
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage,
     draftNamespace: createHash("sha256").update(saved.accountId).digest("hex") };
@@ -2935,6 +3168,7 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
 }
 
 function clearAccountWorkspace() {
+  remoteDelegations.clear();
 
   if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
   chatTurn?.abort();
@@ -3296,10 +3530,10 @@ async function importDriveAttachments(input: DriveImportInput): Promise<DriveImp
   }
 }
 
-async function removeChat(id: string) {
+async function removeChat({ id, product = "chat" }: z.infer<typeof chatConversationTarget>) {
   return withChatAccount(async (api) => {
     const owner = browserSession?.accountId;
-    const conversation = await api.conversation({ id });
+    const conversation = await api.conversation({ id, product });
     const window = mainWindow;
     if (!window || window.isDestroyed()) return false;
     const copy = nativeCopy();
@@ -3311,7 +3545,7 @@ async function removeChat(id: string) {
         browserSession?.accountId !== owner) return false;
     await api.remove(id);
     return true;
-  }, "chat");
+  }, product);
 }
 
 type CodeBrowser = {
@@ -3647,6 +3881,7 @@ function loadCodeTerminal() {
 
 /** The host tools a Code run gets, as the person's settings are now: the same for a new task and for one that resumes or continues. */
 function codeRunTools() {
+  if (projectRoot?.remote) return {};
   const { agent, inspection, web } = browserTools();
   return { ...(inspection ? { browserSnapshot: true } : {}), ...(agent ? { browserAgent: true } : {}), ...(web ? { browserWeb: true } : {}), ...(computer.host.toolsAvailable() ? { computerUse: true } : {}), ...(codeTerminalEnabled && !projectRoot?.remote ? { terminalRead: true } : {}),
     // The paid web search only where the server this app reached offers it; the route checks the key, plan and credits again.
@@ -4435,7 +4670,7 @@ const parallel = createParallelHost({
       ...(said && "text" in said ? { detail: said.text.replace(/\s+/g, " ").trim().slice(0, 160) } : {}) };
   },
   stopForeground: stop,
-  taskSaved: () => refreshHistory(),
+  taskSaved: (task) => { refreshHistory(); void generateSavedCodeTitle(task); },
   pumpApprovals: () => setImmediate(pumpApprovals),
   newWindow,
   gitAction: (lane, action, ask) => gitIntegration.agentFor(() => {
@@ -4743,7 +4978,7 @@ function registerIpc() {
   /** The pictures of the elements the instruction names (the person picked them in the browser panel); the worker attaches them for a model that can see images. */
   const picturesOf = (text: string) => { const pictures = pictureFor(text); return pictures.length ? { pictures } : {}; };
   const startTask = async (value: unknown, parallelStart = false) => {
-    const { handoffId, executionMode, workspace, continueLiveCliId, ...draft } = startInput.parse(value);
+    const { handoffId, executionMode, workspace, continueLiveCliId, attachAmuxCard, ...draft } = startInput.parse(value);
     if (recoveryCheckPending()) throw new Error("Wait for the recovery check to finish.");
     const connection = codeConnection();
     const sourceProject = projectRoot;
@@ -4751,8 +4986,14 @@ function registerIpc() {
     const preference = state.codeExecutionPreference;
     const installingUpdate = () => state.update.stage === "installing";
     if (!worker || !sourceProject || (state.busy && !parallelStart) || pendingMutation || signingOut || linkAttempt || suspended || closing ||
-        installingUpdate() || choosing) {
+        installingUpdate() || choosing || confirmingMutation) {
       throw new Error("Choose an available project and Code connection first.");
+    }
+    if (sourceProject.remote && (parallelStart || !activeRemoteDelegation(sourceProject))) {
+      throw new Error("Approve an SSH delegation in the current Code conversation first.");
+    }
+    if (attachAmuxCard && (parallelStart || preference !== "tomverse_api" || draft.pluginConnectionId)) {
+      throw new Error("Use the Tomverse API route to include a delegated AMUX card.");
     }
     if (parallelStart ? preference !== "tomverse_api" || draft.pluginConnectionId || !parallel.lanes.mayQueue()
       : !parallel.lanes.hasRoomForOpenTask()) throw new Error("Too many tasks are running. Wait for one to finish or raise the limit.");
@@ -4875,7 +5116,26 @@ function registerIpc() {
     const route = codeRouteFor(runPreference, model);
     if (route.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
     if (executionMode && executionMode !== route.executionMode) throw new Error("The Code execution route changed. Check the selected route and try again.");
-    const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
+    let promptWithContext = withHandoffExcerpt("code", draft.prompt, handoffId);
+    if (attachAmuxCard) {
+      const grant = remoteDelegations.list(delegationOwner()).find((item) => item.kind === "amux");
+      if (!grant || !state.capabilities?.amuxDelegation || route.executionMode !== "tomverse_api") throw new Error("Approve an AMUX card delegation first.");
+      const session = chatSession.signal;
+      const account = delegationOwner();
+      choosing = true;
+      try {
+        const card = await withChatAccount((api) => api.amuxCard(grant.card));
+        if (session.aborted || account !== delegationOwner() || !remoteDelegations.list(account).includes(grant) ||
+            projectRoot !== sourceProject || codeConnection() !== connection || !worker || state.busy || closing ||
+            signingOut || suspended || pendingMutation || confirmingMutation || installingUpdate() || linkAttempt ||
+            state.codeExecutionPreference !== preference || !state.capabilities?.amuxDelegation || card.sourceKey !== grant.card) {
+          throw new Error("The AMUX delegation or Code connection changed.");
+        }
+        promptWithContext += "\n\n" + AMUX_DELEGATION_CONTEXT + "\n" + JSON.stringify(card);
+        if (promptWithContext.length > MAX_CODE_PROMPT_CHARACTERS) throw new Error("The request with the AMUX card is too long.");
+      } finally { choosing = false; }
+    }
+    const input = { ...draft, prompt: promptWithContext };
     if (sourceProject.remote && (!remoteHost.enabled() || route.executionMode !== "tomverse_api" || draft.pluginConnectionId)) {
       throw new Error(remoteHost.enabled() ? "Remote projects run through the Tomverse API route." : desktopNativeCopy.en.remoteDisabled);
     }
@@ -4951,7 +5211,7 @@ function registerIpc() {
     state.task = { id: null, root: project.path, worktree: worktree?.info, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
       execution: route, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
     const approval = state.codeFallback;
-    pendingCliContinuation = !worktree && input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
+    pendingCliContinuation = !project.remote && !worktree && input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
       (input.mode !== "agent" || codexRunFixture.allowFileEdits) && input.saveHistory !== false &&
       approval?.settings.automaticFrom === "tomverse_api"
       ? { mode: input.mode, project, approval } : undefined;
@@ -5063,7 +5323,13 @@ function registerIpc() {
     return localExtensionsReply(projectRoot?.path ?? null, command);
   });
   main("desktop:code-sandbox", (value) => codeSandboxView(codeSandboxDirectory(), codeSandboxInput.parse(value)));
-  main("desktop:remote-project", (value) => remoteHost.run(remoteProjectInput.parse(value)));
+  main("desktop:remote-project", async (value) => {
+    const input = remoteProjectInput.parse(value);
+    const result = await remoteHost.run(input);
+    if (input.action === "set-enabled" && !result.view.enabled) remoteDelegations.revoke("ssh");
+    return result;
+  });
+  main("desktop:code-delegation", (value) => changeDelegation(delegationAction.parse(value)));
   main("desktop:stop-background", (value) => {
     const { id, handle } = backgroundInput.parse(value);
     const task = state.task;
@@ -5112,6 +5378,9 @@ function registerIpc() {
   });
   main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
   main("desktop:code-history-action", (input) => changeCodeHistory(codeHistoryAction.parse(input)));
+  main("desktop:share-code-history", (id) => shareCodeHistory(sessionId.parse(id)));
+  main("desktop:manage-code-shares", (input) => manageCodeShares(codeTaskShareManagement.parse(input)));
+  main("desktop:code-title-consent", (value) => setCodeTaskTitles(z.boolean().parse(value)));
   main("desktop:delete-history", async (value) => {
     const id = sessionId.parse(value);
     const file = codeHistoryDisplayFile();
@@ -5230,9 +5499,9 @@ function registerIpc() {
   });
   main("chat:rename", (value) => {
     const input = chatRenameInput.parse(value);
-    return withChatAccount((api) => api.rename(input), "chat");
+    return withChatAccount((api) => api.rename(input), input.product ?? "chat");
   });
-  main("chat:remove", (value) => removeChat(chatId.parse(value)));
+  main("chat:remove", (value) => removeChat(chatConversationTarget.parse(value)));
   main("chat:models", () => withChatAccount((api) => api.models({ reasoningSteps: state.capabilities?.reasoningSteps === true })));
   main("chat:copy-text", (value) => clipboard.writeText(z.string().min(1).max(1_000_000).parse(value)));
   main("chat:export", (value) => {

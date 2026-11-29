@@ -194,11 +194,11 @@ test("Desktop opens the shared model picker, dismisses menus, renders saved imag
       content.getBoundingClientRect().width / content.parentElement!.clientWidth)).toBeGreaterThan(0.95);
     await expect.poll(() => page.locator(".chat-thread .entry--assistant").evaluate((entry) => entry.getBoundingClientRect().width)).toBeGreaterThan(1000);
 
-    const menu = page.locator(".chat-row-actions").first();
-    await menu.locator("summary").click();
-    await expect(menu).toHaveAttribute("open", "");
+    const menu = page.locator(".history-action-popover:popover-open");
+    await page.getByRole("button", { name: "Conversation actions · A saved image", exact: true }).click();
+    await expect(menu).toBeVisible();
     await page.locator(".chat-message-bubble").first().click();
-    await expect(menu).not.toHaveAttribute("open", "");
+    await expect(menu).toHaveCount(0);
     const tools = page.locator(".composer-tools");
     await tools.locator("summary").click();
     const search = tools.getByRole("switch", { name: /Web search/ });
@@ -248,7 +248,15 @@ test("Desktop opens the shared model picker, dismisses menus, renders saved imag
     await page.locator(".desktop-review-research").click();
     await expect(page.locator("#review-draft-input")).not.toHaveValue("");
     await page.screenshot({ path: join(artifacts, "review-welcome.png") });
-    await page.getByRole("button", { name: /Two saved answers/ }).click();
+    const reviewHistoryRow = page.getByRole("button", { name: "Two saved answers 2 models", exact: true });
+    await reviewHistoryRow.click({ button: "right" });
+    const reviewActions = page.locator(".history-action-popover:popover-open");
+    await expect(reviewActions.getByRole("button")).toHaveText([
+      "Rename conversation", "Pin chat", "Share", "Download (.txt)", "Delete conversation", "Lock Chat",
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(reviewActions).toHaveCount(0);
+    await reviewHistoryRow.click();
     const answerList = page.getByTestId("review-columns");
     await expect.poll(() => answerList.evaluate((list) => list.getBoundingClientRect().width)).toBeGreaterThan(1200);
     await expect.poll(() => page.locator(".review-composer-slot").evaluate((slot) => slot.getBoundingClientRect().width)).toBeGreaterThan(1200);

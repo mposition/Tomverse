@@ -114,13 +114,14 @@ type Host = typeof globalThis & { codeSession: boolean; calls: string[]; codeTok
 
 async function launch(profile: string, codeSession: boolean, firstExpiresIn: number) {
   const app = await electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
-  await app.evaluate(async ({ shell }, { origin, codeSession, firstExpiresIn, tokens, account }) => {
+  await app.evaluate(async ({ shell, dialog }, { origin, codeSession, firstExpiresIn, tokens, account }) => {
     const host = globalThis as Host;
     host.codeSession = codeSession;
     host.calls = [];
     host.codeTokens = 0;
     host.codeTokenAuth = [];
     const realFetch = globalThis.fetch;
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
     shell.openExternal = async (href) => {
       const target = new URL(href);
       const callback = new URL(target.searchParams.get("redirect_uri")!);
@@ -147,7 +148,12 @@ async function launch(profile: string, codeSession: boolean, firstExpiresIn: num
         return Response.json({ ok: true, accessToken: "code-token-" + ++host.codeTokens, expiresIn: 600 });
       }
       if (target.pathname === "/api/products/chat/capabilities") {
-        return Response.json({ autoSelection: { offered: false }, ...(host.codeSession ? { desktopCodeSession: true } : {}) });
+        return Response.json({ autoSelection: { offered: false }, ...(host.codeSession ? { desktopCodeSession: true, desktopAmuxDelegation: true } : {}) });
+      }
+      if (target.pathname === "/api/products/code/delegation/amux-card") {
+        const input = JSON.parse(String(options?.body));
+        return input.card === "AMUX-PUBLIC-003" ? Response.json({ sourceKey: input.card, status: "todo",
+          priority: "high", archived: false, sourceVersion: "a".repeat(40), dependencies: [] }) : Response.json({}, { status: 404 });
       }
       return Response.json({}, { status: 404 });
     };
@@ -211,6 +217,11 @@ test("Code runs on the signed-in Desktop session: no key step, the session's tok
     await openCodeProject(page);
     await expect.poll(async () => (await state()).root).toBeTruthy();
     await selectCodeMode(page, "ask");
+    await page.getByRole("button", { name: "Delegate access · AMUX card", exact: true }).click();
+    await page.getByRole("textbox", { name: "Card key", exact: true }).fill("AMUX-PUBLIC-003");
+    await page.getByRole("button", { name: "Grant access", exact: true }).click();
+    const attachCard = page.getByRole("checkbox", { name: "Include card metadata in this request", exact: true });
+    await attachCard.check();
     await page.getByRole("textbox", { name: "Code request" }).fill("Summarize notes.txt");
     await page.getByRole("button", { name: "Send Code request" }).click();
     await expect(page.getByText("Done on the session.").first()).toBeVisible({ timeout: 30_000 });
@@ -218,6 +229,8 @@ test("Code runs on the signed-in Desktop session: no key step, the session's tok
     const minted = await app.evaluate(() => (globalThis as Host).codeTokenAuth);
     assert.ok(minted.includes(`Bearer ${TOKENS[1]}`), "a Code token minted with the renewed session token");
     const first = gateway.completions[0];
+    assert.match(JSON.stringify(first?.body.messages), /AMUX-PUBLIC-003/);
+    assert.equal((await app.evaluate(() => (globalThis as Host).calls)).filter((path) => path === "/api/products/code/delegation/amux-card").length, 2);
     assert.notEqual(first?.headers.authorization, "Bearer code-token-1", "the renewed Code token");
     assert.match(String(first?.headers.authorization), /^Bearer code-token-\d+$/);
     assert.equal(first?.headers.origin, "tomverse://desktop");
@@ -231,6 +244,7 @@ test("Code runs on the signed-in Desktop session: no key step, the session's tok
     await page.evaluate(() => window.desktop.signOut());
     await expect.poll(async () => (await state()).account.stage).toBe("idle");
     const after = await state();
+    assert.deepEqual(after.delegations, []);
     assert.equal(after.codeKey.stage, "missing");
     assert.equal(after.busy, false);
     await new Promise((settle) => setTimeout(settle, 3_000));

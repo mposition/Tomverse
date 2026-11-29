@@ -3,6 +3,7 @@ import { CONVERSATION_TITLE_MAX_LENGTH } from "../../../lib/conversationRename";
 import type { ComparisonReview, ReviewSetup } from "../../../packages/chat-core/src/review";
 import type { CodeSandboxInput, CodeSandboxView } from "./code-sandbox-contract";
 import type { RemoteProjectInput, RemoteProjectReply, RemoteSnapshot } from "./remote-contract";
+import type { CodeDelegation, DelegationResult, delegationAction } from "./delegation-contract";
 import type { AccountSettingsAction, AccountSettingsResult, DesktopAccountSettingsInput } from "./account-settings-contract";
 import type { DesktopAccountDataInput, DesktopAccountDataResult } from "./account-data-contract";
 import type { AssistantImportAction, AssistantImportInput, AssistantImportResult } from "./assistant-import-contract";
@@ -97,6 +98,7 @@ export const codeHistoryAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("download"), id: sessionId }).strict(),
 ]);
 export const startInput = z.object({
+  attachAmuxCard: z.boolean().optional(),
   pluginConnectionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   workspace: codeWorktreeChoice.optional(),
   prompt: z.string().trim().max(MAX_CODE_PROMPT_CHARACTERS),
@@ -241,6 +243,7 @@ export const historyTurnInput = z.object({ id: sessionId, turn: z.int().min(0).m
 export type ForkTurnResult = { result: "forked" | "cancelled" | "unavailable" | "unconfirmed" };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
 export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavailable" | "unconfirmed";
+export type CodeHistoryShareResult = "copied" | "revoked" | "cancelled" | "unavailable" | "too_large" | "failed";
 export type CodeNativeRecoverySummary = { turn: "running" | "completed" | "stopped" | "failed" | "unconfirmed"; passed: number; failed: number; unconfirmed: number };
 export type RecoveryResult = { status: "checked"; notes: string[]; native?: CodeNativeRecoverySummary } | { status: "locked" | "unavailable" };
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
@@ -407,6 +410,8 @@ export type Snapshot = {
   codeCatalog: "unavailable" | "loading" | "ready" | "failed" | "planRequired";
   task: Task | null;
   history: TaskSummary[];
+  delegations?: CodeDelegation[];
+  codeTaskTitles?: boolean;
   moreHistory: boolean;
   busy: boolean;
   localFixture: boolean;
@@ -471,6 +476,10 @@ export type Snapshot = {
     /** The server lets this build run a Code task with the person's own Codex or Claude Code (no Tomverse API, no credits). */
     providerCliExec?: boolean;
     codeRouteOnly?: boolean;
+    codeTaskTitle?: boolean;
+    codeTaskShare?: boolean;
+    codeTaskShareManagement?: boolean;
+    amuxDelegation?: boolean;
   } | null;
   codeKey: CodeKeyState;
   /** Tasks that run next to the open one: the activity list and the full view of the tasks the window observes. */
@@ -598,6 +607,7 @@ export type DesktopApi = {
   localExtensions(command: LocalExtensionsCommand): Promise<LocalExtensionsView>;
   codeSandbox(input: CodeSandboxInput): Promise<CodeSandboxView>;
   remoteProject(input: RemoteProjectInput): Promise<RemoteProjectReply>;
+  codeDelegation(input: z.input<typeof delegationAction>): Promise<DelegationResult>;
   plugins(command: PluginsCommand): Promise<PluginsView>;
   /** Starts a task next to the open one (its own runtime process), and acts on the tasks in the activity list. */
   startParallel(input: StartInput): Promise<void>;
@@ -608,6 +618,10 @@ export type DesktopApi = {
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
   codeHistoryAction(input: z.input<typeof codeHistoryAction>): Promise<boolean>;
+  shareCodeHistory(id: string): Promise<CodeHistoryShareResult>;
+  manageCodeShares(input: z.input<typeof import("../../../lib/codeTaskShareContract").codeTaskShareManagement>):
+    Promise<z.output<typeof import("../../../lib/codeTaskShareContract").codeTaskShareLink>[] | null>;
+  setCodeTaskTitles(enabled: boolean): Promise<void>;
   deleteHistory(id: string): Promise<DeleteHistoryResult>;
   compactTask(id: string): Promise<CompactHistoryResult>;
   moreHistory(): Promise<void>;
@@ -649,7 +663,7 @@ export type DesktopApi = {
   chatImportedSource(input: ChatSourceInput): Promise<ChatImportedSource>;
   chatUnlockImportedSource(input: ChatUnlockImportedInput): Promise<ChatUnlockImportedResult>;
   renameChat(input: ChatRenameInput): Promise<{ title: string }>;
-  removeChat(id: string): Promise<boolean>;
+  removeChat(id: string, product?: DesktopTextProduct): Promise<boolean>;
   chatModels(): Promise<ChatModel[]>;
   prepareReviewAnalysis(id: string): Promise<ReviewSetup>;
   runReviewAnalysis(input: ReviewAnalysisRequest): Promise<ComparisonReview>;
