@@ -88,6 +88,7 @@ export type CodeGitWorkspace = { kind: "unavailable" } | {
 export const codeEffort = z.string().regex(/^(?:default|[a-z][a-z0-9_-]{0,23})$/);
 export const codeLimitProfile = z.enum(["standard", "extended", "unlimited"]);
 export type CodeLimitProfile = z.infer<typeof codeLimitProfile>;
+export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
 export const startInput = z.object({
   pluginConnectionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   workspace: codeWorktreeChoice.optional(),
@@ -103,11 +104,11 @@ export const startInput = z.object({
   orchestrate: z.boolean().optional(),
   permissionProfile: codePermissionProfile.optional(),
   saveHistory: z.boolean().optional(),
+  continueLiveCliId: sessionId.optional(),
   handoffId: z.uuid().optional(),
   referenceIds: z.array(z.uuid()).max(MAX_CODE_REFERENCES).refine((items) => new Set(items).size === items.length).optional(),
 }).strict().refine((input) => input.prompt.length > 0 || Boolean(input.handoffId));
 
-export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
 const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 const nativeTurn = z.object({ threadId: nativeId, turnId: nativeId }).strict();
 export const codeNativeReportedModel = z.object({
@@ -187,7 +188,7 @@ export type Model = { id: string; name: string; provider: string; efforts: strin
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "clarification" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 /** turn: the position of a user message among the turns of a saved task, for rewinding and forking there. */
-export type Entry = { role: "user" | "assistant"; text: string; turn?: number } | { role: "plan" } | CodeEventEntry;
+export type Entry = { role: "user" | "assistant"; text: string; turn?: number; references?: WorkspaceReference[] } | { role: "plan" } | CodeEventEntry;
 export const kimiNativeSessionId = z.string().regex(/^session_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
 export const miniMaxNativeSessionId = z.string().regex(/^mvs_[a-f\d]{32}$/);
 export const codeNativeAssignment = nativeTurn.extend({
@@ -327,6 +328,7 @@ export type Task = {
   liveCli?: true;
   /** A live CLI model label, or null when the CLI is using its default and has not supplied a model id. */
   liveCliModel?: string | null;
+  liveCliSelection?: string;
   pendingNativeApproval?: { callId: string; turnId: string };
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
   cliContinuation?: CodeCliContinuation & { sourceModel?: string; stage: "checking" | "unavailable" | "started" };

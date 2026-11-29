@@ -31,7 +31,7 @@ import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import type { AccountPreferences, AccountTheme } from "../account-settings-contract";
 import { isCodePreviewImagePath, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type CodeWorktreeChoice, type Model, type StartInput, type Task } from "../contract";
-import { liveCliFile, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
+import { canContinueLiveCliStatus, liveCliFile, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
 import { DraftDictation, useSpokenCommand } from "./DraftDictation";
 import { ChatDraftPlace } from "./ChatDraftLocation";
@@ -212,7 +212,9 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
     task.entries.findLastIndex(({ role }) => role === "user") + 1) : -1;
   return <>
     <ol className={task.entries.length > 40 ? "thread long-thread" : "thread"} aria-label={copy.taskConversation}>
-      {task.entries.map((entry, index) => <Fragment key={index}>
+      {task.entries.map((entry, index) => {
+      const references = entry.role === "user" ? entry.references ?? (index === 0 ? task.references : undefined) : undefined;
+      return <Fragment key={index}>
       {analysis && index === analysisPosition && <CodePlanAnalysis analysis={analysis} language={language} />}
       {(entry.role !== "plan" || !!task.plan?.items.length) && <li className={`entry entry--${entry.role}`}>
         {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort}
@@ -222,8 +224,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
           : entry.role === "assistant" ? <div data-handoff-content="code"><AnswerMessage text={entry.text} language={language} /></div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
             {entry.turn !== undefined && onRewound && <TurnMenu task={task} turn={entry.turn} language={language} onRewound={onRewound} notify={(text) => setTurnNotice(text ? { key: turnKey, text } : null)} />}
-            {index === 0 && !!task.references?.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
-              {task.references.map((reference) => <CodeReferenceItem key={JSON.stringify([task.id, task.root, reference.path])}
+            {!!references?.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
+              {references.map((reference) => <CodeReferenceItem key={JSON.stringify([task.id, task.root, reference.path])}
                 reference={reference} copy={copy} source="task" id={task.id} />)}
             </ul>}
           </div>}
@@ -234,7 +236,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
           : continuationCopy[stage === "checking" ? "checking" : "unavailable"]}</strong>
         {continued && sourceCli && <p>{continuationCopy.reason.replace("{cli}", sourceCli)}</p>}
         {continued && destinationCli && <p>{continuationCopy.cliReason.replace("{cli}", destinationCli)}</p>}
-      </li>}</Fragment>)}
+      </li>}</Fragment>;
+      })}
       {analysis && analysisPosition === task.entries.length && <CodePlanAnalysis analysis={analysis} language={language} />}
       {task.status === "running" && task.streamingAnswer && <li className="entry entry--assistant">
         <AnswerMessage text={task.streamingAnswer} language={language} />
@@ -664,6 +667,9 @@ function Desktop() {
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" :
     pausedByQuota ? task.canResumeAfterQuota : waitingForAnswer && task.canAnswerClarification) &&
     !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
+  const continueLiveCliId = !busy && !codeHandoff && liveCli && task?.liveCli && task.id &&
+    task.execution?.executionMode === "provider_cli" && canContinueLiveCliStatus(task.status) &&
+    (hybridAdaptive || (selectedCli && task.execution.cli === liveCliNames[selectedCli])) ? task.id : undefined;
   const queueTarget = task?.id && snapshot?.busy && (task.status === "running" || task.status === "approval") &&
     task.execution?.executionMode === "tomverse_api" && !codeHandoff && !codeReferences.length ? task.id : undefined;
   const canQueue = !!queueTarget && online && !requesting && !!prompt.trim();
@@ -901,6 +907,7 @@ ${text}` : text;
         // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
         handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: workspaceChoice,
+        continueLiveCliId,
         referenceIds: codeReferences.map(({ id }) => id),
         ...(!cliRoute && engine.limits !== "standard" ? { limits: engine.limits } : {}),
         ...(!cliRoute && engine.goal && codeMode === "agent" ? { goal: true } : {}),
@@ -1153,7 +1160,7 @@ ${text}` : text;
           {task && surface === "code" && <SubagentPanel task={task} language={language} />}
           {surface === "code" && <CodeComputer language={language} />}
           {task && surface === "code" && <QueuePanel task={task} language={language} live={!!queueTarget} />}
-          {historyDraft && !busy && !waitingForAnswer && <p className="notice">{copy.newHistoryRequest}</p>}
+          {(historyDraft || task?.liveCli) && !busy && !waitingForAnswer && !continueLiveCliId && <p className="notice">{copy.newHistoryRequest}</p>}
           {snapshot?.remote && <RemoteProjectStatus language={language} remote={snapshot.remote} />}
           <div className="code-readiness">
             <span id="code-readiness" role="status">{needsCodeProject ? copy.chooseProjectToSend : codeStatus}</span>

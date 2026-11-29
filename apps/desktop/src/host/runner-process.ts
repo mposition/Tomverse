@@ -11,7 +11,7 @@ import { tomverseHome } from "../../../tomverse-cli/src/config.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { TerminalReadReply, TerminalReadRequest } from "../../../tomverse-cli/src/terminal-read.js";
 import { discoverForRuntime, slashPromptFor } from "./code-extensions";
-import { asProposedCodePlan, sessionId as taskIdSchema, type QueueOperation, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary,
+import { asProposedCodePlan, MAX_CODE_REFERENCES, sessionId as taskIdSchema, type QueueOperation, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary,
   type CodeNativeUsage, type Decision, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution } from "../code-execution";
 import { canAnswerClarification, canContinueApiQuota, canRewindJournal, markTurns, canResumeJournal, canResumeQuotaJournal, cleanPlanAnalysis, cleanText, hasCredential, journalChanges,
@@ -32,8 +32,8 @@ import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-to
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { credentialStartCard, runProviderCli } from "./provider-cli-exec";
-import { approvalRequestFor, createTranscript, holdsText, withoutKey } from "./provider-cli-transcript";
-import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, liveCliExecution } from "../provider-cli-exec-contract";
+import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withLiveCliHistory, withoutKey } from "./provider-cli-transcript";
+import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
 import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sandbox.js";
 import type { RemoteWorkspace } from "../../../tomverse-cli/src/remote-workspace.js";
@@ -571,12 +571,12 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   const prompt = clean(command.prompt);
   const plan = cliPermissionPlan(command.provider, command.permission);
   const task: Task = {
-    id: command.history?.id ?? null, root: command.project.path, title: prompt.slice(0, 80), status: "starting",
-    entries: [{ role: "user", text: prompt }], effort: "default",
+    ...liveCliConversation(command.previous, prompt, command.references),
+    id: command.history?.id ?? null, root: command.project.path, status: "starting", effort: "default",
     execution: liveCliExecution(command.provider),
-    readOnly: plan.grants === "read_only", savedLocally: !!command.history, references: command.references, liveCli: true,
-    liveCliModel: command.modelName ?? null,
-    changes: [], checks: [], transmission: [],
+    readOnly: plan.grants === "read_only", savedLocally: !!command.history, liveCli: true,
+    liveCliModel: command.modelName ?? null, liveCliSelection: command.selection,
+    checks: [], transmission: [],
   };
   if (recovery) {
     task.status = "failed";
@@ -594,10 +594,16 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   let refusedStart = false;
   const transcript = createTranscript(clean);
   const leading: Task["entries"] = [...task.entries];
+  const turnStart = leading.length - 1;
+  const changes = () => {
+    const byId = new Map((command.previous?.changes ?? []).map((change) => [change.id, change]));
+    for (const change of transcript.changes) byId.set(change.id, mergeReportedChange(byId.get(change.id), change));
+    return [...byId.values()].slice(-LIVE_CLI_LIMITS.changes);
+  };
   const refresh = () => {
     timer = undefined;
     task.entries = [...leading, ...transcript.entries];
-    task.changes = transcript.changes;
+    task.changes = changes();
     // The answer being written is cleaned whole on every update, so a key split across stream pieces is caught too.
     task.streamingAnswer = transcript.streaming ? clean(transcript.streaming) : undefined;
     task.status = control.cancelled ? "stopping" : control.approval ? "approval" : "running";
@@ -631,11 +637,23 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       task.entries = [...leading];
       return;
     }
-    let text = command.prompt;
-    if (task.references?.length) {
+    const previous = command.previous;
+    let text = previous ? withLiveCliHistory(command.prompt, previous.entries, clean) : command.prompt;
+    const prior = previous ? [
+      ...previous.entries.toReversed().flatMap((entry) => entry.role === "user" ? entry.references ?? [] : []),
+      ...(previous.references ?? []),
+    ] : [];
+    if (command.references?.length || prior.length) {
       const workspace = new Workspace(command.project.path, protectedRoots(command.protectedRoot));
-      task.references = validateReferences(workspace, task.references, noConnectionKey);
-      text = withWorkspaceReferences(text, task.references);
+      const references = validateReferences(workspace, command.references ?? [], noConnectionKey);
+      if (!previous) task.references = references;
+      for (const reference of prior) {
+        if (references.length === MAX_CODE_REFERENCES) break;
+        if (references.some(({ path }) => path === reference.path)) continue;
+        // An older reference may have moved since the prior turn. A new attachment must still validate.
+        try { references.push(...validateReferences(workspace, [reference], noConnectionKey)); } catch { /* Keep it in history only. */ }
+      }
+      if (references.length) text = withWorkspaceReferences(text, references);
     }
     if (plan.notice) leading.push(desktopCodeNotice(plan.notice));
     if (cliRunsOwnRules(command.provider)) leading.push(desktopCodeNotice("cliOwnRules"));
@@ -680,7 +698,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     task.status = result.status;
     transcript.clearStreaming();
     task.entries = [...leading, ...transcript.entries];
-    task.changes = transcript.changes;
+    task.changes = changes();
     if (result.notice) task.entries.push(desktopCodeNotice(result.notice));
     if (result.status === "failed" || result.status === "unknown") {
       const detail = clean([result.error, result.stderr.trim()].filter(Boolean).join("\n")).slice(0, 1_500);
@@ -690,7 +708,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     clearTimeout(timer);
     task.status = "failed";
     task.entries = [...leading, ...transcript.entries];
-    task.changes = transcript.changes;
+    task.changes = changes();
     if (error instanceof SessionLockedError) task.entries.push(desktopCodeNotice("workspaceBusy"));
   } finally {
     clearTimeout(timer);
@@ -698,7 +716,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
-    if (task.status === "failed" && !refusedReadOnly && !refusedStart && !task.entries.some((entry) =>
+    if (task.status === "failed" && !refusedReadOnly && !refusedStart && !task.entries.slice(turnStart).some((entry) =>
       entry.role === "event" && (entry.notice === "workspaceBusy" || entry.notice === "cliCredentialProfileTooLong"))) {
       task.entries.push(desktopCodeNotice("runtimeFailed"));
     }

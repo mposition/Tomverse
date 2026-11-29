@@ -52,11 +52,18 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     capabilities: { tools: true, vision: true, reasoning: true }, protocols: ["chat_completions"], context_window_tokens: 200_000, max_output_tokens: 8_000,
     credits_per_request: 9, provider_model_id: "claude-fixture-opus-upstream" } };
   const vibeModel = { id: "vibe-large", object: "model", tomverse: { ...opus.tomverse, name: "Vibe Large", provider: "mistral", provider_model_id: "vibe/large" } };
+  const absentModel = { ...vibeModel, id: "vibe-newer", tomverse: { ...vibeModel.tomverse, name: "Vibe Newer", provider_model_id: "vibe/newer" } };
+  const catalogueAlias = { ...opus, id: "claude-fable-fixture", tomverse: { ...opus.tomverse, name: "Fable 5.2", provider_model_id: "claude-fable-5-2" } };
   const gateway = await new FakeGateway({
-    models: [...DEFAULT_MODELS, opus, vibeModel],
-    codeRoute: ({ body }) => JSON.stringify(body.messages).includes("Route to Vibe")
-      ? { model: "vibe-large", provider: "mistral", providerModel: "vibe/large", execution: "cli", routedBy: "router" }
-      : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" },
+    models: [...DEFAULT_MODELS, opus, vibeModel, absentModel, catalogueAlias],
+    codeRoute: ({ body }) => {
+      const prompt = JSON.stringify(body.messages);
+      const model = prompt.includes("Route to Vibe") ? vibeModel : prompt.includes("Route to a Claude catalogue alias")
+        ? catalogueAlias : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
+      return model
+        ? { model: model.id, provider: model.tomverse.provider, providerModel: model.tomverse.provider_model_id, execution: "cli", routedBy: "router" }
+        : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" };
+    },
     script: () => ({ text: "Executed through the API." }),
   }).start();
   let app: ElectronApplication | undefined;
@@ -137,6 +144,10 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
       await page.getByRole("textbox", { name: "Code request" }).fill(prompt);
       await page.getByRole("button", { name: "Send Code request" }).click();
     };
+    const newTask = async () => {
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await page.evaluate(() => window.desktop.newTask());
+    };
     const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; prompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
@@ -160,11 +171,13 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal((await state()).task?.liveCli, true);
 
     // Codex cannot ask, so Ask runs read-only and the task says so; Auto review is the CLI's own reviewer.
+    await newTask();
     await setPermission("ask");
     await send("Change the project");
     await expect(page.getByText("done: Change the project", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(page.locator("summary", { hasText: "Codex cannot ask for approval here, so this task ran read-only." })).toBeAttached();
     assert.equal(sandbox((await seen()).args), "read-only");
+    await newTask();
     await setPermission("auto_review");
     await send("Change the project with review");
     await expect(page.getByText("done: Change the project with review", { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -174,11 +187,33 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.ok(!(await seen()).args.includes("--approve-for-me"), "Codex's own reviewer is never used");
 
     // A saved task reopens from history with its messages, and reads as a provider CLI task.
-    await page.evaluate(() => window.desktop.newTask());
+    await newTask();
     await expect(page.getByText("done: Read the project", { exact: true })).toHaveCount(0);
     await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Read the project", exact: true }).click();
     await expect(page.getByText("done: Read the project", { exact: true })).toBeVisible();
     await expect(page.locator(".task-status")).toContainText("Runs on this computer with your own sign-in");
+    const original = (await state()).task!;
+    const originalHistory = (await state()).history.map(({ id }) => id);
+    await setPermission("read_only");
+    await page.getByRole("textbox", { name: "Code request" }).evaluate((textarea, encoded) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0))], "follow-up.png", { type: "image/png" }));
+      textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+    }, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+    await expect(page.locator(".attachment-draft .code-reference-thumb")).toBeVisible();
+    await send("Explain the earlier answer with the image");
+    await expect.poll(async () => (await state()).task?.entries.filter(({ role }) => role === "user").length).toBe(2);
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    const continued = (await state()).task!;
+    assert.equal(continued.id, original.id);
+    assert.deepEqual((await state()).history.map(({ id }) => id), originalHistory);
+    assert.match((await seen()).prompt, /"role":"assistant","text":"done: Read the project"/);
+    assert.match((await seen()).prompt, /Current user request:\s*Explain the earlier answer with the image/);
+    await expect(page.locator(".saved-attachments .code-reference-thumb")).toBeVisible();
+    await newTask();
+    await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Read the project", exact: true }).click();
+    await expect(page.locator(".saved-attachments .code-reference-thumb")).toBeVisible();
+    assert.equal((await state()).task?.id, original.id);
 
     // Claude Code, Ask: each approval comes to the person's card; a denial reaches the CLI, an approval runs the tool.
     await setPermission("ask");
@@ -211,6 +246,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal((await seen()).response?.response.response.behavior, "allow");
 
     // Claude Code, Read only: no tool but the three readers, and no approvals at all.
+    await newTask();
     await setPermission("read_only");
     await chooseCodeModel(page, { model: "provider-cli:anthropic:local:claude-fable-5-2[1m]" });
     await expect(codeModelControl(page)).toContainText("Fable 5.2");
@@ -301,6 +337,8 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     await setPermission("read_only");
     await send("Run the tool in read only [simple]");
+    await expect.poll(async () => (await state()).task?.entries.filter(({ role }) => role === "user").length).toBe(3);
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     await expect(page.getByText("I will work. denied it", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
     assert.equal((await outcomes()).outcomes[0]!.outcome.optionId, "reject");
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
@@ -308,6 +346,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     // Manual CLI work has only read the coding catalogue.
     assert.equal(gateway.completions.length, 0);
     assert.deepEqual(gateway.requests.filter(({ url }) => !url.startsWith("/api/code/v1/models")).map(({ url }) => url), []);
+    await newTask();
     await chooseCodeModel(page, { model: "smart-adaptive" });
     await expect(codeModelControl(page)).toContainText("Smart Adaptive");
     await send("Route to Vibe [simple]");
@@ -317,6 +356,14 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.deepEqual((await outcomes()).configSets, [{ configId: "model", value: "vibe/large" }]);
     await expect(page.locator(".task-status")).toContainText("Mistral Vibe · Vibe Large");
     assert.equal(gateway.completions.length, 0);
+    const routedTaskId = (await state()).task?.id;
+    await send("Follow up on the routed task [simple]");
+    await expect.poll(async () => (await state()).task?.entries.filter(({ role }) => role === "user").length).toBe(2);
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.equal((await state()).task?.id, routedTaskId);
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 1);
+    assert.deepEqual((await outcomes()).configSets, [{ configId: "model", value: "vibe/large" }]);
+    await newTask();
     await send("Route to the API");
     await expect(page.getByText("Executed through the API.", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
@@ -325,6 +372,19 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal(choices.length, 2);
     assert.deepEqual(choices[0]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
       localClis: ["openai", "anthropic", "mistral"], nameableOnly: true });
+    await newTask();
+    await send("Route to a Claude catalogue alias");
+    await expect.poll(async () => (await state()).task?.title).toBe("Route to a Claude catalogue alias");
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.equal((await state()).task?.liveCli, true);
+    const aliasArgs = (await seen()).args;
+    assert.equal(aliasArgs[aliasArgs.indexOf("--model") + 1], "claude-fable-5-2");
+    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
+    await newTask();
+    await send("Route to a model missing from the CLI");
+    await expect.poll(async () => (await state()).task?.title).toBe("Route to a model missing from the CLI");
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder", absentModel.id]);
 
     // Closing the app while a task runs ends the CLI tree too.
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
@@ -338,7 +398,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.ok(await dead(open.parent), "the CLI stopped with the app");
     assert.ok(await dead(open.child), "its child stopped with the app");
 
-    assert.equal(gateway.completions.length, 1, "Only the Smart Adaptive API path sends an API completion");
+    assert.equal(gateway.completions.length, 2, "Only the two Smart Adaptive API paths send completions");
   } finally {
     if (!closed) await app?.close().catch(() => undefined);
     await gateway.stop().catch(() => undefined);

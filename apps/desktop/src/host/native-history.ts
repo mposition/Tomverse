@@ -33,12 +33,18 @@ const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optiona
   return !row.cancelled && current.length > 0 && current.every(({ state }) => state === "succeeded") &&
     row.evidence.every(({ state }) => state !== "unconfirmed");
 })).max(24) });
-const entry = z.union([z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000) }), z.object({ role: z.literal("plan") })]);
+const references = z.array(z.object({ path: codeReferencePath, kind: codeReferenceKind }).strict()).max(MAX_CODE_REFERENCES);
+const entry = z.union([
+  z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000), references: references.optional() }),
+  z.object({ role: z.literal("plan") }),
+]);
 const checkpoint = z.object({
   provider: nativeFixtureProvider.default("openai"),
   version: z.literal(1), id: sessionId, root: z.string().max(4096), title: z.string().max(80), mode: z.enum(["ask", "plan", "agent"]),
   status: z.enum(["completed", "stopped", "failed", "unknown", "blocked"]), entries: z.array(entry).max(80),
-  references: z.array(z.object({ path: codeReferencePath, kind: codeReferenceKind }).strict()).max(MAX_CODE_REFERENCES).optional(),
+  references: references.optional(),
+  liveCliSelection: z.string().min(1).max(240).optional(), liveCliModel: z.string().max(240).nullable().optional(),
+  liveCliReadOnly: z.boolean().optional(),
   plan: plan.optional(), nativeSession: assignment.optional(), effort: startInput.shape.effort.optional(),
   nativeRuns: z.array(codeNativeRunEvidence).max(MAX_CODE_NATIVE_RUNS).optional(), quota: codeNativeQuota.optional(),
   continuation: codeContinuation.optional(),
@@ -123,6 +129,9 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
     version: 1, id, root: task.root, title: task.title, mode, status: starting ? "unknown" : task.status,
     entries: recent.map((entry) => entry.role === "plan" ? entry : { ...entry, text: entry.text.slice(0, 24_000) }),
     references: task.references,
+    liveCliSelection: task.liveCliSelection,
+    liveCliModel: task.liveCliModel,
+    liveCliReadOnly: task.liveCli ? task.readOnly : undefined,
     plan: task.plan && { activeId: null, analysis: task.plan.analysis, items: task.plan.items.map((row) => ({
       ...row, evidence: row.evidence.map((item) => item.state === "running" ? { ...item, state: "unconfirmed" } : item),
       ...(starting && !row.complete && !row.cancelled ? { completionUnverified: true } : {}),
@@ -202,7 +211,9 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries,
     plan: plan && saved.mode === "plan" ? asProposedCodePlan(plan) : plan,
     references: saved.references,
-    readOnly: saved.mode !== "agent", savedLocally: true, execution: fixtureExecutions[saved.provider], quota: saved.quota,
+    liveCliSelection: saved.liveCliSelection,
+    liveCliModel: saved.liveCliModel,
+    readOnly: saved.liveCliReadOnly ?? (saved.mode !== "agent"), savedLocally: true, execution: fixtureExecutions[saved.provider], quota: saved.quota,
     nativeSession: saved.nativeSession, nativeRuns: saved.nativeRuns, effort: saved.effort,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },
     model: saved.nativeSession?.model, canResume: (saved.mode !== "agent" || saved.provider !== "openai") &&
