@@ -66,6 +66,8 @@ test("Create project registers folders, the picker lists, searches and favourite
     await page.getByTestId("project-existing-folder").click();
     await expect(picker(page)).toContainText("alpha");
     assert.equal((await state(page)).root, w.alpha);
+    const project = (name: string) => page.getByRole("region", { name, exact: true });
+    await expect(project("alpha")).toBeVisible();
 
     // The history column's button makes the next one; a folder that is already a project is only opened again.
     await page.locator(".open-folder").click();
@@ -75,6 +77,9 @@ test("Create project registers folders, the picker lists, searches and favourite
     await page.locator(".open-folder").click();
     await page.getByTestId("project-existing-folder").click();
     await expect(picker(page)).toContainText("repo");
+    await expect(project("alpha")).toBeVisible();
+    await expect(project("beta")).toBeVisible();
+    await expect(project("repo").getByRole("button", { name: "repo", exact: true })).toHaveAttribute("aria-current", "true");
 
     await openPicker(page);
     await expect(rows(page)).toHaveCount(3);
@@ -122,10 +127,9 @@ test("Create project registers folders, the picker lists, searches and favourite
     await expect(page.getByTestId("code-project-popover")).toHaveCount(0);
     await expect(picker(page)).toBeFocused();
 
-    // Settings rename the project; the folder keeps its name.
-    await openPicker(page);
-    const alphaId = (await state(page)).codeProjects!.selectedId!;
-    await page.getByTestId(`project-settings-${alphaId}`).click();
+    // Sidebar settings rename the project; the folder keeps its name.
+    await project("alpha").getByRole("button", { name: "Settings for alpha", exact: true }).click();
+    await project("alpha").getByRole("button", { name: "Project settings", exact: true }).click();
     await page.getByTestId("project-settings-name").fill("Alpha app");
     await page.getByTestId("project-settings-done").click();
     await expect(picker(page)).toContainText("Alpha app");
@@ -140,6 +144,7 @@ test("Create project registers folders, the picker lists, searches and favourite
     };
     await send("Run in alpha");
     assert.equal((await state(page)).task?.root, w.alpha);
+    const alphaTask = (await state(page)).task?.id;
     // The open conversation says which project it belongs to; choosing another starts a new one.
     await openPicker(page);
     await expect(page.getByText("Choosing another project starts a new conversation.")).toBeVisible();
@@ -154,6 +159,21 @@ test("Create project registers folders, the picker lists, searches and favourite
     assert.equal((await state(page)).task, null);
     await send("Run in beta");
     assert.equal((await state(page)).task?.root, w.beta);
+    const alpha = project("Alpha app");
+    const beta = project("beta");
+    const alphaDisclosure = alpha.getByRole("button", { name: "Tasks for Alpha app", exact: true });
+    if (await alphaDisclosure.getAttribute("aria-expanded") !== "true") await alphaDisclosure.click();
+    await expect(alpha.getByRole("button", { name: "Run in alpha", exact: true })).toBeVisible();
+    const inactiveBetaTask = beta.getByRole("button", { name: "Run in beta", exact: true });
+    await expect(inactiveBetaTask).toBeVisible();
+    const beforePreview = await state(page);
+    assert.equal(beforePreview.root, w.beta, "expanding a project only reads the preview");
+    assert.equal(beforePreview.task?.root, w.beta);
+    await alpha.getByRole("button", { name: "Run in alpha", exact: true }).click();
+    await expect.poll(async () => (await state(page)).task?.id).toBe(alphaTask);
+    await expect(picker(page)).toContainText("Alpha app");
+    await expect(inactiveBetaTask).toBeVisible();
+    await expect(alpha.getByRole("button", { name: "Run in beta", exact: true })).toHaveCount(0);
     const calls = gateway.completions.map((completion) => JSON.stringify(completion.body.messages));
     assert.ok(calls.some((call) => call.includes("Run in alpha")) && calls.some((call) => call.includes("Run in beta")));
 
@@ -202,6 +222,9 @@ test("Create project registers folders, the picker lists, searches and favourite
     await again.getByRole("button", { name: "Code", exact: true }).click();
     await openPicker(again);
     assert.deepEqual((await state(again)).codeProjects!.items.map((item) => item.name), ["repo", "Alpha app"]);
+    await expect(again.getByRole("region", { name: "Alpha app", exact: true })).toBeVisible();
+    await expect(again.getByRole("region", { name: "repo", exact: true })).toBeVisible();
+    await expect(again.getByRole("region", { name: "beta", exact: true })).toHaveCount(0);
     await expect(rows(again)).toHaveCount(2);
     await expect(again.getByTestId("environment-project-" + (await state(again)).codeProjects!.items.find((item) => item.name === "Alpha app")!.id)).toBeVisible();
   } finally {
