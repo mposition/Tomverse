@@ -88,20 +88,29 @@ function normalizeProfile(path: string) {
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
-export async function initializeCodex(io: ProtocolIo, profile: string, version: string, dynamicTools = false) {
+export async function initializeCodex(io: ProtocolIo, profile: string | undefined, version: string, dynamicTools = false) {
   io.send({ method: "initialize", id: 1, params: { clientInfo: { name: "tomverse_desktop", title: "Tomverse Desktop", version },
     ...(dynamicTools && { capabilities: { experimentalApi: true } }) } });
   const init = codexInit.parse((await io.read((message) => message.id === 1)).result);
-  if (normalizeProfile(init.codexHome) !== normalizeProfile(profile)) throw new Error("Codex did not use the isolated profile.");
+  if (profile !== undefined && normalizeProfile(init.codexHome) !== normalizeProfile(profile)) throw new Error("Codex did not use the isolated profile.");
   io.send({ method: "initialized" });
 }
 
-async function inspectCodex(io: ProtocolIo, profile: string, version: string): Promise<VerifiedProtocol> {
+async function inspectCodex(io: ProtocolIo, profile: string | undefined, version: string, pages = 1): Promise<VerifiedProtocol> {
   await initializeCodex(io, profile, version);
-  const catalog = await readCodexCatalog(io);
-  const models = catalog.data.filter((model) => !model.hidden).map((model) => ({ id: model.id, name: model.displayName,
-    efforts: model.supportedReasoningEfforts?.map(({ reasoningEffort }) => reasoningEffort) ?? [] }));
-  return { status: "verified", protocol: "codex_app_server", models: uniqueModels(models), catalogComplete: catalog.nextCursor === null };
+  const models: CliProtocolModel[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < pages; page += 1) {
+    const catalog = await readCodexCatalog(io, page + 2, cursor);
+    models.push(...catalog.data.filter((model) => !model.hidden).map((model) => ({ id: model.id, name: model.displayName,
+      efforts: model.supportedReasoningEfforts?.map(({ reasoningEffort }) => reasoningEffort) ?? [] })));
+    if (catalog.nextCursor === null) return { status: "verified", protocol: "codex_app_server", models: uniqueModels(models), catalogComplete: true };
+    if (seen.has(catalog.nextCursor)) break;
+    cursor = catalog.nextCursor;
+    seen.add(cursor);
+  }
+  return { status: "verified", protocol: "codex_app_server", models: uniqueModels(models), catalogComplete: false };
 }
 
 function readCodexCatalog(io: ProtocolIo, id: number | string = 2, cursor?: string) {
@@ -217,6 +226,13 @@ export function inspectCliProcess(child: ChildProcessByStdio<Writable, Readable,
     profile: string, versions: Versions, signal: AbortSignal): Promise<VerifiedProtocol> {
   return observeCliProcess(child, provider, signal, (io) => provider === "openai" ? inspectCodex(io, profile, versions.client)
     : provider === "anthropic" ? inspectClaude(io) : inspectAcp(io, provider, versions));
+}
+
+export async function readLiveCliCatalogue(child: ChildProcessByStdio<Writable, Readable, null>, provider: "openai" | "anthropic",
+    signal: AbortSignal) {
+  const result = await observeCliProcess(child, provider, signal, (io) =>
+    provider === "openai" ? inspectCodex(io, undefined, "0", 8) : inspectClaude(io));
+  return result.models ?? [];
 }
 
 async function observeCliProcess<T>(child: ChildProcessByStdio<Writable, Readable, null>, provider: CliProtocolProvider,

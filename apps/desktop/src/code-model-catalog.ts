@@ -1,8 +1,30 @@
 import { AVAILABLE_MODELS, type AiModel, type AiProvider } from "../../../lib/models";
 import type { Model } from "./contract";
-import { liveCliProviderForModel } from "./provider-cli-exec-contract";
+import { cliModelArgumentPattern, isLiveAcpProvider, liveCliCatalogProvider, liveCliModelId, liveCliLocalModelId, liveCliProviderForModel,
+  type LiveCliProvider } from "./provider-cli-exec-contract";
+import type { CliProtocolModel } from "./code-execution";
 
 export const SMART_ADAPTIVE_MODEL_ID = "smart-adaptive";
+
+export function modelsForProviderCli(provider: LiveCliProvider, catalogue: readonly Model[], cliName: string,
+    advertised: readonly CliProtocolModel[] | undefined): Model[] {
+  const owner = liveCliCatalogProvider[provider];
+  const matches = catalogue.filter((model) => model.provider === owner && model.providerModelId && cliModelArgumentPattern.test(model.providerModelId));
+  const catalogueModels = (isLiveAcpProvider(provider) ? [] : matches).map((model): Model => ({
+    id: liveCliModelId(provider, model.id), name: model.name, provider: owner, efforts: [],
+    vision: model.vision, reasoning: model.reasoning, contextWindowTokens: model.contextWindowTokens, via: cliName,
+  }));
+  const listed = new Set(isLiveAcpProvider(provider) ? [] : matches.map(({ providerModelId }) => providerModelId));
+  const discovered = provider !== "zai" && advertised
+    ? advertised.filter(({ id }) => !listed.has(id)).map(({ id, name }): Model => {
+      const known = matches.find(({ providerModelId }) => providerModelId === id);
+      return { id: liveCliLocalModelId(provider, id), name, provider: owner, efforts: [],
+        vision: known?.vision, reasoning: known?.reasoning, contextWindowTokens: known?.contextWindowTokens, via: cliName };
+    })
+    : [];
+  const cliModels = [...catalogueModels, ...discovered];
+  return cliModels.length ? cliModels : [{ id: liveCliModelId(provider), name: cliName, provider: owner, efforts: [] }];
+}
 
 function tokenSize(tokens: number) {
   return tokens >= 1_000_000 ? `${Number((tokens / 1_000_000).toFixed(2))}M` : `${Math.round(tokens / 1_000)}K`;

@@ -31,7 +31,7 @@ import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import type { AccountPreferences, AccountTheme } from "../account-settings-contract";
 import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type CodeWorktreeChoice, type Model, type StartInput, type Task } from "../contract";
-import { liveCliCatalogProvider, liveCliFile, liveCliModelId, liveCliNames } from "../provider-cli-exec-contract";
+import { liveCliFile, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
 import { DraftDictation, useSpokenCommand } from "./DraftDictation";
 import { ChatDraftPlace } from "./ChatDraftLocation";
@@ -73,7 +73,7 @@ import { PermissionSettings } from "./PermissionSettings";
 import { CodeProjectPicker, CreateProjectMenu, WorktreeToggle } from "./CodeProjects";
 import { ComposerPermission } from "./ComposerPermission";
 import { CodeModelPicker } from "./CodeModelPicker";
-import { SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
+import { modelsForProviderCli, SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
 import { CodePluginPicker } from "./CodePluginPicker";
 import { CodeWorkspaceDetails } from "./CodeWorkspacePicker";
 import { ConnectorWorkspace } from "./ConnectorWorkspace";
@@ -504,24 +504,22 @@ function Desktop() {
     snapshot?.claudeFixtureModel ? claudeFixtureExecution : codexFixtureExecution;
   const cliFixtureModel = snapshot?.codeExecutionPreference === "provider_cli"
     ? snapshot.antigravityFixtureModel ?? snapshot.grokFixtureModel ?? snapshot.miniMaxFixtureModel ?? snapshot.vibeFixtureModel ?? snapshot.kimiFixtureModel ?? snapshot.qwenFixtureModel ?? snapshot.claudeFixtureModel ?? snapshot.codexFixtureModel : undefined;
-  // The person's own Codex or Claude Code (the server's route is on, and the file is saved and trusted). The composer lists the Tomverse
-  // models each CLI can run, by their catalogue names; a CLI the catalogue names no model for runs with its own default model.
+  const liveCliOffered = !cliFixtureModel && snapshot?.capabilities?.providerCliExec === true && snapshot.codeExecutionPreference === "provider_cli";
   const liveCliModels: Model[] = !cliFixtureModel && snapshot?.codeExecutionPreference === "provider_cli"
-    ? (snapshot.providerCliExec ?? []).flatMap((provider): Model[] => {
-      const offered = (snapshot.models ?? []).filter((model) => model.provider === liveCliCatalogProvider[provider] && model.providerModelId);
-      return offered.length
-        ? offered.map((model) => ({ id: liveCliModelId(provider, model.id), name: model.name, provider: model.provider, efforts: [],
-          vision: model.vision, reasoning: model.reasoning, contextWindowTokens: model.contextWindowTokens, via: cliName(liveCliNames[provider], language) }))
-        : [{ id: liveCliModelId(provider), name: cliName(liveCliNames[provider], language), provider: liveCliFile[provider], efforts: [] }];
-    }) : [];
+    ? (snapshot.providerCliExec ?? []).flatMap((provider) => modelsForProviderCli(provider, snapshot.models,
+      cliName(liveCliNames[provider], language), provider !== "zai" ? snapshot.providerCliModels?.[provider] : undefined)) : [];
   const liveCli = liveCliModels.length > 0;
   const cliRoute = Boolean(cliFixtureModel) || liveCli;
-  // The route is on but no Codex or Claude Code file is saved and trusted yet: the API models cannot run here, and the status says what to do.
-  const liveCliOffered = !cliFixtureModel && snapshot?.capabilities?.providerCliExec === true && snapshot.codeExecutionPreference === "provider_cli";
+  const hybridModel = liveCli && snapshot?.capabilities?.codeRouteOnly && !snapshot.remote
+    ? snapshot.models.find(({ id }) => id === SMART_ADAPTIVE_MODEL_ID) : undefined;
   const models: Model[] = cliFixtureModel ? [{ id: cliFixtureModel, name: cliFixtureModel, provider: cliFixture.provider, efforts: [] }]
-    : liveCli ? liveCliModels : liveCliOffered ? [] : snapshot?.models ?? [];
-  const selectedModel = models.find((item) => item.id === modelId) ?? models.find((item) => item.id === SMART_ADAPTIVE_MODEL_ID) ?? models[0];
-  const codeRoute = codeRouteFor(snapshot?.codeExecutionPreference ?? "tomverse_api", selectedModel);
+    : liveCli ? [...liveCliModels, ...(hybridModel ? [hybridModel] : [])] : liveCliOffered ? [] : snapshot?.models ?? [];
+  const selectedModel = models.find((item) => item.id === modelId) ??
+    (!liveCli ? models.find((item) => item.id === SMART_ADAPTIVE_MODEL_ID) : undefined) ?? models[0];
+  const hybridAdaptive = !!hybridModel && selectedModel?.id === hybridModel.id;
+  const selectedCli = selectedModel && liveCliProviderForModel(selectedModel.id);
+  const codeRoute = selectedCli ? { executionMode: "provider_cli" as const, provider: liveCliFile[selectedCli], cli: liveCliNames[selectedCli] }
+    : codeRouteFor(snapshot?.codeExecutionPreference ?? "tomverse_api", selectedModel);
   const waitingForAnswer = task?.status === "clarification";
   // The permission dropdown replaced the Agent / Ask / Plan select: Read only is the read-and-answer work mode, every other mode is the agent.
   const permissionMode = snapshot?.permissions?.mode ?? "ask";
@@ -649,7 +647,7 @@ function Desktop() {
     : { kind: "local" };
   const canStartCode = cliFixtureModel ? (prompt.trim() || codeHandoff) &&
     (codeMode !== "agent" || (snapshot?.nativeFixtureEdits && saveNativeHistory))
-    : liveCli ? (prompt.trim() || codeHandoff) && codeRoute.executionMode === "provider_cli"
+    : liveCli ? (prompt.trim() || codeHandoff) && (hybridAdaptive || codeRoute.executionMode === "provider_cli")
     : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api" &&
       (codeGit?.kind !== "unavailable" || workspaceChoice?.kind === "local");
   const canSendCode = online && snapshot?.root && !requesting && (snapshot.busy || pausedForInput ? canFollowUp && prompt.trim() : canStartCode);
@@ -688,7 +686,8 @@ function Desktop() {
     } else if (liveCliOffered && !liveCli) {
       codeStatus = executionCopy.cliUnavailable.replace("{cli}", `${providerClis.openai} / ${providerClis.anthropic}`);
     } else if (selectedModel) {
-      if (liveCli) codeStatus = executionCopy.cliLive.replace("{cli}", providerClis[selectedModel.provider as CliProvider] ?? selectedModel.name);
+      if (hybridAdaptive) codeStatus = executionCopy.hybridAdaptive;
+      else if (selectedCli) codeStatus = executionCopy.cliLive.replace("{cli}", cliName(liveCliNames[selectedCli], language));
       else if (cliFixtureModel) codeStatus = executionCopy.cliFixture.replace("{cli}", cliFixture.cli);
       else if (codeRoute.executionMode === "tomverse_api") codeStatus = "Tomverse API";
       else if (codeRoute.executionMode !== "provider_cli") codeStatus = executionCopy.apiRequired;
@@ -861,20 +860,21 @@ ${text}` : text;
       return;
     }
     const { executionMode } = codeRoute;
-    if (!selectedModel || (executionMode !== "tomverse_api" && !(cliRoute && executionMode === "provider_cli"))) return;
+    if (!selectedModel || (!hybridAdaptive && executionMode !== "tomverse_api" && !(cliRoute && executionMode === "provider_cli"))) return;
+    const namespace = previousNamespace.current;
     setRequesting(true);
     nearBottom.current = true;
     await act(async () => {
       await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
         // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
-        handoffId: codeHandoff?.id, executionMode, pluginConnectionId, workspace: workspaceChoice,
+        handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: workspaceChoice,
         referenceIds: codeReferences.map(({ id }) => id),
         ...(!cliRoute && engine.limits !== "standard" ? { limits: engine.limits } : {}),
         ...(!cliRoute && engine.goal && codeMode === "agent" ? { goal: true } : {}),
         ...(!cliRoute && engine.orchestrate && executionMode === "tomverse_api" ? { orchestrate: true } : {}),
         permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
-      changeDraft("");
+      if (previousNamespace.current === namespace && composer.current?.value === prompt) changeDraft("");
       clearPromptAttachments(attachmentScope);
       setCodePlugin(undefined);
       setWorkspaceSelection(undefined);

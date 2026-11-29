@@ -32,7 +32,7 @@ async function dead(pid: number) {
   return !alive(pid);
 }
 
-test("Code runs a task with the person's own CLI: mapped permissions, approvals, history, Stop and quit, and no Tomverse API call", {
+test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI or API model", {
   timeout: 300_000, skip: !authOrigin ? "Requires a Desktop build with TOMVERSE_DESKTOP_AUTH_TEST_ORIGIN" : false,
 }, async () => {
   assert.ok(authOrigin);
@@ -47,13 +47,18 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
   const codex = join(bin, `codex${exe}`);
   const claude = join(bin, `claude${exe}`);
   const vibe = join(bin, `vibe-acp${exe}`);
-  // The Tomverse coding API is the tripwire: a provider CLI task must not reach it.
-  // The catalogue names one Anthropic model with its provider id: Claude Code then offers that Tomverse model, and Codex (whose catalogue
-  // model names none) keeps its own default.
+  // The Code catalogue has one Anthropic entry. The trusted CLI also advertises Fable and Codex advertises Astra.
   const opus = { id: "claude-fixture-opus", object: "model", tomverse: { name: "Claude Fixture Opus", provider: "anthropic", reasoning_efforts: [],
     capabilities: { tools: true, vision: true, reasoning: true }, protocols: ["chat_completions"], context_window_tokens: 200_000, max_output_tokens: 8_000,
     credits_per_request: 9, provider_model_id: "claude-fixture-opus-upstream" } };
-  const gateway = await new FakeGateway({ models: [...DEFAULT_MODELS, opus], script: () => ({ text: "Unexpected Tomverse API execution." }) }).start();
+  const vibeModel = { id: "vibe-large", object: "model", tomverse: { ...opus.tomverse, name: "Vibe Large", provider: "mistral", provider_model_id: "vibe/large" } };
+  const gateway = await new FakeGateway({
+    models: [...DEFAULT_MODELS, opus, vibeModel],
+    codeRoute: ({ body }) => JSON.stringify(body.messages).includes("Route to Vibe")
+      ? { model: "vibe-large", provider: "mistral", providerModel: "vibe/large", execution: "cli", routedBy: "router" }
+      : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" },
+    script: () => ({ text: "Executed through the API." }),
+  }).start();
   let app: ElectronApplication | undefined;
   let closed = false;
   try {
@@ -65,7 +70,7 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
       await chmod(file, 0o755);
     }
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY,
-      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile })] } }));
+      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true })] } }));
     app = await launchNativeFixture(descriptor, 30_000);
     await app.evaluate(({ shell, dialog }, origin) => {
       const realFetch = globalThis.fetch;
@@ -82,7 +87,8 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
         if (target.origin !== origin) return realFetch(payload, options);
         if (target.pathname === "/api/auth/desktop/exchange") return Response.json({ ok: true, accessToken: "cli-access", refreshToken: "cli-refresh", expiresIn: 600 });
         if (target.pathname === "/api/auth/desktop/session") return Response.json({ ok: true, account: { id: "provider-cli-account", name: "CLI fixture", email: null } });
-        if (target.pathname === "/api/products/chat/capabilities") return Response.json({ autoSelection: { offered: false }, desktopProviderCliExec: true });
+        if (target.pathname === "/api/products/chat/capabilities") return Response.json({
+          autoSelection: { offered: false }, desktopProviderCliExec: true, desktopCodeRouteOnly: true });
         return Response.json({}, { status: 404 });
       };
     }, authOrigin);
@@ -103,6 +109,8 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
       assert.deepEqual(await page.evaluate((input) => window.desktop.trustCliPath(input), { provider, path }), { status: "userTrusted" });
     }
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic"]);
+    await expect.poll(async () => (await state()).providerCliModels?.openai?.map(({ id }) => id)).toContain("gpt-6-astra");
+    await expect.poll(async () => (await state()).providerCliModels?.anthropic?.map(({ id }) => id)).toContain("claude-fable-5-1[1m]");
     await expect(page.getByText("Connect Codex / Claude Code to use this model.")).toHaveCount(0);
     await openCodeProject(page);
     await expect.poll(async () => (await state()).root).toBeTruthy();
@@ -115,14 +123,14 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
       await page.getByTestId(`permission-item-${mode}`).click();
       await expect(picker).toHaveAttribute("data-mode", mode);
     };
-    const chooseCli = async (name: "Codex" | "Claude Fixture Opus") => {
+    const chooseCli = async (name: "GPT 6 Astra" | "Claude Fixture Opus") => {
       // A provider CLI runs on the person's own subscription: its row shows no Tomverse credit usage and no estimate.
       await codeModelControl(page).click();
       await expect(codeModelPicker(page).locator('[data-testid="model-option"][data-model-id^="provider-cli:"]').first()).toBeVisible();
       await expect(codeModelPicker(page).getByTestId("model-credit-badge")).toHaveCount(0);
       await expect(codeModelPicker(page).getByTestId("model-selection-summary")).not.toContainText(/estimate/i);
       await page.keyboard.press("Escape");
-      await chooseCodeModel(page, { model: name === "Codex" ? "provider-cli:openai" : "provider-cli:anthropic:claude-fixture-opus" });
+      await chooseCodeModel(page, { model: name === "GPT 6 Astra" ? "provider-cli:openai:local:gpt-6-astra" : "provider-cli:anthropic:claude-fixture-opus" });
       await expect(codeModelControl(page)).toContainText(name);
     };
     const send = async (prompt: string) => {
@@ -133,6 +141,7 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
     // Codex, Read only: the sandbox is read-only, its messages, command and file changes show as the task, and it is saved to history.
+    await chooseCli("GPT 6 Astra");
     await expect(page.getByText("Codex · Runs on this computer with your own sign-in")).toBeVisible();
     await expect(page.getByTestId("permission-item-auto_review")).toHaveCount(0);
     await setPermission("read_only");
@@ -144,6 +153,7 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     let run = await seen();
     assert.equal(sandbox(run.args), "read-only");
     assert.equal(run.prompt, "Read the project");
+    assert.equal(run.args[run.args.indexOf("--model") + 1], "gpt-6-astra");
     assert.ok(run.env.every((name) => !/^TOMVERSE_|^ELECTRON|TOKEN|KEY/i.test(name)), "no Tomverse or secret variable reaches the CLI");
     // The task is saved when the run has ended, which includes the wait for the CLI's process tree to be gone.
     await expect.poll(async () => (await state()).history.map(({ title }) => title), { timeout: 30_000 }).toContain("Read the project");
@@ -176,6 +186,7 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     await codeModelControl(page).click();
     await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic"]')).toHaveCount(0);
     await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic:claude-fixture-opus"]')).toContainText("Claude Code");
+    await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic:local:claude-fable-5-1[1m]"]')).toContainText("Fable");
     await page.keyboard.press("Escape");
     await chooseCli("Claude Fixture Opus");
     const [denyWindow] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the build")]);
@@ -200,10 +211,13 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
 
     // Claude Code, Read only: no tool but the three readers, and no approvals at all.
     await setPermission("read_only");
+    await chooseCodeModel(page, { model: "provider-cli:anthropic:local:claude-fable-5-1[1m]" });
+    await expect(codeModelControl(page)).toContainText("Fable");
     await rm(record, { force: true });
     await send("Read the project with Claude");
     await expect.poll(async () => { try { return (await seen()).prompt; } catch { return ""; } }, { timeout: 30_000 }).toBe("Read the project with Claude");
     const readOnly = await seen();
+    assert.equal(readOnly.args[readOnly.args.indexOf("--model") + 1], "claude-fable-5-1[1m]");
     assert.equal(readOnly.args[readOnly.args.indexOf("--tools") + 1], "Read,Glob");
     assert.equal(readOnly.args[readOnly.args.indexOf("--permission-prompts") + 1], "none");
     // The fake still asks; with no approver and no prompts allowed, the answer is a denial.
@@ -237,7 +251,7 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
 
     // Stop ends the CLI and its child.
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
-    await chooseCli("Codex");
+    await chooseCli("GPT 6 Astra");
     await send("Wait for a long time [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
     const pids = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
@@ -253,10 +267,11 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     assert.deepEqual(await page.evaluate((input) => window.desktop.trustCliPath(input), { provider: "mistral" as const, path: vibe }), { status: "userTrusted" });
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic", "mistral"]);
-    await chooseCodeModel(page, { model: "provider-cli:mistral" });
-    await expect(codeModelControl(page)).toContainText("Mistral Vibe");
+    await expect.poll(async () => (await state()).providerCliModels?.mistral?.map(({ id }) => id)).toContain("vibe/large");
+    await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+    await expect(codeModelControl(page)).toContainText("Vibe Large");
     const outcomes = async () => (JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; outcomes: Array<{ outcome: { optionId?: string } }>;
-      initialize: { clientCapabilities: unknown } });
+      initialize: { clientCapabilities: unknown }; configSets: Array<{ configId: string; value: string }> });
     await setPermission("ask");
     await rm(record, { force: true });
     const [vibeDeny] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the tool [simple]")]);
@@ -267,6 +282,7 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     await expect(page.locator("summary", { hasText: "under its own rules" })).toBeAttached();
     const vibeRun = await outcomes();
     assert.equal(vibeRun.outcomes[0]!.outcome.optionId, "reject");
+    assert.deepEqual(vibeRun.configSets, [{ configId: "model", value: "vibe/large" }]);
     assert.deepEqual(vibeRun.args, []);
     assert.ok(vibeRun.env.every((name) => !/^TOMVERSE_|^ELECTRON|TOKEN|KEY/i.test(name)), "no Tomverse or secret variable reaches the CLI");
     assert.deepEqual(vibeRun.initialize.clientCapabilities, { fs: { readTextFile: false, writeTextFile: false }, terminal: false });
@@ -282,9 +298,29 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     assert.equal((await outcomes()).outcomes[0]!.outcome.optionId, "reject");
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
 
+    // Manual CLI work has only read the coding catalogue.
+    assert.equal(gateway.completions.length, 0);
+    assert.deepEqual(gateway.requests.filter(({ url }) => !url.startsWith("/api/code/v1/models")).map(({ url }) => url), []);
+    await chooseCodeModel(page, { model: "smart-adaptive" });
+    await expect(codeModelControl(page)).toContainText("Smart Adaptive");
+    await send("Route to Vibe [simple]");
+    await expect.poll(async () => (await state()).task?.title, { timeout: 30_000 }).toBe("Route to Vibe [simple]");
+    await expect(page.getByText("I will work. denied it", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.deepEqual((await outcomes()).configSets, [{ configId: "model", value: "vibe/large" }]);
+    assert.equal(gateway.completions.length, 0);
+    await send("Route to the API");
+    await expect(page.getByText("Executed through the API.", { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
+    const choices = gateway.requests.filter(({ url }) => url === "/api/code/v1/route");
+    assert.equal(choices.length, 2);
+    assert.deepEqual(choices[0]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
+      localClis: ["openai", "anthropic", "mistral"], nameableOnly: true });
+
     // Closing the app while a task runs ends the CLI tree too.
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
-    await chooseCli("Codex");
+    await chooseCli("GPT 6 Astra");
     await send("Wait again [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
     const open = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
@@ -294,9 +330,7 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     assert.ok(await dead(open.parent), "the CLI stopped with the app");
     assert.ok(await dead(open.child), "its child stopped with the app");
 
-    // The tripwire: nothing but the model catalogue reached the Tomverse coding API, and nothing was charged.
-    assert.equal(gateway.completions.length, 0);
-    assert.deepEqual(gateway.requests.filter(({ url }) => !url.startsWith("/api/code/v1/models")).map(({ url }) => url), []);
+    assert.equal(gateway.completions.length, 1, "Only the Smart Adaptive API path sends an API completion");
   } finally {
     if (!closed) await app?.close().catch(() => undefined);
     await gateway.stop().catch(() => undefined);

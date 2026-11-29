@@ -4,7 +4,8 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { commandNamesSecretPath, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { PermissionModeId } from "../permission-contract";
-import { LIVE_CLI_LIMITS, providerConfigFolders, type CliPermissionPlan, type LiveAcpProvider } from "../provider-cli-exec-contract";
+import { LIVE_CLI_LIMITS, cliModelArgumentPattern, providerConfigFolders, type CliPermissionPlan, type LiveAcpProvider } from "../provider-cli-exec-contract";
+import type { CliProtocolModel } from "../code-execution";
 import type { CliApproval, ExecEvent, ExecFile } from "./provider-cli-exec";
 
 /**
@@ -732,6 +733,8 @@ export type AcpClientOptions = {
   provider: LiveAcpProvider;
   cwd: string;
   prompt: string;
+  model?: string;
+  onCatalog?: (models: CliProtocolModel[]) => void;
   mode: PermissionModeId;
   plan: CliPermissionPlan;
   /** Writes one JSON-RPC frame. */
@@ -744,6 +747,26 @@ export type AcpClientOptions = {
   handshakeMs?: number;
   confirmMs?: number;
 };
+
+function acpModelState(session: Json) {
+  const config = Array.isArray(session.configOptions)
+    ? session.configOptions.find((item): item is { id: string; options: unknown[]; currentValue?: unknown } =>
+      isRecord(item) && (item.category === "model" || (!item.category && item.id === "model")) &&
+      item.type === "select" && typeof item.id === "string" && Array.isArray(item.options)) : undefined;
+  const legacy = isRecord(session.models) ? session.models : undefined;
+  const options = config ? config.options.flatMap((item: unknown) =>
+    isRecord(item) && Array.isArray(item.options) ? item.options : [item]) : legacy?.availableModels;
+  const models = new Map<string, CliProtocolModel>();
+  if (Array.isArray(options)) for (const entry of options.slice(0, 256)) {
+    if (!isRecord(entry)) continue;
+    const id = config ? entry.value : entry.modelId;
+    const name = text(entry.name, 160)?.trim();
+    if (typeof id === "string" && cliModelArgumentPattern.test(id) && name && !hasControl(name)) {
+      models.set(id, { id, name, efforts: [] });
+    }
+  }
+  return { configId: config?.id, current: config ? config.currentValue : legacy?.currentModelId, models };
+}
 
 type Tool = { kind: string; title: string; files: ExecFile[]; command?: string };
 
@@ -766,6 +789,7 @@ export function createAcpClient(options: AcpClientOptions) {
   let prompted = false;
   let finished = false;
   let reply = "";
+  let currentModel: unknown;
   let messages = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** What the CLI last reported of its modes and options, from the session, its answers and its notifications. */
@@ -819,6 +843,8 @@ export function createAcpClient(options: AcpClientOptions) {
       if (option.id === "mode") { observed.modeOption = option.currentValue; modeReports++; }
       else observed.config.set(option.id.slice(0, 80), option.currentValue.slice(0, 80));
     }
+    const model = acpModelState(source).current ?? source.currentModelId;
+    if (typeof model === "string") currentModel = model;
     for (const watcher of [...watchers]) watcher();
   }
   const modeOk = () => !observed.overflow && (observed.mode === undefined ? rule.known.length === 0 : accepted.includes(observed.mode)) &&
@@ -914,7 +940,7 @@ export function createAcpClient(options: AcpClientOptions) {
 
   function onUpdate(update: Json) {
     const kind = text(update.sessionUpdate, 60);
-    if (kind === "current_mode_update" || kind === "config_option_update") {
+    if (kind === "current_mode_update" || kind === "config_option_update" || kind === "current_model_update") {
       observe(update);
       // A CLI that changes its own mode during the task, to one that does not ask, ends the task at once.
       if (enforced && !finished && (!modeOk() || !configOk())) turn("failed", "The CLI changed its permission mode during the task, and Tomverse Desktop ended it.");
@@ -977,11 +1003,37 @@ export function createAcpClient(options: AcpClientOptions) {
     // count, the mode ones while the mode is set and the others once it is.
     const later = early.splice(0).slice(earlyBeforeAnswer).flatMap((message) =>
       isRecord(message.params) && message.params.sessionId === sessionId && isRecord(message.params.update) ? [message.params.update] : []);
-    const isMode = (update: Json) => update.sessionUpdate === "current_mode_update" || update.sessionUpdate === "config_option_update";
+    const configUpdate = later.findLast((update) => update.sessionUpdate === "config_option_update");
+    const modelUpdate = later.findLast((update) => update.sessionUpdate === "current_model_update");
+    const modelState = acpModelState({ ...session,
+      ...(configUpdate ? { configOptions: configUpdate.configOptions } : {}),
+      ...(modelUpdate && isRecord(session.models) ? { models: { ...session.models, currentModelId: modelUpdate.currentModelId } } : {}),
+    });
+    if (options.onCatalog) {
+      options.onCatalog([...modelState.models.values()]);
+      return turn("completed");
+    }
+    if (options.model && !modelState.models.has(options.model)) throw new Error("The selected model is unavailable on this CLI.");
+    const isMode = (update: Json) => update.sessionUpdate === "current_mode_update" ||
+      update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_model_update";
     await enforceMode(session, later.filter(isMode));
+    if (options.model && currentModel !== options.model) {
+      const selected = modelState.configId
+        ? await request("session/set_config_option", { sessionId, configId: modelState.configId, value: options.model })
+        : await request("session/set_model", { sessionId, modelId: options.model });
+      if (selected.error || !Object.hasOwn(selected, "result")) {
+        throw new Error("The CLI could not select the requested model.");
+      }
+      observe(selected.result);
+      if (modelState.configId && !await confirmed(() => currentModel === options.model)) {
+        throw new Error("The CLI did not confirm the selected model.");
+      }
+      if (!modeOk() || !configOk()) throw new Error("The CLI changed its permission mode or options while selecting the model.");
+    }
     for (const update of later) if (!isMode(update) && !finished) onUpdate(update);
     if (finished) return;
-    options.emit({ type: "session", id: sessionId });
+    options.emit({ type: "session", id: sessionId, ...(options.model ? { model: options.model }
+      : typeof modelState.current === "string" && modelState.models.has(modelState.current) ? { model: modelState.current } : {}) });
     clearTimeout(timer);
     prompted = true;
     const done = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: options.prompt }] });

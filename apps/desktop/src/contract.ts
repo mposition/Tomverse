@@ -39,7 +39,7 @@ import type { ApiQuotaReason } from "../../tomverse-cli/src/quota-refusal";
 import type { CodeOrchestration } from "./orchestrate-contract";
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
-import { codeExecutionMode, type CliAccount, type CliLoginOpen, type CliPathCheck, type CliScan, type CliPaths, type CliProtocolCheck, type CliProvider,
+import { codeExecutionMode, type CliAccount, type CliLoginOpen, type CliPathCheck, type CliScan, type CliPaths, type CliProtocolCheck, type CliProtocolModel, type CliProvider,
   type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type kimiFixtureExecution, type qwenFixtureExecution, type vibeFixtureExecution, type zaiClaudeExecution, type miniMaxFixtureExecution, type grokFixtureExecution, type antigravityFixtureExecution,
   type tomverseApiExecution } from "./code-execution";
 import type { CodeCliContinuation, CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
@@ -408,6 +408,7 @@ export type Snapshot = {
   supportedCliPaths: CliProvider[];
   /** Provider CLIs a Code task can run with now: the server names the route, and the person saved and trusted the file. Empty or absent otherwise. */
   providerCliExec?: LiveCliProvider[];
+  providerCliModels?: Partial<Record<CliProvider, CliProtocolModel[]>>;
   /** Where the Z.ai Coding Plan key is kept: encrypted on this device, or for this session only. Absent when none is saved. */
   zaiKey?: "device" | "session";
   cliAuthFixture: boolean;
@@ -453,6 +454,7 @@ export type Snapshot = {
     remotePreview?: boolean;
     /** The server lets this build run a Code task with the person's own Codex or Claude Code (no Tomverse API, no credits). */
     providerCliExec?: boolean;
+    codeRouteOnly?: boolean;
   } | null;
   codeKey: CodeKeyState;
   /** Tasks that run next to the open one: the activity list and the full view of the tasks the window observes. */

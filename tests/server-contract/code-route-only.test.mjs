@@ -151,9 +151,10 @@ test("invalid bodies are refused before anything is routed or counted against th
   await refused(body({ stream: true }), "unsupported_parameter");
   await refused(body({ localClis: "openai" }), "invalid_request");
   await refused(body({ localClis: ["openai", "not-a-provider"] }), "invalid_request");
-  await refused(body({ localClis: ["google"] }), "invalid_request");
+  await refused(body({ localClis: ["deepseek"] }), "invalid_request");
+  await refused(body({ nameableOnly: false }), "invalid_request");
   await refused(body({ localClis: ["openai", "openai"] }), "invalid_request");
-  await refused(body({ localClis: [...Array(9)].map(() => "openai") }), "invalid_request");
+  await refused(body({ localClis: [...Array(10)].map(() => "openai") }), "invalid_request");
   await refused(body({ localClis: [null] }), "invalid_request");
   await refused({ messages: [{ role: "robot", content: "x" }] }, "invalid_request");
   // The body limit is the route's own, far under a completion request's.
@@ -168,11 +169,25 @@ test("invalid bodies are refused before anything is routed or counted against th
 test("every accepted provider id parses, an empty or missing list means no local CLI", async () => {
   reset();
   const { ROUTE_ONLY_LOCAL_CLI_PROVIDERS, parseRouteOnlyRequest } = await import(mod("lib/externalApiRouteOnlyCore.ts"));
-  assert.deepEqual([...ROUTE_ONLY_LOCAL_CLI_PROVIDERS].sort(), ["anthropic", "minimax", "mistral", "moonshot", "openai", "qwen", "xai", "zhipu"]);
+  assert.deepEqual([...ROUTE_ONLY_LOCAL_CLI_PROVIDERS].sort(), ["anthropic", "google", "minimax", "mistral", "moonshot", "openai", "qwen", "xai", "zhipu"]);
   const all = parseRouteOnlyRequest(JSON.stringify(body({ localClis: [...ROUTE_ONLY_LOCAL_CLI_PROVIDERS] })));
-  assert.equal(all.localClis.length, 8);
+  assert.equal(all.localClis.length, 9);
   assert.deepEqual(parseRouteOnlyRequest(JSON.stringify(body())).localClis, []);
   assert.deepEqual(parseRouteOnlyRequest(JSON.stringify(body({ localClis: [] }))).localClis, []);
+});
+
+test("Desktop can request a model it can name when running the pick through the API", async () => {
+  reset();
+  process.env.EXTERNAL_API_SMART_ADAPTIVE_ROUTER_ENABLED = "true";
+  routerPick = "claude-sonnet-x";
+  const runnable = runnableEntries.map((entry) => ({ ...entry, nameable: entry.model.id !== routerPick }));
+  const deps = makeDeps({ runnable, routerAllowed: async () => true });
+  const response = await handleCodeRouteOnly(post(body({ nameableOnly: true })), deps);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).model, "gpt-6-luna");
+  const unrestricted = await handleCodeRouteOnly(post(body()), deps);
+  assert.equal(unrestricted.status, 200);
+  assert.equal((await unrestricted.json()).model, "claude-sonnet-x");
 });
 
 test("CLI first: a provider in localClis runs on the CLI, any other on the API; the plan decides the pool", async () => {

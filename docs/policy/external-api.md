@@ -501,18 +501,20 @@ Tomverse API. This route is only the server half: it chooses, and runs nothing.
 Default off (`EXTERNAL_API_ROUTE_ONLY_ENABLED`, section 2). Code:
 `lib/externalApiRouteOnly.ts`, `lib/externalApiRouteOnlyCore.ts`.
 
-- **Request.** `{ messages: Chat Completions messages, localClis?: string[] }`,
+- **Request.** `{ messages: Chat Completions messages, localClis?: string[], nameableOnly?: true }`,
   strict. `messages` go through Chat Completions' own parser (its message
   shapes and limits) and the route's own 2 MiB body limit. `localClis` lists the
   providers whose CLI Desktop has connected and trusts on this PC, each at most
   once, from `openai`, `anthropic`, `zhipu` (Z.ai), `qwen`, `xai`, `moonshot`,
-  `mistral`, `minimax`; any other value is a 400, never ignored. Missing or empty
-  means no CLI.
+  `mistral`, `minimax`, `google`; any other value is a 400, never ignored. Missing or empty
+  means no CLI. Desktop sends `nameableOnly: true` so the chosen model can also
+  be addressed directly through the coding API if the CLI cannot run it.
 - **Answer.** `{ model, provider, providerModel?, routedBy, execution }`: the
   Tomverse model id, its provider, the provider's own model id when there is
   one, `routedBy` as in 5.1 (`router`, `default`, `continued`), and
   `execution` -- `cli` when `provider` is in `localClis`, `api` otherwise (the
-  CLI first).
+  CLI first). Desktop verifies the chosen model against its CLI choices before
+  dispatch and uses the same model through the API if it cannot run on the CLI.
 - **The same choice.** The pool is the models the key's or session's plan can
   run on the coding API (the same list Smart Adaptive routes among), and the
   pick is `routeSmartAdaptive`'s: the same candidates, coding guidance,
