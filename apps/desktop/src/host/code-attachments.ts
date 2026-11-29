@@ -1,6 +1,9 @@
+import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { IMAGE_MAX_BYTES, isSecretPath, type Workspace } from "../../../tomverse-cli/src/runtime.js";
+import { imageTypeOf } from "../../../tomverse-cli/src/tools.js";
+import { isCodePreviewImagePath } from "../contract";
 
 /**
  * Files the person attaches to a Code request from outside the project (a screenshot, a pasted image, a log from
@@ -96,6 +99,37 @@ export async function savePastedImage(root: string, input: { name: string; media
   if (!extension || !input.bytes.byteLength || input.bytes.byteLength > CODE_ATTACHMENT_IMAGE_MAX_BYTES) throw new CodeAttachmentRefused("The image cannot be attached.");
   const stem = basename(input.name || "pasted-image", extname(input.name || ""));
   return writeAttachment(root, attachmentFileName(stem + extension, now), input.bytes);
+}
+
+/** Reads a bounded raster image behind an already authorized reference. A replaced, linked, or missing file has no preview. */
+export async function readCodeAttachmentPreview(workspace: Workspace, path: string) {
+  if (!isCodePreviewImagePath(path)) return null;
+  const resolved = workspace.resolve(path, "read");
+  if (!resolved.exists || resolved.relative !== path) return null;
+  const initial = await lstat(resolved.absolute);
+  if (!initial.isFile() || !initial.size || initial.size > CODE_ATTACHMENT_IMAGE_MAX_BYTES) return null;
+  const file = await open(resolved.absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const opened = await file.stat();
+    if (!opened.isFile() || opened.dev !== initial.dev || opened.ino !== initial.ino || opened.size !== initial.size) return null;
+    const bytes = Buffer.alloc(opened.size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const { bytesRead } = await file.read(bytes, length, bytes.length - length, length);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    if (length !== opened.size) return null;
+    const current = workspace.resolve(path, "read");
+    if (!current.exists || current.relative !== path) return null;
+    const latest = await lstat(current.absolute);
+    if (!latest.isFile() || latest.dev !== opened.dev || latest.ino !== opened.ino || latest.size !== length || latest.mtimeMs !== opened.mtimeMs) return null;
+    const image = bytes.subarray(0, length);
+    const mimeType = imageTypeOf(image);
+    return mimeType ? { mimeType, bytes: new Uint8Array(image) } : null;
+  } finally {
+    await file.close();
+  }
 }
 
 const isCopyPath = (path: string) => {

@@ -125,9 +125,14 @@ test("Agent edits are isolated by task and a stopped saved task resumes in its o
     assert.equal(carried[0], ".gitignore");
     assert.match(carried[1]!, /^\d{8}-\d{6}-image\.png$/);
     assert.deepEqual(await readFile(join(second.root, ".tomverse-attachments", carried[1]!)), await readFile(join(root, ".tomverse-attachments", carried[1]!)));
+    const thumbnail = () => page.getByRole("list", { name: "Attached project references" }).locator("img.code-reference-thumb");
+    await expect.poll(() => thumbnail().evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
 
     await application!.close();
+    await rename(join(root, ".tomverse-attachments", carried[1]!), join(folder, "original-image.png"));
     page = await openProject();
+    await page.getByRole("button", { name: secondPrompt, exact: true }).click();
+    await expect.poll(() => thumbnail().evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
     git(first.root, "switch", "--detach");
     await page.getByRole("button", { name: firstPrompt, exact: true }).click();
     await expect.poll(async () => (await task())?.worktree?.unavailable).toBe(true);
