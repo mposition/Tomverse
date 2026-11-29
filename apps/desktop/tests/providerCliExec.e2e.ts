@@ -386,7 +386,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.ok(await dead(open.parent), "the CLI stopped with the app");
     assert.ok(await dead(open.child), "its child stopped with the app");
 
-    assert.equal(gateway.completions.length, 1, "Only the Smart Adaptive API path sends an API completion");
+    assert.equal(gateway.completions.length, 2, "Only the two Smart Adaptive API paths send completions");
   } finally {
     if (!closed) await app?.close().catch(() => undefined);
     await gateway.stop().catch(() => undefined);
