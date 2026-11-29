@@ -4801,9 +4801,10 @@ function registerIpc() {
       const provider = result.execution === "cli" ? providers.find((item) => liveCliCatalogProvider[item] === result.provider) : undefined;
       const providerModel = result.providerModel === selected.providerModelId ? result.providerModel : undefined;
       const localModels = provider && provider !== "zai" ? state.providerCliModels?.[provider] : undefined;
-      const model = provider && providerModel && cliModelArgumentPattern.test(providerModel) &&
-        (localModels ? localModels.some(({ id }) => id === providerModel) : !isLiveAcpProvider(provider))
-        ? isLiveAcpProvider(provider) ? liveCliLocalModelId(provider, providerModel) : liveCliModelId(provider, selected.id)
+      // Codex and Claude Code also accept catalogue IDs beyond the aliases they advertise. Preserve their catalogue route.
+      const model = provider && providerModel && cliModelArgumentPattern.test(providerModel)
+        ? localModels?.some(({ id }) => id === providerModel) ? liveCliLocalModelId(provider, providerModel)
+          : !isLiveAcpProvider(provider) ? liveCliModelId(provider, selected.id) : undefined
         : undefined;
       if (model) {
         await startProviderCliTask(sourceProject, { ...draft, model, prompt }, "provider_cli", references);

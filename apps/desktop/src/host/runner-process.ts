@@ -636,13 +636,15 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     }
     const previous = command.previous;
     let text = previous ? withLiveCliHistory(command.prompt, previous.entries, clean) : command.prompt;
-    const olderReferences = previous?.entries.findLast((entry) => entry.role === "user" && entry.references?.length);
-    const prior = olderReferences?.role === "user" ? olderReferences.references : previous?.references;
-    if (command.references?.length || prior?.length) {
+    const prior = previous ? [
+      ...previous.entries.toReversed().flatMap((entry) => entry.role === "user" ? entry.references ?? [] : []),
+      ...(previous.references ?? []),
+    ] : [];
+    if (command.references?.length || prior.length) {
       const workspace = new Workspace(command.project.path, protectedRoots(command.protectedRoot));
       const references = validateReferences(workspace, command.references ?? [], noConnectionKey);
       if (!previous) task.references = references;
-      for (const reference of prior ?? []) {
+      for (const reference of prior) {
         if (references.length === MAX_CODE_REFERENCES) break;
         if (references.some(({ path }) => path === reference.path)) continue;
         // An older reference may have moved since the prior turn. A new attachment must still validate.

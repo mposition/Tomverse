@@ -52,14 +52,18 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     capabilities: { tools: true, vision: true, reasoning: true }, protocols: ["chat_completions"], context_window_tokens: 200_000, max_output_tokens: 8_000,
     credits_per_request: 9, provider_model_id: "claude-fixture-opus-upstream" } };
   const vibeModel = { id: "vibe-large", object: "model", tomverse: { ...opus.tomverse, name: "Vibe Large", provider: "mistral", provider_model_id: "vibe/large" } };
-  const absentModel = { ...opus, id: "claude-newer-fixture", tomverse: { ...opus.tomverse, name: "Claude Newer Fixture", provider_model_id: "claude-newer-upstream" } };
+  const absentModel = { ...vibeModel, id: "vibe-newer", tomverse: { ...vibeModel.tomverse, name: "Vibe Newer", provider_model_id: "vibe/newer" } };
+  const catalogueAlias = { ...opus, id: "claude-fable-fixture", tomverse: { ...opus.tomverse, name: "Fable 5.2", provider_model_id: "claude-fable-5-2" } };
   const gateway = await new FakeGateway({
-    models: [...DEFAULT_MODELS, opus, vibeModel, absentModel],
-    codeRoute: ({ body }) => JSON.stringify(body.messages).includes("Route to Vibe")
-      ? { model: "vibe-large", provider: "mistral", providerModel: "vibe/large", execution: "cli", routedBy: "router" }
-      : JSON.stringify(body.messages).includes("Route to a model missing from the CLI")
-        ? { model: absentModel.id, provider: "anthropic", providerModel: absentModel.tomverse.provider_model_id, execution: "cli", routedBy: "router" }
-      : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" },
+    models: [...DEFAULT_MODELS, opus, vibeModel, absentModel, catalogueAlias],
+    codeRoute: ({ body }) => {
+      const prompt = JSON.stringify(body.messages);
+      const model = prompt.includes("Route to Vibe") ? vibeModel : prompt.includes("Route to a Claude catalogue alias")
+        ? catalogueAlias : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
+      return model
+        ? { model: model.id, provider: model.tomverse.provider, providerModel: model.tomverse.provider_model_id, execution: "cli", routedBy: "router" }
+        : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" };
+    },
     script: () => ({ text: "Executed through the API." }),
   }).start();
   let app: ElectronApplication | undefined;
@@ -368,6 +372,14 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal(choices.length, 2);
     assert.deepEqual(choices[0]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
       localClis: ["openai", "anthropic", "mistral"], nameableOnly: true });
+    await newTask();
+    await send("Route to a Claude catalogue alias");
+    await expect.poll(async () => (await state()).task?.title).toBe("Route to a Claude catalogue alias");
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.equal((await state()).task?.liveCli, true);
+    const aliasArgs = (await seen()).args;
+    assert.equal(aliasArgs[aliasArgs.indexOf("--model") + 1], "claude-fable-5-2");
+    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
     await newTask();
     await send("Route to a model missing from the CLI");
     await expect.poll(async () => (await state()).task?.title).toBe("Route to a model missing from the CLI");
