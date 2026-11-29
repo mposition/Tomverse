@@ -375,6 +375,44 @@ test("a project remembers the permission mode last picked in it, and a conversat
   assert.equal(t.permission(), "ask", "Allow all is switched back to Ask in a project that has no mode of its own");
 });
 
+test("a new host reopens the signed-in account's most recently opened project", async () => {
+  const first = hostWith();
+  const favorite = folder("favorite");
+  const recent = folder("recent");
+  first.picks.push(favorite, recent);
+  const added = await first.host.run({ action: "add-existing" });
+  assert.ok(added.result.ok && added.result.id);
+  await first.host.run({ action: "favorite", id: added.result.id, favorite: true });
+  assert.ok((await first.host.run({ action: "add-existing" })).result.ok);
+  first.host.rememberPermission("read_only");
+  const saved = readFileSync(first.file, "utf8");
+
+  const restarted = hostWith({ file: () => first.file });
+  await restarted.host.restoreLastProject();
+  assert.deepEqual(restarted.opened, [recent]);
+  assert.equal(restarted.permission(), "read_only");
+  assert.equal(readFileSync(first.file, "utf8"), saved);
+  assert.equal(restarted.host.view().items[0]?.folder, favorite);
+
+  restarted.setCurrent(favorite);
+  await restarted.host.restoreLastProject();
+  assert.equal(restarted.current(), favorite);
+  assert.deepEqual(restarted.opened, [recent]);
+});
+
+test("startup stays on the project picker when the saved project is unavailable or was never opened", async () => {
+  const t = hostWith();
+  const root = folder("unopened");
+  const data = emptyCodeProjectFile();
+  data.projects = [project("unopened", { folder: root }), project("missing", { folder: join(root, "gone"), lastUsedAt: 5 })];
+  writeCodeProjects(t.file, data);
+
+  await t.host.restoreLastProject();
+  assert.deepEqual(t.opened, []);
+  assert.equal(t.current(), null);
+  assert.equal(t.host.view().items.length, 2);
+});
+
 test("the folders of earlier history move into the register once", async () => {
   const history = [folder("history-a"), folder("history-b")];
   let calls = 0;

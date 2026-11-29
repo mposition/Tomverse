@@ -2869,14 +2869,17 @@ function scheduleSessionCheck(delay: number) {
 async function refreshDesktopCapabilities(session: StoredDesktopSession, { keepCurrentOnFailure = false } = {}) {
   const capabilities = await readDesktopCapabilities(session.accessToken, AbortSignal.timeout(5_000), accountOrigin).catch(() => null);
   if (browserSession !== session || signingOut || closing || (keepCurrentOnFailure && !capabilities)) return;
+  const cliHistoryChanged = Boolean(state.capabilities?.providerCliExec) !== Boolean(capabilities?.providerCliExec);
   state.capabilities = capabilities;
   syncCodeConnection(session);
+  if (cliHistoryChanged && projectRoot) refreshHistory();
   broadcast();
   void revalidateLiveCliPaths();
 }
 
 function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession, storage: StorageMode) {
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
+  const openingAccount = browserSession?.accountId !== saved.accountId;
   browserSession = saved;
   state.language = deviceLanguage ?? account.language ?? null;
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage,
@@ -2887,6 +2890,7 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
   if (linkedCode?.connection.session && linkedCode.accountId === saved.accountId) void refreshCodeToken(saved);
   if (fixture && state.codeCatalog === "unavailable") requestCodeCatalog();
   void refreshDesktopCapabilities(saved);
+  if (openingAccount && !projectRoot) void codeProjectHost.restoreLastProject();
   scheduleSessionCheck(Math.max(0, Math.min(15_000, saved.expiresAt - Date.now() - 30_000)));
 }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,6 +10,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { codexFixtureExecution } from "../src/code-execution";
+import { codeProjectFile, writeCodeProjects } from "../src/host/code-project-store";
+import { saveNativeHistory } from "../src/host/native-history";
 import { openCodeProject, selectCodeMode } from "./code-project-fixture";
 
 /**
@@ -25,6 +28,72 @@ const desktopDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const authOrigin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
 const ACCOUNT = "session-account";
 const TOKENS = ["session-access-1", "session-access-2"];
+
+test("Desktop restarts with the last local project and its saved CLI history", {
+  timeout: 60_000, skip: !authOrigin || process.platform !== "win32" ? "Requires Windows device storage and a Desktop auth fixture build" : false,
+}, async () => {
+  assert.ok(authOrigin);
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "tomverse-code-restore-")));
+  const profile = join(directory, "profile");
+  const root = join(directory, "project");
+  const title = "Read the saved project";
+  let allowCapabilities = () => {};
+  const capabilities = new Promise<void>((resolve) => { allowCapabilities = resolve; });
+  const server = createServer(async (request, response) => {
+    const path = new URL(request.url!, authOrigin).pathname;
+    const json = (data: object) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
+    if (path === "/api/auth/desktop/session") {
+      json({ ok: true, account: { id: ACCOUNT, name: "Session Fixture", email: null } });
+    } else if (path === "/api/products/chat/capabilities") {
+      await capabilities;
+      json({ autoSelection: { offered: false }, desktopProviderCliExec: true });
+    } else response.writeHead(404).end();
+  });
+  let app: ElectronApplication | undefined;
+  const start = () => electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
+  try {
+    await new Promise<void>((listen, reject) => server.once("error", reject).listen(Number(new URL(authOrigin).port), "127.0.0.1", listen));
+    await Promise.all([mkdir(profile), mkdir(root)]);
+    await writeFile(join(profile, "language.txt"), "en");
+    writeCodeProjects(codeProjectFile(profile, ACCOUNT), { version: 1, migratedHistory: true, projects: [{
+      id: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", name: "project", folder: root, favorite: false, createdAt: 1,
+      lastUsedAt: 2, defaultLocation: "local", permissionMode: "read_only", worktree: null,
+    }] });
+    const accountHash = createHash("sha256").update(ACCOUNT).digest("hex").slice(0, 32);
+    saveNativeHistory(join(profile, "provider-cli-tasks", accountHash, "openai"), {
+      id: "s-20260101-010000-000001", root, title, status: "completed", execution: codexFixtureExecution,
+      entries: [{ role: "user", text: title }, { role: "assistant", text: "Saved answer" }],
+      changes: [], checks: [], transmission: [],
+    }, "ask");
+    app = await start();
+    await app.firstWindow();
+    await app.evaluate(async ({ safeStorage }, { file, accountId, accessToken }) => {
+      const saved = JSON.stringify({ accountId, accessToken, expiresAt: Date.now() + 600_000 });
+      process.getBuiltinModule("node:fs")!.writeFileSync(file, await safeStorage.encryptStringAsync(saved));
+    }, { file: join(profile, "desktop-session.dat"), accountId: ACCOUNT, accessToken: TOKENS[0] });
+    await app.close();
+
+    app = await start();
+    const page = await app.firstWindow();
+    const rail = page.getByRole("navigation", { name: "Workspaces" });
+    await rail.getByRole("button", { name: "Code", exact: true }).click();
+    const state = () => page.evaluate(() => window.desktop.state());
+    await expect.poll(async () => (await state()).root).toBe(root);
+    await expect(page.getByTestId("permission-picker")).toHaveAttribute("data-mode", "read_only");
+    allowCapabilities();
+    const task = page.getByRole("complementary", { name: "History" }).getByRole("button", { name: title, exact: true });
+    await expect(task).toBeVisible();
+    assert.equal((await state()).task, null);
+    await task.click();
+    await expect(page.getByText("Saved answer", { exact: true })).toBeVisible();
+  } finally {
+    allowCapabilities();
+    await app?.close().catch(() => undefined);
+    server.closeAllConnections();
+    await new Promise<void>((closed) => server.close(() => closed()));
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+  }
+});
 
 type Host = typeof globalThis & { codeSession: boolean; calls: string[]; codeTokens: number; codeTokenAuth: string[] };
 
