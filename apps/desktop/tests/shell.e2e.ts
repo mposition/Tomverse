@@ -591,10 +591,10 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     await page.getByRole("button", { name: "Pin chat", exact: true }).click();
     const pinWrites = () => application!.evaluate(() => (globalThis as typeof globalThis & { pinWrites: boolean[] }).pinWrites);
     await expect.poll(pinWrites).toEqual([true]);
-    await expect(page.getByRole("region", { name: "Pinned", exact: true }).getByRole("button", { name: conversation.title })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Pinned", exact: true }).getByRole("button", { name: conversation.title, exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Unpin chat", exact: true }).click();
     await expect.poll(pinWrites).toEqual([true, false]);
-    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title, exact: true })).toBeVisible();
     await actions.click();
     await page.getByRole("button", { name: /Organizer tools/ }).click();
     const projects = page.locator(".chat-history-projects");

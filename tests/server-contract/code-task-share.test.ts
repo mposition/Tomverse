@@ -28,8 +28,10 @@ const codeTaskShare = {
   },
 };
 const date = "2026-11-29T00:00:00.000Z";
+const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
 const snapshot = { version: 1, title: "First snapshot", conversationCreatedAt: date, sharedAt: date,
-  messages: [{ id: "1", role: "user", content: "Saved question", modelId: null, createdAt: date }], diffs: [] };
+  messages: [{ id: "1", role: "user", content: "Saved question", modelId: null, createdAt: date, images: [image] }],
+  diffs: ["--- a/src/file.ts\n+++ b/src/file.ts\n+export const x = 1;"] };
 const taskKey = "f".repeat(64);
 let sharingEnabled = true;
 
@@ -68,6 +70,8 @@ test("a Code share is immutable, public only by its token, and revocable by its 
   };
   assert.equal((await post("publish", undefined, snapshot)).status, 401);
   assert.equal((await post("publish", "owner", snapshot, "https://tomverse.app")).status, 404);
+  const unsafeMedia = { ...snapshot, messages: [{ ...snapshot.messages[0], images: ["data:image/svg+xml;base64,PHN2Zy8+"] }] };
+  assert.equal((await post("publish", "owner", unsafeMedia)).status, 400);
   const first = await post("publish", "owner", snapshot);
   assert.equal(first.status, 200);
   const { url } = await first.json();
@@ -78,7 +82,10 @@ test("a Code share is immutable, public only by its token, and revocable by its 
   await post("revoke", "other");
   const visible = await read(url);
   assert.equal(visible.headers.get("Cache-Control"), "private, no-store, max-age=0");
-  assert.equal((await visible.json()).snapshot.title, snapshot.title);
+  const firstSnapshot = (await visible.json()).snapshot;
+  assert.equal(firstSnapshot.title, snapshot.title);
+  assert.deepEqual(firstSnapshot.messages[0].images, [image]);
+  assert.deepEqual(firstSnapshot.diffs, snapshot.diffs);
   const row = rows.get(keyFor({ userId: "owner", taskKey }))!;
   row.expiresAt = new Date(0);
   assert.equal((await read(url)).status, 404);
