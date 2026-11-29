@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { commandNamesSecretPath, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
@@ -226,10 +226,50 @@ export async function acpCredentialPathsIn(root: string): Promise<string[]> {
  * Whether a shell command names a credential store. Every word is judged by its name, and then as a path from the project: a word
  * that leads somewhere (a link in the project to a `.env` or to `~/.qwen/...`, a folder that is one) is judged by where it really
  * leads. The command is never run to find out; a word that is not a path, or leads nowhere, is judged by its name alone.
+ * The shell joins and expands words, so the command is judged as written and again with its quotes and escapes removed
+ * (`.e""nv`, `'.e'nv`, `.e\nv` and `` .e`nv `` are `.env`), once per brace expansion (`.{e,}nv`; more than 64 refuses), and a
+ * wildcard in a word's last part is matched against what is in that folder (`.en?`, `.e*`). A wildcard in an earlier part
+ * (`.q*\/settings.json`), and ANSI-C quoting with an escape (`$'\x2eenv'`), cannot be judged without running anything: they refuse.
  */
 export function commandNamesCredential(command: string, cwd: string): boolean {
-  if (commandNamesSecretPath(command, { everyWord: true })) return true;
-  return commandWords(command).some((word) => acpSecretPath(word) || (word.length <= 4_096 && judgeCredential(word, cwd, false)));
+  if (/\$'[^']*\\/.test(command)) return true;
+  const variants = braceVariants(command);
+  if (!variants) return true;
+  return variants.some((variant) => [variant, variant.replace(/["'`\\]/g, "")].some((form) =>
+    commandNamesSecretPath(form, { everyWord: true }) ||
+    commandWords(form).some((word) => acpSecretPath(word) || (word.length <= 4_096 && (judgeCredential(word, cwd, false) || wildcardNamesCredential(word, cwd))))));
+}
+
+const BRACE_LIMIT = 64;
+/** Every brace expansion of the command (`a{b,c}` is `ab` and `ac`), or null when there would be more than BRACE_LIMIT. */
+function braceVariants(command: string): string[] | null {
+  const done: string[] = [];
+  const pending = [command];
+  while (pending.length) {
+    const text = pending.pop()!;
+    const group = /\{([^{}]*,[^{}]*)\}/.exec(text);
+    if (!group) { done.push(text); continue; }
+    for (const part of group[1].split(",")) pending.push(text.slice(0, group.index) + part + text.slice(group.index + group[0].length));
+    if (pending.length + done.length > BRACE_LIMIT) return null;
+  }
+  return done;
+}
+
+const wildcard = /[*?[]/;
+/** Whether a word with a wildcard could match a credential store: in its last part, against that folder; in an earlier part, always. */
+function wildcardNamesCredential(word: string, cwd: string): boolean {
+  if (!wildcard.test(word)) return false;
+  const parts = word.replaceAll("\\", "/").split("/");
+  const last = parts.pop()!;
+  if (parts.some((part) => wildcard.test(part))) return true;
+  const folder = parts.join("/") || ".";
+  const source = `^${last.split("").map((char) => (char === "*" ? ".*" : char === "?" ? "." : char === "[" || char === "]" || char === "!" ? char : char.replace(/[.+^${}()|\\]/g, "\\$&"))).join("").replace(/\[!/g, "[^")}$`;
+  let pattern: RegExp;
+  // A wildcard that is not a pattern (an unclosed `[`) cannot be judged: it refuses.
+  try { pattern = new RegExp(source, windows ? "i" : ""); } catch { return true; }
+  let names: string[];
+  try { names = readdirSync(resolve(cwd, folder)); } catch { return false; }
+  return names.some((name) => pattern.test(name) && (acpSecretPath(name) || judgeCredential(`${folder}/${name}`, cwd, false)));
 }
 
 // ---------------------------------------------------------------- permissions

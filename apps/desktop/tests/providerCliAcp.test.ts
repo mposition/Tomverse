@@ -1038,6 +1038,26 @@ test("A command that names a link or a folder leading to a credential store is r
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
+test("A command that names a credential file through shell quoting, escapes, braces or a wildcard is refused", async () => {
+  await withProject(async (cwd) => {
+    await writeFile(join(cwd, ".env"), "SECRET=1");
+    await mkdir(join(cwd, ".qwen"));
+    await writeFile(join(cwd, ".qwen", "settings.json"), "{}");
+    const refused = ["cat .e\"\"nv", "cat '.e'nv", "cat .e\\nv", "cat .e`nv", "cat \".\"env", "cat .{e,}nv", "cat {notes.txt,.env}", "cat .en?", "cat .e*",
+      "cat ./.[e]nv", "cat docs/../.e*", "cat .q*/settings.json", "cat */settings.json", "cat $'\\x2eenv'", "cat .e[nv", "cat .q\"\"wen/settings.json",
+      `echo ${Array.from({ length: 7 }, () => "{a,b}").join("")}`];
+    for (const command of refused) {
+      assert.ok(commandNamesCredential(command, cwd), command);
+      assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan: cliPermissionPlan("qwen", "ask") }).verdict, "refuse", command);
+    }
+    // Quoting, braces and wildcards that reach no credential file still go to the card.
+    for (const command of ["cat \"notes.txt\"", "ls *.txt", "ls docs/*", "echo {a,b}", "git log --format='%h %s'", "cat no?es.txt"]) {
+      assert.equal(commandNamesCredential(command, cwd), false, command);
+      assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan: cliPermissionPlan("qwen", "ask") }).verdict, "ask", command);
+    }
+  });
+});
+
 test("A request that holds more than is looked at in part is refused, not judged on its first part", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "tomverse-acp-limits-"));
   try {
