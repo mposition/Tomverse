@@ -1269,7 +1269,8 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
     ? state.models.find(({ id, provider: owner }) => id === choice.catalogueModelId && owner === liveCliCatalogProvider[choice.provider]) : undefined;
   const chosen = localModel?.id ?? catalogueModel?.providerModelId;
   if ((choice?.catalogueModelId || choice?.localModelId) && !(chosen && cliModelArgumentPattern.test(chosen))) {
-    throw new Error("The selected model is unavailable on this CLI.");
+    throw new Error(previous ? "Choose another model from this CLI to continue the task, or start a new task."
+      : "The selected model is unavailable on this CLI.");
   }
   const saved = file ? state.cliPaths[file] : undefined;
   const zai = provider === "zai" && zaiKey ? { key: zaiKey, configDir: zaiClaudeConfigDir() } : undefined;

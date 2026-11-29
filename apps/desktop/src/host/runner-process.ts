@@ -32,7 +32,7 @@ import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-to
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { credentialStartCard, runProviderCli } from "./provider-cli-exec";
-import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, withLiveCliHistory, withoutKey } from "./provider-cli-transcript";
+import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withLiveCliHistory, withoutKey } from "./provider-cli-transcript";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
 import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sandbox.js";
@@ -595,8 +595,11 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   const transcript = createTranscript(clean);
   const leading: Task["entries"] = [...task.entries];
   const turnStart = leading.length - 1;
-  const changes = () => [...new Map([...(command.previous?.changes ?? []), ...transcript.changes]
-    .map((change) => [change.id, change])).values()].slice(-LIVE_CLI_LIMITS.changes);
+  const changes = () => {
+    const byId = new Map((command.previous?.changes ?? []).map((change) => [change.id, change]));
+    for (const change of transcript.changes) byId.set(change.id, mergeReportedChange(byId.get(change.id), change));
+    return [...byId.values()].slice(-LIVE_CLI_LIMITS.changes);
+  };
   const refresh = () => {
     timer = undefined;
     task.entries = [...leading, ...transcript.entries];

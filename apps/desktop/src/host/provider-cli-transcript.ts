@@ -62,6 +62,11 @@ Current user request:
 ${prompt}` : prompt;
 }
 
+export function mergeReportedChange(previous: Change | undefined, change: Change): Change {
+  return { ...change, kind: previous?.kind === "create" && change.kind === "update" ? "create" : change.kind,
+    current: change.current === "failed" && previous?.current === "applied" ? "applied" : change.current };
+}
+
 const oneLine = (value: string, max: number) => {
   const flat = value.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
@@ -98,9 +103,7 @@ export function createTranscript(clean: (text: string) => string) {
     const previous = changes.get(path);
     const id = `cli:${createHash("sha256").update(path).digest("hex").slice(0, 16)}`;
     if (!previous && changes.size >= LIVE_CLI_LIMITS.changes) return;
-    // A file the run created and then edited is still a created file.
-    const merged = previous?.kind === "create" && kind === "update" ? "create" : kind;
-    changes.set(path, { id, path, kind: merged, current: current === "failed" && previous?.current === "applied" ? "applied" : current });
+    changes.set(path, mergeReportedChange(previous, { id, path, kind, current }));
   };
 
   return {
