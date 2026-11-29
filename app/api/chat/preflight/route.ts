@@ -71,6 +71,9 @@ import { buildChatTurnContext } from "@/lib/chatTurnContext";
 import { resolveProjectScopeById } from "@/lib/projectWorkspaceService";
 import { fitChatOutputToContextWindow } from "@/lib/chatContextWindow";
 import { issueChatContextBundle } from "@/lib/chatContextBundleService";
+import { buildMcpChatTools, MCP_CHAT_MAX_STEPS } from "@/lib/mcpConnectorChatTool";
+import { MCP_UNTRUSTED_NOTICE, mcpPreviewEnabled } from "@/lib/mcpConnectorPolicy";
+import { desktopReviewPluginEnabled } from "@/lib/nativeBearerGate";
 
 const preflightSchema = z
     .object({
@@ -92,6 +95,13 @@ const preflightSchema = z
             )
             .max(CHAT_MAX_ATTACHMENTS_PER_MESSAGE),
         webSearchMode: z.enum(WEB_SEARCH_MODES).optional(),
+        /**
+         * The plugin connection a Desktop Review's models will each use. Its tool
+         * definitions, result allowance and loop passes are priced into every
+         * model's budget, as the chat route prices them, so a comparison the
+         * credits cannot carry with its tools is refused here as a whole.
+         */
+        mcpConnectionId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional(),
         /** Study mode adds an instruction block to the turn, so the quote counts it. */
         studyMode: z.boolean().optional(),
     })
@@ -172,7 +182,13 @@ export async function POST(request: Request) {
             CHAT_MAX_MESSAGE_BODY_BYTES,
             preflightSchema
         );
-        if (request.headers.get("origin") === DESKTOP_APP_ORIGIN) {
+        // A plugin in a comparison is a Desktop Review feature behind its own switch; nothing else sends one here.
+        const desktopOrigin = request.headers.get("origin") === DESKTOP_APP_ORIGIN;
+        if (payload.mcpConnectionId !== undefined &&
+            (!desktopOrigin || !session?.user?.id || !desktopReviewPluginEnabled() || !mcpPreviewEnabled())) {
+            throw new ChatAccessError(403, "MCP_CONNECTOR_UNAVAILABLE", "Plugins are unavailable for this Review.");
+        }
+        if (desktopOrigin) {
             const review = payload.conversationId && session?.user?.id
                 ? await prisma.conversation.findFirst({ where: { id: payload.conversationId, userId: session.user.id },
                     select: { kind: true, productKey: true, password: true } }) : null;
@@ -452,7 +468,31 @@ export async function POST(request: Request) {
                 ...history.filter((message) => message.role === "user").map((message) => message.content),
                 payload.prompt,
             ]).length > 0;
-        const budgets = models.map((model) => {
+        // The chosen plugin's tools, per model, from the same builder the chat
+        // route uses. A model that cannot take them refuses the whole
+        // comparison here, before anything is reserved: admitting the rest
+        // would be the partial run this route exists to prevent.
+        const mcpConnectionId = payload.mcpConnectionId;
+        const mcpTools = await Promise.all(models.map(async (model) => {
+            if (!mcpConnectionId) return null;
+            if (model.usageClass === "deep-research") {
+                throw new ChatAccessError(400, "MCP_CHAT_REQUIRED", "Plugins are available with a model that supports tools.");
+            }
+            const controller = new AbortController();
+            try {
+                const connector = await buildMcpChatTools({ userId: session!.user!.id!, connectionId: mcpConnectionId, model,
+                    nativeSearch: payload.webSearchMode === "always" && nativeSearchIsDispatchable(getWebSearchCapability(model)),
+                    signal: controller.signal });
+                return { definitionTokens: connector.definitionTokens, resultInputAllowance: connector.resultInputAllowance };
+            } catch {
+                throw new ChatAccessError(400, "MCP_CONNECTION_OR_MODEL_UNAVAILABLE", "The selected connection or model cannot use these tools. Check Plugins, or choose a model with tool support and turn off native web search.");
+            } finally {
+                // Only the definitions are needed to price the turn; no tool runs here.
+                controller.abort();
+            }
+        }));
+        const budgets = models.map((model, modelIndex) => {
+            const mcp = mcpTools[modelIndex];
             // Per model, because history is filtered per model: a comparison
             // turn charges each model for the branch it can actually see.
             const estimate = createTokenEstimateAccumulator()
@@ -524,6 +564,8 @@ export async function POST(request: Request) {
                 continuationSeed,
             });
             estimate.addTokens(turnSystemBlocks.promptTokens);
+            // The chat route adds this notice to a plugin turn's prompt.
+            if (mcp) estimate.addText(MCP_UNTRUSTED_NOTICE);
             for (const message of history) {
                 const belongsToModel =
                     message.role === "user"
@@ -587,6 +629,13 @@ export async function POST(request: Request) {
                     searchBackend: nativeSearchReservation.searchBackend,
                     reservationOnlyInputTokens:
                         imageTokens.reservationOnlyInputTokens,
+                    // As the chat route reserves a plugin turn: the tool
+                    // definitions and the whole result allowance, on every
+                    // pass of the tool loop.
+                    ...(mcp ? {
+                        additionalToolInputTokens: mcp.definitionTokens + mcp.resultInputAllowance,
+                        toolInputPasses: MCP_CHAT_MAX_STEPS,
+                    } : {}),
                 }
             );
         });
@@ -609,7 +658,9 @@ export async function POST(request: Request) {
             const budget = budgets[index];
             const outputBudget = fitChatOutputToContextWindow({
                 contextWindowTokens: model.contextWindowTokens,
-                reservedInputTokens: budget.inputTokens,
+                // A plugin's multi-pass reservation sums every pass; the window
+                // holds one, so this reads the single-pass view, as the chat route does.
+                reservedInputTokens: budget.contextInputTokens ?? budget.inputTokens,
                 requestOutputCapTokens: budget.maxOutputTokens,
                 providerMaxOutputTokens: budget.providerMaxOutputTokens,
             });
