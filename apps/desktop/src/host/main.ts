@@ -1577,7 +1577,7 @@ class ProviderCliStartError extends Error {
 
 function cleanHistory(value: string) {
   let clean = cleanText(value, codeConnection()?.key);
-  for (const key of [browserSession?.accessToken, browserSession?.refreshToken, zaiKey]) {
+  for (const key of [browserSession?.accessToken, browserSession?.refreshToken, codeToken?.token, zaiKey]) {
     if (key) clean = clean.replaceAll(key, "[removed]");
   }
   return clean;

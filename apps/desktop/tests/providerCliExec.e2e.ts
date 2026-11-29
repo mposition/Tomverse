@@ -593,7 +593,8 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal((await outcomes()).outcomes[0]!.outcome.optionId, "reject");
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
 
-    // Manual CLI work has only read the coding catalogue.
+    // The one route was the legacy Smart Adaptive follow-up. Manual CLI turns never call it.
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 1);
     assert.equal(gateway.completions.length, 0);
     assert.deepEqual(gateway.requests.filter(({ url }) => !url.startsWith("/api/code/v1/models") && url !== "/api/code/v1/route").map(({ url }) => url), []);
     await newTask();

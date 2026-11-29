@@ -247,7 +247,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       })}
       {analysis && analysisPosition === task.entries.length && <CodePlanAnalysis analysis={analysis} language={language} />}
       {task.status === "running" && task.streamingAnswer && <li className="entry entry--assistant">
-        {taskCli && <small className="answer-source">{taskCli} · {task.liveCliModel ?? native.cliDefaultModel}</small>}
+        {task.liveCli && taskCli && <small className="answer-source">{taskCli} · {task.liveCliModel ?? native.cliDefaultModel}</small>}
         <AnswerMessage text={task.streamingAnswer} language={language} />
       </li>}
       {task.pendingFollowUp && <li className="entry entry--user">
