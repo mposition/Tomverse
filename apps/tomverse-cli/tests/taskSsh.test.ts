@@ -45,7 +45,9 @@ test("a permission rule blocks SSH before the app requests approval or shows man
 
 test("card-specific tool guidance is only included when the user asks about AMUX", () => {
     assert.equal(taskSshGuidance("Read the deployed app").length, 1);
-    assert.match(taskSshGuidance("Change the Permit on AMUX-PUBLIC-003")[1]!, /context_paths/);
+    const prompt = "Change the Permit on AMUX-PUBLIC-003";
+    assert.match(taskSshGuidance(prompt)[1]!, /expect_rev.*context_paths/);
+    assert.doesNotMatch(taskSshGuidance(prompt, true).join("\n"), /PATCH/);
 });
 
 test("an unreachable SSH target returns the login command, exact remote operation and required output", async () => {

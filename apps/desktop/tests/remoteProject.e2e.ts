@@ -200,7 +200,7 @@ test("a remote project over SSH: off until switched on, a connection test names 
   }
 });
 
-test("a local Code task approves each SSH operation in the conversation and changes only the proposed card Permit", { timeout: 120_000 }, async () => {
+test("a local Code task approves the card's Permit change and refuses a stale revision", { timeout: 120_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), "tomverse-task-ssh-"));
   const root = join(temp, "project");
   const profile = join(temp, "profile");
@@ -213,16 +213,26 @@ test("a local Code task approves each SSH operation in the conversation and chan
   const changed = { ...original, context_paths: ["README.md", "docs/brief.md"] };
   let ask = original;
   let writes = 0;
+  let revision = 15;
+  let seenRevision = revision;
   const board = createServer(async (req, res) => {
     if (req.method === "PATCH" && req.url === "/api/board/AMUX-TEST-1") {
       let body = "";
       for await (const chunk of req) body += chunk;
       const payload = JSON.parse(body);
+      if (payload.expect_rev !== revision) {
+        res.writeHead(409).end(JSON.stringify({ error: "rev conflict" }));
+        return;
+      }
       writes++;
+      revision++;
       ask = payload.typed_ask;
       res.end(JSON.stringify({ id: "AMUX-TEST-1" }));
+    } else if (req.method === "GET" && req.url === "/api/board/AMUX-TEST-1") {
+      seenRevision = revision;
+      res.end(JSON.stringify({ id: "AMUX-TEST-1", rev: revision }));
     } else if (req.method === "GET" && req.url === "/api/board/AMUX-TEST-1/typed-ask") {
-      res.end(JSON.stringify({ question_revision: 1 + writes, typed_ask: ask }));
+      res.end(JSON.stringify({ card_id: "AMUX-TEST-1", current_revision: { question_revision: 1 + writes }, typed_ask: ask }));
     } else {
       res.writeHead(404).end();
     }
@@ -233,15 +243,23 @@ test("a local Code task approves each SSH operation in the conversation and chan
   assert.ok(address && typeof address === "object");
   const card = `http://127.0.0.1:${address.port}/api/board/AMUX-TEST-1`;
   const get = ["curl", "-fsS", `${card}/typed-ask`];
-  const patch = ["curl", "-fsS", "-X", "PATCH", "--json", JSON.stringify({ typed_ask: changed }), card];
   const gateway = await new FakeGateway({ script(body) {
     if (fixtureNeedsWorkPlan(body)) return fixtureInitialWorkPlan;
-    const index = fixtureOperationResults(body).length;
-    if (index >= 3) return { text: "Verified the card now permits docs/brief.md." };
+    const results = fixtureOperationResults(body);
+    if (results.some(({ content }: { content: string }) => content.includes("error: 409"))) {
+      return { text: "The card changed while the request was pending. Review its current Permit before trying again." };
+    }
+    const index = results.length;
+    const patch = ["curl", "-fsS", "-X", "PATCH", "--json", JSON.stringify({ expect_rev: seenRevision, typed_ask: changed }), card];
+    const steps = [
+      { argv: ["curl", "-fsS", card], reason: "Read the card's revision", expectedOutput: "The card revision." },
+      { argv: get, reason: "Read the card's typed ask", expectedOutput: "The card's question revision and context paths." },
+      { argv: patch, reason: "Add docs/brief.md to the card's existing Permit", expectedOutput: "The card ID or the revision conflict." },
+      { argv: get, reason: "Verify the updated Permit", expectedOutput: "The updated context paths." },
+    ];
+    if (index >= steps.length) return { text: "Verified the card now permits docs/brief.md." };
     return { toolCalls: [{ name: "run_ssh_command", args: {
-      destination: "builder@devbox", folder: remotePath(remote), argv: index === 1 ? patch : get,
-      reason: index === 1 ? "Add docs/brief.md to the card's existing Permit" : "Read the card's typed ask",
-      expectedOutput: "The card's question revision and context paths.",
+      destination: "builder@devbox", folder: remotePath(remote), ...steps[index]!,
     } }] };
   } }).start();
   await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY,
@@ -252,28 +270,50 @@ test("a local Code task approves each SSH operation in the conversation and chan
     const page = await app.firstWindow();
     await page.evaluate(() => window.desktop.remoteProject({ action: "set-enabled", enabled: true }));
     await openCodeProject(page);
-    await page.getByRole("textbox", { name: "Code request" }).fill("On builder@devbox add docs/brief.md to the AMUX-TEST-1 Permit and verify it.");
-    await page.getByRole("button", { name: "Send Code request" }).click();
+    const send = async () => {
+      await page.getByRole("textbox", { name: "Code request" }).fill("On builder@devbox add docs/brief.md to the AMUX-TEST-1 Permit and verify it.");
+      await page.getByRole("button", { name: "Send Code request" }).click();
+    };
+    await send();
     const approval = page.getByTestId("inline-approval");
     await expect(approval.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
-    await expect(approval.getByText("Read the card's typed ask", { exact: true })).toBeVisible();
+    await expect(approval.getByText("Read the card's revision", { exact: true })).toBeVisible();
     assert.equal((await readFile(log, "utf8")).trim(), "", "SSH is not contacted before the user's decision");
     assert.equal(await page.evaluate(() => window.desktop.reviewTaskApproval("00000000-0000-4000-8000-000000000000")), false);
     assert.equal(await page.evaluate(() => typeof window.approvalHost), "undefined");
     await expect(approval.getByRole("button", { name: "Allow once", exact: true })).toHaveCount(0);
     await press(app, approval, "Allow once");
+    await expect(approval.getByText("Read the card's typed ask", { exact: true })).toBeVisible();
+    await press(app, approval, "Allow once");
     await expect(approval.getByText("Add docs/brief.md to the card's existing Permit", { exact: true })).toBeVisible();
     await expect(approval).toContainText("PATCH");
+    await expect(approval).toContainText(/expect_rev.{1,3}:15/);
     await expect(approval).toContainText("docs/brief.md");
     assert.equal(writes, 0);
     await press(app, approval, "Allow once");
-    await expect(approval.getByText("Read the card's typed ask", { exact: true })).toBeVisible();
+    await expect(approval.getByText("Verify the updated Permit", { exact: true })).toBeVisible();
     assert.equal(writes, 1);
     assert.deepEqual(ask, changed);
     await press(app, approval, "Allow once");
     await expect(page.getByText("Verified the card now permits docs/brief.md.", { exact: true })).toBeVisible();
     await expect(approval).toHaveCount(0);
     assert.equal(app.windows().length, 1, "the decision surface closed and the same conversation continued");
+
+    await expect.poll(() => page.evaluate(async () => (await window.desktop.state()).busy)).toBe(false);
+    await page.evaluate(() => window.desktop.newTask());
+    await send();
+    await expect(approval.getByText("Read the card's revision", { exact: true })).toBeVisible();
+    await press(app, approval, "Allow once");
+    await expect(approval.getByText("Read the card's typed ask", { exact: true })).toBeVisible();
+    await press(app, approval, "Allow once");
+    await expect(approval).toContainText(/expect_rev.{1,3}:16/);
+    revision++;
+    const concurrentAsk = { ...ask, context_paths: [...ask.context_paths, "docs/another-edit.md"] };
+    ask = concurrentAsk;
+    await press(app, approval, "Allow once");
+    await expect(page.getByText("The card changed while the request was pending. Review its current Permit before trying again.")).toBeVisible();
+    assert.equal(writes, 1);
+    assert.deepEqual(ask, concurrentAsk);
   } finally {
     await app?.close();
     await gateway.stop();

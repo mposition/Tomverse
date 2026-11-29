@@ -668,7 +668,7 @@ export class Runner {
             ...(this.tools.run_ssh_command ? [
                 "When the task needs a separate SSH host, call run_ssh_command with the user-specified target and exact arguments. Each call requires fresh approval. Relay a manual result to the user with its exact commands and requested output. Do not work around a refusal or rerun an unknown outcome.",
             ] : []),
-            ...(this.options.productName === "Tomverse Code" ? taskSshGuidance(this.journal.state.tasks.at(-1)?.prompt ?? "") : []),
+            ...(this.options.productName === "Tomverse Code" ? taskSshGuidance(this.journal.state.tasks.at(-1)?.prompt ?? "", readOnly) : []),
             ...(this.model().vision && this.tools.view_image ? [
                 "view_image shows you a PNG, JPEG, WebP or GIF file of the workspace (a screenshot, a diagram): the image arrives in the next message from the user.",
             ] : []),

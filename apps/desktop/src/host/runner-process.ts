@@ -683,7 +683,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       proposedSsh = null;
       return runProviderCli({
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
-        prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt),
+        prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: command.permission, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
@@ -1233,6 +1233,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       if (permissionSetting?.mode === "read_only" || control.cancelled || signal.aborted) {
         return { status: "rejected", reason: "This task cannot run remote commands." };
       }
+      if (control.approval) return { status: "error", reason: "Another action is awaiting a decision." };
       if (hasCredential(JSON.stringify(input), command.connection.key)) {
         return { status: "rejected", reason: "Credential present in the proposed remote operation." };
       }
