@@ -4,6 +4,7 @@ import {
   type CodeTaskShareSnapshot,
 } from "../../../../lib/codeTaskShareContract";
 import { CODE_GITHUB_PROMPT_CONTEXT } from "../../../../lib/codeTaskTitleContract";
+import { AMUX_DELEGATION_CONTEXT } from "../../../../lib/desktopAmuxDelegation";
 import { SHARE_SNAPSHOT_VERSION } from "../../../../lib/shareSnapshot";
 import type { Task } from "../contract";
 import { CODE_ATTACHMENT_FOLDER } from "./code-attachments";
@@ -22,7 +23,8 @@ export async function snapshotCodeTask(task: Task, title: string, sources: Share
     sharedAt: now.toISOString(),
     messages: task.entries.flatMap((entry, index) => {
       if (entry.role !== "user" && entry.role !== "assistant") return [];
-      const text = entry.role === "user" ? entry.text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0] : entry.text;
+      const text = entry.role === "user" ? entry.text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]
+        .split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0] : entry.text;
       const model = task.liveCliModel ?? task.model;
       return [{ id: String(index), role: entry.role, content: sources.clean(text), createdAt,
         modelId: entry.role === "assistant" && model ? sources.clean(model).slice(0, 100) : null }];

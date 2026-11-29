@@ -16,3 +16,17 @@
 .remote-status p[role="alert"] { color: inherit; font-weight: 600; }
 [data-testid="remote-state"][data-state="connected"] { font-weight: 600; }
 [data-testid="remote-state"][data-state="lost"] { font-weight: 700; }
+.code-delegation { display: grid; gap: 8px; margin: 6px 0; }
+.code-delegation-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.code-delegation-grant { display: flex; gap: 12px; justify-content: space-between; align-items: center; }
+.code-delegation-grant small, .code-delegation-form small { display: block; color: var(--muted); }
+.code-delegation-form {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px;
+  border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--surface);
+}
+.code-delegation-form > label { display: grid; gap: 4px; }
+.code-delegation-form input:not([type="checkbox"]), .code-delegation-form select {
+  min-width: 0; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
+}
+.code-delegation-form fieldset { grid-column: 1 / -1; display: grid; gap: 4px; border: 1px solid var(--line); border-radius: 6px; }
+.code-delegation-form .code-delegation-actions { grid-column: 1 / -1; justify-content: flex-end; }

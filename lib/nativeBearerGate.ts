@@ -344,6 +344,7 @@ export function desktopRemotePasskeyEnabled() {
 export const DESKTOP_CHAT_CAPABILITIES = "/api/products/chat/capabilities";
 export const DESKTOP_CODE_TASK_TITLE = "/api/products/code/task-title";
 export const DESKTOP_CODE_TASK_SHARE = "/api/products/code/task-share";
+export const DESKTOP_AMUX_DELEGATION_CARD = "/api/products/code/delegation/amux-card";
 export const DESKTOP_CHAT_HISTORY = "/api/conversations";
 /** The Plugins page's platform catalogue (static, no account data). Desktop reads it while the Desktop plugins switch is on. */
 export const DESKTOP_PLUGIN_CATALOG = "/api/mcp/providers";
@@ -408,6 +409,10 @@ export function desktopCodeTaskTitleEnabled() {
 
 export function desktopCodeTaskShareEnabled() {
   return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_CODE_TASK_SHARE_ENABLED === "true";
+}
+
+export function desktopAmuxDelegationEnabled() {
+  return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_AMUX_DELEGATION_ENABLED === "true";
 }
 
 export function desktopReviewWriteEnabled() {
@@ -505,6 +510,7 @@ export function desktopChatTurnField(key: string): boolean {
 }
 
 export function desktopWriteApiRoute(path: string, method: string): boolean {
+  if (path === DESKTOP_AMUX_DELEGATION_CARD) return method === "POST" && desktopAmuxDelegationEnabled();
   if (path === DESKTOP_CODE_TASK_TITLE) return method === "POST" && desktopCodeTaskTitleEnabled();
   if (path === DESKTOP_CODE_TASK_SHARE) return method === "POST" && process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true";
   if (method === "POST" && desktopCodeSessionRoute(path, method)) return true;

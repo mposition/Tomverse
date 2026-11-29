@@ -7,6 +7,7 @@ import { readCodeHistoryDisplay, writeCodeHistoryDisplay } from "./code-history-
 import { snapshotCodeTask } from "./code-history-share";
 import { codeTaskShareManagement } from "../../../../lib/codeTaskShareContract";
 import { CODE_GITHUB_PROMPT_CONTEXT, CODE_TASK_TITLE_INPUT_LIMIT } from "../../../../lib/codeTaskTitleContract";
+import { AMUX_DELEGATION_CONTEXT } from "../../../../lib/desktopAmuxDelegation";
 import { readGithubPull } from "./github-pr-read";
 import { githubPullUrl, pullEvidence, taskPullCommand } from "../github-pr-contract";
 import { dictationClip } from "../dictation-contract";
@@ -117,6 +118,10 @@ import { localExtensionsCommand } from "../local-extensions-contract";
 import { codeSandboxInput } from "../code-sandbox-contract";
 import { codeSandboxView, readCodeSandboxSettings } from "./code-sandbox";
 import { remoteProjectInput } from "../remote-contract";
+import { delegationAction } from "../delegation-contract";
+import { codeDelegationCopy } from "../../../../locales/codeDelegation";
+import { createDelegations } from "./delegations";
+import { parseRemoteTarget, targetLabel } from "../../../tomverse-cli/src/remote-target.js";
 import { createCodeProjectHost, runWslList } from "./code-project-host";
 import { codeProjectFile, codeProjectPermissionIdentity, foldersFromHistory } from "./code-project-store";
 import { desktopCodeProjectsCopy } from "../../../../locales/desktopCodeProjects";
@@ -776,7 +781,7 @@ async function generateSavedCodeTitle(task: Task | null) {
       task.savedLocally === false || !historyStorage.has(id) || signingOut || closing) return;
   const first = task.entries.find((entry) => entry.role === "user");
   if (first?.role !== "user") return;
-  const input = first.text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0] ?? "";
+  const input = first.text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]?.split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0] ?? "";
   const prompt = cleanText(cleanText(input, codeConnection()?.key), zaiKey ?? undefined).trim().slice(0, CODE_TASK_TITLE_INPUT_LIMIT);
   if (!prompt) return;
   const session = chatSession.signal;
@@ -821,6 +826,7 @@ function broadcast() {
   state.codeTerminal = { available: terminalProjectOpen(), enabled: codeTerminalEnabled };
   state.remote = remoteHost.snapshot();
   state.remoteEnabled = remoteHost.enabled();
+  state.delegations = remoteDelegations.list(delegationOwner());
   state.codeProjects = codeProjectHost.view();
   // A task that was deleted or left behind (another project or account, or a session-only task) takes its terminals with it.
   void terminalHost.retainTasks(new Set([...historyStorage.keys(), ...(state.task?.id ? [state.task.id] : [])]));
@@ -1322,7 +1328,8 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
 
 function send(command: WorkerCommand) {
   if (!worker) throw new Error("The Code runtime is unavailable.");
-  worker.postMessage(command);
+  const delegation = "project" in command && command.project && activeRemoteDelegation(command.project);
+  worker.postMessage(delegation ? { ...command, delegation } : command);
 }
 
 function dismissApproval() {
@@ -1868,6 +1875,76 @@ const remoteHost = createRemoteProjectHost({
   current: () => (projectRoot?.remote ? { project: projectRoot, target: projectRoot.remote } : null),
   changed: () => broadcast(),
 });
+
+const delegationOwner = () => browserSession ? "account:" + browserSession.accountId : "device";
+const remoteDelegations = createDelegations((grant) => {
+  if (grant.kind === "ssh") {
+    try { worker?.postMessage({ type: "revoke-ssh-delegation", id: grant.id, expiresAt: grant.expiresAt } satisfies WorkerCommand); }
+    catch { /* The process has already ended. */ }
+    if (projectRoot?.remote?.destination === grant.destination &&
+        projectRoot.remote.port === grant.port && projectRoot.remote.folder === grant.folder && state.busy) stop();
+  }
+  broadcast();
+});
+const activeRemoteDelegation = (project: ProjectRoot) => project.remote && remoteHost.enabled()
+  ? remoteDelegations.ssh(delegationOwner(), project.remote) : null;
+
+async function changeDelegation(input: z.infer<typeof delegationAction>) {
+  if (input.action === "revoke") {
+    remoteDelegations.revoke(input.kind);
+    return "revoked" as const;
+  }
+  const owner = mainWindow;
+  if (!owner || owner.isDestroyed() || state.busy || pendingMutation || choosing || confirmingMutation ||
+      signingOut || closing || suspended) return "unavailable" as const;
+  const request = input.request;
+  const session = chatSession.signal;
+  const account = delegationOwner();
+  const current = () => !session.aborted && account === delegationOwner() && !owner.isDestroyed() &&
+    owner === mainWindow && !state.busy && !closing && !signingOut && !suspended;
+  const language = state.language ?? "en";
+  const copy = codeDelegationCopy[language];
+  confirmingMutation = true;
+  try {
+    if (request.kind === "amux") {
+      if (!state.capabilities?.amuxDelegation || !browserSession) return "unavailable" as const;
+      const result = await dialog.showMessageBox(owner, { type: "warning", title: copy.title,
+        message: copy.confirmAmux, detail: `${request.card}\n${copy.duration(request.minutes)}`,
+        buttons: [nativeCopy().cancel, copy.grant], cancelId: 0, defaultId: 0, noLink: true });
+      if (result.response !== 1) return "cancelled" as const;
+      if (!current()) return "unavailable" as const;
+      // Only the exact card is reachable. The server checks the signed-in owner's access again on use.
+      const card = await withChatAccount((api) => api.amuxCard(request.card));
+      if (!current() || card.sourceKey !== request.card) return "unavailable" as const;
+      remoteDelegations.set({ kind: "amux", card: request.card, expiresAt: Date.now() + request.minutes * 60_000 }, account);
+    } else {
+      if (!remoteHost.enabled()) return "unavailable" as const;
+      const target = parseRemoteTarget({ destination: request.account + "@" + request.host, folder: request.folder, port: request.port });
+      const probe = (await remoteHost.run({ action: "test", target })).result;
+      if (!current() || !probe?.ok) return "unavailable" as const;
+      const real = parseRemoteTarget({ ...target, folder: probe.folder });
+      const operations = [copy.read, ...(request.operations.write ? [copy.write] : []), ...(request.operations.command ? [copy.command] : [])];
+      const result = await dialog.showMessageBox(owner, { type: "warning", title: copy.title,
+        message: copy.confirmSsh, detail: [targetLabel(real), real.folder, ...operations, copy.duration(request.minutes),
+          ...(request.operations.command ? [copy.commandDetail] : [])].join("\n"),
+        buttons: [nativeCopy().cancel, copy.grant], cancelId: 0, defaultId: 0, noLink: true });
+      if (result.response !== 1) return "cancelled" as const;
+      if (!current() || !remoteHost.enabled()) return "unavailable" as const;
+      const open = projectRoot?.remote;
+      if (open?.destination !== real.destination || open.port !== real.port || open.folder !== real.folder) {
+        const opened = (await remoteHost.run({ action: "open", target: real })).result;
+        if (!current() || !opened?.ok || opened.folder !== real.folder) return "unavailable" as const;
+      }
+      remoteDelegations.set({ kind: "ssh", id: randomUUID(), ...real, operations: request.operations, expiresAt: Date.now() + request.minutes * 60_000 }, account);
+    }
+    broadcast();
+    return "granted" as const;
+  } catch {
+    return "unavailable" as const;
+  } finally {
+    confirmingMutation = false;
+  }
+}
 
 /** Makes a remote project the open project. There is no folder to look at on this computer and no Git project: the worktree choice is not offered. */
 async function chooseRemote(project: ProjectRoot) {
@@ -3071,6 +3148,7 @@ async function refreshDesktopCapabilities(session: StoredDesktopSession, { keepC
 function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession, storage: StorageMode) {
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
   const openingAccount = browserSession?.accountId !== saved.accountId;
+  if (openingAccount) remoteDelegations.clear();
   browserSession = saved;
   if (openingAccount) {
     try { state.codeTaskTitles = readFileSync(codeTitleConsentPath(saved.accountId), "utf8") === "true"; }
@@ -3090,6 +3168,7 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
 }
 
 function clearAccountWorkspace() {
+  remoteDelegations.clear();
 
   if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
   chatTurn?.abort();
@@ -3802,6 +3881,7 @@ function loadCodeTerminal() {
 
 /** The host tools a Code run gets, as the person's settings are now: the same for a new task and for one that resumes or continues. */
 function codeRunTools() {
+  if (projectRoot?.remote) return {};
   const { agent, inspection, web } = browserTools();
   return { ...(inspection ? { browserSnapshot: true } : {}), ...(agent ? { browserAgent: true } : {}), ...(web ? { browserWeb: true } : {}), ...(computer.host.toolsAvailable() ? { computerUse: true } : {}), ...(codeTerminalEnabled && !projectRoot?.remote ? { terminalRead: true } : {}),
     // The paid web search only where the server this app reached offers it; the route checks the key, plan and credits again.
@@ -4898,7 +4978,7 @@ function registerIpc() {
   /** The pictures of the elements the instruction names (the person picked them in the browser panel); the worker attaches them for a model that can see images. */
   const picturesOf = (text: string) => { const pictures = pictureFor(text); return pictures.length ? { pictures } : {}; };
   const startTask = async (value: unknown, parallelStart = false) => {
-    const { handoffId, executionMode, workspace, continueLiveCliId, ...draft } = startInput.parse(value);
+    const { handoffId, executionMode, workspace, continueLiveCliId, attachAmuxCard, ...draft } = startInput.parse(value);
     if (recoveryCheckPending()) throw new Error("Wait for the recovery check to finish.");
     const connection = codeConnection();
     const sourceProject = projectRoot;
@@ -4906,8 +4986,14 @@ function registerIpc() {
     const preference = state.codeExecutionPreference;
     const installingUpdate = () => state.update.stage === "installing";
     if (!worker || !sourceProject || (state.busy && !parallelStart) || pendingMutation || signingOut || linkAttempt || suspended || closing ||
-        installingUpdate() || choosing) {
+        installingUpdate() || choosing || confirmingMutation) {
       throw new Error("Choose an available project and Code connection first.");
+    }
+    if (sourceProject.remote && (parallelStart || !activeRemoteDelegation(sourceProject))) {
+      throw new Error("Approve an SSH delegation in the current Code conversation first.");
+    }
+    if (attachAmuxCard && (parallelStart || preference !== "tomverse_api" || draft.pluginConnectionId)) {
+      throw new Error("Use the Tomverse API route to include a delegated AMUX card.");
     }
     if (parallelStart ? preference !== "tomverse_api" || draft.pluginConnectionId || !parallel.lanes.mayQueue()
       : !parallel.lanes.hasRoomForOpenTask()) throw new Error("Too many tasks are running. Wait for one to finish or raise the limit.");
@@ -5030,7 +5116,25 @@ function registerIpc() {
     const route = codeRouteFor(runPreference, model);
     if (route.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
     if (executionMode && executionMode !== route.executionMode) throw new Error("The Code execution route changed. Check the selected route and try again.");
-    const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
+    let promptWithContext = withHandoffExcerpt("code", draft.prompt, handoffId);
+    if (attachAmuxCard) {
+      const grant = remoteDelegations.list(delegationOwner()).find((item) => item.kind === "amux");
+      if (!grant || !state.capabilities?.amuxDelegation || route.executionMode !== "tomverse_api") throw new Error("Approve an AMUX card delegation first.");
+      const session = chatSession.signal;
+      const account = delegationOwner();
+      choosing = true;
+      try {
+        const card = await withChatAccount((api) => api.amuxCard(grant.card));
+        if (session.aborted || account !== delegationOwner() || !remoteDelegations.list(account).includes(grant) ||
+            projectRoot !== sourceProject || codeConnection() !== connection || !worker || state.busy || closing ||
+            signingOut || suspended || !state.capabilities?.amuxDelegation || card.sourceKey !== grant.card) {
+          throw new Error("The AMUX delegation or Code connection changed.");
+        }
+        promptWithContext += "\n\n" + AMUX_DELEGATION_CONTEXT + "\n" + JSON.stringify(card);
+        if (promptWithContext.length > MAX_CODE_PROMPT_CHARACTERS) throw new Error("The request with the AMUX card is too long.");
+      } finally { choosing = false; }
+    }
+    const input = { ...draft, prompt: promptWithContext };
     if (sourceProject.remote && (!remoteHost.enabled() || route.executionMode !== "tomverse_api" || draft.pluginConnectionId)) {
       throw new Error(remoteHost.enabled() ? "Remote projects run through the Tomverse API route." : desktopNativeCopy.en.remoteDisabled);
     }
@@ -5106,7 +5210,7 @@ function registerIpc() {
     state.task = { id: null, root: project.path, worktree: worktree?.info, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
       execution: route, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
     const approval = state.codeFallback;
-    pendingCliContinuation = !worktree && input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
+    pendingCliContinuation = !project.remote && !worktree && input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
       (input.mode !== "agent" || codexRunFixture.allowFileEdits) && input.saveHistory !== false &&
       approval?.settings.automaticFrom === "tomverse_api"
       ? { mode: input.mode, project, approval } : undefined;
@@ -5218,7 +5322,13 @@ function registerIpc() {
     return localExtensionsReply(projectRoot?.path ?? null, command);
   });
   main("desktop:code-sandbox", (value) => codeSandboxView(codeSandboxDirectory(), codeSandboxInput.parse(value)));
-  main("desktop:remote-project", (value) => remoteHost.run(remoteProjectInput.parse(value)));
+  main("desktop:remote-project", async (value) => {
+    const input = remoteProjectInput.parse(value);
+    const result = await remoteHost.run(input);
+    if (input.action === "set-enabled" && !result.view.enabled) remoteDelegations.revoke("ssh");
+    return result;
+  });
+  main("desktop:code-delegation", (value) => changeDelegation(delegationAction.parse(value)));
   main("desktop:stop-background", (value) => {
     const { id, handle } = backgroundInput.parse(value);
     const task = state.task;

@@ -52,6 +52,7 @@ const capabilities = z.object({
   desktopCodeTaskTitle: z.boolean().optional(),
   desktopCodeTaskShare: z.boolean().optional(),
   desktopCodeTaskShareManagement: z.boolean().optional(),
+  desktopAmuxDelegation: z.boolean().optional(),
   voiceConversation: z.object({ enabled: z.boolean(), maxSeconds: z.number().int().positive(), continuous: z.boolean().optional() }).optional().catch(undefined),
 });
 
@@ -96,6 +97,7 @@ export async function readDesktopCapabilities(accessToken: string, signal: Abort
     codeTaskTitle: data.desktopCodeTaskTitle === true,
     codeTaskShare: data.desktopCodeTaskShare === true,
     codeTaskShareManagement: data.desktopCodeTaskShareManagement === true,
+    amuxDelegation: data.desktopAmuxDelegation === true,
     // The conversation is offered only where Desktop's own switch and the server's voice switch are both on.
     voiceConversation: data.desktopVoiceConversation === true && data.voiceConversation?.enabled
       ? { continuous: data.voiceConversation.continuous === true, maxSeconds: data.voiceConversation.maxSeconds } : null };

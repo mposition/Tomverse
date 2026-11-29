@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,13 +13,31 @@ import { createRemoteProjectHost } from "../src/host/remote-project-host";
 import {
   ensureRemoteShadow, isRemoteShadow, readRemoteSettings, remoteOfPath, setRemoteShadowBase, sshEnvironmentForRuntime, sshRunnerFor, testRemote, withRecent, writeRemoteSettings,
 } from "../src/host/remote-project";
-import { inspectRemoteChange, openRemoteWorkspace, RemoteRunError, undoRemoteChange } from "../src/host/remote-worker";
+import { inspectRemoteChange, openRemoteWorkspace, RemoteRunError, revokeSshDelegation, undoRemoteChange } from "../src/host/remote-worker";
+import { activeSshDelegation, createDelegations } from "../src/host/delegations";
 import { scheduleShapeProblem } from "../src/schedule-policy";
 
 const skip = !HAS_SH && "needs a POSIX sh (Git for Windows has one)";
 
 const folder = (prefix: string) => realpathSync.native(mkdtempSync(join(tmpdir(), `tvdesk-${prefix}-`)));
 const target = { destination: "devbox", folder: "/srv/app" };
+
+test("SSH delegations bind the owner, account, port, folder and time, and disappear on revocation", () => {
+  const ended: string[] = [];
+  const registry = createDelegations((grant) => ended.push(grant.kind));
+  const approved = { destination: "builder@devbox", port: 2200, folder: "/srv/app" };
+  const grant = { ...approved, kind: "ssh" as const, id: randomUUID(), operations: { write: false, command: false }, expiresAt: Date.now() + 20_000 };
+  registry.set(grant, "account:one");
+  assert.deepEqual(registry.ssh("account:one", approved), grant);
+  assert.equal(registry.ssh("account:two", approved), null);
+  assert.equal(registry.ssh("account:one", { ...approved, destination: "other@devbox" }), null);
+  assert.equal(registry.ssh("account:one", { ...approved, port: 22 }), null);
+  assert.equal(registry.ssh("account:one", { ...approved, folder: "/srv/elsewhere" }), null);
+  assert.equal(activeSshDelegation(grant, approved, grant.expiresAt), null);
+  registry.clear();
+  assert.equal(registry.ssh("account:one", approved), null);
+  assert.deepEqual(ended, ["ssh"]);
+});
 
 test("the switch and the recent list are kept in the app's own folder, off by default, and a damaged file means off", () => {
   const directory = join(folder("settings"), "remote-projects");
@@ -173,7 +192,7 @@ test("the host: with the switch off nothing starts ssh; on, a target is checked,
     assert.deepEqual(readRemoteSettings(settingsDirectory).recent.map((item) => item.destination), ["devbox"]);
     assert.deepEqual(reply.view.current, { label: "devbox:2222", folder: project.remote!.folder, state: "connected", shell: "sh" });
     assert.equal(reply.view.sandboxOutside, true);
-    assert.deepEqual(host.snapshot(), { label: "devbox:2222", folder: project.remote!.folder, state: "connected", sandboxOutside: true });
+    assert.deepEqual(host.snapshot(), { label: "devbox:2222", destination: "devbox", port: 2222, folder: project.remote!.folder, state: "connected", sandboxOutside: true });
 
     // The open project goes away when a task is running; a lost connection is shown, and a reconnect brings it back.
     busy = true;
@@ -208,6 +227,14 @@ test("the runtime reaches a remote project only while the switch is on, and says
   await assert.rejects(openRemoteWorkspace(projectFor(fake), { env: fixtureEnv, fixtureAllowed: true }), (error) => error instanceof RemoteRunError && error.notice === "remoteDisabled");
   writeRemoteSettings(settings, { enabled: true, recent: [], shells: {} });
   const remote = await openRemoteWorkspace(projectFor(fake), { env: fixtureEnv, fixtureAllowed: true });
+  const grant = { kind: "ssh" as const, id: randomUUID(), destination: fake.target.destination, folder: remote.root,
+    operations: { write: false, command: false }, expiresAt: Date.now() + 30_000 };
+  const scoped = await openRemoteWorkspace({ ...projectFor(fake), remote: { ...fake.target, folder: remote.root } },
+    { env: fixtureEnv, fixtureAllowed: true, delegation: grant });
+  await assert.rejects(scoped.planPatch([]), /outside the delegated scope/);
+  await assert.rejects(scoped.exec({} as never, new AbortController().signal), /outside the delegated scope/);
+  revokeSshDelegation(grant);
+  await assert.rejects(scoped.listFiles(".", 10), /abort/i);
   assert.equal(remote.state, "connected");
   assert.equal(remote.root, (await new RemoteWorkspace(fake.target, fake.runner).connect()).root);
   // A stand-in for ssh is honoured only where fixtures are allowed: otherwise the person's own ssh is used (here: none of that name on the machine).
