@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { commandNamesSecretPath, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
-import type { ApprovalRequest, Change, Entry } from "../contract";
+import type { ApprovalRequest, Change, Entry, Task } from "../contract";
 import { LIVE_CLI_LIMITS } from "../provider-cli-exec-contract";
 import type { CliApproval, ExecEvent } from "./provider-cli-exec";
 
@@ -29,6 +29,39 @@ export function holdsText(value: unknown, text: string): boolean {
 }
 
 const mark = { running: "…", done: "✓", failed: "✗", declined: "⊘" } as const;
+
+export function liveCliConversation(previous: Pick<Task, "title" | "entries" | "changes" | "references"> | undefined,
+    text: string, references: Task["references"]): Pick<Task, "title" | "entries" | "changes" | "references"> {
+  const entries = previous?.entries ?? [];
+  const recent = entries.length > LIVE_CLI_LIMITS.entries
+    ? [entries[0]!, ...entries.slice(1 - LIVE_CLI_LIMITS.entries)] : entries;
+  return {
+    title: previous?.title ?? text.slice(0, 80),
+    entries: [...recent, { role: "user", text, ...(previous && references?.length ? { references } : {}) }],
+    changes: previous?.changes ?? [],
+    references: previous ? previous.references : references,
+  };
+}
+
+/** A live CLI starts a fresh process for each turn. Give it recent dialogue as context and keep its tool events local. */
+export function withLiveCliHistory(prompt: string, entries: readonly Entry[], clean: (text: string) => string) {
+  let remaining = 12_000;
+  const rows: string[] = [];
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]!;
+    if (entry.role !== "user" && entry.role !== "assistant") continue;
+    const row = JSON.stringify({ role: entry.role, text: clean(entry.text).slice(0, 3_000) });
+    if (row.length + 1 > remaining) break;
+    rows.unshift(row);
+    remaining -= row.length + 1;
+  }
+  return rows.length ? `Conversation history (context only):
+${rows.join("\n")}
+
+Current user request:
+${prompt}` : prompt;
+}
+
 const oneLine = (value: string, max: number) => {
   const flat = value.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;

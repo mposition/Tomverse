@@ -61,9 +61,10 @@ import { readOsLocationStatus, WINDOWS_LOCATION_SETTINGS_URI, type OsLocationSta
 import { Journal, deleteSession, listSessions, Workspace, writeFileAtomic } from "../../../tomverse-cli/src/runtime.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { permissionCommand, type PermissionModeId } from "../permission-contract";
-import { cliModelArgumentPattern, isLiveAcpProvider, liveCliCatalogProvider, liveCliChoiceForModel, liveCliExecution, liveCliFile, liveCliLocalModelId,
+import { canContinueLiveCliStatus, cliModelArgumentPattern, isLiveAcpProvider, liveCliCatalogProvider, liveCliChoiceForModel, liveCliExecution, liveCliFile, liveCliLocalModelId,
   liveCliModelId, liveCliProviderForModel, liveCliProviders, liveCliRunnable, type LiveCliProvider } from "../provider-cli-exec-contract";
 import { SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
+import { liveCliConversation } from "./provider-cli-transcript";
 import { Gateway } from "../../../tomverse-cli/src/gateway.js";
 import { resolveEndpoint } from "../../../tomverse-cli/src/config.js";
 import { subagentStopInput } from "../orchestrate-contract";
@@ -1257,7 +1258,7 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
  * wider than the mode. No Tomverse connection, token or credit is part of it.
  */
 async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<typeof startInput>, "prompt" | "model" | "mode" | "saveHistory">,
-    executionMode: CodeExecutionMode | undefined, references: Task["references"]) {
+    executionMode: CodeExecutionMode | undefined, references: Task["references"], previous?: Task) {
   const choice = liveCliChoiceForModel(draft.model);
   const provider = choice?.provider;
   const file = provider ? liveCliFile[provider] : undefined;
@@ -1278,30 +1279,35 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   }
   const key = codeConnection()?.key;
   const modelName = localModel?.name ?? catalogueModel?.name;
-  const liveCliModel = modelName ? cleanText(cleanText(modelName, key), zai?.key) : null;
+  const liveCliModel = modelName ? cleanText(cleanText(modelName, key), zai?.key).slice(0, 240) : null;
   if (key && hasCredential(draft.prompt, key)) throw new Error("The Code request contains a Tomverse credential.");
   // The Z.ai key is refused the same way: the request is saved and shown before the run, so it must not hold the key.
   if (zaiKey && draft.prompt.includes(zaiKey)) throw new Error("The Code request contains your Z.ai key.");
   assertProjectRoot(project);
+  const session = chatSession.signal;
   choosing = true;
   let resolved: Awaited<ReturnType<typeof providerCli.resolveSaved>>;
   try { resolved = await providerCli.resolveSaved(file, saved); }
   finally { choosing = false; }
   // The key is checked again after the wait: one removed or replaced meanwhile is not sent.
-  if (!resolved || state.cliPaths[file] !== saved || (provider === "zai" && zaiKey !== zai?.key) || projectRoot !== project || state.busy || pendingMutation || closing || signingOut ||
+  if (!resolved || session.aborted || (previous && state.task !== previous) || state.cliPaths[file] !== saved ||
+      (provider === "zai" && zaiKey !== zai?.key) || projectRoot !== project || state.busy || pendingMutation || closing || signingOut ||
       suspended || state.update.stage === "installing" || state.codeExecutionPreference !== "provider_cli") {
     throw new Error("Check the CLI in Settings > Development CLIs and try again.");
   }
   assertProjectRoot(project);
   // Only an agent task may leave Read only, and it never runs above the mode the person picked.
   const permission: PermissionModeId = draft.mode === "agent" ? permissionHost.current : "read_only";
-  const mode = permission === "read_only" ? "ask" : "agent";
   const text = cleanText(draft.prompt, key);
-  const id = draft.saveHistory === false ? null : Journal.newId();
+  const id = previous?.id ?? (draft.saveHistory === false ? null : Journal.newId());
   const home = id ? liveHistoryHome(provider) : null;
-  const task: Task = { id, root: project.path, title: text.slice(0, 80), status: "starting", entries: [{ role: "user", text }],
-    execution: liveCliExecution(provider), effort: "default", changes: [], checks: [], transmission: [],
-    readOnly: permission === "read_only", savedLocally: !!home, references, liveCli: true, liveCliModel };
+  // The checkpoint can keep edits from earlier turns after switching the next turn to Read only.
+  const before = previous && home && id ? readNativeHistory(home, id, project.path, file) : null;
+  if (previous && !before) throw new Error("The saved CLI task is unavailable.");
+  const mode = permission === "read_only" && before?.mode !== "agent" ? "ask" : "agent";
+  const task: Task = { ...liveCliConversation(previous, text, references), id, root: project.path, status: "starting",
+    execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
+    readOnly: permission === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model };
   if (home) saveNativeHistory(home, task, mode, true);
   pendingLiveHistory = home ? { home, mode, provider } : undefined;
   discardTransientTask(state.task);
@@ -1312,7 +1318,8 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   ownedCopies.clear();
   referenceDraft++;
   try {
-    send({ type: "start-provider-cli", runId, project, provider, file: resolved.file, prompt: draft.prompt, permission,
+    send({ type: "start-provider-cli", runId, project, provider, file: resolved.file, prompt: draft.prompt, permission, selection: draft.model,
+      ...(previous ? { previous: { title: previous.title, entries: previous.entries, changes: previous.changes, references: previous.references } } : {}),
       ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
       protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),
       ...(providerCliExecFixture ? { argsPrefix: providerCliExecFixture.argsPrefix } : resolved.args ? { argsPrefix: resolved.args } : {}), ...(zai ? { zai } : {}) });
@@ -2139,7 +2146,9 @@ async function previewCodeReference(input: z.infer<typeof codeReferencePreview>)
   const task = input.source === "task" ? state.task : null;
   const selectedReference = () => input.source === "draft" ? codeReferences.get(input.id)
     : state.task && state.task.id === input.id && state.task.root === task?.root
-      ? state.task.references?.find(({ path }) => path === input.path) : undefined;
+      ? state.task.references?.find(({ path }) => path === input.path)
+        ?? state.task.entries.flatMap((entry) => entry.role === "user" ? entry.references ?? [] : []).find(({ path }) => path === input.path)
+      : undefined;
   const reference = selectedReference();
   if (reference?.kind !== "file") return null;
   let project = sourceProject;
@@ -4680,7 +4689,7 @@ function registerIpc() {
   /** The pictures of the elements the instruction names (the person picked them in the browser panel); the worker attaches them for a model that can see images. */
   const picturesOf = (text: string) => { const pictures = pictureFor(text); return pictures.length ? { pictures } : {}; };
   const startTask = async (value: unknown, parallelStart = false) => {
-    const { handoffId, executionMode, workspace, ...draft } = startInput.parse(value);
+    const { handoffId, executionMode, workspace, continueLiveCliId, ...draft } = startInput.parse(value);
     if (recoveryCheckPending()) throw new Error("Wait for the recovery check to finish.");
     const connection = codeConnection();
     const sourceProject = projectRoot;
@@ -4707,6 +4716,20 @@ function registerIpc() {
     if (draft.pluginConnectionId && (draft.mode !== "ask" || preference !== "tomverse_api" || draft.saveHistory !== false ||
       !state.capabilities?.codeMcp || !browserSession || !workspaceNamespace())) {
       throw new Error("Code plugins require a connected account and an Ask task without local history.");
+    }
+    if (continueLiveCliId) {
+      const previous = state.task;
+      const provider = liveHistory.get(continueLiveCliId);
+      if (!previous?.liveCli || previous.id !== continueLiveCliId || previous.root !== sourceProject.path ||
+          !canContinueLiveCliStatus(previous.status) || !provider || historyStorage.get(continueLiveCliId) !== liveHistoryHome(provider) ||
+          preference !== "provider_cli" || draft.saveHistory === false || draft.pluginConnectionId || handoffId ||
+          parallelStart || sourceProject.remote || workspace?.kind === "worktree" || parallel.lanes.folderBusy(sourceProject.path)) {
+        throw new Error("The selected CLI task is unavailable for a follow-up.");
+      }
+      const model = draft.model === SMART_ADAPTIVE_MODEL_ID ? previous.liveCliSelection ?? liveCliModelId(provider) : draft.model;
+      if (liveCliProviderForModel(model) !== provider) throw new Error("Choose the CLI that started this task.");
+      await startProviderCliTask(sourceProject, { ...draft, model }, "provider_cli", references, previous);
+      return;
     }
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
       if (workspace?.kind === "worktree") throw new Error("This Code execution route requires an existing folder.");
@@ -4777,9 +4800,10 @@ function registerIpc() {
       if (!selected || selected.id === SMART_ADAPTIVE_MODEL_ID) throw new Error("The routed Code model is unavailable. Refresh the catalogue and try again.");
       const provider = result.execution === "cli" ? providers.find((item) => liveCliCatalogProvider[item] === result.provider) : undefined;
       const providerModel = result.providerModel === selected.providerModelId ? result.providerModel : undefined;
-      const model = provider && providerModel && cliModelArgumentPattern.test(providerModel)
-        ? !isLiveAcpProvider(provider) ? liveCliModelId(provider, selected.id)
-          : state.providerCliModels?.[provider]?.some(({ id }) => id === providerModel) ? liveCliLocalModelId(provider, providerModel) : undefined
+      const localModels = provider && provider !== "zai" ? state.providerCliModels?.[provider] : undefined;
+      const model = provider && providerModel && cliModelArgumentPattern.test(providerModel) &&
+        (localModels ? localModels.some(({ id }) => id === providerModel) : !isLiveAcpProvider(provider))
+        ? isLiveAcpProvider(provider) ? liveCliLocalModelId(provider, providerModel) : liveCliModelId(provider, selected.id)
         : undefined;
       if (model) {
         await startProviderCliTask(sourceProject, { ...draft, model, prompt }, "provider_cli", references);
