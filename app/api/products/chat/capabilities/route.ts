@@ -8,6 +8,7 @@ import { reasoningEffortStepsEnabled } from "@/lib/reasoningEffort";
 import { desktopManagedCodeEnabled } from "@/lib/desktopManagedCodeSwitch";
 import { codeWebSearchOffered } from "@/lib/codeWebSearch";
 import { externalApiEnabled, externalApiUserAllowed } from "@/lib/externalApiCatalogCore";
+import { routeOnlySwitchOn } from "@/lib/externalApiRouteOnlyCore";
 import { desktopCloudExecutionEnabled } from "@/lib/desktopCloudExecutionSwitch";
 import { mcpPreviewEnabled } from "@/lib/mcpConnectorPolicy";
 import { readGooglePickerConfig } from "@/lib/googleDrivePickerConfig";
@@ -121,6 +122,8 @@ async function desktopChatCapabilities(userId: string, orderSeed: number | null)
     desktopRemotePreview: desktopRemotePreviewEnabled(),
     // Code with the person's own Codex or Claude Code: a Desktop build offers the route only where this says so. The run itself calls no server route.
     desktopProviderCliExec: desktopProviderCliExecEnabled(),
+    desktopCodeRouteOnly: desktopProviderCliExecEnabled() && routeOnlySwitchOn(process.env) &&
+      externalApiEnabled(process.env) && externalApiUserAllowed(process.env, userId),
     ...(reviewPlan ? { desktopReview: { easy: reviewEasyEnabled(), modelLimit: effectivePlanModelLimit(reviewPlan), plan: reviewPlan.tier } } : {}),
     ...(images.length ? { desktopImages: { maxModels: imageGroupMaxModels(), models: images } } : {}),
   };

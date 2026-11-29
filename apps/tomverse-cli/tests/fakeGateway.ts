@@ -49,6 +49,7 @@ export type FakeGatewayOptions = {
     models?: Array<Record<string, unknown>>;
     script: (body: any, index: number) => ScriptedReply | Promise<ScriptedReply>;
     routedModel?: string;
+    codeRoute?: (request: Recorded) => unknown;
     cappedContinuation?: { creditCap: number | null; beforeUsage?: () => Promise<void> };
     beforeStatus?: (requestId: string | null) => void | Promise<void>;
     /** POST /web-search: the answer for one search request ("drop" closes the connection). Absent: the route does not exist (404). */
@@ -152,6 +153,9 @@ export class FakeGateway {
             return this.json(res, 401, { error: { message: "A valid Tomverse API key is required.", code: "invalid_api_key", type: "authentication_error" } });
         }
         if (url.pathname === "/api/code/v1/models") return this.json(res, 200, { object: "list", data: this.options.models ?? DEFAULT_MODELS });
+        if (url.pathname === "/api/code/v1/route" && req.method === "POST" && this.options.codeRoute) {
+            return this.json(res, 200, this.options.codeRoute(recorded));
+        }
         if (url.pathname === "/api/code/v1/usage") {
             const continuation = this.options.cappedContinuation;
             await continuation?.beforeUsage?.();

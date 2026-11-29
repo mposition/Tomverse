@@ -100,7 +100,7 @@ const fixture = String.raw`
   import { createInterface } from "node:readline";
   const [provider, scenario, profile] = process.argv.slice(1);
   const reply = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
-  const codexModel = { id: "demo-codex", displayName: "Demo Codex", supportedReasoningEfforts: [{ reasoningEffort: "high" }] };
+  const codexModel = { id: "gpt-6.2-astra", displayName: "GPT-6.2-Astra", supportedReasoningEfforts: [{ reasoningEffort: "high" }] };
   const received = [];
   for await (const line of createInterface({ input: process.stdin })) {
     const frame = JSON.parse(line);
@@ -126,7 +126,11 @@ const fixture = String.raw`
       received.push(frame.request.subtype);
       if (scenario === "tool") { reply({ type: "control_request", request_id: "unexpected", request: { subtype: "can_use_tool" } }); continue; }
       reply({ type: "control_response", response: { subtype: "success", request_id: frame.request_id,
-        response: { current_permission_mode: "plan", models: [{ value: "opus[1m]", displayName: "Opus (1M)", supportedEffortLevels: ["max"] }],
+        response: { current_permission_mode: "plan", models: [
+          { value: "opus[1m]", displayName: "Opus (1M)", description: "Opus 5.5 with 1M context", supportedEffortLevels: ["max"] },
+          { value: "claude-fable-5-2[1m]", displayName: "Fable" },
+          { value: "default", displayName: "Default (recommended)", description: "Opus 5.5 with 1M context" },
+        ],
           account: { token: "fixture-token-not-for-renderer" } } } });
     } else {
       assert.deepEqual(frame, {
@@ -184,9 +188,13 @@ test("CLI transport performs each official initialization and returns model meta
     start("mistral", "success").result, start("minimax", "success").result,
   ]);
   assert.deepEqual(codex, { status: "verified", protocol: "codex_app_server", catalogComplete: true,
-    models: [{ id: "demo-codex", name: "Demo Codex", efforts: ["high"] }] });
+    models: [{ id: "gpt-6.2-astra", name: "GPT 6.2 Astra", efforts: ["high"] }] });
   assert.deepEqual(claude, { status: "verified", protocol: "claude_control", catalogComplete: true,
-    models: [{ id: "opus[1m]", name: "Opus (1M)", efforts: ["max"] }] });
+    models: [
+      { id: "opus[1m]", name: "Opus 5.5 (1M)", efforts: ["max"] },
+      { id: "claude-fable-5-2[1m]", name: "Fable 5.2", efforts: [] },
+      { id: "default", name: "Default (recommended)", efforts: [] },
+    ] });
   assert.deepEqual(antigravity, { status: "verified", protocol: "acp", protocolVersion: 1, models: null });
   assert.deepEqual(grok, antigravity);
   assert.deepEqual(qwen, antigravity);

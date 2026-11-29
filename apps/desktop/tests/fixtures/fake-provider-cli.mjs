@@ -90,6 +90,15 @@ function claude() {
   lines.on("close", () => process.exit(0));
   (async () => {
     const first = JSON.parse(await next());
+    if (first.request?.subtype === "initialize") {
+      if (options.catalogue) out({ type: "control_response", response: { subtype: "success", request_id: first.request_id,
+        response: { current_permission_mode: "plan", models: [
+          { value: "claude-fixture-opus-upstream", displayName: "Claude Fixture Opus" },
+          { value: "claude-fable-5-2[1m]", displayName: "Fable" },
+        ] } } });
+      else lines.close();
+      return;
+    }
     const prompt = first.message.content[0].text;
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
     out({ type: "system", subtype: "init", session_id: first.session_id, model: "claude-test", permissionMode: "default" });
@@ -128,5 +137,18 @@ function claude() {
 
 // The copy of the Node binary saved as an ACP CLI (Mistral Vibe's `vibe-acp`) is a stand-in ACP agent.
 if (path.basename(process.execPath).toLowerCase().replace(/\.exe$/, "") === "vibe-acp") await import("./fake-acp-agent.mjs");
+else if (args[0] === "app-server") {
+  if (options.catalogue) {
+    const lines = readline.createInterface({ input: process.stdin });
+    lines.on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") out({ id, result: { codexHome: process.cwd(),
+        platformOs: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform } });
+      if (method === "model/list") out({ id, result: params.cursor
+        ? { data: [{ id: "gpt-6.2-astra", displayName: "GPT-6.2-Astra" }], nextCursor: null }
+        : { data: [{ id: "gpt-6-luna", displayName: "GPT 6 Luna" }], nextCursor: "second-page" } });
+    });
+  }
+}
 else if (options.scenario.startsWith("claude") || (options.scenario === "auto" && args.includes("--print"))) claude();
 else void codex();

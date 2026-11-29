@@ -31,8 +31,15 @@ state.mode = modes?.current;
 state.config = { ...(session.config ?? {}) };
 state.modeSets = [];
 state.configSets = [];
+const modelOptions = options.catalogue ? [
+  { value: "vibe-default", name: "Vibe Default" },
+  { value: "vibe/large", name: "Vibe Large" },
+] : [];
+if (modelOptions.length) state.config.model = modelOptions[0].value;
 const configOptions = () => [...(modes && session.modeOption !== false ? [{ id: "mode", name: "Mode", currentValue: state.mode, options: [] }] : []),
-  ...Object.entries(state.config).map(([id, value]) => ({ id, name: id, currentValue: value, options: [] }))];
+  ...Object.entries(state.config).map(([id, value]) => ({ id, name: id, currentValue: value,
+    ...(id === "model" ? { category: "model", type: "select", options: [{ group: "models", name: "Models", options: modelOptions }] } : { options: [] }),
+  }))];
 const permission = (sessionId, toolCall) => ask("session/request_permission", { sessionId, toolCall: { status: "pending", ...toolCall }, options: [
   { optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "always", name: "Always allow", kind: "allow_always" },
   { optionId: "reject", name: "Reject", kind: "reject_once" }] });
