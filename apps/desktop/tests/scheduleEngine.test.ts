@@ -57,7 +57,7 @@ function world(start = "2026-12-01T08:00:00Z", store: { text: string | null } = 
     workspace: "folder", taskMode: "ask", permission: "read_only", model: "model-a", limits: "standard", ...over,
   });
   const result = (key: string, outcome: LaneResult["outcome"], extra: Partial<Task> = {}): LaneResult => ({
-    key, outcome, spec: {} as never, startedAt: now - 1000, finishedAt: now,
+    key, outcome, startedAt: now - 1000, finishedAt: now,
     task: { id: "s-20261201-090000-abcdef", root: "/project", title: "t", status: "completed", entries: [], changes: [{ id: "c1", path: "a.txt", kind: "update", current: "" }], checks: [], transmission: [], ...extra },
   });
   return {

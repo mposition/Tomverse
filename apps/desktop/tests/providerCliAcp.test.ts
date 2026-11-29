@@ -974,11 +974,12 @@ test("A CLI that can read credential files without asking starts in a project ho
   const body = runner.slice(runner.indexOf("async function executeProviderCli"), runner.indexOf("async function approveNativePatch"));
   const gate = body.indexOf("const credentialCard = await credentialStartCard(command.provider, command.project.path, clean);");
   assert.ok(gate > 0);
-  assert.ok(gate < body.indexOf("await runProviderCli("), "asked before the CLI starts");
+  assert.ok(gate < body.indexOf("return runProviderCli("), "asked before the CLI starts");
   assert.match(body, /if \(credentialCard && !await ask\(credentialCard, control\.abort\.signal\)\) \{\s*refusedStart = true;\s*leading\.push\(desktopCodeNotice\("cliCredentialsDeclined"\)\);\s*task\.status = "failed";\s*task\.entries = \[\.\.\.leading\];\s*return;/);
   assert.match(body, /!refusedReadOnly && !refusedStart &&/);
   assert.match(body, /return ask\(request, signal\);/);
-  assert.match(body, /return action === "once" && !signal\.aborted;/);
+  assert.match(body, /return signal\.aborted \? \{ action: "deny" as const \} : decision;/);
+  assert.match(body, /const ask = .*\(await askDecision\(request, signal\)\)\.action === "once";/);
   assert.equal(body.match(/credentialStartCard\(/g)?.length, 1);
   assert.ok(!/permission[^\n]*credentialStartCard|credentialStartCard[^\n]*permission/.test(body), "not tied to the mode");
 });

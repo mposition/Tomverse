@@ -147,18 +147,18 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
   writeFileAtomic(checkpointPath(directory), JSON.stringify(data));
 }
 
-export function readNativeHistory(home: string, id: string, root: string, provider: Provider) {
+export function readNativeHistory(home: string, id: string, root: string | ((path: string) => boolean), provider: Provider) {
   return sessionId.safeParse(id).success ? readNativeCheckpoint(nativeSessionDirectory(home, id), id, root, provider) : null;
 }
 
-export function readNativeCheckpoint(directory: string, id: string, root: string, provider: Provider) {
+export function readNativeCheckpoint(directory: string, id: string, root: string | ((path: string) => boolean), provider: Provider) {
   try {
     if (!same(realpathSync(directory), directory)) return null;
     const path = checkpointPath(directory);
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.size > limit || !same(realpathSync(path), path)) return null;
     const result = checkpoint.parse(JSON.parse(readFileSync(path, "utf8")));
-    return result.id === id && result.root === root && result.provider === provider ? result : null;
+    return result.id === id && result.provider === provider && (typeof root === "string" ? result.root === root : root(result.root)) ? result : null;
   } catch { return null; }
 }
 
@@ -169,13 +169,13 @@ export function matchesNativeContinuation(native: ReturnType<typeof readNativeCh
     native.continuation.model === api.model.requested;
 }
 
-export function listNativeHistory(home: string, root: string, provider: Provider) {
+export function listNativeHistory(home: string, root: string | ((path: string) => boolean), provider: Provider) {
   try {
     const directory = join(home, "sessions");
     if (!same(realpathSync(directory), directory)) return [];
     return readdirSync(directory).flatMap((id) => {
       const saved = readNativeHistory(home, id, root, provider);
-      return saved ? [{ id, title: saved.title, status: saved.status }] : [];
+      return saved ? [{ id, root: saved.root, title: saved.title, status: saved.status }] : [];
     });
   } catch { return []; }
 }
