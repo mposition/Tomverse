@@ -7,7 +7,7 @@ import {
     chatLongContextCostCredits,
     chatLongContextSettledCredits,
 } from "../lib/chatInputLimits.ts";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { CHAT_REQUEST_LIMITS, accountChatMaxInputTokens, createChatBudget } from "../lib/chatSecurity.ts";
 import {
     CHAT_MAX_MESSAGE_BODY_BYTES,
@@ -712,7 +712,12 @@ test("a cancelled or unreported multi-call turn settles on the input it sent", a
 });
 
 test("the installed SDK reports usage as the sum of all steps", () => {
-    const types = readFileSync(new URL("../node_modules/ai/dist/index.d.ts", import.meta.url), "utf8");
+    // The declarations live in a hashed chunk file next to index.d.ts.
+    const dist = new URL("../node_modules/ai/dist/", import.meta.url);
+    const types = readdirSync(dist)
+        .filter((name) => name.endsWith(".d.ts"))
+        .map((name) => readFileSync(new URL(name, dist), "utf8"))
+        .find((text) => text.includes("interface StreamTextResult")) ?? "";
     const result = types.slice(types.indexOf("interface StreamTextResult"));
     const before = result.slice(0, result.indexOf("readonly usage: PromiseLike<LanguageModelUsage>;"));
     // The doc comment that belongs to `usage` itself: the block that ends
