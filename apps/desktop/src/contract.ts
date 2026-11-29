@@ -487,6 +487,8 @@ export type ApprovalRequest = {
   command?: { mode: string; file: string; args: string[]; cwd: string; display: string; env: string[]; timeoutMs: number; background?: boolean };
   /** A public web page the task asks to read: the address, and the site the approval is for. */
   web?: { url: string; host: string };
+  /** A provider CLI that reads without asking is about to start in a project holding credential files: the CLI and those files. */
+  credentialStart?: { cli: string; paths: string[]; more: number };
   /** A web search through Tomverse, charged to the account: the queries it would send. */
   webSearch?: { queries: string[] };
   /** A click or typing in the local browser tab: the site, the page, the element and the text the agent would type. */
