@@ -275,16 +275,6 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
 
     await newTask();
-    await chooseCli("GPT 6.2 Astra");
-    await setPermission("ask");
-    const denyPatch = { effect: "deny", tool: "apply_patch" } as const;
-    assert.deepEqual(await page.evaluate((rule) => window.desktop.permissions({ action: "add-rule", scope: "project", rule }), denyPatch), { ok: true });
-    await send("Change the project [write-approval]");
-    await expect(page.locator("summary", { hasText: "Project writes were not approved." })).toBeAttached();
-    await expect(writeCard).toHaveCount(0);
-    await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
-    assert.deepEqual(await page.evaluate((rule) => window.desktop.permissions({ action: "remove-rule", scope: "project", rule }), denyPatch), { ok: true });
-    await newTask();
     await page.evaluate(() => window.desktop.start({
       model: "provider-cli:openai", prompt: "Use the Codex default", mode: "ask",
       effort: "default", executionMode: "provider_cli", saveHistory: true,
@@ -552,8 +542,19 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder", absentModel.id]);
 
+    // Adding a project rule creates a protected .tomverse directory. Do this after checking the other CLI adapters.
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await setPermission("ask");
+    const denyPatch = { effect: "deny", tool: "apply_patch" } as const;
+    assert.deepEqual(await page.evaluate((rule) => window.desktop.permissions({ action: "add-rule", scope: "project", rule }), denyPatch), { ok: true });
+    await send("Change the project [write-approval]");
+    await expect(page.locator("summary", { hasText: "Project writes were not approved." })).toBeAttached();
+    await expect(writeCard).toHaveCount(0);
+    await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
+
     // Closing the app while a task runs ends the CLI tree too.
-    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    await newTask();
     await chooseCli("GPT 6.2 Astra");
     await send("Wait again [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
