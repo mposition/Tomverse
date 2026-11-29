@@ -826,6 +826,8 @@ function broadcast() {
   state.codeTerminal = { available: terminalProjectOpen(), enabled: codeTerminalEnabled };
   state.remote = remoteHost.snapshot();
   state.remoteEnabled = remoteHost.enabled();
+  state.taskApproval = inlineApprovalRun && inlineApprovalRun === runId && !signingOut && !closing
+    ? pending ?? undefined : undefined;
   state.delegations = remoteDelegations.list(delegationOwner());
   state.codeProjects = codeProjectHost.view();
   // A task that was deleted or left behind (another project or account, or a session-only task) takes its terminals with it.
@@ -1342,12 +1344,14 @@ function dismissApproval() {
 
 /** The open task's request that arrived while another card was on screen; it shows next. */
 let foregroundWaiting: { runId: string; request: ApprovalRequest } | null = null;
+let inlineApprovalRun: string | null = null;
 /** The id of the card of a task that runs next to the open one, while it is on screen. */
 let shownLaneCard: string | null = null;
 
 /** The open task ended or stopped: its card goes away, and a card that belongs to a task running next to it stays. */
 function clearForegroundApproval() {
   foregroundWaiting = null;
+  inlineApprovalRun = null;
   if (pending && parallel.lanes.hasApproval(pending.id)) return;
   pending = null;
   dismissApproval();
@@ -1365,7 +1369,10 @@ function pumpApprovals() {
   const waiting = foregroundWaiting;
   if (waiting) {
     foregroundWaiting = null;
-    if (runId === waiting.runId && waiting.runId !== discardedRunId && state.task?.status === "approval") { showApproval(waiting.request); return; }
+    if (runId === waiting.runId && waiting.runId !== discardedRunId && state.task?.status === "approval") {
+      showForegroundApproval(waiting.runId, waiting.request);
+      return;
+    }
   }
   const next = parallel.lanes.nextApproval();
   if (next) { shownLaneCard = next.id; showApproval(next); }
@@ -1391,6 +1398,10 @@ function answer(decision: Decision) {
   if (!pending || !runId || pending.id !== decision.id || (decision.action === "run" && !pending.canRemember)) return false;
   send({ type: "answer", runId, decision });
   pending = null;
+  if (inlineApprovalRun) {
+    inlineApprovalRun = null;
+    broadcast();
+  }
   const window = approvalWindow;
   approvalWindow = null;
   setImmediate(() => { if (window && !window.isDestroyed()) window.close(); pumpApprovals(); });
@@ -1579,6 +1590,16 @@ function requestQuit() {
   }, 12_000);
 }
 
+function showForegroundApproval(currentRun: string, request: ApprovalRequest) {
+  if (request.remote) {
+    pending = request;
+    inlineApprovalRun = currentRun;
+    broadcast();
+    return;
+  }
+  showApproval(request);
+}
+
 function showApproval(request: ApprovalRequest) {
   pending = request;
   const window = newWindow({ parent: mainWindow ?? undefined, modal: true, width: 840, height: 680, minWidth: 520, minHeight: 420, title: nativeCopy().approvalTitle });
@@ -1644,7 +1665,7 @@ function onWorkerMessage(event: WorkerEvent) {
       const card: ApprovalRequest = parallel.lanes.busy() && state.task
         ? { ...event.request, task: { title: state.task.title, folder: state.task.root, kind: "foreground" } } : event.request;
       if (pending || approvalWindow) foregroundWaiting = { runId: event.runId, request: card };
-      else showApproval(card);
+      else showForegroundApproval(event.runId, card);
     } else if (event.type === "finished") {
       pendingFollowUp?.resolve(false);
       pendingFollowUp = null;
@@ -1906,37 +1927,24 @@ async function changeDelegation(input: z.infer<typeof delegationAction>) {
   const copy = codeDelegationCopy[language];
   confirmingMutation = true;
   try {
-    if (request.kind === "amux") {
-      if (!state.capabilities?.amuxDelegation || !browserSession) return "unavailable" as const;
-      const result = await dialog.showMessageBox(owner, { type: "warning", title: copy.title,
-        message: copy.confirmAmux, detail: `${request.card}\n${copy.duration(request.minutes)}`,
-        buttons: [nativeCopy().cancel, copy.grant], cancelId: 0, defaultId: 0, noLink: true });
-      if (result.response !== 1) return "cancelled" as const;
-      if (!current()) return "unavailable" as const;
-      // Only the exact card is reachable. The server checks the signed-in owner's access again on use.
-      const card = await withChatAccount((api) => api.amuxCard(request.card));
-      if (!current() || card.sourceKey !== request.card) return "unavailable" as const;
-      remoteDelegations.set({ kind: "amux", card: request.card, expiresAt: Date.now() + request.minutes * 60_000 }, account);
-    } else {
-      if (!remoteHost.enabled()) return "unavailable" as const;
-      const target = parseRemoteTarget({ destination: request.account + "@" + request.host, folder: request.folder, port: request.port });
-      const probe = (await remoteHost.run({ action: "test", target })).result;
-      if (!current() || !probe?.ok) return "unavailable" as const;
-      const real = parseRemoteTarget({ ...target, folder: probe.folder });
-      const operations = [copy.read, ...(request.operations.write ? [copy.write] : []), ...(request.operations.command ? [copy.command] : [])];
-      const result = await dialog.showMessageBox(owner, { type: "warning", title: copy.title,
-        message: copy.confirmSsh, detail: [targetLabel(real), real.folder, ...operations, copy.duration(request.minutes),
-          ...(request.operations.command ? [copy.commandDetail] : [])].join("\n"),
-        buttons: [nativeCopy().cancel, copy.grant], cancelId: 0, defaultId: 0, noLink: true });
-      if (result.response !== 1) return "cancelled" as const;
-      if (!current() || !remoteHost.enabled()) return "unavailable" as const;
-      const open = projectRoot?.remote;
-      if (open?.destination !== real.destination || open.port !== real.port || open.folder !== real.folder) {
-        const opened = (await remoteHost.run({ action: "open", target: real })).result;
-        if (!current() || !opened?.ok || opened.folder !== real.folder) return "unavailable" as const;
-      }
-      remoteDelegations.set({ kind: "ssh", id: randomUUID(), ...real, operations: request.operations, expiresAt: Date.now() + request.minutes * 60_000 }, account);
+    if (!remoteHost.enabled()) return "unavailable" as const;
+    const target = parseRemoteTarget({ destination: request.account + "@" + request.host, folder: request.folder, port: request.port });
+    const probe = (await remoteHost.run({ action: "test", target })).result;
+    if (!current() || !probe?.ok) return "unavailable" as const;
+    const real = parseRemoteTarget({ ...target, folder: probe.folder });
+    const operations = [copy.read, ...(request.operations.write ? [copy.write] : []), ...(request.operations.command ? [copy.command] : [])];
+    const result = await dialog.showMessageBox(owner, { type: "warning", title: copy.title,
+      message: copy.confirmSsh, detail: [targetLabel(real), real.folder, ...operations, copy.duration(request.minutes),
+        ...(request.operations.command ? [copy.commandDetail] : [])].join("\n"),
+      buttons: [nativeCopy().cancel, copy.grant], cancelId: 0, defaultId: 0, noLink: true });
+    if (result.response !== 1) return "cancelled" as const;
+    if (!current() || !remoteHost.enabled()) return "unavailable" as const;
+    const open = projectRoot?.remote;
+    if (open?.destination !== real.destination || open.port !== real.port || open.folder !== real.folder) {
+      const opened = (await remoteHost.run({ action: "open", target: real })).result;
+      if (!current() || !opened?.ok || opened.folder !== real.folder) return "unavailable" as const;
     }
+    remoteDelegations.set({ kind: "ssh", id: randomUUID(), ...real, operations: request.operations, expiresAt: Date.now() + request.minutes * 60_000 }, account);
     broadcast();
     return "granted" as const;
   } catch {
@@ -3883,7 +3891,7 @@ function loadCodeTerminal() {
 function codeRunTools() {
   if (projectRoot?.remote) return {};
   const { agent, inspection, web } = browserTools();
-  return { ...(inspection ? { browserSnapshot: true } : {}), ...(agent ? { browserAgent: true } : {}), ...(web ? { browserWeb: true } : {}), ...(computer.host.toolsAvailable() ? { computerUse: true } : {}), ...(codeTerminalEnabled && !projectRoot?.remote ? { terminalRead: true } : {}),
+  return { taskSsh: true, ...(inspection ? { browserSnapshot: true } : {}), ...(agent ? { browserAgent: true } : {}), ...(web ? { browserWeb: true } : {}), ...(computer.host.toolsAvailable() ? { computerUse: true } : {}), ...(codeTerminalEnabled && !projectRoot?.remote ? { terminalRead: true } : {}),
     // The paid web search only where the server this app reached offers it; the route checks the key, plan and credits again.
     ...(state.capabilities?.codeWebSearch ? { webSearch: true } : {}) };
 }
@@ -4978,7 +4986,7 @@ function registerIpc() {
   /** The pictures of the elements the instruction names (the person picked them in the browser panel); the worker attaches them for a model that can see images. */
   const picturesOf = (text: string) => { const pictures = pictureFor(text); return pictures.length ? { pictures } : {}; };
   const startTask = async (value: unknown, parallelStart = false) => {
-    const { handoffId, executionMode, workspace, continueLiveCliId, attachAmuxCard, ...draft } = startInput.parse(value);
+    const { handoffId, executionMode, workspace, continueLiveCliId, ...draft } = startInput.parse(value);
     if (recoveryCheckPending()) throw new Error("Wait for the recovery check to finish.");
     const connection = codeConnection();
     const sourceProject = projectRoot;
@@ -4991,9 +4999,6 @@ function registerIpc() {
     }
     if (sourceProject.remote && (parallelStart || !activeRemoteDelegation(sourceProject))) {
       throw new Error("Approve an SSH delegation in the current Code conversation first.");
-    }
-    if (attachAmuxCard && (parallelStart || preference !== "tomverse_api" || draft.pluginConnectionId)) {
-      throw new Error("Use the Tomverse API route to include a delegated AMUX card.");
     }
     if (parallelStart ? preference !== "tomverse_api" || draft.pluginConnectionId || !parallel.lanes.mayQueue()
       : !parallel.lanes.hasRoomForOpenTask()) throw new Error("Too many tasks are running. Wait for one to finish or raise the limit.");
@@ -5116,26 +5121,7 @@ function registerIpc() {
     const route = codeRouteFor(runPreference, model);
     if (route.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
     if (executionMode && executionMode !== route.executionMode) throw new Error("The Code execution route changed. Check the selected route and try again.");
-    let promptWithContext = withHandoffExcerpt("code", draft.prompt, handoffId);
-    if (attachAmuxCard) {
-      const grant = remoteDelegations.list(delegationOwner()).find((item) => item.kind === "amux");
-      if (!grant || !state.capabilities?.amuxDelegation || route.executionMode !== "tomverse_api") throw new Error("Approve an AMUX card delegation first.");
-      const session = chatSession.signal;
-      const account = delegationOwner();
-      choosing = true;
-      try {
-        const card = await withChatAccount((api) => api.amuxCard(grant.card));
-        if (session.aborted || account !== delegationOwner() || !remoteDelegations.list(account).includes(grant) ||
-            projectRoot !== sourceProject || codeConnection() !== connection || !worker || state.busy || closing ||
-            signingOut || suspended || pendingMutation || confirmingMutation || installingUpdate() || linkAttempt ||
-            state.codeExecutionPreference !== preference || !state.capabilities?.amuxDelegation || card.sourceKey !== grant.card) {
-          throw new Error("The AMUX delegation or Code connection changed.");
-        }
-        promptWithContext += "\n\n" + AMUX_DELEGATION_CONTEXT + "\n" + JSON.stringify(card);
-        if (promptWithContext.length > MAX_CODE_PROMPT_CHARACTERS) throw new Error("The request with the AMUX card is too long.");
-      } finally { choosing = false; }
-    }
-    const input = { ...draft, prompt: promptWithContext };
+    const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
     if (sourceProject.remote && (!remoteHost.enabled() || route.executionMode !== "tomverse_api" || draft.pluginConnectionId)) {
       throw new Error(remoteHost.enabled() ? "Remote projects run through the Tomverse API route." : desktopNativeCopy.en.remoteDisabled);
     }
@@ -5330,6 +5316,12 @@ function registerIpc() {
     return result;
   });
   main("desktop:code-delegation", (value) => changeDelegation(delegationAction.parse(value)));
+  main("desktop:decide-task-approval", (value) => {
+    const decision = decisions.parse(value);
+    if (!inlineApprovalRun || inlineApprovalRun !== runId || pending?.id !== decision.id ||
+        closing || signingOut || suspended) return false;
+    return answer(decision);
+  });
   main("desktop:stop-background", (value) => {
     const { id, handle } = backgroundInput.parse(value);
     const task = state.task;

@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { expect, type ElectronApplication } from "@playwright/test";
 import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { remotePath } from "../../tomverse-cli/tests/remote-fixture.js";
 import { openCodeProject } from "./code-project-fixture";
 import { launchNativeFixture } from "./launch-native-fixture";
 import type { Page } from "@playwright/test";
@@ -43,6 +44,8 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
   const record = join(folder, "record.json");
   const pidFile = join(folder, "pids.json");
   const descriptor = join(folder, "fixture.json");
+  const sshLog = join(folder, "ssh-log.jsonl");
+  const fakeSsh = fileURLToPath(new URL("../../tomverse-cli/tests/fake-ssh.mjs", import.meta.url));
   const exe = process.platform === "win32" ? ".exe" : "";
   const codex = join(bin, `codex${exe}`);
   const claude = join(bin, `claude${exe}`);
@@ -76,8 +79,10 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
       await copyFile(process.execPath, file);
       await chmod(file, 0o755);
     }
+    await writeFile(sshLog, "");
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY,
-      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true })] } }));
+      sshFixture: { file: process.execPath, args: [fakeSsh, `--fake-log=${sshLog}`] },
+      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root) })] } }));
     app = await launchNativeFixture(descriptor, 30_000);
     await app.evaluate(({ shell, dialog, clipboard }, origin) => {
       const realFetch = globalThis.fetch;
@@ -240,6 +245,29 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     // The write modes run in a permission profile (the project writable, its credential files read-only), not --sandbox.
     assert.ok(!(await seen()).args.includes("--sandbox") && (await seen()).args.includes('default_permissions="tomverse"'));
     assert.ok(!(await seen()).args.includes("--approve-for-me"), "Codex's own reviewer is never used");
+
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await setPermission("ask");
+    await page.evaluate(() => window.desktop.remoteProject({ action: "set-enabled", enabled: true }));
+    await send("Check builder@devbox [ssh-task]");
+    const sshApproval = page.getByTestId("inline-approval");
+    await expect(sshApproval.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
+    await expect(sshApproval).toContainText("SSH fixture ready");
+    assert.equal((await readFile(sshLog, "utf8")).trim(), "", "the CLI cannot start SSH before approval");
+    await sshApproval.getByRole("button", { name: "Allow once", exact: true }).click();
+    await expect(page.getByText("Verified over SSH in the same Code task.", { exact: true })).toBeVisible();
+    await expect(page.getByText(/```tomverse-ssh/)).toHaveCount(0);
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await send("Check the SSH server badauth [ssh-manual]");
+    await expect(sshApproval.getByTestId("approval-remote-target")).toHaveText("badauth");
+    await sshApproval.getByRole("button", { name: "Allow once", exact: true }).click();
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    const manual = (await state()).task?.entries.findLast((entry) => entry.role === "assistant")?.text;
+    assert.match(manual ?? "", /ssh -- badauth/);
+    assert.match(manual ?? "", /Send only the printed readiness line\./);
+    await expect(page.locator(".entry--assistant").last()).toContainText("ssh -- badauth");
 
     // A saved task reopens from history with its messages, and reads as a provider CLI task.
     await newTask();
