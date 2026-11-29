@@ -15,8 +15,8 @@ const pinTask = {
   fr: "Épingler la tâche", de: "Aufgabe anheften", es: "Fijar tarea", pt: "Fixar tarefa",
 } satisfies Record<Language, string>;
 
-export function CodeHistoryRow({ row, language, current, busy, canShare, onOpen, onDelete }: {
-  row: TaskSummary; language: Language; current: boolean; busy: boolean; canShare: boolean; onOpen(): void;
+export function CodeHistoryRow({ row, language, current, busy, canOpen, canShare, onOpen, onDelete }: {
+  row: TaskSummary; language: Language; current: boolean; busy: boolean; canOpen: boolean; canShare: boolean; onOpen(): void;
   onDelete(): Promise<void>;
 }) {
   const menu = useRef<HTMLDivElement>(null);
@@ -56,7 +56,7 @@ export function CodeHistoryRow({ row, language, current, busy, canShare, onOpen,
   }
 
   return <li className="code-history-row" onContextMenu={openHistoryActionMenu}>
-    <button type="button" className="code-history-title" disabled={busy} aria-current={current ? "page" : undefined}
+    <button type="button" className="code-history-title" disabled={!canOpen} aria-current={current ? "page" : undefined}
       title={row.title} onClick={onOpen}><span>{row.title}</span>{row.pinnedAt && <Pin size={12} aria-hidden="true" />}</button>
     <HistoryActionMenu row panel={menu} label={`${copy.conversationActions} · ${row.title}`} onClose={() => {
       setDraft(null);

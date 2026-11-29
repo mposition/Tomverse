@@ -154,7 +154,7 @@ export class FakeGateway {
         }
         if (url.pathname === "/api/code/v1/models") return this.json(res, 200, { object: "list", data: this.options.models ?? DEFAULT_MODELS });
         if (url.pathname === "/api/code/v1/route" && req.method === "POST" && this.options.codeRoute) {
-            return this.json(res, 200, this.options.codeRoute(recorded));
+            return this.json(res, 200, await this.options.codeRoute(recorded));
         }
         if (url.pathname === "/api/code/v1/usage") {
             const continuation = this.options.cappedContinuation;

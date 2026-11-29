@@ -149,7 +149,7 @@ const JSON_LIMIT = SHOWN_LIMITS.other;
 /**
  * The approval card for something Claude Code asks to do, or null when it must not be asked: a request the card cannot show
  * in full (a longer command or file text would be approved unseen), or one naming a file that can hold credentials. The
- * answer is the person's alone, and "run" (remember) is not offered because the CLI's own rule files are never written from here.
+ * answer is the person's alone. The runtime binds eligible in-project reads before offering approval for the rest of the run.
  * Every field of the request is on the card: the ones that have no place of their own go into the explanation.
  */
 export function approvalRequestFor(approval: CliApproval, root: string, clean: (text: string) => string): ApprovalRequest | null {
@@ -173,7 +173,7 @@ export function approvalRequestFor(approval: CliApproval, root: string, clean: (
     if (typeof command !== "string" || commandNamesSecretPath(String(input.command), { everyWord: true }) || !extras ||
         (input.timeout !== undefined && typeof input.timeout !== "number") ||
         (input.run_in_background !== undefined && typeof input.run_in_background !== "boolean")) return null;
-    return { ...base, ...extras, command: { mode: "shell", file: base.tool, args: [], cwd: clean(root), display: command, env: [],
+    return { ...base, ...extras, inlineCodeApproval: true, atPcOnly: true, command: { mode: "shell", file: base.tool, args: [], cwd: clean(root), display: command, env: [],
       timeoutMs: typeof input.timeout === "number" && input.timeout > 0 ? Math.min(input.timeout, 3_600_000) : 120_000,
       ...(input.run_in_background === true ? { background: true } : {}) } };
   }

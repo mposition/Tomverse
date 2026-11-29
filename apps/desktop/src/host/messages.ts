@@ -50,7 +50,7 @@ export type WorkerCommand =
    * A task run by the person's own provider CLI: `file` is the saved, verified executable the main process resolved. No Tomverse
    * connection or token is part of this command, and the run calls no Tomverse API.
    */
-  | { type: "start-provider-cli"; runId: string; project: ProjectRoot; provider: LiveCliProvider; file: string; prompt: string;
+  | { type: "start-provider-cli"; runId: string; project: ProjectRoot; sourceProject?: ProjectRoot; provider: LiveCliProvider; file: string; prompt: string;
     permission: PermissionModeId; independentReview?: IndependentReviewRoute; protectedRoot: string; references?: WorkspaceReference[]; history?: { id: string; directory: string };
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;

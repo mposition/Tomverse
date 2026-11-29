@@ -389,6 +389,7 @@ function Desktop() {
   const [handoffNotice, setHandoffNotice] = useState<HandoffNotice | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [dispatchingCode, setDispatchingCode] = useState(false);
+  const [startingCodeTitle, setStartingCodeTitle] = useState("");
   const [historyDraft, setHistoryDraft] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const scroll = useRef<HTMLDivElement>(null);
@@ -546,6 +547,7 @@ function Desktop() {
   }
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
+  const canSwitchCodeTask = !requesting && (!snapshot?.busy || !!snapshot.activeCodeRun);
   const attachmentScope = (snapshot?.draftNamespace ?? "") + ":" + (task?.id ?? "new");
   const cliFixture = snapshot?.antigravityFixtureModel ? antigravityFixtureExecution : snapshot?.grokFixtureModel ? grokFixtureExecution : snapshot?.miniMaxFixtureModel ? miniMaxFixtureExecution : snapshot?.vibeFixtureModel ? vibeFixtureExecution : snapshot?.kimiFixtureModel ? kimiFixtureExecution : snapshot?.qwenFixtureModel ? qwenFixtureExecution :
     snapshot?.claudeFixtureModel ? claudeFixtureExecution : codexFixtureExecution;
@@ -680,7 +682,7 @@ function Desktop() {
     pausedByQuota ? task.canResumeAfterQuota : waitingForAnswer && task.canAnswerClarification) &&
     !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
   const continueLiveCliId = !busy && !codeHandoff && liveCli && task?.liveCli && task.id &&
-    task.execution?.executionMode === "provider_cli" && canContinueLiveCliStatus(task.status) &&
+    task.execution?.executionMode === "provider_cli" && !task.worktree?.unavailable && canContinueLiveCliStatus(task.status) &&
     (hybridAdaptive || (selectedCli && task.execution.cli === liveCliNames[selectedCli])) ? task.id : undefined;
   const queueTarget = task?.id && snapshot?.busy && (task.status === "running" || task.status === "approval") &&
     task.execution?.executionMode === "tomverse_api" && !codeHandoff && !codeReferences.length ? task.id : undefined;
@@ -713,7 +715,15 @@ function Desktop() {
   const codeKey = snapshot?.codeKey;
   const codeCatalog = snapshot?.codeCatalog;
   const historyFilter = search.trim().toLowerCase();
+  const activeCodeRows = surface === "code" ? [
+    ...(snapshot?.activeCodeRuns ?? []),
+    ...(snapshot?.parallel?.rows.filter((row) => row.kind === "foreground" && row.state !== "done") ?? []),
+  ].toReversed() : [];
+  const activeTaskIds = new Set(activeCodeRows.map(({ taskId }) => taskId));
+  const visibleActiveCodeRuns = activeCodeRows.filter(({ title }) => title.toLowerCase().includes(historyFilter));
+  const showStartingCode = !snapshot?.busy && !!startingCodeTitle && startingCodeTitle.toLowerCase().includes(historyFilter);
   const visibleCodeHistory = surface === "code" ? snapshot?.history
+    .filter(({ id }) => !activeTaskIds.has(id))
     .map((entry) => ({ ...entry, title: entry.unreadable ? native.unreadableTask : entry.title || copy.codeTask }))
     .filter(({ title }) => title.toLowerCase().includes(historyFilter))
     .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.id.localeCompare(a.id)) ?? [] : [];
@@ -939,6 +949,7 @@ ${text}` : text;
     const namespace = previousNamespace.current;
     setRequesting(true);
     setDispatchingCode(true);
+    if (!continueLiveCliId) setStartingCodeTitle(prompt.trim().replace(/\s+/g, " ").slice(0, 80) || copy.newTask);
     nearBottom.current = true;
     await act(async () => {
       const issue = await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
@@ -962,6 +973,7 @@ ${text}` : text;
     });
     setRequesting(false);
     setDispatchingCode(false);
+    setStartingCodeTitle("");
   }
 
   function resizeHistory(event: PointerEvent<HTMLDivElement>) {
@@ -1059,7 +1071,7 @@ ${text}` : text;
         </nav>
       </div>}
       {surface === "code" && <>
-        <button className="soft new-task" type="button" disabled={busy} onClick={() => {
+        <button className="soft new-task" type="button" disabled={!canSwitchCodeTask} onClick={() => {
           setHistoryDraft(false);
           setModelId("");
           setRequesting(true);
@@ -1077,12 +1089,31 @@ ${text}` : text;
         <div className="projects">
           {snapshot?.project && <details open>
             <summary><Folder size={16} /> <span>{projectLabel}</span></summary>
-            {visibleCodeHistory.length === 0 && <p className="notice" role="status">
+            {visibleCodeHistory.length === 0 && visibleActiveCodeRuns.length === 0 && !showStartingCode && <p className="notice" role="status">
               {historyFilter ? copy.noHistoryMatches : copy.emptyCodeHistory}
             </p>}
             <ul>
+              {showStartingCode && <li className="code-history-row">
+                <button type="button" className="code-history-title" disabled aria-current="page" title={startingCodeTitle}>
+                  <span>{startingCodeTitle}</span>
+                  <LoaderCircle size={13} className="code-running-spinner" aria-label={copy.starting} />
+                </button>
+              </li>}
+              {visibleActiveCodeRuns.map((run) => <li key={run.key} className="code-history-row">
+                <button type="button" className="code-history-title" disabled={!canSwitchCodeTask || run.kind === "foreground"}
+                  aria-current={run.kind === "foreground" || snapshot.activeCodeRun === run.key ? "page" : undefined}
+                  title={run.title} onClick={() => {
+                    setHistoryDraft(false);
+                    nearBottom.current = true;
+                    void act(() => window.desktop.openCodeRun(run.key));
+                  }}>
+                  <span>{run.title}</span>
+                  {run.state === "approval" || run.status === "stopping" ? <small>{run.state === "approval" ? copy.approval : copy.stopping}</small>
+                    : <LoaderCircle size={13} className="code-running-spinner" aria-label={run.status === "starting" ? copy.starting : copy.running} />}
+                </button>
+              </li>)}
               {visibleCodeHistory.map((entry) => <CodeHistoryRow key={JSON.stringify([accountDraft, snapshot.root, entry.id])} row={entry} language={language}
-                current={task?.id === entry.id} busy={Boolean(busy)} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
+                current={task?.id === entry.id} busy={Boolean(busy)} canOpen={canSwitchCodeTask} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
                 onOpen={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}
                 onDelete={() => deleteLocalTask(entry.id, null)} />)}
             </ul>
@@ -1190,7 +1221,7 @@ ${text}` : text;
               </div>
               {snapshot?.remoteEnabled && <RemoteProjectPicker language={language} disabled={Boolean(busy)} />}
             </section>}
-            {snapshot?.taskApproval && <ApprovalCard key={snapshot.taskApproval.id} request={snapshot.taskApproval}
+            {snapshot?.taskApproval && !snapshot.taskApproval.inlineCodeApproval && <ApprovalCard key={snapshot.taskApproval.id} request={snapshot.taskApproval}
               language={language} onReview={(id) => window.desktop.reviewTaskApproval(id)} />}
           </div>
         </div>
@@ -1198,6 +1229,8 @@ ${text}` : text;
           enabled={snapshot?.codeTerminal?.enabled === true} onClose={() => setTerminalPanel(false)}
           onAddToPrompt={(text) => changeDraft(prompt.trimEnd() ? prompt.trimEnd() + "\n\n" + text : text)} />}
         <div className="composer-slot">
+          {snapshot?.taskApproval?.inlineCodeApproval && !webView && !settingsView && !githubDialogOpen &&
+            <CodeApprovalSlot key={snapshot.taskApproval.id} request={snapshot.taskApproval} language={language} />}
           {alertText && <p className="notice" role="alert">{alertText}</p>}
           {task && surface === "code" && <BackgroundPanel task={task} language={language} live={!!snapshot?.busy && task.execution?.executionMode === "tomverse_api"} />}
           {task && surface === "code" && <OrchestrationPanel task={task} language={language} live={!!snapshot?.busy && task.execution?.executionMode === "tomverse_api"} />}
@@ -1475,6 +1508,31 @@ ${text}` : text;
   </div>;
 }
 
+function CodeApprovalSlot({ request, language }: { request: ApprovalRequest; language: Language }) {
+  const slot = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = slot.current;
+    if (!element) return;
+    const update = () => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      const bounds = x >= 0 && y >= 0 && width && height ? { x, y, width, height } : null;
+      void window.desktop.layoutCodeApproval(request.id, bounds).catch(() => {});
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    if (element.parentElement) observer.observe(element.parentElement);
+    window.addEventListener("resize", update);
+    update();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", update);
+      void window.desktop.layoutCodeApproval(request.id, null).catch(() => {});
+    };
+  }, [request.id]);
+  return <div className="code-approval-slot" ref={slot} data-testid="code-approval-slot"
+    aria-label={desktopControlsCopy[language].reviewAction} />;
+}
+
 function Approval() {
   const [request, setRequest] = useState<ApprovalRequest | null>(null);
   const language = request?.language ?? readLanguage();
@@ -1485,7 +1543,7 @@ function Approval() {
   }, []);
   useLayoutEffect(() => { document.documentElement.lang = language; }, [language]);
   if (!request) return <main className="approval"><h1>{copy.reviewAction}</h1><p>{copy.waitingForApproval}</p></main>;
-  return <main className="approval"><ApprovalCard request={request} language={language}
+  return <main className={request.decisionDelayMs !== undefined ? "approval code-approval-view" : "approval"}><ApprovalCard request={request} language={language}
     onDecision={(decision) => window.approvalHost.decide(decision)} /></main>;
 }
 
@@ -1496,31 +1554,39 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
   onDecision?: (decision: Decision) => Promise<boolean>;
 }) {
   const [answering, setAnswering] = useState(false);
+  const [settling, setSettling] = useState(!!request.decisionDelayMs);
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    if (!request.decisionDelayMs) return;
+    const timer = window.setTimeout(() => setSettling(false), request.decisionDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [request.decisionDelayMs]);
   const copy = desktopControlsCopy[language];
   const native = desktopNativeCopy[language];
   const engineCopy = desktopCodeEngineCopy[language];
   const extensionsCopy = desktopLocalExtensionsCopy[language];
   const inlineCard = useRef<HTMLElement>(null);
   const inline = Boolean(onReview);
+  const compactCommand = request.decisionDelayMs !== undefined && !!request.command;
   useEffect(() => { if (inline) inlineCard.current?.scrollIntoView({ block: "nearest" }); }, [inline]);
   async function decide(action: "once" | "run" | "deny") {
     setAnswering(true);
     try {
-      if (!await onDecision?.({ id: request.id, action })) setAnswering(false);
+      if (!await onDecision?.({ id: request.id, action, ...(action === "deny" && request.codeReply && note.trim() ? { note: note.trim() } : {}) })) setAnswering(false);
     } catch { setAnswering(false); }
   }
   return <section ref={inlineCard} className={inline ? "approval-card inline-approval" : "approval-card"}
     aria-label={copy.reviewAction} data-testid={inline ? "inline-approval" : undefined}>
     <header><ShieldCheck size={24} /><h1>{request.projectWrite ? native.cliProjectWriteTitle : copy.reviewAction}</h1></header>
     <div className="approval-content">
-      {request.task && <p className="approval-origin" data-testid="approval-origin">
+      {!compactCommand && request.task && <p className="approval-origin" data-testid="approval-origin">
         {desktopParallelCopy[language].approvalFrom.replace("{kind}", kindLabel(desktopParallelCopy[language], request.task.kind)).replace("{title}", request.task.title)}
         <br />{desktopParallelCopy[language].approvalFolder}: <code>{request.task.folder}</code>
       </p>}
-      <p><strong>{request.tool}</strong></p><p><code>{request.root}</code></p>
+      {!compactCommand && <><p><strong>{request.tool}</strong></p><p><code>{request.root}</code></p></>}
       {request.remote && <RemoteApprovalNote language={language} remote={request.remote} />}
       {request.projectWrite && <p role="note">{native.cliProjectWriteDetail}</p>}
-      {request.explanation && <p>{request.explanation}</p>}
+      {!compactCommand && request.explanation && <p>{request.explanation}</p>}
       {request.origin && <ApprovalOrigin origin={request.origin} language={language} />}
       {request.web && <section aria-label={request.tool === "browser_navigate" ? engineCopy.approvalBrowserOpenHeading : engineCopy.approvalWebHeading}>
         <h2>{request.tool === "browser_navigate" ? engineCopy.approvalBrowserOpenHeading : engineCopy.approvalWebHeading}</h2>
@@ -1559,13 +1625,17 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
       {request.command && <section aria-label={copy.commandDetails}>
         <h2>{copy.exactCommand}</h2>
         <pre>{request.command.display}</pre>
-        <dl>
+        <details open={request.inlineCodeApproval ? undefined : true} className="approval-command-context">
+          <summary>{copy.commandDetails}</summary>
+          <dl>
           <dt>{copy.executable}</dt><dd><code>{request.command.file}</code></dd>
           <dt>{copy.arguments}</dt><dd><pre>{JSON.stringify(request.command.args, null, 2)}</pre></dd>
           <dt>{copy.workingDirectory}</dt><dd><code>{request.command.cwd}</code></dd>
           <dt>{copy.environment}</dt><dd><code>{request.command.env.join(", ") || copy.none}</code></dd>
           <dt>{copy.timeout}</dt><dd>{request.command.background ? engineCopy.approvalNoTimeout : `${request.command.timeoutMs} ms`}</dd>
-        </dl>
+          </dl>
+          {compactCommand && request.explanation && <p>{request.explanation}</p>}
+        </details>
         {request.command.background && <p role="note"><strong>{engineCopy.approvalBackground}</strong></p>}
       </section>}
       {request.files?.map((file) => <section key={file.path} className="diff" aria-label={file.path}>
@@ -1577,11 +1647,17 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
         </div>
       </section>)}
     </div>
+    {request.codeReply && <label className="code-approval-note">
+      {copy.approvalNote}
+      <textarea rows={1} maxLength={2000} value={note} disabled={answering} onChange={(event) => setNote(event.target.value)} />
+    </label>}
     <footer>
       {onReview ? <button className="primary" onClick={() => void onReview(request.id).catch(() => undefined)}>{copy.reviewAction}</button> : <>
-        <button className="soft" autoFocus disabled={answering} onClick={() => void decide("deny")}>{copy.deny}</button>
-        {request.canRemember && <button className="soft" disabled={answering} onClick={() => void decide("run")}>{copy.allowRun}</button>}
-        <button className="primary" disabled={answering} onClick={() => void decide("once")}>{copy.allowOnce}</button>
+        <button className="soft" autoFocus={!request.inlineCodeApproval} disabled={answering || settling} onClick={() => void decide("deny")}>
+          {request.inlineCodeApproval ? (request.codeReply && note.trim() ? copy.skipWithNote : copy.skipAction) : copy.deny}
+        </button>
+        {request.canRemember && <button className="soft" disabled={answering || settling} onClick={() => void decide("run")}>{request.inlineCodeApproval ? copy.allowSameFileForRun : copy.allowRun}</button>}
+        <button className="primary" disabled={answering || settling} onClick={() => void decide("once")}>{copy.allowOnce}</button>
       </>}
     </footer>
   </section>;

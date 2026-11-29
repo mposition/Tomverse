@@ -47,7 +47,7 @@ import { codeExecutionMode, type CliAccount, type CliLoginOpen, type CliPathChec
   type tomverseApiExecution } from "./code-execution";
 import type { CodeCliContinuation, CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
 import type { PermissionCommand, PermissionResult, PermissionsView } from "./permission-contract";
-import type { LaneKind, ParallelCommand, ParallelView, ScheduleCommand, ScheduleResult, ScheduleView } from "./parallel-contract";
+import type { LaneKind, ParallelCommand, LaneRow, ParallelView, ScheduleCommand, ScheduleResult, ScheduleView } from "./parallel-contract";
 import type { RemoteControlCommand, RemoteControlView } from "./remote-control-contract";
 
 type DesktopDetail = keyof typeof desktopNativeCopy.en;
@@ -91,7 +91,8 @@ export type CodeGitWorkspace = { kind: "unavailable" } | {
 export const codeEffort = z.string().regex(/^(?:default|[a-z][a-z0-9_-]{0,23})$/);
 export const codeLimitProfile = z.enum(["standard", "extended", "unlimited"]);
 export type CodeLimitProfile = z.infer<typeof codeLimitProfile>;
-export type CodeStartIssue = "cliStartUnavailable" | "cliStartModelUnavailable" | "cliStartHistoryUnavailable";
+export type CodeStartIssue = "cliStartUnavailable" | "cliStartModelUnavailable" | "cliStartHistoryUnavailable"
+  | "cliStartParallelLimit" | "cliStartParallelProject" | "cliStartParallelWorktree";
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
 export const codeHistoryTitle = z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH);
 export const codeHistoryAction = z.discriminatedUnion("action", [
@@ -184,7 +185,8 @@ export type CodeMemoryView = { enabled: boolean; project: boolean; entries: Arra
 export const decisions = z.object({
   id: z.uuid(),
   action: z.enum(["once", "run", "deny"]),
-}).strict();
+  note: z.string().trim().min(1).max(2000).optional(),
+}).strict().refine(({ action, note }) => !note || action === "deny");
 export type StartInput = z.infer<typeof startInput>;
 export type WorkspaceHandoffInput = z.infer<typeof workspaceHandoffInput>;
 export type WorkspaceHandoff = { id: string; target: WorkspaceHandoffInput["target"]; excerpt: string; project: string };
@@ -414,6 +416,8 @@ export type Snapshot = {
   /** `planRequired`: the server refused the account's plan for Code (Pro and above), with a key or the session alike. */
   codeCatalog: "unavailable" | "loading" | "ready" | "failed" | "planRequired";
   task: Task | null;
+  activeCodeRun?: string;
+  activeCodeRuns?: LaneRow[];
   history: TaskSummary[];
   delegations?: CodeDelegation[];
   codeTaskTitles?: boolean;
@@ -508,6 +512,12 @@ export type ApprovalRequest = {
   remote?: { target: string; folder: string };
   /** Run the current request once more, with writes in this local project sandbox. */
   projectWrite?: true;
+  /** A CLI tool decision in the isolated approval view above the composer. */
+  inlineCodeApproval?: true;
+  /** The host temporarily holds decisions in a newly placed trusted approval view. */
+  decisionDelayMs?: number;
+  /** The CLI accepts a short user note on a denied tool request. */
+  codeReply?: true;
   tool: string;
   explanation?: string;
   canRemember: boolean;
@@ -541,6 +551,7 @@ export type ApprovalRequest = {
 export type DesktopApi = {
   decideIndependentReview(taskId: string, decision: IndependentReviewDecision): Promise<boolean>;
   reviewTaskApproval(id: string): Promise<boolean>;
+  layoutCodeApproval(id: string, bounds: { x: number; y: number; width: number; height: number } | null): Promise<void>;
   armChatLocation: () => Promise<boolean>;
   /** After a failed position read: whether Windows has location off for this app. Nothing is passed in. */
   osLocationStatus: () => Promise<"off" | "on" | "unknown">;
@@ -602,6 +613,7 @@ export type DesktopApi = {
   /** An image pasted into the Code composer, saved in the project's attachment folder and attached as a project file. */
   pasteCodeImage(input: z.input<typeof codePastedImage>): Promise<{ references: CodeReference[]; rejected: number }>;
   newTask(): Promise<void>;
+  openCodeRun(key: string): Promise<void>;
   confirmHandoff(input: WorkspaceHandoffInput): Promise<WorkspaceHandoff | null>;
   removeHandoff(id: string): Promise<void>;
   start(input: StartInput): Promise<CodeStartIssue | void>;

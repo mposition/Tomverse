@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BrowserWindow, ipcMain, Notification } from "electron";
-import type { IndependentReviewCandidate } from "../independent-review-contract";
 import type { Language } from "../../../../lib/language";
 import { desktopParallelCopy } from "../../../../locales/desktopParallel";
 import type { ApprovalRequest, Decision, RunStatus, Task } from "../contract";
@@ -14,7 +13,7 @@ import {
 import type { SandboxFacts } from "../schedule-policy";
 import type { WorkerCommand } from "./messages";
 import { ScheduleEngine, type LaunchOutcome } from "./schedule-engine";
-import { TaskLanes, type LaneProcess, type LaneSpec } from "./task-lanes";
+import { TaskLanes, type LaneProcess, type LaneResult, type LaneSpec, type LaneWorkspace } from "./task-lanes";
 
 /**
  * The Electron side of parallel tasks and scheduled runs: one runtime process per lane, the clock, the notifications, the windows a
@@ -28,14 +27,14 @@ export type ParallelEnv = {
   /** A test or QA build: schedules are checked every few hundred milliseconds instead of every few seconds. */
   fastClock: boolean;
   fork(): Electron.UtilityProcess;
-  permissionMessage(start: LaneSpec["start"]): Extract<WorkerCommand, { type: "permissions" }>;
+  permissionMessage(start: LaneWorkspace): Extract<WorkerCommand, { type: "permissions" }>;
   language(): Language;
   broadcast(): void;
   /** The task the open window runs, when it runs one: it counts toward the limit and holds its folder. */
   foreground(): { key: string; busy: boolean; folder: string; title: string; status: RunStatus; taskId: string | null; changes: number; detail?: string; startedAt?: number } | null;
   stopForeground(): void;
   /** A task that ran next to the open one ended: its saved history is new to the list. */
-  taskSaved(task: Task | null, input?: IndependentReviewCandidate, start?: LaneSpec["start"]): void;
+  taskSaved(task: Task | null, key: string, review?: LaneResult["independentReview"]): void;
   /** Shows the next waiting card in the approval window when nothing else is shown. */
   pumpApprovals(): void;
   newWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow;
@@ -101,7 +100,7 @@ export function createParallelHost(env: ParallelEnv) {
     external: () => { const open = env.foreground(); return open?.busy ? [{ folder: open.folder }] : []; },
     permissionMessage: env.permissionMessage,
     changed: () => changed(),
-    settled: (result) => { env.taskSaved(result.task, result.independentReview, result.spec.start); engine.settled(result); },
+    settled: (result) => { env.taskSaved(result.task, result.key, result.independentReview); engine.settled(result); },
     gitAction: env.gitAction,
   });
 
@@ -246,7 +245,7 @@ export function createParallelHost(env: ParallelEnv) {
 
   return {
     lanes, engine, start, shutdown, parallelView, scheduleView, command, schedules, permissionChanged, detach,
-    submit: (spec: LaneSpec) => lanes.submit(spec),
+    submit: (spec: LaneSpec, prepare?: () => void) => lanes.submit(spec, prepare),
   };
 }
 
