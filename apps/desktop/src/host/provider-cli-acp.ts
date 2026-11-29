@@ -368,11 +368,18 @@ function allFields(source: Json | undefined, names: readonly string[]): unknown[
   return Object.keys(source).filter((key) => names.includes(key.toLowerCase())).map((key) => source[key]);
 }
 
-/** The command text of a request's arguments: a string, or a list of words. */
+/**
+ * A word a list-form command can be shown with as one line, unchanged in meaning: no space, quote, escape or shell character, and
+ * not empty. `["rm", "-rf", "a b"]` joined would show `rm -rf a b`, two targets where the CLI has one, so such a list is no command
+ * the card can show and the request is refused (the card is the boundary: what it shows must be what runs).
+ */
+const plainWord = /^[^\s"'`\\$;&|<>()*?[\]{}~#!]+$/;
+
+/** The command text of a request's arguments: a string, or a list of words each shown as it is. */
 function commandOf(source: Json | undefined): string | undefined {
   // Two command fields that disagree are no command the card can show: the request is refused as one without a command.
   const commands = unique(allFields(source, commandNames).map((value) => typeof value === "string" ? (value.trim() ? value : "")
-    : Array.isArray(value) && value.length > 0 && value.every((word) => typeof word === "string") ? value.join(" ") : ""));
+    : Array.isArray(value) && value.length > 0 && value.every((word) => typeof word === "string" && plainWord.test(word)) ? value.join(" ") : ""));
   return commands.length === 1 && commands[0] ? commands[0] : undefined;
 }
 
