@@ -19,11 +19,27 @@ const readAll = () => new Promise((resolve) => {
   process.stdin.on("end", () => resolve(text));
 });
 const hold = () => setInterval(() => undefined, 1000);
+const taskPrompt = (prompt) => prompt.split("\n\n--- Tomverse Code external access guidance ---", 1)[0];
 
 async function codex() {
-  const prompt = await readAll();
+  const wirePrompt = await readAll();
+  const prompt = taskPrompt(wirePrompt);
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
-  record({ prompt });
+  record({ prompt, wirePrompt });
+  if (options.taskSshFolder && (prompt.includes("[ssh-task]") || prompt.includes("[ssh-manual]"))) {
+    const marker = "```";
+    const request = { destination: prompt.includes("[ssh-manual]") ? "badauth" : "builder@devbox",
+      folder: options.taskSshFolder, argv: ["printf", "%s", "SSH fixture ready"],
+      reason: "Check the server for this task.", expectedOutput: "Send only the printed readiness line." };
+    const text = prompt.includes("user-approved SSH result") && prompt.includes('"stdout":"SSH fixture ready"')
+      ? "Verified over SSH in the same Code task."
+      : `${marker}tomverse-ssh\n${JSON.stringify(request)}\n${marker}`;
+    out({ type: "thread.started", thread_id: "thread-ssh" });
+    out({ type: "turn.started" });
+    out({ type: "item.completed", item: { id: "final", type: "agent_message", text } });
+    out({ type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } });
+    return;
+  }
   if (scenario === "codex-hang") {
     out({ type: "thread.started", thread_id: "thread-hang" });
     const child = spawn(process.execPath, ["-e", "setInterval(() => undefined, 1000)"], { stdio: "ignore" });
@@ -99,7 +115,7 @@ function claude() {
       else lines.close();
       return;
     }
-    const prompt = first.message.content[0].text;
+    const prompt = taskPrompt(first.message.content[0].text);
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
     out({ type: "system", subtype: "init", session_id: first.session_id, model: "claude-test", permissionMode: "default" });
     if (scenario === "claude-gone") {
