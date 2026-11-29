@@ -387,6 +387,8 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
       return request(DESKTOP_REVIEW_PREFLIGHT, reviewAdmission, "POST", {
         comparisonId: Date.now().toString(), conversationId: current.id, modelIds,
         prompt: input.prompt, attachments: attachments.map(({ mediaType, size }) => ({ mediaType, size })), webSearchMode: current.webSearchMode,
+        // The plugin's tools are priced into every model's share, so the credits either carry the whole comparison or none of it.
+        ...(input.mcpConnectionId ? { mcpConnectionId: input.mcpConnectionId } : {}),
       }, { turn });
     },
     async saveQuestion(id: string, input: Pick<ChatTurnInput, "requestId" | "prompt" | "attachmentUploadIds"> & { onlyModelId?: string }, turn: AbortSignal) {
@@ -430,9 +432,11 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
           return null;
         }
       };
-      const mcpConnectionId = input.review ? undefined : input.mcpConnectionId;
+      // A chosen plugin turn in Chat is never a signed-context (location fusion) turn, as on the web.
+      const mcpConnectionId = input.mcpConnectionId;
       // Memory, the assistant and the project reach the model through this context, a chosen plugin turn included, as on
-      // the web; a project conversation is refused without it. A Review of several models carries the one its admission was priced with.
+      // the web; a project conversation is refused without it. A Review of several models carries the one its admission was priced with;
+      // a Review that one model answers prepares its own, with a plugin too (a project Review is refused without it).
       const ownContext = !input.admission && (!input.review || input.reviewContext === true);
       const contextBundle = input.admission ? input.admission.contextBundle : ownContext ? await prepare() : null;
       const timeout = new AbortController();
