@@ -231,7 +231,7 @@ function hostWith(extra: Partial<CodeProjectHostDeps> = {}) {
     pickFolder: async () => picks.shift() ?? null,
     open: async (path) => { opened.push(path); current = path; },
     current: () => current, permission: () => permission, setPermission: (mode) => { permission = mode; },
-    currentIdentity: () => current ? bindProjectRoot(current).identity : null,
+    currentIdentity: () => current ? bindProjectRoot(current).identity + ":1" : null,
     refreshHistory: () => undefined,
     historyFolders: () => [], wslList: async () => null, platform: "linux", changed: () => undefined, ...extra,
   };
@@ -358,7 +358,7 @@ test("a project remembers the permission mode last picked in it, and a conversat
   assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.permissionMode, "read_only");
   t.host.rememberPermission("allow_all");
   assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.permissionMode, "allow_all");
-  assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.allowAllIdentity, bindProjectRoot(b).identity);
+  assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.allowAllIdentity, bindProjectRoot(b).identity + ":1");
   t.host.rememberPermission("read_only");
 
   // Project A has none yet: it keeps the mode in force, except that Allow all never follows to another project.
@@ -428,7 +428,7 @@ test("Allow all is restored for the same local project identity only", async () 
   await restarted.host.restoreLastProject();
   assert.equal(restarted.permission(), "allow_all");
 
-  const replaced = hostWith({ file: () => first.file, currentIdentity: () => "0:0" });
+  const replaced = hostWith({ file: () => first.file, currentIdentity: () => bindProjectRoot(root).identity + ":2" });
   await replaced.host.restoreLastProject();
   assert.equal(replaced.current(), root);
   assert.equal(replaced.permission(), "ask");

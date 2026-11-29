@@ -109,7 +109,8 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
     const bound = canonicalProjectFolder(project.folder);
     if (!bound.ok) return fail(bound.failure);
     const previous = deps.current();
-    const switching = !previous || !same(previous, bound.folder) || !deps.currentIdentity();
+    const switching = !previous || !same(previous, bound.folder) ||
+      (project.permissionMode === "allow_all" && !deps.currentIdentity());
     // The project that is open already is not opened again: that would drop the conversation on screen.
     if (switching) await deps.open(bound.folder);
     else deps.refreshHistory();

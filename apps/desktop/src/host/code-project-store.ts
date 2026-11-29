@@ -6,7 +6,7 @@ import {
   CODE_PROJECT_LIMIT, CODE_PROJECT_NAME_MAX, codeProjectLocation, codeProjectPermission,
   type CodeProject, type CodeProjectFailure, type CodeProjectLocation, type CodeProjectPermission,
 } from "../code-project-contract";
-import { bindProjectRoot } from "./project-root";
+import { assertProjectRoot, bindProjectRoot, type ProjectRoot } from "./project-root";
 
 /**
  * The register of Code projects, one file per signed-in account in the app's own data folder. The renderer never names a
@@ -43,7 +43,7 @@ export function readCodeProjects(file: string): CodeProjectFile {
         const location = codeProjectLocation.safeParse(raw.defaultLocation);
         const permission = codeProjectPermission.safeParse(raw.permissionMode);
         const allowAllIdentity = permission.data === "allow_all" && typeof raw.allowAllIdentity === "string" &&
-          /^\d+:\d+$/.test(raw.allowAllIdentity) ? raw.allowAllIdentity : undefined;
+          /^\d+:\d+:[1-9]\d*$/.test(raw.allowAllIdentity) ? raw.allowAllIdentity : undefined;
         projects.push({
           id, name, folder, favorite: raw.favorite === true, createdAt: timestamp(raw.createdAt) ?? 0, lastUsedAt: timestamp(raw.lastUsedAt),
           defaultLocation: location.success ? location.data : "local",
@@ -64,6 +64,15 @@ export function writeCodeProjects(file: string, data: CodeProjectFile) {
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, JSON.stringify({ ...data, projects: data.projects.slice(0, CODE_PROJECT_LIMIT) }), { mode: 0o600 });
   renameSync(temporary, file);
+}
+
+export function codeProjectPermissionIdentity(project: ProjectRoot) {
+  try {
+    assertProjectRoot(project);
+    const { dev, ino, birthtimeNs } = statSync(project.path, { bigint: true });
+    const identity = `${dev}:${ino}`;
+    return identity === project.identity && birthtimeNs > 0n ? `${identity}:${birthtimeNs}` : null;
+  } catch { return null; }
 }
 
 /** The folder as the app will bind it, or why it cannot be a project. Only a local, existing, absolute folder passes. */

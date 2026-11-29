@@ -94,6 +94,13 @@ test("Desktop restarts with the last local project and its saved CLI history", {
     assert.equal((await state()).task, null);
     await task.click();
     await expect(page.getByText("Saved answer", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await expect.poll(async () => (await state()).task).toBeNull();
+    await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
+    await task.click({ button: "right" });
+    await page.getByRole("button", { name: "Delete local task", exact: true }).click();
+    await expect(task).toHaveCount(0);
+    assert.equal((await state()).task, null);
   } finally {
     allowCapabilities();
     await app?.close().catch(() => undefined);

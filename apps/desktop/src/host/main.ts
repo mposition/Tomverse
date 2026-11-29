@@ -115,7 +115,7 @@ import { codeSandboxInput } from "../code-sandbox-contract";
 import { codeSandboxView, readCodeSandboxSettings } from "./code-sandbox";
 import { remoteProjectInput } from "../remote-contract";
 import { createCodeProjectHost, runWslList } from "./code-project-host";
-import { codeProjectFile, foldersFromHistory } from "./code-project-store";
+import { codeProjectFile, codeProjectPermissionIdentity, foldersFromHistory } from "./code-project-store";
 import { desktopCodeProjectsCopy } from "../../../../locales/desktopCodeProjects";
 import { createRemoteProjectHost } from "./remote-project-host";
 import { isRemoteShadow, setRemoteShadowBase, sshEnvironmentForRuntime, sshRunnerFor } from "./remote-project";
@@ -626,7 +626,7 @@ function refreshHistory(more = false) {
 async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
   const file = codeHistoryDisplayFile();
   const row = state.history.find(({ id }) => id === input.id);
-  if (!file || !row || row.unreadable || state.busy || pendingMutation || choosing || signingOut || closing) return false;
+  if (!file || !row || row.unreadable || state.busy || pendingMutation || confirmingMutation || choosing || signingOut || closing) return false;
   if (input.action === "download") {
     const saved = readTaskHistory(row.id);
     if (!saved || saved.unreadable) return false;
@@ -1779,11 +1779,7 @@ const codeProjectHost = createCodeProjectHost({
   },
   open: (folder) => chooseRoot(folder),
   current: () => (projectRoot && !projectRoot.remote ? projectRoot.path : null),
-  currentIdentity: () => {
-    if (!projectRoot || projectRoot.remote) return null;
-    try { assertProjectRoot(projectRoot); } catch { return null; }
-    return projectRoot.identity;
-  },
+  currentIdentity: () => projectRoot && !projectRoot.remote ? codeProjectPermissionIdentity(projectRoot) : null,
   refreshHistory,
   permission: () => permissionHost.current,
   setPermission: setProjectPermissionMode,
