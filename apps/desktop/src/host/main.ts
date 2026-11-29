@@ -76,7 +76,7 @@ import { subagentStopInput } from "../orchestrate-contract";
 import { DesktopPermissions } from "./permission-host";
 import { codeHistoryAction, codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, backgroundInput, codeExtensionsInput, codeMemoryInput, followUpInput, historyTurnInput, queueInput, sessionId, startInput, workspaceHandoffInput,
-  type ApprovalRequest, type CodeReference, type CompactHistoryResult, type DeleteHistoryResult,
+  type ApprovalRequest, type CodeReference, type CodeStartIssue, type CompactHistoryResult, type DeleteHistoryResult,
   type Decision, type ForkTurnResult, type RecoveryResult, type RewindTurnResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
   type NativeFixtureProvider,
@@ -1455,6 +1455,10 @@ function startNativeTask(cliFixture: NonNullable<typeof cliRunFixture>, project:
   }
 }
 
+class ProviderCliStartError extends Error {
+  constructor(readonly issue: CodeStartIssue) { super(issue); }
+}
+
 /**
  * Starts a task with the person's own Codex or Claude Code. The file is the one they saved and trusted, checked again now.
  * The permission mode in force picks the CLI's sandbox and approval options (provider-cli-exec-contract.ts); the run is never
@@ -1474,14 +1478,13 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
     ? state.providerCliModels?.openai?.find(({ isDefault }) => isDefault) : undefined;
   const chosen = localModel?.id ?? catalogueModel?.providerModelId ?? codexDefault?.id;
   if ((choice?.catalogueModelId || choice?.localModelId) && !(chosen && cliModelArgumentPattern.test(chosen))) {
-    throw new Error(previous ? "Choose another model from this CLI to continue the task, or start a new task."
-      : "The selected model is unavailable on this CLI.");
+    throw new ProviderCliStartError("cliStartModelUnavailable");
   }
   const saved = file ? state.cliPaths[file] : undefined;
   const zai = provider === "zai" && zaiKey ? { key: zaiKey, configDir: zaiClaudeConfigDir() } : undefined;
   if (!provider || !saved || executionMode !== "provider_cli" || !state.capabilities?.providerCliExec || !worker ||
       !state.providerCliExec?.includes(provider) || !file || (provider === "zai" && !zai)) {
-    throw new Error("The selected Code execution route is unavailable.");
+    throw new ProviderCliStartError("cliStartUnavailable");
   }
   const key = codeConnection()?.key;
   const modelName = localModel?.name ?? catalogueModel?.name ?? codexDefault?.name;
@@ -1495,11 +1498,12 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   let resolved: Awaited<ReturnType<typeof providerCli.resolveSaved>>;
   try { resolved = await providerCli.resolveSaved(file, saved); }
   finally { choosing = false; }
+  if (!resolved && state.cliPaths[file] === saved) invalidateCliPath(file, saved);
   // The key is checked again after the wait: one removed or replaced meanwhile is not sent.
   if (!resolved || session.aborted || (previous && state.task !== previous) || state.cliPaths[file] !== saved ||
       (provider === "zai" && zaiKey !== zai?.key) || projectRoot !== project || state.busy || pendingMutation || closing || signingOut ||
       suspended || state.update.stage === "installing" || state.codeExecutionPreference !== "provider_cli") {
-    throw new Error("Check the CLI in Settings > Development CLIs and try again.");
+    throw new ProviderCliStartError("cliStartUnavailable");
   }
   assertProjectRoot(project);
   // Only an agent task may leave Read only, and it never runs above the mode the person picked.
@@ -1509,12 +1513,15 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   const home = id ? liveHistoryHome(provider) : null;
   // The checkpoint can keep edits from earlier turns after switching the next turn to Read only.
   const before = previous && home && id ? readNativeHistory(home, id, project.path, file) : null;
-  if (previous && !before) throw new Error("The saved CLI task is unavailable.");
+  if (previous && !before) throw new ProviderCliStartError("cliStartHistoryUnavailable");
   const mode = permission === "read_only" && before?.mode !== "agent" ? "ask" : "agent";
   const task: Task = { ...liveCliConversation(previous, text, references), id, root: project.path, status: "starting",
     execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
     readOnly: cliPermissionPlan(provider, permission).grants === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model };
-  if (home) saveNativeHistory(home, task, mode, true);
+  if (home) {
+    try { saveNativeHistory(home, task, mode, true); }
+    catch { throw new ProviderCliStartError("cliStartHistoryUnavailable"); }
+  }
   pendingLiveHistory = home ? { home, mode, provider } : undefined;
   discardTransientTask(state.task);
   state.task = task;
@@ -5027,10 +5034,10 @@ function registerIpc() {
           !canContinueLiveCliStatus(previous.status) || !provider || historyStorage.get(continueLiveCliId) !== liveHistoryHome(provider) ||
           preference !== "provider_cli" || draft.saveHistory === false || draft.pluginConnectionId || handoffId ||
           parallelStart || sourceProject.remote || workspace?.kind === "worktree" || parallel.lanes.folderBusy(sourceProject.path)) {
-        throw new Error("The selected CLI task is unavailable for a follow-up.");
+        throw new ProviderCliStartError("cliStartHistoryUnavailable");
       }
       const model = draft.model === SMART_ADAPTIVE_MODEL_ID ? previous.liveCliSelection ?? liveCliModelId(provider) : draft.model;
-      if (liveCliProviderForModel(model) !== provider) throw new Error("Choose the CLI that started this task.");
+      if (liveCliProviderForModel(model) !== provider) throw new ProviderCliStartError("cliStartModelUnavailable");
       await startProviderCliTask(sourceProject, { ...draft, model }, "provider_cli", references, previous);
       return;
     }
@@ -5213,7 +5220,13 @@ function registerIpc() {
     codeWorktreeDraft = undefined;
     broadcast();
   };
-  main("desktop:start", (value) => startTask(value));
+  main("desktop:start", async (value) => {
+    try { await startTask(value); }
+    catch (error) {
+      if (error instanceof ProviderCliStartError) return error.issue;
+      throw error;
+    }
+  });
   main("desktop:start-parallel", (value) => startTask(value, true));
   main("desktop:parallel", (value) => parallel.command(value));
   main("desktop:schedules", (value) => parallel.schedules(value));

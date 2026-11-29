@@ -2,6 +2,7 @@ import type { Language } from "../../../../lib/language";
 import { desktopParallelCopy } from "../../../../locales/desktopParallel";
 import type { Task } from "../contract";
 import type { LaneRow } from "../parallel-contract";
+import { AnswerMessage } from "./AnswerPanel";
 import { fill, kindLabel, rowStatus } from "./parallel-labels";
 import "./parallel.css";
 
@@ -25,10 +26,10 @@ export function LaneTaskView({ task, row, language, onStop }: { task: Task | nul
     <ol className="lane-entries">
       {lines.map(({ index, entry }) => <li key={index} data-role={entry.role}>
         <small>{entry.role === "user" ? copy.entryUser : entry.role === "assistant" ? copy.entryAssistant : copy.entryEvent}</small>
-        <p>{entry.text}</p>
+        {entry.role === "assistant" ? <AnswerMessage text={entry.text} language={language} /> : <p>{entry.text}</p>}
       </li>)}
     </ol>
-    {task?.streamingAnswer && <p className="lane-streaming">{task.streamingAnswer}</p>}
+    {task?.streamingAnswer && <AnswerMessage text={task.streamingAnswer} language={language} />}
     {!!task?.changes.length && <section aria-label={copy.changesHeading}>
       <h3>{copy.changesHeading} · {fill(copy.changedFiles, { count: task.changes.length })}</h3>
       <ul>{task.changes.map((change) => <li key={change.id}><code>{change.kind}</code> {change.path}</li>)}</ul>
