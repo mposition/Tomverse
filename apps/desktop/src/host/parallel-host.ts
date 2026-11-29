@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BrowserWindow, ipcMain, Notification } from "electron";
+import type { IndependentReviewCandidate } from "../independent-review-contract";
 import type { Language } from "../../../../lib/language";
 import { desktopParallelCopy } from "../../../../locales/desktopParallel";
 import type { ApprovalRequest, Decision, RunStatus, Task } from "../contract";
@@ -34,7 +35,7 @@ export type ParallelEnv = {
   foreground(): { key: string; busy: boolean; folder: string; title: string; status: RunStatus; taskId: string | null; changes: number; detail?: string; startedAt?: number } | null;
   stopForeground(): void;
   /** A task that ran next to the open one ended: its saved history is new to the list. */
-  taskSaved(task: Task | null): void;
+  taskSaved(task: Task | null, input?: IndependentReviewCandidate, start?: LaneSpec["start"]): void;
   /** Shows the next waiting card in the approval window when nothing else is shown. */
   pumpApprovals(): void;
   newWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow;
@@ -100,7 +101,7 @@ export function createParallelHost(env: ParallelEnv) {
     external: () => { const open = env.foreground(); return open?.busy ? [{ folder: open.folder }] : []; },
     permissionMessage: env.permissionMessage,
     changed: () => changed(),
-    settled: (result) => { env.taskSaved(result.task); engine.settled(result); },
+    settled: (result) => { env.taskSaved(result.task, result.independentReview, result.spec.start); engine.settled(result); },
     gitAction: env.gitAction,
   });
 

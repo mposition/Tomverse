@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { independentReviewRoute, type IndependentReviewDecision, type IndependentReviewView } from "./independent-review-contract";
 import { CONVERSATION_TITLE_MAX_LENGTH } from "../../../lib/conversationRename";
 import type { ComparisonReview, ReviewSetup } from "../../../packages/chat-core/src/review";
 import type { CodeSandboxInput, CodeSandboxView } from "./code-sandbox-contract";
@@ -111,6 +112,7 @@ export const startInput = z.object({
   goal: z.boolean().optional(),
   /** Subagent orchestration for this task (parallel subtasks with write scopes and verification). Off unless the person turned it on. */
   orchestrate: z.boolean().optional(),
+  independentReview: independentReviewRoute.optional(),
   permissionProfile: codePermissionProfile.optional(),
   saveHistory: z.boolean().optional(),
   continueLiveCliId: sessionId.optional(),
@@ -347,6 +349,7 @@ export type Task = {
   checks: Verification[];
   transmission: Transmission[];
   apiUsage?: CodeApiUsage;
+  independentReview?: IndependentReviewView;
   canCheckRecovery?: boolean;
   canResume?: boolean;
   canResumeAfterQuota?: boolean;
@@ -536,6 +539,7 @@ export type ApprovalRequest = {
 };
 
 export type DesktopApi = {
+  decideIndependentReview(taskId: string, decision: IndependentReviewDecision): Promise<boolean>;
   reviewTaskApproval(id: string): Promise<boolean>;
   armChatLocation: () => Promise<boolean>;
   /** After a failed position read: whether Windows has location off for this app. Nothing is passed in. */

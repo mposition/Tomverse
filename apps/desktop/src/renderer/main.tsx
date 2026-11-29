@@ -55,6 +55,7 @@ import { CodeDelegationPanel } from "./CodeDelegationPanel";
 import { desktopTerminalCopy } from "../../../../locales/desktopTerminal";
 import { AccountSettings, LocalMemoryPrivacy, LocalPreferences } from "./AccountSettings";
 import { Login } from "./Login";
+import { IndependentReviewPanel } from "./IndependentReviewPanel";
 import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { SlashMenu, useSlashMenu, type SlashItem } from "./CodeExtensions";
 import { ApprovalOrigin, OrchestrationPanel } from "./OrchestrationPanel";
@@ -270,6 +271,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       {!continued && apiUsage}
       {hasDiagnostics && task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport language={language} />}
     </div>}
+    {task.id && task.independentReview && <IndependentReviewPanel key={`independent-review-${task.id}`} taskId={task.id} view={task.independentReview} language={language} />}
     {insertReview && canReview(task) && <ReviewPanel key={`review-${task.id}`} task={task} models={models} language={language} insert={insertReview} />}
     {engine}
     <footer className="task-status" aria-live="polite">
@@ -944,6 +946,7 @@ ${text}` : text;
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
         handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: workspaceChoice,
         continueLiveCliId,
+        ...(codeMode === "agent" && engine.independentReview ? { independentReview: engine.independentReview } : {}),
         referenceIds: codeReferences.map(({ id }) => id),
         ...(!cliRoute && engine.limits !== "standard" ? { limits: engine.limits } : {}),
         ...(!cliRoute && engine.goal && codeMode === "agent" ? { goal: true } : {}),
@@ -1132,7 +1135,8 @@ ${text}` : text;
           {surface === "code" && task?.id && task.savedLocally && !task.unreadable && !busy &&
             snapshot?.history.some((row) => row.id === task.id) &&
             <TaskGithubPulls key={snapshot.draftNamespace + task.id} language={language} onVisibilityChange={setGithubDialogOpen} scope={attachmentScope} />}
-          {surface === "code" && snapshot?.project && <ActivityControl snapshot={snapshot} language={language} modelId={selectedModel?.id} effort={effort} onVisibilityChange={setGithubDialogOpen} />}
+          {surface === "code" && snapshot?.project && <ActivityControl snapshot={snapshot} language={language} modelId={selectedModel?.id} effort={effort}
+            independentReview={engine.independentReview} onVisibilityChange={setGithubDialogOpen} />}
           {canShowTerminal && <button className="icon" type="button" aria-label={desktopTerminalCopy[language].title}
             aria-expanded={terminalOpen} aria-controls={terminalOpen ? "code-terminal-panel" : undefined}
             onClick={() => setTerminalPanel(!terminalOpen)}><SquareTerminal size={18} /></button>}

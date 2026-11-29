@@ -42,6 +42,7 @@ if (trustedWindow) {
 } else {
   contextBridge.exposeInMainWorld("desktop", {
     state: () => ipcRenderer.invoke("desktop:state"),
+    decideIndependentReview: (taskId: string, decision: Parameters<DesktopApi["decideIndependentReview"]>[1]) => ipcRenderer.invoke("desktop:independent-review", { taskId, decision }),
     setLanguage: (language: Parameters<DesktopApi["setLanguage"]>[0]) => ipcRenderer.invoke("desktop:language", language),
     setCodeExecutionPreference: (mode: Parameters<DesktopApi["setCodeExecutionPreference"]>[0]) =>
       ipcRenderer.invoke("desktop:code-execution-preference", mode),

@@ -1,3 +1,4 @@
+import type { IndependentReviewCandidate } from "../independent-review-contract";
 import type { ApprovalRequest, CodeWorktree, Decision, RunStatus, Task } from "../contract";
 import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
 import type { LaneKind, LaneOutcome, LaneRow } from "../parallel-contract";
@@ -40,7 +41,7 @@ export type LaneSpec = {
 };
 
 export type LaneResult = {
-  key: string; spec: LaneSpec; outcome: LaneOutcome; task: Task | null; startedAt?: number; finishedAt: number; reason?: "approval-timeout";
+  key: string; spec: LaneSpec; outcome: LaneOutcome; task: Task | null; startedAt?: number; finishedAt: number; reason?: "approval-timeout"; independentReview?: IndependentReviewCandidate;
 };
 
 type Approval = {
@@ -166,7 +167,7 @@ export class TaskLanes {
         catch { /* The runtime ended; the exit handler finishes the lane. */ }
       });
     } else if (event.type === "finished") {
-      this.finish(lane, this.shaped(lane, event.task));
+      this.finish(lane, this.shaped(lane, event.task), undefined, event.independentReview);
     } else if (event.type === "git-action") {
       void this.runGit(lane, event);
     }
@@ -223,7 +224,7 @@ export class TaskLanes {
     for (const approval of pending) approval.settle("deny");
   }
 
-  private finish(lane: Lane, task: Task | null, outcome?: LaneOutcome) {
+  private finish(lane: Lane, task: Task | null, outcome?: LaneOutcome, independentReview?: IndependentReviewCandidate) {
     if (lane.state === "done") return;
     const wasQueued = lane.state === "queued";
     const timedOut = lane.expired === true;
@@ -241,7 +242,7 @@ export class TaskLanes {
     this.pump();
     this.deps.changed();
     this.deps.settled?.({ key: lane.key, spec: lane.spec, outcome: lane.outcome, task: lane.task, startedAt: lane.startedAt, finishedAt: lane.finishedAt,
-      ...(timedOut ? { reason: "approval-timeout" as const } : {}) });
+      ...(timedOut ? { reason: "approval-timeout" as const } : {}), ...(independentReview && { independentReview }) });
   }
 
   /** Stops a running task (it ends through its own runtime) or drops a queued one. */

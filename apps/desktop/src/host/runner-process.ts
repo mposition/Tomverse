@@ -1,3 +1,6 @@
+import { captureTaskReviewBase, readTaskReviewPatch } from "./review-git";
+import { checkedReviewCandidate, independentReviewProviders, reviewHasPassedChecks, type ReviewCheck } from "./independent-review-core";
+import type { IndependentReviewRoute } from "../independent-review-contract";
 import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, type Dirent } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
@@ -567,6 +570,17 @@ const liveCliPublishMs = 120;
  * reads what it reports, shows it as the task, asks the person where the CLI asks (Claude Code), and stops the whole process
  * tree on request. It sends nothing to a Tomverse API and uses no Tomverse credit.
  */
+async function finishedReview(route: IndependentReviewRoute | undefined, task: Task, project: ProjectRoot,
+  base: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined, checks: ReviewCheck[], providers: string[], credentials: string[]) {
+  if (!route || task.status !== "completed" || task.readOnly) return;
+  if (!base || typeof base === "string") return { route, reason: base ?? "workspace" } as const;
+  const patch = await readTaskReviewPatch(project, base);
+  if ("reason" in patch) return patch.reason === "empty" ? undefined : { route, reason: patch.reason };
+  if (!reviewHasPassedChecks(checks)) return { route, reason: "no-checks" } as const;
+  if (credentials.some((key) => key && patch.diff.includes(key))) return { route, reason: "secret" } as const;
+  return checkedReviewCandidate(route, patch.diff, providers);
+}
+
 async function executeProviderCli(command: Extract<WorkerCommand, { type: "start-provider-cli" }>) {
   if (active) return;
   // The Z.ai key is the one provider key a run holds: it never appears in what the task shows or saves.
@@ -596,6 +610,9 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   let timer: ReturnType<typeof setTimeout> | undefined;
   let refusedReadOnly = false;
   let refusedStart = false;
+  let reviewBase: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined;
+  const reviewChecks = new Map<string, ReviewCheck>();
+  let reviewCliPass = 0;
   let transcript = createTranscript(clean);
   const earlierChanges: Task["changes"] = [];
   const leading: Task["entries"] = [...task.entries];
@@ -644,6 +661,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       task.entries = [...leading];
       return;
     }
+    if (command.independentReview && command.permission !== "read_only") reviewBase = await captureTaskReviewBase(command.project);
     const previous = command.previous;
     let text = previous ? withLiveCliHistory(command.prompt, previous.entries, clean) : command.prompt;
     const prior = previous ? [
@@ -712,6 +730,12 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           if (event.type === "session" && !command.modelName && event.model && cliModelArgumentPattern.test(event.model)) {
             task.liveCliModel = clean(event.model);
           }
+          if (command.independentReview && event.type === "command") {
+            const id = `${reviewCliPass}:${event.id}`;
+            const label = event.command || reviewChecks.get(id)?.command;
+            if (label) reviewChecks.set(id, { command: label, state: event.state,
+              exitCode: event.exitCode ?? (event.state === "done" ? 0 : undefined) });
+          }
           transcript.apply(event);
           refreshSoon();
         },
@@ -743,6 +767,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     });
     const earlierSsh: Array<{ command: string; destination: string; exitCode: number; stdout: string; stderr: string }> = [];
     const preserveTranscript = () => {
+      reviewCliPass++;
       leading.push(...transcript.entries);
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean);
@@ -838,6 +863,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   } finally {
     clearTimeout(timer);
     task.streamingAnswer = undefined;
+    const independentReview = await finishedReview(command.independentReview, task, command.project, reviewBase,
+      [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : []);
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
@@ -846,7 +873,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       task.entries.push(desktopCodeNotice("runtimeFailed"));
     }
     active = undefined;
-    send({ type: "finished", runId: command.runId, task });
+    send({ type: "finished", runId: command.runId, task, independentReview });
   }
 }
 
@@ -1089,6 +1116,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   let sandbox: SandboxRuntime | null = null;
   let resumedInstructionSaved = false;
   let catalog: CatalogModel[] | undefined;
+  const reviewRoute = command.type === "start" ? command.input.independentReview : undefined;
+  let reviewBase: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined;
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let outputPreview = "";
@@ -1111,6 +1140,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       throw new Error("Code plugins require an Ask task without local history.");
     }
     unlockProject = lockProject(command.project);
+    if (reviewRoute && !task.readOnly) reviewBase = await captureTaskReviewBase(command.project);
     if (resuming) {
       if ((command.storage !== null && command.storage !== command.scope.home) ||
           sha256(command.connection.key) !== command.scope.keyIdentity) throw new Error("The saved task cannot be resumed.");
@@ -1558,6 +1588,17 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       if (!usesCodePlugin && !journal.persisted) transient = { journal, scopeHome: command.scope.home };
       journal.release();
     }
+    const reviewChecks = reviewRoute && journal ? journal.state.tools.flatMap((tool) => {
+      if (tool.toolName !== "run_command" || !tool.command) return [];
+      const output = tool.output && typeof tool.output === "object" ? tool.output as Record<string, unknown> : {};
+      return [{ command: [tool.command.file, ...tool.command.args].join(" "), state: typeof output.status === "string" ? output.status : tool.state,
+        exitCode: typeof output.exitCode === "number" ? output.exitCode : undefined }];
+    }) : [];
+    const reviewRequests = reviewRoute && journal ? journal.state.generations.map((generation) => ({
+      ...generation, model: generation.routedModel || generation.receipt?.modelId,
+    })) : [];
+    const independentReview = await finishedReview(reviewRoute, task, command.project, reviewBase, reviewChecks,
+      independentReviewProviders(reviewRequests, undefined, (id) => catalog?.find((item) => item.id === id)?.provider), [command.connection.key]);
     if (recorded && recorded !== journal) recorded.release();
     sourceEdits?.release();
     if (sourceLock) {
@@ -1565,7 +1606,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     }
     unlockProject?.();
     active = undefined;
-    send({ type: "finished", runId: command.runId, task });
+    send({ type: "finished", runId: command.runId, task, independentReview });
   }
 }
 
