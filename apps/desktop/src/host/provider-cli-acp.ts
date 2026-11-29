@@ -234,6 +234,10 @@ export async function acpCredentialPathsIn(root: string): Promise<string[]> {
  * Variables are also read with the values this app's environment gives them (`$HOME/config`, `${HOME}`, `$env:USERPROFILE`,
  * `%USERPROFILE%`, a leading `~`; an unset one is empty), and the words are judged again from every folder the command moves to
  * (`cd sub && cat config`; `cd`, `pushd`, `chdir`, `Set-Location`, `sl`): a move to a place named with a variable or wildcard refuses.
+ *
+ * A best-effort filter, not the credential boundary (owner decision 2026-11-29, "the card is the boundary"): a shell command cannot
+ * be judged completely without running it (`sh -c`, `eval`, `find -exec`). A command this does not catch still goes to the person's
+ * card with its exact text, in every mode (Allow all never approves a command); that approval is the boundary.
  */
 export function commandNamesCredential(command: string, cwd: string): boolean {
   if (/\$'[^']*\\/.test(command) || /\$\(|[<>]\(/.test(command)) return true;
