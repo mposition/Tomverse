@@ -506,7 +506,7 @@ export function desktopChatTurnField(key: string): boolean {
 
 export function desktopWriteApiRoute(path: string, method: string): boolean {
   if (path === DESKTOP_CODE_TASK_TITLE) return method === "POST" && desktopCodeTaskTitleEnabled();
-  if (path === DESKTOP_CODE_TASK_SHARE) return method === "POST" && desktopCodeTaskShareEnabled();
+  if (path === DESKTOP_CODE_TASK_SHARE) return method === "POST" && process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true";
   if (method === "POST" && desktopCodeSessionRoute(path, method)) return true;
   if (path === DESKTOP_REMOTE_SYNC) return (method === "POST" || method === "DELETE") && process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true";
   if (path === DESKTOP_DEEP_RESEARCH_STATUS) return method === "POST" && (desktopDeepResearchEnabled() || desktopReviewDeepResearchEnabled());

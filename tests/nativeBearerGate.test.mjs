@@ -153,6 +153,7 @@ test("Desktop prepares a turn's context with Chat or Review writes on, and with 
     for (const key of switches) delete process.env[key];
     process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
     assert.equal(desktopWriteApiRoute("/api/chat/context", "POST"), false);
+    assert.equal(desktopWriteApiRoute("/api/conversations/review-fixture", "DELETE"), false);
     // A Review turn that one model answers alone carries memory and the assistant through its own context.
     process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED = "true";
     assert.equal(desktopWriteApiRoute("/api/chat/context", "POST"), true);
@@ -172,7 +173,7 @@ test("Desktop prepares a turn's context with Chat or Review writes on, and with 
   }
 });
 
-test("Code title and sharing admit only the dedicated Desktop POST with the feature enabled", () => {
+test("Code title is opt-in and Code share owners retain their management route when publishing is disabled", () => {
   const auth = "TOMVERSE_DESKTOP_AUTH_ENABLED";
   const switches = [
     ["/api/products/code/task-title", "TOMVERSE_DESKTOP_CODE_TASK_TITLE_ENABLED"],
@@ -184,7 +185,7 @@ test("Code title and sharing admit only the dedicated Desktop POST with the feat
     vars.forEach((key) => { delete process.env[key]; });
     for (const [path, name] of switches) {
       process.env[auth] = "true";
-      assert.equal(desktopWriteApiRoute(path, "POST"), false);
+      assert.equal(desktopWriteApiRoute(path, "POST"), path.endsWith("task-share"));
       process.env[name] = "true";
       assert.equal(desktopWriteApiRoute(path, "POST"), true);
       assert.equal(desktopWriteApiRoute(path, "GET"), false);

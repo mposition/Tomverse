@@ -98,17 +98,22 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
         if (target.pathname === "/api/auth/desktop/session") return Response.json({ ok: true, account: { id: "provider-cli-account", name: "CLI fixture", email: null } });
         if (target.pathname === "/api/products/chat/capabilities") return Response.json({
           autoSelection: { offered: false }, desktopProviderCliExec: true, desktopCodeRouteOnly: true,
-          desktopCodeTaskTitle: true, desktopCodeTaskShare: true });
+          desktopCodeTaskTitle: true, desktopCodeTaskShare: true, desktopCodeTaskShareManagement: true });
         if (target.pathname === "/api/products/code/task-title") {
           const { message } = JSON.parse(String(options?.body));
           return Response.json({ title: message === "Read the project" ? "Project inspection" : null });
         }
         if (target.pathname === "/api/products/code/task-share") {
           const request = JSON.parse(String(options?.body));
+          const token = "f".repeat(32);
+          const url = `https://tomverse.app/share/${token}?product=code`;
+          const expiresAt = "2030-01-01T00:00:00.000Z";
           if (request.action === "publish") shared.testShare = JSON.stringify(request.snapshot);
-          if (request.action === "revoke") delete shared.testShare;
+          if (request.action === "revoke" || (request.action === "revokeLink" && request.token === token)) delete shared.testShare;
+          if (request.action === "list") return Response.json({ url: null, expiresAt: null, shares: shared.testShare
+            ? [{ token, url, expiresAt, title: JSON.parse(shared.testShare).title }] : [] });
           return Response.json(shared.testShare
-            ? { url: "https://tomverse.app/share/fixture?product=code", expiresAt: "2030-01-01T00:00:00.000Z" }
+            ? { url, expiresAt }
             : { url: null, expiresAt: null });
         }
         return Response.json({}, { status: 404 });
@@ -121,6 +126,9 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await page.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
     await expect.poll(async () => (await state()).account.stage).toBe("connected");
     await expect.poll(async () => (await state()).capabilities?.providerCliExec).toBe(true);
+    assert.equal((await state()).codeTaskTitles, false);
+    await page.evaluate(() => window.desktop.setCodeTaskTitles(true));
+    await expect.poll(async () => (await state()).codeTaskTitles).toBe(true);
 
     // With no saved CLI the route has nothing to run and says what to do; once the person trusts and saves the two files, both are offered.
     assert.deepEqual((await state()).providerCliExec, []);
@@ -199,19 +207,17 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     });
     await share();
     await expect.poll(() => app!.evaluate(() => (globalThis as typeof globalThis & { copiedCodeShare?: string }).copiedCodeShare))
-      .toBe("https://tomverse.app/share/fixture?product=code");
+      .toBe(`https://tomverse.app/share/${"f".repeat(32)}?product=code`);
     const shared = await app.evaluate(() => (globalThis as typeof globalThis & { testShare?: string }).testShare);
     assert.deepEqual(JSON.parse(shared!).messages.map(({ role, content }: { role: string; content: string }) => [role, content]), [
       ["user", "Read the project"], ["assistant", "done: Read the project"],
     ]);
-    const id = (await state()).task!.id!;
-    assert.equal(await page.evaluate((id) => window.desktop.deleteHistory(id), id), "shared");
+    const links = await page.evaluate(() => window.desktop.manageCodeShares({ action: "list" }));
+    assert.equal(links?.[0]?.title, "Project inspection");
     await app.evaluate(({ dialog }) => {
-      dialog.showMessageBox = async () => ({ response: 2, checkboxChecked: false });
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
     });
-    await share();
-    await expect.poll(() => app!.evaluate(() =>
-      (globalThis as typeof globalThis & { testShare?: string }).testShare)).toBeUndefined();
+    assert.deepEqual(await page.evaluate((token) => window.desktop.manageCodeShares({ action: "revokeLink", token }), links![0].token), []);
     await page.keyboard.press("Escape");
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });

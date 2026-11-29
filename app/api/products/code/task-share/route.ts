@@ -15,7 +15,7 @@ const noLink = () => Response.json({ url: null, expiresAt: null }, { headers });
 const linkFields = { token: true, expiresAt: true } as const;
 
 export async function POST(request: Request) {
-  if (!desktopCodeTaskShareEnabled() || request.headers.get("origin") !== DESKTOP_APP_ORIGIN) {
+  if (request.headers.get("origin") !== DESKTOP_APP_ORIGIN) {
     return Response.json({ error: "Not found." }, { status: 404, headers });
   }
   const authentication = await resolveChatRouteSession(request);
@@ -26,14 +26,32 @@ export async function POST(request: Request) {
   try {
     await consumeApiRateLimit(request, userId, "code-task-share", { minute: 30, day: 200 });
     const input = await readLimitedJson(request, CODE_TASK_SHARE_BYTES, codeTaskShareInput);
-    const ownerTask = { userId, taskKey: input.taskKey };
     const now = new Date();
-    if (input.action === "revoke") {
-      await prisma.codeTaskShare.deleteMany({ where: ownerTask });
-      logSecurityAuditEvent("code_task.share.revoke", { userId, request, outcome: "success" });
+    const urlFor = (token: string) => {
+      const url = new URL(`/share/${token}`, getPublicAppOrigin(request));
+      url.searchParams.set("product", "code");
+      return url.href;
+    };
+    if (input.action === "list") {
+      const shares = await prisma.codeTaskShare.findMany({
+        where: { userId, expiresAt: { gt: now } },
+        select: { ...linkFields, title: true }, orderBy: [{ createdAt: "desc" }, { token: "asc" }], take: 1000,
+      });
+      return Response.json({ url: null, expiresAt: null,
+        shares: shares.map((share) => ({ ...share, url: urlFor(share.token), expiresAt: share.expiresAt.toISOString() })) }, { headers });
+    }
+    if (input.action === "revoke" || input.action === "revokeLink") {
+      const { count } = await prisma.codeTaskShare.deleteMany({ where: {
+        userId, ...(input.action === "revoke" ? { taskKey: input.taskKey } : { token: input.token }),
+      } });
+      if (count) logSecurityAuditEvent("code_task.share.revoke", { userId, request, outcome: "success" });
       return noLink();
     }
 
+    if (input.action === "publish" && !desktopCodeTaskShareEnabled()) {
+      return Response.json({ error: "Public sharing is unavailable." }, { status: 503, headers });
+    }
+    const ownerTask = { userId, taskKey: input.taskKey };
     let row = await prisma.codeTaskShare.findUnique({ where: { userId_taskKey: ownerTask }, select: linkFields });
     if (input.action === "publish" && (!row || row.expiresAt <= now)) {
       if (!(await getOperationalFeatureFlags()).publicSharingEnabled) {
@@ -45,7 +63,7 @@ export async function POST(request: Request) {
         await tx.codeTaskShare.deleteMany({ where: { ...ownerTask, expiresAt: { lte: now } } });
         const expiresAt = new Date(now.getTime() + CODE_TASK_SHARE_TTL_DAYS * 86_400_000);
         await tx.codeTaskShare.createMany({ skipDuplicates: true, data: {
-          ...ownerTask, token: createShareToken(), expiresAt,
+          ...ownerTask, token: createShareToken(), expiresAt, title: input.snapshot.title,
           snapshot: { ...input.snapshot, sharedAt: now.toISOString() },
         } });
         return tx.codeTaskShare.findUnique({ where: { userId_taskKey: ownerTask }, select: linkFields });
@@ -54,9 +72,7 @@ export async function POST(request: Request) {
     }
 
     if (!row || row.expiresAt <= now) return noLink();
-    const url = new URL(`/share/${row.token}`, getPublicAppOrigin(request));
-    url.searchParams.set("product", "code");
-    return Response.json({ url: url.href, expiresAt: row.expiresAt.toISOString() }, { headers });
+    return Response.json({ url: urlFor(row.token), expiresAt: row.expiresAt.toISOString() }, { headers });
   } catch (error) {
     const security = apiSecurityResponse(error);
     if (security) return security;

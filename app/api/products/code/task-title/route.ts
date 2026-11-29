@@ -19,7 +19,7 @@ export async function POST(request: Request) {
   if (!userId) return Response.json({ error: "Authentication required." }, { status: 401, headers });
 
   try {
-    await consumeApiRateLimit(request, userId, "code-task-title-generate", { minute: 10, day: 50 });
+    await consumeApiRateLimit(request, userId, "conversation-title-generate", { minute: 10, day: 50 });
     const { message } = await readLimitedJson(request, 8 * 1024, codeTaskTitleInput);
     const result = await generateConversationTitle(message);
     if (!result.ok) return Response.json({ title: null }, { headers });

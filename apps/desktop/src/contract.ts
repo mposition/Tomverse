@@ -240,7 +240,7 @@ export type RewindTurnResult = { result: "rewound" | "cancelled" | "unavailable"
 export const historyTurnInput = z.object({ id: sessionId, turn: z.int().min(0).max(100_000) }).strict();
 export type ForkTurnResult = { result: "forked" | "cancelled" | "unavailable" | "unconfirmed" };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
-export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavailable" | "unconfirmed" | "shared";
+export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavailable" | "unconfirmed";
 export type CodeHistoryShareResult = "copied" | "revoked" | "cancelled" | "unavailable" | "too_large" | "failed";
 export type CodeNativeRecoverySummary = { turn: "running" | "completed" | "stopped" | "failed" | "unconfirmed"; passed: number; failed: number; unconfirmed: number };
 export type RecoveryResult = { status: "checked"; notes: string[]; native?: CodeNativeRecoverySummary } | { status: "locked" | "unavailable" };
@@ -408,6 +408,7 @@ export type Snapshot = {
   codeCatalog: "unavailable" | "loading" | "ready" | "failed" | "planRequired";
   task: Task | null;
   history: TaskSummary[];
+  codeTaskTitles?: boolean;
   moreHistory: boolean;
   busy: boolean;
   localFixture: boolean;
@@ -474,6 +475,7 @@ export type Snapshot = {
     codeRouteOnly?: boolean;
     codeTaskTitle?: boolean;
     codeTaskShare?: boolean;
+    codeTaskShareManagement?: boolean;
   } | null;
   codeKey: CodeKeyState;
   /** Tasks that run next to the open one: the activity list and the full view of the tasks the window observes. */
@@ -612,6 +614,9 @@ export type DesktopApi = {
   openHistory(id: string): Promise<void>;
   codeHistoryAction(input: z.input<typeof codeHistoryAction>): Promise<boolean>;
   shareCodeHistory(id: string): Promise<CodeHistoryShareResult>;
+  manageCodeShares(input: z.input<typeof import("../../../lib/codeTaskShareContract").codeTaskShareManagement>):
+    Promise<z.output<typeof import("../../../lib/codeTaskShareContract").codeTaskShareLink>[] | null>;
+  setCodeTaskTitles(enabled: boolean): Promise<void>;
   deleteHistory(id: string): Promise<DeleteHistoryResult>;
   compactTask(id: string): Promise<CompactHistoryResult>;
   moreHistory(): Promise<void>;

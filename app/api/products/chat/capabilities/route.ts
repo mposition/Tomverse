@@ -124,6 +124,7 @@ async function desktopChatCapabilities(userId: string, orderSeed: number | null)
     desktopProviderCliExec: desktopProviderCliExecEnabled(),
     desktopCodeTaskTitle: desktopCodeTaskTitleEnabled(),
     desktopCodeTaskShare: desktopCodeTaskShareEnabled(),
+    desktopCodeTaskShareManagement: true,
     desktopCodeRouteOnly: desktopProviderCliExecEnabled() && routeOnlySwitchOn(process.env) &&
       externalApiEnabled(process.env) && externalApiUserAllowed(process.env, userId),
     ...(reviewPlan ? { desktopReview: { easy: reviewEasyEnabled(), modelLimit: effectivePlanModelLimit(reviewPlan), plan: reviewPlan.tier } } : {}),

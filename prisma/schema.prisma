@@ -838,6 +838,7 @@ model CodeTaskShare {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   taskKey   String
   token     String   @unique
+  title     String
   snapshot  Json
   createdAt DateTime @default(now())
   expiresAt DateTime

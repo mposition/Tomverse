@@ -37,6 +37,7 @@ import { DraftDictation, useSpokenCommand } from "./DraftDictation";
 import { ChatDraftPlace } from "./ChatDraftLocation";
 import { TaskGithubPulls } from "./TaskGithubPulls";
 import { CodeHistoryRow } from "./CodeHistoryRow";
+import { CodeSharedLinks } from "./CodeSharedLinks";
 import { desktopCodeShareCopy } from "../../../../locales/desktopCodeShare";
 import { GitPanel } from "./GitPanel";
 import { GitApprovalSection } from "./GitApproval";
@@ -108,7 +109,7 @@ type Surface = Workspace | "settings";
 type SettingsView = AccountSettingsTab | "imports" | "execution" | "list" | "permissions" | "local-history" | CliProvider;
 type Theme = AccountTheme;
 type ShellCopy = (typeof desktopShellCopy)[Language];
-type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "deleteShared" | "rejectedReferences";
+type ShellNotice = "hostUnavailable" | "actionFailed" | "taskLocked" | "deleteUnconfirmed" | "deleteUnavailable" | "rejectedReferences";
 type HandoffNotice = "excerptLimit" | "excerptFailed";
 const languagePreference = "tomverse.language";
 // The Z.ai route's name is translated; every other CLI keeps its product name.
@@ -812,7 +813,6 @@ function Desktop() {
       if (result === "locked") setNotice("taskLocked");
       if (result === "unconfirmed") setNotice("deleteUnconfirmed");
       if (result === "unavailable") setNotice("deleteUnavailable");
-      if (result === "shared") setNotice("deleteShared");
     });
     setRequesting(false);
     if (menu?.isConnected) menu.querySelector("summary")?.focus();
@@ -965,8 +965,7 @@ ${text}` : text;
   </label>;
   const codeHistoryControl = pluginConnectionId ? <span className="code-retention">{copy.pluginRunNotSaved}</span> : fixtureHistoryControl;
   const openCodeHistory = () => { select("code"); setHistoryOpen(true); };
-  const alertText = notice === "deleteShared" ? desktopCodeShareCopy[language].deleteShared
-    : notice ? copy[notice].replace("{limit}", MAX_CODE_REFERENCES.toLocaleString(language)) : "";
+  const alertText = notice ? copy[notice].replace("{limit}", MAX_CODE_REFERENCES.toLocaleString(language)) : "";
   return <div className="desktop" style={{ "--history-width": `${historyWidth}px` } as React.CSSProperties}
     onKeyDown={(event) => {
       if (!settingsView || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing ||
@@ -1344,10 +1343,24 @@ ${text}` : text;
               : <span className="permission"><ShieldCheck size={15} aria-hidden="true" /> {copy.manual}</span>}
             <PermissionSettings view={snapshot?.permissions} language={language} act={act} />
           </div>}
-          {settingsView === "local-history" && <div className="execution-setting-row">
-            <div>{fixtureHistoryControl}<small>{privacyCopy.historyDetail}</small></div>
-            <button className="soft" type="button" onClick={openCodeHistory}>{privacyCopy.manageHistory}</button>
-          </div>}
+          {settingsView === "local-history" && <>
+            <div className="execution-setting-row">
+              <div>{fixtureHistoryControl}<small>{privacyCopy.historyDetail}</small></div>
+              <button className="soft" type="button" onClick={openCodeHistory}>{privacyCopy.manageHistory}</button>
+            </div>
+            {snapshot?.capabilities?.codeTaskTitle && <div className="execution-setting-row">
+              <label><input type="checkbox" checked={snapshot.codeTaskTitles === true}
+                onChange={(event) => {
+                  const enabled = event.currentTarget.checked;
+                  void act(() => window.desktop.setCodeTaskTitles(enabled));
+                }} /> {desktopCodeShareCopy[language].automaticTitles}
+                <small>{desktopCodeShareCopy[language].automaticTitlesDetail}</small>
+              </label>
+            </div>}
+            {snapshot?.capabilities?.codeTaskShareManagement && <div className="execution-setting-row">
+              <CodeSharedLinks language={language} key={accountDraft} />
+            </div>}
+          </>}
           {settingsView === "account" && <section className="desktop-setting-section">
           <h3>{controls.account}</h3>
           {account?.detail && <p role="status">{native[account.detail]}</p>}

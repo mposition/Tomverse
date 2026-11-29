@@ -1175,7 +1175,7 @@ const FETCHERS: Record<string, (userId: string) => Promise<unknown[]>> = {
   codeTaskShare: (userId) =>
     prisma.codeTaskShare.findMany({
       where: { userId },
-      select: { snapshot: true, createdAt: true, expiresAt: true },
+      select: { title: true, snapshot: true, createdAt: true, expiresAt: true },
       orderBy: [{ createdAt: "asc" }, { taskKey: "asc" }],
       take: EXPORT_ROW_CAP,
     }),

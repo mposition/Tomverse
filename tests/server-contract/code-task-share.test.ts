@@ -9,18 +9,23 @@ process.env.PUBLIC_APP_URL = "https://tomverse.app";
 process.env.E2E_DISABLE_DATABASE = "true";
 
 const rows = new Map<string, CodeTaskShare>();
+const suspended = new Set<string>();
 const keyFor = ({ userId, taskKey }: Pick<CodeTaskShare, "userId" | "taskKey">) => userId + ":" + taskKey;
 const codeTaskShare = {
   findUnique: async ({ where }: { where: { userId_taskKey: Pick<CodeTaskShare, "userId" | "taskKey"> } }) =>
     rows.get(keyFor(where.userId_taskKey)) ?? null,
   findFirst: async ({ where }: { where: { token: string; expiresAt: { gt: Date }; user: { accountStatus: string } } }) => {
     assert.equal(where.user.accountStatus, "active");
-    return [...rows.values()].find((row) => row.token === where.token && row.expiresAt > where.expiresAt.gt) ?? null;
+    return [...rows.values()].find((row) => row.token === where.token && row.expiresAt > where.expiresAt.gt && !suspended.has(row.userId)) ?? null;
   },
-  deleteMany: async ({ where }: { where: Pick<CodeTaskShare, "userId" | "taskKey"> & { expiresAt?: { lte: Date } } }) => {
-    const key = keyFor(where);
-    const row = rows.get(key);
-    if (row && (!where.expiresAt || row.expiresAt <= where.expiresAt.lte)) rows.delete(key);
+  findMany: async ({ where }: { where: { userId: string; expiresAt: { gt: Date } } }) =>
+    [...rows.values()].filter((row) => row.userId === where.userId && row.expiresAt > where.expiresAt.gt)
+      .map(({ token, title, expiresAt }) => ({ token, title, expiresAt })),
+  deleteMany: async ({ where }: { where: { userId: string; taskKey?: string; token?: string; expiresAt?: { lte: Date } } }) => {
+    const match = [...rows.entries()].find(([, row]) => row.userId === where.userId &&
+      (where.token ? row.token === where.token : row.taskKey === where.taskKey) &&
+      (!where.expiresAt || row.expiresAt <= where.expiresAt.lte));
+    return { count: match && rows.delete(match[0]) ? 1 : 0 };
   },
   createMany: async ({ data }: { data: Omit<CodeTaskShare, "createdAt"> }) => {
     const key = keyFor(data);
@@ -62,7 +67,7 @@ test("a Code share is immutable, public only by its token, and revocable by its 
   const post = (action: string, userId?: string, body?: unknown, origin = DESKTOP_APP_ORIGIN) => owner.POST(new Request(
     "https://tomverse.app/api/products/code/task-share", { method: "POST",
       headers: { origin, "content-type": "application/json", ...(userId && { authorization: "Bearer " + userId }) },
-      body: JSON.stringify({ action, taskKey, snapshot: body }) },
+      body: JSON.stringify(action === "list" ? { action } : action === "revokeLink" ? { action, token: body } : { action, taskKey, snapshot: body }) },
   ));
   const read = (url: string) => {
     const link = new URL(url);
@@ -87,10 +92,21 @@ test("a Code share is immutable, public only by its token, and revocable by its 
   assert.deepEqual(firstSnapshot.messages[0].images, [image]);
   assert.deepEqual(firstSnapshot.diffs, snapshot.diffs);
   const row = rows.get(keyFor({ userId: "owner", taskKey }))!;
+  suspended.add("owner");
+  assert.equal((await read(url)).status, 404);
+  suspended.clear();
+  process.env.TOMVERSE_DESKTOP_CODE_TASK_SHARE_ENABLED = "false";
+  assert.equal((await read(url)).status, 404);
+  assert.equal((await post("publish", "owner", snapshot)).status, 503);
+  assert.deepEqual((await (await post("list", "other")).json()).shares, []);
+  assert.equal((await (await post("list", "owner")).json()).shares[0].token, row.token);
+  await post("revokeLink", "other", row.token);
+  assert.equal(rows.size, 1);
+  process.env.TOMVERSE_DESKTOP_CODE_TASK_SHARE_ENABLED = "true";
   row.expiresAt = new Date(0);
   assert.equal((await read(url)).status, 404);
   sharingEnabled = false;
   assert.equal((await post("publish", "owner", snapshot)).status, 503);
-  await post("revoke", "owner");
+  await post("revokeLink", "owner", row.token);
   assert.equal(rows.size, 0);
 });

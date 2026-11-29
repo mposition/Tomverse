@@ -6,7 +6,6 @@ import { codeHistoryTitle, sessionId } from "../contract";
 
 const historyDisplay = z.record(sessionId, z.object({
   title: codeHistoryTitle.optional(), pinnedAt: z.number().int().positive().optional(), titleRequested: z.literal(true).optional(),
-  shareMayExist: z.literal(true).optional(),
 }));
 type HistoryDisplay = z.infer<typeof historyDisplay>;
 

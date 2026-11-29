@@ -2,6 +2,7 @@ CREATE TABLE "CodeTaskShare" (
     "userId" TEXT NOT NULL,
     "taskKey" TEXT NOT NULL,
     "token" TEXT NOT NULL,
+    "title" TEXT NOT NULL,
     "snapshot" JSONB NOT NULL,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "expiresAt" TIMESTAMP(3) NOT NULL,

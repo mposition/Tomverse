@@ -5,6 +5,7 @@ import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Notific
 import { createHash, randomUUID } from "node:crypto";
 import { readCodeHistoryDisplay, writeCodeHistoryDisplay } from "./code-history-display";
 import { snapshotCodeTask } from "./code-history-share";
+import { codeTaskShareManagement } from "../../../../lib/codeTaskShareContract";
 import { CODE_GITHUB_PROMPT_CONTEXT, CODE_TASK_TITLE_INPUT_LIMIT } from "../../../../lib/codeTaskTitleContract";
 import { readGithubPull } from "./github-pr-read";
 import { githubPullUrl, pullEvidence, taskPullCommand } from "../github-pr-contract";
@@ -646,7 +647,7 @@ async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
   const previous = display[row.id];
   const title = input.action === "rename" ? cleanText(input.title, codeConnection()?.key) : previous?.title;
   const pinnedAt = input.action === "pin" ? (input.pinned ? Date.now() : undefined) : previous?.pinnedAt;
-  if (title || pinnedAt || previous?.titleRequested || previous?.shareMayExist) display[row.id] = { ...previous, title, pinnedAt };
+  if (title || pinnedAt || previous?.titleRequested) display[row.id] = { ...previous, title, pinnedAt };
   else delete display[row.id];
   writeCodeHistoryDisplay(file, display);
   state.history = state.history.map((entry) => entry.id === row.id ? { ...entry, title: title ?? row.title, pinnedAt } : entry);
@@ -665,20 +666,12 @@ async function shareCodeHistory(id: string): Promise<import("../contract").CodeH
     return "unavailable";
   }
   const account = browserSession?.accountId;
-  if (!account) return "unavailable";
+  if (!account || codeProjectOwner() !== account) return "unavailable";
   const stillCurrent = () => !session.aborted && !signingOut && !closing && !state.busy && !pendingMutation &&
     !owner.isDestroyed() && mainWindow === owner && projectRoot === project && browserSession?.accountId === account &&
+    codeProjectOwner() === account &&
     state.history.some((entry) => entry.id === id) && codeHistoryDisplayFile() === file;
   const taskKey = createHash("sha256").update(JSON.stringify([file, id])).digest("hex");
-  const mark = (shared: boolean) => {
-    const display = readCodeHistoryDisplay(file);
-    const previous = display[id];
-    if (shared) display[id] = { ...previous, shareMayExist: true };
-    else if (!previous?.shareMayExist) return;
-    else if (previous.title || previous.pinnedAt || previous.titleRequested) display[id] = { ...previous, shareMayExist: undefined };
-    else delete display[id];
-    writeCodeHistoryDisplay(file, display);
-  };
   const copy = desktopCodeShareCopy[state.language ?? "en"];
   const cancel = nativeCopy().cancel;
   confirmingMutation = true;
@@ -686,7 +679,6 @@ async function shareCodeHistory(id: string): Promise<import("../contract").CodeH
     const existing = await withChatAccount((api) => api.codeTaskShare({ action: "status", taskKey }));
     if (!stillCurrent()) return "unavailable";
     if (existing.url) {
-      mark(true);
       const { response } = await dialog.showMessageBox(owner, { type: "info", title: copy.title,
         message: copy.publicLink, detail: row.title, buttons: [cancel, copy.copy, copy.stop], defaultId: 0, cancelId: 0, noLink: true });
       if (!response) return "cancelled";
@@ -694,13 +686,11 @@ async function shareCodeHistory(id: string): Promise<import("../contract").CodeH
       if (response === 2) {
         await withChatAccount((api) => api.codeTaskShare({ action: "revoke", taskKey }));
         if (!stillCurrent()) return "unavailable";
-        mark(false);
         return "revoked";
       }
       clipboard.writeText(existing.url);
       return "copied";
     }
-    mark(false);
     const task = readTaskHistory(id);
     if (!task || task.unreadable) return "unavailable";
     const record = historyRecord(id);
@@ -732,8 +722,6 @@ async function shareCodeHistory(id: string): Promise<import("../contract").CodeH
       for (const message of snapshot.messages) delete message.images;
       snapshot.diffs = [];
     }
-    // Persist this before publishing, so an uncertain response still leaves a way to revoke.
-    mark(true);
     const result = await withChatAccount((api) => api.codeTaskShare({ action: "publish", taskKey, snapshot }));
     if (!stillCurrent() || !result.url) return "failed";
     clipboard.writeText(result.url);
@@ -745,11 +733,46 @@ async function shareCodeHistory(id: string): Promise<import("../contract").CodeH
   }
 }
 
+async function manageCodeShares(input: z.infer<typeof codeTaskShareManagement>) {
+  if (!state.capabilities?.codeTaskShareManagement) return null;
+  if (input.action === "revokeLink") {
+    const owner = mainWindow;
+    const session = chatSession.signal;
+    const copy = desktopCodeShareCopy[state.language ?? "en"];
+    if (!owner || owner.isDestroyed() || confirmingMutation) return null;
+    confirmingMutation = true;
+    try {
+      const { response } = await dialog.showMessageBox(owner, { type: "warning", title: copy.stop,
+        message: copy.stopPrompt, buttons: [nativeCopy().cancel, copy.stop], defaultId: 0, cancelId: 0, noLink: true });
+      if (response !== 1 || session.aborted || owner.isDestroyed() || owner !== mainWindow) return null;
+      await withChatAccount((api) => api.codeTaskShare(input));
+    } finally {
+      confirmingMutation = false;
+    }
+  }
+  return (await withChatAccount((api) => api.codeTaskShare({ action: "list" }))).shares ?? [];
+}
+
+function codeTitleConsentPath(accountId: string) {
+  const key = createHash("sha256").update(accountId).digest("hex");
+  return join(app.getPath("userData"), "code-title-consent", key);
+}
+
+function setCodeTaskTitles(enabled: boolean) {
+  if (!browserSession || !state.capabilities?.codeTaskTitle || signingOut || closing) return;
+  const file = codeTitleConsentPath(browserSession.accountId);
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileAtomic(file, String(enabled));
+  state.codeTaskTitles = enabled;
+  broadcast();
+}
+
 // A completed saved task gets one title request. The journal and its messages remain untouched.
 async function generateSavedCodeTitle(task: Task | null) {
   const id = task?.id;
   const file = codeHistoryDisplayFile();
-  if (!id || !file || !browserSession || !state.capabilities?.codeTaskTitle || task.status !== "completed" ||
+  if (!id || !file || !browserSession || !state.capabilities?.codeTaskTitle || !state.codeTaskTitles ||
+      codeProjectOwner() !== browserSession.accountId || task.status !== "completed" ||
       task.savedLocally === false || !historyStorage.has(id) || signingOut || closing) return;
   const first = task.entries.find((entry) => entry.role === "user");
   if (first?.role !== "user") return;
@@ -3049,6 +3072,10 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
   if (saved.expiresAt <= Date.now()) throw new Error("The Desktop session expired.");
   const openingAccount = browserSession?.accountId !== saved.accountId;
   browserSession = saved;
+  if (openingAccount) {
+    try { state.codeTaskTitles = readFileSync(codeTitleConsentPath(saved.accountId), "utf8") === "true"; }
+    catch { state.codeTaskTitles = false; }
+  }
   state.language = deviceLanguage ?? account.language ?? null;
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage,
     draftNamespace: createHash("sha256").update(saved.accountId).digest("hex") };
@@ -5241,10 +5268,11 @@ function registerIpc() {
   main("desktop:history", (id) => loadHistory(sessionId.parse(id)));
   main("desktop:code-history-action", (input) => changeCodeHistory(codeHistoryAction.parse(input)));
   main("desktop:share-code-history", (id) => shareCodeHistory(sessionId.parse(id)));
+  main("desktop:manage-code-shares", (input) => manageCodeShares(codeTaskShareManagement.parse(input)));
+  main("desktop:code-title-consent", (value) => setCodeTaskTitles(z.boolean().parse(value)));
   main("desktop:delete-history", async (value) => {
     const id = sessionId.parse(value);
     const file = codeHistoryDisplayFile();
-    if (readCodeHistoryDisplay(file)[id]?.shareMayExist) return "shared";
     const result = await deleteHistoryTask(id);
     if (result === "deleted" && file) {
       const display = readCodeHistoryDisplay(file);

@@ -134,6 +134,8 @@ if (trustedWindow) {
     openHistory: (id: string) => ipcRenderer.invoke("desktop:history", id),
     codeHistoryAction: (input: Parameters<DesktopApi["codeHistoryAction"]>[0]) => ipcRenderer.invoke("desktop:code-history-action", input),
     shareCodeHistory: (id: string) => ipcRenderer.invoke("desktop:share-code-history", id),
+    manageCodeShares: (input: Parameters<DesktopApi["manageCodeShares"]>[0]) => ipcRenderer.invoke("desktop:manage-code-shares", input),
+    setCodeTaskTitles: (enabled: boolean) => ipcRenderer.invoke("desktop:code-title-consent", enabled),
     deleteHistory: (id: string) => ipcRenderer.invoke("desktop:delete-history", id),
     moreHistory: () => ipcRenderer.invoke("desktop:more-history"),
     readChange: (id: string) => ipcRenderer.invoke("desktop:read-change", id),
