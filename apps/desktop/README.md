@@ -302,7 +302,7 @@ With the server's `desktopProviderCliExec` capability (switch `TOMVERSE_DESKTOP_
 | Mode | Codex (`codex exec`) | Claude Code |
 | --- | --- | --- |
 | Read only | `--sandbox read-only` | `--tools Read,Glob` (no Grep: a search returns file contents without the credential deny rules), `--permission-mode dontAsk`, no approvals |
-| Ask each time | `--sandbox read-only` (exec cannot ask; the task says so) | `--permission-mode default`, `--tools` adds Edit, Write, Bash (PowerShell on Windows); each approval is a card |
+| Ask each time | Starts with `--sandbox read-only`. A completed pass can request a writable continuation in the conversation. The trusted approval window grants one pass in the project sandbox. Active Ask or Deny rules prevent this whole-project grant. | `--permission-mode default`, `--tools` adds Edit, Write, Bash (PowerShell on Windows); each approval is a card |
 | Auto review | Project sandbox permission profile (project files only, no network or escalation) | the same as Ask: each approval is a card (the task says so) |
 | Allow all | Project sandbox permission profile (project files only, no network) | file edits pre-approved with `--allowedTools`; commands still come to the card (the shell cannot be confined on every system; the task says so) |
 

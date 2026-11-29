@@ -229,7 +229,7 @@ function hostWith(extra: Partial<CodeProjectHostDeps> = {}) {
   const deps: CodeProjectHostDeps = {
     file: () => file, now: () => ++clock, newId: () => crypto.randomUUID(), canChange: () => true,
     pickFolder: async () => picks.shift() ?? null,
-    open: async (path) => { opened.push(path); current = path; },
+    open: async (path, restorePermission) => { opened.push(path); current = path; restorePermission(); },
     current: () => current, permission: () => permission, setPermission: (mode) => { permission = mode; },
     currentIdentity: () => current ? bindProjectRoot(current).identity + ":1" : null,
     refreshHistory: () => undefined,

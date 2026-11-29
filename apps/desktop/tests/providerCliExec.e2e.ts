@@ -145,6 +145,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     }
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic"]);
     await expect.poll(async () => (await state()).providerCliModels?.openai?.map(({ id }) => id)).toContain("gpt-6.2-astra");
+    assert.equal((await state()).providerCliModels?.openai?.find(({ isDefault }) => isDefault)?.id, "gpt-6-luna");
     await expect.poll(async () => (await state()).providerCliModels?.anthropic?.map(({ id }) => id)).toContain("claude-fable-5-2[1m]");
     await expect(page.getByText("Connect Codex / Claude Code to use this model.")).toHaveCount(0);
     await expect(codeModelControl(page)).toContainText("Smart Adaptive");
@@ -228,15 +229,39 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
       dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
     });
 
-    // Codex cannot ask, so Ask runs read-only and the task says so; Auto review is the CLI's own reviewer.
+    // Ask starts Codex read-only. It can request scoped writes in the conversation.
     await page.getByRole("button", { name: "New task", exact: true }).click();
     await expect(codeModelControl(page)).toContainText("Smart Adaptive");
     await chooseCli("GPT 6.2 Astra");
     await setPermission("ask");
     await send("Change the project");
     await expect(page.getByText("done: Change the project", { exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator("summary", { hasText: "Codex cannot ask for approval here, so this task ran read-only." })).toBeAttached();
+    await expect(page.locator("summary", { hasText: "Codex starts in read-only mode and can request permission to write in this project." })).toBeAttached();
     assert.equal(sandbox((await seen()).args), "read-only");
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    const writeCard = page.getByTestId("inline-approval");
+    const decideProjectWrite = async (decision: "Allow once" | "Deny") => {
+      await expect(writeCard.getByText("Allow project writes for this request?")).toBeVisible();
+      await expect(writeCard.getByText("Write write-approved.txt for this request.")).toBeVisible();
+      await expect(writeCard.getByRole("button", { name: "Allow once", exact: true })).toHaveCount(0);
+      const [decisionWindow] = await Promise.all([app!.waitForEvent("window"),
+        writeCard.getByRole("button", { name: "Review Code action", exact: true }).click()]);
+      await decide(decisionWindow, decision);
+    };
+    await send("Change the project [write-approval]");
+    await decideProjectWrite("Deny");
+    await expect(page.locator("summary", { hasText: "Project writes were not approved." })).toBeAttached();
+    await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await send("Change the project [write-approval]");
+    const beforeApproval = (await state()).task?.id;
+    await decideProjectWrite("Allow once");
+    await expect(page.getByText("Wrote the file in this request.", { exact: true })).toBeVisible();
+    assert.equal(await readFile(join(root, "write-approved.txt"), "utf8"), "Approved write fixture\n");
+    assert.equal((await state()).task?.id, beforeApproval);
+    assert.equal((await state()).permissions?.mode, "ask");
+    assert.equal((await state()).task?.readOnly, false);
     await newTask();
     await setPermission("auto_review");
     await send("Change the project with review");
@@ -463,6 +488,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     assert.deepEqual((await outcomes()).configSets, [{ configId: "model", value: "vibe/large" }]);
     await expect(page.locator(".task-status")).toContainText("Mistral Vibe · Vibe Large");
+    await expect(codeModelControl(page)).toContainText("Mistral Vibe · Vibe Large");
     assert.equal(gateway.completions.length, 0);
     const routedTaskId = (await state()).task?.id;
     await send("Follow up on the routed task [simple]");

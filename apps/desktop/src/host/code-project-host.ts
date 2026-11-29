@@ -27,7 +27,7 @@ export type CodeProjectHostDeps = {
   /** The folder a dialog returned, or null when the person closed it. `parent` is where a new folder is made. */
   pickFolder(kind: "existing" | "parent" | "relocate"): Promise<string | null>;
   /** Makes the folder the open project (the same window path a folder dialog used before). */
-  open(folder: string): Promise<unknown>;
+  open(folder: string, restorePermission: () => void): Promise<unknown>;
   /** The open project's folder, when it is a folder of this computer. */
   current(): string | null;
   /** The verified filesystem identity of the open local project. */
@@ -114,18 +114,19 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
     const switching = !previous || !same(previous, bound.folder) ||
       (project.permissionMode === "allow_all" && !deps.currentIdentity());
     // The project that is open already is not opened again: that would drop the conversation on screen.
-    if (switching) await deps.open(bound.folder);
+    const restorePermission = () => {
+      const current = deps.current();
+      if (deps.file() !== entry.file || !current || !same(current, bound.folder)) return;
+      const mode = startMode(project, bound.folder);
+      if (mode !== deps.permission()) deps.setPermission(mode);
+    };
+    if (switching) await deps.open(bound.folder, restorePermission);
     else deps.refreshHistory();
     const current = deps.current();
     if (deps.file() !== entry.file || !current || !same(current, bound.folder)) return fail("failed");
-    // The conversation that stays open keeps the mode it has; only a project that is newly open brings its own.
-    if (switching) {
-      const mode = startMode(project, bound.folder);
-      if (mode !== deps.permission()) deps.setPermission(mode);
-      if (project.permissionMode === "allow_all" && mode !== "allow_all" && remember) {
-        project.permissionMode = "ask";
-        delete project.allowAllIdentity;
-      }
+    if (switching && project.permissionMode === "allow_all" && deps.permission() !== "allow_all" && remember) {
+      project.permissionMode = "ask";
+      delete project.allowAllIdentity;
     }
     if (remember) {
       updateProject(entry.data, project.id, { folder: bound.folder, lastUsedAt: deps.now() });
