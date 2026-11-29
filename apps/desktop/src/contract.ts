@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONVERSATION_TITLE_MAX_LENGTH } from "../../../lib/conversationRename";
 import type { ComparisonReview, ReviewSetup } from "../../../packages/chat-core/src/review";
 import type { CodeSandboxInput, CodeSandboxView } from "./code-sandbox-contract";
 import type { RemoteProjectInput, RemoteProjectReply, RemoteSnapshot } from "./remote-contract";
@@ -89,6 +90,12 @@ export const codeEffort = z.string().regex(/^(?:default|[a-z][a-z0-9_-]{0,23})$/
 export const codeLimitProfile = z.enum(["standard", "extended", "unlimited"]);
 export type CodeLimitProfile = z.infer<typeof codeLimitProfile>;
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
+export const codeHistoryTitle = z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH);
+export const codeHistoryAction = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("rename"), id: sessionId, title: codeHistoryTitle }).strict(),
+  z.object({ action: z.literal("pin"), id: sessionId, pinned: z.boolean() }).strict(),
+  z.object({ action: z.literal("download"), id: sessionId }).strict(),
+]);
 export const startInput = z.object({
   pluginConnectionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   workspace: codeWorktreeChoice.optional(),
@@ -368,7 +375,7 @@ export type UpdateState = {
   stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
   detail?: DesktopDetail;
 };
-export type TaskSummary = { id: string; title: string; status: string; unreadable?: true };
+export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number };
 export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
   | { stage: "connected"; label: string; storage: "device" | "session"; draftNamespace: string }) & { detail?: DesktopDetail };
 /**
@@ -600,6 +607,7 @@ export type DesktopApi = {
   remoteControl(command: RemoteControlCommand): Promise<RemoteControlView>;
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
+  codeHistoryAction(input: z.input<typeof codeHistoryAction>): Promise<boolean>;
   deleteHistory(id: string): Promise<DeleteHistoryResult>;
   compactTask(id: string): Promise<CompactHistoryResult>;
   moreHistory(): Promise<void>;

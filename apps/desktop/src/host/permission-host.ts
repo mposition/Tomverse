@@ -9,8 +9,8 @@ import { permissionMode, type PermissionCommand, type PermissionModeId, type Per
  * are written; the Code runtime gets the mode from a message of the main
  * process and reads the same rule files itself.
  *
- * Allow all is never saved: the app starts in ask mode again, so it is never
- * on by surprise. The other modes are remembered between runs.
+ * The device-wide file stores Ask in place of Allow all. A verified local
+ * project can restore its own confirmation through the project host.
  */
 
 export class DesktopPermissions {
@@ -33,6 +33,11 @@ export class DesktopPermissions {
 
   get current() {
     return this.mode;
+  }
+
+  /** Applies a project selection without changing the device-wide preference. */
+  applyProjectMode(mode: PermissionModeId) {
+    this.mode = mode;
   }
 
   /** What the runtime needs: the mode, and where the user's rules are. */

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -83,6 +83,14 @@ test("Desktop restarts with the last local project and its saved CLI history", {
     allowCapabilities();
     const task = page.getByRole("complementary", { name: "History" }).getByRole("button", { name: title, exact: true });
     await expect(task).toBeVisible();
+    assert.equal((await state()).task, null);
+    const exportPath = join(directory, "saved-task.txt");
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, exportPath);
+    await task.click({ button: "right" });
+    await page.getByRole("button", { name: "Download (.txt)", exact: true }).click();
+    await expect.poll(() => readFile(exportPath, "utf8").catch(() => "")).toBe(title + "\n\n" + title + "\n\nSaved answer");
     assert.equal((await state()).task, null);
     await task.click();
     await expect(page.getByText("Saved answer", { exact: true })).toBeVisible();
