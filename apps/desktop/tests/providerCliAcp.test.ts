@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -261,7 +261,6 @@ test("A link in the project that leads to a credential file is refused whatever 
     await mkdir(join(home, ".qwen"), { recursive: true });
     await writeFile(join(home, ".qwen", "subscription_credentials.json"), "{}");
     await writeFile(join(cwd, "notes.txt"), "n");
-    const { symlink } = await import("node:fs/promises");
     const made: string[] = [];
     // A folder link (a junction on Windows) needs no privilege; a file link may not be allowed here.
     try { await symlink(join(home, ".qwen"), join(cwd, "docs", "settings"), process.platform === "win32" ? "junction" : "dir"); made.push("folder"); } catch { /* not supported here */ }
@@ -918,6 +917,35 @@ test("A CLI that can read credential files without asking starts in a project ho
     assert.equal(many?.credentialStart?.paths.length, CREDENTIAL_START_SHOWN);
     assert.equal(many?.credentialStart?.more, 7);
   });
+  // The search judges names as a permission request does: provider settings folders and credential-store names count too.
+  await withProject(async (directory) => {
+    await mkdir(join(directory, ".qwen"));
+    await writeFile(join(directory, ".qwen", "settings.json"), "{}");
+    await writeFile(join(directory, "auth.json"), "{}");
+    await writeFile(join(directory, "docs", "api-key.txt"), "x");
+    assert.deepEqual((await credentialStartCard("qwen", directory))?.credentialStart?.paths, [".qwen/**", "auth.json", "docs/api-key.txt"]);
+  });
+  // A link is judged by where it really leads: an ordinary name leading to a credential file, or to a folder outside the
+  // project, counts; a link to a place inside the project is searched where that place is; one that leads nowhere counts.
+  const outside = await mkdtemp(join(tmpdir(), "tomverse-provider-acp-outside-"));
+  try {
+    await writeFile(join(outside, ".env"), "TOKEN=1\n");
+    await mkdir(join(outside, "shared"));
+    await mkdir(join(outside, ".qwen"));
+    await writeFile(join(outside, "shared", "notes.txt"), "x");
+    await withProject(async (directory) => {
+      const folderLink = process.platform === "win32" ? "junction" : "dir";
+      const expected: string[] = [];
+      try { await symlink(join(outside, ".env"), join(directory, "config"), "file"); expected.push("config"); } catch { /* not allowed here */ }
+      try { await symlink(join(outside, "shared"), join(directory, "vendor"), folderLink); expected.push("vendor/**"); } catch { /* not allowed here */ }
+      try { await symlink(join(outside, ".qwen"), join(directory, "settings"), folderLink); expected.push("settings"); } catch { /* not allowed here */ }
+      try { await symlink(join(directory, "docs"), join(directory, "docs-link"), folderLink); } catch { /* not allowed here */ }
+      try { await symlink(join(outside, "missing.txt"), join(directory, "later.txt"), "file"); expected.push("later.txt"); } catch { /* not allowed here */ }
+      const card = await credentialStartCard("google", directory);
+      if (expected.length) assert.deepEqual(card?.credentialStart?.paths, expected.sort());
+      else assert.equal(card, null);
+    });
+  } finally { await rm(outside, { recursive: true, force: true }); }
   // A project folder that cannot be searched counts as holding them.
   const missing = await credentialStartCard("qwen", join(tmpdir(), `tomverse-missing-${Date.now()}`));
   assert.deepEqual(missing?.credentialStart?.paths, ["**"]);
@@ -989,7 +1017,6 @@ test("A command that names a link or a folder leading to a credential store is r
     await writeFile(join(home, ".env"), "SECRET=1");
     await writeFile(join(home, ".qwen", "settings.json"), "{}");
     await writeFile(join(cwd, "notes.txt"), "n");
-    const { symlink } = await import("node:fs/promises");
     const made: string[] = [];
     try { await symlink(join(home, ".env"), join(cwd, "link"), "file"); made.push("file"); } catch { /* not allowed here */ }
     try { await symlink(join(home, ".qwen"), join(cwd, "cfg"), process.platform === "win32" ? "junction" : "dir"); made.push("folder"); } catch { /* not allowed here */ }

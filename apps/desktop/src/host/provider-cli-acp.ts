@@ -1,4 +1,5 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { commandNamesSecretPath, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { PermissionModeId } from "../permission-contract";
@@ -179,6 +180,46 @@ function judgeCredential(path: string, cwd: string, whenUnresolved: boolean): bo
     return acpSecretPath(value);
   };
   return judged(resolve(cwd, path)) || judged(real);
+}
+
+/**
+ * The places in the project a CLI that reads without asking could read credentials from, relative to it with forward slashes,
+ * judged as a permission request is: by acpSecretPath (isSecretPath, provider settings folders such as `.qwen`, names such as
+ * `auth.json` or `api-key`) and, for a link, by where it really leads (namesCredential: a link named `config` to an outside `.env`
+ * counts, and so does one that cannot be resolved). A link to a folder outside the project counts as a whole (`<link>/**`): it
+ * could hold anything, and it is not searched. A folder that is one, or cannot be listed, is given as `<folder>/**` and not searched;
+ * a project folder that cannot be listed is an error. No link is followed while searching: a link inside the project leads to a
+ * place that is searched where it really is.
+ */
+export async function acpCredentialPathsIn(root: string): Promise<string[]> {
+  const real = projectRoot(root);
+  if (!real) throw new Error("The project folder cannot be read.");
+  const found: string[] = [];
+  const base = root.replaceAll("\\", "/").replace(/\/+$/, "");
+  const pending = [""];
+  while (pending.length) {
+    const folder = pending.pop()!;
+    let entries: Dirent[];
+    try { entries = await readdir(folder ? `${base}/${folder}` : base, { withFileTypes: true }); } catch (error) {
+      if (!folder) throw error;
+      found.push(`${folder}/**`);
+      continue;
+    }
+    for (const entry of entries) {
+      const path = folder ? `${folder}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        if (namesCredential(path, root)) { found.push(path); continue; }
+        const target = realPathOf(path, root);
+        let isFolder = false;
+        try { isFolder = target !== null && statSync(target).isDirectory(); } catch { /* nothing there to read */ }
+        if (isFolder && !within(target!, real)) found.push(`${path}/**`);
+      } else if (entry.isDirectory()) {
+        if (acpSecretPath(path)) found.push(`${path}/**`);
+        else pending.push(path);
+      } else if (acpSecretPath(path)) found.push(path);
+    }
+  }
+  return found.sort();
 }
 
 /**

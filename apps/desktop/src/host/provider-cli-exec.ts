@@ -9,7 +9,7 @@ import type { PermissionModeId } from "../permission-contract";
 import type { ApprovalRequest } from "../contract";
 import { CLI_READ_ONLY_REFUSAL, CREDENTIAL_START_SHOWN, cliMayReadCredentials, cliPermissionPlan, cliReadOnlyRefused, isLiveAcpProvider, LIVE_CLI_LIMITS, liveCliNames, ZAI_ANTHROPIC_BASE_URL, type CliPermissionPlan, type LiveCliProvider } from "../provider-cli-exec-contract";
 import { codeProcessLaunch } from "./code-process-launch";
-import { ACP_EXIT_GRACE_MS, acpArguments, createAcpClient } from "./provider-cli-acp";
+import { ACP_EXIT_GRACE_MS, acpArguments, acpCredentialPathsIn, createAcpClient } from "./provider-cli-acp";
 
 /**
  * Runs the person's own provider CLI (Codex `exec`, Claude Code's stream protocol, or an ACP agent: Qwen Code, Grok Build, Kimi Code,
@@ -109,13 +109,14 @@ export async function credentialPathsIn(root: string): Promise<string[]> {
 
 /**
  * The card a task on a CLI that can read credential files without asking must have approved before it starts (cliMayReadCredentials),
- * or null when it starts without one: another CLI, or a project with no credential files. A project folder that cannot be
+ * or null when it starts without one: another CLI, or a project with no credential files, judged as its permission requests
+ * are (acpCredentialPathsIn: provider settings folders and links too). A project folder that cannot be
  * searched counts as holding them (`**`). It names up to CREDENTIAL_START_SHOWN of them and counts the rest; it is answered at this PC only.
  */
 export async function credentialStartCard(provider: LiveCliProvider, root: string, clean: (text: string) => string = (text) => text): Promise<ApprovalRequest | null> {
   if (!cliMayReadCredentials(provider)) return null;
   let found: string[];
-  try { found = await credentialPathsIn(root); } catch { found = ["**"]; }
+  try { found = await acpCredentialPathsIn(root); } catch { found = ["**"]; }
   if (!found.length) return null;
   const cli = liveCliNames[provider];
   return { id: randomUUID(), root: clean(root), tool: cli, canRemember: false, atPcOnly: true,
