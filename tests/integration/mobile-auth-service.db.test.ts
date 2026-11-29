@@ -678,6 +678,9 @@ test("Desktop Review and Images require their server switch and keep product and
   const ownChat = await prisma.conversation.create({
     data: { userId: user.id, title: "Own Chat", selectedModels: "[]", productKey: "chat" },
   });
+  const lockedReview = await prisma.conversation.create({
+    data: { userId: user.id, title: "Locked review", selectedModels: "[]", productKey: "review", password: "locked" },
+  });
   const { tokens } = await issueMobileSession({ request: request(), userId: user.id, platform: "desktop", deviceLabel: "Desktop" });
   const make = (path: string, method = "GET", payload?: object) => new Request("https://tomverse.test" + path, {
     method,
@@ -698,8 +701,13 @@ test("Desktop Review and Images require their server switch and keep product and
     assert.equal(created.status, 200, await created.clone().text());
     const id = (await created.json()).id;
     assert.equal((await prisma.conversation.findUniqueOrThrow({ where: { id } })).productKey, "review");
-    assert.equal((await deleteConversation(make(`/api/conversations/${id}`, "DELETE"),
-      { params: Promise.resolve({ conversationId: id }) })).status, 403);
+    const remove = (conversationId: string) => deleteConversation(make(`/api/conversations/${conversationId}`, "DELETE"),
+      { params: Promise.resolve({ conversationId }) });
+    delete process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED;
+    assert.equal((await remove(id)).status, 403);
+    process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED = "true";
+    assert.equal((await remove(foreign.id)).status, 403);
+    assert.equal((await remove(lockedReview.id)).status, 423);
     for (const conversationId of [foreign.id, ownChat.id]) {
       const result = await preflight.POST(make("/api/chat/preflight", "POST", {
         comparisonId: Date.now().toString(), conversationId, modelIds: ["gpt-6-luna", "gpt-5-6-luna"],
@@ -724,6 +732,8 @@ test("Desktop Review and Images require their server switch and keep product and
     const absentId = "missing-desktop-image";
     assert.equal((await download.GET(make(`/api/images/generations/${absentId}/download?preview=1`),
       { params: Promise.resolve({ generationId: absentId }) })).status, 404);
+    assert.equal((await remove(id)).status, 200);
+    assert.equal(await prisma.conversation.findUnique({ where: { id } }), null);
   } finally {
     for (const name of names) {
       const value = previous[name];
