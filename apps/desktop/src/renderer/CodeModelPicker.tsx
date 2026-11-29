@@ -13,8 +13,8 @@ import { DesktopModelPicker } from "./DesktopModelPicker";
  * selects the catalogue's `smart-adaptive` entry; the control then names it
  * as Chat's does. `name` is the selected model's catalogue name.
  */
-export function CodeModelPicker({ account, language, label, models, selectedId, name, continuing, detail, disabled, onSelect, effort }: {
-  account?: string; language: Language; label: string; models: Model[]; selectedId: string; name: string; continuing?: boolean; detail?: string;
+export function CodeModelPicker({ account, language, label, models, selectedId, name, detail, disabled, onSelect, effort }: {
+  account?: string; language: Language; label: string; models: Model[]; selectedId: string; name: string; detail?: string;
   disabled: boolean; onSelect(id: string): void; effort: ReactNode;
 }) {
   const contextCopy = desktopShellCopy[language].codeModelContext;
@@ -32,6 +32,6 @@ export function CodeModelPicker({ account, language, label, models, selectedId, 
       else if (auto) onSelect(manual.find(({ id }) => id === lastManual)?.id ?? manual[0]!.id);
     } : undefined}
     onChoose={([id]) => { if (id) { setLastManual(id); onSelect(id); } }} effort={effort}>
-    {auto && !continuing && <Sparkles size={15} />}{auto && !continuing ? autoRoutingCopy[language].label : name}{detail}
+    {auto && <Sparkles size={15} />}{auto ? autoRoutingCopy[language].label : name}{detail}
   </DesktopModelPicker>;
 }

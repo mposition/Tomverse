@@ -90,6 +90,7 @@ export type CodeGitWorkspace = { kind: "unavailable" } | {
 export const codeEffort = z.string().regex(/^(?:default|[a-z][a-z0-9_-]{0,23})$/);
 export const codeLimitProfile = z.enum(["standard", "extended", "unlimited"]);
 export type CodeLimitProfile = z.infer<typeof codeLimitProfile>;
+export type CodeStartIssue = "cliStartUnavailable" | "cliStartModelUnavailable" | "cliStartHistoryUnavailable";
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
 export const codeHistoryTitle = z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH);
 export const codeHistoryAction = z.discriminatedUnion("action", [
@@ -599,7 +600,7 @@ export type DesktopApi = {
   newTask(): Promise<void>;
   confirmHandoff(input: WorkspaceHandoffInput): Promise<WorkspaceHandoff | null>;
   removeHandoff(id: string): Promise<void>;
-  start(input: StartInput): Promise<void>;
+  start(input: StartInput): Promise<CodeStartIssue | void>;
   resume(id: string): Promise<boolean>;
   followUp(id: FollowUpTarget, text: string): Promise<boolean>;
   queueMessage(id: string, operation: QueueOperation): Promise<boolean>;
