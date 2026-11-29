@@ -29,7 +29,7 @@ import { mobileCopy } from "../../../../locales/mobile";
 import { desktopCodeBrowserCopy } from "../../../../locales/desktopCodeBrowser";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
 import type { AccountPreferences, AccountTheme } from "../account-settings-contract";
-import { MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
+import { isCodePreviewImagePath, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES, MAX_HANDOFF_EXCERPT_CHARACTERS, type ApprovalRequest, type CodeReference, type DesktopApi, type Snapshot,
   type CodeWorktreeChoice, type Model, type StartInput, type Task } from "../contract";
 import { liveCliFile, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, cliProviders, codeRouteFor, kimiFixtureExecution, providerClis, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type CliProvider } from "../code-execution";
@@ -137,10 +137,39 @@ function applyTheme(theme: Theme) {
   localStorage.setItem("tomverse.theme", theme);
 }
 
-function CodeReferenceLabel({ reference, copy }: { reference: NonNullable<Task["references"]>[number]; copy: ShellCopy }) {
+function CodeReferenceItem({ reference, copy, source, id, children }: {
+  reference: NonNullable<Task["references"]>[number]; copy: ShellCopy; source: "draft" | "task"; id: string | null; children?: ReactNode;
+}) {
+  const { path: filePath, kind } = reference;
+  const [preview, setPreview] = useState<string>();
+  useEffect(() => {
+    if (kind !== "file" || !isCodePreviewImagePath(filePath)) return;
+    let active = true;
+    let url: string | undefined;
+    const input = source === "task" ? { source, id, path: filePath } as const : id ? { source, id } as const : null;
+    if (!input) return;
+    void window.desktop.previewCodeReference(input).then((image) => {
+      if (!image || !active) return;
+      url = URL.createObjectURL(new Blob([new Uint8Array(image.bytes)], { type: image.mimeType }));
+      setPreview(url);
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [source, id, filePath, kind]);
+
   const Icon = reference.kind === "folder" ? Folder : File;
-  const path = reference.path === "." ? copy.rootFolder : reference.path;
-  return <><Icon size={14} aria-hidden="true" /><span title={reference.path}>{path}</span></>;
+  const path = filePath === "." ? copy.rootFolder : filePath;
+  return <li className={preview ? "has-preview" : undefined}>
+    {preview ? <img className="code-reference-thumb" src={preview} alt="" draggable={false} onError={() => {
+      URL.revokeObjectURL(preview);
+      setPreview(undefined);
+    }} />
+      : <Icon size={14} aria-hidden="true" />}
+    <span title={filePath}>{path}</span>
+    {children}
+  </li>;
 }
 
 function CodePlanAnalysis({ analysis, language }: {
@@ -162,6 +191,7 @@ function CodePlanAnalysis({ analysis, language }: {
 function TaskConversation({ task, models, language, openSettings, engine, onRewound, insertReview }: { task: Task; models: Model[]; language: Language; openSettings: () => void; engine?: ReactNode; onRewound?: (text: string) => void; insertReview?: (text: string) => boolean }) {
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
+  const taskCli = task.execution?.executionMode === "provider_cli" ? cliName(task.execution.cli, language) : undefined;
   // What happened to the last rewind or fork: kept here, because the message it was started from may be gone after a rewind.
   const [turnNotice, setTurnNotice] = useState<{ key: string; text: string } | null>(null);
   const turnKey = `${task.id}:${task.status}`;
@@ -193,7 +223,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
             <div data-handoff-content="code">{entry.text}</div>
             {entry.turn !== undefined && onRewound && <TurnMenu task={task} turn={entry.turn} language={language} onRewound={onRewound} notify={(text) => setTurnNotice(text ? { key: turnKey, text } : null)} />}
             {index === 0 && !!task.references?.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
-              {task.references.map((reference) => <li key={reference.path}><CodeReferenceLabel reference={reference} copy={copy} /></li>)}
+              {task.references.map((reference) => <CodeReferenceItem key={JSON.stringify([task.id, task.root, reference.path])}
+                reference={reference} copy={copy} source="task" id={task.id} />)}
             </ul>}
           </div>}
       </li>}
@@ -237,7 +268,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
     <footer className="task-status" aria-live="polite">
       <span>{copy[statusLabels[task.status]]}</span>
       {task.execution?.executionMode === "tomverse_api" && <span>Tomverse API</span>}
-      {task.execution?.executionMode === "provider_cli" && <span>{desktopCodeExecutionCopy[language][task.liveCli ? "cliLive" : "cliFixture"].replace("{cli}", cliName(task.execution.cli, language))}</span>}
+      {taskCli && <span>{desktopCodeExecutionCopy[language][task.liveCli ? "cliLive" : "cliFixture"].replace("{cli}",
+        () => task.liveCliModel === undefined ? taskCli : `${taskCli} · ${task.liveCliModel ?? native.cliDefaultModel}`)}</span>}
       {task.savedLocally === false && <span>{copy.sessionOnly}</span>}
       {task.effort && task.effort !== "default" && <span>{copy.requestedEffort.replace("{effort}", effortLabel(language, task.effort))}</span>}
       {task.actual && <span>{copy.appliedEffort.replace("{effort}", effortLabel(language, task.actual))}</span>}
@@ -1165,14 +1197,13 @@ ${text}` : text;
                   }
                 }} />
               {!!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
-                {codeReferences.map((reference) => <li key={reference.id}>
-                  <CodeReferenceLabel reference={reference} copy={copy} />
+                {codeReferences.map((reference) => <CodeReferenceItem key={reference.id} reference={reference} copy={copy} source="draft" id={reference.id}>
                   <button className="icon" type="button" disabled={busy} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
                     onClick={() => void act(async () => {
                       await window.desktop.removeCodeReference(reference.id);
                       setCodeReferences((current) => current.filter(({ id }) => id !== reference.id));
                     })}><X size={13} /></button>
-                </li>)}
+                </CodeReferenceItem>)}
               </ul>}
               <PromptAttachmentChips scope={attachmentScope} language={language} disabled={Boolean(busy)} />
             </div>

@@ -54,6 +54,11 @@ export const MAX_CODE_PROMPT_CHARACTERS = 24_000;
 export const MAX_HANDOFF_EXCERPT_CHARACTERS = 2_400;
 export const codeReferenceKind = z.enum(["file", "folder"]);
 export const codeReferencePath = z.string().min(1).max(2048);
+export const isCodePreviewImagePath = (path: string) => /\.(?:png|jpe?g|webp|gif)$/i.test(path);
+export const codeReferencePreview = z.discriminatedUnion("source", [
+  z.object({ source: z.literal("draft"), id: z.uuid() }).strict(),
+  z.object({ source: z.literal("task"), id: z.string().min(1).max(80).nullable(), path: codeReferencePath }).strict(),
+]);
 /** A clipboard image for Code: the types the agents' image tools read, at most 3 MB, what view_image reads (code-attachments.ts). */
 export const codePastedImage = z.object({
   name: z.string().max(200),
@@ -320,6 +325,8 @@ export type Task = {
   nativeRuns?: CodeNativeRunEvidence[];
   /** Run by the person's own provider CLI on this computer (no Tomverse API, no credits). */
   liveCli?: true;
+  /** A live CLI model label, or null when the CLI is using its default and has not supplied a model id. */
+  liveCliModel?: string | null;
   pendingNativeApproval?: { callId: string; turnId: string };
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
   cliContinuation?: CodeCliContinuation & { sourceModel?: string; stage: "checking" | "unavailable" | "started" };
@@ -565,6 +572,7 @@ export type DesktopApi = {
   retryCodeCatalog(): Promise<void>;
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;
   removeCodeReference(id: string): Promise<void>;
+  previewCodeReference(input: z.input<typeof codeReferencePreview>): Promise<ImageBytes | null>;
   /** An image pasted into the Code composer, saved in the project's attachment folder and attached as a project file. */
   pasteCodeImage(input: z.input<typeof codePastedImage>): Promise<{ references: CodeReference[]; rejected: number }>;
   newTask(): Promise<void>;

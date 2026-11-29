@@ -255,6 +255,49 @@ async function realpathOf(path: string) {
   return (await realpath(path)).toLowerCase();
 }
 
+test("Codex fits a long Windows protection profile by making nested Git checkouts read-only", async () => {
+  await withFake(async (directory) => {
+    const record = join(directory, "record.json");
+    const checkout = join(directory, "checkout with spaces");
+    await mkdir(join(checkout, "embedded", ".git"), { recursive: true });
+    await mkdir(join(directory, "checkout with spaces-other"));
+    await writeFile(join(checkout, ".git"), "gitdir: somewhere");
+    await writeFile(join(checkout, "embedded", ".env"), "A=1");
+    await writeFile(join(directory, "checkout with spaces-other", ".env"), "A=1");
+    await writeFile(join(directory, ".env"), "A=1");
+    const fill = (folder: string, from: number, to: number) => Promise.all(Array.from({ length: to - from }, (_, index) =>
+      writeFile(join(folder, `.env.${index + from}.${"x".repeat(135)}`), "A=1")));
+    const start = () => baseRun(directory, { scenario: "codex-ok", record }, { mode: "allow_all", platform: "win32" });
+    const profile = async () => (JSON.parse(await readFile(record, "utf8")) as { args: string[] }).args
+      .find((arg) => arg.startsWith("permissions.tomverse="))!;
+
+    await fill(checkout, 0, 165);
+    const before = start();
+    assert.equal((await runProviderCli(before)).status, "completed");
+    assert.ok((await profile()).length > 28_000);
+    assert.match(await profile(), /"checkout with spaces\/\.git"="read"/);
+    assert.ok(!before.events.some(({ type }) => type === "protection_compacted"));
+
+    await fill(checkout, 165, 250);
+    const compact = start();
+    assert.equal((await runProviderCli(compact)).status, "completed");
+    assert.equal(compact.events[0]?.type, "protection_compacted");
+    assert.match(await profile(), /"checkout with spaces"="read"/);
+    assert.doesNotMatch(await profile(), /"checkout with spaces\//);
+    assert.match(await profile(), /"checkout with spaces-other\/\.env"="read"/);
+    assert.match(await profile(), /"\.env"="read"/);
+
+    await rm(record);
+    await fill(directory, 0, 250);
+    const tooLong = start();
+    const failure = await runProviderCli(tooLong);
+    assert.equal(failure.status, "failed");
+    assert.equal(failure.notice, "cliCredentialProfileTooLong");
+    assert.deepEqual(tooLong.events, []);
+    await assert.rejects(readFile(record), { code: "ENOENT" });
+  });
+});
+
 test("A run that ends badly or without saying how it went is not reported as completed", async () => {
   await withFake(async (directory) => {
     const failed = await runProviderCli(baseRun(directory, { scenario: "codex-fail" }));

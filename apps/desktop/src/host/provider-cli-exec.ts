@@ -28,6 +28,7 @@ export type ExecEvent =
   | { type: "command"; id: string; command: string; state: "running" | "done" | "failed" | "declined"; exitCode?: number | null; output?: string }
   | { type: "files"; id: string; files: ExecFile[]; state: "running" | "done" | "failed" }
   | { type: "tool"; id: string; name: string; detail?: string; state: "running" | "done" | "failed" }
+  | { type: "protection_compacted" }
   | { type: "notice"; text: string }
   | { type: "turn"; state: "completed" | "failed"; error?: string };
 
@@ -73,8 +74,26 @@ export function codexWriteProfile(readOnlyPaths: readonly string[]): string[] {
   return ["-c", 'default_permissions="tomverse"', "-c", `permissions.tomverse={filesystem={${entries.join(", ")}}}`];
 }
 
-/** Codex's command line cannot grow without bound (Windows stops at 32 767 characters). */
-const PROFILE_CHARACTERS = 28_000;
+// CreateProcessW counts UTF-16 code units, including the terminating NUL. Node quotes arguments with spaces, tabs or quotes.
+const WINDOWS_COMMAND_LINE_LIMIT = 32_767;
+function windowsCommandLineLength(file: string, args: readonly string[]): number {
+  return [file, ...args].reduce((length, arg) => {
+    if (!arg) return length + 3;
+    if (!/[ \t"]/.test(arg)) return length + arg.length + 1;
+    const escaped = arg.replace(/(\\*)"/g, (_, slashes: string) => slashes.repeat(2) + '\\"').replace(/\\+$/, "$&$&");
+    return length + escaped.length + 3;
+  }, 0);
+}
+
+/** An exact read-only directory covers every protected name within that nested Git checkout. */
+function compactCredentialPaths(paths: readonly string[]): string[] {
+  const roots: string[] = [];
+  const candidates = paths.flatMap((path) => path.match(/^(.+)\/\.git(?:\/\*\*)?$/s)?.[1] ?? []);
+  for (const dir of candidates.sort((a, b) => a.length - b.length)) {
+    if (!roots.some((root) => dir.startsWith(root + "/"))) roots.push(dir);
+  }
+  return [...roots, ...paths.filter((path) => !roots.some((root) => path === root || path.startsWith(root + "/")))];
+}
 
 /**
  * The files and folders under `root` that can hold credentials (isSecretPath), relative to it with forward slashes; a
@@ -370,6 +389,7 @@ export type ExecResult = {
   status: "completed" | "stopped" | "failed" | "unknown";
   exitCode: number | null;
   error?: string;
+  notice?: "cliCredentialProfileTooLong";
   plan: CliPermissionPlan;
   /** Lines the CLI printed that were too long or not protocol JSON. */
   skipped: number;
@@ -453,29 +473,37 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   if (run.onCatalog && !isLiveAcpProvider(run.provider)) return result("failed", null);
   if (!run.onCatalog && cliReadOnlyRefused(run.provider, run.mode)) return result("failed", null, { error: CLI_READ_ONLY_REFUSAL });
   // Codex changes files without asking in the write modes, so the credential files it may read are made read-only first.
+  const codexWrite = run.provider === "openai" && plan.grants !== "read_only";
   let readOnlyPaths: string[] = [];
-  try { if (run.provider === "openai" && plan.grants !== "read_only") readOnlyPaths = await credentialPathsIn(run.cwd); } catch {
+  try { if (codexWrite) readOnlyPaths = await credentialPathsIn(run.cwd); } catch {
     return result("failed", null, { error: "The project folder could not be read." });
   }
-  if (codexWriteProfile(readOnlyPaths).join(" ").length > PROFILE_CHARACTERS) {
-    return result("failed", null, { error: "The project has too many credential files to protect. Use Read only, or another route." });
-  }
   const acp = isLiveAcpProvider(run.provider);
-  const args = [...(run.argsPrefix ?? []),
-    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths, model: run.model })
-      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model }))];
+  const command = (paths: readonly string[]) => codeProcessLaunch(run.file, [...(run.argsPrefix ?? []),
+    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths: paths, model: run.model })
+      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model }))]);
   if (run.provider === "zai" && !run.zai?.key) return result("failed", null, { error: "Add the Z.ai Coding Plan key in Settings > Development CLIs." });
   if (run.signal.aborted) return result("stopped", null);
 
-  const launch = codeProcessLaunch(run.file, args);
+  let launch = command(readOnlyPaths);
+  let compacted = false;
+  const profileTooLong = () => result("failed", null, { notice: "cliCredentialProfileTooLong" });
+  if (codexWrite && (run.platform ?? process.platform) === "win32" &&
+      windowsCommandLineLength(launch.file, launch.args) > WINDOWS_COMMAND_LINE_LIMIT) {
+    launch = command(compactCredentialPaths(readOnlyPaths));
+    if (windowsCommandLineLength(launch.file, launch.args) > WINDOWS_COMMAND_LINE_LIMIT) return profileTooLong();
+    compacted = true;
+  }
+  const startFailure = (code?: string) => codexWrite && code === "E2BIG"
+    ? profileTooLong() : result("failed", null, { error: "The CLI could not be started." });
   let child: ChildProcess;
   try {
     child = spawn(launch.file, launch.args, {
       cwd: run.cwd, env: cliExecEnvironment(run.env, run.provider, run.platform, run.zai), shell: false, windowsHide: true,
       detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
     });
-  } catch {
-    return result("failed", null, { error: "The CLI could not be started." });
+  } catch (error) {
+    return startFailure((error as NodeJS.ErrnoException).code);
   }
   const pid = child.pid;
   const onExit = () => { if (pid) killTreeSync(pid); };
@@ -489,7 +517,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   let error: string | undefined;
   let bytes = 0;
   let overflow = false;
-  let spawnFailed = false;
+  let spawnError: NodeJS.ErrnoException | undefined;
   let approvals = Promise.resolve();
   const pendingApprovals = new Map<string, AbortController>();
   const send = (frame: Json) => { try { stdin.write(`${JSON.stringify(frame)}\n`); } catch { /* The CLI already ended. */ } };
@@ -567,7 +595,8 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   const closed = new Promise<number | null>((resolve) => {
     let settled = false;
     const done = (code: number | null) => { if (!settled) { settled = true; resolve(code); } };
-    child.once("error", () => { spawnFailed = true; done(null); });
+    child.once("error", (error) => { spawnError = error; done(null); });
+    if (compacted) child.once("spawn", () => run.onEvent({ type: "protection_compacted" }));
     child.once("close", (code) => done(code));
     child.once("exit", (code) => {
       // Whatever the CLI left running (a background command, a child of a crashed CLI) ends with it, and a question
@@ -600,7 +629,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     stdout.end();
     await approvals.catch(() => undefined);
     await client?.idle();
-    if (spawnFailed) return result("failed", null, { error: "The CLI could not be started." });
+    if (spawnError) return startFailure(spawnError.code);
     if (run.signal.aborted) return result("stopped", exitCode);
     if (overflow) return result("failed", exitCode, { error: "The CLI printed more than Tomverse Desktop reads." });
     // An ACP agent that finished its turn is ended by this adapter when it does not leave itself, so its exit code says nothing.

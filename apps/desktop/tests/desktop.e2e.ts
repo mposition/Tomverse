@@ -402,12 +402,20 @@ setTimeout(() => process.exit(0), 35000).unref();
     // "+" is the first control of the Code composer, as in Chat and Review.
     assert.equal(await page.locator("form.composer .composer-actions > *").first().evaluate((node) => node.classList.contains("code-attach-menu")), true);
     // A pasted screenshot is saved in the same folder and attached as a project file.
-    await composer.evaluate((textarea, encoded) => {
+    const pastedPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const pasteImage = () => composer.evaluate((textarea, encoded) => {
       const transfer = new DataTransfer();
       transfer.items.add(new File([Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0))], "image.png", { type: "image/png" }));
       textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
-    }, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+    }, pastedPng);
+    const expectImage = async (references: typeof draftReferences) => {
+      const thumbnail = references.locator("img.code-reference-thumb");
+      await expect(thumbnail).toBeVisible();
+      await expect.poll(() => thumbnail.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+    };
+    await pasteImage();
     await expect(draftReferences).toContainText(/\.tomverse-attachments\/\d{8}-\d{6}-image\.png/);
+    await expectImage(draftReferences);
     await draftReferences.getByRole("button", { name: /^Remove \.tomverse-attachments\// }).click();
     await expect.poll(() => readdir(join(root, ".tomverse-attachments"))).toEqual([".gitignore"]);
     // A file the person keeps in that folder and attaches from the project is theirs: taking it off the draft leaves it.
@@ -433,11 +441,19 @@ setTimeout(() => process.exit(0), 35000).unref();
     await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
     assert.equal(gateway.completions.length, requestsBeforeAttach);
 
+    await pasteImage();
+    await expectImage(draftReferences);
     await composer.fill("Inspect the project");
     await send.click();
     await expect(page.getByText(htmlAnswer, { exact: true })).toBeVisible();
     await expect(draftReferences).toHaveCount(0);
-    await expect(savedReferences.getByRole("listitem")).toHaveCount(2);
+    await expect(savedReferences.getByRole("listitem")).toHaveCount(3);
+    await expectImage(savedReferences);
+    await writeFile(join(root, "unattached.png"), Buffer.from(pastedPng, "base64"));
+    assert.equal(await page.evaluate(async () => {
+      const { task } = await window.desktop.state();
+      return window.desktop.previewCodeReference({ source: "task", id: task!.id, path: "unattached.png" });
+    }), null, "a project image without an authorized reference cannot be previewed");
     const firstReferenceRequest = gateway.completions[requestsBeforeAttach]?.body.messages.find((message: { role: string }) => message.role === "user");
     assert.match(firstReferenceRequest.content, /"path":"sum\.mjs","kind":"file"/);
     assert.match(firstReferenceRequest.content, /"path":"fixtures","kind":"folder"/);
@@ -491,11 +507,13 @@ setTimeout(() => process.exit(0), 35000).unref();
     assert.ok(journals.some((journal) => journal.tools.some((entry: { output?: { exitCode?: number } }) => entry.output?.exitCode === 0)));
     assert.ok(journals.some((journal) => journal.status === "unknown_outcome" || journal.status === "cancelled"));
     assert.ok(gateway.completions.some((request) => request.body.tomverse_effort === "high"));
-    assert.deepEqual(journals.find((journal) => journal.tasks[0].prompt === "Inspect the project")?.tasks[0].references,
-      [{ path: "sum.mjs", kind: "file" }, { path: "fixtures", kind: "folder" }]);
+    const projectReferences = journals.find((journal) => journal.tasks[0].prompt === "Inspect the project")?.tasks[0].references;
+    assert.deepEqual(projectReferences.slice(0, 2), [{ path: "sum.mjs", kind: "file" }, { path: "fixtures", kind: "folder" }]);
+    assert.match(projectReferences[2].path, /^\.tomverse-attachments\/\d{8}-\d{6}-image\.png$/);
 
     await page.getByRole("button", { name: "Inspect the project", exact: true }).click();
-    await expect(savedReferences.getByRole("listitem")).toHaveCount(2);
+    await expect(savedReferences.getByRole("listitem")).toHaveCount(3);
+    await expectImage(savedReferences);
     await expect(page.getByRole("list", { name: "Task conversation" })).not.toContainText("workspace-relative path identifiers");
     await page.getByRole("button", { name: "Apply the patch and run its check" }).click();
     await expect(page.getByText("The command returned.", { exact: true })).toBeVisible();

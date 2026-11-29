@@ -53,7 +53,7 @@ import { desktopIdentityProvider, desktopLoginEmail, type DesktopEmailResult, ty
 import { link, mkdtemp, open, readFile, realpath, rm, unlink } from "node:fs/promises";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
-import { carryAttachmentCopies, copyOutsideFile, discardAttachmentCopy, savePastedImage } from "./code-attachments";
+import { carryAttachmentCopies, copyOutsideFile, discardAttachmentCopy, readCodeAttachmentPreview, savePastedImage } from "./code-attachments";
 import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { z } from "zod";
@@ -68,7 +68,7 @@ import { Gateway } from "../../../tomverse-cli/src/gateway.js";
 import { resolveEndpoint } from "../../../tomverse-cli/src/config.js";
 import { subagentStopInput } from "../orchestrate-contract";
 import { DesktopPermissions } from "./permission-host";
-import { codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
+import { codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, backgroundInput, codeExtensionsInput, codeMemoryInput, followUpInput, historyTurnInput, queueInput, sessionId, startInput, workspaceHandoffInput,
   type ApprovalRequest, type CodeReference, type CompactHistoryResult, type DeleteHistoryResult,
   type Decision, type ForkTurnResult, type RecoveryResult, type RewindTurnResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
@@ -1262,10 +1262,11 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   const provider = choice?.provider;
   const file = provider ? liveCliFile[provider] : undefined;
   // A Tomverse model the person chose runs by its provider's own id, read from the catalogue this window was given; the window never names that id.
-  const chosen = choice?.localModelId && choice.provider !== "zai"
-    ? state.providerCliModels?.[choice.provider]?.find(({ id }) => id === choice.localModelId)?.id
-    : choice?.catalogueModelId && !isLiveAcpProvider(choice.provider) ? state.models.find(({ id, provider: owner }) =>
-      id === choice.catalogueModelId && owner === liveCliCatalogProvider[choice.provider])?.providerModelId : undefined;
+  const localModel = choice?.localModelId && choice.provider !== "zai"
+    ? state.providerCliModels?.[choice.provider]?.find(({ id }) => id === choice.localModelId) : undefined;
+  const catalogueModel = choice?.catalogueModelId && !isLiveAcpProvider(choice.provider)
+    ? state.models.find(({ id, provider: owner }) => id === choice.catalogueModelId && owner === liveCliCatalogProvider[choice.provider]) : undefined;
+  const chosen = localModel?.id ?? catalogueModel?.providerModelId;
   if ((choice?.catalogueModelId || choice?.localModelId) && !(chosen && cliModelArgumentPattern.test(chosen))) {
     throw new Error("The selected model is unavailable on this CLI.");
   }
@@ -1276,6 +1277,8 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
     throw new Error("The selected Code execution route is unavailable.");
   }
   const key = codeConnection()?.key;
+  const modelName = localModel?.name ?? catalogueModel?.name;
+  const liveCliModel = modelName ? cleanText(cleanText(modelName, key), zai?.key) : null;
   if (key && hasCredential(draft.prompt, key)) throw new Error("The Code request contains a Tomverse credential.");
   // The Z.ai key is refused the same way: the request is saved and shown before the run, so it must not hold the key.
   if (zaiKey && draft.prompt.includes(zaiKey)) throw new Error("The Code request contains your Z.ai key.");
@@ -1298,7 +1301,7 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   const home = id ? liveHistoryHome(provider) : null;
   const task: Task = { id, root: project.path, title: text.slice(0, 80), status: "starting", entries: [{ role: "user", text }],
     execution: liveCliExecution(provider), effort: "default", changes: [], checks: [], transmission: [],
-    readOnly: permission === "read_only", savedLocally: !!home, references, liveCli: true };
+    readOnly: permission === "read_only", savedLocally: !!home, references, liveCli: true, liveCliModel };
   if (home) saveNativeHistory(home, task, mode, true);
   pendingLiveHistory = home ? { home, mode, provider } : undefined;
   discardTransientTask(state.task);
@@ -1310,7 +1313,7 @@ async function startProviderCliTask(project: ProjectRoot, draft: Pick<z.infer<ty
   referenceDraft++;
   try {
     send({ type: "start-provider-cli", runId, project, provider, file: resolved.file, prompt: draft.prompt, permission,
-      ...(chosen ? { model: chosen } : {}),
+      ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
       protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),
       ...(providerCliExecFixture ? { argsPrefix: providerCliExecFixture.argsPrefix } : resolved.args ? { argsPrefix: resolved.args } : {}), ...(zai ? { zai } : {}) });
   } catch {
@@ -2125,6 +2128,37 @@ async function chooseCodeReferences(kind: CodeReference["kind"]) {
     return { references: [...codeReferences.values()], rejected };
   } finally {
     choosing = false;
+  }
+}
+
+async function previewCodeReference(input: z.infer<typeof codeReferencePreview>) {
+  const sourceProject = projectRoot;
+  if (!sourceProject || sourceProject.remote || signingOut || closing) return null;
+  const session = chatSession.signal;
+  const draft = referenceDraft;
+  const task = input.source === "task" ? state.task : null;
+  const selectedReference = () => input.source === "draft" ? codeReferences.get(input.id)
+    : state.task && state.task.id === input.id && state.task.root === task?.root
+      ? state.task.references?.find(({ path }) => path === input.path) : undefined;
+  const reference = selectedReference();
+  if (reference?.kind !== "file") return null;
+  let project = sourceProject;
+  if (task && !same(task.root, sourceProject.path)) {
+    const scope = currentHistoryScope();
+    const worktree = scope && readManagedWorktree(managedWorktreeHome(scope), task.root);
+    if (!worktree) return null;
+    project = worktree.project;
+  }
+  try {
+    assertProjectRoot(project);
+    const image = await readCodeAttachmentPreview(new Workspace(project.path, [app.getPath("userData"), codeProjectLocks()]), reference.path);
+    const current = selectedReference();
+    if (session.aborted || signingOut || closing || projectRoot !== sourceProject || referenceDraft !== draft ||
+        current?.kind !== "file" || current.path !== reference.path) return null;
+    assertProjectRoot(project);
+    return image;
+  } catch {
+    return null;
   }
 }
 
@@ -4627,6 +4661,7 @@ function registerIpc() {
     if (owned && reference && state.root) await discardAttachmentCopy(new Workspace(state.root, [app.getPath("userData")]), reference.path).catch(() => {});
   });
   main("desktop:paste-code-image", (value) => pasteCodeImage(codePastedImage.parse(value)));
+  main("desktop:preview-code-reference", (value) => previewCodeReference(codeReferencePreview.parse(value)));
   main("desktop:new-task", async () => {
     if (state.busy || pendingMutation || choosing) return;
     discardTransientTask(state.task);
