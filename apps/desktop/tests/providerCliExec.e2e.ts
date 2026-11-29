@@ -43,6 +43,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
+  const otherProject = join(folder, "other-project");
   const profile = join(folder, "profile");
   const bin = join(folder, "bin");
   const record = join(folder, "record.json");
@@ -82,7 +83,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
   let app: ElectronApplication | undefined;
   let closed = false;
   try {
-    await Promise.all([mkdir(root), mkdir(profile), mkdir(bin)]);
+    await Promise.all([mkdir(root), mkdir(otherProject), mkdir(profile), mkdir(bin)]);
     await writeFile(join(profile, "language.txt"), "en");
     await writeFile(join(root, "notes.txt"), "Project notes\n");
     await writeFile(join(root, "other.txt"), "Other notes\n");
@@ -96,7 +97,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
       await chmod(file, 0o755);
     }
     await writeFile(sshLog, "");
-    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY,
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, projectFolders: [root, otherProject],
       sshFixture: { file: process.execPath, args: [fakeSsh, `--fake-log=${sshLog}`] },
       providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root) })] } }));
     app = await launchNativeFixture(descriptor, 30_000);
@@ -721,6 +722,18 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
     const open = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
     assert.ok(alive(open.parent) && alive(open.child));
+    const activeId = (await state()).task?.id;
+    await page.getByTestId("create-project-sidebar").click();
+    await page.getByTestId("project-existing-folder").click();
+    await expect.poll(async () => (await state()).root).toBe(await realpath(otherProject));
+    await expect(page.getByRole("region", { name: "other-project", exact: true })).toBeVisible();
+    const running = page.getByRole("region", { name: "project", exact: true }).locator("button.code-history-title")
+      .filter({ hasText: "Wait again [hang]" });
+    await expect(running).toBeVisible();
+    assert.ok(alive(open.parent) && alive(open.child), "changing project does not stop the CLI or its child");
+    await running.click();
+    await expect.poll(async () => (await state()).task?.id).toBe(activeId);
+    await expect.poll(async () => (await state()).busy).toBe(true);
     await app.close().catch(() => undefined);
     closed = true;
     assert.ok(await dead(open.parent), "the CLI stopped with the app");

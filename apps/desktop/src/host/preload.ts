@@ -122,6 +122,7 @@ if (trustedWindow) {
       return () => ipcRenderer.removeListener("desktop:web-view-state", onState);
     },
     codeProjects: (input: Parameters<DesktopApi["codeProjects"]>[0]) => ipcRenderer.invoke("desktop:code-projects", input),
+    codeProjectHistory: (id) => ipcRenderer.invoke("desktop:code-project-history", id),
     retryCodeCatalog: () => ipcRenderer.invoke("desktop:retry-code-catalog"),
     chooseCodeReferences: (kind: Parameters<DesktopApi["chooseCodeReferences"]>[0]) => ipcRenderer.invoke("desktop:choose-code-references", kind),
     removeCodeReference: (id: string) => ipcRenderer.invoke("desktop:remove-code-reference", id),
