@@ -5316,11 +5316,13 @@ function registerIpc() {
     return result;
   });
   main("desktop:code-delegation", (value) => changeDelegation(delegationAction.parse(value)));
-  main("desktop:decide-task-approval", (value) => {
-    const decision = decisions.parse(value);
-    if (!inlineApprovalRun || inlineApprovalRun !== runId || pending?.id !== decision.id ||
+  main("desktop:review-task-approval", (value) => {
+    const id = z.uuid().parse(value);
+    if (!inlineApprovalRun || inlineApprovalRun !== runId || pending?.id !== id || approvalWindow ||
         closing || signingOut || suspended) return false;
-    return answer(decision);
+    // The conversation can open the native approval surface, but it cannot answer it.
+    showApproval(pending);
+    return true;
   });
   main("desktop:stop-background", (value) => {
     const { id, handle } = backgroundInput.parse(value);

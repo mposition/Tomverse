@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { _electron as electron, expect, type Locator } from "@playwright/test";
+import { _electron as electron, expect, type ElectronApplication, type Locator } from "@playwright/test";
 import { FakeGateway, fixtureInitialWorkPlan, fixtureNeedsWorkPlan, fixtureOperationResults, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { remotePath } from "../../tomverse-cli/tests/remote-fixture.js";
 import { openCodeProject } from "./code-project-fixture";
@@ -16,10 +16,15 @@ const executablePath: string = createRequire(import.meta.url)("electron");
 const desktop = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const fakeSsh = fileURLToPath(new URL("../../tomverse-cli/tests/fake-ssh.mjs", import.meta.url));
 
-async function press(approval: Locator, name: string) {
-  const button = approval.getByRole("button", { name, exact: true });
+async function press(app: ElectronApplication, approval: Locator, name: string) {
+  const [decision] = await Promise.all([
+    app.waitForEvent("window", { timeout: 20_000 }),
+    approval.getByRole("button", { name: "Review Code action", exact: true }).click(),
+  ]);
+  const button = decision.getByRole("button", { name, exact: true });
   await expect(button).toBeEnabled();
-  await button.click();
+  try { await button.click(); }
+  catch (error) { if (!decision.isClosed()) throw error; }
 }
 
 test("a remote project over SSH: off until switched on, a connection test names what is wrong, the task reads and edits the other machine after an approval that names it, and what a local folder needs is not offered", { timeout: 180_000 }, async () => {
@@ -155,11 +160,11 @@ test("a remote project over SSH: off until switched on, a connection test names 
     await expect(approval.getByText("outside the command sandbox", { exact: false })).toBeVisible();
     await expect(approval.getByText("hello from afar", { exact: false }).first()).toBeVisible();
     assert.equal(await readFile(join(machine, "src", "app.ts"), "utf8"), "export const greeting = \"hello\";\n", "nothing is written before the approval");
-    await press(approval, "Allow once");
+    await press(app, approval, "Allow once");
     const command = approval;
     await expect(command.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
     await expect(command.getByText("cat src/app.ts", { exact: false }).first()).toBeVisible();
-    await press(command, "Allow once");
+    await press(app, command, "Allow once");
     await expect(page.getByText("The greeting now says hello from afar.", { exact: true })).toBeVisible({ timeout: 30_000 });
 
     assert.equal(await readFile(join(machine, "src", "app.ts"), "utf8"), "export const greeting = \"hello from afar\";\n");
@@ -253,22 +258,22 @@ test("a local Code task approves each SSH operation in the conversation and chan
     await expect(approval.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
     await expect(approval.getByText("Read the card's typed ask", { exact: true })).toBeVisible();
     assert.equal((await readFile(log, "utf8")).trim(), "", "SSH is not contacted before the user's decision");
-    assert.equal(await page.evaluate(() => window.desktop.decideTaskApproval({
-      id: "00000000-0000-4000-8000-000000000000", action: "once",
-    })), false);
-    await press(approval, "Allow once");
+    assert.equal(await page.evaluate(() => window.desktop.reviewTaskApproval("00000000-0000-4000-8000-000000000000")), false);
+    assert.equal(await page.evaluate(() => typeof window.approvalHost), "undefined");
+    await expect(approval.getByRole("button", { name: "Allow once", exact: true })).toHaveCount(0);
+    await press(app, approval, "Allow once");
     await expect(approval.getByText("Add docs/brief.md to the card's existing Permit", { exact: true })).toBeVisible();
     await expect(approval).toContainText("PATCH");
     await expect(approval).toContainText("docs/brief.md");
     assert.equal(writes, 0);
-    await press(approval, "Allow once");
+    await press(app, approval, "Allow once");
     await expect(approval.getByText("Read the card's typed ask", { exact: true })).toBeVisible();
     assert.equal(writes, 1);
     assert.deepEqual(ask, changed);
-    await press(approval, "Allow once");
+    await press(app, approval, "Allow once");
     await expect(page.getByText("Verified the card now permits docs/brief.md.", { exact: true })).toBeVisible();
     await expect(approval).toHaveCount(0);
-    assert.equal(app.windows().length, 1, "the task and its approvals stayed in the same window");
+    assert.equal(app.windows().length, 1, "the decision surface closed and the same conversation continued");
   } finally {
     await app?.close();
     await gateway.stop();

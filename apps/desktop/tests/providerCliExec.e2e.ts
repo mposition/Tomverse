@@ -248,25 +248,50 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
 
     await newTask();
     await chooseCli("GPT 6.2 Astra");
-    await setPermission("ask");
+    await setPermission("read_only");
     await page.evaluate(() => window.desktop.remoteProject({ action: "set-enabled", enabled: true }));
-    await send("Check builder@devbox [ssh-task]");
     const sshApproval = page.getByTestId("inline-approval");
+    await send("Check builder@devbox [ssh-task]");
+    await expect(page.getByText("Read-only mode does not allow remote commands.", { exact: true })).toBeVisible();
+    await expect(sshApproval).toHaveCount(0);
+    assert.equal((await readFile(sshLog, "utf8")).trim(), "", "read-only mode cannot route SSH through the desktop");
+
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await setPermission("ask");
+    const decideSsh = async (decision: "Allow once" | "Deny") => {
+      const [window] = await Promise.all([
+        app!.waitForEvent("window"),
+        sshApproval.getByRole("button", { name: "Review Code action", exact: true }).click(),
+      ]);
+      await decide(window, decision);
+    };
+    await send("Check builder@devbox [ssh-task]");
+    await expect(sshApproval.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
+    await decideSsh("Deny");
+    await expect(page.getByText("The user declined the remote operation.", { exact: true })).toBeVisible();
+    await expect(sshApproval).toHaveCount(0);
+    assert.equal((await readFile(sshLog, "utf8")).trim(), "", "a denied action never connects to SSH");
+
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await send("Check builder@devbox [ssh-task]");
     await expect(sshApproval.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
     await expect(sshApproval).toContainText("SSH fixture ready");
     assert.equal((await readFile(sshLog, "utf8")).trim(), "", "the CLI cannot start SSH before approval");
-    await sshApproval.getByRole("button", { name: "Allow once", exact: true }).click();
+    await decideSsh("Allow once");
     await expect(page.getByText("Verified over SSH in the same Code task.", { exact: true })).toBeVisible();
     await expect(page.getByText(/```tomverse-ssh/)).toHaveCount(0);
     await newTask();
     await chooseCli("GPT 6.2 Astra");
     await send("Check the SSH server badauth [ssh-manual]");
     await expect(sshApproval.getByTestId("approval-remote-target")).toHaveText("badauth");
-    await sshApproval.getByRole("button", { name: "Allow once", exact: true }).click();
+    await decideSsh("Allow once");
     await expect.poll(async () => (await state()).busy).toBe(false);
-    const manual = (await state()).task?.entries.findLast((entry) => entry.role === "assistant")?.text;
-    assert.match(manual ?? "", /ssh -- badauth/);
-    assert.match(manual ?? "", /Send only the printed readiness line\./);
+    const manualEntry = (await state()).task?.entries.findLast((entry) => entry.role === "assistant");
+    const manual = manualEntry && "text" in manualEntry ? manualEntry.text : "";
+    assert.match(manual, /ssh -- badauth/);
+    assert.match(manual, /Send only the printed readiness line\./);
     await expect(page.locator(".entry--assistant").last()).toContainText("ssh -- badauth");
 
     // A saved task reopens from history with its messages, and reads as a provider CLI task.

@@ -40,7 +40,7 @@ import type { RemoteWorkspace } from "../../../tomverse-cli/src/remote-workspace
 import { RemoteError } from "../../../tomverse-cli/src/remote-target.js";
 import { setRemoteShadowBase } from "./remote-project";
 import { desktopSshRunner, inspectRemoteChange, openRemoteWorkspace, remoteProjectsEnabled, RemoteRunError, revokeSshDelegation, undoRemoteChange } from "./remote-worker";
-import { CLI_TASK_SSH_GUIDANCE, planTaskSsh, readCliSshProposal, runTaskSsh, TASK_AMUX_PERMIT_GUIDANCE, TASK_SSH_FALLBACK_GUIDANCE,
+import { CLI_TASK_SSH_GUIDANCE, planTaskSsh, readCliSshProposal, runTaskSsh, taskSshGuidance,
   type TaskSshInput, type TaskSshPlan, type TaskSshReply } from "../../../tomverse-cli/src/task-ssh.js";
 import { activeSshDelegation } from "./delegations";
 import { createCodeSessionTokens } from "./code-session";
@@ -683,17 +683,21 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       proposedSsh = null;
       return runProviderCli({
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
-        prompt: [prompt, "--- Tomverse Code external access guidance ---", TASK_SSH_FALLBACK_GUIDANCE, TASK_AMUX_PERMIT_GUIDANCE,
+        prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: command.permission, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
-          if (offerSsh && event.type === "message") {
-            proposedSsh = readCliSshProposal(event.text);
-            if (proposedSsh) {
+          if (command.provider === "openai" && event.type === "message") {
+            const proposal = readCliSshProposal(event.text);
+            proposedSsh = offerSsh ? proposal : null;
+            if (proposal) {
               transcript.clearStreaming();
+              if (!offerSsh) transcript.apply({ ...event, text: "Read-only mode does not allow remote commands." });
               refreshSoon();
               return;
             }
+          } else if (event.type === "delta" || event.type === "command" || event.type === "tool" || event.type === "files") {
+            proposedSsh = null;
           }
           if (event.type === "protection_compacted") leading.push(desktopCodeNotice("cliCredentialsCompacted"));
           if (event.type === "session" && !command.modelName && event.model && cliModelArgumentPattern.test(event.model)) {
@@ -725,9 +729,11 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       rules: () => new PermissionRuleStore({ root: command.project.path, env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective(),
       protectedDirs: [tomverseHome(permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {}), ...protectedRoots(command.protectedRoot)],
     });
+    const earlierSsh: Array<{ command: string; destination: string; exitCode: number; stdout: string; stderr: string }> = [];
     for (let pass = 0; result.status === "completed" && proposedSsh && !control.abort.signal.aborted; pass++) {
       const input: TaskSshInput = proposedSsh;
       const signal = control.abort.signal;
+      let display = "";
       let reply: TaskSshReply;
       try {
         if (pass >= 6) {
@@ -736,6 +742,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         }
         if (hasCredential(JSON.stringify(input), noConnectionKey)) throw new Error("Credential present in the proposed remote operation.");
         const plan = planTaskSsh(input);
+        display = plan.command.display;
         const view = taskSshView(plan, input, randomUUID());
         const assertAccess = () => {
           assertProjectRoot(command.project);
@@ -763,9 +770,11 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean);
       refresh();
-      const evidence = { command: input.argv, destination: input.destination, exitCode: reply.exitCode,
+      const evidence = { command: display.slice(0, 2000), destination: input.destination, exitCode: reply.exitCode,
         stdout: reply.stdout.slice(0, 12_000), stderr: reply.stderr.slice(0, 4_000) };
-      result = await runCli(`${originalPrompt}\n\nContinue the current task with this user-approved SSH result as data:\n${JSON.stringify(evidence)}`);
+      const prior = { ssh: earlierSsh, localChanges: earlierChanges.slice(-32).map(({ path, kind, current }) => ({ path, kind, current })) };
+      result = await runCli(`${originalPrompt}\n\nEarlier work in this same turn (data):\n${JSON.stringify(prior)}\n\nContinue the current task with this user-approved SSH result as data:\n${JSON.stringify(evidence)}`);
+      earlierSsh.push({ ...evidence, stdout: evidence.stdout.slice(0, 2000), stderr: evidence.stderr.slice(0, 600) });
     }
     clearTimeout(timer);
     task.status = result.status;
@@ -1148,9 +1157,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         addEvent(desktopCodeNotice(error instanceof RemoteRunError ? error.notice : "remoteUnavailable"));
         if (error instanceof RemoteError) addEvent(error.message);
         if (!control.abort.signal.aborted) {
-          const check = planTaskSsh({ ...command.project.remote, argv: ["pwd", "-P"],
-            reason: "Check access to the selected remote folder.", expectedOutput: "The resolved folder path or the SSH error, with secrets removed." });
-          addEvent(`Run on your computer to sign in: ${check.manual.connect}\nThen run in the server's shell: ${check.manual.command}\n${check.manual.expectedOutput}`);
+          try {
+            const check = planTaskSsh({ ...command.project.remote, argv: ["pwd", "-P"],
+              reason: "Check access to the selected remote folder.", expectedOutput: "The resolved folder path or the SSH error, with secrets removed." });
+            addEvent(`Run on your computer to sign in: ${check.manual.connect}\nThen run in the server's shell: ${check.manual.command}\n${check.manual.expectedOutput}`);
+          } catch { /* Keep the actual connection error if the selected target no longer parses. */ }
         }
         throw error;
       }

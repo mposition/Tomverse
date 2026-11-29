@@ -533,7 +533,7 @@ export type ApprovalRequest = {
 };
 
 export type DesktopApi = {
-  decideTaskApproval(input: Decision): Promise<boolean>;
+  reviewTaskApproval(id: string): Promise<boolean>;
   armChatLocation: () => Promise<boolean>;
   /** After a failed position read: whether Windows has location off for this app. Nothing is passed in. */
   osLocationStatus: () => Promise<"off" | "on" | "unknown">;

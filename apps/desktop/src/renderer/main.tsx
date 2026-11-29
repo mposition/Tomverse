@@ -1186,7 +1186,7 @@ ${text}` : text;
               {snapshot?.remoteEnabled && <RemoteProjectPicker language={language} disabled={Boolean(busy)} />}
             </section>}
             {snapshot?.taskApproval && <ApprovalCard key={snapshot.taskApproval.id} request={snapshot.taskApproval}
-              language={language} inline onDecision={(decision) => window.desktop.decideTaskApproval(decision)} />}
+              language={language} onReview={(id) => window.desktop.reviewTaskApproval(id)} />}
           </div>
         </div>
         {terminalOpen && <CodeTerminal key={terminalTask ?? "new"} language={language} task={terminalTask}
@@ -1484,22 +1484,23 @@ function Approval() {
     onDecision={(decision) => window.approvalHost.decide(decision)} /></main>;
 }
 
-function ApprovalCard({ request, language, inline = false, onDecision }: {
+function ApprovalCard({ request, language, onReview, onDecision }: {
   request: ApprovalRequest;
   language: Language;
-  inline?: boolean;
-  onDecision: (decision: Decision) => Promise<boolean>;
+  onReview?: (id: string) => Promise<boolean>;
+  onDecision?: (decision: Decision) => Promise<boolean>;
 }) {
   const [answering, setAnswering] = useState(false);
   const copy = desktopControlsCopy[language];
   const engineCopy = desktopCodeEngineCopy[language];
   const extensionsCopy = desktopLocalExtensionsCopy[language];
   const inlineCard = useRef<HTMLElement>(null);
+  const inline = Boolean(onReview);
   useEffect(() => { if (inline) inlineCard.current?.scrollIntoView({ block: "nearest" }); }, [inline]);
   async function decide(action: "once" | "run" | "deny") {
     setAnswering(true);
     try {
-      if (!await onDecision({ id: request.id, action })) setAnswering(false);
+      if (!await onDecision?.({ id: request.id, action })) setAnswering(false);
     } catch { setAnswering(false); }
   }
   return <section ref={inlineCard} className={inline ? "approval-card inline-approval" : "approval-card"}
@@ -1570,9 +1571,11 @@ function ApprovalCard({ request, language, inline = false, onDecision }: {
       </section>)}
     </div>
     <footer>
-      <button className="soft" autoFocus={!inline} disabled={answering} onClick={() => void decide("deny")}>{copy.deny}</button>
-      {request.canRemember && <button className="soft" disabled={answering} onClick={() => void decide("run")}>{copy.allowRun}</button>}
-      <button className="primary" disabled={answering} onClick={() => void decide("once")}>{copy.allowOnce}</button>
+      {onReview ? <button className="primary" onClick={() => void onReview(request.id).catch(() => undefined)}>{copy.reviewAction}</button> : <>
+        <button className="soft" autoFocus disabled={answering} onClick={() => void decide("deny")}>{copy.deny}</button>
+        {request.canRemember && <button className="soft" disabled={answering} onClick={() => void decide("run")}>{copy.allowRun}</button>}
+        <button className="primary" disabled={answering} onClick={() => void decide("once")}>{copy.allowOnce}</button>
+      </>}
     </footer>
   </section>;
 }

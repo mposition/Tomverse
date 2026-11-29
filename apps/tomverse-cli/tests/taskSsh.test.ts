@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planTaskSsh, readCliSshProposal, runTaskSsh } from "../src/task-ssh.js";
+import { planTaskSsh, readCliSshProposal, runTaskSsh, taskSshGuidance } from "../src/task-ssh.js";
 import type { SshRunner } from "../src/remote-ssh.js";
 
 const input = {
@@ -31,6 +31,21 @@ test("a denied SSH command makes no connection and cannot become a manual workar
     });
     assert.equal(calls, 0);
     assert.equal(result.status, "rejected");
+});
+
+test("a permission rule blocks SSH before the app requests approval or shows manual instructions", async () => {
+    await assert.rejects(runTaskSsh(planTaskSsh(input), {
+        runner: async () => { throw new Error("SSH must not connect"); },
+        enabled: () => true, approve: async () => { throw new Error("Approval must not be requested"); },
+        signal: new AbortController().signal,
+        assertAllowed: () => { throw new Error("Blocked by an explicit deny rule"); },
+        redact: String,
+    }), /explicit deny rule/);
+});
+
+test("card-specific tool guidance is only included when the user asks about AMUX", () => {
+    assert.equal(taskSshGuidance("Read the deployed app").length, 1);
+    assert.match(taskSshGuidance("Change the Permit on AMUX-PUBLIC-003")[1]!, /context_paths/);
 });
 
 test("an unreachable SSH target returns the login command, exact remote operation and required output", async () => {

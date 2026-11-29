@@ -33,7 +33,7 @@ import type { RemoteWorkspace } from "./remote-workspace.js";
 import { planRemoteCommandCall, planRemotePatchCall } from "./remote-tools.js";
 import { withWorkspaceReferences, type Workspace } from "./workspace.js";
 import { terminalReadTool, type TerminalReadReply, type TerminalReadRequest } from "./terminal-read.js";
-import { TASK_AMUX_PERMIT_GUIDANCE, TASK_SSH_FALLBACK_GUIDANCE, taskSshInput, type TaskSshInput, type TaskSshReply } from "./task-ssh.js";
+import { taskSshGuidance, taskSshInput, type TaskSshInput, type TaskSshReply } from "./task-ssh.js";
 
 const GIT_READ_ONLY_MODE = "Read-only mode: nothing is committed or pushed. Do not ask again; say what you would have committed.";
 
@@ -667,9 +667,8 @@ export class Runner {
                 : `Change workspace files with apply_patch and run workspace programs with run_command. The user approves each patch and command; if one is denied, explain or ask instead of repeating it.`,
             ...(this.tools.run_ssh_command ? [
                 "When the task needs a separate SSH host, call run_ssh_command with the user-specified target and exact arguments. Each call requires fresh approval. Relay a manual result to the user with its exact commands and requested output. Do not work around a refusal or rerun an unknown outcome.",
-                TASK_AMUX_PERMIT_GUIDANCE,
             ] : []),
-            ...(this.options.productName === "Tomverse Code" ? [TASK_SSH_FALLBACK_GUIDANCE] : []),
+            ...(this.options.productName === "Tomverse Code" ? taskSshGuidance(this.journal.state.tasks.at(-1)?.prompt ?? "") : []),
             ...(this.model().vision && this.tools.view_image ? [
                 "view_image shows you a PNG, JPEG, WebP or GIF file of the workspace (a screenshot, a diagram): the image arrives in the next message from the user.",
             ] : []),
