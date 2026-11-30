@@ -2,7 +2,8 @@ import "server-only";
 
 import type { Session } from "next-auth";
 import { prisma } from "@/lib/prisma";
-import { writeAdminAuditLog } from "@/lib/adminAudit";
+import { takeAuditChainLock, writeAdminAuditLog } from "@/lib/adminAudit";
+import { auditSettingChange, REDACTED_SETTING } from "@/lib/adminSettingChanges";
 import { isE2EDatabaseDisabled } from "@/lib/e2eTestMode";
 import { getRuntimeModels } from "@/lib/modelRegistry";
 import {
@@ -10,13 +11,17 @@ import {
   REVIEW_DEFAULT_PROVIDERS_KEY, reviewProviderOptions,
 } from "@/lib/reviewProviderPreferencesCore";
 
+function parseStoredReviewProviders(value: string) {
+  try { return parseReviewProviderDefaults(JSON.parse(value)); }
+  catch { return null; }
+}
+
 export async function getPlatformReviewProviderDefaults(): Promise<string[]> {
   if (isE2EDatabaseDisabled()) return [...REVIEW_DEFAULT_PROVIDERS];
   const row = await prisma.appSetting.findUnique({
     where: { key: REVIEW_DEFAULT_PROVIDERS_KEY }, select: { value: true },
   });
-  try { return parseReviewProviderDefaults(JSON.parse(row?.value ?? "null")) ?? [...REVIEW_DEFAULT_PROVIDERS]; }
-  catch { return [...REVIEW_DEFAULT_PROVIDERS]; }
+  return (row && parseStoredReviewProviders(row.value)) ?? [...REVIEW_DEFAULT_PROVIDERS];
 }
 
 export async function getAdminReviewProviderDefaults() {
@@ -27,6 +32,10 @@ export async function getAdminReviewProviderDefaults() {
 /** The owning route supplies its existing ops:write and recent-auth admission. */
 export async function updatePlatformReviewProviderDefaults(providers: string[], session: Session, request: Request) {
   await prisma.$transaction(async tx => {
+    await takeAuditChainLock(tx);
+    const row = await tx.appSetting.findUnique({ where: { key: REVIEW_DEFAULT_PROVIDERS_KEY }, select: { value: true } });
+    const before = row ? parseStoredReviewProviders(row.value) ?? REDACTED_SETTING : null;
+    const change = auditSettingChange(before, providers);
     const value = JSON.stringify(providers);
     await tx.appSetting.upsert({
       where: { key: REVIEW_DEFAULT_PROVIDERS_KEY },
@@ -35,7 +44,8 @@ export async function updatePlatformReviewProviderDefaults(providers: string[], 
     await writeAdminAuditLog({
       session, request, tx, action: "app_settings.review_defaults.update_completed",
       targetType: "AppSettings", targetId: REVIEW_DEFAULT_PROVIDERS_KEY,
-      summary: "Updated the default providers for new Easy Reviews.", metadata: { providers },
+      summary: "Updated the default providers for new Easy Reviews.",
+      metadata: { fields: ["reviewEasyDefaultProviders"], changes: change ? { reviewEasyDefaultProviders: change } : {} },
     });
   });
 }

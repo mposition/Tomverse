@@ -3,7 +3,8 @@ import { after, beforeEach, test } from "node:test";
 
 import type { Session } from "next-auth";
 
-import { writeAdminAuditLog, writeSystemAuditLog } from "@/lib/adminAudit";
+import { takeAuditChainLock, writeAdminAuditLog, writeSystemAuditLog } from "@/lib/adminAudit";
+import { saveAdminPlatformSettings } from "@/lib/adminPlatformSettings";
 import { auditRowActorKind } from "@/lib/adminAuditSystemActors";
 import { verifyAdminAuditIntegrity } from "@/lib/adminAuditIntegrity";
 import { prisma } from "@/lib/prisma";
@@ -63,6 +64,34 @@ after(async () => {
   if (previousKey === undefined) delete process.env.ADMIN_AUDIT_INTEGRITY_KEY;
   else process.env.ADMIN_AUDIT_INTEGRITY_KEY = previousKey;
   await prisma.$disconnect();
+});
+
+test("a signed settings completion records stored values and rolls back with the change", async () => {
+  const key = "feature.aiChatEnabled";
+  await prisma.appSetting.upsert({ where: { key }, create: { key, value: "false" }, update: { value: "false" } });
+  const action = "app_settings.feature_flags.update_completed";
+  const save = (enabled: boolean, rollback = false) => prisma.$transaction(async (tx) => {
+    await takeAuditChainLock(tx);
+    const changes = await saveAdminPlatformSettings(tx, { aiChatEnabled: enabled });
+    const auditId = await writeAdminAuditLog({
+      tx, session, action, targetType: "AppSettings", targetId: "public",
+      summary: "Updated operational feature flags.", metadata: { fields: ["aiChatEnabled"], changes },
+    });
+    if (rollback) throw new Error("Synthetic rollback");
+    return auditId;
+  });
+
+  const auditId = await save(true);
+  await assert.rejects(save(false, true), /Synthetic rollback/);
+  const stored = await prisma.appSetting.findUniqueOrThrow({ where: { key } });
+  assert.equal(stored.value, "true");
+  const entries = await prisma.adminAuditLog.findMany({ where: { action } });
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].id, auditId);
+  assert.deepEqual(entries[0].metadata, {
+    fields: ["aiChatEnabled"], changes: { aiChatEnabled: { before: false, after: true } },
+  });
+  assert.equal((await verifyAdminAuditIntegrity()).valid, true);
 });
 
 test("rows written with and without a caller transaction link and verify", async () => {

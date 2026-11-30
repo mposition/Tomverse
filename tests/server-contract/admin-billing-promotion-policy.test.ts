@@ -77,6 +77,9 @@ type World = {
   writes: string[];
   writeArgs: { write: string; args: unknown }[];
   audits: number;
+  auditMetadata: unknown;
+  catalogValue: string | null;
+  catalog: unknown;
 };
 
 const freshWorld = (): World => ({
@@ -87,6 +90,9 @@ const freshWorld = (): World => ({
   writes: [],
   writeArgs: [],
   audits: 0,
+  auditMetadata: null,
+  catalogValue: null,
+  catalog: null,
 });
 
 let world = freshWorld();
@@ -127,8 +133,11 @@ async function loadRoute() {
     });
     mock.module(mod("lib/adminAudit.ts"), {
       namedExports: {
-        writeAdminAuditLog: async () => {
+        takeAuditChainLock: async () => {},
+        writeAdminAuditLog: async ({ tx, metadata }: { tx: unknown; metadata: unknown }) => {
+          assert.ok(tx, "billing audit belongs to the settings transaction");
           world.audits += 1;
+          world.auditMetadata = metadata;
         },
       },
     });
@@ -165,17 +174,26 @@ async function loadRoute() {
           catalog: {},
           updatedAt: null,
         }),
-        saveBillingPriceCatalog: async () => {},
+        saveBillingPriceCatalog: async (catalog: unknown, tx: unknown) => {
+          assert.ok(tx, "the price catalog belongs to the billing transaction");
+          world.catalog = catalog;
+        },
       },
     });
+    const client = {
+      billingPlan: model("billingPlan", { findMany: async () => [] }),
+      billingPromotion: model("billingPromotion", { findMany: async () => world.promotionRows }),
+      appSetting: model("appSetting", {
+        findUnique: async () => world.catalogValue === null ? null : {
+          value: world.catalogValue, updatedAt: new Date("2026-08-01T00:00:00Z"),
+        },
+      }),
+    };
     mock.module(mod("lib/prisma.ts"), {
       namedExports: {
         prisma: {
-          billingPlan: model("billingPlan", { findMany: async () => [] }),
-          billingPromotion: model("billingPromotion", {
-            findMany: async () => world.promotionRows,
-          }),
-          appSetting: model("appSetting", { findUnique: async () => null }),
+          ...client,
+          $transaction: async (run: (tx: typeof client) => Promise<unknown>) => run(client),
         },
       },
     });
@@ -205,6 +223,26 @@ const patch = async (body: unknown) => {
 
 test.beforeEach(() => {
   world = freshWorld();
+});
+
+test("billing audits catalog values while excluding promotion codes and payment identifiers", async () => {
+  await loadRoute();
+  const { DEFAULT_BILLING_PRICE_CATALOG } = await import("../../lib/billingPriceCatalog");
+  const previous = structuredClone(DEFAULT_BILLING_PRICE_CATALOG);
+  world.catalogValue = JSON.stringify(previous);
+  const next = structuredClone(previous);
+  next.plans.pro.AUD.monthly += 100;
+  const { response } = await patch({
+    priceCatalog: next,
+    promotions: [payload({ stripeCouponId: "synthetic-private-coupon" })],
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(world.catalog, next);
+  assert.deepEqual(world.auditMetadata, {
+    plans: [], promotionCount: 1, guestDefaultModelId: null, localizedPricesUpdated: true,
+    changes: { priceCatalog: { before: previous, after: next } },
+  });
+  assert.doesNotMatch(JSON.stringify(world.auditMetadata), /PAYMENTTEST27|synthetic-private-coupon/);
 });
 
 test("creating a fixed-amount promotion is refused, and nothing is written", async () => {

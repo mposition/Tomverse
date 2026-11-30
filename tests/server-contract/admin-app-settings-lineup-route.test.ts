@@ -23,10 +23,11 @@ type World = {
   isAdmin: boolean;
   canWrite: boolean;
   lineupRejection: string | null;
-  lineupWrites: Array<{ modelIds: readonly string[]; leadModelId?: string }>;
-  leadWrites: string[];
+  settingRows: Map<string, string>;
+  settingWrites: string[];
   rejectionCalls: Array<{ modelIds: readonly string[]; leadModelId?: string }>;
-  audits: string[];
+  audits: Array<{ action: string; metadata?: unknown; tx?: unknown }>;
+  failCompletion: boolean;
   reviewWrites: string[][];
   voiceModel: string;
   voiceOptions: string[] | null;
@@ -57,8 +58,44 @@ async function loadRoute(): Promise<Pick<typeof import("@/app/api/admin/app-sett
     });
     mock.module(mod("lib/adminAudit.ts"), {
       namedExports: {
-        writeAdminAuditLog: async (entry: { action: string }) => {
-          world.audits.push(entry.action);
+        takeAuditChainLock: async () => {},
+        writeAdminAuditLog: async (entry: World["audits"][number]) => {
+          if (entry.tx && world.failCompletion) throw new Error("Synthetic completion failure");
+          world.audits.push(entry);
+          return `audit-${world.audits.length}`;
+        },
+      },
+    });
+    mock.module(mod("lib/prisma.ts"), {
+      namedExports: {
+        prisma: {
+          appSetting: {
+            findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+              const value = world.settingRows.get(key);
+              return value === undefined ? null : { value };
+            },
+          },
+          $transaction: async (run: (tx: unknown) => Promise<unknown>) => {
+            const rows = new Map(world.settingRows);
+            const writes: string[] = [];
+            const result = await run({
+              appSetting: {
+                findMany: async ({ where }: { where: { key: { in: string[] } } }) =>
+                  [...rows].filter(([key]) => where.key.in.includes(key)).map(([key, value]) => ({ key, value })),
+                upsert: async ({ create }: { create: { key: string; value: string } }) => {
+                  rows.set(create.key, create.value);
+                  writes.push(create.key);
+                },
+              },
+              modelRegistryEntry: {
+                findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
+                  where.id.in.filter((id) => SETTINGS.guestBrandTrioModelIds.includes(id)).map((id) => ({ id })),
+              },
+            });
+            world.settingRows = rows;
+            world.settingWrites.push(...writes);
+            return result;
+          },
         },
       },
     });
@@ -85,7 +122,6 @@ async function loadRoute(): Promise<Pick<typeof import("@/app/api/admin/app-sett
       getVoiceConversationModel: async () => world.voiceModel,
       saveVoiceConversationModel: async (id: string) => { world.voiceModel = id; },
     } });
-    const noop = async () => {};
     mock.module(mod("lib/reviewProviderDefaults.ts"), {
       namedExports: {
         getAdminReviewProviderDefaults: async () => ({ reviewEasyDefaultProviders: ["openai"], reviewEasyProviderOptions: ["openai", "google", "anthropic"] }),
@@ -109,22 +145,6 @@ async function loadRoute(): Promise<Pick<typeof import("@/app/api/admin/app-sett
           return world.lineupRejection;
         },
         guestDefaultModelRejection: async () => null,
-        setAssistantKnowledgeEnabled: noop,
-        setAssistantProfilesEnabled: noop,
-        setExternalContinuationEnabled: noop,
-        setExternalImportEnabled: noop,
-        setChatStarterEnabled: noop,
-        setImageGenerationEnabled: noop,
-        updateGuestDefaultLineup: async (request: { modelIds: readonly string[]; leadModelId?: string }) => {
-          world.lineupWrites.push(request);
-          return { guestBrandTrioModelIds: [...request.modelIds], guestDefaultModelId: request.leadModelId ?? null };
-        },
-        updateGuestDefaultModel: async (modelId: string) => {
-          world.leadWrites.push(modelId);
-          return modelId;
-        },
-        updateOperationalFeatureFlags: noop,
-        updatePublicAppSettings: noop,
       },
     });
   }
@@ -144,10 +164,14 @@ const reset = (overrides: Partial<World> = {}) => {
     isAdmin: true,
     canWrite: true,
     lineupRejection: null,
-    lineupWrites: [],
-    leadWrites: [],
+    settingRows: new Map([
+      ["guestDefaultModelId", SETTINGS.guestDefaultModelId],
+      ["guestBrandTrioModelIds", JSON.stringify(SETTINGS.guestBrandTrioModelIds)],
+    ]),
+    settingWrites: [],
     rejectionCalls: [],
     audits: [],
+    failCompletion: false,
     reviewWrites: [],
     voiceModel: "gpt-live-1.1",
     voiceOptions: ["gpt-live-1.2", "gpt-live-1.1"],
@@ -188,8 +212,7 @@ test("an accepted Review default save uses its own write path", async () => {
   const response = await PATCH(patch({ reviewEasyDefaultProviders: ["google", "openai"] }));
   assert.equal(response.status, 200);
   assert.deepEqual(world.reviewWrites, [["google", "openai"]]);
-  assert.deepEqual(world.lineupWrites, []);
-  assert.deepEqual(world.leadWrites, []);
+  assert.deepEqual(world.settingWrites, []);
 });
 
 test("Review defaults refuse unknown, duplicated and mixed settings writes", async () => {
@@ -215,13 +238,19 @@ test("an accepted lineup is audited under its own action and stored with its lea
   const { PATCH } = await loadRoute();
   const response = await PATCH(patch({ guestBrandTrioModelIds: LINEUP, guestDefaultModelId: LINEUP[0] }));
   assert.equal(response.status, 200);
-  assert.deepEqual(world.rejectionCalls, [{ modelIds: LINEUP, leadModelId: LINEUP[0] }]);
-  assert.deepEqual(world.lineupWrites, [{ modelIds: LINEUP, leadModelId: LINEUP[0] }]);
-  assert.deepEqual(world.leadWrites, [], "the lead travels with the lineup, not as a second write");
-  assert.deepEqual(world.audits, [
+  assert.ok(world.rejectionCalls.length > 0);
+  assert.deepEqual(world.rejectionCalls[0], { modelIds: LINEUP, leadModelId: LINEUP[0] });
+  assert.deepEqual(world.settingWrites, ["guestDefaultModelId", "guestBrandTrioModelIds"]);
+  assert.equal(world.settingRows.get("guestBrandTrioModelIds"), JSON.stringify(LINEUP));
+  assert.deepEqual(world.audits.map(({ action }) => action), [
     "app_settings.guest_default_lineup.update_started",
     "app_settings.guest_default_lineup.update_completed",
   ]);
+  assert.deepEqual(world.audits[1].metadata, {
+    startedAuditId: "audit-1",
+    fields: ["guestDefaultModelId", "guestBrandTrioModelIds"],
+    changes: { guestBrandTrioModelIds: { before: SETTINGS.guestBrandTrioModelIds, after: LINEUP } },
+  });
 });
 
 test("a refused lineup answers 400 with the reason, before any audit or write", async () => {
@@ -230,7 +259,7 @@ test("a refused lineup answers 400 with the reason, before any audit or write", 
   const response = await PATCH(patch({ guestBrandTrioModelIds: LINEUP }));
   assert.equal(response.status, 400);
   assert.match((await response.json()).error, /not Standard/);
-  assert.deepEqual(world.lineupWrites, []);
+  assert.deepEqual(world.settingWrites, []);
   assert.deepEqual(world.audits, []);
 });
 
@@ -252,7 +281,7 @@ test("a lineup is never saved together with the feature flags", async () => {
     })
   );
   assert.equal(response.status, 400);
-  assert.deepEqual(world.lineupWrites, []);
+  assert.deepEqual(world.settingWrites, []);
   assert.deepEqual(world.audits, []);
 });
 
@@ -264,7 +293,7 @@ test("a lineup that is not exactly three ids is refused by the schema", async ()
     assert.equal(response.status, 400);
   }
   assert.deepEqual(world.rejectionCalls, []);
-  assert.deepEqual(world.lineupWrites, []);
+  assert.deepEqual(world.settingWrites, []);
 });
 
 test("a lead-only save keeps its own path and action", async () => {
@@ -272,9 +301,9 @@ test("a lead-only save keeps its own path and action", async () => {
   const { PATCH } = await loadRoute();
   const response = await PATCH(patch({ guestDefaultModelId: "claude-haiku-5-5" }));
   assert.equal(response.status, 200);
-  assert.deepEqual(world.leadWrites, ["claude-haiku-5-5"]);
-  assert.deepEqual(world.lineupWrites, []);
-  assert.deepEqual(world.audits, [
+  assert.deepEqual(world.settingWrites, ["guestDefaultModelId"]);
+  assert.equal(world.settingRows.get("guestDefaultModelId"), "claude-haiku-5-5");
+  assert.deepEqual(world.audits.map(({ action }) => action), [
     "app_settings.guest_default_model.update_started",
     "app_settings.guest_default_model.update_completed",
   ]);
@@ -285,5 +314,50 @@ test("a reader without ops:write cannot change the lineup", async () => {
   const { PATCH } = await loadRoute();
   const response = await PATCH(patch({ guestBrandTrioModelIds: LINEUP }));
   assert.equal(response.status, 403);
-  assert.deepEqual(world.lineupWrites, []);
+  assert.deepEqual(world.settingWrites, []);
+});
+
+test("a guest-lead-only save does not write or audit an optional feature flag", async () => {
+  reset();
+  const { PATCH } = await loadRoute();
+  const response = await PATCH(patch({ guestDefaultModelId: "claude-haiku-5-5", scheduledTasksEnabled: true }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(world.settingWrites, ["guestDefaultModelId"]);
+  assert.doesNotMatch(JSON.stringify(world.audits.map(({ metadata }) => metadata)), /scheduledTasksEnabled/);
+});
+
+test("feature-flag audit deltas distinguish false, unset, unchanged, and unreadable values", async () => {
+  reset();
+  world.settingRows.set("feature.aiChatEnabled", "false");
+  world.settingRows.set("feature.attachmentsEnabled", "true");
+  world.settingRows.set("feature.publicSharingEnabled", "synthetic-private-value");
+  const { PATCH } = await loadRoute();
+  const response = await PATCH(patch({
+    aiChatEnabled: true,
+    attachmentsEnabled: true,
+    publicSharingEnabled: false,
+    imageGenerationEnabled: false,
+    externalConversationImportEnabled: false,
+    externalConversationContinuationEnabled: false,
+    chatStarterEnabled: false,
+    assistantProfilesEnabled: false,
+    assistantKnowledgeEnabled: false,
+  }));
+  assert.equal(response.status, 200);
+  const metadata = world.audits[1].metadata as { changes: Record<string, unknown> };
+  assert.deepEqual(metadata.changes.aiChatEnabled, { before: false, after: true });
+  assert.equal("attachmentsEnabled" in metadata.changes, false);
+  assert.deepEqual(metadata.changes.publicSharingEnabled, { before: { redacted: true }, after: false });
+  assert.deepEqual(metadata.changes.imageGenerationEnabled, { before: null, after: false });
+  assert.doesNotMatch(JSON.stringify(world.audits.map(({ metadata: value }) => value)), /synthetic-private-value/);
+});
+
+test("a failed completion audit rolls back the settings and keeps the attempt record", async () => {
+  reset({ failCompletion: true });
+  const { PATCH } = await loadRoute();
+  const response = await PATCH(patch({ guestDefaultModelId: "claude-haiku-5-5" }));
+  assert.equal(response.status, 500);
+  assert.equal(world.settingRows.get("guestDefaultModelId"), SETTINGS.guestDefaultModelId);
+  assert.deepEqual(world.audits.map(({ action }) => action), ["app_settings.guest_default_model.update_started"]);
+  assert.deepEqual(world.audits[0].metadata, { fields: ["guestDefaultModelId"] });
 });

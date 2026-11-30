@@ -9,7 +9,9 @@ import { getOpenAiLiveModelsAtRate } from "@/lib/providerModelDocEvidence";
 import { getVoiceConversationModel, saveVoiceConversationModel } from "@/lib/voiceConversationModelSetting";
 import { authOptions } from "@/lib/auth";
 import { hasAdminPermission, isAdminSession } from "@/lib/adminAuth";
-import { writeAdminAuditLog } from "@/lib/adminAudit";
+import { takeAuditChainLock, writeAdminAuditLog } from "@/lib/adminAudit";
+import { invalidateAdminPlatformSettings, platformSettingsFields, saveAdminPlatformSettings } from "@/lib/adminPlatformSettings";
+import { prisma } from "@/lib/prisma";
 import { adminApprovalErrorResponse } from "@/lib/adminApproval";
 import { assertRecentAdminAuthentication } from "@/lib/adminReauthentication";
 import { getAdminReviewProviderDefaults, updatePlatformReviewProviderDefaults } from "@/lib/reviewProviderDefaults";
@@ -26,22 +28,12 @@ import {
   isMemoryInjectionEnabled,
   guestDefaultLineupRejection,
   guestDefaultModelRejection,
-  setAssistantKnowledgeEnabled,
-  setAssistantProfilesEnabled,
-  setExternalContinuationEnabled,
-  setExternalImportEnabled,
   isChatStarterEnabled,
-  setChatStarterEnabled,
-  setImageGenerationEnabled,
-  updateGuestDefaultLineup,
-  updateGuestDefaultModel,
-  updateOperationalFeatureFlags,
-  updatePublicAppSettings,
 } from "@/lib/appSettings";
-import { isHelpAssistantEnabled, setHelpAssistantEnabled } from "@/lib/helpAssistantSettings";
-import { isScheduledTasksEnabled, setScheduledTasksEnabled } from "@/lib/scheduledTaskSettings";
-import { isArtifactSharingSwitchOn, setArtifactSharingEnabled } from "@/lib/artifactShareSettings";
-import { isTemporaryChatEnabled, setTemporaryChatEnabled } from "@/lib/temporaryChatSettings";
+import { isHelpAssistantEnabled } from "@/lib/helpAssistantSettings";
+import { isScheduledTasksEnabled } from "@/lib/scheduledTaskSettings";
+import { isArtifactSharingSwitchOn } from "@/lib/artifactShareSettings";
+import { isTemporaryChatEnabled } from "@/lib/temporaryChatSettings";
 import { injectableExtractionPairs } from "@/lib/memoryInjectionGate";
 import { readGuestLeadFacts } from "@/lib/guestLeadFacts";
 import {
@@ -98,7 +90,7 @@ const updateAppSettingsSchema = z
     // The Help Centre assistant (lib/helpAssistantAccess.ts): one
     // platform-paid model call per answer, approved by the owner 2026-11-18.
     // Not in PLATFORM_FLAG_KEYS: a save that omits it leaves it as it was,
-    // and the audit row below records the body that moved it.
+    // and the audit row records its stored value before and after a change.
     helpAssistantEnabled: z.boolean().optional(),
     // Scheduled tasks (lib/scheduledTaskAccess.ts): unattended Chat turns paid
     // from each account's own credits. Same optional shape as the Help Centre
@@ -268,7 +260,7 @@ export async function PATCH(req: Request) {
       if (!models.includes(body.voiceConversationModel)) {
         return NextResponse.json({ error: "Choose a published GPT-Live model at the current voice rate." }, { status: 400 });
       }
-      await saveVoiceConversationModel(body.voiceConversationModel, session, req);
+      await saveVoiceConversationModel(body.voiceConversationModel, session, req, models);
       return NextResponse.json({ modelId: body.voiceConversationModel });
     }
     if (body.reviewEasyDefaultProviders !== undefined) {
@@ -282,20 +274,11 @@ export async function PATCH(req: Request) {
     const leadId = body.guestDefaultModelId;
     const lineup = body.guestBrandTrioModelIds;
     const writesFlags = typeof body.aiChatEnabled === "boolean";
-    if (lineup) {
-      const rejection = await guestDefaultLineupRejection({
-        modelIds: lineup,
-        leadModelId: leadId,
-      });
-      if (rejection) {
-        return NextResponse.json({ error: rejection }, { status: 400 });
-      }
-    } else if (leadId) {
-      const rejection = await guestDefaultModelRejection(leadId);
-      if (rejection) {
-        return NextResponse.json({ error: rejection }, { status: 400 });
-      }
-    }
+    const checkGuestSelection = () => lineup
+      ? guestDefaultLineupRejection({ modelIds: lineup, leadModelId: leadId })
+      : leadId ? guestDefaultModelRejection(leadId) : null;
+    const rejection = await checkGuestSelection();
+    if (rejection) return NextResponse.json({ error: rejection }, { status: 400 });
     const auditScope = lineup
       ? "lineup"
       : leadId && writesFlags
@@ -334,80 +317,39 @@ export async function PATCH(req: Request) {
         completed: "Updated platform defaults and operational feature flags.",
       },
     }[auditScope];
-    await writeAdminAuditLog({
+    const patch = writesFlags ? body : { guestDefaultModelId: leadId, guestBrandTrioModelIds: lineup };
+    const fields = platformSettingsFields(patch);
+    const startedAuditId = await writeAdminAuditLog({
       session,
       request: req,
       action: auditCopy.startedAction,
       targetType: "AppSettings",
       targetId: "public",
       summary: auditCopy.started,
-      metadata: body,
+      metadata: { fields },
     });
-    if (lineup) {
-      await updateGuestDefaultLineup({ modelIds: lineup, leadModelId: leadId });
-    } else if (leadId && !writesFlags) {
-      await updateGuestDefaultModel(leadId);
-    }
-    if (writesFlags && body.aiChatEnabled !== undefined && body.attachmentsEnabled !== undefined && body.publicSharingEnabled !== undefined) {
-      const flags = {
-        aiChatEnabled: body.aiChatEnabled,
-        attachmentsEnabled: body.attachmentsEnabled,
-        publicSharingEnabled: body.publicSharingEnabled,
-      };
-      if (leadId) {
-        await updatePublicAppSettings({ guestDefaultModelId: leadId, ...flags });
-      } else {
-        await updateOperationalFeatureFlags(flags);
-      }
-    }
-    const {
-      chatStarterEnabled,
-      imageGenerationEnabled,
-      externalConversationImportEnabled,
-      externalConversationContinuationEnabled,
-      assistantProfilesEnabled,
-      assistantKnowledgeEnabled,
-    } = body;
-    if (
-      writesFlags &&
-      imageGenerationEnabled !== undefined &&
-      externalConversationImportEnabled !== undefined &&
-      externalConversationContinuationEnabled !== undefined &&
-      assistantProfilesEnabled !== undefined &&
-      assistantKnowledgeEnabled !== undefined &&
-      chatStarterEnabled !== undefined
-    ) {
-      await setImageGenerationEnabled(imageGenerationEnabled);
-      await setExternalImportEnabled(externalConversationImportEnabled);
-      await setExternalContinuationEnabled(
-        externalConversationContinuationEnabled
-      );
-      await setAssistantProfilesEnabled(assistantProfilesEnabled);
-      await setAssistantKnowledgeEnabled(assistantKnowledgeEnabled);
-      await setChatStarterEnabled(chatStarterEnabled);
-    }
-    if (writesFlags && body.helpAssistantEnabled !== undefined) {
-      await setHelpAssistantEnabled(body.helpAssistantEnabled);
-    }
-    if (writesFlags && body.scheduledTasksEnabled !== undefined) {
-      await setScheduledTasksEnabled(body.scheduledTasksEnabled);
-    }
-    if (writesFlags && body.artifactSharingEnabled !== undefined) {
-      await setArtifactSharingEnabled(body.artifactSharingEnabled);
-    }
-    if (writesFlags && body.temporaryChatEnabled !== undefined) {
-      await setTemporaryChatEnabled(body.temporaryChatEnabled);
-    }
+    const conflict = await prisma.$transaction(async (tx) => {
+      await takeAuditChainLock(tx);
+      // The lineup or leading model can change between initial validation and the lock.
+      const rejection = await checkGuestSelection();
+      if (rejection) return rejection;
+
+      const changes = await saveAdminPlatformSettings(tx, patch);
+      await writeAdminAuditLog({
+        tx,
+        session,
+        request: req,
+        action: auditCopy.completedAction,
+        targetType: "AppSettings",
+        targetId: "public",
+        summary: auditCopy.completed,
+        metadata: { startedAuditId, fields, changes },
+      });
+      return null;
+    });
+    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 });
+    invalidateAdminPlatformSettings(patch);
     const settings = await getPublicAppSettings();
-    await writeAdminAuditLog({
-      session,
-      request: req,
-      action: auditCopy.completedAction,
-      targetType: "AppSettings",
-      targetId: "public",
-      summary: auditCopy.completed,
-      metadata: body,
-    });
     return NextResponse.json({
       settings,
       imageGenerationEnabled: await isImageGenerationEnabled(),
