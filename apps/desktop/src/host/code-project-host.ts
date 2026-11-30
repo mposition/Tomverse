@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { same } from "../../../tomverse-cli/src/runtime.js";
 import {
-  codeProjectInput, parseWslList, sortCodeProjects,
+  codeProjectInput, parseWslList,
   type CodeProjectFailure, type CodeProjectInput, type CodeProjectPermission, type CodeProjectReply, type CodeProjectResult,
   type CodeProjectsView, type CodeWslState,
 } from "../code-project-contract";
@@ -91,7 +91,7 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
     const items = entry.data.projects.map(({ id, name, folder, favorite, createdAt, lastUsedAt, defaultLocation, permissionMode, worktree }) => ({
       id, name, folder, favorite, createdAt, lastUsedAt, defaultLocation, permissionMode, worktree,
     }));
-    return { items: sortCodeProjects(items), selectedId: selectedOf(entry.data), platform: deps.platform };
+    return { items, selectedId: selectedOf(entry.data), platform: deps.platform };
   };
 
   const done = (result: CodeProjectResult, extra: Partial<CodeProjectReply> = {}): CodeProjectReply => { deps.changed(); return { result, ...extra }; };
