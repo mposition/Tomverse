@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
@@ -9,6 +9,7 @@ import { ReviewNavigation } from "@/components/chat/ReviewStudioChrome";
 import { StudioNavigationLink } from "@/components/studio/StudioNavigationLink";
 import { MarketingConsentSlot } from "@/components/analytics/AnalyticsProvider";
 import { useModalDialog } from "@/components/useModalDialog";
+import { withAirwallexDisplayNames } from "@/lib/mcpAirwallexProfile";
 import { PluginLogo } from "./PluginLogo";
 import { PluginScopePicker, initialPluginScopes } from "./PluginScopePicker";
 import { mcpConnectorCopy } from "@/lib/mcpConnectorCopy";
@@ -27,7 +28,10 @@ const logoName = (serverId: string, name: string) => serverId === "custom" || se
 
 export function PluginWorkspace() {
   const { lang, t } = useLanguage(); const c = mcpConnectorCopy[lang]; const p = mcpProviderCopy[lang]; const n = reviewWorkspaceCopy[lang]; const router = useRouter();
-  const [inventory, setInventory] = useState<PluginInventory>(EMPTY_PLUGIN_INVENTORY);
+  const [serverInventory, setInventory] = useState<PluginInventory>(EMPTY_PLUGIN_INVENTORY);
+  const inventory = useMemo(() => ({
+    ...serverInventory, servers: withAirwallexDisplayNames(serverInventory.servers, lang),
+  }), [serverInventory, lang]);
   const [loading, setLoading] = useState(true), [signInRequired, setSignInRequired] = useState(false);
   const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false), [notice, setNotice] = useState<string | null>(null);
   const [tab, setTab] = useState<"all" | "connected" | "approvals">("all");

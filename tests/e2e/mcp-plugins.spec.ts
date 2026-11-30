@@ -362,3 +362,31 @@ test("@ui-risk a signed-in user connects their own MCP server URL and every tool
   await expect(page.locator(`[data-testid="plugin-card"][data-provider="${customId}"]`)).toContainText("https://mcp.example.com");
   await expectNoHorizontalOverflow(page);
 });
+
+test("Korean Airwallex cards name the environment before opening the connection form", async ({ page }) => {
+  await page.route("**/api/mcp/connections", route => route.fulfill({ json: {
+    enabled: true, connections: [], invocations: [], servers: [
+      { id: "airwallex", name: "Airwallex", origin: "https://mcp.sandbox.airwallex.com", auth: "oauth" },
+      { id: "airwallex-2", name: "Airwallex · mcp.airwallex.com/mcp", origin: "https://mcp.airwallex.com", auth: "oauth" },
+    ],
+  } }));
+  await page.goto("/plugins?lang=ko");
+  const search = page.getByRole("textbox", { name: "플러그인 검색" });
+  await search.fill("Airwallex");
+  const cards = page.locator('[data-testid="plugin-card"][data-provider="airwallex"]');
+  await expect(cards).toHaveCount(2);
+  for (const { title, origin, id } of [
+    { title: "Airwallex · 테스트 환경", origin: "https://mcp.sandbox.airwallex.com", id: "airwallex" },
+    { title: "Airwallex · 운영 환경", origin: "https://mcp.airwallex.com", id: "airwallex-2" },
+  ]) {
+    const card = cards.filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+    await expect(card.getByText(origin, { exact: true })).toBeVisible();
+    await card.getByRole("button", { name: "연결", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "MCP 연결 추가" });
+    await expect(dialog.getByRole("combobox")).toHaveValue(id);
+    await expect(dialog.locator("option:checked")).toHaveText(title);
+    await expect(dialog.getByText(origin, { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "닫기", exact: true }).click();
+  }
+  await expectNoHorizontalOverflow(page);
+});

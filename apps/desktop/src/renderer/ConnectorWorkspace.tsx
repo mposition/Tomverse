@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, Plus, Puzzle, RefreshCw, Search, ShieldCheck, X } from "lucide-react";
 import type { Language } from "../../../../lib/language";
@@ -9,6 +9,7 @@ import { atlassianMcpProfile } from "../../../../lib/mcpAtlassianProfile";
 import type { McpProvider, McpProviderCategory } from "../../../../lib/mcpProviderCatalog";
 import { filterPluginCards, findMcpProvider, pluginCards } from "../../../../lib/mcpProviderBrowse";
 import { PluginScopePicker, initialPluginScopes } from "../../../../components/plugins/PluginScopePicker";
+import { withAirwallexDisplayNames } from "../../../../lib/mcpAirwallexProfile";
 import { desktopConnectorCopy } from "../../../../locales/desktopConnectors";
 import type { ConnectorConnection, ConnectorInput, ConnectorInventory, ConnectorServer } from "../connector-contract";
 import { serverSignInRefused } from "../connector-oauth-policy";
@@ -88,7 +89,10 @@ export function ConnectorWorkspace({ language, lane = null }: { language: Langua
   const c = mcpConnectorCopy[language];
   const p = mcpProviderCopy[language];
   const d = desktopConnectorCopy[language];
-  const [inventory, setInventory] = useState<ConnectorInventory>();
+  const [serverInventory, setInventory] = useState<ConnectorInventory>();
+  const inventory = useMemo(() => serverInventory && ({
+    ...serverInventory, servers: withAirwallexDisplayNames(serverInventory.servers, language),
+  }), [serverInventory, language]);
   const [tab, setTab] = useState<Tab>("all");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<McpProviderCategory | "all">("all");
