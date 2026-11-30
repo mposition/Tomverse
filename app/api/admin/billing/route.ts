@@ -5,7 +5,9 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
-import { writeAdminAuditLog } from "@/lib/adminAudit";
+import { takeAuditChainLock, writeAdminAuditLog } from "@/lib/adminAudit";
+import { invalidateAdminPlatformSettings, readGuestSettingsRevision, saveAdminPlatformSettings } from "@/lib/adminPlatformSettings";
+import { auditSettingChange, REDACTED_SETTING } from "@/lib/adminSettingChanges";
 import { hasAdminPermission, isAdminSession } from "@/lib/adminAuth";
 import {
   apiSecurityResponse,
@@ -15,7 +17,6 @@ import {
 import {
   getPublicAppSettings,
   isValidGuestDefaultModel,
-  updateGuestDefaultModel,
 } from "@/lib/appSettings";
 import {
   getBillingPlans,
@@ -172,6 +173,17 @@ const updateBillingSchema = z
   .strict();
 
 type PromotionPayload = z.infer<typeof promotionSchema>;
+type PlanPrices = { monthlyPriceCents: number; annualPriceCents: number | null };
+
+function auditedCatalogValue(raw: string) {
+  try {
+    const parsed = billingPriceCatalogSchema.safeParse(JSON.parse(raw));
+    if (parsed.success) return parsed.data;
+  } catch {
+    // Do not record unparsed stored values in the append-only log.
+  }
+  return REDACTED_SETTING;
+}
 
 const promotionRecordId = (promotion: PromotionPayload) =>
   promotion.id || `promo_${promotion.code.toLowerCase()}`;
@@ -298,240 +310,266 @@ export async function PATCH(req: Request) {
     });
     const body = await readLimitedJson(req, 64 * 1024, updateBillingSchema);
     await syncBillingDefaultsToDatabase();
+    const guestRevision = body.settings ? await readGuestSettingsRevision(prisma) : null;
+    if (body.settings && !(await isValidGuestDefaultModel(body.settings.guestDefaultModelId))) {
+      return NextResponse.json({ error: "The guest model lineup changed. Reload before saving." }, { status: 409 });
+    }
 
-    const existingPlans = await prisma.billingPlan.findMany({
-      select: { id: true, updatedAt: true },
-    });
-    const existingPlanUpdatedAt = new Map(
-      existingPlans.map((plan) => [plan.id, plan.updatedAt.toISOString()])
-    );
-    for (const plan of body.plans || []) {
-      const currentUpdatedAt = existingPlanUpdatedAt.get(plan.id);
-      if (currentUpdatedAt && plan.updatedAt && currentUpdatedAt !== plan.updatedAt) {
-        return NextResponse.json(
-          { error: `Billing plan ${plan.id} was changed by another admin. Reload before saving.` },
-          { status: 409 }
-        );
+    const rejected = await prisma.$transaction(async (tx) => {
+      await takeAuditChainLock(tx);
+      if (guestRevision !== null && guestRevision !== await readGuestSettingsRevision(tx)) {
+        return NextResponse.json({ error: "The guest model lineup changed. Reload before saving." }, { status: 409 });
       }
-    }
-
-    // Read once and keep the whole row: the optimistic-concurrency check, the
-    // fixed-amount policy gate and the upsert loop below all need the stored
-    // promotion, and re-reading it per promotion per purpose invites the three
-    // to disagree about what "existing" was.
-    const existingPromotions = await prisma.billingPromotion.findMany();
-    const existingPromotionById = new Map(
-      existingPromotions.map((promotion) => [promotion.id, promotion])
-    );
-    for (const promotion of body.promotions || []) {
-      const current = existingPromotionById.get(promotionRecordId(promotion));
-      if (
-        current &&
-        promotion.updatedAt &&
-        current.updatedAt.toISOString() !== promotion.updatedAt
-      ) {
-        return NextResponse.json(
-          { error: `Promotion ${promotion.code} was changed by another admin. Reload before saving.` },
-          { status: 409 }
-        );
-      }
-    }
-
-    // Fixed-amount promotions are deprecated, not deleted: existing codes may
-    // be narrowed or switched off, nothing may create or widen one.
-    // docs/policy/promotion-discount-currency.md section 4 is the matrix; this
-    // is where it is enforced, before any write, so a refused save changes
-    // nothing at all. The Admin panel refuses the same edits, but the panel is
-    // not the only client this endpoint has.
-    const promotionRefusals = fixedAmountPromotionRefusals(
-      (body.promotions || []).map((promotion) => {
-        const current = existingPromotionById.get(promotionRecordId(promotion));
-        return {
-          existing: current ? storedPolicyInput(current) : null,
-          next: payloadPolicyInput(promotion),
-        };
-      })
-    );
-    if (promotionRefusals.length > 0) {
-      return NextResponse.json(
-        {
-          error: promotionRefusals
-            .map((item) => `${item.code}: ${item.message}`)
-            .join(" "),
-          code: PROMOTION_FIXED_AMOUNT_BLOCKED,
-          refusals: promotionRefusals,
-        },
-        { status: 400 }
-      );
-    }
-
-    if (body.priceCatalog) {
-      const currentPricing = await prisma.appSetting.findUnique({
-        where: { key: BILLING_PRICE_CATALOG_KEY },
-        select: { updatedAt: true },
+      const existingPlans = await tx.billingPlan.findMany({
+        select: { id: true, updatedAt: true, monthlyPriceCents: true, annualPriceCents: true },
       });
-      const currentUpdatedAt = currentPricing?.updatedAt.toISOString() || null;
-      if (
-        body.priceCatalogUpdatedAt !== undefined &&
-        body.priceCatalogUpdatedAt !== currentUpdatedAt
-      ) {
+      const existingPlanById = new Map(existingPlans.map((plan) => [plan.id, plan]));
+      for (const plan of body.plans || []) {
+        const currentUpdatedAt = existingPlanById.get(plan.id)?.updatedAt.toISOString();
+        if (currentUpdatedAt && plan.updatedAt && currentUpdatedAt !== plan.updatedAt) {
+          return NextResponse.json(
+            { error: `Billing plan ${plan.id} was changed by another admin. Reload before saving.` },
+            { status: 409 }
+          );
+        }
+      }
+
+      // Read once and keep the whole row: the optimistic-concurrency check, the
+      // fixed-amount policy gate and the upsert loop below all need the stored
+      // promotion, and re-reading it per promotion per purpose invites the three
+      // to disagree about what "existing" was.
+      const existingPromotions = await tx.billingPromotion.findMany();
+      const existingPromotionById = new Map(
+        existingPromotions.map((promotion) => [promotion.id, promotion])
+      );
+      for (const promotion of body.promotions || []) {
+        const current = existingPromotionById.get(promotionRecordId(promotion));
+        if (
+          current &&
+          promotion.updatedAt &&
+          current.updatedAt.toISOString() !== promotion.updatedAt
+        ) {
+          return NextResponse.json(
+            { error: `Promotion ${promotion.code} was changed by another admin. Reload before saving.` },
+            { status: 409 }
+          );
+        }
+      }
+
+      // Fixed-amount promotions are deprecated, not deleted: existing codes may
+      // be narrowed or switched off, nothing may create or widen one.
+      // docs/policy/promotion-discount-currency.md section 4 is the matrix; this
+      // is where it is enforced, before any write, so a refused save changes
+      // nothing at all. The Admin panel refuses the same edits, but the panel is
+      // not the only client this endpoint has.
+      const promotionRefusals = fixedAmountPromotionRefusals(
+        (body.promotions || []).map((promotion) => {
+          const current = existingPromotionById.get(promotionRecordId(promotion));
+          return {
+            existing: current ? storedPolicyInput(current) : null,
+            next: payloadPolicyInput(promotion),
+          };
+        })
+      );
+      if (promotionRefusals.length > 0) {
         return NextResponse.json(
           {
-            error:
-              "Localized prices were changed by another admin. Reload before saving.",
+            error: promotionRefusals
+              .map((item) => `${item.code}: ${item.message}`)
+              .join(" "),
+            code: PROMOTION_FIXED_AMOUNT_BLOCKED,
+            refusals: promotionRefusals,
           },
-          { status: 409 }
+          { status: 400 }
         );
       }
-    }
 
-    for (const plan of body.plans || []) {
-      await prisma.billingPlan.upsert({
-        where: { id: plan.id },
-        create: {
-          // An administrator submitted this row, so it is a decision rather
-          // than the seeder's copy of the compiled defaults.
-          // `getBillingPlansWithFieldSources()` reads this to tell the two
-          // apart, and a public price claim may only rest on a decision
-          // (docs/policy/marketing-automation.md §7.2). On both branches: a
-          // save creates the row when the seeder has not run here yet.
-          metadata: { provenance: BILLING_PLAN_ADMIN_SAVED },
-          id: plan.id,
-          name: planName(plan.id),
-          tier: planName(plan.id),
-          monthlyPriceCents: plan.monthlyPriceCents,
-          annualPriceCents: plan.annualPriceCents,
-          currency: "USD",
-          stripeProductId: plan.stripeProductId,
-          stripePriceId: plan.stripePriceId,
-          stripeAnnualPriceId: plan.stripeAnnualPriceId,
-          dailyMessageLimit: plan.dailyMessageLimit,
-          monthlyMessageLimit: plan.monthlyMessageLimit,
-          maxModels: plan.maxModels,
-          allowAttachments: plan.allowAttachments,
-          allowSharing: plan.allowSharing,
-          allowDownloads: plan.allowDownloads,
-          isActive: plan.isActive,
-          sortOrder: plan.id === "free" ? 10 : plan.id === "pro" ? 20 : 30,
-        },
-        update: {
-          metadata: { provenance: BILLING_PLAN_ADMIN_SAVED },
-          monthlyPriceCents: plan.monthlyPriceCents,
-          annualPriceCents: plan.annualPriceCents,
-          stripeProductId: plan.stripeProductId,
-          stripePriceId: plan.stripePriceId,
-          stripeAnnualPriceId: plan.stripeAnnualPriceId,
-          dailyMessageLimit: plan.dailyMessageLimit,
-          monthlyMessageLimit: plan.monthlyMessageLimit,
-          maxModels: plan.maxModels,
-          allowAttachments: plan.allowAttachments,
-          allowSharing: plan.allowSharing,
-          allowDownloads: plan.allowDownloads,
-          isActive: plan.isActive,
-        },
-      });
-    }
+      const currentPricing = body.priceCatalog
+        ? await tx.appSetting.findUnique({
+          where: { key: BILLING_PRICE_CATALOG_KEY },
+          select: { updatedAt: true, value: true },
+        }) : null;
+      if (body.priceCatalog) {
+        const currentUpdatedAt = currentPricing?.updatedAt.toISOString() || null;
+        if (
+          body.priceCatalogUpdatedAt !== undefined &&
+          body.priceCatalogUpdatedAt !== currentUpdatedAt
+        ) {
+          return NextResponse.json(
+            {
+              error:
+                "Localized prices were changed by another admin. Reload before saving.",
+            },
+            { status: 409 }
+          );
+        }
+      }
 
-    const savedPromotionIds: string[] = [];
-    for (const promotion of body.promotions || []) {
-      const id = promotionRecordId(promotion);
-      savedPromotionIds.push(id);
-      const existingPromotion = existingPromotionById.get(id) || null;
-      const startsAt = promotion.startsAt ? new Date(promotion.startsAt) : null;
-      const endsAt = promotion.endsAt ? new Date(promotion.endsAt) : null;
-      const policyChanged =
-        existingPromotion &&
-        (existingPromotion.code !== promotion.code ||
-          existingPromotion.discountPercent !== promotion.discountPercent ||
-          existingPromotion.discountAmountCents !==
+      const planPrices: Record<string, { before: PlanPrices | null; after: PlanPrices }> = {};
+      for (const plan of body.plans || []) {
+        const prior = existingPlanById.get(plan.id);
+        const change = auditSettingChange(
+          prior ? { monthlyPriceCents: prior.monthlyPriceCents, annualPriceCents: prior.annualPriceCents } : null,
+          { monthlyPriceCents: plan.monthlyPriceCents, annualPriceCents: plan.annualPriceCents },
+        );
+        if (change) planPrices[plan.id] = change;
+        await tx.billingPlan.upsert({
+          where: { id: plan.id },
+          create: {
+            // An administrator submitted this row, so it is a decision rather
+            // than the seeder's copy of the compiled defaults.
+            // `getBillingPlansWithFieldSources()` reads this to tell the two
+            // apart, and a public price claim may only rest on a decision
+            // (docs/policy/marketing-automation.md §7.2). On both branches: a
+            // save creates the row when the seeder has not run here yet.
+            metadata: { provenance: BILLING_PLAN_ADMIN_SAVED },
+            id: plan.id,
+            name: planName(plan.id),
+            tier: planName(plan.id),
+            monthlyPriceCents: plan.monthlyPriceCents,
+            annualPriceCents: plan.annualPriceCents,
+            currency: "USD",
+            stripeProductId: plan.stripeProductId,
+            stripePriceId: plan.stripePriceId,
+            stripeAnnualPriceId: plan.stripeAnnualPriceId,
+            dailyMessageLimit: plan.dailyMessageLimit,
+            monthlyMessageLimit: plan.monthlyMessageLimit,
+            maxModels: plan.maxModels,
+            allowAttachments: plan.allowAttachments,
+            allowSharing: plan.allowSharing,
+            allowDownloads: plan.allowDownloads,
+            isActive: plan.isActive,
+            sortOrder: plan.id === "free" ? 10 : plan.id === "pro" ? 20 : 30,
+          },
+          update: {
+            metadata: { provenance: BILLING_PLAN_ADMIN_SAVED },
+            monthlyPriceCents: plan.monthlyPriceCents,
+            annualPriceCents: plan.annualPriceCents,
+            stripeProductId: plan.stripeProductId,
+            stripePriceId: plan.stripePriceId,
+            stripeAnnualPriceId: plan.stripeAnnualPriceId,
+            dailyMessageLimit: plan.dailyMessageLimit,
+            monthlyMessageLimit: plan.monthlyMessageLimit,
+            maxModels: plan.maxModels,
+            allowAttachments: plan.allowAttachments,
+            allowSharing: plan.allowSharing,
+            allowDownloads: plan.allowDownloads,
+            isActive: plan.isActive,
+          },
+        });
+      }
+
+      const savedPromotionIds: string[] = [];
+      for (const promotion of body.promotions || []) {
+        const id = promotionRecordId(promotion);
+        savedPromotionIds.push(id);
+        const existingPromotion = existingPromotionById.get(id) || null;
+        const startsAt = promotion.startsAt ? new Date(promotion.startsAt) : null;
+        const endsAt = promotion.endsAt ? new Date(promotion.endsAt) : null;
+        const policyChanged =
+          existingPromotion &&
+          (existingPromotion.code !== promotion.code ||
+            existingPromotion.discountPercent !== promotion.discountPercent ||
+            existingPromotion.discountAmountCents !==
             (promotion.discountAmountCents || null) ||
-          existingPromotion.maxRedemptions !==
+            existingPromotion.maxRedemptions !==
             (promotion.maxRedemptions || null) ||
-          existingPromotion.durationMonths !== promotion.durationMonths ||
-          existingPromotion.fulfillmentType !== promotion.fulfillmentType ||
-          existingPromotion.accessDurationDays !==
+            existingPromotion.durationMonths !== promotion.durationMonths ||
+            existingPromotion.fulfillmentType !== promotion.fulfillmentType ||
+            existingPromotion.accessDurationDays !==
             (promotion.accessDurationDays || null) ||
-          existingPromotion.appliesToPlanIds !==
+            existingPromotion.appliesToPlanIds !==
             JSON.stringify(promotion.appliesToPlanIds) ||
-          existingPromotion.startsAt?.toISOString() !==
+            existingPromotion.startsAt?.toISOString() !==
             startsAt?.toISOString() ||
-          existingPromotion.endsAt?.toISOString() !== endsAt?.toISOString() ||
-          existingPromotion.allowAnnualStacking !==
+            existingPromotion.endsAt?.toISOString() !== endsAt?.toISOString() ||
+            existingPromotion.allowAnnualStacking !==
             promotion.allowAnnualStacking);
-      const stripeCouponId = policyChanged
-        ? null
-        : promotion.stripeCouponId;
-      const stripePromotionCodeId = policyChanged
-        ? null
-        : promotion.stripePromotionCodeId;
-      await prisma.billingPromotion.upsert({
-        where: { id },
-        create: {
-          id,
-          code: promotion.code,
-          discountPercent: promotion.discountPercent,
-          discountAmountCents: promotion.discountAmountCents || null,
-          maxRedemptions: promotion.maxRedemptions || null,
-          redeemedCount: promotion.redeemedCount || 0,
-          durationMonths: promotion.durationMonths,
-          fulfillmentType: promotion.fulfillmentType,
-          accessDurationDays: promotion.accessDurationDays || null,
-          appliesToPlanIds: JSON.stringify(promotion.appliesToPlanIds),
-          stripeCouponId,
-          stripePromotionCodeId,
-          startsAt,
-          endsAt,
-          allowAnnualStacking: promotion.allowAnnualStacking,
-          ...promotionAbuseLimitFields(promotion),
-          isActive: promotion.isActive,
-        },
-        update: {
-          code: promotion.code,
-          discountPercent: promotion.discountPercent,
-          discountAmountCents: promotion.discountAmountCents || null,
-          maxRedemptions: promotion.maxRedemptions || null,
-          durationMonths: promotion.durationMonths,
-          fulfillmentType: promotion.fulfillmentType,
-          accessDurationDays: promotion.accessDurationDays || null,
-          appliesToPlanIds: JSON.stringify(promotion.appliesToPlanIds),
-          stripeCouponId,
-          stripePromotionCodeId,
-          startsAt,
-          endsAt,
-          allowAnnualStacking: promotion.allowAnnualStacking,
-          ...promotionAbuseLimitFields(promotion),
-          isActive: promotion.isActive,
+        const stripeCouponId = policyChanged
+          ? null
+          : promotion.stripeCouponId;
+        const stripePromotionCodeId = policyChanged
+          ? null
+          : promotion.stripePromotionCodeId;
+        await tx.billingPromotion.upsert({
+          where: { id },
+          create: {
+            id,
+            code: promotion.code,
+            discountPercent: promotion.discountPercent,
+            discountAmountCents: promotion.discountAmountCents || null,
+            maxRedemptions: promotion.maxRedemptions || null,
+            redeemedCount: promotion.redeemedCount || 0,
+            durationMonths: promotion.durationMonths,
+            fulfillmentType: promotion.fulfillmentType,
+            accessDurationDays: promotion.accessDurationDays || null,
+            appliesToPlanIds: JSON.stringify(promotion.appliesToPlanIds),
+            stripeCouponId,
+            stripePromotionCodeId,
+            startsAt,
+            endsAt,
+            allowAnnualStacking: promotion.allowAnnualStacking,
+            ...promotionAbuseLimitFields(promotion),
+            isActive: promotion.isActive,
+          },
+          update: {
+            code: promotion.code,
+            discountPercent: promotion.discountPercent,
+            discountAmountCents: promotion.discountAmountCents || null,
+            maxRedemptions: promotion.maxRedemptions || null,
+            durationMonths: promotion.durationMonths,
+            fulfillmentType: promotion.fulfillmentType,
+            accessDurationDays: promotion.accessDurationDays || null,
+            appliesToPlanIds: JSON.stringify(promotion.appliesToPlanIds),
+            stripeCouponId,
+            stripePromotionCodeId,
+            startsAt,
+            endsAt,
+            allowAnnualStacking: promotion.allowAnnualStacking,
+            ...promotionAbuseLimitFields(promotion),
+            isActive: promotion.isActive,
+          },
+        });
+      }
+
+      if (body.promotions) {
+        await tx.billingPromotion.deleteMany({
+          where: { id: { notIn: savedPromotionIds } },
+        });
+      }
+
+      const platformChanges = body.settings ? await saveAdminPlatformSettings(tx, body.settings) : {};
+      const priceCatalog = body.priceCatalog
+        ? auditSettingChange(currentPricing ? auditedCatalogValue(currentPricing.value) : null, body.priceCatalog)
+        : undefined;
+      if (body.priceCatalog) {
+        await saveBillingPriceCatalog(body.priceCatalog, tx);
+      }
+
+      await writeAdminAuditLog({
+        tx,
+        session,
+        request: req,
+        action: "billing.updated",
+        targetType: "BillingConfig",
+        targetId: null,
+        summary: "Updated billing plans, promotions, or billing-adjacent platform settings.",
+        metadata: {
+          plans: (body.plans || []).map((plan) => plan.id),
+          promotionCount: body.promotions?.length ?? null,
+          guestDefaultModelId: body.settings?.guestDefaultModelId || null,
+          localizedPricesUpdated: Boolean(body.priceCatalog),
+          changes: {
+            ...platformChanges,
+            ...(Object.keys(planPrices).length ? { planPrices } : {}),
+            ...(priceCatalog ? { priceCatalog } : {}),
+          },
         },
       });
-    }
-
-    if (body.promotions) {
-      await prisma.billingPromotion.deleteMany({
-        where: { id: { notIn: savedPromotionIds } },
-      });
-    }
-
-    if (body.settings?.guestDefaultModelId) {
-      await updateGuestDefaultModel(body.settings.guestDefaultModelId);
-    }
-    if (body.priceCatalog) {
-      await saveBillingPriceCatalog(body.priceCatalog);
-    }
-
-    await writeAdminAuditLog({
-      session,
-      request: req,
-      action: "billing.updated",
-      targetType: "BillingConfig",
-      targetId: null,
-      summary: "Updated billing plans, promotions, or billing-adjacent platform settings.",
-      metadata: {
-        plans: (body.plans || []).map((plan) => plan.id),
-        promotions: (body.promotions || []).map((promotion) => promotion.code),
-        guestDefaultModelId: body.settings?.guestDefaultModelId || null,
-        localizedPricesUpdated: Boolean(body.priceCatalog),
-      },
-    });
+      return null;
+    }, { maxWait: 5_000, timeout: 15_000 });
+    if (rejected) return rejected;
+    if (body.settings) invalidateAdminPlatformSettings(body.settings);
 
     const [plans, promotions, settings, pricing] = await Promise.all([
       getBillingPlans(),

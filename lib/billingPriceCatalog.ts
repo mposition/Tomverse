@@ -248,9 +248,12 @@ export async function readBillingPriceCatalogSource(
   }
 }
 
-export async function saveBillingPriceCatalog(catalog: BillingPriceCatalog) {
+export async function saveBillingPriceCatalog(
+  catalog: BillingPriceCatalog,
+  database: Pick<Prisma.TransactionClient, "appSetting"> = prisma,
+) {
   const validated = billingPriceCatalogSchema.parse(catalog);
-  return prisma.appSetting.upsert({
+  return database.appSetting.upsert({
     where: { key: BILLING_PRICE_CATALOG_KEY },
     create: { key: BILLING_PRICE_CATALOG_KEY, value: JSON.stringify(validated) },
     update: { value: JSON.stringify(validated) },
