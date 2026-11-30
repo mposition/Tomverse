@@ -876,7 +876,7 @@ export const admitWorkbookSpec = (input: unknown): WorkbookAdmission => {
     ) {
       throw new WorkbookAdmissionError(
         "SCHEMA_INVALID",
-        `Worksheet "${name}": sum totals require a separate totalRow and 1–${ARTIFACT_LIMITS.maxRowsPerSheet - 1} detail rows.`
+        `Worksheet "${name}": provide a sum column, a separate totalRow and 1–${ARTIFACT_LIMITS.maxRowsPerSheet - 1} detail rows together.`
       );
     }
     if (!totalRow) return { ...sheet, name, rows };

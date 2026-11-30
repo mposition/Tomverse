@@ -243,6 +243,24 @@ test("column sums reject arbitrary expressions and invalid ranges or input value
   }
 });
 
+test("the total row counts toward the worksheet row limit", () => {
+  const rows = Array.from({ length: ARTIFACT_LIMITS.maxRowsPerSheet }, () => [1]);
+  const admit = (detailRows) => admitWorkbookSpecSafely({
+    filename: "totals.xlsx",
+    worksheets: [{
+      name: "Sheet",
+      columns: [{ header: "Amount", type: "number", total: "sum" }],
+      rows: detailRows,
+      totalRow: [null],
+    }],
+  });
+  const allowed = admit(rows.slice(1));
+  assert.ok(allowed.ok);
+  assert.equal(allowed.cellCount, ARTIFACT_LIMITS.maxRowsPerSheet + 1);
+  assert.deepEqual(allowed.spec.worksheets[0].totalRow, [ARTIFACT_LIMITS.maxRowsPerSheet - 1]);
+  assert.equal(admit(rows).ok, false);
+});
+
 test("a specification with no worksheets is refused", () => {
   const result = admitWorkbookSpecSafely({ filename: "x.xlsx", worksheets: [] });
   assert.equal(result.ok, false);
