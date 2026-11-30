@@ -27,6 +27,8 @@ async function open(page: Page, enabled = true, formats = ["md", "md"]) {
         modelId: "gpt-6-luna", artifacts: [source(`artifact-${i}`, format)] },
     ]) });
   await page.route("**/api/conversations?archived=only", route => route.fulfill({ json: [] }));
+  await page.route("**/api/chat/context", route => route.fulfill({ json: { ok: true, contextBundle: null, memoryUsedCount: 0 } }));
+  await page.route("**/api/chat/research-preview/offer", route => route.fulfill({ json: { offered: false, reason: "disabled" } }));
   await page.route("**/api/chat/research-preview/runs?conversationId=qa-conversation", route => route.fulfill({ json: { runs: [] } }));
   if (enabled) await page.context().addCookies([{ name: "__tomverse_e2e_artifact_revision", value: "1", url: "http://127.0.0.1:3100" }]);
   await page.goto("/chat?lang=en");
