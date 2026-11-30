@@ -75,3 +75,50 @@ test("Desktop Review's composer row is Chat's: +, plugin, then the providers or 
     await closeReviewColumns(session);
   }
 });
+
+test("Desktop suggests an image model and quotes it before generation", { timeout: 90_000, skip: !columnsOrigin }, async () => {
+  const session = await launchReviewColumns({ width: 1400, height: 950, capabilities: {
+    desktopImages: { maxModels: 1, autoSelection: true, models: [
+      { id: "gpt-image-2", name: "GPT Image 2", provider: "openai", pricingVersion: "fixture",
+        prices: [{ size: "1024x1024", quality: "medium", credits: 70 }] },
+    ] },
+  } });
+  const { app, desktop } = session;
+  try {
+    await app.evaluate(() => {
+      const host = globalThis as typeof globalThis & { imageSuggestion?: { text: string; explicitImageRequest?: boolean }; unexpectedImageGenerations: number };
+      const original = globalThis.fetch;
+      host.unexpectedImageGenerations = 0;
+      globalThis.fetch = (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/api/chat/image-intent" && init?.method === "POST") {
+          host.imageSuggestion = JSON.parse(String(init.body));
+          return Promise.resolve(Response.json({ image: true, modelId: "gpt-image-2", preset: "standard" }));
+        }
+        if (path === "/api/images/generations" && init?.method === "POST") {
+          host.unexpectedImageGenerations++;
+          return Promise.resolve(new Response(null, { status: 500 }));
+        }
+        return original(input, init);
+      };
+    });
+    const review = desktop.getByRole("form", { name: "Review composer" });
+    await review.getByRole("button", { name: "Professional", exact: true }).click();
+    await review.locator("#review-draft-input").fill("A lighthouse at dusk");
+    await review.locator(".desktop-model-trigger").click();
+    await desktop.getByTestId("model-picker-tab-image").click();
+    await desktop.getByTestId("image-auto-routing-toggle").getByRole("switch").click();
+    await desktop.getByTestId("model-picker-done").click();
+    const composer = desktop.getByRole("form", { name: "Image composer" });
+    await expect(composer.getByRole("textbox")).toHaveValue("A lighthouse at dusk");
+    const submit = composer.locator("button[type=submit]");
+    await submit.click();
+    await expect(submit).toContainText("70 credits");
+    assert.deepEqual(await app.evaluate(() => {
+      const host = globalThis as typeof globalThis & { imageSuggestion?: { text: string; explicitImageRequest?: boolean }; unexpectedImageGenerations: number };
+      return [host.imageSuggestion, host.unexpectedImageGenerations];
+    }), [{ text: "A lighthouse at dusk", explicitImageRequest: true }, 0]);
+  } finally {
+    await closeReviewColumns(session);
+  }
+});

@@ -872,7 +872,7 @@ export function ImportedSource({ id, language }: { id: string; language: Languag
 }
 
 export function ChatWorkspace({ chat, chatWrite, autoOffered, onImport, onCompare, preferredModelId, starters, attachments, online, handoff, dictation, voiceConversation, deviceLocation,
-  plan, imageCapability, onModelImage, composerTools, searchReadiness, deepResearch, connectors, onManageConnectors }: {
+  plan, imageCapability, onModelImage, onAutoImage, composerTools, searchReadiness, deepResearch, connectors, onManageConnectors }: {
   chat: History; chatWrite: boolean; autoOffered: boolean; onImport?: () => void; onCompare?: (prompt: string, continuationId?: string) => void; starters?: ChatStarter[];
   preferredModelId?: string;
   attachments: DesktopAttachmentDraft;
@@ -883,7 +883,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, onImport, onCompar
   voiceConversation?: VoiceConversationCapability | null;
   /** The host can read the device position for a message the person switched "Current location" on for. */
   deviceLocation: boolean;
-  plan: ModelTier; imageCapability: ImageCapability | null; onModelImage(modelId: string, prompt: string): void;
+  plan: ModelTier; imageCapability: ImageCapability | null; onModelImage(modelId: string, prompt: string): void; onAutoImage(prompt: string): void;
   composerTools?: boolean; searchReadiness?: { brave: boolean }; deepResearch?: boolean;
   /** The server offers plugins to Desktop; without it the composer shows no plugin control. */
   connectors?: boolean; onManageConnectors?: () => void;
@@ -1143,7 +1143,7 @@ export function ChatWorkspace({ chat, chatWrite, autoOffered, onImport, onCompar
           <span className="spacer" />
           <DesktopModelPicker key={activeId ?? "new"} account={chat.account} language={language} label={copy.modelEffort}
             models={textModels} choices={selectedModel ? [selectedModel.id] : []} limit={1} singleModel plan={plan} disabled={chat.sending || chat.writing}
-            mode={mode} autoOffered={availableAuto} imageCapability={imageCapability} onImage={(id) => onModelImage(id, chat.draft)}
+            mode={mode} autoOffered={availableAuto} imageCapability={imageCapability} onImage={(id) => onModelImage(id, chat.draft)} onImageAuto={() => onAutoImage(chat.draft)}
             searchReadiness={searchReadiness} hasImageAttachments={attachments.files.some(({ mediaType }) => mediaType.startsWith("image/"))}
             onModeChange={(next) => { if (selectedModel) setPicker({ id: selectedModel.id, mode: next, conversation: activeId }); }}
             onChoose={([id]) => { if (id) setPicker({ id, mode: "manual", conversation: activeId }); }}

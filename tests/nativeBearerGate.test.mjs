@@ -173,6 +173,29 @@ test("Desktop prepares a turn's context with Chat or Review writes on, and with 
   }
 });
 
+test("Desktop image suggestions enroll only the enabled POST route", () => {
+  const keys = ["TOMVERSE_DESKTOP_AUTH_ENABLED", "TOMVERSE_DESKTOP_REVIEW_ENABLED", "TOMVERSE_DESKTOP_IMAGE_AUTO_SELECTION_ENABLED"];
+  const saved = keys.map((key) => process.env[key]);
+  try {
+    for (const key of keys) delete process.env[key];
+    const route = "/api/chat/image-intent";
+    process.env[keys[0]] = "true";
+    process.env[keys[1]] = "true";
+    assert.equal(desktopWriteApiRoute(route, "POST"), false);
+    process.env[keys[2]] = "true";
+    assert.equal(desktopWriteApiRoute(route, "POST"), true);
+    assert.equal(desktopWriteApiRoute(route, "GET"), false);
+    assert.equal(desktopWriteApiRoute(route + "/another", "POST"), false);
+    delete process.env[keys[1]];
+    assert.equal(desktopWriteApiRoute(route, "POST"), false);
+  } finally {
+    keys.forEach((key, index) => {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    });
+  }
+});
+
 test("Code title is opt-in and Code share owners retain their management route when publishing is disabled", () => {
   const auth = "TOMVERSE_DESKTOP_AUTH_ENABLED";
   const switches = [

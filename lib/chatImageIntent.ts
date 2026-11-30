@@ -132,6 +132,7 @@ export async function readPreviousImagePrompt(
 
 type ChatImageRequestInput = {
     text: string;
+    explicitImageRequest?: boolean;
     traceId: string;
     /** The Chat conversation the message is sent in, for follow-ups. */
     userId?: string;
@@ -219,7 +220,7 @@ async function prepareChatImageRequest(input: ChatImageRequestInput): Promise<Pr
     const prompt = chatImageIntentUserMessage(input.text, candidates, previous, attachedPhoto);
     // The criteria in force: a promoted image cycle's, or the code default.
     const criteria = (await readActiveRouterGuidance(prisma, "image")).guidance;
-    const system = buildChatImageIntentSystem({ criteria });
+    const system = buildChatImageIntentSystem({ criteria, explicitImageRequest: input.explicitImageRequest });
     const record = input.userId && input.source
         ? { userId: input.userId, conversationId: input.conversationId ?? null, source: input.source }
         : null;
