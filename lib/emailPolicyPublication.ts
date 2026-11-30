@@ -151,9 +151,11 @@ export const AMENDED_DOCUMENT_EVIDENCE: Readonly<
   // non-expiring store credit sentences, and the missing zh clauses.
   // Observation only, like the privacy entry above; its "Last updated" line
   // did not move.
+  // 2026-11-30: English terms name Tomverse as the operator and direct web
+  // seller and explain how to check the seller for an in-app purchase.
   "/terms": {
     date: "2026-11-16",
-    contentSha256: "bac70ced1f7468914835335f877bca60e879e4186982d7d40dfee3931411ef26",
+    contentSha256: "d0288e4f74a277e7cd3d942cd263df89819d5d27288bf7cb859e52bb50e642df",
   },
 };
 
