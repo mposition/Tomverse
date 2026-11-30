@@ -249,6 +249,25 @@ test("Plugins lists the web's catalogue from the server, keeps it per its cache 
       // A sign-in the app window cannot run says so on the card, before the person tries it.
       await expect(plugins.getByTestId("desktop-connector-unavailable")).toContainText("drivemcp.googleapis.com");
       await expect(plugins.locator("[data-provider=github]").getByTestId("desktop-connector-unavailable")).toHaveCount(0);
+
+      await application.evaluate(() => {
+        (globalThis as Host).servers.push(
+          { id: "atlassian", name: "Atlassian", auth: "oauth", origin: "https://mcp.atlassian.com", atlassianVersion: "v1" },
+          { id: "atlassian-2", name: "Atlassian · mcp.atlassian.com/v2/mcp", auth: "oauth", origin: "https://mcp.atlassian.com", atlassianVersion: "v2" },
+        );
+      });
+      await plugins.getByRole("button", { name: "Refresh", exact: true }).click();
+      await search.fill("Atlassian");
+      await expect.poll(names).toEqual(["Atlassian MCP v1", "Atlassian MCP v2"]);
+      const v1 = list.filter({ hasText: "Atlassian MCP v1" });
+      const v2 = list.filter({ hasText: "Atlassian MCP v2" });
+      await expect(v1).toContainText("existing Jira or Confluence connection");
+      await expect(v1).toContainText("https://mcp.atlassian.com/v1/mcp/authv2");
+      await expect(v2).toContainText("Recommended for new Jira and Confluence connections");
+      await expect(v2).toContainText("https://mcp.atlassian.com/v2/mcp");
+      await v2.getByRole("button", { name: "Connect", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Atlassian MCP v2" });
+      await expect(dialog.getByText("https://mcp.atlassian.com/v2/mcp", { exact: true })).toBeVisible();
     } finally {
       await application?.close();
       await rm(profile, { recursive: true, force: true, maxRetries: 5 });
