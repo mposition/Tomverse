@@ -574,7 +574,7 @@ export function ModelCatalogue({
                         </span>
                       </span>
                       <span className="flex shrink-0 flex-col items-end gap-1 @[680px]/list:flex-row @[680px]/list:gap-2">
-                        <span className="@[680px]/list:w-40">
+                        <span className="text-left @[680px]/list:w-40">
                           {!creditFreeModelIds.includes(model.id) && (
                             <UsageMeter credits={usageProfile.credits} kind="chat" inline testId="model-credit-badge" />
                           )}

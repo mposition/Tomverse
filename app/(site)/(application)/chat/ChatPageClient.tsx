@@ -6327,7 +6327,11 @@ export function ChatPageClient({
     }
     if (ordinaryComposerSend && mountedSurface === "chat" && composerImageAuto) {
       const scope = imageAutoScopeRef.current;
-      if (!scope || imageIntentCheckPendingRef.current || !inputValue.trim()) return;
+      if (!scope) {
+        showToast(t("chat.imagePickerAutoUnavailable"), "info");
+        return;
+      }
+      if (imageIntentCheckPendingRef.current || !inputValue.trim()) return;
       const conversationId = currentChatIdRef.current;
       const attachedPhoto = chatImageEditEnabled && attachments.some(attachment =>
         IMAGE_EDIT_SOURCE_MEDIA_TYPES.includes(attachment.mediaType.toLowerCase()));
@@ -10664,7 +10668,7 @@ export function ChatPageClient({
         return model && !model.disabledReason ? [{ id, name: model.name, owner: imageModelOwner(model) as string }] : [];
       })
     : [];
-  const composerImageMode: ComposerImageMode | null = (composerImageModels.length > 0 || (composerImageAuto && imageAutoOffered)) &&
+  const composerImageMode: ComposerImageMode | null = (composerImageModels.length > 0 || (composerImageAuto && mountedSurface === "chat" && inConversationImagesAllowed)) &&
     (mountedSurface === "chat" || reviewWorkspace.mode === "professional")
     ? {
         modelIds: composerImageModels.map(model => model.id),

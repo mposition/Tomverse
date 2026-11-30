@@ -22,7 +22,8 @@ export async function askChatImageIntent(
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                text: options.explicit ? ("Image request:\n\n" + text).slice(0, 8_000) : text,
+                text,
+                ...(options.explicit ? { explicitImageRequest: true } : {}),
                 ...(options.conversationId ? { conversationId: options.conversationId } : {}),
                 ...(options.attachedPhoto ? { attachedPhoto: true } : {}),
             }),

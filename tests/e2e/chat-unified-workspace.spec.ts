@@ -5980,7 +5980,7 @@ test("Chat image Smart Adaptive keeps the draft when routing cannot suggest an i
   let requests = 0;
   await page.route("**/api/chat/image-intent", (route) => {
     requests++;
-    expect(route.request().postDataJSON()).toMatchObject({ text: "Image request:\n\na lighthouse at dusk" });
+    expect(route.request().postDataJSON()).toMatchObject({ text: "a lighthouse at dusk", explicitImageRequest: true });
     return route.fulfill({ json: { image: false } });
   });
   const fallbackCalls: string[] = [];

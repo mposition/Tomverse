@@ -255,10 +255,11 @@ export function ImageModelTabPanel({
                       )}
                     </span>
                     <span className="hidden w-24 shrink-0 text-xs text-zinc-600 dark:text-zinc-400 @[680px]/image-list:block" title={basis}>
-                      {credits === null ? "—" : interpolate(t(referencePrice ? "chat.imagePickerUnitCredits" : "chat.imageModelCreditsFrom"), { credits })}
+                      {credits === null ? "—" : interpolate(t("chat.imagePickerUnitCredits"), { credits })}
+                      {credits !== null && !referencePrice && <span className="block text-[10px] leading-tight">{basis}</span>}
                     </span>
                     <span className="flex shrink-0 items-center gap-2">
-                      <span className="@[680px]/image-list:w-40">
+                      <span className="text-left @[680px]/image-list:w-40">
                         {credits !== null && <UsageMeter credits={credits} kind="image" inline basisLabel={basis} testId="image-model-credit-badge" />}
                       </span>
                       {selected ? (

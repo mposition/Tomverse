@@ -819,9 +819,9 @@ export function ModelPickerPanel({
         reachable -- announced once on reaching the cap, and referenced by every
         model whose activation would require a swap -- without costing a row.
       */}
-      {singleModelSelection && isAutoMode && (
+      {singleModelSelection && (isAutoMode ? (
         <p className="mb-1 px-1 text-xs text-zinc-600 dark:text-zinc-300 md:text-right">{t("chat.modelPickerDirectSelection")}</p>
-      )}
+      ) : !catalogueOnly && <p className="sr-only">{t("chat.singleModelRequired")}</p>)}
       {!singleModelSelection && selectionLimit.limitReached && (
         <p
           id={limitDescriptionId}
@@ -973,7 +973,7 @@ export function ModelPickerPanel({
           // The chat comparison estimate is not the image price: quoting it
           // here would put a number next to a list it does not describe.
           <p className="min-w-0 flex-1 text-[11px] font-bold text-zinc-600 dark:text-zinc-300">
-            {imageAutoEnabled ? autoCopy.turnedOn : t("chat.imageModelTabFooterHint")}
+            {imageAutoEnabled ? t("chat.imagePickerAutoDescription") : t("chat.imageModelTabFooterHint")}
           </p>
         ) : (
         <p className="min-w-0 flex-1 text-[11px] font-bold text-zinc-600 dark:text-zinc-300">

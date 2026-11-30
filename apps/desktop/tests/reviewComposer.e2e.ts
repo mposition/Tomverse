@@ -86,13 +86,13 @@ test("Desktop suggests an image model and quotes it before generation", { timeou
   const { app, desktop } = session;
   try {
     await app.evaluate(() => {
-      const host = globalThis as typeof globalThis & { imageSuggestion?: string; unexpectedImageGenerations: number };
+      const host = globalThis as typeof globalThis & { imageSuggestion?: { text: string; explicitImageRequest?: boolean }; unexpectedImageGenerations: number };
       const original = globalThis.fetch;
       host.unexpectedImageGenerations = 0;
       globalThis.fetch = (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === "/api/chat/image-intent" && init?.method === "POST") {
-          host.imageSuggestion = JSON.parse(String(init.body)).text;
+          host.imageSuggestion = JSON.parse(String(init.body));
           return Promise.resolve(Response.json({ image: true, modelId: "gpt-image-2", preset: "standard" }));
         }
         if (path === "/api/images/generations" && init?.method === "POST") {
@@ -115,9 +115,9 @@ test("Desktop suggests an image model and quotes it before generation", { timeou
     await submit.click();
     await expect(submit).toContainText("70 credits");
     assert.deepEqual(await app.evaluate(() => {
-      const host = globalThis as typeof globalThis & { imageSuggestion?: string; unexpectedImageGenerations: number };
+      const host = globalThis as typeof globalThis & { imageSuggestion?: { text: string; explicitImageRequest?: boolean }; unexpectedImageGenerations: number };
       return [host.imageSuggestion, host.unexpectedImageGenerations];
-    }), ["Image request:\n\nA lighthouse at dusk", 0]);
+    }), [{ text: "A lighthouse at dusk", explicitImageRequest: true }, 0]);
   } finally {
     await closeReviewColumns(session);
   }

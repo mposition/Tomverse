@@ -457,7 +457,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
           disabled={run.running || history.writing} onChoose={(choices) => setPicked({ conversationId: id, mode, choices })}
           imageCapability={imageCapability} onImage={(modelId) => onModelImage(modelId, history.draft)} onImageAuto={() => onAutoImage(history.draft)}
           searchReadiness={searchReadiness} hasImageAttachments={attachments.files.some(({ mediaType }) => mediaType.startsWith("image/"))}
-          effort={<label>{common.reasoningEffort} <select aria-label={common.reasoningEffort} value={actualEffort} disabled={run.running}
+          effort={levels.length > 0 && <label>{common.reasoningEffort} <select aria-label={common.reasoningEffort} value={actualEffort} disabled={run.running}
             onChange={(event) => setEffort(event.currentTarget.value as Effort)}><option value="default">{effortNames.default}</option>
             {levels.map((level) => <option value={level} key={level}>{effortNames[level]}</option>)}
           </select></label>}>

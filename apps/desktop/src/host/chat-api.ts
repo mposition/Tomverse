@@ -214,7 +214,7 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
         if (path !== DESKTOP_IMAGE_INTENT || init?.method !== "POST" || typeof init.body !== "string" || !init.signal) {
           throw new Error("Invalid image model routing request.");
         }
-        return send(DESKTOP_IMAGE_INTENT, "POST", JSON.parse(init.body), { signal: init.signal });
+        return send(DESKTOP_IMAGE_INTENT, "POST", JSON.parse(init.body), { signal: turnSignal(init.signal) });
       });
     },
     async imageConversations() {

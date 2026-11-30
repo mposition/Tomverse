@@ -5921,8 +5921,8 @@ function registerIpc() {
   main("image:suggest-model", async (value) => {
     const prompt = z.string().trim().min(1).max(8_000).parse(value);
     if (state.capabilities?.images?.autoSelection !== true) return null;
-    const choice = await withChatAccount((api) => api.suggestImageModel(prompt), "images");
-    if (!choice.image || !choice.modelId ||
+    const choice = await withChatAccount((api) => api.suggestImageModel(prompt));
+    if (state.capabilities?.images?.autoSelection !== true || !choice.image || !choice.modelId ||
       !state.capabilities?.images?.models.some((model) => model.id === choice.modelId)) return null;
     return { modelId: choice.modelId, quality: IMAGE_QUALITY_BY_PRESET[choice.preset ?? "standard"] };
   });
