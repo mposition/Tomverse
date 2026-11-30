@@ -315,6 +315,7 @@ type MutationRequest = Extract<WorkerCommand, { type: "undo-change" | "delete-hi
 let pendingInspection: { id: string; type: InspectionCommand["type"]; settle: (event: InspectionEvent | null) => void } | null = null;
 let pendingMutation: { id: string; settle: (event: MutationEvent | null) => void } | null = null;
 let confirmingMutation = false;
+let foregroundToolRequests = 0;
 let confirmingHandoff = false;
 let workspaceHandoff: {
   draft: WorkspaceHandoff; accountId: string; session: AbortSignal;
@@ -844,10 +845,18 @@ function leaveOpenCodeRun() {
   state.busy = false;
 }
 
+/** Window tools reply only to the foreground process. Keep it attached until the reply has been delivered. */
+async function finishForegroundTool(request: Promise<void>) {
+  foregroundToolRequests++;
+  broadcast();
+  try { await request; }
+  finally { foregroundToolRequests--; broadcast(); }
+}
+
 function canBackgroundApiRun() {
   return !!(worker && runId && !discardedRunId && state.busy && state.task?.execution?.executionMode === "tomverse_api" &&
     state.task.id && state.task.savedLocally && state.task.status === "running" && projectRoot && !projectRoot.remote &&
-    !pending && !foregroundWaiting && !approvalWindow && !pendingMutation && !pendingInspection && !confirmingMutation &&
+    !pending && !foregroundWaiting && !approvalWindow && !pendingMutation && !pendingInspection && !confirmingMutation && !foregroundToolRequests &&
     !pendingFollowUp && !pendingQueue && !activeContinuation && !activeCliContinuation && !pendingCliContinuation &&
     !codePluginScope && !signingOut && !closing && !suspended && !chatSession.signal.aborted);
 }
@@ -1904,9 +1913,9 @@ function onWorkerMessage(event: WorkerEvent) {
     if (scope?.runId === event.runId && scope.active?.requestId === event.requestId) scope.active.controller.abort();
     return;
   }
-  if (event.type === "browser-snapshot") { void replyToBrowserSnapshot(event); return; }
-  if (event.type === "browser-agent") { void browserAgent.handle(event); return; }
-  if (event.type === "computer-agent") { void computer.host.handle(event); return; }
+  if (event.type === "browser-snapshot") { void finishForegroundTool(replyToBrowserSnapshot(event)); return; }
+  if (event.type === "browser-agent") { void finishForegroundTool(browserAgent.handle(event)); return; }
+  if (event.type === "computer-agent") { void finishForegroundTool(computer.host.handle(event)); return; }
   if (event.type === "terminal-read") { replyToTerminalRead(event); return; }
   if (event.type === "queue-result") {
     if (pendingQueue?.requestId === event.requestId) {
@@ -5545,7 +5554,8 @@ function registerIpc() {
     if (workspace?.kind === "worktree" && draft.mode !== "agent") throw new Error("Select Agent to start a worktree.");
     assertProjectRoot(sourceProject);
     let worktree: ManagedWorktree | undefined;
-    const needsParallelWorktree = parallel.lanes.folderBusy(sourceProject.path) && codeGitProject && codeGitProject !== "unavailable" && !parallelStart;
+    const needsParallelWorktree = draft.mode === "agent" && workspace?.kind !== "local" && !parallelStart &&
+      parallel.lanes.folderBusy(sourceProject.path) && codeGitProject && codeGitProject !== "unavailable";
     if (needsParallelWorktree || (!hybrid && draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree"))) {
       if (hasCredential(input.prompt, connection.key)) throw new Error("The Code request contains a Tomverse credential.");
       const git = codeGitProject;

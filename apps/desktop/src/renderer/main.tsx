@@ -1371,7 +1371,7 @@ ${text}` : text;
                 detail={composerEffort !== "default" ? ` · ${effortLabel(language, composerEffort)}` : undefined}
                 disabled={taskSelectionLocked || requesting} onSelect={setModelId}
                 effort={<>
-                  <label>{copy.reasoningEffort} <select aria-label={copy.reasoningEffort} value={composerEffort} disabled={busy || pausedForInput || cliRoute}
+                  <label>{copy.reasoningEffort} <select aria-label={copy.reasoningEffort} value={composerEffort} disabled={busy || taskSelectionLocked || cliRoute}
                     onChange={(event) => setEffort(event.currentTarget.value as StartInput["effort"])}>
                     {effortOptions(selectedModel?.efforts, composerEffort).map((value) => <option value={value} key={value}>{effortLabel(language, value)}</option>)}
                   </select></label>
