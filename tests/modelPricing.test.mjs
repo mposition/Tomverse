@@ -621,6 +621,44 @@ test("GLM-5.2's cached-input rate resolves to the published US$0.26, not a round
   assert.equal(pricing.cachedInputPricingVerified, true);
 });
 
+test("the GLM-5.2 production cutover reaches registry pricing after both override layers are cleared", (t) => {
+  const base = model("glm-5.2");
+  const stored = {
+    ...base,
+    inputUsdPerMillionTokens: 1.4,
+    outputUsdPerMillionTokens: 4.4,
+    cachedInputPriceMultiplier: 0.185714285714,
+  };
+  const environment = {
+    CHAT_MODEL_GLM_5_2_INPUT_USD_PER_MILLION: "1.4",
+    CHAT_MODEL_GLM_5_2_OUTPUT_USD_PER_MILLION: "4.4",
+    CHAT_MODEL_GLM_5_2_CACHED_INPUT_PRICE_MULTIPLIER: "0.185714285714",
+  };
+  const original = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const assertPrice = (subject, source) => {
+    const price = resolveModelPricing(subject);
+    assert.equal(price.costSource, source);
+    assert.equal(price.pricingVersion, "zhipu-glm-5.2-2026-08-04");
+    assert.equal(price.inputUsdPerMillionTokens, 1.4);
+    assert.equal(price.outputUsdPerMillionTokens, 4.4);
+    assert.ok(Math.abs(price.inputUsdPerMillionTokens * price.cachedInputPriceMultiplier - 0.26) < 1e-9);
+  };
+
+  Object.assign(process.env, environment);
+  assertPrice(stored, "model_registry_override");
+  assertPrice(base, "registry_env_override");
+  for (const key of Object.keys(environment)) delete process.env[key];
+  assertPrice(stored, "model_registry_override");
+  assertPrice(base, "registry");
+});
+
 // --------------------------------------------------------------------------
 // Claude Sonnet 5's price, and the 2026-09-01 boundary that turned out not to
 // be one.

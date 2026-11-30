@@ -265,7 +265,9 @@ test("a stated remainder keeps an issue out of the resolved list", () => {
     facts({ pricedModelIds: new Set(["glm-5.2"]) })
   );
   assert.equal(result.verdict, VERDICTS.CODE_COMPLETE_REMAINDER);
-  assert.match(result.remainder, /production/i);
+  assert.match(result.remainder, /#1277 tracks production/);
+  assert.match(result.remainder, /both override layers/);
+  assert.match(result.remainder, /docs\/ops\/glm-5-2-pricing-cutover\.md/);
 });
 
 test("every probe says what it looked at and carries a usable remainder", () => {

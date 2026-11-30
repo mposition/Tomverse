@@ -199,9 +199,8 @@ export const ISSUE_PROBES = [
         resolvedWhen: ({ pricedModelIds }) =>
             [...pricedModelIds].some((id) => matchesModelId("glm-5.2", id)),
         remainder:
-            "Steps 4-6 of the issue's migration order are operational: deploy the profile to production, " +
-            "confirm costSource=registry, then remove the three CHAT_MODEL_GLM_5_2_* variables. " +
-            "Staging is done; production still holds both the variables and the seeded registry row.",
+            "Issue #1277 tracks production. Check the deployed profile and both override layers, " +
+            "then follow docs/ops/glm-5-2-pricing-cutover.md to verify costSource=registry.",
     },
     {
         issue: 636,
