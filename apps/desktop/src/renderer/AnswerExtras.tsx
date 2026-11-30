@@ -1,5 +1,7 @@
 import type { Language } from "../../../../lib/language";
 import { citationsOutsideResearchBody } from "../../../../lib/researchCitationDisplay";
+import { CitationListDisclosure } from "../../../../components/chat/CitationListDisclosure";
+import { moreSourcesLabel } from "../../../../locales/sourceDisclosure";
 import { sourceRows } from "../answer-sources";
 import type { ChatConversation } from "../chat-contract";
 import { AnswerFeedback } from "./AnswerFeedback";
@@ -15,14 +17,20 @@ function SearchCitations({ citations, language }: { citations: NonNullable<Messa
   const label = webLocales[language].chat.searchCitationsLabel;
   return <section className="answer-sources" data-testid="desktop-search-citations" aria-label={label}>
     <h4>{label}</h4>
-    <ul>{rows.map((row) => <li key={row.key} data-testid="desktop-search-citation" data-reference-number={row.referenceNumber ?? ""}>
-      {row.referenceNumber !== undefined && <span className="answer-source-number">[{row.referenceNumber}]</span>}
-      {row.openable
-        ? <a className="chat-answer-link" href={row.url} title={row.url}
-          onClick={(event) => { event.preventDefault(); void openLink(row.url).catch(() => {}); }}>{row.title}</a>
-        : <span title={row.url}>{row.title}</span>}
-      {row.title !== row.host && <small>{row.host}</small>}
-    </li>)}</ul>
+    <CitationListDisclosure
+      items={rows}
+      moreLabel={moreSourcesLabel[language]}
+      renderList={items => <ul>{items.map(row => (
+        <li key={row.key} data-testid="desktop-search-citation" data-reference-number={row.referenceNumber ?? ""}>
+          {row.referenceNumber !== undefined && <span className="answer-source-number">[{row.referenceNumber}]</span>}
+          {row.openable
+            ? <a className="chat-answer-link" href={row.url} title={row.url}
+              onClick={(event) => { event.preventDefault(); void openLink(row.url).catch(() => {}); }}>{row.title}</a>
+            : <span title={row.url}>{row.title}</span>}
+          {row.title !== row.host && <small>{row.host}</small>}
+        </li>
+      ))}</ul>}
+    />
   </section>;
 }
 

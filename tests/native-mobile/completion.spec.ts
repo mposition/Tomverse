@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
 
+const citations = Array.from({ length: 15 }, (_, index) => ({
+  title: index === 0 ? "Source" : `Reference ${index + 1}`,
+  url: `https://example.invalid/source-${index + 1}`,
+}));
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => { localStorage.setItem("tomverse-language", "en"); });
   await page.route("https://tomverse.app/**", (route) => route.abort());
@@ -13,7 +18,7 @@ test.beforeEach(async ({ page }) => {
         return { ...conversation, messages: conversation.messages.map((message) => message.role !== "assistant" ? message : ({ ...message,
           content: ${JSON.stringify(["## Answer", "", "**Important**", "", "| A | B |", "| - | - |", "| 1 | 2 |", "", "```js", "const value = 1;", "```"].join("\n"))},
           artifacts: [{ id: "file-a", ordinal: 0, format: "txt", filename: "answer.txt", mediaType: "text/plain", byteSize: 18, status: "ready", modelId: "Demo" }],
-          searchMetadata: { citations: [{ title: "Source", url: "https://example.invalid/source" }] }
+          searchMetadata: { citations: ${JSON.stringify(citations)} }
         })) };
       };
       const { saveMobileResponse } = await import("/src/fileSave.ts");
@@ -55,6 +60,16 @@ test("answers render Markdown, citations and generated files with a real browser
   await signIn(page); await page.getByRole("textbox").fill("Make a file"); await page.getByRole("button", { name: "Send message", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Answer", exact: true })).toBeVisible(); await expect(page.locator("table")).toBeVisible(); await expect(page.locator("pre code")).toContainText("const value");
   await expect(page.getByRole("link", { name: "Source", exact: true })).toHaveAttribute("rel", "noopener noreferrer");
+  const sources = page.getByRole("region", { name: "Sources", exact: true });
+  await expect(sources.getByRole("link")).toHaveCount(5);
+  expect(await sources.getByRole("link").first().evaluate(link => parseFloat(getComputedStyle(link).fontSize))).toBeGreaterThanOrEqual(14);
+  const summary = sources.locator("summary");
+  await expect(summary).toHaveText("Show more sources");
+  await summary.click();
+  await expect(sources.getByRole("link")).toHaveCount(15);
+  await expect(sources.locator("details ol")).toHaveAttribute("start", "6");
+  await summary.click();
+  await expect(sources.getByRole("link")).toHaveCount(5);
   const downloaded = page.waitForEvent("download"); await page.getByRole("button", { name: "Save file", exact: true }).click(); expect((await downloaded).suggestedFilename()).toBe("answer.txt");
   await page.reload(); await page.getByRole("button", { name: "Conversations", exact: true }).click(); await page.locator(".conversation-row").click();
   await expect(page.getByRole("button", { name: "Save file", exact: true })).toBeVisible();

@@ -5,6 +5,34 @@ import { closeReviewColumns, columnModels, columnOrder, columnsOrigin, columnsQu
 
 const [gpt, gemini, grok] = columnModels;
 
+test("Desktop source titles wrap and the source preview expands by keyboard", { timeout: 60_000, skip: !columnsOrigin }, async () => {
+  const longTitle = "A long article title on the evidence readers can use to understand this answer. ".repeat(6).trim();
+  const citations = Array.from({ length: 15 }, (_, index) => ({
+    url: `https://example.com/desktop-source-${index + 1}`,
+    title: index === 0 ? longTitle : `Source ${index + 1}`,
+    referenceNumber: index + 1,
+  }));
+  const session = await launchReviewColumns({ width: 1200, citations });
+  try {
+    const list = session.desktop.getByTestId("desktop-search-citations");
+    const rows = list.getByTestId("desktop-search-citation").filter({ visible: true });
+    await expect(rows).toHaveCount(5);
+    const first = rows.first().getByRole("link");
+    await expect(first).toHaveText(longTitle);
+    expect(await first.evaluate(link => parseFloat(getComputedStyle(link).fontSize))).toBeGreaterThanOrEqual(14);
+    expect(await first.evaluate(link => link.getBoundingClientRect().height)).toBeGreaterThan(28);
+    const summary = list.locator("summary");
+    await expect(summary).toHaveText("Show more sources");
+    await summary.press("Enter");
+    await expect(rows).toHaveCount(15);
+    await expect(rows.last().getByRole("link")).toHaveAttribute("href", citations[14].url);
+    await summary.press("Space");
+    await expect(rows).toHaveCount(5);
+  } finally {
+    await closeReviewColumns(session);
+  }
+});
+
 test("Desktop Review shows one column per model, as the web does", { timeout: 120_000, skip: !columnsOrigin }, async (t) => {
   const session = await launchReviewColumns({ width: 1600, height: 1000 });
   const { app, desktop } = session;
