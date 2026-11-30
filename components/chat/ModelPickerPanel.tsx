@@ -619,7 +619,7 @@ export function ModelPickerPanel({
           </button>
       </div>
 
-      <div className="mb-2 flex shrink-0 flex-col gap-2 px-1 md:flex-row md:items-center">
+      <div className="mb-1 flex shrink-0 flex-col gap-2 px-1 md:mb-2 md:flex-row md:items-center">
       {showImageTab && (
         <div
           role="tablist"
@@ -754,7 +754,7 @@ export function ModelPickerPanel({
       ) : (
       <>
       {((autoSelectionOffered && onSelectionModeChange) || (!isAutoMode && selectedModelIds.length > 0) || reasoningEffortSlot) && (
-        <div className="mb-2 flex shrink-0 flex-wrap items-center gap-x-2 rounded-xl border border-zinc-200 bg-zinc-50 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900">
+        <div className="mb-1 flex shrink-0 flex-wrap items-center gap-x-2 rounded-xl md:mb-2 border border-zinc-200 bg-zinc-50 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900">
           {autoSelectionOffered && onSelectionModeChange && (
             <AutoRoutingToggle offered enabled={isAutoMode} pending={selectionModePending} language={language}
               description={catalogueOnly ? t("chat.codePickerAutoDescription") : undefined}

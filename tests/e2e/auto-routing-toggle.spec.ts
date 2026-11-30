@@ -318,7 +318,9 @@ test.describe("Auto is offered", () => {
       let dialog = await openPicker(page);
       let pickerToggle = dialog.getByTestId("auto-routing-toggle");
       let pickerControl = pickerToggle.getByRole("switch");
-      const pickerCopy = pickerToggle.locator(".min-w-0");
+      // The description paragraph only renders while Auto is on; while it is
+      // off the visible copy is the label next to the switch.
+      const pickerCopy = pickerToggle.locator(":scope > span.text-sm");
       await expectThumbContained({
         control: pickerControl,
         track: pickerControl.getByTestId("auto-routing-track"),
@@ -454,6 +456,9 @@ test.describe("Auto was offered and no longer is", () => {
     const dialog = await openPicker(page);
 
     await expect(dialog.getByTestId("auto-routing-toggle")).toHaveCount(0);
-    await expect(dialog.getByTestId("model-picker-selected-list")).toBeVisible();
+    // Auto mode shows no selected chips; the recommended models stay on offer.
+    await expect(
+      dialog.getByTestId("recommended-model-option").first()
+    ).toBeVisible();
   });
 });
