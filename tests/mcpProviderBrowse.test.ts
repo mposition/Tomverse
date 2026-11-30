@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MCP_PROVIDERS, mcpProvider, type McpProvider, type McpProviderCategory } from "@/lib/mcpProviderCatalog";
 import { FEATURED_PROVIDER_IDS, filterPluginCards, findMcpProvider, pluginCards, sortCatalogProviders } from "@/lib/mcpProviderBrowse";
+import { atlassianMcpProfile, atlassianMcpVersion } from "@/lib/mcpAtlassianProfile";
+import { MCP_PROVIDER_PRESETS } from "@/lib/mcpProviderPresets";
 
 type Server = { id: string; name: string; custom?: boolean };
 const servers: Server[] = [
@@ -50,6 +52,24 @@ test("a user-entered server is never taken for a catalogue platform, and the pla
   assert.equal(cards.filter(card => card.provider?.id === "github").length, 1);
   assert.equal(cards.find(card => card.provider?.id === "github")?.server?.id, "github");
   assert.equal(cards.find(card => card.id === "not-in-catalogue")?.provider, undefined);
+});
+
+test("the published Atlassian presets remain distinct and searchable by version or endpoint", () => {
+  const servers = MCP_PROVIDER_PRESETS.filter(preset => preset.providerId === "atlassian").map(({ id, name, url }) => ({ id, name, atlassianVersion: atlassianMcpVersion(id, url) }));
+  const cards = pluginCards({ servers, providers: MCP_PROVIDERS, customEnabled: false, customName: "Custom" });
+  const atlassian = cards.filter(card => card.provider?.id === "atlassian");
+  assert.deepEqual(atlassian.map(card => [card.id, card.name, card.endpoint]), [
+    ["atlassian", "Atlassian MCP v1", "https://mcp.atlassian.com/v1/mcp/authv2"],
+    ["atlassian-2", "Atlassian MCP v2", "https://mcp.atlassian.com/v2/mcp"],
+  ]);
+  const search = (query: string) => filterPluginCards(cards, { search: query, category: "all", source: "all" }).map(card => card.id);
+  assert.deepEqual(search("Atlassian MCP v2"), ["atlassian-2"]);
+  assert.deepEqual(search("/v1/mcp/authv2"), ["atlassian"]);
+  assert.match(atlassianMcpProfile(servers[0], "ko")!.description, /기존/);
+  assert.match(atlassianMcpProfile(servers[1], "ko")!.description, /새.*권장/);
+  assert.equal(atlassianMcpVersion("atlassian", "https://mcp.atlassian.com/unlisted-path"), undefined);
+  assert.equal(atlassianMcpVersion("custom-atlassian", "https://mcp.atlassian.com/v2/mcp"), undefined);
+  assert.equal(atlassianMcpProfile({ id: "atlassian", atlassianVersion: "v2" }, "ko"), undefined);
 });
 
 test("featured platforms come first, then remote ones, then the rest, each group in catalogue order", () => {
