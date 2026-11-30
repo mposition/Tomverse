@@ -28,6 +28,7 @@ type World = {
   rejectionCalls: Array<{ modelIds: readonly string[]; leadModelId?: string }>;
   audits: Array<{ action: string; metadata?: unknown; tx?: unknown }>;
   failCompletion: boolean;
+  concurrentLead: string | null;
   reviewWrites: string[][];
   voiceModel: string;
   voiceOptions: string[] | null;
@@ -70,12 +71,15 @@ async function loadRoute(): Promise<Pick<typeof import("@/app/api/admin/app-sett
       namedExports: {
         prisma: {
           appSetting: {
+            findMany: async ({ where }: { where: { key: { in: string[] } } }) =>
+              [...world.settingRows].filter(([key]) => where.key.in.includes(key)).map(([key, value]) => ({ key, value })),
             findUnique: async ({ where: { key } }: { where: { key: string } }) => {
               const value = world.settingRows.get(key);
               return value === undefined ? null : { value };
             },
           },
           $transaction: async (run: (tx: unknown) => Promise<unknown>) => {
+            if (world.concurrentLead) world.settingRows.set("guestDefaultModelId", world.concurrentLead);
             const rows = new Map(world.settingRows);
             const writes: string[] = [];
             const result = await run({
@@ -172,6 +176,7 @@ const reset = (overrides: Partial<World> = {}) => {
     rejectionCalls: [],
     audits: [],
     failCompletion: false,
+    concurrentLead: null,
     reviewWrites: [],
     voiceModel: "gpt-live-1.1",
     voiceOptions: ["gpt-live-1.2", "gpt-live-1.1"],
@@ -360,4 +365,14 @@ test("a failed completion audit rolls back the settings and keeps the attempt re
   assert.equal(world.settingRows.get("guestDefaultModelId"), SETTINGS.guestDefaultModelId);
   assert.deepEqual(world.audits.map(({ action }) => action), ["app_settings.guest_default_model.update_started"]);
   assert.deepEqual(world.audits[0].metadata, { fields: ["guestDefaultModelId"] });
+});
+
+test("an intervening guest selection write refuses a stale save without a completion", async () => {
+  reset({ concurrentLead: "gemini-flash-lite-latest" });
+  const { PATCH } = await loadRoute();
+  const response = await PATCH(patch({ guestDefaultModelId: "claude-haiku-5-5" }));
+  assert.equal(response.status, 409);
+  assert.equal(world.settingRows.get("guestDefaultModelId"), "gemini-flash-lite-latest");
+  assert.deepEqual(world.settingWrites, []);
+  assert.deepEqual(world.audits.map(({ action }) => action), ["app_settings.guest_default_model.update_started"]);
 });

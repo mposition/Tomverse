@@ -6,7 +6,7 @@ import { getServerSession } from "next-auth/next";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { takeAuditChainLock, writeAdminAuditLog } from "@/lib/adminAudit";
-import { invalidateAdminPlatformSettings, saveAdminPlatformSettings } from "@/lib/adminPlatformSettings";
+import { invalidateAdminPlatformSettings, readGuestSettingsRevision, saveAdminPlatformSettings } from "@/lib/adminPlatformSettings";
 import { auditSettingChange, REDACTED_SETTING } from "@/lib/adminSettingChanges";
 import { hasAdminPermission, isAdminSession } from "@/lib/adminAuth";
 import {
@@ -310,10 +310,14 @@ export async function PATCH(req: Request) {
     });
     const body = await readLimitedJson(req, 64 * 1024, updateBillingSchema);
     await syncBillingDefaultsToDatabase();
+    const guestRevision = body.settings ? await readGuestSettingsRevision(prisma) : null;
+    if (body.settings && !(await isValidGuestDefaultModel(body.settings.guestDefaultModelId))) {
+      return NextResponse.json({ error: "The guest model lineup changed. Reload before saving." }, { status: 409 });
+    }
 
     const rejected = await prisma.$transaction(async (tx) => {
       await takeAuditChainLock(tx);
-      if (body.settings && !(await isValidGuestDefaultModel(body.settings.guestDefaultModelId))) {
+      if (guestRevision !== null && guestRevision !== await readGuestSettingsRevision(tx)) {
         return NextResponse.json({ error: "The guest model lineup changed. Reload before saving." }, { status: 409 });
       }
       const existingPlans = await tx.billingPlan.findMany({

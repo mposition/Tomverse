@@ -10,7 +10,7 @@ import { getVoiceConversationModel, saveVoiceConversationModel } from "@/lib/voi
 import { authOptions } from "@/lib/auth";
 import { hasAdminPermission, isAdminSession } from "@/lib/adminAuth";
 import { takeAuditChainLock, writeAdminAuditLog } from "@/lib/adminAudit";
-import { invalidateAdminPlatformSettings, platformSettingsFields, saveAdminPlatformSettings } from "@/lib/adminPlatformSettings";
+import { invalidateAdminPlatformSettings, platformSettingsFields, readGuestSettingsRevision, saveAdminPlatformSettings } from "@/lib/adminPlatformSettings";
 import { prisma } from "@/lib/prisma";
 import { adminApprovalErrorResponse } from "@/lib/adminApproval";
 import { assertRecentAdminAuthentication } from "@/lib/adminReauthentication";
@@ -274,10 +274,10 @@ export async function PATCH(req: Request) {
     const leadId = body.guestDefaultModelId;
     const lineup = body.guestBrandTrioModelIds;
     const writesFlags = typeof body.aiChatEnabled === "boolean";
-    const checkGuestSelection = () => lineup
-      ? guestDefaultLineupRejection({ modelIds: lineup, leadModelId: leadId })
-      : leadId ? guestDefaultModelRejection(leadId) : null;
-    const rejection = await checkGuestSelection();
+    const guestRevision = leadId || lineup ? await readGuestSettingsRevision(prisma) : null;
+    const rejection = lineup
+      ? await guestDefaultLineupRejection({ modelIds: lineup, leadModelId: leadId })
+      : leadId ? await guestDefaultModelRejection(leadId) : null;
     if (rejection) return NextResponse.json({ error: rejection }, { status: 400 });
     const auditScope = lineup
       ? "lineup"
@@ -330,9 +330,8 @@ export async function PATCH(req: Request) {
     });
     const conflict = await prisma.$transaction(async (tx) => {
       await takeAuditChainLock(tx);
-      // The lineup or leading model can change between initial validation and the lock.
-      const rejection = await checkGuestSelection();
-      if (rejection) return rejection;
+      // The model checks use the shared client. Only re-read their settings dependencies under the lock.
+      if (guestRevision !== null && guestRevision !== await readGuestSettingsRevision(tx)) return true;
 
       const changes = await saveAdminPlatformSettings(tx, patch);
       await writeAdminAuditLog({
@@ -345,9 +344,11 @@ export async function PATCH(req: Request) {
         summary: auditCopy.completed,
         metadata: { startedAuditId, fields, changes },
       });
-      return null;
+      return false;
     });
-    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 });
+    if (conflict) {
+      return NextResponse.json({ error: "The guest model lineup changed. Reload before saving." }, { status: 409 });
+    }
     invalidateAdminPlatformSettings(patch);
     const settings = await getPublicAppSettings();
     return NextResponse.json({

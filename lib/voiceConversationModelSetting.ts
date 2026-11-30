@@ -28,7 +28,7 @@ export async function saveVoiceConversationModel(modelId: string, session: Sessi
     await writeAdminAuditLog({
       tx, session, request, action: "app_settings.voice_conversation_model.update_completed",
       targetType: "AppSettings", targetId: settingKey, summary: "Updated the model for new Chat voice sessions.",
-      metadata: { fields: ["voiceConversationModel"], changes: change ? { voiceConversationModel: change } : {} },
+      metadata: { modelId, fields: ["voiceConversationModel"], changes: change ? { voiceConversationModel: change } : {} },
     });
   });
 }

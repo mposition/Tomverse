@@ -47,6 +47,15 @@ const settingFields = Object.keys(SETTINGS) as Array<keyof typeof SETTINGS>;
 export const platformSettingsFields = (patch: PlatformSettingsPatch) =>
   settingFields.filter((field) => patch[field] !== undefined);
 
+export async function readGuestSettingsRevision(database: Pick<Prisma.TransactionClient, "appSetting">) {
+  const rows = await database.appSetting.findMany({
+    where: { key: { in: [SETTINGS.guestDefaultModelId, SETTINGS.guestBrandTrioModelIds] } },
+    orderBy: { key: "asc" },
+    select: { key: true, value: true, updatedAt: true },
+  });
+  return JSON.stringify(rows.map(({ key, value, updatedAt }) => [key, value, updatedAt]));
+}
+
 const parseStoredLineup = (raw: string | undefined) => {
   if (raw === undefined) return null;
   try { return parseGuestBrandTrio(JSON.parse(raw)); }

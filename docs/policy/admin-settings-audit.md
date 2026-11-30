@@ -6,4 +6,6 @@ Each completion entry puts the stored values under `metadata.changes`. A changed
 
 The Platform Settings attempt entry records field names and the corresponding completion includes `startedAuditId`. The write and its completion entry commit together through the existing append path. Voice, Review and Billing Settings use their existing completion action. A failed Platform Settings save can leave an attempt entry alone.
 
+Admin route changes to these keys go through the audited transaction. The standalone feature setters still used by integration fixtures do not append audit entries.
+
 The audit payload uses an explicit list of fields. Credentials, free-form text, Stripe identifiers and promotion codes are excluded. Billing records the number of promotions in the submitted list for operational context. Existing billing snapshots and historical audit entries retain the values originally recorded.

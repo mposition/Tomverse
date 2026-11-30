@@ -45,7 +45,7 @@ export async function updatePlatformReviewProviderDefaults(providers: string[], 
       session, request, tx, action: "app_settings.review_defaults.update_completed",
       targetType: "AppSettings", targetId: REVIEW_DEFAULT_PROVIDERS_KEY,
       summary: "Updated the default providers for new Easy Reviews.",
-      metadata: { fields: ["reviewEasyDefaultProviders"], changes: change ? { reviewEasyDefaultProviders: change } : {} },
+      metadata: { providers, fields: ["reviewEasyDefaultProviders"], changes: change ? { reviewEasyDefaultProviders: change } : {} },
     });
   });
 }
