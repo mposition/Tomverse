@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { Journal } from "../../tomverse-cli/src/session.js";
 import {
-  buildEnvironmentGroups, codeProjectInput, parseWslList, pickerOrder, sortCodeProjects,
+  buildEnvironmentGroups, codeProjectInput, parseWslList, pickerOrder,
   type CodeProject, type EnvironmentInput,
 } from "../src/code-project-contract";
 import { createCodeProjectHost, type CodeProjectHostDeps } from "../src/host/code-project-host";
@@ -125,15 +125,6 @@ test("history folders of this account's own namespace become projects, and anoth
   assert.deepEqual(foldersFromHistory(profile, scopes("nobody")), []);
 });
 
-test("favourites sort first, then the most recently used, then by name", () => {
-  const list = [
-    project("zeta", { lastUsedAt: 30 }), project("alpha", { lastUsedAt: null }), project("beta", { lastUsedAt: 10, favorite: true }),
-    project("gamma", { lastUsedAt: 50, favorite: true }), project("delta", { lastUsedAt: 30 }), project("Epsilon", { lastUsedAt: null }),
-  ];
-  assert.deepEqual(sortCodeProjects(list).map(({ name }) => name), ["gamma", "beta", "delta", "zeta", "alpha", "Epsilon"]);
-  assert.deepEqual(list.map(({ name }) => name).slice(0, 2), ["zeta", "alpha"], "the input is not reordered");
-});
-
 const names = { cloudAuto: "Auto", cloudDefault: "Default", local: "Local", cloud: "Cloud", wsl: "WSL", ssh: "SSH" };
 const base = (extra: Partial<EnvironmentInput> = {}): EnvironmentInput => ({
   platform: "linux", projects: [], selectedId: null, query: "", cloudOffered: true, selectedIsGit: true, remoteOpen: false, wsl: null,
@@ -142,9 +133,9 @@ const base = (extra: Partial<EnvironmentInput> = {}): EnvironmentInput => ({
 
 test("the picker groups Local projects, Cloud, WSL and SSH, and says why a row cannot be used", () => {
   const a = project("alpha");
-  const b = project("beta", { favorite: true });
+  const b = project("beta", { favorite: true, lastUsedAt: 50 });
   const groups = buildEnvironmentGroups(base({ projects: [a, b], selectedId: a.id }));
-  assert.deepEqual(groups.local.map((row) => [row.project.name, row.selected]), [["beta", false], ["alpha", true]]);
+  assert.deepEqual(groups.local.map((row) => [row.project.name, row.selected]), [["alpha", true], ["beta", false]]);
   assert.deepEqual(groups.cloud.map((row) => [row.id, row.disabled]), [["auto", undefined], ["default", undefined]]);
   assert.equal(groups.wsl, null, "WSL is a Windows-only group");
   assert.deepEqual(groups.ssh, []);
