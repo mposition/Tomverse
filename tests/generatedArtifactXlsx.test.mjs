@@ -277,7 +277,8 @@ test("CSV writes the computed total as a number and accepts blank or negative in
     worksheets: [{
       name: "Balances",
       columns: [{ header: "Item" }, { header: "Amount", type: "number", total: "sum" }],
-      rows: [["Credit", 25], ["Blank", null], ["Debit", -5], ["Total", 99]],
+      rows: [["Credit", 25], ["Blank", null], ["Debit", -5]],
+      totalRow: ["Total", 99],
     }],
   }, "csv");
   assert.equal(decode(bytes), "Item,Amount\r\nCredit,25\r\nBlank,\r\nDebit,-5\r\nTotal,20\r\n");

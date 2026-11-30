@@ -344,15 +344,15 @@ const worksheetXml = (
   );
   rowNumber += 1;
   const firstDataRow = rowNumber;
-  const lastDataRow = headerRowNumber + sheet.rows.length;
+  const totalRowNumber = sheet.totalRow ? firstDataRow + sheet.rows.length : null;
 
-  for (const row of sheet.rows) {
+  for (const row of sheet.totalRow ? [...sheet.rows, sheet.totalRow] : sheet.rows) {
     const cells = row
       .map((value, index) => {
         const letter = columnLetter(index);
         const reference = `${letter}${rowNumber}`;
         const column = sheet.columns[index]!;
-        if (rowNumber === lastDataRow && column.total === "sum") {
+        if (rowNumber === totalRowNumber && column.total === "sum") {
           if (typeof value !== "number" || !Number.isFinite(value) || firstDataRow >= rowNumber) {
             throw new ArtifactGenerationError("GENERATION_FAILED", "Invalid XLSX sum total.");
           }
@@ -395,9 +395,7 @@ const worksheetXml = (
     : "";
 
   // Keep the total row visible when a filter hides detail rows.
-  const filterLastRow = sheet.columns.some((column) => column.total === "sum")
-    ? lastRow - 1
-    : lastRow;
+  const filterLastRow = headerRowNumber + sheet.rows.length;
   const autoFilter = `<autoFilter ref="A${headerRowNumber}:${columnLetter(
     columnCount - 1
   )}${filterLastRow}"/>`;
@@ -543,7 +541,7 @@ export const renderWorkbookCsv = (spec: WorkbookSpec): Uint8Array => {
   const lines: string[] = [];
   if (sheet.title) lines.push(csvCell(sheet.title));
   lines.push(sheet.columns.map((column) => csvCell(column.header)).join(","));
-  for (const row of sheet.rows) {
+  for (const row of sheet.totalRow ? [...sheet.rows, sheet.totalRow] : sheet.rows) {
     lines.push(
       row
         .map((value) =>

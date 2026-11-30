@@ -287,18 +287,15 @@ const HANDLERS: Record<AuthoredArtifactKind, KindHandler> = {
     describe: (spec: WorkbookSpec) =>
       `${plural(spec.worksheets.length, "worksheet")}, ` +
       plural(
-        spec.worksheets.reduce((total, sheet) => total + sheet.rows.length, 0),
+        spec.worksheets.reduce((total, sheet) => total + sheet.rows.length + (sheet.totalRow ? 1 : 0), 0),
         "row"
       ),
     description:
-      "Create and attach a downloadable .xlsx or .csv from structured data. " +
-      "For a final total row, " +
-      "set total:'sum' on each additive number column. Use only detail rows " +
-      "above it, with numbers or null blanks in those columns. Supply the final " +
-      "row label and nulls for the summed cells. The app computes those totals " +
-      "and writes SUM in XLSX. Check that derived values such as profit equal " +
-      "revenue minus cost for each row and in the total. Never write file " +
-      "bytes, base64 or a download link.",
+      "Attach an .xlsx or .csv spreadsheet from structured data. Put detail rows in rows. " +
+      "For totals, supply totalRow and set total:'sum' on additive number columns " +
+      "with numeric or blank inputs. The app writes SUM in XLSX. Check derived " +
+      "values (e.g. revenue minus cost gives profit) in every row and the total. " +
+      "Never write file bytes, base64 or a download link.",
   },
   document: {
     admit: admitDocumentSpec,

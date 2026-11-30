@@ -166,7 +166,8 @@ test("the spreadsheet tool replaces stale monthly totals with local SUM formulas
         { header: "Month" },
         ...["Revenue", "Cost", "Profit"].map(header => ({ header, type: "number", total: "sum" })),
       ],
-      rows: [...monthlyRows, ["Total", 450, 252, 198]],
+      rows: monthlyRows,
+      totalRow: ["Total", 450, 252, 198],
     }],
   }, { toolCallId: "monthly", messages: [], context: {} });
   assert.equal((report as { status: string }).status, "created");

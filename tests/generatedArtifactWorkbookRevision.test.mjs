@@ -55,7 +55,8 @@ test("revising a numeric input recalculates the canonical XLSX sum", () => {
     worksheets: [{
       name: "Revenue",
       columns: [{ header: "Item" }, { header: "Amount", type: "number", total: "sum" }],
-      rows: [["First", 10], ["Second", 20], ["Total", null]],
+      rows: [["First", 10], ["Second", 20]],
+      totalRow: ["Total", null],
     }],
   });
   assert.ok(admitted.ok);
@@ -65,7 +66,7 @@ test("revising a numeric input recalculates the canonical XLSX sum", () => {
   const updated = grid(bytesFor(revised));
   assert.equal(updated.hasFormulas, true);
   assert.deepEqual(updated.grid.at(-1), ["Total", "70"]);
-  assert.deepEqual(source.spec.worksheets[0].rows.at(-1), ["Total", 30]);
+  assert.deepEqual(source.spec.worksheets[0].totalRow, ["Total", 30]);
   assert.throws(() => reviseCanonicalWorkbook(source, "revised.xlsx", [{ sheet: "Revenue", row: 3, column: 2, value: 99 }]));
 });
 
