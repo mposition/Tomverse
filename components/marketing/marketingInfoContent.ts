@@ -688,7 +688,7 @@ export const infoPages = {
       sections: [
         {
           title: "Agreement, operator, and contact",
-          body: "Tomverse is the service and operating name used for tomverse.app (\"we\", \"us\"), which hosts Tomverse Review and other Tomverse products. The legal seller or contracting operator for a paid transaction is the entity identified on the Stripe Checkout page, receipt, or invoice for that transaction. Billing and legal notices can be sent to support@tomverse.app or through the support form at tomverse.app/support.",
+          body: "These terms are an agreement between you and Tomverse (\"we\", \"us\"), the operator of tomverse.app. Tomverse is the seller for subscriptions and credit packs you buy directly on tomverse.app. Stripe processes those payments. For in-app purchases through Google Play or the App Store, the seller may vary by storefront and purchase. Before confirming an in-app purchase, check the store's order details and the purchase terms for your country to identify the seller. Send billing questions and legal notices to support@tomverse.app or use the support form at tomverse.app/support.",
         },
         {
           title: "Accounts and use of the service",
