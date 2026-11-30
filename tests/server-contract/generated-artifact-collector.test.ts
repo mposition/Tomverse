@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { unzipSync } from "fflate";
+import type { ArtifactToolReport } from "../../lib/generatedArtifactTool";
 import { readSpreadsheetGrid } from "../../lib/spreadsheetDataRows";
 
 /**
@@ -610,11 +611,8 @@ test("a turn that never called the tool was never invoked", async () => {
 /**
  * One lifecycle, five tools.
  *
- * The collector has no per-kind branch in it -- idempotency, ordinals,
- * storage, failure recording and the report all run the same code whichever
- * tool was called. These tests are what says so: the same assertions, once per
- * kind, so a kind that grew its own path would show up here rather than in
- * production.
+ * Every kind uses the same storage lifecycle. Run the common assertions once
+ * per kind so changes to a tool's delivery rules still exercise that path.
  */
 const SPECS: Record<string, unknown> = {
   spreadsheet: QUARTERLY,
@@ -725,6 +723,91 @@ test("an archive may not smuggle in what a direct request is refused", async () 
 
   assert.equal(report.status, "failed");
   assert.equal(world.puts.length, 0);
+});
+
+const presentation = (filename: string, slideCount: number) => ({
+  filename,
+  slides: Array.from({ length: slideCount }, (_, index) => ({ title: `Slide ${index + 1}` })),
+});
+
+test("a corrected presentation attaches only the five-slide final file", async () => {
+  resetWorld();
+  const subject = await collector();
+  const { buildGeneratedArtifactToolConfig } = await loadTool();
+  const tool = buildGeneratedArtifactToolConfig(subject).tools.create_presentation;
+  const draft = presentation("cafe-plan.pptx", 4);
+  const final = { ...presentation("cafe-plan-5-slides.pptx", 5), deckNumber: 1 };
+  await tool.execute!(draft, { toolCallId: "draft", messages: [], context: {} });
+  const report = await tool.execute!(final, { toolCallId: "final", messages: [], context: {} }) as ArtifactToolReport;
+
+  assert.ok(typeof tool.description === "string");
+  assert.match(tool.description, /Use distinct numbers only when asked for separate decks/);
+  assert.match(tool.description, /filename, slide count and difference; identify the final version/);
+  assert.equal(report.status, "created");
+  assert.equal(report.filename, final.filename);
+  assert.equal(report.parts, "5 slides");
+  assert.match(report.note, /replaces the earlier version/);
+  assert.deepEqual(subject.stored.map(({ filename, ordinal }) => ({ filename, ordinal })), [
+    { filename: final.filename, ordinal: 0 },
+  ]);
+  assert.deepEqual(subject.toStreamArtifacts().map(({ filename }) => filename), [final.filename]);
+  const entries = Object.keys(unzipSync(world.puts[1].bytes));
+  assert.equal(entries.filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path)).length, 5);
+  assert.deepEqual(world.discarded, ["message-artifacts/user_1/conv_1/art_1.pptx"]);
+
+  for (const replay of [{ ...draft, deckNumber: 1 }, draft, final]) {
+    const replayReport = await subject.run("presentation", replay);
+    assert.equal(replayReport.status, "unchanged");
+    assert.equal(replayReport.filename, final.filename);
+    assert.equal(replayReport.parts, "5 slides");
+  }
+  assert.equal(world.puts.length, 2);
+});
+
+test("separately numbered presentations keep separate attachments and can be corrected at the file limit", async () => {
+  resetWorld();
+  const subject = await collector();
+  const pitch = await subject.run("presentation", presentation("pitch.pptx", 5));
+  const appendix = { ...presentation("appendix.pptx", 2), deckNumber: 2 };
+  const second = await subject.run("presentation", appendix);
+  assert.equal(pitch.status, "created");
+  assert.equal(pitch.parts, "5 slides");
+  assert.equal(second.status, "created");
+  assert.equal(second.parts, "2 slides");
+  await subject.run("text", SPECS.text);
+
+  const extra = await subject.run("presentation", { ...appendix, deckNumber: 3 });
+  assert.equal(extra.status, "failed");
+  assert.equal(extra.reason, "too_many_files");
+  const updated = await subject.run("presentation", { ...appendix, filename: "appendix-final.pptx" });
+  assert.equal(updated.status, "created");
+  assert.deepEqual(subject.toStreamArtifacts().map(({ filename }) => filename), [
+    "pitch.pptx", "appendix-final.pptx", "설정.json",
+  ]);
+  assert.deepEqual(world.discarded, ["message-artifacts/user_1/conv_1/art_2.pptx"]);
+});
+
+test("a failed presentation correction keeps the previous attachment and can be retried", async () => {
+  resetWorld();
+  const subject = await collector();
+  const draft = presentation("draft.pptx", 4);
+  const final = presentation("final.pptx", 5);
+  await subject.run("presentation", draft);
+  world.failNextPut = true;
+
+  const failure = await subject.run("presentation", final);
+  assert.equal(failure.status, "failed");
+  assert.match(failure.note, /draft\.pptx \(4 slides\) remains attached/);
+  assert.deepEqual(subject.toStreamArtifacts().map(({ filename }) => filename), [draft.filename]);
+  assert.deepEqual(world.discarded, []);
+
+  const [retried] = await Promise.all([subject.run("presentation", final), subject.discard()]);
+  assert.equal(retried.status, "created");
+  assert.deepEqual(subject.toStreamArtifacts(), []);
+  assert.deepEqual(world.discarded, [
+    "message-artifacts/user_1/conv_1/art_1.pptx",
+    "message-artifacts/user_1/conv_1/art_2.pptx",
+  ]);
 });
 
 test("ordinals keep counting across kinds within one answer", async () => {

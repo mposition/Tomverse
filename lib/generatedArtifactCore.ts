@@ -608,6 +608,7 @@ export const presentationSpecSchema = z
   .object({
     filename: filenameField,
     format: formatEnum("presentation").optional().default("pptx"),
+    deckNumber: z.number().int().min(1).max(ARTIFACT_LIMITS.maxArtifactsPerMessage).optional(),
     slides: z.array(slideSchema).min(1).max(ARTIFACT_LIMITS.maxSlides),
   })
   .strict();

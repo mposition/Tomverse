@@ -243,7 +243,7 @@ export type ArtifactToolReport =
       /** Restates the delivery rule at the moment the model is most likely to break it. */
       note: string;
     }
-  | { status: "unchanged"; filename: string; note: string }
+  | { status: "unchanged"; filename: string; parts?: string; note: string }
   | { status: "sign_in_required"; note: string }
   | { status: "failed"; reason: string; note: string };
 
@@ -330,20 +330,17 @@ const HANDLERS: Record<AuthoredArtifactKind, KindHandler> = {
     render: renderPresentationArtifact,
     describe: (spec: PresentationSpec) => plural(spec.slides.length, "slide"),
     description:
-      "Create a real, downloadable PowerPoint deck (.pptx) and attach it to " +
-      "your reply. Use this whenever the user asks for slides, a deck or a " +
-      "presentation. You supply the slides; the application writes the file. " +
-      "Balance the content across slides: one idea per bullet, a short phrase " +
-      "rather than a sentence, and no slide carrying far more than the others. " +
-      "When the slide count is fixed, compress concept and overview slides " +
-      "before overloading the last one. " +
-      "For a requested business-plan example with permitted assumptions, cover " +
-      "initial budget, monthly revenue and costs, break-even and week-by-week " +
-      "milestones. Write budget and monthly profit as one 'item: amount' bullet " +
-      "per line ending in the total or key figure, and the schedule as a short " +
-      "timeline ('Week 1-2: milestone'), each on its own slide when the deck has " +
-      "room; never pack them into one long sentence. " +
-      "Split costs into variable costs (a share of revenue, such as materials) " +
+      "Attach a downloadable PowerPoint (.pptx) when asked for slides. Check the requested " +
+      "slide count before calling. Omit deckNumber for one deck. Corrections reuse the same " +
+      "number, including the default of 1, and replace the earlier draft in this reply. " +
+      "Use distinct numbers only when asked for separate decks. In the reply give each " +
+      "filename, slide count and difference; identify the final version when applicable. " +
+      "Use one short idea per bullet, with no slide carrying far more than the others. " +
+      "Shorten the overview to fit a fixed count. For business-plan examples cover initial budget, " +
+      "monthly revenue and costs, break-even and weekly milestones. Use one 'item: amount' bullet " +
+      "per line ending in the total, and a short timeline ('Week 1-2: milestone'); " +
+      "never pack them into one long sentence. Use separate slides when space allows. " +
+      "Separate variable costs (a share of revenue) " +
       "and fixed costs, compute break-even revenue as fixed costs / (1 - " +
       "variable cost ratio) rather than reusing total costs, and show the cost " +
       "assumptions and that formula on the break-even slide. " +
@@ -505,6 +502,7 @@ export class GeneratedArtifactCollector {
   private readonly seenSpecHashes = new Map<string, StoredArtifact | FailedArtifact>();
   private readonly storedArtifacts: StoredArtifact[] = [];
   private readonly failedArtifacts: FailedArtifact[] = [];
+  private readonly presentationDecks = new Map<number, { artifact: StoredArtifact; parts: string }>();
   private nextOrdinal = 0;
   private invocations = 0;
   /** Artifact tool calls the model began and the turn never ran (`turn_incomplete`). */
@@ -641,11 +639,14 @@ export class GeneratedArtifactCollector {
   }
 
   /** Reclaims the objects this turn stored. Used by every non-persisting exit. */
-  async discard(): Promise<void> {
-    if (this.storedArtifacts.length === 0) return;
-    const toDiscard = this.storedArtifacts.splice(0, this.storedArtifacts.length);
-    this.seenSpecHashes.clear();
-    await discardStoredArtifacts(toDiscard);
+  discard(): Promise<void> {
+    return this.exclusive(async () => {
+      if (this.storedArtifacts.length === 0) return;
+      const toDiscard = this.storedArtifacts.splice(0, this.storedArtifacts.length);
+      this.seenSpecHashes.clear();
+      this.presentationDecks.clear();
+      await discardStoredArtifacts(toDiscard);
+    });
   }
 
   /**
@@ -812,10 +813,9 @@ export class GeneratedArtifactCollector {
    *
    * Idempotent on the specification, not on the call: a provider that replays
    * an identical tool call (a retried step, a duplicated stream frame) gets
-   * `unchanged` and the turn keeps one file. A *different* specification is a
-   * different file even if the model asked for the same name -- that is the
-   * "edit produces a new version" rule (policy section 9), and it is why the
-   * key is the content and not the name.
+   * `unchanged` and the turn keeps one file. A different specification normally
+   * creates a new file. The presentation tool can replace its own staged deck
+   * within this answer (policy section 9).
    */
   run(
     kind: AuthoredArtifactKind,
@@ -862,8 +862,17 @@ export class GeneratedArtifactCollector {
       };
     }
 
+    const rawDeckNumber = rawInput && typeof rawInput === "object"
+      ? (rawInput as Record<string, unknown>).deckNumber
+      : undefined;
+    const deck = kind === "presentation"
+      ? presentationSpecSchema.shape.deckNumber.safeParse(rawDeckNumber)
+      : undefined;
+    const deckNumber = deck?.success ? deck.data ?? 1 : undefined;
+    const previousDeck = deckNumber === undefined ? undefined : this.presentationDecks.get(deckNumber);
+
     if (
-      this.storedArtifacts.length + this.failedArtifacts.length >=
+      !previousDeck && this.storedArtifacts.length + this.failedArtifacts.length >=
       ARTIFACT_LIMITS.maxArtifactsPerMessage
     ) {
       return {
@@ -926,18 +935,16 @@ export class GeneratedArtifactCollector {
         rawInput,
         rejectionCode
       );
-      this.recordFailure(
-        sanitizeArtifactFilename("generated", format),
-        format,
-        rejectionCode,
-        null
-      );
+      if (!previousDeck) {
+        this.recordFailure(sanitizeArtifactFilename("generated", format), format, rejectionCode, null);
+      }
       return {
         status: "failed",
         reason: admission.detail.slice(0, 300),
-        note:
-          "The file was not created. Tell the user what went wrong and offer a " +
-          "smaller or corrected version. Do not describe a file that does not exist.",
+        note: previousDeck
+          ? `The update failed. ${previousDeck.artifact.filename} (${previousDeck.parts}) remains attached.`
+          : "The file was not created. Tell the user what went wrong and offer a " +
+            "smaller or corrected version. Do not describe a file that does not exist.",
       };
     }
 
@@ -949,12 +956,20 @@ export class GeneratedArtifactCollector {
     // two calls that differ only in a character the sanitiser removes are one
     // file rather than two.
     const specHash = createHash("sha256")
-      .update(JSON.stringify({ kind, ...spec, filename,
+      .update(JSON.stringify({ kind, ...(deckNumber !== undefined ? { deckNumber } : {}), ...spec, filename,
         ...(revisionSource ? { revision: [revisionSource.lineageId, revisionSource.sourceArtifactId] } : {}) }))
       .digest("hex");
 
     const already = this.seenSpecHashes.get(specHash);
-    if (already) {
+    if (already && previousDeck) {
+      return {
+        status: "unchanged",
+        filename: previousDeck.artifact.filename,
+        parts: previousDeck.parts,
+        note: "This deck is already attached in its current version. Describe the attached file.",
+      };
+    }
+    if (already && deckNumber === undefined) {
       return {
         status: "unchanged",
         filename: already.filename,
@@ -996,6 +1011,7 @@ export class GeneratedArtifactCollector {
       format,
       filename,
       specHash,
+      deckNumber,
       ...(revisionSource ? { parentArtifactId: revisionSource.sourceArtifactId, lineageId: revisionSource.lineageId } : {}),
       ...(this.revisionEnabled && kind === "spreadsheet" && format === "xlsx"
         ? { canonicalSpec: canonicalWorkbookSpecFor({ ...(spec as WorkbookSpec), filename },
@@ -1450,13 +1466,18 @@ export class GeneratedArtifactCollector {
     render: () => RenderedArtifact | Promise<RenderedArtifact>;
     describe: (rendered: RenderedArtifact) => string;
     createdNote?: string;
+    deckNumber?: number;
     /** The storage ceiling, when it is not the authoring one. Conversions only. */
     maxBytes?: number;
     canonicalSpec?: CanonicalWorkbookSpec;
     parentArtifactId?: string | null;
     lineageId?: string;
   }): Promise<ArtifactToolReport> {
-    const { kind, format, filename, specHash } = job;
+    const { kind, format, filename, specHash, deckNumber } = job;
+    const previousDeck = deckNumber === undefined ? undefined : this.presentationDecks.get(deckNumber);
+    const retainedDeckNote = previousDeck
+      ? `The update failed. ${previousDeck.artifact.filename} (${previousDeck.parts}) remains attached.`
+      : undefined;
 
     // Before the work, not after: a status that appears once the file is
     // finished is a status nobody needed.
@@ -1466,7 +1487,7 @@ export class GeneratedArtifactCollector {
     try {
       rendered = await job.render();
     } catch (error) {
-      this.recordFailure(filename, format, renderFailureCode(error), specHash);
+      if (!previousDeck) this.recordFailure(filename, format, renderFailureCode(error), specHash);
       // Not `error.message`: a parser or font error quotes the model's content.
       // The model still gets the message below, so it can correct the file.
       console.error("Generated artifact rendering failed:", {
@@ -1480,7 +1501,7 @@ export class GeneratedArtifactCollector {
         status: "failed",
         reason:
           error instanceof Error ? error.message.slice(0, 300) : "generation_failed",
-        note:
+        note: retainedDeckNote ??
           "The file was not created. Tell the user, and offer a smaller or " +
           "corrected version. Do not describe a file that does not exist.",
       };
@@ -1491,7 +1512,7 @@ export class GeneratedArtifactCollector {
       storedArtifact = await putArtifactObject({
         userId: this.options.userId!,
         conversationId: this.options.conversationId!,
-        ordinal: this.nextOrdinal,
+        ordinal: previousDeck?.artifact.ordinal ?? this.nextOrdinal,
         format,
         filename,
         mediaType: rendered.mediaType,
@@ -1503,7 +1524,7 @@ export class GeneratedArtifactCollector {
         ...(job.lineageId ? { lineageId: job.lineageId } : {}),
       });
     } catch (error) {
-      this.recordFailure(filename, format, "storage_failed", specHash);
+      if (!previousDeck) this.recordFailure(filename, format, "storage_failed", specHash);
       console.error("Generated artifact storage failed:", {
         traceId: this.options.traceId,
         conversationId: this.options.conversationId,
@@ -1512,17 +1533,29 @@ export class GeneratedArtifactCollector {
       return {
         status: "failed",
         reason: "storage_failed",
-        note:
+        note: retainedDeckNote ??
           "The file could not be saved. Tell the user it failed and offer to try " +
           "again. Do not describe a file that does not exist.",
       };
     }
 
-    this.nextOrdinal += 1;
-    this.storedArtifacts.push(storedArtifact);
-    this.seenSpecHashes.set(specHash, storedArtifact);
-
     const parts = job.describe(rendered);
+    if (previousDeck) {
+      const index = this.storedArtifacts.indexOf(previousDeck.artifact);
+      this.storedArtifacts[index] = storedArtifact;
+    } else {
+      this.nextOrdinal += 1;
+      this.storedArtifacts.push(storedArtifact);
+    }
+    if (deckNumber !== undefined) {
+      this.presentationDecks.set(deckNumber, { artifact: storedArtifact, parts });
+    }
+    this.seenSpecHashes.set(specHash, storedArtifact);
+    if (previousDeck) {
+      // This collector owns both staged objects. Only the new one can reach message persistence.
+      await discardStoredArtifacts([previousDeck.artifact]);
+    }
+
     console.info(
       JSON.stringify({
         event: "generated_artifact_created",
@@ -1547,6 +1580,7 @@ export class GeneratedArtifactCollector {
           "The file is attached to your message and the user has a download " +
             "button. Do not repeat the table, the CSV text, the code, or a link. " +
             "Write one or two short sentences about what it contains.") +
+        (previousDeck ? " This file replaces the earlier version of this deck in the reply." : "") +
         // The file exists but is not exactly what was written (a PDF with a
         // box where its font has no glyph). The model is the only channel to
         // the user here, so it is told in the same breath as the success.
