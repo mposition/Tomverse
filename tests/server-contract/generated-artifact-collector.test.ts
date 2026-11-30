@@ -3,6 +3,8 @@ import test, { mock } from "node:test";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { unzipSync } from "fflate";
+import { readSpreadsheetGrid } from "../../lib/spreadsheetDataRows";
 
 /**
  * The per-turn collector's contract, with object storage replaced and nothing
@@ -144,6 +146,53 @@ test("a valid call stores one file and reports it as created", async () => {
   assert.ok(world.puts[0].byteSize > 0);
   assert.equal(subject.stored.length, 1);
   assert.equal(subject.failed.length, 0);
+});
+
+test("the spreadsheet tool replaces stale monthly totals with local SUM formulas and correct cached values", async () => {
+  resetWorld();
+  const { buildGeneratedArtifactToolConfig, CREATE_SPREADSHEET_TOOL_NAME } = await loadTool();
+  const spreadsheet = buildGeneratedArtifactToolConfig(await collector()).tools[CREATE_SPREADSHEET_TOOL_NAME];
+  const monthlyRows = Array.from({ length: 12 }, (_, month) => {
+    const revenue = 20 + month * 3;
+    const cost = 10 + month * 2;
+    return [month + 1, revenue, cost, revenue - cost];
+  });
+  const report = await spreadsheet.execute!({
+    filename: "monthly.xlsx",
+    worksheets: [{
+      name: "Monthly",
+      title: "Monthly report",
+      columns: [
+        { header: "Month" },
+        ...["Revenue", "Cost", "Profit"].map(header => ({ header, type: "number", total: "sum" })),
+      ],
+      rows: [...monthlyRows, ["Total", 450, 252, 198]],
+    }],
+  }, { toolCallId: "monthly", messages: [], context: {} });
+  assert.equal((report as { status: string }).status, "created");
+  assert.equal(world.puts.length, 1);
+
+  const { bytes } = world.puts[0];
+  const parts = unzipSync(bytes);
+  const xml = new TextDecoder().decode(parts["xl/worksheets/sheet1.xml"]);
+  assert.deepEqual([...xml.matchAll(/<f>(.*?)<\/f>/g)].map(match => match[1]), [
+    "SUM(B3:B14)", "SUM(C3:C14)", "SUM(D3:D14)",
+  ]);
+  assert.match(xml, /<autoFilter ref="A2:D14"\/>/);
+
+  const { grid } = readSpreadsheetGrid(bytes, {
+    mediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    maxRows: 20,
+    maxValueLength: 100,
+  });
+  const detail = grid.slice(2, -1);
+  assert.deepEqual(detail, monthlyRows.map(row => row.map(String)));
+  const totals = [1, 2, 3].map(column => detail.reduce((sum, row) => sum + Number(row[column]), 0));
+  assert.deepEqual(totals, [438, 252, 186]);
+  assert.deepEqual(grid.at(-1), ["Total", ...totals.map(String)]);
+  for (const [, revenue, cost, profit] of grid.slice(2)) {
+    assert.equal(Number(revenue) - Number(cost), Number(profit));
+  }
 });
 
 test("Auto file intent reaches a real spreadsheet tool on the selected capable model", async () => {

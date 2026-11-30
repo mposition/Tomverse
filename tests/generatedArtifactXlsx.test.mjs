@@ -72,7 +72,7 @@ test("the package holds exactly the parts an xlsx needs", () => {
   ]);
 });
 
-test("nothing in the package can execute, link out or fetch remote data", () => {
+test("a workbook without column sums has no formulas, macros or external links", () => {
   const entries = unzipSync(build(QUARTERLY).bytes);
   const names = Object.keys(entries);
   // Absent by construction: this writer has no code that emits these parts.
@@ -268,6 +268,19 @@ test("CSV carries a BOM so Excel reads it as UTF-8", () => {
   assert.equal(mediaType, "text/csv; charset=utf-8");
   assert.ok(text.includes("분기,매출,집계일,메모"));
   assert.ok(text.includes("'=cmd"));
+});
+
+test("CSV writes the computed total as a number and accepts blank or negative inputs", () => {
+  const { bytes } = build({
+    filename: "totals.csv",
+    format: "csv",
+    worksheets: [{
+      name: "Balances",
+      columns: [{ header: "Item" }, { header: "Amount", type: "number", total: "sum" }],
+      rows: [["Credit", 25], ["Blank", null], ["Debit", -5], ["Total", 99]],
+    }],
+  }, "csv");
+  assert.equal(decode(bytes), "Item,Amount\r\nCredit,25\r\nBlank,\r\nDebit,-5\r\nTotal,20\r\n");
 });
 
 test("a multi-sheet workbook is refused as CSV rather than silently truncated", () => {

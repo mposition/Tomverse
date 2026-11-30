@@ -270,8 +270,8 @@ const FORMULA_LEAD = /^[\t\r=+\-@]/;
  *
  * Worth being exact about what this defends against, because the two formats
  * are not equally exposed. In OOXML a formula is an `<f>` element and nothing
- * else is: an inline string beginning with `=` is already inert, and this
- * repository's writer never emits `<f>` at all. What the flag buys there is
+ * else is: an inline string beginning with `=` is already inert. Only the
+ * writer's fixed SUM can enter an `<f>` element. What the flag buys here is
  * the `quotePrefix` cell style -- Excel's own "this is text, do not
  * reinterpret" marker -- so the value stays text if the user later edits the
  * cell, and stays *exactly* the value the model asked for.
@@ -363,6 +363,7 @@ const columnSchema = z
       .optional(),
     /** Character width, as Excel measures it. Clamped, never trusted. */
     width: z.number().int().min(4).max(120).optional(),
+    total: z.literal("sum").optional().describe("Sum this column into the final row."),
   })
   .strict();
 
@@ -413,7 +414,7 @@ export const workbookRevisionToolSchema = workbookSpecSchema.partial({ worksheet
     column: z.number().int().min(1).max(ARTIFACT_LIMITS.maxColumnsPerSheet),
     value: cellValueSchema,
   }).strict()).min(1).max(ARTIFACT_LIMITS.maxCells).optional()
-    .describe("For an attached XLSX revision, supply revisionOf and changed data cells only; omit worksheets. Exact sheet name; row and column are 1-based DATA row/column indices (exclude title/header). All other cells and structure are retained."),
+    .describe("For an attached XLSX revision, supply revisionOf and changed data cells only; omit worksheets. Use the exact sheet name and 1-based row/column indices excluding the title/header. SUM cells update automatically when their inputs change."),
 }).strict();
 
 /* ------------------------------------------------------------------------ */
@@ -865,15 +866,39 @@ export const admitWorkbookSpec = (input: unknown): WorkbookAdmission => {
     cellCount += columnCount * (sheet.rows.length + 1);
     if (sheet.title) cellCount += 1;
 
-    return {
-      ...sheet,
-      name,
-      rows: sheet.rows.map((row) =>
-        row.length === columnCount
-          ? row
-          : [...row, ...Array<null>(columnCount - row.length).fill(null)]
-      ),
-    };
+    const rows = sheet.rows.map((row) =>
+      row.length === columnCount
+        ? row
+        : [...row, ...Array<null>(columnCount - row.length).fill(null)]
+    );
+    for (const [columnIndex, column] of sheet.columns.entries()) {
+      if (column.total !== "sum") continue;
+      if (column.type !== "number" || rows.length < 2) {
+        throw new WorkbookAdmissionError(
+          "SCHEMA_INVALID",
+          `Worksheet "${name}": sum totals require a number column, at least one data row and a final total row.`
+        );
+      }
+
+      let sum = 0;
+      for (let rowIndex = 0; rowIndex < rows.length - 1; rowIndex += 1) {
+        const value = rows[rowIndex][columnIndex];
+        if (value === null) continue;
+        if (typeof value !== "number") {
+          throw new WorkbookAdmissionError(
+            "SCHEMA_INVALID",
+            `Worksheet "${name}": column ${columnIndex + 1} requires a number or null in data row ${rowIndex + 1}.`
+          );
+        }
+        sum += value;
+      }
+      if (!Number.isFinite(sum)) {
+        throw new WorkbookAdmissionError("SCHEMA_INVALID", `Worksheet "${name}": column ${columnIndex + 1} has a non-finite sum.`);
+      }
+      rows[rows.length - 1][columnIndex] = sum;
+    }
+
+    return { ...sheet, name, rows };
   });
 
   if (cellCount === 0) {

@@ -134,14 +134,12 @@ test("the tool name list covers every tool that can be registered", () => {
   }
 });
 
-test("the spreadsheet tool asks for totals and derived columns that add up", () => {
-  // The writer stores values only (no `<f>`), so a total row the model
-  // miscomputes reaches the user as a wrong number nobody recalculates.
+test("the spreadsheet tool asks for column sums and consistent derived values", () => {
   const description = buildGeneratedArtifactToolConfig(collector()).tools[
     CREATE_SPREADSHEET_TOOL_NAME
   ].description;
-  assert.match(description, /values only, never formulas/);
-  assert.match(description, /total row must equal the sum of the rows above it/);
+  assert.match(description, /total:'sum'/);
+  assert.match(description, /writes SUM in XLSX/);
   assert.match(description, /revenue minus cost/);
 });
 

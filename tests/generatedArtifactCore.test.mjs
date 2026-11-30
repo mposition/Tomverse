@@ -223,6 +223,24 @@ test("there is no formula member anywhere in an admitted cell", () => {
   assert.equal(result.code, "SCHEMA_INVALID");
 });
 
+test("column sums reject arbitrary expressions and invalid ranges or input values", () => {
+  for (const [column, rows] of [
+    [{ total: "SUM(A1:A2)" }, [[1], [null]]],
+    [{ type: "date" }, [[1], [null]]],
+    [{}, [[null]]],
+    [{}, [["12"], [null]]],
+    [{}, [[true], [null]]],
+    [{}, [[Number.MAX_VALUE], [Number.MAX_VALUE], [null]]],
+  ]) {
+    const result = admitWorkbookSpecSafely({
+      filename: "totals.xlsx",
+      worksheets: [{ name: "Sheet", columns: [{ header: "Amount", type: "number", total: "sum", ...column }], rows }],
+    });
+    assert.equal(result.ok, false, JSON.stringify({ column, rows }));
+    assert.equal(result.code, "SCHEMA_INVALID");
+  }
+});
+
 test("a specification with no worksheets is refused", () => {
   const result = admitWorkbookSpecSafely({ filename: "x.xlsx", worksheets: [] });
   assert.equal(result.ok, false);

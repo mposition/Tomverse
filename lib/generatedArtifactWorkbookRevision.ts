@@ -92,6 +92,9 @@ export function reviseCanonicalWorkbook(source: CanonicalWorkbookSpec, filename:
         update.row > sheet.rows.length || update.column < 1 || update.column > sheet.columns.length || seen.has(key)) {
       throw new WorkbookRevisionError("UNSUPPORTED_ATTACHMENT_TYPE");
     }
+    if (update.row === sheet.rows.length && sheet.columns[update.column - 1].total === "sum") {
+      throw new WorkbookRevisionError("UNSUPPORTED_ATTACHMENT_TYPE");
+    }
     seen.add(key);
     sheet.rows[update.row - 1][update.column - 1] = update.value;
   }
@@ -107,7 +110,7 @@ type LegacyCell = { type: string; text: string; formula?: boolean; bold?: boolea
 type LegacySheet = { type: string; metadata?: { sheetName?: string; hidden?: boolean };
   rows?: Array<{ type: string; metadata?: { hidden?: boolean }; cells?: LegacyCell[] }> };
 
-/** Existing parser AST -> the existing values-only writer. No XML parser or formula evaluator. */
+/** Existing parser AST -> a value grid. No XML parser or formula evaluator. */
 export function workbookFromOfficeAst(raw: unknown[], filename: string,
   physicalSheets: ReadonlyMap<string, ReturnType<typeof readSpreadsheetGrid>>): CanonicalWorkbookSpec {
   const unsupported = () => new WorkbookRevisionError("UNSUPPORTED_ATTACHMENT_TYPE");
