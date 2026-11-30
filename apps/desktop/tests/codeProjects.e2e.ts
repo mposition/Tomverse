@@ -36,6 +36,7 @@ async function workspace(prefix: string) {
 
 const state = (page: Page) => page.evaluate(() => window.desktop.state());
 const picker = (page: Page) => page.getByTestId("code-project-picker");
+const sidebarProjectNames = (page: Page) => page.locator(".code-sidebar-project-title");
 const rows = (page: Page) => page.locator('[data-testid^="environment-project-"]');
 
 async function openPicker(page: Page) {
@@ -101,11 +102,12 @@ test("Create project registers folders, the picker lists, searches and favourite
       await expect(page.getByTestId("environment-wsl-Debian")).toBeVisible();
     } else await expect(page.getByRole("heading", { name: "WSL" })).toHaveCount(0);
 
-    // A favourite goes to the top; the order survives a restart (below).
+    // Marking a favourite keeps its place in the picker and sidebar.
     const star = (name: string) => page.getByRole("button", { name: `Add ${name} to favorites` });
     await star("beta").click();
     await expect(page.getByRole("button", { name: "Remove beta from favorites" })).toHaveAttribute("aria-pressed", "true");
-    await expect(rows(page).first()).toContainText("beta");
+    await expect(rows(page)).toContainText(["alpha", "beta", "repo"]);
+    await expect(sidebarProjectNames(page)).toHaveText(["alpha", "beta", "repo"]);
 
     // Search filters by name, and typing from a row goes to the search box.
     const search = page.getByTestId("project-search");
@@ -200,6 +202,7 @@ test("Create project registers folders, the picker lists, searches and favourite
     await alpha.getByRole("button", { name: "Run in alpha", exact: true }).click();
     await expect.poll(async () => (await state(page)).task?.id).toBe(alphaTask);
     await expect(picker(page)).toContainText("Alpha app");
+    await expect(sidebarProjectNames(page)).toHaveText(["Alpha app", "beta", "repo"]);
     await expect(inactiveBetaTask).toBeVisible();
     await expect(alpha.getByRole("button", { name: "Run in beta", exact: true })).toHaveCount(0);
     const calls = gateway.completions.map((completion) => JSON.stringify(completion.body.messages));
@@ -207,6 +210,7 @@ test("Create project registers folders, the picker lists, searches and favourite
 
     await inactiveBetaTask.click();
     await expect.poll(async () => (await state(page)).task?.id).toBe(betaTask);
+    await expect(sidebarProjectNames(page)).toHaveText(["Alpha app", "beta", "repo"]);
     await expect(page.locator(".entry--user").last()).toContainText("notes.txt");
     await expect(page.locator(".entry--user").last()).not.toContainText("workspace-relative path identifiers");
 
@@ -254,7 +258,8 @@ test("Create project registers folders, the picker lists, searches and favourite
     const again = await app.firstWindow();
     await again.getByRole("button", { name: "Code", exact: true }).click();
     await openPicker(again);
-    assert.deepEqual((await state(again)).codeProjects!.items.map((item) => item.name), ["repo", "Alpha app"]);
+    await expect(sidebarProjectNames(again)).toHaveText(["Alpha app", "repo"]);
+    await expect(rows(again)).toContainText(["Alpha app", "repo"]);
     await expect(again.getByRole("region", { name: "Alpha app", exact: true })).toBeVisible();
     await expect(again.getByRole("region", { name: "repo", exact: true })).toBeVisible();
     await expect(again.getByRole("region", { name: "beta", exact: true })).toHaveCount(0);

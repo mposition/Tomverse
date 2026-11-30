@@ -73,7 +73,7 @@ export type CodeProjectResult =
 export type CodeWslState = { state: "unsupported" } | { state: "unavailable" } | { state: "ready"; distributions: string[] };
 export type CodeProjectReply = { result: CodeProjectResult; wsl?: CodeWslState; itemOpened?: boolean };
 
-/** What the snapshot carries: the register of the signed-in account and the project that is open now. */
+/** The current account's projects in registration order, with the open project identified separately. */
 export type CodeProjectsView = { items: CodeProject[]; selectedId: string | null; platform: string };
 
 /** `wsl.exe -l -q` writes UTF-16 LE (with a byte-order mark) and, depending on the build, plain text. Reads both. */
@@ -89,15 +89,6 @@ export function parseWslList(output: Uint8Array | string): string[] {
     if (name && name.length <= 100 && !names.includes(name)) names.push(name);
   }
   return names.slice(0, 20);
-}
-
-/** The most recently used first, favourites above all, then by name. Stable for equal keys. */
-export function sortCodeProjects(projects: readonly CodeProject[]): CodeProject[] {
-  return [...projects].sort((a, b) =>
-    Number(b.favorite) - Number(a.favorite) ||
-    (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) ||
-    a.name.localeCompare(b.name, "en", { sensitivity: "base" }) ||
-    a.id.localeCompare(b.id));
 }
 
 /** Why an environment row cannot be chosen. The renderer owns the sentence for each code. */
@@ -146,7 +137,7 @@ const matches = (query: string, ...values: string[]) => !query || values.some((v
  */
 export function buildEnvironmentGroups(input: EnvironmentInput): EnvironmentGroups {
   const query = input.query.trim().toLowerCase();
-  const local = sortCodeProjects(input.projects)
+  const local = input.projects
     .filter((project) => matches(query, project.name, project.folder))
     .map((project) => ({ kind: "project" as const, id: project.id, project, selected: project.id === input.selectedId }));
 
