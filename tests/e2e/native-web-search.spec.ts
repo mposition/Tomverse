@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
+  expectNoHorizontalOverflow,
   mockAuthenticatedApi,
   openRecentConversation,
   prepareGuestPage,
@@ -899,7 +900,10 @@ test.describe("Perplexity citations and incomplete answers", () => {
       .last()
       .getByTestId("search-citation-list");
     await expect(list).toBeVisible();
-    await expect(list.getByTestId("search-citation-item")).toHaveCount(7);
+    const visibleSources = list.getByTestId("search-citation-item").filter({ visible: true });
+    await expect(visibleSources).toHaveCount(5);
+    await list.locator("summary").click();
+    await expect(visibleSources).toHaveCount(7);
 
     // Every number the answer text cites resolves to the source the provider
     // numbered that way -- the body's markers are never rewritten.
@@ -927,8 +931,7 @@ test.describe("Perplexity citations and incomplete answers", () => {
     page,
   }, testInfo) => {
     await prepareGuestPage(page, "en");
-    await mockAuthenticatedApi(page);
-    await seedFreshAccount(page);
+    await mockAuthenticatedApi(page, { productKey: "review", selectedModels: [PERPLEXITY_MODEL_ID], selectionMode: "manual", language: "en" });
 
     let chatRequestCount = 0;
     await page.route("**/api/chat", async (route) => {
@@ -948,11 +951,10 @@ test.describe("Perplexity citations and incomplete answers", () => {
       });
     });
 
-    await page.goto("/review");
+    await page.goto("/review?lang=en&conversation=qa-conversation");
     await expect(
       page.locator('[data-testid="desktop-model-panel"] select').first()
-    ).toBeEnabled();
-    await selectModelsViaPicker(page, [PERPLEXITY_MODEL_ID]);
+    ).toHaveValue(PERPLEXITY_MODEL_ID);
     await sendChatMessage(page, testInfo, "Are thought tokens counted separately?");
 
     await expectCitationsAndNotice(page, /output length limit|출력 길이 제한/);
@@ -972,6 +974,7 @@ test.describe("Perplexity citations and incomplete answers", () => {
   }) => {
     await prepareGuestPage(page, "en");
     await mockAuthenticatedApi(page, {
+      productKey: "review",
       selectedModels: [PERPLEXITY_MODEL_ID],
       messages: [
         { id: "u1", role: "user", content: "Are thought tokens counted separately?" },
@@ -987,12 +990,61 @@ test.describe("Perplexity citations and incomplete answers", () => {
       ],
     });
 
-    await page.goto("/review?lang=en");
-    await openRecentConversation(page, { title: "QA conversation" });
+    await page.goto("/review?lang=en&conversation=qa-conversation");
     await expect(page.getByTestId("chat-empty-state")).toHaveCount(0);
 
     // A reloaded answer carries no stop reason, so the notice only says it
     // did not finish rather than naming the output limit.
     await expectCitationsAndNotice(page, /did not finish/);
   });
+});
+
+test("the Chat source preview wraps long titles and reveals all sources by keyboard", async ({ page, baseURL }) => {
+  const longTitle = "A long article title about the study and the evidence readers can use to understand the conclusions. ".repeat(7).trim();
+  const citations = Array.from({ length: 15 }, (_, index) => ({
+    url: `https://example.com/qa-source-${index + 1}`,
+    title: index === 0 ? longTitle : `Source ${index + 1}`,
+    referenceNumber: index + 1,
+  }));
+  await prepareGuestPage(page, "ko", "studio", "studio");
+  await page.context().addCookies([{ name: "__tomverse_e2e_chat_workspace", value: "1", url: baseURL! }]);
+  await mockAuthenticatedApi(page, {
+    productKey: "chat", selectedModels: ["gpt-5-6-luna"], selectionMode: "manual",
+    messages: [
+      { id: "source-question", role: "user", content: "출처를 보여 주세요." },
+      { id: "source-answer", role: "assistant", content: "출처를 확인했습니다.", modelId: "gpt-5-6-luna",
+        searchMetadata: { requested: true, supported: true, executed: true, citations } },
+    ],
+  });
+  await page.goto("/chat?lang=ko&conversation=qa-conversation");
+
+  const list = page.getByTestId("search-citation-list");
+  const rows = list.getByTestId("search-citation-item").filter({ visible: true });
+  await expect(rows).toHaveCount(5);
+  await expect(list.getByRole("link", { name: "Source 6", exact: true })).toHaveCount(0);
+  const firstLink = rows.first().getByRole("link");
+  await expect(firstLink).toHaveText(longTitle);
+  const metrics = await firstLink.evaluate(link => {
+    const style = getComputedStyle(link);
+    const range = document.createRange();
+    range.selectNodeContents(link);
+    return { size: parseFloat(style.fontSize), lineHeight: parseFloat(style.lineHeight), lines: range.getClientRects().length };
+  });
+  expect(metrics.size).toBeGreaterThanOrEqual(14);
+  expect(metrics.lineHeight).toBeGreaterThanOrEqual(21);
+  expect(metrics.lines).toBeGreaterThan(1);
+  const gap = await rows.first().evaluate(row => row.nextElementSibling!.getBoundingClientRect().top - row.getBoundingClientRect().bottom);
+  expect(gap).toBeGreaterThanOrEqual(8);
+  await expectNoHorizontalOverflow(page);
+
+  const summary = list.locator("summary");
+  await expect(summary).toHaveText("출처 더 보기");
+  await summary.focus();
+  await summary.press("Enter");
+  await expect(rows).toHaveCount(15);
+  await expect(rows.last()).toHaveAttribute("data-reference-number", "15");
+  await expect(rows.last().getByRole("link")).toHaveAttribute("href", citations[14].url);
+  await summary.press("Space");
+  await expect(rows).toHaveCount(5);
+  await expect(summary).toBeFocused();
 });
