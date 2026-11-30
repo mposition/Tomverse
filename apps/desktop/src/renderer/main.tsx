@@ -227,7 +227,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
           models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
           : entry.role === "event"
           ? <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
-          : entry.role === "assistant" ? <div data-handoff-content="code"><AnswerMessage text={entry.text} language={language} /></div> : <div>
+          : entry.role === "assistant" ? <div>{entry.source && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
+            <div data-handoff-content="code"><AnswerMessage text={entry.text} language={language} /></div></div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
             {entry.turn !== undefined && onRewound && <TurnMenu task={task} turn={entry.turn} language={language} onRewound={onRewound} notify={(text) => setTurnNotice(text ? { key: turnKey, text } : null)} />}
             {!!references?.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
@@ -246,6 +247,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       })}
       {analysis && analysisPosition === task.entries.length && <CodePlanAnalysis analysis={analysis} language={language} />}
       {task.status === "running" && task.streamingAnswer && <li className="entry entry--assistant">
+        {task.liveCli && taskCli && <small className="answer-source">{taskCli} · {task.liveCliModel ?? native.cliDefaultModel}</small>}
         <AnswerMessage text={task.streamingAnswer} language={language} />
       </li>}
       {task.pendingFollowUp && <li className="entry entry--user">

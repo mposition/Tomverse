@@ -1,5 +1,6 @@
 import { captureTaskReviewBase, readTaskReviewPatch } from "./review-git";
-import { checkedReviewCandidate, independentReviewProviders, reviewHasPassedChecks, type ReviewCheck } from "./independent-review-core";
+import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
+import { checkedReviewCandidate, independentReviewProviders, reviewHasPassedChecks, verificationCommand, type ReviewCheck } from "./independent-review-core";
 import type { IndependentReviewRoute } from "../independent-review-contract";
 import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, type Dirent } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -36,7 +37,7 @@ import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
-import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withLiveCliHistory, withoutKey } from "./provider-cli-transcript";
+import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
 import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sandbox.js";
@@ -594,7 +595,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     id: command.history?.id ?? null, root: command.project.path, status: "starting", effort: "default",
     execution: liveCliExecution(command.provider),
     readOnly: plan.grants === "read_only", savedLocally: !!command.history, liveCli: true,
-    liveCliModel: command.modelName ?? null, liveCliSelection: command.selection,
+    liveCliModel: command.modelName ?? null, liveCliSelection: command.selection, liveCliTests: command.previous?.liveCliTests,
     checks: [], transmission: [],
   };
   if (recovery) {
@@ -614,7 +615,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   let reviewBase: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined;
   const reviewChecks = new Map<string, ReviewCheck>();
   let reviewCliPass = 0;
-  let transcript = createTranscript(clean);
+  const source = () => ({ cli: liveCliNames[command.provider], model: task.liveCliModel ?? undefined });
+  let transcript = createTranscript(clean, source);
   const earlierChanges: Task["changes"] = [];
   const leading: Task["entries"] = [...task.entries];
   const turnStart = leading.length - 1;
@@ -673,7 +675,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     }
     if (command.independentReview && command.permission !== "read_only") reviewBase = await captureTaskReviewBase(command.project);
     const previous = command.previous;
-    let text = previous ? withLiveCliHistory(command.prompt, previous.entries, clean) : command.prompt;
+    let text = command.historyContext ? `Conversation history (context only):\n${command.historyContext}\n\nCurrent user request:\n${command.prompt}` : command.prompt;
     const prior = previous ? [
       ...previous.entries.toReversed().flatMap((entry) => entry.role === "user" ? entry.references ?? [] : []),
       ...(previous.references ?? []),
@@ -737,14 +739,19 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             proposals.write = null;
           }
           if (event.type === "protection_compacted") leading.push(desktopCodeNotice("cliCredentialsCompacted"));
-          if (event.type === "session" && !command.modelName && event.model && cliModelArgumentPattern.test(event.model)) {
-            task.liveCliModel = clean(event.model);
+          const observedModel = event.type === "session" || event.type === "message" ? event.model : undefined;
+          if (observedModel && cliModelArgumentPattern.test(observedModel)) {
+            task.liveCliModel = observedModel === command.model ? command.modelName ?? clean(observedModel) : clean(observedModel);
           }
-          if (command.independentReview && event.type === "command") {
+          if (event.type === "command") {
             const id = `${reviewCliPass}:${event.id}`;
             const label = event.command || reviewChecks.get(id)?.command;
-            if (label) reviewChecks.set(id, { command: label, state: event.state,
-              exitCode: event.exitCode ?? (event.state === "done" ? 0 : undefined) });
+            if (label && (command.independentReview || verificationCommand.test(label))) {
+              if (!command.independentReview && !reviewChecks.has(id) && reviewChecks.size >= 24) {
+                reviewChecks.delete(reviewChecks.keys().next().value!);
+              }
+              reviewChecks.set(id, { command: label, state: event.state, exitCode: event.exitCode ?? (event.state === "done" ? 0 : undefined) });
+            }
           }
           transcript.apply(event);
           refreshSoon();
@@ -796,7 +803,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       reviewCliPass++;
       leading.push(...transcript.entries);
       earlierChanges.push(...transcript.changes);
-      transcript = createTranscript(clean);
+      transcript = createTranscript(clean, source);
     };
     for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write) && !control.abort.signal.aborted; pass++) {
       const signal = control.abort.signal;
@@ -889,6 +896,10 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   } finally {
     clearTimeout(timer);
     task.streamingAnswer = undefined;
+    const tests = [...reviewChecks.values()].filter(({ command: label }) => verificationCommand.test(label));
+    if (tests.length) task.liveCliTests = [...(command.previous?.liveCliTests ?? []), ...tests.map((check) => ({
+      command: detectSecrets(check.command).length ? "[redacted test command]" : clean(check.command).slice(0, 240), state: check.state, exitCode: check.exitCode,
+    }))].slice(-24);
     const independentReview = await finishedReview(command.independentReview, task, command.project, reviewBase,
       [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : []);
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }

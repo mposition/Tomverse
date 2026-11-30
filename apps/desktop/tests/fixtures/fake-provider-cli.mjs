@@ -102,6 +102,8 @@ async function codex() {
   out({ type: "item.started", item: { id: "item_1", type: "command_execution", command: "git status", aggregated_output: "", exit_code: null, status: "in_progress" } });
   out({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: "git status", aggregated_output: "clean\n", exit_code: 0, status: "completed" } });
   out({ type: "item.completed", item: { id: "item_2", type: "file_change", changes: [{ path: "src/a.ts", kind: "update" }, { path: "src/new.ts", kind: "add" }], status: "completed" } });
+  if (prompt.endsWith("[test-handoff]")) out({ type: "item.completed", item: { id: "tests", type: "command_execution",
+    command: "npm test", aggregated_output: "private tool output", exit_code: 1, status: "failed" } });
   const answer = prompt.endsWith("[markdown-reply]") ? [
     "## Permit summary", "", "**Ready** with `context_paths`.", "", "| Field | Value |", "| --- | --- |", "| Permit | Approved |",
     "", "```ts", "const permit = true;", "```", "", "[Documentation](https://example.com/docs) · [Local path](file:///C:/example)",
@@ -133,7 +135,8 @@ function claude() {
     }
     const prompt = taskPrompt(first.message.content[0].text);
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
-    out({ type: "system", subtype: "init", session_id: first.session_id, model: "claude-test", permissionMode: "default" });
+    const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : "claude-test";
+    out({ type: "system", subtype: "init", session_id: first.session_id, model, permissionMode: "default" });
     if (prompt.includes("[repeat-read]")) {
       const reads = [];
       for (const [index, file_path] of ["notes.txt", "notes.txt", "other.txt"].entries()) {
@@ -142,7 +145,7 @@ function claude() {
         reads.push(JSON.parse(await next()).response.response.behavior);
       }
       record({ prompt, reads });
-      out({ type: "assistant", uuid: "a-read", message: { model: "claude-test", content: [{ type: "text", text: "Read checks complete." }] } });
+      out({ type: "assistant", uuid: "a-read", message: { model, content: [{ type: "text", text: "Read checks complete." }] } });
       out({ type: "result", subtype: "success", is_error: false, result: "finished" });
       return;
     }
@@ -160,7 +163,7 @@ function claude() {
       hold();
       return;
     }
-    out({ type: "assistant", uuid: "a1", message: { model: "claude-test", content: [{ type: "text", text: "I will run a command." },
+    out({ type: "assistant", uuid: "a1", message: { model, content: [{ type: "text", text: "I will run a command." },
       { type: "tool_use", id: "t1", name: "Bash", input: { command: "echo hi" } }] } });
     out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" }, tool_use_id: "t1" } });
     const response = JSON.parse(await next());
@@ -168,12 +171,12 @@ function claude() {
     record({ prompt, response });
     if (decision.behavior === "allow") {
       out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "hi\n" }] } });
-      out({ type: "assistant", uuid: "a2", message: { model: "claude-test", content: [{ type: "tool_use", id: "t2", name: "Write", input: { file_path: "docs/new.md", content: "x" } }] } });
+      out({ type: "assistant", uuid: "a2", message: { model, content: [{ type: "tool_use", id: "t2", name: "Write", input: { file_path: "docs/new.md", content: "x" } }] } });
       out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: "ok" }] }, tool_use_result: { type: "create" } });
-      out({ type: "assistant", uuid: "a3", message: { model: "claude-test", content: [{ type: "text", text: "ran it" }] } });
+      out({ type: "assistant", uuid: "a3", message: { model, content: [{ type: "text", text: "ran it" }] } });
     } else {
       out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: decision.message, is_error: true }] } });
-      out({ type: "assistant", uuid: "a4", message: { model: "claude-test", content: [{ type: "text", text: `denied: ${decision.message}` }] } });
+      out({ type: "assistant", uuid: "a4", message: { model, content: [{ type: "text", text: `denied: ${decision.message}` }] } });
     }
     out({ type: "result", subtype: "success", is_error: false, result: "finished" });
   })();

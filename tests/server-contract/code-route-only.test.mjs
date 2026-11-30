@@ -242,6 +242,22 @@ test("the router's pick is the choice, for a Desktop session and for a key alike
   assert.deepEqual(prismaTouched, []);
 });
 
+test("a follow-up routes the current request with its context inside the local catalogue intersection", async () => {
+  reset();
+  process.env.EXTERNAL_API_SMART_ADAPTIVE_ROUTER_ENABLED = "true";
+  routerPick = "claude-sonnet-x";
+  const context = "The parser change failed its tests.";
+  const payload = body({ localClis: ["anthropic", "openai"], localModelIds: ["claude-sonnet-x", "gpt-6-luna", "deepseek-x", "unknown"],
+    messages: [{ role: "assistant", content: context }, { role: "user", content: "Fix that regression." }] });
+  const deps = makeDeps({ routerAllowed: async () => true });
+  const response = await handleCodeRouteOnly(post(payload), deps);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).execution, "cli");
+  assert.equal(routerCalls.at(-1).previousAnswer, context);
+  assert.deepEqual(routerCalls.at(-1).eligibleModelIds.sort(), ["claude-sonnet-x", "gpt-6-luna"]);
+  assert.equal((await handleCodeRouteOnly(post({ ...payload, localModelIds: ["unknown"] }), deps)).status, 404);
+});
+
 test("a closed router gate makes no router call and picks by the default rule", async () => {
   reset();
   routerPick = "claude-sonnet-x";

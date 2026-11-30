@@ -33,10 +33,8 @@ import { routeSmartAdaptive, smartAdaptiveCandidates, smartAdaptiveRouterAllowed
  * Smart Adaptive request (smartAdaptiveRouterAllowed): a closed gate picks the
  * default model with no router call.
  *
- * The choice is made once, for a new task: the last message must be the
- * person's. A tool round is never routed here, because the CLI that runs the
- * task keeps its model for the whole task and the server never sees its tool
- * calls, so a later round routed afresh could move a running task elsewhere.
+ * Each user turn can request a fresh choice. A CLI follow-up narrows candidates to the
+ * locally executable models. Tool calls within that turn keep the selected executor.
  * A model is recommended only if it can take the request (its window, images
  * and features); otherwise the answer says none fits. Nothing is remembered for
  * the conversation either: that memory is written only once admission accepted
@@ -74,13 +72,14 @@ export async function handleCodeRouteOnly(request: Request, deps: RouteOnlyDeps 
         });
 
         const raw = await readLimitedText(request, ROUTE_ONLY_MAX_BODY_BYTES);
-        const { request: completion, localClis, nameableOnly } = parseRouteOnlyRequest(raw);
+        const { request: completion, localClis, localModelIds, nameableOnly } = parseRouteOnlyRequest(raw);
         if (completion.messages.at(-1)?.role !== "user") {
-            return externalApiErrorResponse(400, "The route-only choice is made for a new task: the last message must be the person's.", "invalid_request", { requestId });
+            return externalApiErrorResponse(400, "The last message for a routing choice must be the user's request.", "invalid_request", { requestId });
         }
 
         const pool = await (deps.runnable ?? externalApiRunnableModels)(account.plan.tier, { surface: "coding", smartAdaptive: true });
-        const runnable = nameableOnly ? pool.filter((entry) => entry.nameable !== false) : pool;
+        const runnable = pool.filter((entry) => (!nameableOnly || entry.nameable !== false) &&
+            (!localModelIds || (localClis.some((cli) => cli === entry.model.provider) && localModelIds.includes(entry.model.id))));
         const routerAllowed = deps.routerAllowed ?? smartAdaptiveRouterAllowed;
         const routed = await routeSmartAdaptive({
             request: completion,

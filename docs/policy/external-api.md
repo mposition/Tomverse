@@ -502,7 +502,7 @@ Tomverse API. This route is only the server half: it chooses, and runs nothing.
 Default off (`EXTERNAL_API_ROUTE_ONLY_ENABLED`, section 2). Code:
 `lib/externalApiRouteOnly.ts`, `lib/externalApiRouteOnlyCore.ts`.
 
-- **Request.** `{ messages: Chat Completions messages, localClis?: string[], nameableOnly?: true }`,
+- **Request.** `{ messages: Chat Completions messages, localClis?: string[], localModelIds?: string[], nameableOnly?: true }`,
   strict. `messages` go through Chat Completions' own parser (its message
   shapes and limits) and the route's own 2 MiB body limit. `localClis` lists the
   providers whose CLI Desktop has connected and trusts on this PC, each at most
@@ -515,7 +515,7 @@ Default off (`EXTERNAL_API_ROUTE_ONLY_ENABLED`, section 2). Code:
   one, `routedBy` as in 5.1 (`router`, `default`, `continued`), and
   `execution` -- `cli` when `provider` is in `localClis`, `api` otherwise (the
   CLI first). Desktop verifies the chosen model against its CLI choices before
-  dispatch and uses the same model through the API if it cannot run on the CLI.
+  dispatch. New tasks may use the same model through the API. A follow-up in a saved CLI task restricts the choice to available CLI models.
 - **The same choice.** The pool is the models the key's or session's plan can
   run on the coding API (the same list Smart Adaptive routes among), and the
   pick is `routeSmartAdaptive`'s: the same candidates, coding guidance,
@@ -524,10 +524,10 @@ Default off (`EXTERNAL_API_ROUTE_ONLY_ENABLED`, section 2). Code:
   refusal); a closed gate makes no router call and picks by the default rule.
   With no model Smart Adaptive may default to, the answer is 404
   `model_not_found`.
-- **Once per task.** The last message must be the person's (400
-  `invalid_request` otherwise): a tool round is never routed here, because the
-  CLI running the task keeps its model for the whole task and the server never
-  sees its tool calls. A pick that cannot take the request (its window, images
+- **Once per user turn.** The last message must be the person's (400
+  `invalid_request` otherwise). Desktop can send a bounded summary of the same task with a follow-up
+  and restrict candidates to locally runnable catalogue IDs with `localModelIds`. The selected CLI
+  handles the tool calls for that turn. A pick that cannot take the request (its window, images
   or features) is answered 400 `unsupported_request`, never recommended, since
   nothing after this route refuses it as the completions route would. The
   completions route's own request checks then run for the pick (images: inline
