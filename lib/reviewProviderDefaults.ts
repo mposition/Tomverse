@@ -6,6 +6,7 @@ import { takeAuditChainLock, writeAdminAuditLog } from "@/lib/adminAudit";
 import { auditSettingChange, REDACTED_SETTING } from "@/lib/adminSettingChanges";
 import { isE2EDatabaseDisabled } from "@/lib/e2eTestMode";
 import { getRuntimeModels } from "@/lib/modelRegistry";
+import { isAiProvider } from "@/lib/modelRegistryShared";
 import {
   parseReviewProviderDefaults, REVIEW_DEFAULT_PROVIDERS,
   REVIEW_DEFAULT_PROVIDERS_KEY, reviewProviderOptions,
@@ -34,8 +35,9 @@ export async function updatePlatformReviewProviderDefaults(providers: string[], 
   await prisma.$transaction(async tx => {
     await takeAuditChainLock(tx);
     const row = await tx.appSetting.findUnique({ where: { key: REVIEW_DEFAULT_PROVIDERS_KEY }, select: { value: true } });
-    const before = row ? parseStoredReviewProviders(row.value) ?? REDACTED_SETTING : null;
-    const change = auditSettingChange(before, providers);
+    const prior = row ? parseStoredReviewProviders(row.value) : null;
+    const before = !row ? null : prior?.every(isAiProvider) ? prior : REDACTED_SETTING;
+    const change = auditSettingChange<string[] | typeof REDACTED_SETTING>(before, providers);
     const value = JSON.stringify(providers);
     await tx.appSetting.upsert({
       where: { key: REVIEW_DEFAULT_PROVIDERS_KEY },
