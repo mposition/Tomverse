@@ -1,3 +1,6 @@
+import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
+import { CODE_GITHUB_PROMPT_CONTEXT } from "../../../../lib/codeTaskTitleContract";
+import { AMUX_DELEGATION_CONTEXT } from "../../../../lib/desktopAmuxDelegation";
 import { createHash, randomUUID } from "node:crypto";
 import { commandNamesSecretPath, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { ApprovalRequest, Change, Entry, Task } from "../contract";
@@ -43,23 +46,28 @@ export function liveCliConversation(previous: Pick<Task, "title" | "entries" | "
   };
 }
 
-/** A live CLI starts a fresh process for each turn. Give it recent dialogue as context and keep its tool events local. */
-export function withLiveCliHistory(prompt: string, entries: readonly Entry[], clean: (text: string) => string) {
-  let remaining = 12_000;
-  const rows: string[] = [];
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]!;
-    if (entry.role !== "user" && entry.role !== "assistant") continue;
-    const row = JSON.stringify({ role: entry.role, text: clean(entry.text).slice(0, 3_000) });
-    if (row.length + 1 > remaining) break;
-    rows.unshift(row);
-    remaining -= row.length + 1;
+/** Portable context for one task. Raw tool output, attachment bytes and delegated connection details stay out of the handoff. */
+export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCliTests">, clean: (text: string) => string, routing = false) {
+  const clip = (value: string, max: number) => {
+    const visible = value.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]!.split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0]!;
+    const safe = clean(visible).replace(/data:[^\s,]+;base64,[A-Za-z0-9+/=]+/gi, "[attachment]");
+    return detectSecrets(safe).length ? "[redacted]" : safe.slice(0, max);
+  };
+  const dialogue = task.entries.flatMap((entry) => entry.role === "user" || entry.role === "assistant"
+    ? [{ role: entry.role, text: clip(entry.text, routing ? 480 : 3_000) }] : []);
+  const recent = [];
+  let budget = routing ? 1_600 : 12_000;
+  for (const row of dialogue.slice(1).reverse()) {
+    budget -= JSON.stringify(row).length;
+    if (budget < 0) break;
+    recent.unshift(row);
   }
-  return rows.length ? `Conversation history (context only):
-${rows.join("\n")}
-
-Current user request:
-${prompt}` : prompt;
+  if (dialogue[0]) recent.unshift(dialogue[0]);
+  if (routing) return JSON.stringify({ dialogue: recent, changedFiles: task.changes.length,
+    recentTestResults: task.liveCliTests?.slice(-4).map(({ state, exitCode }) => ({ state, exitCode })) });
+  const changes = task.changes.slice(-32).map(({ path, kind, current }) => ({ path: clip(path, 240), kind, current }));
+  const tests = task.liveCliTests?.slice(-12).map(({ command, state, exitCode }) => ({ command: clip(command, 240), state, exitCode }));
+  return JSON.stringify({ dialogue: recent, changes, tests });
 }
 
 export function mergeReportedChange(previous: Change | undefined, change: Change): Change {
@@ -77,7 +85,7 @@ const oneLine = (value: string, max: number) => {
  * happened, the files the CLI reported changing, and the answer that is still being written. Everything is bounded, so a long
  * run cannot grow the task without limit. Text is passed through `clean` (credential and control-character removal) on the way in.
  */
-export function createTranscript(clean: (text: string) => string) {
+export function createTranscript(clean: (text: string) => string, source?: () => { cli: string; model?: string }) {
   const entries: Entry[] = [];
   const positions = new Map<string, number>();
   const changes = new Map<string, Change>();
@@ -112,7 +120,7 @@ export function createTranscript(clean: (text: string) => string) {
         streaming = (streaming + event.text).slice(-LIVE_CLI_LIMITS.message);
       } else if (event.type === "message") {
         streaming = "";
-        place(`message:${event.id}`, { role: "assistant", text: clean(event.text) });
+        place(`message:${event.id}`, { role: "assistant", text: clean(event.text), ...(source && { source: source() }) });
       } else if (event.type === "command") {
         const key = `tool:${event.id}`;
         const at = positions.get(key);

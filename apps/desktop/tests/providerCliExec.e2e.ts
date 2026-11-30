@@ -62,18 +62,19 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
   const opus = { id: "claude-fixture-opus", object: "model", tomverse: { name: "Claude Fixture Opus", provider: "anthropic", reasoning_efforts: [],
     capabilities: { tools: true, vision: true, reasoning: true }, protocols: ["chat_completions"], context_window_tokens: 200_000, max_output_tokens: 8_000,
     credits_per_request: 9, provider_model_id: "claude-fixture-opus-upstream" } };
+  const routedCodex = { id: "fixture-codex", object: "model", tomverse: { ...opus.tomverse, name: "Fixture Codex", provider: "openai", provider_model_id: "fixture-codex" } };
   const vibeModel = { id: "vibe-large", object: "model", tomverse: { ...opus.tomverse, name: "Vibe Large", provider: "mistral", provider_model_id: "vibe/large" } };
   const absentModel = { ...vibeModel, id: "vibe-newer", tomverse: { ...vibeModel.tomverse, name: "Vibe Newer", provider_model_id: "vibe/newer" } };
   const catalogueAlias = { ...opus, id: "claude-fable-fixture", tomverse: { ...opus.tomverse, name: "Fable 5.2", provider_model_id: "claude-fable-5-2" } };
   let releaseParallelRoute: () => void = () => undefined;
   const parallelRoute = new Promise<void>((resolve) => { releaseParallelRoute = resolve; });
   const gateway = await new FakeGateway({
-    models: [...DEFAULT_MODELS, opus, vibeModel, absentModel, catalogueAlias],
+    models: [...DEFAULT_MODELS, opus, routedCodex, vibeModel, absentModel, catalogueAlias],
     codeRoute: async ({ body }) => {
-      const prompt = JSON.stringify(body.messages);
+      const prompt = JSON.stringify((body.messages as unknown[]).at(-1));
       if (prompt.includes("Route to a Claude catalogue alias [hang]")) await parallelRoute;
       const model = prompt.includes("Route to Vibe") ? vibeModel : prompt.includes("Route to a Claude catalogue alias")
-        ? catalogueAlias : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
+        ? catalogueAlias : body.localModelIds ? routedCodex : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
       return model
         ? { model: model.id, provider: model.tomverse.provider, providerModel: model.tomverse.provider_model_id, execution: "cli", routedBy: "router" }
         : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" };
@@ -218,7 +219,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal((await state()).task?.id, legacyId);
     assert.equal((await state()).task?.readOnly, false);
     assert.ok((await seen()).args.includes('default_permissions="tomverse"'));
-    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 0);
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 1);
 
     const legacyCheckpoint = join(nativeSessionDirectory(legacyHome, legacyId), "session.json");
     await rename(legacyCheckpoint, legacyCheckpoint + ".bak");
@@ -592,9 +593,10 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.equal((await outcomes()).outcomes[0]!.outcome.optionId, "reject");
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
 
-    // Manual CLI work has only read the coding catalogue.
+    // The one route was the legacy Smart Adaptive follow-up. Manual CLI turns never call it.
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 1);
     assert.equal(gateway.completions.length, 0);
-    assert.deepEqual(gateway.requests.filter(({ url }) => !url.startsWith("/api/code/v1/models")).map(({ url }) => url), []);
+    assert.deepEqual(gateway.requests.filter(({ url }) => !url.startsWith("/api/code/v1/models") && url !== "/api/code/v1/route").map(({ url }) => url), []);
     await newTask();
     await chooseCodeModel(page, { model: "smart-adaptive" });
     await expect(codeModelControl(page)).toContainText("Smart Adaptive");
@@ -610,12 +612,32 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await codeModelPicker(page).getByTestId("model-picker-done").click();
     assert.equal(gateway.completions.length, 0);
     const routedTaskId = (await state()).task?.id;
-    await send("Follow up on the routed task [simple]");
+    await setPermission("allow_all");
+    await send("Run the regression [test-handoff]");
     await expect.poll(async () => (await state()).task?.entries.filter(({ role }) => role === "user").length).toBe(2);
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     assert.equal((await state()).task?.id, routedTaskId);
-    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 1);
-    assert.deepEqual((await outcomes()).configSets, [{ configId: "model", value: "vibe/large" }]);
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 3);
+    assert.equal((await seen()).args.includes("fixture-codex"), true);
+    await expect(page.locator(".answer-source").first()).toContainText("Mistral Vibe · Vibe Large");
+    await expect(page.locator(".answer-source").last()).toHaveText("Codex · Fixture Codex");
+    await newTask();
+    await page.evaluate((id) => window.desktop.openHistory(id!), routedTaskId);
+    await expect(page.locator(".answer-source").last()).toHaveText("Codex · Fixture Codex");
+    await setPermission("read_only");
+    await send("Route to a Claude catalogue alias");
+    await expect.poll(async () => (await state()).task?.entries.filter(({ role }) => role === "user").length).toBe(3);
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.equal((await state()).task?.id, routedTaskId);
+    assert.equal((await state()).history.filter(({ id }) => id === routedTaskId).length, 1);
+    assert.match((await seen()).prompt, /Run the regression/);
+    assert.match((await seen()).prompt, /src\/a\.ts/);
+    assert.match((await seen()).prompt, /"command":"npm test","state":"failed","exitCode":1/);
+    await expect(page.locator(".answer-source").last()).toHaveText("Claude Code · Fable 5.2");
+    await newTask();
+    await page.evaluate((id) => window.desktop.openHistory(id!), routedTaskId);
+    await expect(page.locator(".answer-source").first()).toContainText("Mistral Vibe · Vibe Large");
+    await expect(page.locator(".answer-source").last()).toHaveText("Claude Code · Fable 5.2");
     await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
     await newTask();
     await send("Route to the API");
@@ -623,8 +645,8 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
     const choices = gateway.requests.filter(({ url }) => url === "/api/code/v1/route");
-    assert.equal(choices.length, 2);
-    assert.deepEqual(choices[0]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
+    assert.equal(choices.length, 5);
+    assert.deepEqual(choices[1]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
       localClis: ["openai", "anthropic", "mistral"], nameableOnly: true });
     await newTask();
     await send("Route to a Claude catalogue alias");
