@@ -178,7 +178,11 @@ h1 { white-space: pre-line; font-size: 34px; line-height: 1.5; font-weight: 650;
 .answer-content table { display: block; overflow-x: auto; border-collapse: collapse; }
 .answer-content td, .answer-content th { padding: .5rem; border: 1px solid currentColor; }
 .answer-content a { color: var(--tomverse-accent-mid); text-decoration: underline; }
-.answer-sources { font-size: .875rem; }
+.answer-sources { margin-block: .75rem; font-size: .875rem; line-height: 1.5; }
+.answer-sources ol { display: grid; gap: .5rem; margin: 0; padding-inline-start: 1.5rem; }
+.answer-sources a { display: inline-block; padding-block: .125rem; }
+.answer-sources details, .answer-sources details > ol { margin-top: .5rem; }
+.answer-sources summary { width: fit-content; max-width: 100%; padding-block: .25rem; font-weight: 600; cursor: pointer; }
 .generated-file { display: grid; gap: .5rem; margin-block: .75rem; padding: 1rem; border: 1px solid currentColor; border-radius: .75rem; }
 .generated-file button { min-height: 44px; }
 

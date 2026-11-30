@@ -10,6 +10,8 @@ import { mobileParityCopy } from "../../../locales/mobileParity";
 import { isGeneratedArtifactRevisionSupported } from "../../../lib/generatedArtifactRevisionCore";
 import { mobileArtifactRevisionCopy } from "../../../locales/mobileArtifactRevision";
 import { mergeGeneratedArtifactVersions, type GeneratedArtifactVersion } from "../../../lib/generatedArtifactVersions";
+import { CitationListDisclosure } from "../../../components/chat/CitationListDisclosure";
+import { moreSourcesLabel } from "../../../locales/sourceDisclosure";
 
 export function AnswerContent({ content, artifacts, citations, transport, language, imageTurn, copyable = false, onRevise }: {
   content: string; artifacts?: ChatStreamArtifact[];
@@ -48,10 +50,22 @@ export function AnswerContent({ content, artifacts, citations, transport, langua
       a: ({ children, href }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
       img: ({ alt }) => <span>{alt}</span>,
     }}>{content}</AnswerMarkdown>}
-    {!!citations?.length && <ol className="answer-sources" aria-label={copy.sources}>{citations.map((source, index) => {
-      let safe = false; try { safe = ["https:", "http:"].includes(new URL(source.url).protocol); } catch { /* Invalid sources are not links. */ }
-      return <li key={`${source.url}-${index}`}>{safe ? <a href={source.url} target="_blank" rel="noopener noreferrer">{source.title || source.url}</a> : source.title}</li>;
-    })}</ol>}
+    {!!citations?.length && <section className="answer-sources" aria-label={copy.sources}>
+      <CitationListDisclosure
+        items={citations}
+        moreLabel={moreSourcesLabel[language]}
+        renderList={(items, offset) => <ol start={offset + 1}>
+          {items.map((source, index) => {
+            let safe = false;
+            try { safe = ["https:", "http:"].includes(new URL(source.url).protocol); }
+            catch { /* Invalid sources are plain text. */ }
+            return <li key={`${source.url}-${index}`}>
+              {safe ? <a href={source.url} target="_blank" rel="noopener noreferrer">{source.title || source.url}</a> : source.title}
+            </li>;
+          })}
+        </ol>}
+      />
+    </section>}
     {visibleGeneratedArtifacts(artifacts ?? []).map((artifact) => <section className="generated-file" key={artifact.id}>
       <strong>{artifact.filename}</strong><span>{artifact.format.toUpperCase()} · {formatArtifactSize(artifact.byteSize)}</span>
       {artifact.modelId && <small>{artifact.modelId}</small>}
