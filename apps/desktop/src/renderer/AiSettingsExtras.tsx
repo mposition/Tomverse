@@ -7,8 +7,7 @@ import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { MODEL_FINDER_PRIORITY_IDS, MODEL_FINDER_TASK_IDS } from "../account-settings-contract";
 import { AccountSettingRow, dictionaries, useSettingsRead, type Common } from "./settings-shared";
 
-const providerNames: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", google: "Google", xai: "xAI", deepseek: "DeepSeek",
-  meta: "Meta", mistral: "Mistral", perplexity: "Perplexity", qwen: "Qwen", fal: "fal", bfl: "Black Forest Labs" };
+import { providerNames } from "./code-api-label";
 
 const loadReviewProviders = () => window.desktop.accountSettings<"reviewProviders">({ action: "reviewProviders" });
 const loadModelFinder = () => window.desktop.accountSettings<"modelFinder">({ action: "modelFinder" });

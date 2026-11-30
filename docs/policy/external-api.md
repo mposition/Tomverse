@@ -501,13 +501,14 @@ Tomverse API. This route is only the server half: it chooses, and runs nothing.
 Default off (`EXTERNAL_API_ROUTE_ONLY_ENABLED`, section 2). Code:
 `lib/externalApiRouteOnly.ts`, `lib/externalApiRouteOnlyCore.ts`.
 
-- **Request.** `{ messages: Chat Completions messages, localClis?: string[], localModelIds?: string[], nameableOnly?: true }`,
+- **Request.** `{ messages: Chat Completions messages, localClis?: string[], localModelIds?: string[], excludeModelId?: string, nameableOnly?: true }`,
   strict. `messages` go through Chat Completions' own parser (its message
   shapes and limits) and the route's own 2 MiB body limit. `localClis` lists the
   providers whose CLI Desktop has connected and trusts on this PC, each at most
   once, from `openai`, `anthropic`, `zhipu` (Z.ai), `qwen`, `xai`, `moonshot`,
   `mistral`, `minimax`, `google`; any other value is a 400, never ignored. Missing or empty
-  means no CLI. Desktop sends `nameableOnly: true` so the chosen model can also
+  means no CLI. Recovery can supply `excludeModelId` to remove the failed catalog model before both routing and fallback selection.
+  Desktop sends `nameableOnly: true` so the chosen model can also
   be addressed directly through the coding API if the CLI cannot run it.
 - **Answer.** `{ model, provider, providerModel?, routedBy, execution }`: the
   Tomverse model id, its provider, the provider's own model id when there is

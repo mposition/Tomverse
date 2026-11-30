@@ -349,6 +349,8 @@ class StepClock {
     }
 }
 
+const readByteLimitForWindow = (tokens: number) => Math.max(8 * 1024, Math.min(100 * 1024, Math.floor(tokens * 0.25 * 3)));
+
 export class Runner {
     private controller = new AbortController();
     readonly tools: ToolSet;
@@ -408,7 +410,7 @@ export class Runner {
                 carriesKey: (text) => options.gateway.carriesKey(text),
             } } : {}),
             // One read may use at most about a quarter of the model's window.
-            readByteLimit: Math.max(8 * 1024, Math.min(100 * 1024, Math.floor(window * 0.25 * 3))),
+            readByteLimit: readByteLimitForWindow(window),
             workspace: options.workspace,
             ...(options.remote ? { remote: options.remote } : {}),
             assertAllowed: options.assertAllowed,
@@ -947,7 +949,7 @@ export class Runner {
      * after the instruction, only when this model takes images; for any other model the task is text only, as before.
      */
     async runTask(prompt: string, effort: Effort = "default", context?: {
-        visiblePrompt: string; references: import("./workspace.js").WorkspaceReference[];
+        visiblePrompt: string; references: import("./workspace.js").WorkspaceReference[]; onRecorded?: () => void; selectedModel?: CatalogModel;
     }, pictures: ImageAttachment[] = []): Promise<Outcome> {
         this.assertEffort(effort);
         const { journal } = this;
@@ -977,7 +979,14 @@ export class Runner {
             allowance: journal.state.limits.maxRequests,
             timeAllowanceMs: journal.state.limits.timeoutMs,
         });
+        if (context?.selectedModel) {
+            const model = context.selectedModel;
+            this.toolContext.readByteLimit = readByteLimitForWindow(model.contextWindowTokens);
+            journal.state.model = { requested: model.id, pinned: model.id, pinnedFrom: "user",
+                contextWindowTokens: model.contextWindowTokens, maxOutputTokens: model.maxOutputTokens };
+        }
         journal.commit();
+        context?.onRecorded?.();
         if (effort !== "default") {
             this.options.output.info("Requested reasoning effort: " + effort + " (this task).");
             this.options.output.event({ type: "effort", level: effort });

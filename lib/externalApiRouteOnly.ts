@@ -72,13 +72,13 @@ export async function handleCodeRouteOnly(request: Request, deps: RouteOnlyDeps 
         });
 
         const raw = await readLimitedText(request, ROUTE_ONLY_MAX_BODY_BYTES);
-        const { request: completion, localClis, localModelIds, nameableOnly } = parseRouteOnlyRequest(raw);
+        const { request: completion, localClis, localModelIds, excludeModelId, nameableOnly } = parseRouteOnlyRequest(raw);
         if (completion.messages.at(-1)?.role !== "user") {
             return externalApiErrorResponse(400, "The last message for a routing choice must be the user's request.", "invalid_request", { requestId });
         }
 
         const pool = await (deps.runnable ?? externalApiRunnableModels)(account.plan.tier, { surface: "coding", smartAdaptive: true });
-        const runnable = pool.filter((entry) => (!nameableOnly || entry.nameable !== false) &&
+        const runnable = pool.filter((entry) => entry.model.id !== excludeModelId && (!nameableOnly || entry.nameable !== false) &&
             (!localModelIds || (localClis.some((cli) => cli === entry.model.provider) && localModelIds.includes(entry.model.id))));
         const routerAllowed = deps.routerAllowed ?? smartAdaptiveRouterAllowed;
         const routed = await routeSmartAdaptive({

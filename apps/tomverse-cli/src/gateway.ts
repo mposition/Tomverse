@@ -303,12 +303,12 @@ export class Gateway {
         }
     }
 
-    async routeCodeTask(prompt: string, localClis: readonly string[], signal: AbortSignal, followUp?: { context: string; localModelIds: string[] }): Promise<unknown> {
+    async routeCodeTask(prompt: string, localClis: readonly string[], signal: AbortSignal, followUp?: { context: string; localModelIds?: string[]; excludeModelId?: string }): Promise<unknown> {
         if (this.carriesKey(prompt)) throw new GatewayError("protocol", "The Code request contains a Tomverse credential.");
         const response = await this.send(this.url("/route"), {
             method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
             body: JSON.stringify({ messages: [...(followUp ? [{ role: "assistant", content: followUp.context }] : []), { role: "user", content: prompt }],
-                localClis, nameableOnly: true, localModelIds: followUp?.localModelIds }),
+                localClis, nameableOnly: true, localModelIds: followUp?.localModelIds, excludeModelId: followUp?.excludeModelId }),
             timeoutMs: 20_000, signal,
         });
         if (!response.ok) throw await readError(response);

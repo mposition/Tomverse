@@ -47,7 +47,7 @@ export function liveCliConversation(previous: Pick<Task, "title" | "entries" | "
 }
 
 /** Portable context for one task. Raw tool output, attachment bytes and delegated connection details stay out of the handoff. */
-export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCliTests">, clean: (text: string) => string, routing = false) {
+export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCliTests" | "checks">, clean: (text: string) => string, routing = false) {
   const clip = (value: string, max: number) => {
     const visible = value.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]!.split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0]!;
     const safe = clean(visible).replace(/data:[^\s,]+;base64,[A-Za-z0-9+/=]+/gi, "[attachment]");
@@ -63,10 +63,11 @@ export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCli
     recent.unshift(row);
   }
   if (dialogue[0]) recent.unshift(dialogue[0]);
+  const outcomes = [...task.checks.map(({ tool, state, exitCode }) => ({ command: tool, state, exitCode })), ...task.liveCliTests ?? []];
   if (routing) return JSON.stringify({ dialogue: recent, changedFiles: task.changes.length,
-    recentTestResults: task.liveCliTests?.slice(-4).map(({ state, exitCode }) => ({ state, exitCode })) });
+    recentTestResults: outcomes.slice(-4).map(({ state, exitCode }) => ({ state, exitCode })) });
   const changes = task.changes.slice(-32).map(({ path, kind, current }) => ({ path: clip(path, 240), kind, current }));
-  const tests = task.liveCliTests?.slice(-12).map(({ command, state, exitCode }) => ({ command: clip(command, 240), state, exitCode }));
+  const tests = outcomes.slice(-12).map(({ command, state, exitCode }) => ({ command: clip(command, 240), state, exitCode }));
   return JSON.stringify({ dialogue: recent, changes, tests });
 }
 

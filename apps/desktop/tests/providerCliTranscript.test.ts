@@ -19,10 +19,12 @@ test("handoff carries bounded dialogue, changed files and test outcomes without 
   const entries = [{ role: "user", text: "Repair the parser" }, { role: "assistant", text: "The second case fails." },
     { role: "event", text: "raw tool output" }] as const;
   const task = { entries: [...entries], changes: [{ id: "one", path: "src/parser.ts", kind: "update", current: "applied" }],
+    checks: [{ id: "command-0", tool: "run_command", state: "completed", exitCode: 0 }],
     liveCliTests: [{ command: "npm test", state: "failed", exitCode: 1 }] };
   const context = liveCliContext(task, clean);
   assert.match(context, /src\/parser.ts/);
   assert.match(context, /"command":"npm test","state":"failed","exitCode":1/);
+  assert.match(context, /"command":"run_command","state":"completed","exitCode":0/);
   assert.doesNotMatch(context, /raw tool output/);
   const route = liveCliContext(task, clean, true);
   assert.match(route, /second case/);

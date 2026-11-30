@@ -76,7 +76,7 @@ function endProcessTree(child: Electron.UtilityProcess) {
   child.kill();
 }
 
-function adapt(child: Electron.UtilityProcess): LaneProcess {
+export function adapt(child: Electron.UtilityProcess): LaneProcess {
   return {
     postMessage: (message) => child.postMessage(message),
     onMessage: (listener) => { child.on("message", listener); },
