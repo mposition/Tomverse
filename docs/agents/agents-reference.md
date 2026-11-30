@@ -744,9 +744,10 @@ default를 DB에 씁니다), 저장값 JSON 파싱 실패, schema 검증 실패.
 - **두 reader 모두 source를 반환합니다.** Admin 패널은 저장된 행의 `updatedAt`을
   카탈로그 옆에 그리므로, source 없이는 그 행이 가진 적 없는 숫자 옆에 최근
   타임스탬프가 붙습니다.
-- **`AdminAuditLog`는 가격 이력이 아닙니다.** `billing.updated`는 가격이 바뀌었다는
-  사실(`localizedPricesUpdated`)만 남기고 이전·이후 값은 남기지 않습니다. 과거
-  가격은 이 로그로 재구성할 수 없습니다.
+- 새 `billing.updated` 기록의 `changes`에는 Admin에서 변경한 요금제 USD 가격과
+  검증된 현지 가격 카탈로그의 저장 전후 값이 포함됩니다. 이전 기록과 결제 시점에
+  적용된 가격은 이 기록만으로 재구성할 수 없습니다.
+  기록 범위와 민감값 제외 기준은 [관리자 설정 감사 기록](../policy/admin-settings-audit.md)을 참조합니다.
 - 값 변경은 `tests/billingPriceCatalogDefaults.test.mjs`를 함께 고쳐야 합니다.
   전체 비교이므로 언급되지 않은 가격이 조용히 움직일 수 없고, 연간 할인 구간·
   Max > Pro·크레딧팩 단조성 불변식이 자릿수 실수를 잡습니다.
