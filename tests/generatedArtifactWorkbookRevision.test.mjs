@@ -49,6 +49,27 @@ test("canonical sheet identities match actual XML after writer normalization", (
 const grid = (bytes, sheet = "Revenue") => readSpreadsheetGrid(bytes, { mediaType: XLSX, sheet,
   maxRows: 10001, maxValueLength: 20000, preserveEmptyRows: true });
 
+test("revising a numeric input recalculates the canonical XLSX sum", () => {
+  const admitted = admitWorkbookSpecSafely({
+    filename: "totals.xlsx",
+    worksheets: [{
+      name: "Revenue",
+      columns: [{ header: "Item" }, { header: "Amount", type: "number", total: "sum" }],
+      rows: [["First", 10], ["Second", 20]],
+      totalRow: ["Total", null],
+    }],
+  });
+  assert.ok(admitted.ok);
+  const source = canonicalWorkbookSpecFor(admitted.spec);
+  assert.ok(source);
+  const revised = reviseCanonicalWorkbook(source, "revised.xlsx", [{ sheet: "Revenue", row: 1, column: 2, value: 50 }]);
+  const updated = grid(bytesFor(revised));
+  assert.equal(updated.hasFormulas, true);
+  assert.deepEqual(updated.grid.at(-1), ["Total", "70"]);
+  assert.deepEqual(source.spec.worksheets[0].totalRow, ["Total", 30]);
+  assert.throws(() => reviseCanonicalWorkbook(source, "revised.xlsx", [{ sheet: "Revenue", row: 3, column: 2, value: 99 }]));
+});
+
 test("canonical cell edits preserve every untouched sheet, column, type, width, format and empty row twice", () => {
   const spec = fixture(), source = canonicalWorkbookSpecFor(spec);
   assert.ok(source);

@@ -1522,7 +1522,7 @@ const checks = [
     },
   },
   {
-    name: "The workbook writer cannot emit a formula, a macro or an external link",
+    name: "The workbook writer allows only a fixed local SUM and excludes macros and external links",
     file: "lib/generatedArtifactXlsx.ts",
     test: (source) => {
       // Comments stripped first, and deliberately: the file's own header
@@ -1531,13 +1531,14 @@ const checks = [
       const code = source
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/^\s*\/\/.*$/gm, "");
-      // The formula defence is structural: OOXML evaluates `<f>` and nothing
-      // else, so a writer with no `<f>` in it cannot produce a spreadsheet
-      // that executes anything. Same for the parts that would make a workbook
-      // fetch or run something when it is opened.
+      // Allow the fixed local SUM template, whose references are generated
+      // from worksheet positions. Reject any other formula element.
+      const withoutLocalSum = code.replace(
+        /<f>SUM\(\$\{letter\}\$\{firstDataRow\}:\$\{letter\}\$\{rowNumber - 1\}\)<\/f>/g,
+        ""
+      );
       return (
-        !code.includes("<f>") &&
-        !code.includes("<f ") &&
+        !/<f[\s>]/.test(withoutLocalSum) &&
         !code.includes("vbaProject") &&
         !code.includes("externalLink") &&
         !code.includes("connections.xml") &&
@@ -1549,7 +1550,7 @@ const checks = [
     },
   },
   {
-    name: "A model cannot ask for a formula, and its input is re-checked server-side",
+    name: "Artifact tool input is re-checked server-side",
     file: "lib/generatedArtifactTool.ts",
     test: (source) => {
       const code = source
