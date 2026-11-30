@@ -30,6 +30,7 @@ import { assertUserOperationalAccess } from "@/lib/chatSecurity";
 const imageIntentSchema = z
   .object({
     text: z.string().max(8_000),
+    explicitImageRequest: z.boolean().optional(),
     // The Chat conversation the message is sent in; a follow-up such as
     // "make it bluer" reads its previous image from there.
     conversationId: z.string().trim().min(1).max(100).nullable().optional(),
@@ -75,6 +76,7 @@ export async function POST(req: Request) {
 
     const decision = await detectChatImageRequest({
       text: body.text,
+      explicitImageRequest: body.explicitImageRequest,
       traceId: randomUUID(),
       userId,
       conversationId: body.conversationId ?? null,

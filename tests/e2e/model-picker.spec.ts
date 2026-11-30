@@ -64,6 +64,22 @@ test("All models reveals the full catalogue and its filters", { tag: "@ui-risk" 
   await expectNoHorizontalOverflow(page);
 });
 
+test("the desktop catalogue keeps at least eight full model rows in view", { tag: "@ui-risk" }, async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop-chromium", "Uses the desktop layout.");
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const dialog = await openModelCatalogue(page);
+  const list = dialog.getByTestId("model-picker-scroll-region");
+  await expect.poll(() => list.evaluate((el) => {
+    const viewport = el.getBoundingClientRect();
+    return [...el.querySelectorAll('[data-testid="model-option"]')].filter((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+    }).length;
+  })).toBeGreaterThanOrEqual(8);
+  await expect(dialog.getByTestId("model-picker-done")).toBeInViewport({ ratio: 1 });
+  await dialog.screenshot({ path: info.outputPath("dense-model-picker.png") });
+});
+
 test("new models are listed and historical retirements stay hidden on desktop and mobile", { tag: "@ui-risk" }, async ({
   page,
 }) => {

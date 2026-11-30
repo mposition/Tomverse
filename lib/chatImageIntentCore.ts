@@ -207,6 +207,7 @@ export const CHAT_IMAGE_ROUTING_CRITERIA = [
 
 export const buildChatImageIntentSystem = (options: {
     combined?: boolean;
+    explicitImageRequest?: boolean;
     followUp?: boolean;
     attachedPhoto?: boolean;
     /**
@@ -219,6 +220,9 @@ export const buildChatImageIntentSystem = (options: {
     "A separate image generator exists. Decide whether this message asks for a new image to be created and, if it does, which image model and preset should make it.",
     "",
     (options.criteria ?? CHAT_IMAGE_ROUTING_CRITERIA).trim(),
+    ...(options.explicitImageRequest ? [
+        "The user explicitly selected image generation. Treat an image description on its own as an image request, and apply the existing model, preset and follow-up rules.",
+    ] : []),
     "",
     options.followUp === false ? "No previous image is available. Set prompt to an empty string." :
         "A \"Previous image\" section, when present, is the prompt that made the last image in this conversation. A message that asks to change, redo or vary that image -- its colour, style, subject, details, composition or quality, e.g. \"make it bluer\", \"now as a watercolour\", \"add a hat\", \"regenerate this image in high quality\" -- is image=true: a new image is made from a new prompt. Then write prompt: the complete prompt for the new image, the previous prompt with the change applied, in the previous prompt's language, at most 1500 characters -- shorten the unchanged parts if needed, never the change. In every other case prompt is an empty string.",

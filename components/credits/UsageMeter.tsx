@@ -27,6 +27,8 @@ type UsageMeterProps = {
   kind: "chat" | "image";
   testId?: string;
   className?: string;
+  inline?: boolean;
+  basisLabel?: string;
 };
 
 /**
@@ -35,7 +37,7 @@ type UsageMeterProps = {
  * they have left cover. The exact cost stays where it is spent -- the image
  * generate button and the chat's estimated-usage summary.
  */
-export function UsageMeter({ credits, kind, testId = "usage-meter", className = "" }: UsageMeterProps) {
+export function UsageMeter({ credits, kind, testId = "usage-meter", className = "", inline = false, basisLabel }: UsageMeterProps) {
   const { t, lang } = useLanguage();
   const available = useAvailableCredits();
   const level = usageMeterLevel(credits);
@@ -52,16 +54,17 @@ export function UsageMeter({ credits, kind, testId = "usage-meter", className = 
   const remainingLabel =
     usesLabel === null ? null : uses === 0 ? usesLabel : fill(t("chat.usageMeterRemaining"), { uses: usesLabel });
   const label = [levelLabel, remainingLabel].filter(Boolean).join(" · ");
+  const title = [label, basisLabel ?? (usesLabel && kind === "chat" ? t("chat.usageMeterShortRequests") : null)].filter(Boolean).join(" · ");
 
   return (
     <span
       role="img"
       aria-label={label}
-      title={usesLabel && kind === "chat" ? `${label} · ${t("chat.usageMeterShortRequests")}` : label}
+      title={title}
       data-testid={testId}
       data-usage-level={level}
       data-usage-count={uses ?? undefined}
-      className={`inline-flex flex-col items-end gap-0.5 ${className}`}
+      className={`${inline ? "inline-grid grid-cols-[2.75rem_minmax(0,1fr)] items-center gap-2" : "inline-flex flex-col items-end gap-0.5"} ${className}`}
     >
       <span className="flex items-end gap-0.5" aria-hidden="true">
         {Array.from({ length: USAGE_METER_LEVELS }, (_, index) => (

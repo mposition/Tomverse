@@ -686,6 +686,10 @@ function Desktop() {
     setImagesOpen(true);
     images.offerImages({ prompt, models: [modelId], quality: "medium", unavailable: [] });
   }
+  function openAutoImage(prompt: string) {
+    setImagesOpen(true);
+    images.offerImages({ prompt, models: [], quality: "medium", unavailable: [], auto: true });
+  }
   const handoff = snapshot?.handoff;
   const codeHandoff = handoff?.target === "code" ? handoff : undefined;
   const nativeTask = task?.nativeSession;
@@ -1414,7 +1418,7 @@ ${text}` : text;
         </div>}<ChatWorkspace chat={chat} chatWrite={snapshot?.capabilities?.chatWrite === true}
         autoOffered={snapshot?.capabilities?.autoSelection === true} preferredModelId={accountModels?.[0]}
         plan={(usage?.account === accountDraft ? usage?.plan : undefined) ?? snapshot?.capabilities?.review?.plan ?? "Free"}
-        imageCapability={imageCapability} onModelImage={openImageModel}
+        imageCapability={imageCapability} onModelImage={openImageModel} onAutoImage={openAutoImage}
         deepResearch={snapshot?.capabilities?.deepResearch} composerTools={snapshot?.capabilities?.composerTools} searchReadiness={snapshot?.capabilities?.searchReadiness}
         connectors={snapshot?.capabilities?.chatPlugin === true} onManageConnectors={() => select("plugins")}
         onImport={openImportedConversations}
@@ -1425,7 +1429,7 @@ ${text}` : text;
         handoff={handoff?.target === "chat" ? handoff : undefined} /></> : nativeReview ? <ReviewWorkspace history={review}
           capability={snapshot?.capabilities?.review ?? null} run={reviewRun} preferredModelIds={accountModels}
           analysisEnabled={snapshot?.capabilities?.reviewAnalysis} searchReadiness={snapshot?.capabilities?.searchReadiness}
-          imageCapability={imageCapability} onModelImage={openImageModel}
+          imageCapability={imageCapability} onModelImage={openImageModel} onAutoImage={openAutoImage}
           onFollowUp={snapshot?.capabilities?.chatWrite ? openReviewReference : undefined}
           attachments={reviewAttachments} online={online} dictation={snapshot?.dictationAvailable === true}
           composerTools={snapshot?.capabilities?.reviewTools} deviceLocation={snapshot?.chatLocationAvailable === true}
