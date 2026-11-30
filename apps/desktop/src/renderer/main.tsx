@@ -1309,9 +1309,9 @@ ${text}` : text;
                 {account?.stage === "connected" ? copy.connectCodeKey : controls.account}
               </button>}
           </div>
-          {surface === "code" && !codeHandoff && task && snapshot && isApiRecovery(task) &&
+          {surface === "code" && task && snapshot && isApiRecovery(task) &&
             <CodeRecoveryCard key={`${snapshot.draftNamespace}:${task.id}:${task.status}:${task.transmission.at(-1)?.seq}`}
-              task={task} state={snapshot} language={language} disabled={!online || requesting || Boolean(busy)} />}
+              task={task} state={snapshot} language={language} disabled={!online || requesting || Boolean(busy) || Boolean(codeHandoff && task.status !== "unknown")} />}
           <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
             <SlashMenu menu={slashMenu} language={language} />
             <div className="code-composer-body">

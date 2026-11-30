@@ -69,6 +69,7 @@ export function CodeRecoveryCard({ task, state, language, disabled }: {
             <option value="">{copy.differentModel}</option>
             {alternatives.map((m) => <option key={m.id} value={m.id}>{label(m)}{m.id === suggestion && ` · ${copy.suggestion}`}</option>)}
           </select>
+          {choice?.via && <small>{copy.cliContinuation}</small>}
           {choice && <button className="soft" type="button" disabled={!allowed} onClick={() => void run(choice.id)}>{copy.continueWith.replace("{model}", () => choice.name)}</button>}
         </>}
       </div>

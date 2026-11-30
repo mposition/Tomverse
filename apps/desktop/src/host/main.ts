@@ -630,7 +630,7 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
       const cli = DESKTOP_FIXTURE_ALLOWED && readable && status === "error" && storage === scope.home && codexRunFixture?.allowSavedHistory
         ? readNativeCheckpoint(apiCliDirectory(storage, id), id, scope.root, "openai") : null;
       const linked = readable && storage === scope.home && existsSync(recoveryCliHome(storage, id))
-        ? readNativeHistory(recoveryCliHome(storage, id), id, root, { liveHome: "openai" }) : null;
+        ? readNativeHistory(recoveryCliHome(storage, id), id, root, { liveHome: null }) : null;
       rows.push(readable ? { id, title: cleanText(firstTask, key),
         status: linked?.status ?? (cli?.apiSource && (cli.nativeSession || cli.status === "unknown") ? cli.status : status) }
         : { id, title: desktopNativeCopy.en.unreadableTask, status, unreadable: true });
@@ -917,7 +917,7 @@ function refreshParallel() {
     const task = parallel.lanes.task(openCodeRunKey);
     if (task && codeRunInProject(openCodeRunKey)) {
       const evidence = interactiveCodeRuns.get(openCodeRunKey)?.apiEvidence;
-      state.task = evidence ? Object.assign(task, evidence) : task;
+      state.task = evidence ? { ...task, ...evidence } : task;
       state.busy = true;
     } else leaveOpenCodeRun();
   }
@@ -2907,7 +2907,7 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
     ...journalEngine(saved, key), context: journalContext(saved),
   };
   if (existsSync(recoveryCliHome(record.storage, id))) {
-    const savedCli = readNativeHistory(recoveryCliHome(record.storage, id), id, record.project.path, { liveHome: "openai" });
+    const savedCli = readNativeHistory(recoveryCliHome(record.storage, id), id, record.project.path, { liveHome: null });
     const provider = savedCli?.liveCliSelection && liveCliProviderForModel(savedCli.liveCliSelection);
     if (apiOnly || !savedCli || !provider) return { ...task, status: "unknown", canCheckRecovery: false, canResume: false,
       canContinueConversation: false, canRewind: undefined };

@@ -15,6 +15,7 @@ import { tomverseHome } from "../../../tomverse-cli/src/config.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { TerminalReadReply, TerminalReadRequest } from "../../../tomverse-cli/src/terminal-read.js";
 import { recoveryCliHome } from "./native-history";
+import { SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
 import { carryAttachmentCopies } from "./code-attachments";
 import { discoverForRuntime, slashPromptFor } from "./code-extensions";
 import { asProposedCodePlan, MAX_CODE_REFERENCES, sessionId as taskIdSchema, type QueueOperation, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary,
@@ -1199,7 +1200,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         if (!recorded.persisted || !canContinueConversation(recorded.state) || existsSync(recoveryCliHome(command.scope.home, command.sessionId)) ||
             hasCredential(nextTurn.text, command.connection.key) ||
             (nextTurn.recovery && (journalStatus(recorded.state) !== "failed" || nextTurn.recovery.seq !== recorded.state.generations.at(-1)?.seq ||
-              nextTurn.recovery.model === "smart-adaptive"))) {
+              nextTurn.recovery.model === SMART_ADAPTIVE_MODEL_ID))) {
           throw new Error("The saved conversation cannot be continued.");
         }
       } else if (afterClarification) {
@@ -1796,7 +1797,7 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
     const status = journalStatus(journal.state);
     return { ...reply, recovery: { status: "checked", notes }, evidence: {
       ...(status === "failed" && transmission.at(-1)?.receipt.status === "refunded" && {
-        status, canCheckRecovery: false, canContinueConversation: journal.persisted && canContinueConversation(journal.state),
+        status, canCheckRecovery: false, canContinueConversation: command.storage === command.scope.home && journal.persisted && canContinueConversation(journal.state),
       }),
       changes: journalChanges(journal.state), checks: journalChecks(journal.state), transmission, apiUsage,
       actual: transmission.findLast((record) => record.purpose === "agent")?.appliedEffort,

@@ -151,7 +151,7 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
 }
 
 // A live task stays in its original directory when its executor changes. Fixture and native session readers still require their exact provider.
-type HistoryProvider = Provider | { liveHome: LiveCliProvider };
+type HistoryProvider = Provider | { liveHome: LiveCliProvider | null };
 
 export function readNativeHistory(home: string, id: string, root: string | ((path: string) => boolean), provider: HistoryProvider) {
   return sessionId.safeParse(id).success ? readNativeCheckpoint(nativeSessionDirectory(home, id), id, root, provider) : null;
@@ -165,7 +165,8 @@ export function readNativeCheckpoint(directory: string, id: string, root: string
     if (!stat.isFile() || stat.size > limit || !same(realpathSync(path), path)) return null;
     const result = checkpoint.parse(JSON.parse(readFileSync(path, "utf8")));
     const executor = result.liveCliSelection && liveCliProviderForModel(result.liveCliSelection);
-    const expected = typeof provider === "string" ? provider : liveCliFile[executor || provider.liveHome];
+    const live = executor || (typeof provider === "object" && provider.liveHome);
+    const expected = typeof provider === "string" ? provider : live && liveCliFile[live];
     return result.id === id && result.provider === expected && (typeof root === "string" ? result.root === root : root(result.root)) ? result : null;
   } catch { return null; }
 }
