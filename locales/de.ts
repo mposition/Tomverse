@@ -671,7 +671,7 @@ export const de = {
         // Generated files (docs/policy/generated-artifacts.md section 9).
         artifactRevise: "Überarbeitete Datei erstellen",
         artifactRevisionPreparing: "Datei wird vorbereitet…",
-        artifactRevisionOfficeNotice: "Erstellt eine neue Datei aus extrahiertem Text. Formatierung, Bilder und Folienlayout können sich ändern.",
+        artifactRevisionOfficeNotice: "Formatierung, Bilder und Layout können in der überarbeiteten Fassung anders aussehen als in dieser Datei.",
         artifactRevisionPrompt: "Erstelle eine neue Datei aus der angehängten Datei {filename} mit den folgenden Änderungen. Behalte das Original.",
         artifactRevisionOfficePrompt: "Erstelle eine neue Datei aus dem extrahierten Text von {filename} mit den folgenden Änderungen. Formatierung, Bilder und Folienlayout können sich ändern. Behalte das Original.",
         artifactRevisionNameConflict: "Eine Datei mit diesem Namen ist bereits angehängt. Entferne sie oder benenne die andere Eingabedatei um.",

@@ -682,7 +682,7 @@ export const pt = {
         // Generated files (docs/policy/generated-artifacts.md section 9).
         artifactRevise: "Criar uma revisão",
         artifactRevisionPreparing: "Preparando arquivo…",
-        artifactRevisionOfficeNotice: "Cria um novo arquivo a partir do texto extraído. A formatação, as imagens e os slides podem mudar.",
+        artifactRevisionOfficeNotice: "A formatação, as imagens e o layout da versão revisada podem ser diferentes dos deste arquivo.",
         artifactRevisionPrompt: "Crie um novo arquivo a partir do anexo {filename} com as alterações abaixo. Mantenha o original.",
         artifactRevisionOfficePrompt: "Crie um novo arquivo a partir do texto extraído de {filename} com as alterações abaixo. A formatação, as imagens e os slides podem mudar. Mantenha o original.",
         artifactRevisionNameConflict: "Já existe um anexo com este nome. Remova-o ou renomeie o outro arquivo antes de selecionar este.",
