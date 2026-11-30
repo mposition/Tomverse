@@ -393,8 +393,8 @@ const GENERATE_PROMPT_LINES = [
   "  heading count. Put a table caption in a paragraph block inside an existing",
   "  section, not an extra heading. Before calling create_document, check the",
   "  heading blocks against that outline; describe only the structure actually created.",
-  "- Spreadsheets hold plain values only. There is no formula field, and a",
-  "  string that looks like a formula is stored as text.",
+  "- Use the spreadsheet tool's column totals for sums. Formula-like strings",
+  "  are stored as text.",
   `- Limits: ${ARTIFACT_LIMITS.maxWorksheets} worksheets, ` +
     `${ARTIFACT_LIMITS.maxRowsPerSheet} rows and ${ARTIFACT_LIMITS.maxColumnsPerSheet} ` +
     `columns per worksheet, ${ARTIFACT_LIMITS.maxCells} cells in total; ` +

@@ -270,8 +270,8 @@ const FORMULA_LEAD = /^[\t\r=+\-@]/;
  *
  * Worth being exact about what this defends against, because the two formats
  * are not equally exposed. In OOXML a formula is an `<f>` element and nothing
- * else is: an inline string beginning with `=` is already inert, and this
- * repository's writer never emits `<f>` at all. What the flag buys there is
+ * else is: an inline string beginning with `=` is already inert. Only the
+ * writer's fixed SUM can enter an `<f>` element. What the flag buys here is
  * the `quotePrefix` cell style -- Excel's own "this is text, do not
  * reinterpret" marker -- so the value stays text if the user later edits the
  * cell, and stays *exactly* the value the model asked for.
@@ -305,10 +305,8 @@ const filenameField = z.string().min(1).max(ARTIFACT_LIMITS.maxFilenameLength);
 /**
  * The cell value shapes a model may send.
  *
- * There is no `formula` member and there will not be one until formulas have
- * a validation contract of their own: an expression is code, and accepting one
- * from a model would make every downstream reader of the file an execution
- * surface (policy section 6).
+ * Cells carry values only. Worksheet column totals use separate metadata
+ * and the writer constructs their fixed SUM expressions (policy section 6).
  */
 const cellValueSchema = z.union([
   z.string().max(ARTIFACT_LIMITS.maxTextLength),
@@ -363,6 +361,7 @@ const columnSchema = z
       .optional(),
     /** Character width, as Excel measures it. Clamped, never trusted. */
     width: z.number().int().min(4).max(120).optional(),
+    total: z.literal("sum").optional(),
   })
   .strict();
 
@@ -379,6 +378,7 @@ const worksheetSchema = z
     rows: z
       .array(z.array(cellValueSchema).max(ARTIFACT_LIMITS.maxColumnsPerSheet))
       .max(ARTIFACT_LIMITS.maxRowsPerSheet),
+    totalRow: z.array(cellValueSchema).max(ARTIFACT_LIMITS.maxColumnsPerSheet).optional(),
     freezeHeader: z.boolean().optional().default(true),
   })
   .strict();
@@ -413,7 +413,7 @@ export const workbookRevisionToolSchema = workbookSpecSchema.partial({ worksheet
     column: z.number().int().min(1).max(ARTIFACT_LIMITS.maxColumnsPerSheet),
     value: cellValueSchema,
   }).strict()).min(1).max(ARTIFACT_LIMITS.maxCells).optional()
-    .describe("For an attached XLSX revision, supply revisionOf and changed data cells only; omit worksheets. Exact sheet name; row and column are 1-based DATA row/column indices (exclude title/header). All other cells and structure are retained."),
+    .describe("For an attached XLSX revision, use revisionOf and changed data cells only. Use the exact sheet name and 1-based detail row/column indices. The total row updates automatically."),
 }).strict();
 
 /* ------------------------------------------------------------------------ */
@@ -851,29 +851,64 @@ export const admitWorkbookSpec = (input: unknown): WorkbookAdmission => {
     seenNames.add(name.toLowerCase());
 
     const columnCount = sheet.columns.length;
-    for (const row of sheet.rows) {
+    const padRow = (row: ArtifactCellValue[]) => {
       if (row.length > columnCount) {
         throw new WorkbookAdmissionError(
           "ROW_WIDER_THAN_COLUMNS",
           `Worksheet "${sheet.name}" has a row with ${row.length} values for ${columnCount} columns.`
         );
       }
-    }
+      return row.length === columnCount
+        ? row
+        : [...row, ...Array<null>(columnCount - row.length).fill(null)];
+    };
+    const rows = sheet.rows.map(padRow);
+    const totalRow = sheet.totalRow && padRow([...sheet.totalRow]);
 
-    // Header row plus data rows, at full column width -- the cost of the file
-    // is the rectangle, not the values that happen to be present.
-    cellCount += columnCount * (sheet.rows.length + 1);
+    // The full width of the header, detail rows and optional total row counts.
+    cellCount += columnCount * (rows.length + 1 + (totalRow ? 1 : 0));
     if (sheet.title) cellCount += 1;
 
-    return {
-      ...sheet,
-      name,
-      rows: sheet.rows.map((row) =>
-        row.length === columnCount
-          ? row
-          : [...row, ...Array<null>(columnCount - row.length).fill(null)]
-      ),
-    };
+    const hasSum = sheet.columns.some((column) => column.total === "sum");
+    if (
+      hasSum !== Boolean(totalRow) ||
+      (totalRow && (rows.length === 0 || rows.length >= ARTIFACT_LIMITS.maxRowsPerSheet))
+    ) {
+      throw new WorkbookAdmissionError(
+        "SCHEMA_INVALID",
+        `Worksheet "${name}": provide a sum column, a separate totalRow and 1–${ARTIFACT_LIMITS.maxRowsPerSheet - 1} detail rows together.`
+      );
+    }
+    if (!totalRow) return { ...sheet, name, rows };
+
+    for (const [columnIndex, column] of sheet.columns.entries()) {
+      if (column.total !== "sum") continue;
+      if (column.type !== "number") {
+        throw new WorkbookAdmissionError(
+          "SCHEMA_INVALID",
+          `Worksheet "${name}": sum totals require a number column.`
+        );
+      }
+
+      let sum = 0;
+      for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+        const value = rows[rowIndex][columnIndex];
+        if (value === null) continue;
+        if (typeof value !== "number") {
+          throw new WorkbookAdmissionError(
+            "SCHEMA_INVALID",
+            `Worksheet "${name}": column ${columnIndex + 1} requires a number or null in data row ${rowIndex + 1}.`
+          );
+        }
+        sum += value;
+      }
+      if (!Number.isFinite(sum)) {
+        throw new WorkbookAdmissionError("SCHEMA_INVALID", `Worksheet "${name}": column ${columnIndex + 1} has a non-finite sum.`);
+      }
+      totalRow[columnIndex] = sum;
+    }
+
+    return { ...sheet, name, rows, totalRow };
   });
 
   if (cellCount === 0) {

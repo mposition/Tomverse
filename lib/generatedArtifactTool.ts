@@ -287,20 +287,15 @@ const HANDLERS: Record<AuthoredArtifactKind, KindHandler> = {
     describe: (spec: WorkbookSpec) =>
       `${plural(spec.worksheets.length, "worksheet")}, ` +
       plural(
-        spec.worksheets.reduce((total, sheet) => total + sheet.rows.length, 0),
+        spec.worksheets.reduce((total, sheet) => total + sheet.rows.length + (sheet.totalRow ? 1 : 0), 0),
         "row"
       ),
     description:
-      "Create a real, downloadable spreadsheet file (.xlsx or .csv) from " +
-      "structured data and attach it to your reply. Use this whenever the " +
-      "user asks for a spreadsheet, an Excel file, a .xlsx or a CSV. You " +
-      "supply the data; the application writes the file. The file holds " +
-      "values only, never formulas, so compute every total, subtotal and " +
-      "derived column yourself from the rows you supply: a total row must " +
-      "equal the sum of the rows above it, and a derived figure such as " +
-      "profit must equal its inputs (revenue minus cost) on every row and in " +
-      "the total. Re-add each column before calling. Never write file " +
-      "bytes, base64 or a download link yourself.",
+      "Attach an .xlsx or .csv spreadsheet from structured data. Put detail rows in rows. " +
+      "For totals, supply totalRow and set total:'sum' on additive number columns " +
+      "with numeric or blank inputs. The app writes SUM in XLSX. Check derived " +
+      "values (e.g. revenue minus cost gives profit) in every row and the total. " +
+      "Never write file bytes, base64 or a download link.",
   },
   document: {
     admit: admitDocumentSpec,
@@ -905,7 +900,7 @@ export class GeneratedArtifactCollector {
                 revisionRejection = "For an XLSX revision, omit worksheets and provide revisionOf plus only the changed data cells in cellUpdates.";
               } else {
                 try { admittedInput = reviseCanonicalWorkbook(workbook, parsed.data.filename, parsed.data.cellUpdates); }
-                catch { revisionRejection = "Cell updates must name distinct existing data cells in the attached workbook; the source was not changed."; }
+                catch { revisionRejection = "Cell updates must name distinct editable cells and preserve numeric inputs to SUM totals; the source was not changed."; }
               }
             } else if (raw.cellUpdates !== undefined) {
               revisionRejection = "Cell updates require an attached XLSX source with a supported workbook specification.";
