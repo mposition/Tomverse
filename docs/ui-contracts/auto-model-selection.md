@@ -246,6 +246,13 @@ A refused, failed or identity-stale write leaves the confirmed Auto UI intact.
   readiness gate.
 - A change that violates this contract is a release blocker.
 
+### Picker presentation
+
+The selector shows the automated mode description while Smart Adaptive is
+on and the selected model in manual mode. The stored manual choice stays
+available to restore on switch-off. The effort control opens from the same
+settings row, and the model list uses the remaining height.
+
 ## 8. Code in the desktop app uses the same picker
 
 The Code composer's model control is the Chat picker, not a second design

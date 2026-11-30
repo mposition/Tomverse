@@ -9,10 +9,15 @@ import { Check, LockKeyhole, Plus } from "lucide-react";
 export function ModelSelectionBadge({
   isSelected,
   isLocked,
+  single = false,
 }: {
   isSelected: boolean;
   isLocked: boolean;
+  single?: boolean;
 }) {
+  if (single && !isSelected && !isLocked) {
+    return <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center"><span className="size-3.5 rounded-full border border-zinc-400 dark:border-zinc-500" /></span>;
+  }
   const Icon = isSelected ? Check : isLocked ? LockKeyhole : Plus;
   return (
     <span

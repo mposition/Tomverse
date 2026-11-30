@@ -305,6 +305,13 @@ export const DESKTOP_REVIEW_CREATE = "/api/products/review/conversations";
 export const DESKTOP_REVIEW_ROUTING = "/api/review/route";
 export const DESKTOP_REVIEW_PREFLIGHT = "/api/chat/preflight";
 export const DESKTOP_IMAGE_GENERATIONS = "/api/images/generations";
+export const DESKTOP_IMAGE_INTENT = "/api/chat/image-intent";
+
+// A Desktop image suggestion reuses the web router and its budget. Its
+// enrollment is separate from generation and stays off until enabled.
+export function desktopImageAutoSelectionEnabled() {
+  return desktopReviewWriteEnabled() && process.env.TOMVERSE_DESKTOP_IMAGE_AUTO_SELECTION_ENABLED === "true";
+}
 /**
  * Remote control (docs/ops/desktop-remote-control.md): the PC reports its running tasks and picks up remote answers.
  * Enrolled whenever Desktop authentication is on, so the bearer is verified and the route itself answers "not
@@ -521,6 +528,7 @@ export function desktopWriteApiRoute(path: string, method: string): boolean {
   if (path === DESKTOP_CHAT_TURN && ["PUT", "PATCH", "DELETE"].includes(method) && desktopAttachmentEnabled()) return true;
   if (desktopChatWriteEnabled() && desktopChatWriteRoute(path, method)) return true;
   if (!desktopReviewWriteEnabled()) return false;
+  if (path === DESKTOP_IMAGE_INTENT) return method === "POST" && desktopImageAutoSelectionEnabled();
   if (desktopReviewAnalysisEnabled() && /^\/api\/conversations\/[A-Za-z0-9_-]{1,100}\/comparison-reviews$/.test(path)) {
     return method === "GET" || method === "POST";
   }

@@ -174,7 +174,7 @@ export async function launchReviewColumns(options: { width?: number; height?: nu
     await desktop.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
     await expect.poll(() => desktop.evaluate(async () => (await window.desktop.state()).account)).toMatchObject({ stage: "connected" });
     await desktop.getByRole("button", { name: "Review", exact: true }).click();
-    await desktop.getByRole("button", { name: columnsReview.title }).click();
+    await desktop.locator("button.chat-history-title").filter({ hasText: columnsReview.title }).click();
     await expect(desktop.getByTestId("review-column")).toHaveCount(3);
     return { app, desktop, profile };
   } catch (error) {

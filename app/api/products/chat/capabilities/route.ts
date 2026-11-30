@@ -29,6 +29,8 @@ import { reviewEasyEnabled } from "@/lib/reviewRouting";
 import { refreshImageModelCatalog } from "@/lib/modelCatalog";
 import { imageModelOwner } from "@/lib/imageModelRegistry";
 import { imageGroupMaxModels } from "@/lib/imageGroupLimits";
+import { chatImageTriageModelId } from "@/lib/chatImageIntent";
+import { desktopImageAutoSelectionEnabled } from "@/lib/nativeBearerGate";
 
 import { autoAvailabilityFor } from "@/lib/autoAvailability";
 import { autoSelectionCapability } from "@/lib/autoRoutingUi";
@@ -63,7 +65,10 @@ async function desktopChatCapabilities(userId: string, orderSeed: number | null,
   const desktopAttachments = attachments && plan?.allowAttachments === true;
   const imageEnabled = reviewPlan && planAllowsFeature(reviewPlan, "imageGeneration") &&
     await isImageGenerationEnabledCached().catch(() => false);
-  const catalog = imageEnabled ? await refreshImageModelCatalog().catch(() => []) : [];
+  const [catalog, imageRouter] = await Promise.all([
+    imageEnabled ? refreshImageModelCatalog().catch(() => []) : [],
+    imageEnabled && desktopImageAutoSelectionEnabled() ? chatImageTriageModelId() : null,
+  ]);
   const images = catalog.filter((model) => !model.disabledReason).map((model) => ({
     id: model.id, name: model.name, provider: imageModelOwner(model), pricingVersion: model.pricingVersion,
     prices: model.prices.map(({ quality, size, credits }) => ({ quality, size, credits })),
@@ -130,7 +135,7 @@ async function desktopChatCapabilities(userId: string, orderSeed: number | null,
     desktopCodeRouteOnly: desktopProviderCliExecEnabled() && routeOnlySwitchOn(process.env) &&
       externalApiEnabled(process.env) && externalApiUserAllowed(process.env, userId),
     ...(reviewPlan ? { desktopReview: { easy: reviewEasyEnabled(), modelLimit: effectivePlanModelLimit(reviewPlan), plan: reviewPlan.tier } } : {}),
-    ...(images.length ? { desktopImages: { maxModels: imageGroupMaxModels(), models: images } } : {}),
+    ...(images.length ? { desktopImages: { maxModels: imageGroupMaxModels(), models: images, ...(imageRouter ? { autoSelection: true } : {}) } } : {}),
   };
 }
 

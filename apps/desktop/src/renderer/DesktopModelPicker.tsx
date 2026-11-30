@@ -25,13 +25,13 @@ function readIds(key: string): string[] {
 }
 
 export function DesktopModelPicker({ account, language, label, children, models, choices, limit, plan, disabled,
-  mode, autoOffered, onModeChange, onChoose, effort, hasImageAttachments, imageCapability, onImage, searchReadiness, singleModel = false,
+  mode, autoOffered, onModeChange, onChoose, effort, hasImageAttachments, imageCapability, onImage, onImageAuto, searchReadiness, singleModel = false,
   catalogueOnly = false, scope = "", creditFreeModelIds }: {
   account?: string; language: Language; label: string; children: ReactNode;
   models: AiModel[]; choices: string[]; limit: number; plan: ModelTier; disabled: boolean;
   mode?: Mode; autoOffered?: boolean; onModeChange?(mode: Mode): void; onChoose(ids: string[]): void;
   effort?: ReactNode; hasImageAttachments?: boolean;
-  imageCapability?: ImageCapability | null; onImage?(id: string): void;
+  imageCapability?: ImageCapability | null; onImage?(id: string): void; onImageAuto?(): void;
   searchReadiness?: { brave: boolean }; singleModel?: boolean;
   /** The models are a catalogue of their own (Code): no Chat recommendations, and its own favourites. */
   catalogueOnly?: boolean; scope?: string;
@@ -44,6 +44,7 @@ export function DesktopModelPicker({ account, language, label, children, models,
   const escape = useRef<(() => boolean) | null>(null);
   const outsideDown = useRef(false);
   const [open, setOpen] = useState(false);
+  const [imageAuto, setImageAuto] = useState(false);
   const [credits, setCredits] = useState<number | null>(null);
   const [swap, setSwap] = useState<AiModel>();
   const [favorites, setFavorites] = useState<string[]>([]);
@@ -89,7 +90,7 @@ export function DesktopModelPicker({ account, language, label, children, models,
   return <>
     <button className="desktop-model-trigger" type="button" ref={trigger} aria-label={label} aria-haspopup="dialog" aria-expanded={open}
       disabled={disabled || !models.length} onClick={() => {
-        setFavorites(readIds(`${key}.favorites`)); setRecent(readIds(`${key}.recent`)); setCredits(null); setOpen(true);
+        setFavorites(readIds(`${key}.favorites`)); setRecent(readIds(`${key}.recent`)); setCredits(null); setImageAuto(false); setOpen(true);
       }}>{children}<ChevronDown size={15} /></button>
     <dialog ref={dialog} className="desktop-model-dialog" aria-label={label}
       onPointerDown={(event) => { outsideDown.current = event.target === event.currentTarget; }}
@@ -124,6 +125,9 @@ export function DesktopModelPicker({ account, language, label, children, models,
                   onTrackEvent={() => {}} autoSelectionOffered={autoOffered} selectionMode={mode} selectionModePending={disabled}
                   onSelectionModeChange={onModeChange && (async (next) => { onModeChange(next ? "auto" : "manual"); return true; })}
                   reasoningEffortSlot={effort && <div className="desktop-model-effort">{effort}</div>}
+                  imageAutoEnabled={imageAuto && imageCapability?.autoSelection === true}
+                  onImageAutoChange={imageModels.length && imageCapability?.autoSelection && onImageAuto ? setImageAuto : undefined}
+                  onConfirmImageAuto={imageCapability?.autoSelection && onImageAuto ? () => { close(); onImageAuto(); } : undefined}
                   onSelectImageModel={imageModels.length && onImage ? (id) => { close(); onImage(id); } : undefined} />
                 </WebSearchBackendReadinessProvider>
               </ImageModelCatalogProvider>

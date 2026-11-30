@@ -14,7 +14,7 @@ import type { ChatImageTurnRequest } from "@/lib/chatImageTurnCore";
 export async function askChatImageIntent(
     text: string,
     /** `attachedPhoto`: the message carries a photo the user may want edited. */
-    options: { conversationId?: string | null; attachedPhoto?: boolean } = {},
+    options: { conversationId?: string | null; attachedPhoto?: boolean; explicit?: boolean } = {},
     fetchImpl: typeof fetch = fetch
 ): Promise<ChatImageDecision> {
     try {
@@ -22,7 +22,7 @@ export async function askChatImageIntent(
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                text,
+                text: options.explicit ? ("Image request:\n\n" + text).slice(0, 8_000) : text,
                 ...(options.conversationId ? { conversationId: options.conversationId } : {}),
                 ...(options.attachedPhoto ? { attachedPhoto: true } : {}),
             }),

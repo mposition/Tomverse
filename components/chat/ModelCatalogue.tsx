@@ -1,5 +1,6 @@
 "use client";
 
+import { createPortal } from "react-dom";
 import { useEffect, useMemo, useRef } from "react";
 import {
   Brain,
@@ -18,6 +19,7 @@ import { useHasCoarsePointer } from "@/components/chat/useHasCoarsePointer";
 import { useWebSearchBackendReadiness } from "@/components/chat/WebSearchBackendReadinessProvider";
 import { getModelUsageProfile } from "@/components/chat/types";
 import { getModelExperienceStatus } from "@/lib/modelExperience";
+import { reviewProviderName } from "@/lib/reviewProviderName";
 import {
   canUseModelWithPlan,
   modelSupportsImageInput,
@@ -78,6 +80,7 @@ type ModelCatalogueProps = {
   isFilterSheetOpen: boolean;
   onFilterSheetOpenChange: (open: boolean) => void;
   selectedModelIds: string[];
+  singleModelSelection?: boolean;
   currentPlan: ModelTier | "Guest";
   isGuestMode: boolean;
   isMobileShell: boolean;
@@ -85,6 +88,7 @@ type ModelCatalogueProps = {
   isKeyboardCompact?: boolean;
   /** The list has no Chat use cases to filter by (the coding catalogue). */
   hideTaskFilter?: boolean;
+  toolbarTarget?: HTMLDivElement | null;
   /** Models that do not spend the viewer's credits (a provider CLI on their own subscription): no usage meter on their rows. */
   creditFreeModelIds?: readonly string[];
   modelStatuses: Record<string, ModelCatalogueStatusRecord>;
@@ -116,11 +120,13 @@ export function ModelCatalogue({
   isFilterSheetOpen,
   onFilterSheetOpenChange,
   selectedModelIds,
+  singleModelSelection = false,
   currentPlan,
   isGuestMode,
   isMobileShell,
   isKeyboardCompact = false,
   hideTaskFilter = false,
+  toolbarTarget,
   creditFreeModelIds = [],
   modelStatuses,
   hasImageAttachments,
@@ -307,10 +313,8 @@ export function ModelCatalogue({
 
   const taskFilterOptions = ["all", ...MODEL_RECOMMENDATION_USE_CASES] as const;
 
-  return (
-    <div className={`flex min-h-0 flex-col ${isKeyboardCompact ? "" : "flex-1"}`}>
-      <div className="shrink-0 space-y-2 px-1 pb-2">
-        <div className="flex items-center gap-2">
+  const controls = (
+        <div className="flex min-w-0 items-center gap-2">
           {!hideTaskFilter && <><label className="sr-only" htmlFor="model-catalogue-task-filter">
             {stepCopy.taskAll}
           </label>
@@ -329,6 +333,11 @@ export function ModelCatalogue({
               </option>
             ))}
           </select></>}
+          <button type="button" aria-pressed={filters.favoritesOnly} aria-label={t("chat.favoriteModels")}
+            className={`grid size-9 shrink-0 place-items-center rounded-lg border border-zinc-200 dark:border-zinc-700 ${touchTarget ? "min-h-11 min-w-11" : ""}`}
+            onClick={() => update("favoritesOnly", !filters.favoritesOnly)}>
+            <Star className={`size-4 ${filters.favoritesOnly ? "fill-amber-400 text-amber-400" : "text-zinc-500"}`} aria-hidden="true" />
+          </button>
           <button
             ref={filterTriggerRef}
             type="button"
@@ -336,7 +345,7 @@ export function ModelCatalogue({
             aria-expanded={isFilterSheetOpen}
             aria-haspopup="dialog"
             onClick={() => onFilterSheetOpenChange(!isFilterSheetOpen)}
-            className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg border border-zinc-200 px-3 text-[11px] font-bold text-zinc-600 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800 ${isMobileShell ? "" : "h-9"}`}
+            className={`inline-flex min-w-9 shrink-0 items-center justify-center gap-1 rounded-lg border border-zinc-200 px-3 text-[11px] font-bold text-zinc-600 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800 ${touchTarget ? "min-h-11" : "min-h-9"}`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
             {activeFilterCount > 0
@@ -344,6 +353,12 @@ export function ModelCatalogue({
               : stepCopy.openFilters}
           </button>
         </div>
+  );
+
+  return (
+    <div className={`flex min-h-0 flex-col ${isKeyboardCompact ? "" : "flex-1"}`}>
+      <div className="shrink-0 space-y-2 px-1 pb-2">
+        {toolbarTarget ? createPortal(controls, toolbarTarget) : controls}
         <div className="flex items-center justify-between gap-2 px-1">
           <p
             data-testid="model-catalogue-result-count"
@@ -370,18 +385,26 @@ export function ModelCatalogue({
         data-testid="model-picker-scroll-region"
         className={
           isKeyboardCompact
-            ? "min-h-0 shrink-0 space-y-3 overflow-x-hidden px-1 pb-4 pr-2 @container/list"
-            : "h-0 min-h-0 flex-1 touch-pan-y space-y-3 overflow-x-hidden overflow-y-scroll overscroll-y-contain px-1 pb-4 pr-2 [scrollbar-gutter:stable] [-webkit-overflow-scrolling:touch] @container/list"
+            ? "min-h-0 shrink-0 space-y-1 overflow-x-hidden px-1 pb-4 pr-2 @container/list"
+            : "h-0 min-h-0 flex-1 touch-pan-y space-y-1 overflow-x-hidden overflow-y-scroll overscroll-y-contain px-1 pb-4 pr-2 [scrollbar-gutter:stable] [-webkit-overflow-scrolling:touch] @container/list"
         }
       >
+        <div aria-hidden="true" className="hidden items-center gap-2 rounded-md bg-zinc-100 px-2 py-2 text-[11px] text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400 @[680px]/list:flex">
+          <span className="flex-1 pl-[4.75rem]">{t("chat.modelPickerModelColumn")}</span>
+          <span className="w-[28%] shrink-0">{t("chat.modelPickerFeaturesColumn")}</span>
+          <span className="grid w-40 shrink-0 grid-cols-[2.75rem_1fr] gap-2">
+            <span>{t("chat.modelPickerIntensityColumn")}</span><span>{t("chat.modelPickerRemainingColumn")}</span>
+          </span>
+          <span className="w-7 shrink-0" />
+        </div>
         {groupedModels.map((group) => (
           <div key={group.provider || "all"} className="space-y-1">
             {group.provider && (
-              <div className="px-2 text-[11px] font-bold uppercase tracking-wide text-zinc-400">
+              <div className="px-2 text-[11px] font-bold uppercase tracking-wide text-zinc-400 @[680px]/list:sr-only">
                 {group.provider.toUpperCase()}
               </div>
             )}
-            <div className="grid grid-cols-1 gap-2 @[760px]/list:grid-cols-2">
+            <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
               {group.models.map((model) => {
                 const isSelected = selectedModelIds.includes(model.id);
                 const isFavorite = favoriteModelIds.includes(model.id);
@@ -430,10 +453,10 @@ export function ModelCatalogue({
                 return (
                   <div
                     key={model.id}
-                    className={`flex w-full items-start gap-2 rounded-xl border px-2 py-1.5 transition ${
+                    className={`flex w-full min-h-14 items-center gap-2 rounded-lg px-2 py-1 transition ${
                       isSelected
-                        ? "border-blue-200 bg-blue-50/70 dark:border-blue-900/50 dark:bg-blue-950/20"
-                        : "border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        ? "bg-blue-50 dark:bg-blue-950/60"
+                        : "hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     }`}
                   >
                     <button
@@ -460,10 +483,11 @@ export function ModelCatalogue({
                       aria-describedby={
                         isAtCapacity && !isSelected ? limitDescriptionId : undefined
                       }
-                      className={`flex min-w-0 flex-1 items-start gap-2 rounded-lg py-0.5 text-sm disabled:cursor-not-allowed disabled:opacity-45 ${touchTarget ? "min-h-11" : ""}`}
+                      className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg py-0.5 text-sm disabled:cursor-not-allowed disabled:opacity-45 ${touchTarget ? "min-h-11" : ""}`}
                     >
                       <ModelLogo model={model} size="md" />
-                      <span className="min-w-0 flex-1 text-left">
+                      <span className="grid min-w-0 flex-1 items-center gap-x-2 text-left @[680px]/list:grid-cols-[minmax(0,1fr)_minmax(0,28cqw)]">
+                        <span className="min-w-0">
                         <span className="flex min-w-0 items-start gap-1.5">
                           <span
                             data-testid="model-option-name"
@@ -489,8 +513,11 @@ export function ModelCatalogue({
                               : { "aria-label": statusLabel })}
                           />
                         </span>
-                        <span className="mt-0.5 block text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
+                        <span className="block text-[11px] leading-4 text-zinc-500 dark:text-zinc-400 @[680px]/list:hidden">
                           {modelDescription}
+                        </span>
+                        <span className="hidden text-[11px] leading-4 text-zinc-500 capitalize dark:text-zinc-400 @[680px]/list:block" title={modelDescription}>
+                          {reviewProviderName(model.provider)}
                         </span>
                         {statusReason && (
                           <span
@@ -502,8 +529,25 @@ export function ModelCatalogue({
                             {statusReason}
                           </span>
                         )}
+                        {(modelStatus === "limited" ||
+                          modelStatus === "unavailable") &&
+                          fallbackModels.length > 0 && (
+                            <span className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-zinc-500">
+                              <span>{t("chat.trySimilarModel")}</span>
+                              {fallbackModels.map((fallback) => (
+                                <span
+                                  key={fallback.id}
+                                  className="rounded-full bg-blue-500/10 px-1.5 py-0.5 font-bold text-blue-500"
+                                >
+                                  {fallback.name}
+                                </span>
+                              ))}
+                            </span>
+                          )}
+                        </span>
+                        <span className="min-w-0">
                         {modelFeatures.length > 0 && (
-                          <span className="mt-1 flex max-w-full flex-wrap gap-x-2 gap-y-1">
+                          <span className="flex max-w-full flex-wrap gap-x-2 gap-y-0.5">
                             {modelFeatures.map((feature) => {
                               const Icon =
                                 feature === "image"
@@ -527,30 +571,15 @@ export function ModelCatalogue({
                             })}
                           </span>
                         )}
-                        {(modelStatus === "limited" ||
-                          modelStatus === "unavailable") &&
-                          fallbackModels.length > 0 && (
-                            <span className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-zinc-500">
-                              <span>{t("chat.trySimilarModel")}</span>
-                              {fallbackModels.map((fallback) => (
-                                <span
-                                  key={fallback.id}
-                                  className="rounded-full bg-blue-500/10 px-1.5 py-0.5 font-bold text-blue-500"
-                                >
-                                  {fallback.name}
-                                </span>
-                              ))}
-                            </span>
-                          )}
+                        </span>
                       </span>
-                      <span className="flex shrink-0 flex-col items-end gap-2">
-                        {!creditFreeModelIds.includes(model.id) && (
-                          <UsageMeter credits={usageProfile.credits} kind="chat" testId="model-credit-badge" />
-                        )}
-                        <ModelSelectionBadge
-                          isSelected={isSelected}
-                          isLocked={isPlanLocked}
-                        />
+                      <span className="flex shrink-0 flex-col items-end gap-1 @[680px]/list:flex-row @[680px]/list:gap-2">
+                        <span className="@[680px]/list:w-40">
+                          {!creditFreeModelIds.includes(model.id) && (
+                            <UsageMeter credits={usageProfile.credits} kind="chat" inline testId="model-credit-badge" />
+                          )}
+                        </span>
+                        <ModelSelectionBadge isSelected={isSelected} isLocked={isPlanLocked} single={singleModelSelection} />
                       </span>
                     </button>
                   </div>

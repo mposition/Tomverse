@@ -129,14 +129,14 @@ export function useReviewRun(history: History) {
 }
 
 export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, onImageStarter, attachments, online, dictation, preferredModelIds,
-  analysisEnabled, searchReadiness, imageCapability, onModelImage, composerTools, deviceLocation, deepResearch, connectors, onManageConnectors }: {
+  analysisEnabled, searchReadiness, imageCapability, onModelImage, onAutoImage, composerTools, deviceLocation, deepResearch, connectors, onManageConnectors }: {
   history: History; capability: ReviewCapability | null; run: ReturnType<typeof useReviewRun>;
   onFollowUp?: (draft: string) => void;
   onImages: (offer: ReviewImageOffer) => void;
   onImageStarter?: (prompt: string) => void;
   attachments: DesktopAttachmentDraft;
   analysisEnabled?: boolean; searchReadiness?: { brave: boolean };
-  imageCapability: ImageCapability | null; onModelImage(modelId: string, prompt: string): void;
+  imageCapability: ImageCapability | null; onModelImage(modelId: string, prompt: string): void; onAutoImage(prompt: string): void;
   online: boolean;
   dictation: boolean;
   preferredModelIds?: readonly string[];
@@ -455,9 +455,9 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
         </div> : <DesktopModelPicker key={id ?? "new"} account={history.account} language={language} label={copy.picker}
           models={models} choices={choices} limit={limit} plan={capability.plan}
           disabled={run.running || history.writing} onChoose={(choices) => setPicked({ conversationId: id, mode, choices })}
-          imageCapability={imageCapability} onImage={(modelId) => onModelImage(modelId, history.draft)}
+          imageCapability={imageCapability} onImage={(modelId) => onModelImage(modelId, history.draft)} onImageAuto={() => onAutoImage(history.draft)}
           searchReadiness={searchReadiness} hasImageAttachments={attachments.files.some(({ mediaType }) => mediaType.startsWith("image/"))}
-          effort={levels.length > 0 && <label>{common.reasoningEffort} <select aria-label={common.reasoningEffort} value={actualEffort} disabled={run.running}
+          effort={<label>{common.reasoningEffort} <select aria-label={common.reasoningEffort} value={actualEffort} disabled={run.running}
             onChange={(event) => setEffort(event.currentTarget.value as Effort)}><option value="default">{effortNames.default}</option>
             {levels.map((level) => <option value={level} key={level}>{effortNames[level]}</option>)}
           </select></label>}>

@@ -225,6 +225,7 @@ if (trustedWindow) {
       return () => ipcRenderer.removeListener("review:progress", onProgress);
     },
     imageConversations: () => ipcRenderer.invoke("image:conversations"),
+    suggestImageModel: (prompt: string) => ipcRenderer.invoke("image:suggest-model", prompt),
     imageHistory: (id: string) => ipcRenderer.invoke("image:history", id),
     imageGroup: (id: string) => ipcRenderer.invoke("image:group", id),
     generateImages: (input: Parameters<DesktopApi["generateImages"]>[0]) => ipcRenderer.invoke("image:generate", input),

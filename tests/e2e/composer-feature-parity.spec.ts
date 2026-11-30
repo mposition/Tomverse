@@ -395,18 +395,21 @@ test("Chat Smart Adaptive keeps the chosen effort after a model defaults and acr
   await installChatModelStub(page, { "gpt-6-luna": { kind: "success", chunks: ["Effort answer.", buildChatStreamTrailerChunk({ searchMetadata: null, appliedReasoningEffort: "default" })] } });
   await page.route("**/api/chat/context", route => route.fulfill({ json: { ok: true, contextBundle: null, memoryUsedCount: 0 } }));
   await page.goto("/chat?lang=en");
+  await expect(page.getByText("QA conversation", { exact: true }).first()).toBeVisible();
   await page.getByTestId("chat-textarea").fill("Compare the two designs.");
   await page.getByTestId("composer-model-select").click();
   const picker = page.getByTestId("model-picker-reasoning-effort");
+  const effortTrigger = picker.getByRole("button");
+  await effortTrigger.click();
   await expectThemeApplied(page, "dark");
   await expect(picker.getByRole("radio", { name: "Quick", exact: true })).toHaveAccessibleDescription("Less reasoning for quicker replies");
   await expect(picker.getByRole("radio", { name: "Balanced", exact: true })).toBeChecked();
   const deep = picker.getByRole("radio", { name: "Deep", exact: true });
   await expect(deep).toHaveAccessibleDescription("More time for a thorough answer");
   await deep.check();
-  const darkCheck = picker.locator('img[src="/reasoning-effort/selected-dark.svg"]');
+  await expect(effortTrigger).toContainText("Deep");
+  const darkCheck = picker.getByTestId("reasoning-effort-selected");
   await expect(darkCheck).toBeVisible();
-  await expect(darkCheck).toHaveJSProperty("naturalWidth", 15);
   await picker.screenshot({ path: info.outputPath("reasoning-effort-chat-dark.png") });
   await page.getByTestId("model-picker-done").click();
   await expect(page.getByTestId("composer-model-select")).toContainText("Smart Adaptive · Deep");
@@ -426,9 +429,11 @@ test("Chat Smart Adaptive keeps the chosen effort after a model defaults and acr
   await page.goto("/chat?lang=en");
   await expect(page.getByTestId("composer-model-select")).toContainText("Smart Adaptive · Deep");
   await page.getByTestId("composer-model-select").click();
+  await effortTrigger.click();
   await expect(deep).toBeChecked();
   await deep.focus();
   await deep.press("ArrowLeft");
+  await expect(effortTrigger).toContainText("Balanced");
   await expect(picker.getByRole("radio", { name: "Balanced", exact: true })).toBeChecked();
   await page.getByTestId("model-picker-done").click();
   await expect(page.getByTestId("composer-model-select")).not.toContainText("Deep");
@@ -455,12 +460,15 @@ test("Review disables effort choices that its selected models do not share", asy
   await page.goto("/review?lang=en");
   await page.getByTestId("composer-model-select").click();
   const picker = page.getByTestId("model-picker-reasoning-effort");
+  await expect(page.getByTestId("model-picker-selected-list").getByTestId("selected-model-chip")).toHaveCount(2);
+  const effortTrigger = picker.getByRole("button");
+  await effortTrigger.click();
   await expect(picker.getByRole("radio", { name: "Balanced", exact: true })).toBeChecked();
   await expect(picker.getByRole("radio", { name: "Deep", exact: true })).toBeDisabled();
   await expect(picker.getByRole("radio", { name: "Quick", exact: true })).toBeDisabled();
 });
 
-test("Review shows the approved Korean effort cards after the selected models", async ({ page }, info) => {
+test("Review opens the Korean effort menu from the selected-model toolbar", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop-chromium", "Explicit desktop viewport.");
   await page.setViewportSize({ width: 1440, height: 900 });
   await setDeterministicTheme(page, "light");
@@ -483,6 +491,8 @@ test("Review shows the approved Korean effort cards after the selected models", 
   await page.getByTestId("composer-model-select").click();
   await expectThemeApplied(page, "light");
   const picker = page.getByTestId("model-picker-reasoning-effort");
+  const effortTrigger = picker.getByRole("button");
+  await effortTrigger.click();
   await expect(picker.getByText("고른 수준은 다음 질문에도 적용돼요.")).toBeVisible();
   await expect(picker.getByRole("radio", { name: "빠르게", exact: true })).toHaveAccessibleDescription("가볍게 생각해 빠른 답변");
   await expect(picker.getByRole("radio", { name: "균형 있게", exact: true })).toHaveAccessibleDescription("모델 기본 속도와 깊이");
@@ -491,13 +501,15 @@ test("Review shows the approved Korean effort cards after the selected models", 
   await expect(page.getByText("선택한 모델 모두에 같은 수준을 요청합니다.")).toBeVisible();
   const selectedModels = await page.getByTestId("model-picker-selected-list").boundingBox();
   const effortCards = await picker.boundingBox();
-  expect(effortCards!.y).toBeGreaterThan(selectedModels!.y + selectedModels!.height);
+  expect(effortCards!.y).toBeLessThan(selectedModels!.y + selectedModels!.height);
+  expect(effortCards!.x).toBeGreaterThanOrEqual(selectedModels!.x + selectedModels!.width - 1);
   await deep.check();
-  const lightCheck = picker.locator('img[src="/reasoning-effort/selected-light.svg"]');
+  await expect(effortTrigger).toContainText("깊이 있게");
+  const lightCheck = picker.getByTestId("reasoning-effort-selected");
   await expect(lightCheck).toBeVisible();
-  await expect(lightCheck).toHaveJSProperty("naturalWidth", 15);
   await picker.screenshot({ path: info.outputPath("reasoning-effort-review-light.png") });
   await page.reload();
   await page.getByTestId("composer-model-select").click();
+  await effortTrigger.click();
   await expect(deep).toBeChecked();
 });

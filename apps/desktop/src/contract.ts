@@ -12,7 +12,7 @@ import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatPageInput, ChatRenameInput, ChatSourceInput, ChatStarter,
   ChatTurnInput, ChatTurnProgress, ChatTurnResult, ChatUnlockImportedInput, ChatUnlockImportedResult, DesktopTextProduct, ReviewAnalysisRequest, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult, SaveArtifactInput,
 } from "./chat-contract";
-import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, ImageHistory, ImageRequest } from "./images-contract";
+import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, ImageHistory, ImageRequest, ImageModelSuggestion } from "./images-contract";
 import type { PullEvidence, taskPullCommand } from "./github-pr-contract";
 import type { GitApprovalView, GitCommand, GitResultMap } from "./git-actions-contract";
 import type { DictationClip, DictationReply } from "./dictation-contract";
@@ -701,6 +701,7 @@ export type DesktopApi = {
   sendReview(input: ReviewTurnInput): Promise<ReviewTurnResult>;
   subscribeReview(listener: (progress: ReviewTurnProgress) => void): () => void;
   imageConversations(): Promise<ChatHistoryRow[]>;
+  suggestImageModel(prompt: string): Promise<ImageModelSuggestion | null>;
   imageHistory(id: string): Promise<ImageHistory>;
   imageGroup(id: string): Promise<ImageGroup>;
   generateImages(input: ImageRequest): Promise<ImageGenerationResult>;

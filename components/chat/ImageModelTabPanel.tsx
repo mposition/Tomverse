@@ -151,22 +151,31 @@ export function ImageModelTabPanel({
       data-testid="image-model-tab-panel"
       className={
         isKeyboardCompact
-          ? "min-h-0 shrink-0 space-y-2 overflow-x-hidden px-1 pb-4 pr-2"
-          : "h-0 min-h-0 flex-1 touch-pan-y space-y-2 overflow-x-hidden overflow-y-scroll overscroll-y-contain px-1 pb-4 pr-2 [scrollbar-gutter:stable] [-webkit-overflow-scrolling:touch]"
+          ? "min-h-0 shrink-0 space-y-1 overflow-x-hidden px-1 pb-4 pr-2 @container/image-list"
+          : "h-0 min-h-0 flex-1 touch-pan-y space-y-1 overflow-x-hidden overflow-y-scroll overscroll-y-contain px-1 pb-4 pr-2 [scrollbar-gutter:stable] [-webkit-overflow-scrolling:touch] @container/image-list"
       }
     >
       <p className="px-1 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
-        {t("chat.imageModelTabSubtitle")}
+        {t("chat.imageModelTabSubtitle")} <span className="block sm:inline">{t("chat.imagePickerEstimateBasis")}</span>
       </p>
+
+      <div aria-hidden="true" className="hidden items-center gap-2 rounded-md bg-zinc-100 px-3 py-2 text-[11px] text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400 @[680px]/image-list:flex">
+        <span className="flex-1 pl-11">{t("chat.modelPickerModelColumn")}</span>
+        <span className="w-[26%] shrink-0">{t("chat.modelPickerFeaturesColumn")}</span>
+        <span className="w-24 shrink-0">{t("chat.imagePickerUnitCost")}</span>
+        <span className="grid w-40 shrink-0 grid-cols-[2.75rem_1fr] gap-2">
+          <span>{t("chat.modelPickerIntensityColumn")}</span><span>{t("chat.modelPickerRemainingColumn")}</span>
+        </span>
+        <span className="w-4 shrink-0" />
+      </div>
 
       {groups.map((group) => (
         <div key={group.owner} className="space-y-1" data-testid="image-model-group" data-owner={group.owner}>
           {/* The chat list's provider heading: a brand, never translated. */}
-          <div className="px-2 text-[11px] font-bold uppercase tracking-wide text-zinc-400">
+          <div className="px-2 text-[11px] font-bold uppercase tracking-wide text-zinc-400 @[680px]/image-list:sr-only">
             {OWNER_LABELS[group.owner].toUpperCase()}
           </div>
-          {/* Two to a row where there is room, like the chat list; one on a phone. */}
-          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="image-model-grid">
+          <ul className="divide-y divide-zinc-100 dark:divide-zinc-800" data-testid="image-model-grid">
             {group.models.map((model) => {
               const brand = imageModelBrandParts(model);
               // "From" pricing: the picker does not know which quality and size the
@@ -175,6 +184,9 @@ export function ImageModelTabPanel({
               const fromCredits = model.prices.length
                 ? Math.min(...model.prices.map((price) => price.credits))
                 : null;
+              const referencePrice = model.prices.find((price) => price.size === "1024x1024" && price.quality === "medium");
+              const credits = referencePrice?.credits ?? fromCredits;
+              const basis = t(referencePrice ? "chat.imagePickerStandardBasis" : "chat.imagePickerMinimumBasis");
               const selected = selectedModelIds.includes(model.id);
               return (
                 <li key={model.id} className="min-w-0">
@@ -191,28 +203,20 @@ export function ImageModelTabPanel({
                       }
                       onSelectModel(model.id);
                     }}
-                    className={`flex h-full w-full items-start gap-3 rounded-xl border px-3 text-left transition ${
-                      touchTarget ? "min-h-14 py-2.5" : "py-2.5"
-                    } ${selected
-                      ? "border-accent-image-500 bg-accent-image-50 dark:border-accent-image-400 dark:bg-accent-image-950"
-                      : "border-zinc-200 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"}`}
+                    className={`flex min-h-14 w-full items-center gap-2 rounded-lg px-3 text-left transition ${touchTarget ? "py-2" : "py-1"} ${selected
+                      ? "bg-accent-image-50 dark:bg-accent-image-950"
+                      : "hover:bg-zinc-100 dark:hover:bg-zinc-800"}`}
                   >
                     {/* Whose model it is, like the chat list: Nano Banana 2 through
                         fal shows Google's mark, and the subtitle names fal. */}
-                    <ModelLogo provider={brand.owner} size="lg" className="h-9 w-9" />
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    <ModelLogo provider={brand.owner} size="md" />
+                    <span className="grid min-w-0 flex-1 items-center gap-x-2 @[680px]/image-list:grid-cols-[minmax(0,1fr)_minmax(0,26cqw)]">
+                      <span className="min-w-0">
+
+                      <span className="block text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                         {model.name}
                       </span>
-                      {model.useCase && (
-                        <span
-                          data-testid="image-model-use-case"
-                          className="mt-0.5 text-xs leading-4 text-zinc-600 dark:text-zinc-300"
-                        >
-                          {t(IMAGE_USE_CASE_LABEL_KEYS[model.useCase])}
-                        </span>
-                      )}
-                      <span className="mt-0.5 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
+                      <span className="block text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
                         {/* Brand names, not copy: never translated. */}
                         {OWNER_LABELS[brand.owner]}
                         {brand.gateway !== null && (
@@ -240,11 +244,23 @@ export function ImageModelTabPanel({
                             : t("modelStatusReasons.upgradeRequired")}
                         </span>
                       )}
+                      </span>
+                      {model.useCase && (
+                        <span
+                          data-testid="image-model-use-case"
+                          className="mt-0.5 text-xs leading-4 text-zinc-600 dark:text-zinc-300"
+                        >
+                          {t(IMAGE_USE_CASE_LABEL_KEYS[model.useCase])}
+                        </span>
+                      )}
+                    </span>
+                    <span className="hidden w-24 shrink-0 text-xs text-zinc-600 dark:text-zinc-400 @[680px]/image-list:block" title={basis}>
+                      {credits === null ? "—" : interpolate(t(referencePrice ? "chat.imagePickerUnitCredits" : "chat.imageModelCreditsFrom"), { credits })}
                     </span>
                     <span className="flex shrink-0 items-center gap-2">
-                      {fromCredits !== null && (
-                        <UsageMeter credits={fromCredits} kind="image" testId="image-model-credit-badge" />
-                      )}
+                      <span className="@[680px]/image-list:w-40">
+                        {credits !== null && <UsageMeter credits={credits} kind="image" inline basisLabel={basis} testId="image-model-credit-badge" />}
+                      </span>
                       {selected ? (
                         <Check className="h-4 w-4 text-accent-image-600 dark:text-accent-image-300" aria-hidden="true" />
                       ) : (

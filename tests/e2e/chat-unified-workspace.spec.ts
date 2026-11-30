@@ -5970,3 +5970,53 @@ test("an image model picked in Chat answers the send with an image in the same c
   // The image model stays selected for the next send, like any model.
   await expect(page.getByTestId("composer-model-select")).toContainText("GPT Image 2");
 });
+
+test("Chat image Smart Adaptive keeps the draft when routing cannot suggest an image model", { tag: "@ui-risk" }, async ({ page }) => {
+  await page.context().addCookies([
+    { name: "__tomverse_e2e_image_generation", value: "1", url: "http://127.0.0.1:3100" },
+    { name: "__tomverse_e2e_chat_image_intent", value: "1", url: "http://127.0.0.1:3100" },
+  ]);
+  await openChat(page, { fresh: true });
+  let requests = 0;
+  await page.route("**/api/chat/image-intent", (route) => {
+    requests++;
+    expect(route.request().postDataJSON()).toMatchObject({ text: "Image request:\n\na lighthouse at dusk" });
+    return route.fulfill({ json: { image: false } });
+  });
+  const fallbackCalls: string[] = [];
+  for (const path of ["**/api/conversations/*/image-turn", "**/api/chat"]) {
+    await page.route(path, (route) => {
+      fallbackCalls.push(route.request().url());
+      return route.abort();
+    });
+  }
+
+  const draft = page.getByTestId("chat-textarea");
+  await draft.fill("a lighthouse at dusk");
+  await page.getByTestId("composer-model-select").click();
+  await page.getByTestId("model-picker-tab-image").click();
+  const toggle = page.getByTestId("image-auto-routing-toggle").getByRole("switch");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("image-model-credit-badge").first()).toHaveAttribute("data-usage-level", /^[1-5]$/);
+  expect(requests).toBe(0);
+  await page.getByTestId("model-picker-done").click();
+  await expect(page.getByTestId("composer-model-select")).toContainText("Smart Adaptive");
+  await page.getByTestId("chat-send-button").click();
+  await expect(page.getByTestId("app-toast")).toContainText("No image model was selected");
+  await expect(draft).toHaveValue("a lighthouse at dusk");
+  expect(requests).toBe(1);
+  expect(fallbackCalls).toEqual([]);
+
+  const imageTurns: Array<{ imageModelIds?: string[] }> = [];
+  await page.route("**/api/chat/image-intent", (route) =>
+    route.fulfill({ json: { image: true, modelId: "gpt-image-2", preset: "standard" } }));
+  await page.route("**/api/conversations/*/image-turn", (route) => {
+    imageTurns.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { content: "[Image generated]",
+      imageTurn: { groupId: "qa-auto-image-group", modelIds: ["gpt-image-2"] } } });
+  });
+  await page.getByTestId("chat-send-button").click();
+  await expect.poll(() => imageTurns).toEqual([expect.objectContaining({ imageModelIds: ["gpt-image-2"] })]);
+  expect(fallbackCalls).toEqual([]);
+});

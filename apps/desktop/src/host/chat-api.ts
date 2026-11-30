@@ -8,7 +8,7 @@ import { parseChatLocation } from "@tomverse/chat-core";
 import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import {
   DESKTOP_APP_ORIGIN, DESKTOP_CHAT_CONTEXT, DESKTOP_CHAT_CREATE, DESKTOP_CHAT_HISTORY, DESKTOP_CHAT_SEARCH, DESKTOP_CHAT_TURN, DESKTOP_VOICE_CONVERSATION,
-  DESKTOP_CODE_TASK_SHARE, DESKTOP_CODE_TASK_TITLE, DESKTOP_DEEP_RESEARCH_STATUS, DESKTOP_IMAGE_GENERATIONS, DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_REVIEW_ROUTING,
+  DESKTOP_CODE_TASK_SHARE, DESKTOP_CODE_TASK_TITLE, DESKTOP_DEEP_RESEARCH_STATUS, DESKTOP_IMAGE_GENERATIONS, DESKTOP_IMAGE_INTENT, DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_REVIEW_ROUTING,
 } from "../../../../lib/nativeBearerGate";
 import { CHAT_INITIAL_SELECTION_MODE_HEADER } from "../../../../lib/chatWorkspaceEntry";
 import { getModel, isPubliclySelectableModel, MODEL_USAGE_CLASSES, type AiProvider } from "../../../../lib/models";
@@ -17,6 +17,7 @@ import { consumeChatStream } from "../../../../lib/chatStreamConsumer";
 import { fitChatRequestTranscript } from "../../../../lib/chatRequestLimits";
 import { parseChatStreamTrailer } from "../../../../lib/webSearchStreamTrailer";
 import { readChatImageTurnRequest } from "../../../../lib/chatImageTurnCore";
+import { askChatImageIntent } from "../../../../lib/chatImageIntentClient";
 import { askReviewRoute } from "../../../../lib/reviewRoutingClient";
 import { detectImageMimeType } from "../../../../lib/imageDimensions";
 import { IMAGE_ORIGINAL_MAX_READ_BYTES } from "../../../../lib/imageGenerationStateCore";
@@ -207,6 +208,14 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
         throw new DesktopApiError(response.status);
       }
       return { status: "ok", catalog: pluginCatalogBody.parse(await response.json()), etag: response.headers.get("etag"), maxAge };
+    },
+    suggestImageModel(prompt: string) {
+      return askChatImageIntent(prompt, { explicit: true }, (path, init) => {
+        if (path !== DESKTOP_IMAGE_INTENT || init?.method !== "POST" || typeof init.body !== "string" || !init.signal) {
+          throw new Error("Invalid image model routing request.");
+        }
+        return send(DESKTOP_IMAGE_INTENT, "POST", JSON.parse(init.body), { signal: init.signal });
+      });
     },
     async imageConversations() {
       const rows = await request(DESKTOP_CHAT_HISTORY, z.array(chatHistoryRow));
