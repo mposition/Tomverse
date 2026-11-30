@@ -283,3 +283,35 @@ test("Plugins on a server that does not name the catalogue lists that server's o
     await rm(profile, { recursive: true, force: true, maxRetries: 5 });
   }
 });
+
+test("Airwallex cards and the connection drawer show their environments", { timeout: 90_000, skip: !authOrigin }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), "tomverse-plugin-airwallex-"));
+  let application: ElectronApplication | undefined;
+  try {
+    const started = await launch(profile, false);
+    application = started.application;
+    await application.evaluate(() => {
+      (globalThis as Host).servers = [
+        { id: "airwallex", name: "Airwallex", auth: "oauth", origin: "https://mcp.sandbox.airwallex.com" },
+        { id: "airwallex-2", name: "Airwallex · mcp.airwallex.com/mcp", auth: "oauth", origin: "https://mcp.airwallex.com" },
+      ];
+    });
+    await started.rail.getByRole("button", { name: "Plugins", exact: true }).click();
+    const plugins = started.page.getByRole("region", { name: "Plugins", exact: true });
+    const cards = plugins.getByTestId("desktop-connector-row");
+    await expect(cards).toHaveCount(2);
+    const testCard = cards.filter({ hasText: "Airwallex · Test environment" });
+    const productionCard = cards.filter({ hasText: "Airwallex · Production environment" });
+    await expect(testCard).toContainText("https://mcp.sandbox.airwallex.com");
+    await expect(productionCard).toContainText("https://mcp.airwallex.com");
+    for (const card of [testCard, productionCard]) {
+      await expect.poll(() => card.locator("strong").evaluate(title => title.scrollWidth <= title.clientWidth)).toBe(true);
+    }
+    await productionCard.getByRole("button", { name: "Connect", exact: true }).click();
+    const dialog = started.page.getByRole("dialog", { name: "Airwallex · Production environment" });
+    await expect(dialog.getByText("https://mcp.airwallex.com", { exact: true })).toBeVisible();
+  } finally {
+    await application?.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
