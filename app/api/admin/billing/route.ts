@@ -567,7 +567,7 @@ export async function PATCH(req: Request) {
         },
       });
       return null;
-    });
+    }, { maxWait: 5_000, timeout: 15_000 });
     if (rejected) return rejected;
     if (body.settings) invalidateAdminPlatformSettings(body.settings);
 
