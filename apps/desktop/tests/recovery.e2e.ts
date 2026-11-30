@@ -51,7 +51,7 @@ setTimeout(() => {}, 2600);
     await openCodeProject(page);
     const composer = page.getByRole("textbox", { name: "Code request" });
     const send = page.getByRole("button", { name: "Send Code request" });
-    const recovery = page.getByRole("button", { name: "Check recovery" });
+    const recovery = page.getByRole("button", { name: "Check execution results" });
     const view = () => page.evaluate(() => window.desktop.state());
 
     await selectCodeMode(page, "ask");
@@ -67,6 +67,8 @@ setTimeout(() => {}, 2600);
     assert.equal(gateway.completions.length, 1);
 
     gateway.statusFails = true;
+    await expect(page.getByTestId("code-recovery").getByRole("button", { name: "Continue with the same model" })).toHaveCount(0);
+    await page.getByRole("button", { name: "New task", exact: true }).click();
     await composer.fill("Status unavailable");
     await send.click();
     await expect(recovery).toBeEnabled();
@@ -141,6 +143,7 @@ setTimeout(() => {}, 2600);
     assert.equal(gateway.completions.length, 2);
 
     await selectCodeMode(page, "agent");
+    await page.getByRole("button", { name: "New task", exact: true }).click();
     await composer.fill("Interrupted command");
     const [approval] = await Promise.all([application.waitForEvent("window", { timeout: 10_000 }), send.click()]);
     await expect(approval.getByRole("heading", { name: "Exact command" })).toBeVisible();

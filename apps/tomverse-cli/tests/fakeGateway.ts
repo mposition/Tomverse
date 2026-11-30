@@ -16,6 +16,7 @@ export type ScriptedReply =
     | { fault: "drop_before_headers" }
     /** Dropped with no receipt yet: a lookup answers not found. */
     | { fault: "drop_unrecorded" }
+    | { fault: "refunded_stream" }
     | { fault: "drop_mid_stream"; text?: string }
     | { fault: "hang" };
 
@@ -197,11 +198,11 @@ export class FakeGateway {
             modelId: r.modelId,
             protocol: "chat_completions",
             status: r.status,
-            outcome: r.status === "held" ? null : "completed",
+            outcome: r.status === "held" ? null : r.status === "refunded" ? "failed" : "completed",
             heldCredits: r.heldCredits,
             chargedCredits: r.chargedCredits,
             finishReason: null,
-            errorCode: null,
+            errorCode: r.status === "refunded" ? "upstream_error" : null,
             createdAt: new Date().toISOString(),
             completedAt: r.status === "held" ? null : new Date().toISOString(),
             usage: r.status === "held" ? null : { inputTokens: 100, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 20 },
@@ -284,6 +285,12 @@ export class FakeGateway {
         }
         res.writeHead(200, headers);
         const send = (data: unknown) => res.write(`data: ${JSON.stringify(data)}\n\n`);
+        if ("fault" in reply && reply.fault === "refunded_stream") {
+            this.receipts.set(requestId, { requestId, idempotencyKey, status: "refunded", chargedCredits: 0, heldCredits: 0, modelId });
+            send({ error: { code: "upstream_error", message: "Upstream request failed" } });
+            res.end("data: [DONE]\n\n");
+            return;
+        }
         if ("fault" in reply && reply.fault === "drop_mid_stream") {
             send(chunk(modelId, { role: "assistant", content: reply.text ?? "partial " }));
             setTimeout(() => res.socket?.destroy(), 100);

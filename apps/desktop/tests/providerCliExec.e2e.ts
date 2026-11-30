@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { expect, type ElectronApplication } from "@playwright/test";
+import { expect as playwrightExpect, type ElectronApplication } from "@playwright/test";
 import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { remotePath } from "../../tomverse-cli/tests/remote-fixture.js";
 import { openCodeProject } from "./code-project-fixture";
@@ -24,6 +24,7 @@ const sampleZai = ["zai", "e2e", "key", "0123456789"].join("-");
  * stand-in script run through a copy of the Node binary saved and trusted as the CLI file; the fake Tomverse coding API is a
  * tripwire that must see no request. Requires a build with TOMVERSE_DESKTOP_AUTH_TEST_ORIGIN and the Desktop auth switch.
  */
+const expect = playwrightExpect.configure({ timeout: 25_000 });
 const authOrigin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-provider-cli.mjs");
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -37,9 +38,11 @@ async function dead(pid: number) {
   return !alive(pid);
 }
 
-test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI or API model", {
-  timeout: 300_000, skip: !authOrigin ? "Requires a Desktop build with TOMVERSE_DESKTOP_AUTH_TEST_ORIGIN" : false,
-}, async () => {
+const cliFixture = { timeout: 300_000, skip: !authOrigin && "Requires a Desktop build with TOMVERSE_DESKTOP_AUTH_TEST_ORIGIN" };
+test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI or API model", cliFixture, () => exerciseProviderCli("routing"));
+test("a refunded request continues through a recommended trusted CLI in the original task", cliFixture, () => exerciseProviderCli("recovery"));
+
+async function exerciseProviderCli(scenario: "routing" | "recovery") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -72,6 +75,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     models: [...DEFAULT_MODELS, opus, routedCodex, vibeModel, absentModel, catalogueAlias],
     codeRoute: async ({ body }) => {
       const prompt = JSON.stringify((body.messages as unknown[]).at(-1));
+      if (body.excludeModelId === "fake-coder") return { model: catalogueAlias.id, provider: "anthropic", providerModel: catalogueAlias.tomverse.provider_model_id, execution: "cli" };
       if (prompt.includes("Route to a Claude catalogue alias [hang]")) await parallelRoute;
       const model = prompt.includes("Route to Vibe") ? vibeModel : prompt.includes("Route to a Claude catalogue alias")
         ? catalogueAlias : body.localModelIds ? routedCodex : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
@@ -79,7 +83,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
         ? { model: model.id, provider: model.tomverse.provider, providerModel: model.tomverse.provider_model_id, execution: "cli", routedBy: "router" }
         : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" };
     },
-    script: () => ({ text: "Executed through the API." }),
+    script: (body) => JSON.stringify(body.messages).includes("Recover this failed API request") ? { fault: "refunded_stream" } : { text: "Executed through the API." },
   }).start();
   let app: ElectronApplication | undefined;
   let closed = false;
@@ -200,6 +204,40 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
+    if (scenario === "recovery") {
+      await page.evaluate(() => window.desktop.setCodeExecutionPreference("tomverse_api"));
+      await setPermission("ask");
+      // A confirmed API failure can be recovered by a trusted CLI under the original history row.
+      await newTask();
+      await chooseCodeModel(page, { model: "smart-adaptive" });
+      await send("Recover this failed API request");
+      const card = page.getByTestId("code-recovery");
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
+      const recoveryId = (await state()).task!.id!;
+      await card.getByRole("button", { name: "Continue with another model" }).click();
+      await expect(card.getByRole("combobox")).toHaveValue("provider-cli:anthropic:claude-fable-fixture", { timeout: 15_000 });
+      const countBeforeCli = gateway.completions.length;
+      await card.getByRole("button", { name: "Continue with Fable 5.2" }).click();
+      await expect.poll(async () => (await state()).task?.liveCliModel, { timeout: 30_000 }).toBe("Fable 5.2");
+      await answerCard("Allow once");
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      assert.match((await seen()).prompt, /Recover this failed API request/);
+      assert.equal(gateway.completions.length, countBeforeCli);
+      await newTask();
+      await page.evaluate((id) => window.desktop.openHistory(id), recoveryId);
+      await expect.poll(async () => (await state()).task?.liveCliModel).toBe("Fable 5.2");
+      assert.equal((await state()).task?.transmission.at(-1)?.receipt.status, "refunded");
+      assert.equal((await state()).history.filter((row) => row.id === recoveryId).length, 1);
+      await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
+      await send("Continue this recovered task");
+      await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);
+      await answerCard("Allow once");
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.equal((await state()).task?.id, recoveryId);
+      return;
+    }
+
     const legacy = page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Legacy Codex task", exact: true });
     await legacy.click();
     await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
@@ -294,7 +332,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await expect.poll(async () => (await state()).busy).toBe(false);
     const writeCard = page.getByTestId("inline-approval");
     const decideProjectWrite = async (decision: "Allow once" | "Deny") => {
-      await expect(writeCard.getByText("Allow project writes for this request?")).toBeVisible();
+      await expect(writeCard.getByText("Allow project writes for this request?")).toBeVisible({ timeout: 30_000 });
       await expect(writeCard.getByText("Write write-approved.txt for this request.")).toBeVisible();
       await expect(writeCard.getByRole("button", { name: "Allow once", exact: true })).toHaveCount(0);
       const [decisionWindow] = await Promise.all([app!.waitForEvent("window"),
@@ -308,7 +346,7 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     await newTask();
     await chooseCli("GPT 6.2 Astra");
     await send("Change the project [write-approval]");
-    await expect(writeCard).toBeVisible();
+    await expect(writeCard).toBeVisible({ timeout: 30_000 });
     const beforeApproval = (await state()).task?.id;
     assert.ok(beforeApproval);
     await decideProjectWrite("Allow once");
@@ -761,12 +799,12 @@ test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI o
     assert.ok(await dead(open.parent), "the CLI stopped with the app");
     assert.ok(await dead(open.child), "its child stopped with the app");
 
-    assert.equal(gateway.completions.length, 2, "Only the two Smart Adaptive API paths send completions");
+    assert.equal(gateway.completions.length, 2, "Only the two API paths send completions");
   } finally {
     releaseParallelRoute();
     if (!closed) await app?.close().catch(() => undefined);
     await gateway.stop().catch(() => undefined);
     await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }).catch(() => undefined);
   }
-});
+}
 

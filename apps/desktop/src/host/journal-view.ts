@@ -33,14 +33,22 @@ export function journalEntries(state: SessionState, key?: string): Entry[] {
   const start = Math.max(0, state.messages.length - 80);
   const compacted = state.compactions.length > 0;
   const original = state.tasks[0];
-  const userEntry = (text: string): Entry => ({ role: "user", text: cleanText(text.slice(0, 24_000), key) });
-  const earlier = state.tasks.flatMap((task) => (task.followUps ?? [])
-    .filter(({ messageIndex }) => messageIndex === null || (messageIndex !== undefined && messageIndex < start))
-    .map(({ text }) => userEntry(text)));
+  const userEntry = (text: string) => ({ role: "user" as const, text: cleanText(text.slice(0, 24_000), key) });
+  const prompts = new Map((state.checkpoints ?? []).filter((mark) => mark.kind === "prompt").map((mark) => [mark.task, mark.messageIndex]));
+  const promptAt = new Map([...prompts].map(([task, index]) => [index, task]));
+  const earlier = state.tasks.flatMap((task, index) => {
+    const position = prompts.get(index);
+    const folded = index > 0 && (position === null || (position !== undefined && position < start));
+    return [...(folded ? [{ ...userEntry(task.prompt), references: journalReferences(state, key, index) }] : []),
+      ...(task.followUps ?? []).filter(({ messageIndex }) => messageIndex === null || (messageIndex !== undefined && messageIndex < start))
+        .map(({ text }) => userEntry(text))];
+  });
   if ((compacted || start > 0) && original) earlier.unshift(userEntry(original.prompt));
   const entries = [...earlier, ...state.messages.slice(start).flatMap((message, index): Entry[] => {
     if (compacted && start + index === 0) return [];
     if (message.role !== "user" && message.role !== "assistant") return [];
+    const turn = message.role === "user" ? promptAt.get(start + index) : undefined;
+    if (turn && state.tasks[turn]) return [{ ...userEntry(state.tasks[turn]!.prompt), references: journalReferences(state, key, turn) }];
     const text = message.role === "user" && start + index === 0 && original && (original.references?.length || state.codeContinuation)
       ? original.prompt : typeof message.content === "string"
       ? message.content
@@ -187,8 +195,8 @@ export function journalPlan(state: Pick<SessionState, "tasks" | "generations" | 
   };
 }
 
-export function journalReferences(state: SessionState, key?: string) {
-  const references = state.tasks[0]?.references;
+export function journalReferences(state: SessionState, key?: string, turn = 0) {
+  const references = state.tasks[turn]?.references;
   if (!Array.isArray(references)) return [];
   return references.slice(0, MAX_CODE_REFERENCES).flatMap((reference) => {
     const kind = codeReferenceKind.safeParse(reference?.kind);
@@ -203,7 +211,11 @@ export function journalStatus(state: SessionState): RunStatus {
     case "completed":
       return taskPlanSchema.safeParse(state.tasks.at(-1)?.plan).data?.clarification ? "clarification" : "completed";
     case "cancelled": return "stopped";
-    case "unknown_outcome": return "unknown";
+    case "unknown_outcome": {
+      const last = state.generations.at(-1);
+      return !state.pendingApprovals.length && state.pendingResendOf === undefined && refundedFailure(last) &&
+        state.generations.every((record) => record.closed || record === last) ? "failed" : "unknown";
+    }
     case "error": return journalQuota(state) ? "blocked" : "failed";
     case "idle":
     case "running": return "unknown";
@@ -235,10 +247,25 @@ function receiptsReconciled(state: SessionState): boolean {
   });
 }
 
-function canRunSavedTask(state: SessionState): boolean {
+type Generation = SessionState["generations"][number];
+
+function refundedFailure(record?: Generation) {
+  const receipt = record?.receipt;
+  return !!(receipt && record?.requestId && receipt.requestId === record.requestId && receipt.outcome === "failed" &&
+    receipt.status === "refunded" && receipt.chargedCredits === 0);
+}
+
+export function canContinueConversation(state: SessionState): boolean {
+  const last = state.generations.at(-1);
+  const status = journalStatus(state);
+  return !state.codeContinuation && !journalPendingFollowUp(state) &&
+    (status === "completed" || (status === "failed" && refundedFailure(last))) && canRunSavedTask(state, last);
+}
+
+function canRunSavedTask(state: SessionState, last?: Generation): boolean {
   const task = state.tasks.at(-1);
   return !!task && task.requests < task.allowance && task.activeMs < task.timeAllowanceMs &&
-    !state.pendingApprovals.length && state.pendingResendOf === undefined && state.generations.every((record) => record.closed) &&
+    !state.pendingApprovals.length && state.pendingResendOf === undefined && state.generations.every((record) => record.closed || (record === last && refundedFailure(record))) &&
     // An approval recorded before Stop may never have reached its tool. Do not carry it into a new run.
     state.approvals.every((approval) => approval.decision !== "approved" || state.tools.some((tool) =>
       tool.toolCallId === approval.toolCallId && tool.toolName === approval.toolName && tool.inputDigest === approval.inputDigest));
@@ -296,6 +323,7 @@ export function journalApiUsage(state: Pick<SessionState, "id" | "codeContinuati
       model: cleanText(reportedGenerationModel(generation) ?? "", key).slice(0, 160) || undefined,
       catalogProvider: typeof generation.catalogProvider === "string" ? cleanText(generation.catalogProvider, key).slice(0, 40) : undefined,
       httpStatus: generation.httpStatus, appliedEffort: isEffort(generation.appliedEffort) ? generation.appliedEffort : undefined,
+      ...(refundedFailure(generation) && /^[a-z0-9_-]{1,64}$/i.test(generation.receipt?.errorCode ?? "") ? { failureCode: generation.receipt!.errorCode! } : {}),
       receipt: transmissionReceipt(generation), receiptNotFound: generation.lookup === "not_found" || undefined, contents: generation.transmission,
     };
   });
@@ -306,7 +334,7 @@ function transmissionReceipt(generation: SessionState["generations"][number]): T
   const receipt = generation.receipt;
   if (!receipt || !generation.requestId || receipt.requestId !== generation.requestId) return { status: "unknown" };
   const { status } = receipt;
-  if (status !== "held" && status !== "settled" && status !== "released") return { status: "unknown" };
+  if (status !== "held" && status !== "settled" && status !== "released" && status !== "refunded") return { status: "unknown" };
   const credits = status === "held" ? receipt.heldCredits : receipt.chargedCredits;
   return typeof credits === "number" && Number.isSafeInteger(credits) && credits >= 0 ? { status, credits } : { status: "unknown" };
 }

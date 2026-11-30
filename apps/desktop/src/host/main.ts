@@ -68,6 +68,8 @@ import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import { permissionCommand, type PermissionModeId } from "../permission-contract";
 import { canContinueLiveCliStatus, cliModelArgumentPattern, isLiveAcpProvider, liveCliCatalogProvider, liveCliChoiceForModel, liveCliExecution, liveCliFile, liveCliLocalModelId,
   cliPermissionPlan, cliReadOnlyRefused, liveCliModelId, liveCliProviderForModel, liveCliProviders, liveCliRunnable, type LiveCliProvider } from "../provider-cli-exec-contract";
+import { isApiRecovery, recoveryModels } from "../code-recovery";
+import { desktopCodeRecoveryCopy } from "../../../../locales/desktopCodeRecovery";
 import { SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
 import { liveCliConversation, liveCliContext } from "./provider-cli-transcript";
 import { Gateway, GatewayError } from "../../../tomverse-cli/src/gateway.js";
@@ -75,7 +77,7 @@ import { resolveEndpoint } from "../../../tomverse-cli/src/config.js";
 import { subagentStopInput } from "../orchestrate-contract";
 import { DesktopPermissions } from "./permission-host";
 import { codeHistoryAction, codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
-  MAX_HANDOFF_EXCERPT_CHARACTERS, backgroundInput, codeExtensionsInput, codeMemoryInput, followUpInput, historyTurnInput, queueInput, sessionId, startInput, workspaceHandoffInput,
+  MAX_HANDOFF_EXCERPT_CHARACTERS, backgroundInput, codeExtensionsInput, codeMemoryInput, followUpInput, recoverCodeInput, historyTurnInput, queueInput, sessionId, startInput, workspaceHandoffInput,
   type ApprovalRequest, type CodeReference, type CodeStartIssue, type CompactHistoryResult, type DeleteHistoryResult,
   type Decision, type ForkTurnResult, type RecoveryResult, type RewindTurnResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
@@ -99,10 +101,10 @@ import {
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { canAnswerClarification, canResumeJournal, canRewindJournal, canResumeQuotaJournal, cleanText, hasCredential, journalApiUsage, journalChanges, journalChecks, journalContext, journalEngine, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus } from "./journal-view";
+import { canAnswerClarification, canContinueConversation, canResumeJournal, canRewindJournal, canResumeQuotaJournal, cleanText, hasCredential, journalApiUsage, journalChanges, journalChecks, journalContext, journalEngine, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput, qwenFixtureInput } from "./cli-fixture-input";
-import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
+import { recoveryCliHome, apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
   restoredNativeTask, saveApiCliHistory, saveNativeHistory, stagedNativeDirectory } from "./native-history";
 import { codeHistoryScope, matchesHistory, type HistoryScope } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
@@ -140,7 +142,7 @@ import { createPullLinker } from "./task-pull-links";
 import { createGitDrafter } from "./git-draft";
 import { gitCommand } from "../git-actions-contract";
 import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code-browser-switch";
-import { createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
+import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
 import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
   type GitProject, type ManagedWorktree } from "./git-worktree";
@@ -315,6 +317,7 @@ type MutationRequest = Extract<WorkerCommand, { type: "undo-change" | "delete-hi
 let pendingInspection: { id: string; type: InspectionCommand["type"]; settle: (event: InspectionEvent | null) => void } | null = null;
 let pendingMutation: { id: string; settle: (event: MutationEvent | null) => void } | null = null;
 let confirmingMutation = false;
+let foregroundToolRequests = 0;
 let confirmingHandoff = false;
 let workspaceHandoff: {
   draft: WorkspaceHandoff; accountId: string; session: AbortSignal;
@@ -344,9 +347,9 @@ let pendingNativeHistory: {
   home: string; mode: "ask" | "plan" | "agent"; previousTurn?: string; checkpointedTurn?: string; checkpointedPlan?: string;
   approval?: NonNullable<Snapshot["codeFallback"]>; apiSource?: CodeCliContinuation;
 } | undefined;
-const liveCliRuns = new Map<string, { source: ProjectRoot; owner: AbortSignal; taskId: string | null;
-  history?: { home: string; mode: "ask" | "agent" } }>();
-let openLiveCliRun: string | null = null;
+const interactiveCodeRuns = new Map<string, { source: ProjectRoot; owner: AbortSignal; taskId: string | null;
+  history?: { home: string; mode: "ask" | "agent" }; apiEvidence?: Pick<Task, "transmission" | "apiUsage" | "checks">; apiWorker?: Electron.UtilityProcess }>();
+let openCodeRunKey: string | null = null;
 /** Saved task ids that belong to a provider CLI run, and the CLI. */
 const liveHistory = new Map<string, LiveCliProvider>();
 let activeContinuation: Task | undefined;
@@ -626,8 +629,10 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
       if (readable && root !== scope.root) worktreeById.set(id, root);
       const cli = DESKTOP_FIXTURE_ALLOWED && readable && status === "error" && storage === scope.home && codexRunFixture?.allowSavedHistory
         ? readNativeCheckpoint(apiCliDirectory(storage, id), id, scope.root, "openai") : null;
+      const linked = readable && storage === scope.home && existsSync(recoveryCliHome(storage, id))
+        ? readNativeHistory(recoveryCliHome(storage, id), id, root, { liveHome: null }) : null;
       rows.push(readable ? { id, title: cleanText(firstTask, key),
-        status: cli?.apiSource && (cli.nativeSession || cli.status === "unknown") ? cli.status : status }
+        status: linked?.status ?? (cli?.apiSource && (cli.nativeSession || cli.status === "unknown") ? cli.status : status) }
         : { id, title: desktopNativeCopy.en.unreadableTask, status, unreadable: true });
     }
   }
@@ -637,7 +642,7 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
     storageById.set(id, nativeHome);
     rows.push({ id, status, title: cleanText(title, key) });
   }
-  const active = new Set([...liveCliRuns.values()].map(({ taskId }) => taskId));
+  const active = new Set([...interactiveCodeRuns.values()].map(({ taskId }) => taskId));
   if (state.capabilities?.providerCliExec && project) for (const provider of liveCliProviders) {
     const home = liveHistoryHome(provider);
     for (const { root, ...saved } of listNativeHistory(home, (path) => same(path, project.path) || !!liveCliWorktree(path, project), { liveHome: provider })) {
@@ -807,12 +812,13 @@ function setCodeTaskTitles(enabled: boolean) {
 }
 
 // A completed saved task gets one title request. The journal and its messages remain untouched.
-async function generateSavedCodeTitle(task: Task | null) {
+async function generateSavedCodeTitle(task: Task | null, source = projectRoot) {
   const id = task?.id;
-  const file = codeHistoryDisplayFile();
+  const file = codeHistoryDisplayFile(source);
   if (!id || !file || !browserSession || !state.capabilities?.codeTaskTitle || !state.codeTaskTitles ||
       codeProjectOwner() !== browserSession.accountId || task.status !== "completed" ||
-      task.savedLocally === false || !historyStorage.has(id) || signingOut || closing) return;
+      task.savedLocally === false || !source || !(source === projectRoot ? historyStorage.has(id) :
+        collectCodeHistory(source).some((row) => row.id === id && !row.unreadable)) || signingOut || closing) return;
   const first = task.entries.find((entry) => entry.role === "user");
   if (first?.role !== "user") return;
   const input = first.text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]?.split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0] ?? "";
@@ -837,31 +843,91 @@ async function generateSavedCodeTitle(task: Task | null) {
   } catch { /* Keep the task's original title if generation or local storage is unavailable. */ }
 }
 
-function leaveLiveCliRun() {
-  if (!openLiveCliRun) return;
-  openLiveCliRun = null;
+function leaveOpenCodeRun() {
+  if (!openCodeRunKey) return;
+  openCodeRunKey = null;
   state.busy = false;
 }
 
-function liveCliRunInProject(key: string) {
-  const run = liveCliRuns.get(key);
+/** Window tools reply only to the foreground process. Keep it attached until the reply has been delivered. */
+async function finishForegroundTool(request: Promise<void>) {
+  foregroundToolRequests++;
+  broadcast();
+  try { await request; }
+  finally { foregroundToolRequests--; broadcast(); }
+}
+
+function canBackgroundApiRun() {
+  return !!(worker && runId && !discardedRunId && state.busy && state.task?.execution?.executionMode === "tomverse_api" &&
+    state.task.id && state.task.savedLocally && state.task.status === "running" && projectRoot && !projectRoot.remote &&
+    !pending && !foregroundWaiting && !approvalWindow && !pendingMutation && !pendingInspection && !confirmingMutation && !foregroundToolRequests &&
+    !pendingFollowUp && !pendingQueue && !activeContinuation && !activeCliContinuation && !pendingCliContinuation &&
+    !codePluginScope && !signingOut && !closing && !suspended && !chatSession.signal.aborted);
+}
+
+/** Leave the existing process running in its folder. The next foreground task gets its own worker. */
+function leaveCodeConversation() {
+  if (openCodeRunKey) {
+    if (pendingQueue || pendingFollowUp) return false;
+    leaveOpenCodeRun();
+    return true;
+  }
+  if (!state.busy) return true;
+  const task = state.task;
+  const child = worker;
+  const key = runId;
+  const source = projectRoot;
+  const scope = currentHistoryScope();
+  if (!canBackgroundApiRun() || !task || !child || !key || !source || !scope) return false;
+  const worktree = task.worktree && readManagedWorktree(managedWorktreeHome(scope), task.root);
+  if (task.root !== source.path && (!worktree || worktree.info.unavailable)) return false;
+  const project = worktree?.project ?? source;
+  parallel.lanes.adopt(key, task, { type: "start", project, sourceProject: source, scope: managedScope(scope, project) },
+    adapt(child), chatSession.signal);
+  interactiveCodeRuns.set(key, { source, owner: chatSession.signal, taskId: task.id, apiWorker: child });
+  if (codeBrowser) codeBrowser.grant = undefined;
+  browserAgent.abortAll();
+  computer.host.abortAll();
+  child.off("message", onWorkerMessage);
+  child.on("message", (event: WorkerEvent) => {
+    if (!("runId" in event) || event.runId !== key) return;
+    // A background worker cannot read or operate the foreground window or its terminal.
+    if (event.type === "browser-agent" || event.type === "computer-agent") {
+      child.postMessage({ type: event.type === "browser-agent" ? "browser-agent-result" : "computer-agent-result",
+        runId: key, requestId: event.requestId, reply: { status: "error", message: "This tool requires the foreground task." } } satisfies WorkerCommand);
+    } else if (event.type === "browser-snapshot") child.postMessage({ type: "browser-snapshot-result", runId: key, requestId: event.requestId, text: null } satisfies WorkerCommand);
+    else if (event.type === "terminal-read") child.postMessage({ type: "terminal-read-result", runId: key, requestId: event.requestId, reply: null } satisfies WorkerCommand);
+    else if (event.type === "follow-up-queued" || event.type === "queue-result") onWorkerMessage(event);
+  });
+  worker = null;
+  runId = null;
+  state.busy = false;
+  state.task = null;
+  bootWorker(true);
+  return true;
+}
+
+function codeRunInProject(key: string) {
+  const run = interactiveCodeRuns.get(key);
   return !!(run && !run.owner.aborted && projectRoot?.identity === run.source.identity && same(projectRoot.path, run.source.path));
 }
 
 function refreshParallel() {
-  if (openLiveCliRun) {
-    const task = parallel.lanes.task(openLiveCliRun);
-    if (task && liveCliRunInProject(openLiveCliRun)) {
-      state.task = task;
+  if (openCodeRunKey) {
+    const task = parallel.lanes.task(openCodeRunKey);
+    if (task && codeRunInProject(openCodeRunKey)) {
+      const evidence = interactiveCodeRuns.get(openCodeRunKey)?.apiEvidence;
+      state.task = evidence ? { ...task, ...evidence } : task;
       state.busy = true;
-    } else leaveLiveCliRun();
+    } else leaveOpenCodeRun();
   }
   state.parallel = parallel.parallelView();
-  state.activeCodeRun = openLiveCliRun ?? undefined;
-  state.activeCodeRuns = state.parallel.rows.filter((row) => liveCliRunInProject(row.key));
+  state.canBackgroundCodeTask = canBackgroundApiRun();
+  state.activeCodeRun = openCodeRunKey ?? undefined;
+  state.activeCodeRuns = state.parallel.rows.filter((row) => codeRunInProject(row.key));
   const projectRuns: NonNullable<Snapshot["codeProjectRuns"]> = {};
   for (const row of state.parallel.rows) {
-    const run = liveCliRuns.get(row.key);
+    const run = interactiveCodeRuns.get(row.key);
     if (!run || run.owner.aborted) continue;
     const project = state.codeProjects?.items.find(({ folder }) => same(folder, run.source.path));
     if (project) (projectRuns[project.id] ??= []).push(row);
@@ -936,7 +1002,7 @@ function broadcast() {
   state.remote = remoteHost.snapshot();
   state.remoteEnabled = remoteHost.enabled();
   state.taskApproval = signingOut || closing ? undefined
-    : openLiveCliRun ? parallel.lanes.inlineApproval(openLiveCliRun)
+    : openCodeRunKey ? parallel.lanes.inlineApproval(openCodeRunKey)
     : inlineApprovalRun && inlineApprovalRun === runId ? pending ?? undefined : undefined;
   if (codeApprovalView && state.taskApproval?.id !== codeApprovalView.id) closeCodeApprovalView();
   for (const id of codeApprovalPlacements.keys()) if (!parallel.lanes.hasApproval(id)) codeApprovalPlacements.delete(id);
@@ -1524,7 +1590,7 @@ function answer(decision: Decision) {
 }
 
 function stop() {
-  if (openLiveCliRun) { parallel.lanes.stop(openLiveCliRun); return; }
+  if (openCodeRunKey) { parallel.lanes.stop(openCodeRunKey); return; }
   if (!runId || !worker || state.task?.status === "stopping") return;
   if (codeBrowser) codeBrowser.grant = undefined;
   browserAgent.abortAll();
@@ -1589,7 +1655,7 @@ function cleanHistory(value: string) {
  * wider than the mode. No Tomverse connection, token or credit is part of it.
  */
 async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typeof startInput>, "prompt" | "model" | "mode" | "saveHistory" | "independentReview">,
-    executionMode: CodeExecutionMode | undefined, references: NonNullable<Task["references"]>, copiedPaths: ReadonlySet<string>, previous?: Task) {
+    executionMode: CodeExecutionMode | undefined, references: NonNullable<Task["references"]>, copiedPaths: ReadonlySet<string>, previous?: Task, recoverySeq?: number) {
   const choice = liveCliChoiceForModel(draft.model);
   const provider = choice?.provider;
   const file = provider ? liveCliFile[provider] : undefined;
@@ -1628,6 +1694,8 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     if (!parallel.lanes.hasRoomForOpenTask()) throw new ProviderCliStartError("cliStartParallelLimit");
     assertProjectRoot(source);
   };
+  const apiRecord = previous?.id ? historyRecord(previous.id) : null;
+  const linkedHome = apiRecord && previous?.id && apiRecord.storage === apiRecord.scope.home ? recoveryCliHome(apiRecord.storage, previous.id) : null;
   let worktree: ManagedWorktree | null = null;
   let resolved: Awaited<ReturnType<typeof providerCli.resolveSaved>>;
   choosing = true;
@@ -1638,7 +1706,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     checkReady();
     const prepare = (project: ProjectRoot) => carryAttachmentCopies(new Workspace(source.path, [app.getPath("userData")]), project.path, [...copiedPaths], checkReady);
     if (previous && !same(previous.root, source.path)) {
-      worktree = liveCliWorktree(previous.root, source);
+      worktree = apiRecord ? readManagedWorktree(managedWorktreeHome(apiRecord.scope), previous.root) : liveCliWorktree(previous.root, source);
       if (!worktree || worktree.info.unavailable) throw new ProviderCliStartError("cliStartHistoryUnavailable");
       if (parallel.lanes.folderBusy(worktree.project.path)) throw new ProviderCliStartError("cliStartHistoryUnavailable");
       if (copiedPaths.size) await prepare(worktree.project);
@@ -1662,18 +1730,20 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   assertProjectRoot(project);
   const text = cleanText(draft.prompt, key);
   const id = previous?.id ?? (draft.saveHistory === false ? null : Journal.newId());
-  const storageProvider = previous && id ? liveHistory.get(id) : provider;
-  const home = id && storageProvider ? liveHistoryHome(storageProvider) : null;
+  const storageProvider = linkedHome ? provider : previous && id ? liveHistory.get(id) : provider;
+  const home = linkedHome || (id && storageProvider ? liveHistoryHome(storageProvider) : null);
   // The checkpoint can keep edits from earlier turns after switching the next turn to Read only.
   const before = previous && storageProvider && home && id ? readNativeHistory(home, id, project.path, { liveHome: storageProvider }) : null;
-  if (previous && !before) throw new ProviderCliStartError("cliStartHistoryUnavailable");
+  if (recoverySeq !== undefined && (!linkedHome || !apiRecord || !previous || existsSync(linkedHome))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
+  if (previous && !before && recoverySeq === undefined) throw new ProviderCliStartError("cliStartHistoryUnavailable");
   const mode = permission === "read_only" && before?.mode !== "agent" ? "ask" : "agent";
   const task: Task = { ...liveCliConversation(previous, text, references), id, root: project.path, status: "starting",
     worktree: worktree?.info, execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
     readOnly: cliPermissionPlan(provider, permission).grants === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model, liveCliTests: previous?.liveCliTests };
   const selected = state.task;
-  liveCliRuns.set(run, { source, owner: session, taskId: id, ...(home ? { history: { home, mode } } : {}) });
-  openLiveCliRun = run;
+  const apiEvidence = linkedHome && previous ? { transmission: previous.transmission, apiUsage: previous.apiUsage, checks: previous.checks } : undefined;
+  interactiveCodeRuns.set(run, { source, owner: session, taskId: id, apiEvidence, ...(home ? { history: { home, mode } } : {}) });
+  openCodeRunKey = run;
   state.task = task;
   state.busy = true;
   try {
@@ -1686,12 +1756,24 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
         protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),
         ...(providerCliExecFixture ? { argsPrefix: providerCliExecFixture.argsPrefix } : resolved.args ? { argsPrefix: resolved.args } : {}), ...(zai ? { zai } : {}) } }, () => {
       if (!home) return;
-      try { saveNativeHistory(home, task, mode, true); }
-      catch { throw new ProviderCliStartError("cliStartHistoryUnavailable"); }
+      let original: Journal | undefined;
+      let unlock: (() => void) | undefined;
+      try {
+        if (recoverySeq !== undefined && apiRecord && id) {
+          unlock = claimCodeProject(project, codeProjectLocks());
+          original = Journal.open(apiRecord.storage, id);
+          if (original.broken || !matchesHistory(original.state, apiRecord.scope, apiRecord.storage) ||
+              currentHistoryScope()?.home !== apiRecord.scope.home || existsSync(home) ||
+              journalStatus(original.state) !== "failed" || !canContinueConversation(original.state) ||
+              original.state.generations.at(-1)?.seq !== recoverySeq) throw new Error("The recovery record changed.");
+        }
+        saveNativeHistory(home, task, mode, true);
+      } catch { throw new ProviderCliStartError("cliStartHistoryUnavailable"); }
+      finally { original?.release(); unlock?.(); }
     });
   } catch (error) {
-    liveCliRuns.delete(run);
-    leaveLiveCliRun();
+    interactiveCodeRuns.delete(run);
+    leaveOpenCodeRun();
     state.task = selected;
     if (error instanceof ProviderCliStartError) throw error;
     throw new ProviderCliStartError("cliStartUnavailable");
@@ -1792,7 +1874,7 @@ function layoutCodeApproval({ id, bounds }: z.infer<typeof codeApprovalLayout>) 
     return;
   }
   const owner = mainWindow;
-  const run = openLiveCliRun;
+  const run = openCodeRunKey;
   const request = run && parallel.lanes.inlineApproval(run);
   if (!owner || owner.isDestroyed() || !run || !request || request.id !== id || !request.inlineCodeApproval ||
       closing || signingOut || suspended || pending?.id === id) return;
@@ -1839,7 +1921,7 @@ function currentCodeApproval(event: Electron.IpcMainInvokeEvent) {
   if (!current || event.sender !== current.view.webContents) return null;
   trustedContents(event, current.view.webContents, approvalUrl);
   const request = parallel.lanes.inlineApproval(current.run);
-  if (current.run !== openLiveCliRun || !request || request.id !== current.id || !request.inlineCodeApproval ||
+  if (current.run !== openCodeRunKey || !request || request.id !== current.id || !request.inlineCodeApproval ||
       closing || signingOut || suspended) throw new Error("This Code request is no longer open.");
   return { request, current };
 }
@@ -1852,20 +1934,20 @@ function onWorkerMessage(event: WorkerEvent) {
     if (scope?.runId === event.runId && scope.active?.requestId === event.requestId) scope.active.controller.abort();
     return;
   }
-  if (event.type === "browser-snapshot") { void replyToBrowserSnapshot(event); return; }
-  if (event.type === "browser-agent") { void browserAgent.handle(event); return; }
-  if (event.type === "computer-agent") { void computer.host.handle(event); return; }
+  if (event.type === "browser-snapshot") { void finishForegroundTool(replyToBrowserSnapshot(event)); return; }
+  if (event.type === "browser-agent") { void finishForegroundTool(browserAgent.handle(event)); return; }
+  if (event.type === "computer-agent") { void finishForegroundTool(computer.host.handle(event)); return; }
   if (event.type === "terminal-read") { replyToTerminalRead(event); return; }
   if (event.type === "queue-result") {
     if (pendingQueue?.requestId === event.requestId) {
-      pendingQueue.resolve(event.ok && event.runId === runId && event.runId !== discardedRunId);
+      pendingQueue.resolve(event.ok && event.runId === (openCodeRunKey ?? runId) && event.runId !== discardedRunId);
       pendingQueue = null;
     }
     return;
   }
   if (event.type === "follow-up-queued") {
     if (pendingFollowUp?.requestId === event.requestId) {
-      pendingFollowUp.resolve(event.queued && event.runId === runId && event.runId !== discardedRunId);
+      pendingFollowUp.resolve(event.queued && event.runId === (openCodeRunKey ?? runId) && event.runId !== discardedRunId);
       pendingFollowUp = null;
     }
     return;
@@ -2221,7 +2303,7 @@ function setProjectPermissionMode(mode: PermissionModeId) {
   parallel.permissionChanged();
 }
 
-const canChangeCodeProject = () => (!state.busy || !!openLiveCliRun) && !pendingMutation && !choosing && !closing && !signingOut && !suspended;
+const canChangeCodeProject = () => (!state.busy || !!openCodeRunKey || canBackgroundApiRun()) && !pendingMutation && !choosing && !closing && !signingOut && !suspended;
 
 /** The register of Code projects (Desktop > Code > project picker): per account, on this computer only. */
 const codeProjectHost = createCodeProjectHost({
@@ -2243,7 +2325,11 @@ const codeProjectHost = createCodeProjectHost({
     return picked.filePaths[0] ?? null;
   },
   open: (folder, restorePermission) => chooseRoot(folder, restorePermission),
-  current: () => (projectRoot && !projectRoot.remote ? projectRoot.path : null),
+  current: (verifyIdentity) => {
+    if (!projectRoot || projectRoot.remote) return null;
+    if (verifyIdentity) try { assertProjectRoot(projectRoot); } catch { return null; }
+    return projectRoot.path;
+  },
   currentIdentity: () => projectRoot && !projectRoot.remote ? codeProjectPermissionIdentity(projectRoot) : null,
   refreshHistory,
   permission: () => permissionHost.current,
@@ -2405,7 +2491,7 @@ function syncCodeConnection(owner: StoredDesktopSession) {
   if (!linkedCode) void restoreCodeKey(owner);
 }
 
-function bootWorker() {
+function bootWorker(keepCatalog = false) {
   const child = forkRunner();
   worker = child;
   child.postMessage(permissionHost.runtimeMessage());
@@ -2455,7 +2541,7 @@ function bootWorker() {
     broadcast();
   });
   if (DESKTOP_FIXTURE_ALLOWED && fixture) send({ type: "clean-deleted-history", protectedRoot: app.getPath("userData") });
-  requestCodeCatalog();
+  if (!keepCatalog || !state.models.length) requestCodeCatalog(keepCatalog);
 }
 
 function requestCodeCatalog(keepVisible = false) {
@@ -2501,8 +2587,9 @@ async function chooseRoot(target: string, restorePermission: () => void) {
     const reverse = relative(protectedRoot, root);
     if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
     const git = await readGitProject(project);
-    if (session.aborted || closing || signingOut || suspended || pendingMutation || (state.busy && !openLiveCliRun)) return false;
+    if (session.aborted || closing || signingOut || suspended || pendingMutation) return false;
     assertProjectRoot(project);
+    if (!leaveCodeConversation()) return false;
     const projectChanged = state.root !== root || projectRoot?.identity !== project.identity;
     if (projectChanged) {
       if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
@@ -2511,7 +2598,6 @@ async function chooseRoot(target: string, restorePermission: () => void) {
       referenceDraft++;
       workspaceHandoff = null;
     }
-    leaveLiveCliRun();
     projectRoot = project;
     codeGitProject = git;
     codeWorktreeDraft = undefined;
@@ -2736,11 +2822,11 @@ function previewCodeProjectHistory(id: string) {
 }
 
 function openLiveCodeRun(key: string) {
-  if ((state.busy && !openLiveCliRun) || pendingMutation || choosing || !liveCliRunInProject(key)) return false;
+  if (pendingMutation || choosing || !codeRunInProject(key)) return false;
   const task = parallel.lanes.task(key);
-  if (!task) return false;
+  if (!task || !leaveCodeConversation()) return false;
   discardTransientTask(state.task);
-  openLiveCliRun = key;
+  openCodeRunKey = key;
   state.task = task;
   state.busy = true;
   broadcast();
@@ -2748,10 +2834,9 @@ function openLiveCodeRun(key: string) {
 }
 
 function loadHistory(id: string) {
-  if ((state.busy && !openLiveCliRun) || pendingMutation || choosing || !state.history.some((row) => row.id === id)) return;
+  if (pendingMutation || choosing || !state.history.some((row) => row.id === id)) return;
   const task = readTaskHistory(id);
-  if (!task) return;
-  leaveLiveCliRun();
+  if (!task || !leaveCodeConversation()) return;
   discardTransientTask(state.task);
   state.task = task;
   broadcast();
@@ -2815,11 +2900,20 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
     transmission, apiUsage, readOnly: saved.readOnly, references: journalReferences(saved, key),
     canResume: available && record.storage === record.scope.home && canResumeJournal(saved),
     canResumeAfterQuota: available && record.storage === record.scope.home && canResumeQuotaJournal(saved),
+    canContinueConversation: available && record.storage === record.scope.home && canContinueConversation(saved),
     canAnswerClarification: available && record.storage === record.scope.home && canAnswerClarification(saved),
     canRewind: available && record.storage === record.scope.home ? canRewindJournal(saved) : undefined,
     pendingFollowUp: journalPendingFollowUp(saved, key),
     ...journalEngine(saved, key), context: journalContext(saved),
   };
+  if (existsSync(recoveryCliHome(record.storage, id))) {
+    const savedCli = readNativeHistory(recoveryCliHome(record.storage, id), id, record.project.path, { liveHome: null });
+    const provider = savedCli?.liveCliSelection && liveCliProviderForModel(savedCli.liveCliSelection);
+    if (apiOnly || !savedCli || !provider) return { ...task, status: "unknown", canCheckRecovery: false, canResume: false,
+      canContinueConversation: false, canRewind: undefined };
+    return { ...restoredNativeTask(savedCli), liveCli: true, execution: liveCliExecution(provider), worktree: record.worktree,
+      transmission, apiUsage, checks: task.checks };
+  }
   if (apiOnly || record.worktree) return task;
   if (DESKTOP_FIXTURE_ALLOWED && saved.codeContinuation) {
     const source = continuationSource(id, record.scope)?.saved;
@@ -2838,10 +2932,16 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
   return task;
 }
 
-function answerCodeClarification(id: string, text: string) {
+function continueApiConversation(id: string, text: string, referenceIds: string[] = [], recovery?: { seq: number; model: string }) {
   const task = state.task;
   const connection = codeConnection();
-  if (task?.id !== id || task.status !== "clarification" || !task.canAnswerClarification ||
+  const clarification = task?.status === "clarification";
+  const references = referenceIds.map((id) => codeReferences.get(id));
+  if ((clarification && references.length) || references.some((reference) => !reference)) return false;
+  const files = references.flatMap((ref) => ref ? [{ path: ref.path, kind: ref.kind }] : []);
+  const copiedPaths = references.flatMap((ref) => ref && ownedCopies.has(ref.id) ? [ref.path] : []);
+  if (!task || task.id !== id || !(clarification ? task.canAnswerClarification : task.canContinueConversation) ||
+      !parallel.lanes.hasRoomForOpenTask() || parallel.lanes.folderBusy(task.root) ||
       task.execution?.executionMode !== "tomverse_api" || !connection || !worker ||
       state.busy || pendingMutation || pendingFollowUp || confirmingMutation || recoveryCheckPending() || signingOut ||
       invalidatingSession || linkAttempt || suspended || closing || state.update.stage === "installing" || choosing ||
@@ -2852,12 +2952,17 @@ function answerCodeClarification(id: string, text: string) {
   return new Promise<boolean>((resolve) => {
     const requestId = randomUUID();
     runId = randomUUID();
-    pendingFollowUp = { requestId, resolve };
+    pendingFollowUp = { requestId, resolve(accepted) {
+      if (accepted) for (const ref of references) {
+        if (ref && codeReferences.get(ref.id) === ref) { codeReferences.delete(ref.id); ownedCopies.delete(ref.id); }
+      }
+      resolve(accepted);
+    } };
     state.busy = true;
-    state.task = { ...task, status: "starting", canAnswerClarification: false };
+    state.task = { ...task, status: "starting", canAnswerClarification: false, canContinueConversation: false };
     try {
       send({ ...record, type: "resume", runId, protectedRoot: app.getPath("userData"), connection, ...codeRunTools(),
-        previous: task, afterClarification: { requestId, text } });
+        previous: task, ...(clarification ? { afterClarification: { requestId, text } } : { nextTurn: { requestId, text, references: files, copiedPaths, recovery } }) });
     } catch {
       runId = null;
       pendingFollowUp = null;
@@ -3463,7 +3568,7 @@ function clearAccountWorkspace() {
     discardedRunId = runId;
     stop();
   }
-  leaveLiveCliRun();
+  leaveOpenCodeRun();
   parallel.lanes.stopAll();
   pendingInspection?.settle(null);
   discardTransientTask(state.task);
@@ -4932,7 +5037,7 @@ const parallel = createParallelHost({
     const source = start.sourceProject ?? start.project;
     const sameProject = projectRoot && same(projectRoot.path, source.path) && projectRoot.identity === source.identity;
     if (start.type === "start-provider-cli") return sameProject ? message : { ...message, mode: "read_only" };
-    if (message.mode === "allow_all" && (!sameProject || currentHistoryScope()?.home !== start.scope.home)) {
+    if ((message.mode === "allow_all" || message.mode === "auto_review") && (!sameProject || currentHistoryScope()?.home !== start.scope.home)) {
       return { ...message, mode: "ask" };
     }
     return message;
@@ -4944,7 +5049,7 @@ const parallel = createParallelHost({
   },
   foreground: () => {
     const task = state.task;
-    if (!task || task.liveCli) return null;
+    if (!task || task.liveCli || openCodeRunKey) return null;
     const busy = Boolean(runId && runId !== discardedRunId && state.busy);
     const said = [...task.entries].reverse().find((entry) => entry.role !== "user" && entry.role !== "plan" && entry.text.trim());
     return { key: busy && runId ? runId : IDLE_OPEN_TASK_KEY, busy, folder: task.root, title: task.title, status: task.status, taskId: task.id, changes: task.changes.length,
@@ -4952,15 +5057,20 @@ const parallel = createParallelHost({
   },
   stopForeground: stop,
   taskSaved: (task, key, review) => {
-    const live = liveCliRuns.get(key);
+    const live = interactiveCodeRuns.get(key);
     if (live) {
-      liveCliRuns.delete(key);
+      if (task && live.apiEvidence) task = { ...task, ...live.apiEvidence };
+      interactiveCodeRuns.delete(key);
       if (task?.id && live.history) {
         try { saveNativeHistory(live.history.home, task, live.history.mode); }
         catch { task.entries.push(desktopCodeNotice("unreadableCheckpoint")); }
       }
-      if (key === openLiveCliRun) {
-        leaveLiveCliRun();
+      if (key === openCodeRunKey) {
+        pendingFollowUp?.resolve(false);
+        pendingFollowUp = null;
+        pendingQueue?.resolve(false);
+        pendingQueue = null;
+        leaveOpenCodeRun();
         if (!live.owner.aborted) state.task = task;
       }
       if (!live.owner.aborted) {
@@ -4975,7 +5085,7 @@ const parallel = createParallelHost({
       }
     }
     refreshHistory();
-    if (!live?.owner.aborted) void generateSavedCodeTitle(task);
+    if (!live?.owner.aborted) void generateSavedCodeTitle(task, live?.source ?? projectRoot);
   },
   pumpApprovals: () => setImmediate(pumpApprovals),
   newWindow,
@@ -5257,7 +5367,7 @@ function registerIpc() {
     const session = chatSession.signal;
     const item = input.action === "select" ? input.item : undefined;
     // A run may finish while the requested project opens. Keep a reference to its saved conversation.
-    const live = item?.kind === "run" ? liveCliRuns.get(item.id) : undefined;
+    const live = item?.kind === "run" ? interactiveCodeRuns.get(item.id) : undefined;
     const reply = await codeProjectHost.run(input);
     if (input.action !== "select" || !item || !reply.result.ok) return reply;
     if (session.aborted || closing || signingOut || codeProjectHost.view().selectedId !== input.id) return { ...reply, itemOpened: false };
@@ -5284,8 +5394,7 @@ function registerIpc() {
   main("desktop:preview-code-reference", (value) => previewCodeReference(codeReferencePreview.parse(value)));
   main("desktop:open-code-run", (value) => { openLiveCodeRun(z.uuid().parse(value)); });
   main("desktop:new-task", async () => {
-    if ((state.busy && !openLiveCliRun) || pendingMutation || choosing) return;
-    leaveLiveCliRun();
+    if (pendingMutation || choosing || !leaveCodeConversation()) throw new Error("The current task cannot be left yet.");
     discardTransientTask(state.task);
     state.task = null;
     codeWorktreeDraft = undefined;
@@ -5354,9 +5463,12 @@ function registerIpc() {
     }
     const previous = continueLiveCliId ? state.task : null;
     if (continueLiveCliId) {
-      const provider = liveHistory.get(continueLiveCliId);
+      const linked = historyRecord(continueLiveCliId);
+      const provider = liveHistory.get(continueLiveCliId) ?? (linked && liveCliProviderForModel(previous?.liveCliSelection ?? ""));
+      const previousHome = linked && linked.storage === linked.scope.home ? recoveryCliHome(linked.storage, continueLiveCliId) : provider && liveHistoryHome(provider);
       if (!previous?.liveCli || previous.id !== continueLiveCliId || previous.worktree?.unavailable ||
-          !canContinueLiveCliStatus(previous.status) || !provider || historyStorage.get(continueLiveCliId) !== liveHistoryHome(provider) ||
+          !canContinueLiveCliStatus(previous.status) || !provider || !previousHome ||
+          (!linked && historyStorage.get(continueLiveCliId) !== previousHome) ||
           preference !== "provider_cli" || draft.saveHistory === false || draft.pluginConnectionId || handoffId ||
           parallelStart || sourceProject.remote || workspace?.kind === "worktree") {
         throw new ProviderCliStartError("cliStartHistoryUnavailable");
@@ -5368,7 +5480,7 @@ function registerIpc() {
         await startProviderCliTask(sourceProject, draft, "provider_cli", references, copiedPaths, previous);
         return;
       }
-      if (!readNativeHistory(liveHistoryHome(provider), continueLiveCliId, previous.root, { liveHome: provider })) {
+      if (!readNativeHistory(previousHome, continueLiveCliId, previous.root, { liveHome: provider })) {
         throw new ProviderCliStartError("cliStartHistoryUnavailable");
       }
     }
@@ -5479,17 +5591,19 @@ function registerIpc() {
     if (workspace?.kind === "worktree" && draft.mode !== "agent") throw new Error("Select Agent to start a worktree.");
     assertProjectRoot(sourceProject);
     let worktree: ManagedWorktree | undefined;
-    if (!hybrid && draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree")) {
+    const needsParallelWorktree = draft.mode === "agent" && workspace?.kind !== "local" && !parallelStart &&
+      parallel.lanes.folderBusy(sourceProject.path) && codeGitProject && codeGitProject !== "unavailable";
+    if (needsParallelWorktree || (!hybrid && draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree"))) {
       if (hasCredential(input.prompt, connection.key)) throw new Error("The Code request contains a Tomverse credential.");
       const git = codeGitProject;
       const reservation = codeWorktreeDraft;
-      if (!git || git === "unavailable" || !reservation || (workspace && reservation.id !== workspace.id)) {
+      if (!git || git === "unavailable" || !reservation || (workspace?.kind === "worktree" && reservation.id !== workspace.id)) {
         throw new Error("Check the starting branch or select the current folder.");
       }
       const session = chatSession.signal;
       choosing = true;
       try {
-        worktree = await createManagedWorktree(sourceProject, git, reservation.home, reservation.id, workspace?.base ?? git.bases[0]!, {
+        worktree = await createManagedWorktree(sourceProject, git, reservation.home, reservation.id, workspace?.kind === "worktree" ? workspace.base : git.bases[0]!, {
           references: committed,
           checkReady(project) {
             if (projectRoot !== sourceProject || codeConnection() !== connection || !worker || session.aborted || signingOut ||
@@ -5546,7 +5660,7 @@ function registerIpc() {
     const prompt = cleanText(input.prompt, connection.key);
     discardTransientTask(state.task);
     state.task = { id: null, root: project.path, worktree: worktree?.info, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
-      execution: route, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
+      execution: route, model: model.id, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
     const approval = state.codeFallback;
     pendingCliContinuation = !project.remote && !worktree && input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
       (input.mode !== "agent" || codexRunFixture.allowFileEdits) && input.saveHistory !== false &&
@@ -5595,18 +5709,63 @@ function registerIpc() {
     return true;
   });
   main("desktop:stop", stop);
-  main("desktop:follow-up", followUpTask = (value) => {
-    const { id, text } = followUpInput.parse(value);
+  main("desktop:recover-code", async (value) => {
+    const { id, seq, model } = recoverCodeInput.parse(value);
     const task = state.task;
-    if (typeof id === "string" && task?.status === "clarification") return answerCodeClarification(id, text);
+    const source = projectRoot;
+    const connection = codeConnection();
+    const session = chatSession.signal;
+    const available = () => state.task === task && projectRoot === source && codeConnection() === connection &&
+      !session.aborted && !state.busy && !choosing && !pendingMutation && !pendingFollowUp && !confirmingMutation &&
+      !recoveryCheckPending() && !suspended && !signingOut && !closing && state.update.stage !== "installing";
+    if (!task || task.id !== id || !connection || !source || !available() || !task.canContinueConversation ||
+        task.status !== "failed" || !isApiRecovery(task) || task.transmission.at(-1)?.seq !== seq) return {};
+    const choices = recoveryModels(task, state);
+    const prompt = desktopCodeRecoveryCopy[state.language ?? "en"].resumeInstruction;
+    if (!model) {
+      if (!state.capabilities?.codeRouteOnly || !choices.alternatives.length) return {};
+      const eligible = [...new Set(choices.alternatives.flatMap((m) => m.via ? [m.provider] : []))];
+      const usesSession = "session" in connection && connection.session === true;
+      if (usesSession && browserSession && codeTokenDue()) await refreshCodeToken(browserSession);
+      if (!available()) return {};
+      const credential = usesSession ? { identity: connection.key, bearer: () =>
+        codeToken?.accountId === browserSession?.accountId ? codeToken?.token ?? null : null, headers: { origin: DESKTOP_APP_ORIGIN } } : connection.key;
+      const gateway = new Gateway(resolveEndpoint({ endpoint: connection.endpoint, allowInsecureLocalhost: connection === fixture }, {}),
+        credential, undefined, `TomverseDesktop/${app.getVersion()}`);
+      const routed = z.object({ model: z.string(), provider: z.string(), providerModel: z.string().optional(), execution: z.enum(["cli", "api"]) })
+        .parse(await gateway.routeCodeTask(prompt, eligible, session, { context: liveCliContext(task, cleanHistory, true), excludeModelId: choices.same?.id }));
+      const chosen = choices.alternatives.find((m) => {
+        if (m.provider !== routed.provider) return false;
+        if (!m.via || routed.execution !== "cli") return false;
+        const choice = liveCliChoiceForModel(m.id);
+        return choice?.catalogueModelId === routed.model || (!!routed.providerModel && choice?.localModelId === routed.providerModel);
+      }) ?? choices.alternatives.find((m) => !m.via && m.id === routed.model && m.provider === routed.provider);
+      return available() && chosen ? { suggestion: chosen.id } : {};
+    }
+    const chosen = [choices.same, ...choices.alternatives].find((m) => m?.id === model);
+    if (!chosen) return {};
+    if (chosen.via) {
+      if (source.remote || !parallel.lanes.hasRoomForOpenTask() || parallel.lanes.folderBusy(task.root)) return {};
+      await startProviderCliTask(source, { model, mode: task.readOnly ? "ask" : "agent", saveHistory: true, prompt },
+        "provider_cli", [], new Set(), task, seq);
+      return { accepted: true };
+    }
+    return await continueApiConversation(id, prompt, [], { seq, model }) ? { accepted: true } : {};
+  });
+  main("desktop:follow-up", followUpTask = (value) => {
+    const { id, text, referenceIds } = followUpInput.parse(value);
+    const task = state.task;
+    if (typeof id === "string" && (task?.status === "clarification" || task?.canContinueConversation)) return continueApiConversation(id, text, referenceIds);
+    if (referenceIds?.length) return false;
     if (typeof id === "string" && task?.status === "blocked") return resumeQuotaTask(id, text);
     const connection = codeConnection();
-    const activeRunId = runId;
+    const activeRunId = openCodeRunKey ?? runId;
+    const recipient = openCodeRunKey ? interactiveCodeRuns.get(openCodeRunKey)?.apiWorker : worker;
     const matchesTask = typeof id === "string" ? task?.id === id && task.execution?.executionMode === "tomverse_api"
       : DESKTOP_FIXTURE_ALLOWED && cliRunFixture && task?.execution?.executionMode === "provider_cli" &&
         task.execution.provider === nativeFixtureExecution.provider &&
         task.nativeSession?.threadId === id.threadId && task.nativeSession.turnId === id.turnId;
-    if (!worker || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
+    if (!recipient || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
         !matchesTask || task?.status !== "running" || task.pendingFollowUp || pendingFollowUp || suspended || closing || signingOut ||
         hasCredential(text, connection.key)) return false;
     assertProjectRoot(projectRoot);
@@ -5618,7 +5777,7 @@ function registerIpc() {
     return new Promise<boolean>((resolve) => {
       const requestId = randomUUID();
       pendingFollowUp = { requestId, resolve };
-      try { send({ type: "follow-up", runId: activeRunId, requestId, text, ...picturesOf(text) }); }
+      try { recipient.postMessage({ type: "follow-up", runId: activeRunId, requestId, text, ...picturesOf(text) } satisfies WorkerCommand); }
       catch {
         pendingFollowUp = null;
         resolve(false);
@@ -5629,8 +5788,9 @@ function registerIpc() {
     const { id, operation } = queueInput.parse(value);
     const task = state.task;
     const connection = codeConnection();
-    const activeRunId = runId;
-    if (!worker || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
+    const activeRunId = openCodeRunKey ?? runId;
+    const recipient = openCodeRunKey ? interactiveCodeRuns.get(openCodeRunKey)?.apiWorker : worker;
+    if (!recipient || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
         task?.id !== id || task.execution?.executionMode !== "tomverse_api" || (task.status !== "running" && task.status !== "approval") ||
         pendingQueue || suspended || closing || signingOut || ("text" in operation && hasCredential(operation.text, connection.key))) return false;
     assertProjectRoot(projectRoot);
@@ -5642,7 +5802,7 @@ function registerIpc() {
     return new Promise<boolean>((resolve) => {
       const requestId = randomUUID();
       pendingQueue = { requestId, resolve };
-      try { send({ type: "queue", runId: activeRunId, requestId, operation }); }
+      try { recipient.postMessage({ type: "queue", runId: activeRunId, requestId, operation } satisfies WorkerCommand); }
       catch {
         pendingQueue = null;
         resolve(false);
@@ -5677,8 +5837,8 @@ function registerIpc() {
   main("desktop:review-task-approval", (value) => {
     const id = z.uuid().parse(value);
     if (approvalWindow || closing || signingOut || suspended) return false;
-    if (openLiveCliRun) {
-      const request = parallel.lanes.inlineApproval(openLiveCliRun);
+    if (openCodeRunKey) {
+      const request = parallel.lanes.inlineApproval(openCodeRunKey);
       if (pending || request?.id !== id || request.inlineCodeApproval) return false;
       shownLaneCard = id;
       showApproval(request);
@@ -5692,19 +5852,21 @@ function registerIpc() {
   main("desktop:stop-background", (value) => {
     const { id, handle } = backgroundInput.parse(value);
     const task = state.task;
-    const activeRunId = runId;
-    if (!worker || !activeRunId || activeRunId === discardedRunId || !state.busy || task?.id !== id ||
+    const activeRunId = openCodeRunKey ?? runId;
+    const recipient = openCodeRunKey ? interactiveCodeRuns.get(openCodeRunKey)?.apiWorker : worker;
+    if (!recipient || !activeRunId || activeRunId === discardedRunId || !state.busy || task?.id !== id ||
         task.execution?.executionMode !== "tomverse_api" || suspended || closing || signingOut) return false;
-    try { send({ type: "stop-background", runId: activeRunId, handle }); return true; }
+    try { recipient.postMessage({ type: "stop-background", runId: activeRunId, handle } satisfies WorkerCommand); return true; }
     catch { return false; }
   });
   main("desktop:stop-subagents", (value) => {
     const { id, subtask } = subagentStopInput.parse(value);
     const task = state.task;
-    const activeRunId = runId;
-    if (!worker || !activeRunId || activeRunId === discardedRunId || !state.busy || task?.id !== id ||
+    const activeRunId = openCodeRunKey ?? runId;
+    const recipient = openCodeRunKey ? interactiveCodeRuns.get(openCodeRunKey)?.apiWorker : worker;
+    if (!recipient || !activeRunId || activeRunId === discardedRunId || !state.busy || task?.id !== id ||
         task.execution?.executionMode !== "tomverse_api" || suspended || closing || signingOut) return false;
-    try { send({ type: "stop-subagent", runId: activeRunId, ...(subtask ? { subtask } : {}) }); return true; }
+    try { recipient.postMessage({ type: "stop-subagent", runId: activeRunId, ...(subtask ? { subtask } : {}) } satisfies WorkerCommand); return true; }
     catch { return false; }
   });
   main("desktop:resume", (value) => {
