@@ -185,6 +185,7 @@ h1 { white-space: pre-line; font-size: 34px; line-height: 1.5; font-weight: 650;
 .answer-sources summary { width: fit-content; max-width: 100%; padding-block: .25rem; font-weight: 600; cursor: pointer; }
 .generated-file { display: grid; gap: .5rem; margin-block: .75rem; padding: 1rem; border: 1px solid currentColor; border-radius: .75rem; }
 .generated-file button { min-height: 44px; }
+.generated-file-revision { display: grid; gap: .25rem; }
 
 /* Compact conversation typography follows the shared web Markdown anatomy. */
 .account-button { background: transparent; color: var(--mobile-muted); }
