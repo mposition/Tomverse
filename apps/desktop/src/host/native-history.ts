@@ -93,6 +93,8 @@ export function nativeHistoryHome(apiHistoryHome: string, fixture: CliFixtureInp
 }
 
 export const nativeSessionDirectory = (home: string, id: string) => join(home, "sessions", sessionId.parse(id));
+/** Live CLI recovery is kept inside the original API session. */
+export const recoveryCliHome = (home: string, id: string) => join(nativeSessionDirectory(home, id), "recovery-cli");
 export const apiCliDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "cli");
 export const stagedNativeDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "native-source");
 export const retiredHistoryDirectory = (directory: string, identity: string) =>

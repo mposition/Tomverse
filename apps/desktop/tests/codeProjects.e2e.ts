@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
-import { FakeGateway, fixtureInitialWorkPlan, fixtureNeedsWorkPlan, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway";
+import { DEFAULT_MODELS, FakeGateway, fixtureInitialWorkPlan, fixtureNeedsWorkPlan, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway";
 import { Journal } from "../../tomverse-cli/src/session.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { bindProjectRoot } from "../src/host/project-root";
@@ -326,10 +326,49 @@ test("New task keeps an API worker running while another project answers and sta
   }
 });
 
+test("consecutive Code progress messages and Markdown paragraphs have a compact gap", { timeout: 60_000 }, async () => {
+  const w = await workspace("tomverse-code-message-spacing-");
+  const gateway = await new FakeGateway({ script: (_body, index) => index === 0
+    ? { text: "Checking the folder.", toolCalls: [{ name: "list_files", args: { path: "." } }] }
+    : { text: "Found the folder.\n\nReady to continue." } }).start();
+  let app: ElectronApplication | undefined;
+  try {
+    const descriptor = join(w.directory, "fixture.json");
+    await writeFile(descriptor, JSON.stringify({ root: w.alpha, profile: w.profile, endpoint: gateway.base, key: TEST_KEY }));
+    app = await launchNativeFixture(descriptor);
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await page.locator(".open-folder").click();
+    await page.getByTestId("project-existing-folder").click();
+    await selectCodeMode(page, "ask");
+    await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Inspect the folder");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
+    const id = (await state(page)).task!.id!;
+    await page.evaluate(async (id) => { await window.desktop.newTask(); await window.desktop.openHistory(id); }, id);
+    const lines = page.locator(".code-thread .entry--assistant p");
+    await expect(lines).toHaveText(["Checking the folder.", "Found the folder.", "Ready to continue."]);
+    const gaps = await lines.evaluateAll((elements) => elements.slice(1).map((el, i) => el.getBoundingClientRect().top - elements[i]!.getBoundingClientRect().bottom));
+    assert.ok(gaps.every((gap) => gap >= 0 && gap <= 5), JSON.stringify(gaps));
+    const turnGap = await page.locator(".code-thread").evaluate((thread) =>
+      thread.querySelector(".entry--assistant")!.getBoundingClientRect().top - thread.querySelector(".entry--user")!.getBoundingClientRect().bottom);
+    assert.ok(turnGap >= 12);
+  } finally {
+    await app?.close().catch(() => undefined);
+    await gateway.stop();
+    await removeNativeFixtureDirectory(w.directory);
+  }
+});
+
 test("a refunded upstream failure can continue in the same saved conversation after restart", { timeout: 90_000 }, async () => {
   const w = await workspace("tomverse-refunded-follow-up-");
-  const gateway = await new FakeGateway({ script: (_body, index) => index === 0
-    ? { fault: "refunded_stream" } : { text: "Continued after failure" } }).start();
+  const gateway = await new FakeGateway({ models: DEFAULT_MODELS.map((m) => ({ ...m, tomverse: { ...m.tomverse, context_window_tokens: 200_000 } })),
+    beforeStatus: () => {
+      if (holdReceipt) for (const receipt of gateway.receipts.values()) Object.assign(receipt, { status: "held", chargedCredits: null, heldCredits: 1 });
+    },
+    script: (_body, index) => index < 2
+    ? { fault: "refunded_stream" } : { text: index === 2 ? "Resumed on another model" : "Continued after failure" } }).start();
+  let holdReceipt = true;
   let app: ElectronApplication | undefined;
   try {
     const descriptor = join(w.directory, "fixture.json");
@@ -342,7 +381,17 @@ test("a refunded upstream failure can continue in the same saved conversation af
     await selectCodeMode(page, "ask");
     await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Investigate this project");
     await page.getByRole("button", { name: "Send Code request" }).click();
-    await expect(page.getByText("upstream_error", { exact: true })).toBeVisible({ timeout: 25_000 });
+    const unknownCard = page.getByTestId("code-recovery");
+    await expect.poll(async () => (await state(page)).busy).toBe(false);
+    await expect(unknownCard.getByRole("button", { name: "Check execution results" })).toBeEnabled({ timeout: 25_000 });
+    assert.equal(await unknownCard.getByRole("button", { name: "Continue with the same model" }).count(), 0);
+    holdReceipt = false;
+    for (const receipt of gateway.receipts.values()) Object.assign(receipt, { status: "refunded", chargedCredits: 0, heldCredits: 0 });
+    await unknownCard.getByRole("button", { name: "Check execution results" }).click();
+    await expect(unknownCard.getByText("Provider request failed", { exact: true })).toBeVisible();
+    assert.equal(gateway.completions.length, 1);
+    await unknownCard.getByText("Details", { exact: true }).click();
+    await expect(page.getByText("upstream_error", { exact: true })).toBeVisible();
     const id = (await state(page)).task!.id;
     await app.close();
     app = await launchNativeFixture(descriptor);
@@ -351,16 +400,30 @@ test("a refunded upstream failure can continue in the same saved conversation af
     await openPicker(page);
     await page.getByTestId(/^environment-project-/).filter({ hasText: "alpha" }).click();
     await page.getByRole("button", { name: "Investigate this project", exact: true }).click();
-    await expect(page.getByText("upstream_error", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("code-recovery").getByText("Provider request failed", { exact: true })).toBeVisible();
     assert.equal(gateway.completions.length, 1);
+    const card = page.getByTestId("code-recovery");
+    assert.equal(await page.evaluate((id) => window.desktop.recoverCode({ id: id!, seq: 99, model: "fake-small" }), id).then((r) => r.accepted), undefined);
+    await card.getByRole("button", { name: "Continue with the same model" }).click();
+    await expect(card.getByText(/Request #2 failed/)).toBeVisible();
+    assert.equal(gateway.completions[1]!.body.model, "fake-coder");
+    await card.getByRole("button", { name: "Continue with another model" }).click();
+    await card.getByRole("combobox").selectOption("fake-small");
+    assert.equal(gateway.completions.length, 2);
+    await card.getByRole("button", { name: "Continue with Fake Small" }).click();
+    await expect(page.getByText("Resumed on another model", { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+    await expect.poll(async () => (await state(page)).busy).toBe(false);
+    assert.equal(gateway.completions[2]!.body.model, "fake-small");
+    assert.equal((await state(page)).task?.id, id);
     await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Explain what happened");
     await page.getByRole("button", { name: "Send follow-up instruction" }).click();
     await expect(page.getByText("Continued after failure", { exact: true }).first()).toBeVisible();
     await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
     assert.equal((await state(page)).task?.id, id);
     assert.equal((await state(page)).history.length, 1);
-    assert.equal(gateway.completions.length, 2);
-    assert.match(JSON.stringify(gateway.completions[1]!.body.messages), /Investigate this project/);
+    assert.equal(gateway.completions.length, 4);
+    assert.equal(gateway.completions[3]!.body.model, "fake-small");
+    assert.match(JSON.stringify(gateway.completions[3]!.body.messages), /Investigate this project/);
   } finally {
     await app?.close().catch(() => undefined);
     await gateway.stop();

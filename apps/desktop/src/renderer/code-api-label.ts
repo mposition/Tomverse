@@ -7,8 +7,8 @@ import type { Model, Task } from "../contract";
 export const providerNames: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", google: "Google", xai: "xAI", deepseek: "DeepSeek",
   meta: "Meta", mistral: "Mistral", perplexity: "Perplexity", qwen: "Qwen", fal: "fal", bfl: "Black Forest Labs", moonshot: "Moonshot", minimax: "MiniMax" };
 
-export function codeApiLabel(task: Task, models: Model[], language: Language) {
-  const record = task.transmission.findLast(({ purpose }) => purpose === "agent");
+export function codeApiLabel(task: Task, models: Model[], language: Language,
+    record = task.transmission.findLast(({ purpose }) => purpose === "agent")) {
   const reported = record?.model;
   const id = reported ?? record?.contents?.model ?? task.model;
   const model = id && (models.find((item) => item.id === id || item.providerModelId === id || item.name === id) ?? getModel(id));

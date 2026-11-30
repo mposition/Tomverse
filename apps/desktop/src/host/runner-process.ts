@@ -14,6 +14,7 @@ import { canonicalDigest, claimLock, SessionLockedError } from "../../../tomvers
 import { tomverseHome } from "../../../tomverse-cli/src/config.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { TerminalReadReply, TerminalReadRequest } from "../../../tomverse-cli/src/terminal-read.js";
+import { recoveryCliHome } from "./native-history";
 import { carryAttachmentCopies } from "./code-attachments";
 import { discoverForRuntime, slashPromptFor } from "./code-extensions";
 import { asProposedCodePlan, MAX_CODE_REFERENCES, sessionId as taskIdSchema, type QueueOperation, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary,
@@ -1195,7 +1196,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
           throw new Error("The saved quota pause cannot be resumed.");
         }
       } else if (nextTurn) {
-        if (!recorded.persisted || !canContinueConversation(recorded.state) || hasCredential(nextTurn.text, command.connection.key)) {
+        if (!recorded.persisted || !canContinueConversation(recorded.state) || existsSync(recoveryCliHome(command.scope.home, command.sessionId)) ||
+            hasCredential(nextTurn.text, command.connection.key) ||
+            (nextTurn.recovery && (journalStatus(recorded.state) !== "failed" || nextTurn.recovery.seq !== recorded.state.generations.at(-1)?.seq ||
+              nextTurn.recovery.model === "smart-adaptive"))) {
           throw new Error("The saved conversation cannot be continued.");
         }
       } else if (afterClarification) {
@@ -1255,7 +1259,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         (resuming ? checkpoint?.codeMode : command.input.mode) !== "agent")) {
       throw new Error("The saved permission profile is unavailable.");
     }
-    const modelId = resuming ? checkpoint?.model.pinned ?? checkpoint?.model.requested : command.input.model;
+    const modelId = resuming ? nextTurn?.recovery?.model ?? checkpoint?.model.pinned ?? checkpoint?.model.requested : command.input.model;
     const model = catalog.find((item) => item.id === modelId && supportsCodeApi(item));
     if (!model) throw new Error("The selected model is unavailable.");
     const execution = resuming ? tomverseApiExecution : codeRouteFor(command.preference, model);
@@ -1567,8 +1571,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     if (nextTurn) {
       // A new user turn starts only after verifying the preceding turn. It never replays the failed step.
       journal.closeGenerations(journal.unresolvedGenerations());
-      const slash = slashPromptFor(workspace.root, nextTurn.text);
-      await runner.runTask(slash?.prompt ?? nextTurn.text, task.effort, { references, visiblePrompt: nextTurn.text, onRecorded: () => {
+      const slash = nextTurn.recovery ? undefined : slashPromptFor(workspace.root, nextTurn.text);
+      if (nextTurn.recovery) task.effort = "default";
+      await runner.runTask(slash?.prompt ?? nextTurn.text, task.effort, { references, visiblePrompt: nextTurn.text,
+        selectedModel: nextTurn.recovery ? model : undefined, onRecorded: () => {
         resumedInstructionSaved = true;
         task.entries.push({ role: "user", text: clean(nextTurn.text), references });
         task.plan = undefined;
@@ -1787,7 +1793,11 @@ async function checkRecovery(command: Extract<WorkerCommand, { type: "check-reco
     abort.signal.throwIfAborted();
     assertProjectRoot(command.project);
     const { transmission, apiUsage } = journalApiUsage(journal.state, key);
+    const status = journalStatus(journal.state);
     return { ...reply, recovery: { status: "checked", notes }, evidence: {
+      ...(status === "failed" && transmission.at(-1)?.receipt.status === "refunded" && {
+        status, canCheckRecovery: false, canContinueConversation: journal.persisted && canContinueConversation(journal.state),
+      }),
       changes: journalChanges(journal.state), checks: journalChecks(journal.state), transmission, apiUsage,
       actual: transmission.findLast((record) => record.purpose === "agent")?.appliedEffort,
     } };

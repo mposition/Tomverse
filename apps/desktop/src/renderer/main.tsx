@@ -66,6 +66,8 @@ import { DiffPanel } from "./DiffPanel";
 import { ReviewPanel, canReview } from "./ReviewPanel";
 import { REVIEW_OPEN_EVENT, parseReviewCommand } from "../review-contract";
 import { EventEntry, EventLogExport } from "./EventLog";
+import { CodeRecoveryCard } from "./CodeRecoveryCard";
+import { isApiRecovery } from "../code-recovery";
 import { BlockedPanel, CodeQuotaPanel } from "./BlockedPanel";
 import { codeApiLabel } from "./code-api-label";
 import { NativeUsagePanel, TransmissionPanel } from "./TransmissionPanel";
@@ -218,7 +220,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
   const analysisPosition = analysis ? Math.max(task.entries.findIndex(({ role }) => role === "plan"),
     task.entries.findLastIndex(({ role }) => role === "user") + 1) : -1;
   return <>
-    <ol className={task.entries.length > 40 ? "thread long-thread" : "thread"} aria-label={copy.taskConversation}>
+    <ol className={task.entries.length > 40 ? "thread code-thread long-thread" : "thread code-thread"} aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => {
       const references = entry.role === "user" ? entry.references ?? (index === 0 ? task.references : undefined) : undefined;
       return <Fragment key={index}>
@@ -292,7 +294,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       {task.actual && <span>{copy.appliedEffort.replace("{effort}", effortLabel(language, task.actual))}</span>}
     </footer>
     <AnswerBasis task={task} language={language} />
-    <BlockedPanel key={task.id ?? "new"} task={task} language={language} />
+    {!isApiRecovery(task) && <BlockedPanel key={task.id ?? "new"} task={task} language={language} />}
   </>;
 }
 
@@ -1307,6 +1309,9 @@ ${text}` : text;
                 {account?.stage === "connected" ? copy.connectCodeKey : controls.account}
               </button>}
           </div>
+          {surface === "code" && !codeHandoff && task && snapshot && isApiRecovery(task) &&
+            <CodeRecoveryCard key={`${snapshot.draftNamespace}:${task.id}:${task.status}:${task.transmission.at(-1)?.seq}`}
+              task={task} state={snapshot} language={language} disabled={!online || requesting || Boolean(busy)} />}
           <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
             <SlashMenu menu={slashMenu} language={language} />
             <div className="code-composer-body">

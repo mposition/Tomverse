@@ -258,6 +258,18 @@ test("a follow-up routes the current request with its context inside the local c
   assert.equal((await handleCodeRouteOnly(post({ ...payload, localModelIds: ["unknown"] }), deps)).status, 404);
 });
 
+test("a recovery recommendation excludes the failed model before routing and before selecting a default", async () => {
+  reset();
+  process.env.EXTERNAL_API_SMART_ADAPTIVE_ROUTER_ENABLED = "true";
+  routerPick = "claude-sonnet-x";
+  const payload = body({ excludeModelId: "gpt-6-luna" });
+  const response = await handleCodeRouteOnly(post(payload), makeDeps({ routerAllowed: async () => true }));
+  assert.equal(response.status, 200);
+  assert.notEqual((await response.json()).model, "gpt-6-luna");
+  assert.ok(!routerCalls.at(-1).eligibleModelIds.includes("gpt-6-luna"));
+  assert.equal((await handleCodeRouteOnly(post({ ...payload, localClis: ["openai"], localModelIds: ["gpt-6-luna"] }), makeDeps())).status, 404);
+});
+
 test("a closed router gate makes no router call and picks by the default rule", async () => {
   reset();
   routerPick = "claude-sonnet-x";

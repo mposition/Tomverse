@@ -65,7 +65,7 @@ export type WorkerCommand =
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task;
     browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; computerUse?: boolean; terminalRead?: boolean; webSearch?: boolean; taskSsh?: boolean;
     afterClarification?: { requestId: string; text: string };
-    nextTurn?: { requestId: string; text: string; references: WorkspaceReference[]; copiedPaths: string[] };
+    nextTurn?: { requestId: string; text: string; references: WorkspaceReference[]; copiedPaths: string[]; recovery?: { seq: number; model: string } };
     afterQuota?: { requestId: string; refusedRequestId: string; text: string;
       continuation?: { segmentId: string; maximumKeyCreditCap: number } } })
   | { type: "code-plugin-result"; runId: string; requestId: string; result: DesktopMcpReply | null }
@@ -122,7 +122,7 @@ export type WorkerEvent =
   | { type: "queue-result"; runId: string; requestId: string; ok: boolean }
   | { type: "finished"; runId: string; task: Task; independentReview?: IndependentReviewCandidate }
   | { type: "change-diff"; requestId: string; inspection: ChangeInspection | null }
-  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "apiUsage" | "actual"> }
+  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "apiUsage" | "actual"> & Partial<Pick<Task, "status" | "canCheckRecovery" | "canContinueConversation">> }
   | { type: "command-detail"; requestId: string; inspection: CommandInspection | null }
   | { type: "history-deleted"; requestId: string; result: DeleteHistoryResult }
   | { type: "change-undone"; requestId: string; result: UndoChangeResult; changes?: Change[] }

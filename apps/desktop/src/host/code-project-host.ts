@@ -29,7 +29,7 @@ export type CodeProjectHostDeps = {
   /** Makes the folder the open project (the same window path a folder dialog used before). */
   open(folder: string, restorePermission: () => void): Promise<unknown>;
   /** The open project's folder, when it is a folder of this computer. */
-  current(): string | null;
+  current(verifyIdentity?: boolean): string | null;
   /** The verified filesystem identity of the open local project. */
   currentIdentity(): string | null;
   /** Reloads the currently open project's list without leaving its conversation. */
@@ -110,7 +110,7 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
     if (!deps.canChange()) return fail("busy");
     const bound = canonicalProjectFolder(project.folder);
     if (!bound.ok) return fail(bound.failure);
-    const previous = deps.current();
+    const previous = deps.current(true);
     const switching = !previous || !same(previous, bound.folder) ||
       (project.permissionMode === "allow_all" && !deps.currentIdentity());
     // The project that is open already is not opened again: that would drop the conversation on screen.

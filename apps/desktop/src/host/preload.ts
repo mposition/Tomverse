@@ -3,7 +3,7 @@ import type { BrowserState, ElementPick } from "../browser-contract";
 import type { ComputerState } from "../computer-contract";
 import type { WebViewState } from "../web-view-contract";
 import type { TerminalEvent } from "../terminal-contract";
-import type { DesktopApi, FollowUpTarget, Snapshot } from "../contract";
+import type { DesktopApi, FollowUpTarget, RecoverCodeInput, Snapshot } from "../contract";
 import type { BillingState } from "../billing-contract";
 import type { ChatTurnProgress, DesktopTextProduct, ReviewTurnProgress } from "../chat-contract";
 import type { DesktopLoginState, LoginApi } from "../login-contract";
@@ -166,6 +166,7 @@ if (trustedWindow) {
     parallel: (command: Parameters<DesktopApi["parallel"]>[0]) => ipcRenderer.invoke("desktop:parallel", command),
     schedules: (command: Parameters<DesktopApi["schedules"]>[0]) => ipcRenderer.invoke("desktop:schedules", command),
     remoteControl: (command: Parameters<DesktopApi["remoteControl"]>[0]) => ipcRenderer.invoke("desktop:remote-control", command),
+    recoverCode: (input: RecoverCodeInput) => ipcRenderer.invoke("desktop:recover-code", input),
     followUp: (id: FollowUpTarget, text: string, referenceIds?: string[]) => ipcRenderer.invoke("desktop:follow-up", { id, text, referenceIds }),
     exportDiagnostics: () => ipcRenderer.invoke("desktop:export-diagnostics"),
     copyDiagnostics: () => ipcRenderer.invoke("desktop:copy-diagnostics"),

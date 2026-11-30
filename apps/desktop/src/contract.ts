@@ -131,6 +131,9 @@ export const codeNativeReportedModel = z.object({
 const followUpTarget = z.union([sessionId, nativeTurn]);
 export const followUpInput = z.object({ id: followUpTarget, text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS),
   referenceIds: startInput.shape.referenceIds }).strict();
+export const recoverCodeInput = z.object({ id: sessionId, seq: z.number().int().positive(),
+  model: z.string().min(1).max(240).optional() }).strict();
+export type RecoverCodeInput = z.infer<typeof recoverCodeInput>;
 export type FollowUpTarget = z.infer<typeof followUpTarget>;
 const handoffExcerpt = z.string().trim().min(1).max(MAX_HANDOFF_EXCERPT_CHARACTERS);
 export const workspaceHandoffInput = z.discriminatedUnion("target", [
@@ -628,6 +631,7 @@ export type DesktopApi = {
   removeHandoff(id: string): Promise<void>;
   start(input: StartInput): Promise<CodeStartIssue | void>;
   resume(id: string): Promise<boolean>;
+  recoverCode(input: RecoverCodeInput): Promise<{ accepted?: true; suggestion?: string }>;
   followUp(id: FollowUpTarget, text: string, referenceIds?: string[]): Promise<boolean>;
   queueMessage(id: string, operation: QueueOperation): Promise<boolean>;
   stopBackground(id: string, handle: string): Promise<boolean>;

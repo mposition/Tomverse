@@ -543,6 +543,11 @@ dialog.desktop-review-analysis::backdrop { background: transparent; }
 .entry--user { width: fit-content; max-width: min(75%, 740px); align-self: flex-end; padding: 13px 16px; border-radius: 14px; background: var(--raised); white-space: pre-wrap; }
 .pending-follow-up { color: var(--muted); display: block; }
 .entry--assistant { padding-block: 4px; white-space: pre-wrap; }
+.code-thread { gap: 4px; }
+.code-thread > .entry--assistant { padding-block: 0; }
+.code-thread > .entry + .entry--user, .code-thread > .entry--user + .entry { margin-block-start: 8px; }
+.code-thread .chat-message-markdown p { margin-block: 0; }
+.code-thread .chat-message-markdown p + p { margin-block-start: 4px; }
 
 .code-task-list { container: code-task-list / inline-size; font-size: 13px; line-height: 20px; }
 .code-task-list > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; }
@@ -611,6 +616,12 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .notice { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
 .code-readiness { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--muted); font-size: 12px; }
 .code-readiness:has(:not(:empty)) { margin-bottom: 8px; }
+.code-recovery { display: grid; justify-items: start; gap: 7px; max-height: 34dvh; overflow: auto; margin-bottom: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); font-size: 13px; }
+.code-recovery p { margin: 3px 0 0; overflow-wrap: anywhere; }
+.code-recovery small, .code-recovery summary { color: var(--muted); }
+.code-recovery summary { cursor: pointer; }
+.code-recovery-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.code-recovery-actions select { min-width: 0; max-width: 100%; }
 .code-quota { display: grid; justify-items: start; gap: 12px; margin-block: 18px; font-size: 13px; }
 .code-quota p + p { margin-top: 4px; }
 .code-quota-details { display: flex; flex-wrap: wrap; column-gap: 14px; color: var(--muted); font-size: 12px; }
