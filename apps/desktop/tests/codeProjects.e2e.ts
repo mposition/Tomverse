@@ -143,6 +143,7 @@ test("Create project registers folders, the picker lists, searches and favourite
       await expect(page.getByText("Done in the chosen folder.", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
     };
     await send("Run in alpha");
+    await expect(page.locator(".task-status")).toContainText("OpenAI · Fake Coder · Tomverse API");
     assert.equal((await state(page)).task?.root, w.alpha);
     const alphaTask = (await state(page)).task?.id;
     // The open conversation says which project it belongs to; choosing another starts a new one.
@@ -150,6 +151,9 @@ test("Create project registers folders, the picker lists, searches and favourite
     await expect(page.getByText("Choosing another project starts a new conversation.")).toBeVisible();
     // Choosing the project that is open already leaves its conversation alone.
     const open = (await state(page)).task?.id;
+    const editor = page.getByRole("textbox", { name: "Code request", exact: true });
+    const betaPrompt = "Run in beta\nKeep the second line.";
+    await editor.fill(betaPrompt);
     await page.getByTestId(/^environment-project-/).filter({ hasText: "Alpha app" }).click();
     await expect(page.getByTestId("code-project-popover")).toHaveCount(0);
     assert.equal((await state(page)).task?.id, open);
@@ -157,14 +161,38 @@ test("Create project registers folders, the picker lists, searches and favourite
     await page.getByTestId(/^environment-project-/).filter({ hasText: "beta" }).click();
     await expect(picker(page)).toContainText("beta");
     assert.equal((await state(page)).task, null);
-    await send("Run in beta");
+    for (const name of ["Alpha app", "beta"]) {
+      await expect(editor).toHaveValue(betaPrompt);
+      await openPicker(page);
+      await page.getByTestId(/^environment-project-/).filter({ hasText: name }).click();
+      await expect(picker(page)).toContainText(name);
+    }
+    await expect(editor).toHaveValue(betaPrompt);
+    await page.getByRole("button", { name: "Send Code request", exact: true }).click();
+    await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
+    await expect(editor).toHaveValue("");
+    const betaTask = (await state(page)).task!.id;
+    const notes = join(w.beta, "notes.txt");
+    await writeFile(notes, "Beta project notes");
+    await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, notes);
+    await page.getByLabel("Attach project files or folders").click();
+    await page.getByRole("button", { name: "Attach files", exact: true }).click();
+    await expect(page.getByRole("list", { name: "Project references", exact: true })).toContainText("notes.txt");
+    await editor.fill("Continue in beta");
+    await page.getByRole("button", { name: "Send follow-up instruction" }).click();
+    await expect.poll(async () => (await state(page)).task?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : [])).toEqual([betaPrompt, "Continue in beta"]);
+    await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
+    assert.equal((await state(page)).task?.id, betaTask);
+    assert.equal((await state(page)).history.length, 1);
     assert.equal((await state(page)).task?.root, w.beta);
+    await expect(page.locator(".entry--user").last()).toContainText("notes.txt");
+    assert.match(JSON.stringify(gateway.completions.at(-1)!.body.messages), /notes\.txt/);
     const alpha = project("Alpha app");
     const beta = project("beta");
     const alphaDisclosure = alpha.getByRole("button", { name: "Tasks for Alpha app", exact: true });
     if (await alphaDisclosure.getAttribute("aria-expanded") !== "true") await alphaDisclosure.click();
     await expect(alpha.getByRole("button", { name: "Run in alpha", exact: true })).toBeVisible();
-    const inactiveBetaTask = beta.getByRole("button", { name: "Run in beta", exact: true });
+    const inactiveBetaTask = beta.getByRole("button", { name: /^Run in beta/ });
     await expect(inactiveBetaTask).toBeVisible();
     const beforePreview = await state(page);
     assert.equal(beforePreview.root, w.beta, "expanding a project only reads the preview");
@@ -176,6 +204,11 @@ test("Create project registers folders, the picker lists, searches and favourite
     await expect(alpha.getByRole("button", { name: "Run in beta", exact: true })).toHaveCount(0);
     const calls = gateway.completions.map((completion) => JSON.stringify(completion.body.messages));
     assert.ok(calls.some((call) => call.includes("Run in alpha")) && calls.some((call) => call.includes("Run in beta")));
+
+    await inactiveBetaTask.click();
+    await expect.poll(async () => (await state(page)).task?.id).toBe(betaTask);
+    await expect(page.locator(".entry--user").last()).toContainText("notes.txt");
+    await expect(page.locator(".entry--user").last()).not.toContainText("workspace-relative path identifiers");
 
     // Worktree: on for a Git project (the first time), off and explained for a folder that is not one.
     await openPicker(page);
@@ -227,6 +260,107 @@ test("Create project registers folders, the picker lists, searches and favourite
     await expect(again.getByRole("region", { name: "beta", exact: true })).toHaveCount(0);
     await expect(rows(again)).toHaveCount(2);
     await expect(again.getByTestId("environment-project-" + (await state(again)).codeProjects!.items.find((item) => item.name === "Alpha app")!.id)).toBeVisible();
+  } finally {
+    await app?.close().catch(() => undefined);
+    await gateway.stop();
+    await removeNativeFixtureDirectory(w.directory);
+  }
+});
+
+test("New task keeps an API worker running while another project answers and stays in its own conversation", { timeout: 90_000 }, async () => {
+  const w = await workspace("tomverse-api-background-");
+  let finishAlpha!: () => void;
+  let finishBeta!: () => void;
+  const first = new Promise<void>((done) => { finishAlpha = done; });
+  const second = new Promise<void>((done) => { finishBeta = done; });
+  const gateway = await new FakeGateway({ async script(body) {
+    if (JSON.stringify(body.messages).includes("Hold alpha")) { await first; return { text: "Alpha finished" }; }
+    await second;
+    return { text: "Beta finished" };
+  } }).start();
+  let app: ElectronApplication | undefined;
+  try {
+    const descriptor = join(w.directory, "fixture.json");
+    await writeFile(descriptor, JSON.stringify({ root: w.alpha, profile: w.profile, endpoint: gateway.base, key: TEST_KEY,
+      projectFolders: [w.alpha, w.beta] }));
+    app = await launchNativeFixture(descriptor);
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    const editor = page.getByRole("textbox", { name: "Code request", exact: true });
+    const addProject = async () => {
+      await page.locator(".open-folder").click();
+      await page.getByTestId("project-existing-folder").click();
+    };
+    await addProject();
+    await selectCodeMode(page, "ask");
+    await editor.fill("Hold alpha");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect.poll(() => gateway.completions.length).toBe(1);
+    const alpha = (await state(page)).task!.id;
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await expect.poll(async () => (await state(page)).task).toBeNull();
+    await addProject();
+    await expect(picker(page)).toContainText("beta");
+    await selectCodeMode(page, "ask");
+    await editor.fill("Hold beta");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect.poll(() => gateway.completions.length).toBe(2);
+    const runs = (await state(page)).parallel!.rows.filter(({ state }) => state === "running");
+    assert.equal(runs.length, 2);
+    assert.deepEqual(new Set(runs.map(({ folder }) => folder)), new Set([w.alpha, w.beta]));
+    const beta = (await state(page)).task!.id;
+    assert.notEqual(alpha, beta);
+    finishAlpha();
+    await expect.poll(async () => (await state(page)).parallel!.rows.find((row) => row.taskId === alpha)?.outcome).toBe("completed");
+    assert.equal((await state(page)).task?.id, beta);
+    assert.equal((await state(page)).busy, true);
+    finishBeta();
+    await expect(page.getByText("Beta finished", { exact: true }).first()).toBeVisible();
+    await expect(page.locator(".thread")).not.toContainText("Alpha finished");
+  } finally {
+    finishAlpha();
+    finishBeta();
+    await app?.close().catch(() => undefined);
+    await gateway.stop();
+    await removeNativeFixtureDirectory(w.directory);
+  }
+});
+
+test("a refunded upstream failure can continue in the same saved conversation after restart", { timeout: 90_000 }, async () => {
+  const w = await workspace("tomverse-refunded-follow-up-");
+  const gateway = await new FakeGateway({ script: (_body, index) => index === 0
+    ? { fault: "refunded_stream" } : { text: "Continued after failure" } }).start();
+  let app: ElectronApplication | undefined;
+  try {
+    const descriptor = join(w.directory, "fixture.json");
+    await writeFile(descriptor, JSON.stringify({ root: w.alpha, profile: w.profile, endpoint: gateway.base, key: TEST_KEY }));
+    app = await launchNativeFixture(descriptor);
+    let page = await app.firstWindow();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await page.locator(".open-folder").click();
+    await page.getByTestId("project-existing-folder").click();
+    await selectCodeMode(page, "ask");
+    await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Investigate this project");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect(page.getByText("upstream_error", { exact: true })).toBeVisible({ timeout: 25_000 });
+    const id = (await state(page)).task!.id;
+    await app.close();
+    app = await launchNativeFixture(descriptor);
+    page = await app.firstWindow();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await openPicker(page);
+    await page.getByTestId(/^environment-project-/).filter({ hasText: "alpha" }).click();
+    await page.getByRole("button", { name: "Investigate this project", exact: true }).click();
+    await expect(page.getByText("upstream_error", { exact: true })).toBeVisible();
+    assert.equal(gateway.completions.length, 1);
+    await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Explain what happened");
+    await page.getByRole("button", { name: "Send follow-up instruction" }).click();
+    await expect(page.getByText("Continued after failure", { exact: true }).first()).toBeVisible();
+    await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
+    assert.equal((await state(page)).task?.id, id);
+    assert.equal((await state(page)).history.length, 1);
+    assert.equal(gateway.completions.length, 2);
+    assert.match(JSON.stringify(gateway.completions[1]!.body.messages), /Investigate this project/);
   } finally {
     await app?.close().catch(() => undefined);
     await gateway.stop();

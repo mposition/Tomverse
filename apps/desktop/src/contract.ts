@@ -129,7 +129,8 @@ export const codeNativeReportedModel = z.object({
   previousModel: nativeId.optional(),
 }).strict();
 const followUpTarget = z.union([sessionId, nativeTurn]);
-export const followUpInput = z.object({ id: followUpTarget, text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS) }).strict();
+export const followUpInput = z.object({ id: followUpTarget, text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS),
+  referenceIds: startInput.shape.referenceIds }).strict();
 export type FollowUpTarget = z.infer<typeof followUpTarget>;
 const handoffExcerpt = z.string().trim().min(1).max(MAX_HANDOFF_EXCERPT_CHARACTERS);
 export const workspaceHandoffInput = z.discriminatedUnion("target", [
@@ -302,7 +303,8 @@ export type Transmission = {
   segmentId: string; requestId?: string; quota?: Extract<CodeQuotaEvidence, { source: "tomverse_api" }>;
   seq: number; purpose: string; state: string; model?: string; httpStatus?: number; appliedEffort?: StartInput["effort"];
   catalogProvider?: string;
-  receipt: { status: "held" | "settled" | "released"; credits: number } | { status: "unknown" };
+  failureCode?: string;
+  receipt: { status: "held" | "settled" | "released" | "refunded"; credits: number } | { status: "unknown" };
   receiptNotFound?: boolean;
   contents?: { model?: string; effort?: Exclude<StartInput["effort"], "default">;
     projectInstructions: boolean; projectInstructionsTruncated?: boolean; messageCount: number; toolResultCount: number;
@@ -359,6 +361,7 @@ export type Task = {
   canResume?: boolean;
   canResumeAfterQuota?: boolean;
   canAnswerClarification?: boolean;
+  canContinueConversation?: boolean;
   pendingFollowUp?: string;
   /** Messages held for after the model finishes, in the order they will run. */
   queued?: Array<{ id: string; text: string }>;
@@ -419,6 +422,7 @@ export type Snapshot = {
   /** `planRequired`: the server refused the account's plan for Code (Pro and above), with a key or the session alike. */
   codeCatalog: "unavailable" | "loading" | "ready" | "failed" | "planRequired";
   task: Task | null;
+  canBackgroundCodeTask?: boolean;
   activeCodeRun?: string;
   activeCodeRuns?: LaneRow[];
   codeProjectRuns?: Record<string, LaneRow[]>;
@@ -624,7 +628,7 @@ export type DesktopApi = {
   removeHandoff(id: string): Promise<void>;
   start(input: StartInput): Promise<CodeStartIssue | void>;
   resume(id: string): Promise<boolean>;
-  followUp(id: FollowUpTarget, text: string): Promise<boolean>;
+  followUp(id: FollowUpTarget, text: string, referenceIds?: string[]): Promise<boolean>;
   queueMessage(id: string, operation: QueueOperation): Promise<boolean>;
   stopBackground(id: string, handle: string): Promise<boolean>;
   stopSubagents(id: string, subtask?: string): Promise<boolean>;

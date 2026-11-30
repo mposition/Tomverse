@@ -99,7 +99,7 @@ import {
   type ChatTurnInput, type ChatTurnProgress, type ChatTurnResult, type DesktopTextProduct,
   type ReviewTurnInput, type ReviewTurnProgress, type ReviewTurnResult, type SaveArtifactInput,
 } from "../chat-contract";
-import { canAnswerClarification, canResumeJournal, canRewindJournal, canResumeQuotaJournal, cleanText, hasCredential, journalApiUsage, journalChanges, journalChecks, journalContext, journalEngine, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus } from "./journal-view";
+import { canAnswerClarification, canContinueConversation, canResumeJournal, canRewindJournal, canResumeQuotaJournal, cleanText, hasCredential, journalApiUsage, journalChanges, journalChecks, journalContext, journalEngine, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalReferences, journalStatus } from "./journal-view";
 import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput, qwenFixtureInput } from "./cli-fixture-input";
 import { apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
@@ -140,7 +140,7 @@ import { createPullLinker } from "./task-pull-links";
 import { createGitDrafter } from "./git-draft";
 import { gitCommand } from "../git-actions-contract";
 import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code-browser-switch";
-import { createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
+import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
 import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
   type GitProject, type ManagedWorktree } from "./git-worktree";
@@ -344,9 +344,9 @@ let pendingNativeHistory: {
   home: string; mode: "ask" | "plan" | "agent"; previousTurn?: string; checkpointedTurn?: string; checkpointedPlan?: string;
   approval?: NonNullable<Snapshot["codeFallback"]>; apiSource?: CodeCliContinuation;
 } | undefined;
-const liveCliRuns = new Map<string, { source: ProjectRoot; owner: AbortSignal; taskId: string | null;
-  history?: { home: string; mode: "ask" | "agent" } }>();
-let openLiveCliRun: string | null = null;
+const interactiveCodeRuns = new Map<string, { source: ProjectRoot; owner: AbortSignal; taskId: string | null;
+  history?: { home: string; mode: "ask" | "agent" }; apiWorker?: Electron.UtilityProcess }>();
+let openCodeRunKey: string | null = null;
 /** Saved task ids that belong to a provider CLI run, and the CLI. */
 const liveHistory = new Map<string, LiveCliProvider>();
 let activeContinuation: Task | undefined;
@@ -637,7 +637,7 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
     storageById.set(id, nativeHome);
     rows.push({ id, status, title: cleanText(title, key) });
   }
-  const active = new Set([...liveCliRuns.values()].map(({ taskId }) => taskId));
+  const active = new Set([...interactiveCodeRuns.values()].map(({ taskId }) => taskId));
   if (state.capabilities?.providerCliExec && project) for (const provider of liveCliProviders) {
     const home = liveHistoryHome(provider);
     for (const { root, ...saved } of listNativeHistory(home, (path) => same(path, project.path) || !!liveCliWorktree(path, project), { liveHome: provider })) {
@@ -807,12 +807,13 @@ function setCodeTaskTitles(enabled: boolean) {
 }
 
 // A completed saved task gets one title request. The journal and its messages remain untouched.
-async function generateSavedCodeTitle(task: Task | null) {
+async function generateSavedCodeTitle(task: Task | null, source = projectRoot) {
   const id = task?.id;
-  const file = codeHistoryDisplayFile();
+  const file = codeHistoryDisplayFile(source);
   if (!id || !file || !browserSession || !state.capabilities?.codeTaskTitle || !state.codeTaskTitles ||
       codeProjectOwner() !== browserSession.accountId || task.status !== "completed" ||
-      task.savedLocally === false || !historyStorage.has(id) || signingOut || closing) return;
+      task.savedLocally === false || !source || !(source === projectRoot ? historyStorage.has(id) :
+        collectCodeHistory(source).some((row) => row.id === id && !row.unreadable)) || signingOut || closing) return;
   const first = task.entries.find((entry) => entry.role === "user");
   if (first?.role !== "user") return;
   const input = first.text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]?.split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0] ?? "";
@@ -837,31 +838,82 @@ async function generateSavedCodeTitle(task: Task | null) {
   } catch { /* Keep the task's original title if generation or local storage is unavailable. */ }
 }
 
-function leaveLiveCliRun() {
-  if (!openLiveCliRun) return;
-  openLiveCliRun = null;
+function leaveOpenCodeRun() {
+  if (!openCodeRunKey) return;
+  openCodeRunKey = null;
   state.busy = false;
 }
 
-function liveCliRunInProject(key: string) {
-  const run = liveCliRuns.get(key);
+function canBackgroundApiRun() {
+  return !!(worker && runId && !discardedRunId && state.busy && state.task?.execution?.executionMode === "tomverse_api" &&
+    state.task.id && state.task.savedLocally && state.task.status === "running" && projectRoot && !projectRoot.remote &&
+    !pending && !foregroundWaiting && !approvalWindow && !pendingMutation && !pendingInspection && !confirmingMutation &&
+    !pendingFollowUp && !pendingQueue && !activeContinuation && !activeCliContinuation && !pendingCliContinuation &&
+    !codePluginScope && !signingOut && !closing && !suspended && !chatSession.signal.aborted);
+}
+
+/** Leave the existing process running in its folder. The next foreground task gets its own worker. */
+function leaveCodeConversation() {
+  if (openCodeRunKey) {
+    if (pendingQueue || pendingFollowUp) return false;
+    leaveOpenCodeRun();
+    return true;
+  }
+  if (!state.busy) return true;
+  const task = state.task;
+  const child = worker;
+  const key = runId;
+  const source = projectRoot;
+  const scope = currentHistoryScope();
+  if (!canBackgroundApiRun() || !task || !child || !key || !source || !scope) return false;
+  const worktree = task.worktree && readManagedWorktree(managedWorktreeHome(scope), task.root);
+  if (task.root !== source.path && (!worktree || worktree.info.unavailable)) return false;
+  const project = worktree?.project ?? source;
+  parallel.lanes.adopt(key, task, { type: "start", project, sourceProject: source, scope: managedScope(scope, project) },
+    adapt(child), chatSession.signal);
+  interactiveCodeRuns.set(key, { source, owner: chatSession.signal, taskId: task.id, apiWorker: child });
+  if (codeBrowser) codeBrowser.grant = undefined;
+  browserAgent.abortAll();
+  computer.host.abortAll();
+  child.off("message", onWorkerMessage);
+  child.on("message", (event: WorkerEvent) => {
+    if (!("runId" in event) || event.runId !== key) return;
+    // A background worker cannot read or operate the foreground window or its terminal.
+    if (event.type === "browser-agent" || event.type === "computer-agent") {
+      child.postMessage({ type: event.type === "browser-agent" ? "browser-agent-result" : "computer-agent-result",
+        runId: key, requestId: event.requestId, reply: { status: "error", message: "This tool requires the foreground task." } } satisfies WorkerCommand);
+    } else if (event.type === "browser-snapshot") child.postMessage({ type: "browser-snapshot-result", runId: key, requestId: event.requestId, text: null } satisfies WorkerCommand);
+    else if (event.type === "terminal-read") child.postMessage({ type: "terminal-read-result", runId: key, requestId: event.requestId, reply: null } satisfies WorkerCommand);
+    else if (event.type === "follow-up-queued" || event.type === "queue-result") onWorkerMessage(event);
+  });
+  worker = null;
+  runId = null;
+  state.busy = false;
+  state.task = null;
+  bootWorker(true);
+  return true;
+}
+
+function codeRunInProject(key: string) {
+  const run = interactiveCodeRuns.get(key);
   return !!(run && !run.owner.aborted && projectRoot?.identity === run.source.identity && same(projectRoot.path, run.source.path));
 }
 
 function refreshParallel() {
-  if (openLiveCliRun) {
-    const task = parallel.lanes.task(openLiveCliRun);
-    if (task && liveCliRunInProject(openLiveCliRun)) {
+  if (openCodeRunKey) {
+    const task = parallel.lanes.task(openCodeRunKey);
+    if (task && codeRunInProject(openCodeRunKey)) {
       state.task = task;
       state.busy = true;
-    } else leaveLiveCliRun();
+    } else leaveOpenCodeRun();
   }
   state.parallel = parallel.parallelView();
-  state.activeCodeRun = openLiveCliRun ?? undefined;
-  state.activeCodeRuns = state.parallel.rows.filter((row) => liveCliRunInProject(row.key));
+  state.canBackgroundCodeTask = canBackgroundApiRun();
+  state.activeCodeRun = openCodeRunKey ?? undefined;
+  state.activeCodeRuns = state.parallel.rows.filter((row) => codeRunInProject(row.key));
   const projectRuns: NonNullable<Snapshot["codeProjectRuns"]> = {};
   for (const row of state.parallel.rows) {
-    const run = liveCliRuns.get(row.key);
+    const run = interactiveCodeRuns.get(row.key);
     if (!run || run.owner.aborted) continue;
     const project = state.codeProjects?.items.find(({ folder }) => same(folder, run.source.path));
     if (project) (projectRuns[project.id] ??= []).push(row);
@@ -936,7 +988,7 @@ function broadcast() {
   state.remote = remoteHost.snapshot();
   state.remoteEnabled = remoteHost.enabled();
   state.taskApproval = signingOut || closing ? undefined
-    : openLiveCliRun ? parallel.lanes.inlineApproval(openLiveCliRun)
+    : openCodeRunKey ? parallel.lanes.inlineApproval(openCodeRunKey)
     : inlineApprovalRun && inlineApprovalRun === runId ? pending ?? undefined : undefined;
   if (codeApprovalView && state.taskApproval?.id !== codeApprovalView.id) closeCodeApprovalView();
   for (const id of codeApprovalPlacements.keys()) if (!parallel.lanes.hasApproval(id)) codeApprovalPlacements.delete(id);
@@ -1524,7 +1576,7 @@ function answer(decision: Decision) {
 }
 
 function stop() {
-  if (openLiveCliRun) { parallel.lanes.stop(openLiveCliRun); return; }
+  if (openCodeRunKey) { parallel.lanes.stop(openCodeRunKey); return; }
   if (!runId || !worker || state.task?.status === "stopping") return;
   if (codeBrowser) codeBrowser.grant = undefined;
   browserAgent.abortAll();
@@ -1672,8 +1724,8 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     worktree: worktree?.info, execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
     readOnly: cliPermissionPlan(provider, permission).grants === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model, liveCliTests: previous?.liveCliTests };
   const selected = state.task;
-  liveCliRuns.set(run, { source, owner: session, taskId: id, ...(home ? { history: { home, mode } } : {}) });
-  openLiveCliRun = run;
+  interactiveCodeRuns.set(run, { source, owner: session, taskId: id, ...(home ? { history: { home, mode } } : {}) });
+  openCodeRunKey = run;
   state.task = task;
   state.busy = true;
   try {
@@ -1690,8 +1742,8 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
       catch { throw new ProviderCliStartError("cliStartHistoryUnavailable"); }
     });
   } catch (error) {
-    liveCliRuns.delete(run);
-    leaveLiveCliRun();
+    interactiveCodeRuns.delete(run);
+    leaveOpenCodeRun();
     state.task = selected;
     if (error instanceof ProviderCliStartError) throw error;
     throw new ProviderCliStartError("cliStartUnavailable");
@@ -1792,7 +1844,7 @@ function layoutCodeApproval({ id, bounds }: z.infer<typeof codeApprovalLayout>) 
     return;
   }
   const owner = mainWindow;
-  const run = openLiveCliRun;
+  const run = openCodeRunKey;
   const request = run && parallel.lanes.inlineApproval(run);
   if (!owner || owner.isDestroyed() || !run || !request || request.id !== id || !request.inlineCodeApproval ||
       closing || signingOut || suspended || pending?.id === id) return;
@@ -1839,7 +1891,7 @@ function currentCodeApproval(event: Electron.IpcMainInvokeEvent) {
   if (!current || event.sender !== current.view.webContents) return null;
   trustedContents(event, current.view.webContents, approvalUrl);
   const request = parallel.lanes.inlineApproval(current.run);
-  if (current.run !== openLiveCliRun || !request || request.id !== current.id || !request.inlineCodeApproval ||
+  if (current.run !== openCodeRunKey || !request || request.id !== current.id || !request.inlineCodeApproval ||
       closing || signingOut || suspended) throw new Error("This Code request is no longer open.");
   return { request, current };
 }
@@ -1858,14 +1910,14 @@ function onWorkerMessage(event: WorkerEvent) {
   if (event.type === "terminal-read") { replyToTerminalRead(event); return; }
   if (event.type === "queue-result") {
     if (pendingQueue?.requestId === event.requestId) {
-      pendingQueue.resolve(event.ok && event.runId === runId && event.runId !== discardedRunId);
+      pendingQueue.resolve(event.ok && event.runId === (openCodeRunKey ?? runId) && event.runId !== discardedRunId);
       pendingQueue = null;
     }
     return;
   }
   if (event.type === "follow-up-queued") {
     if (pendingFollowUp?.requestId === event.requestId) {
-      pendingFollowUp.resolve(event.queued && event.runId === runId && event.runId !== discardedRunId);
+      pendingFollowUp.resolve(event.queued && event.runId === (openCodeRunKey ?? runId) && event.runId !== discardedRunId);
       pendingFollowUp = null;
     }
     return;
@@ -2221,7 +2273,7 @@ function setProjectPermissionMode(mode: PermissionModeId) {
   parallel.permissionChanged();
 }
 
-const canChangeCodeProject = () => (!state.busy || !!openLiveCliRun) && !pendingMutation && !choosing && !closing && !signingOut && !suspended;
+const canChangeCodeProject = () => (!state.busy || !!openCodeRunKey || canBackgroundApiRun()) && !pendingMutation && !choosing && !closing && !signingOut && !suspended;
 
 /** The register of Code projects (Desktop > Code > project picker): per account, on this computer only. */
 const codeProjectHost = createCodeProjectHost({
@@ -2405,7 +2457,7 @@ function syncCodeConnection(owner: StoredDesktopSession) {
   if (!linkedCode) void restoreCodeKey(owner);
 }
 
-function bootWorker() {
+function bootWorker(keepCatalog = false) {
   const child = forkRunner();
   worker = child;
   child.postMessage(permissionHost.runtimeMessage());
@@ -2455,7 +2507,7 @@ function bootWorker() {
     broadcast();
   });
   if (DESKTOP_FIXTURE_ALLOWED && fixture) send({ type: "clean-deleted-history", protectedRoot: app.getPath("userData") });
-  requestCodeCatalog();
+  if (!keepCatalog || !state.models.length) requestCodeCatalog(keepCatalog);
 }
 
 function requestCodeCatalog(keepVisible = false) {
@@ -2501,8 +2553,9 @@ async function chooseRoot(target: string, restorePermission: () => void) {
     const reverse = relative(protectedRoot, root);
     if (!reverse || (!reverse.startsWith("..") && !isAbsolute(reverse))) throw new Error("Choose a project outside the app data directory.");
     const git = await readGitProject(project);
-    if (session.aborted || closing || signingOut || suspended || pendingMutation || (state.busy && !openLiveCliRun)) return false;
+    if (session.aborted || closing || signingOut || suspended || pendingMutation) return false;
     assertProjectRoot(project);
+    if (!leaveCodeConversation()) return false;
     const projectChanged = state.root !== root || projectRoot?.identity !== project.identity;
     if (projectChanged) {
       if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
@@ -2511,7 +2564,6 @@ async function chooseRoot(target: string, restorePermission: () => void) {
       referenceDraft++;
       workspaceHandoff = null;
     }
-    leaveLiveCliRun();
     projectRoot = project;
     codeGitProject = git;
     codeWorktreeDraft = undefined;
@@ -2736,11 +2788,11 @@ function previewCodeProjectHistory(id: string) {
 }
 
 function openLiveCodeRun(key: string) {
-  if ((state.busy && !openLiveCliRun) || pendingMutation || choosing || !liveCliRunInProject(key)) return false;
+  if (pendingMutation || choosing || !codeRunInProject(key)) return false;
   const task = parallel.lanes.task(key);
-  if (!task) return false;
+  if (!task || !leaveCodeConversation()) return false;
   discardTransientTask(state.task);
-  openLiveCliRun = key;
+  openCodeRunKey = key;
   state.task = task;
   state.busy = true;
   broadcast();
@@ -2748,10 +2800,9 @@ function openLiveCodeRun(key: string) {
 }
 
 function loadHistory(id: string) {
-  if ((state.busy && !openLiveCliRun) || pendingMutation || choosing || !state.history.some((row) => row.id === id)) return;
+  if (pendingMutation || choosing || !state.history.some((row) => row.id === id)) return;
   const task = readTaskHistory(id);
-  if (!task) return;
-  leaveLiveCliRun();
+  if (!task || !leaveCodeConversation()) return;
   discardTransientTask(state.task);
   state.task = task;
   broadcast();
@@ -2815,6 +2866,7 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
     transmission, apiUsage, readOnly: saved.readOnly, references: journalReferences(saved, key),
     canResume: available && record.storage === record.scope.home && canResumeJournal(saved),
     canResumeAfterQuota: available && record.storage === record.scope.home && canResumeQuotaJournal(saved),
+    canContinueConversation: available && record.storage === record.scope.home && canContinueConversation(saved),
     canAnswerClarification: available && record.storage === record.scope.home && canAnswerClarification(saved),
     canRewind: available && record.storage === record.scope.home ? canRewindJournal(saved) : undefined,
     pendingFollowUp: journalPendingFollowUp(saved, key),
@@ -2838,10 +2890,16 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
   return task;
 }
 
-function answerCodeClarification(id: string, text: string) {
+function continueApiConversation(id: string, text: string, referenceIds: string[] = []) {
   const task = state.task;
   const connection = codeConnection();
-  if (task?.id !== id || task.status !== "clarification" || !task.canAnswerClarification ||
+  const clarification = task?.status === "clarification";
+  const references = referenceIds.map((id) => codeReferences.get(id));
+  if ((clarification && references.length) || references.some((reference) => !reference)) return false;
+  const files = references.flatMap((ref) => ref ? [{ path: ref.path, kind: ref.kind }] : []);
+  const copiedPaths = references.flatMap((ref) => ref && ownedCopies.has(ref.id) ? [ref.path] : []);
+  if (!task || task.id !== id || !(clarification ? task.canAnswerClarification : task.canContinueConversation) ||
+      !parallel.lanes.hasRoomForOpenTask() || parallel.lanes.folderBusy(task.root) ||
       task.execution?.executionMode !== "tomverse_api" || !connection || !worker ||
       state.busy || pendingMutation || pendingFollowUp || confirmingMutation || recoveryCheckPending() || signingOut ||
       invalidatingSession || linkAttempt || suspended || closing || state.update.stage === "installing" || choosing ||
@@ -2852,12 +2910,17 @@ function answerCodeClarification(id: string, text: string) {
   return new Promise<boolean>((resolve) => {
     const requestId = randomUUID();
     runId = randomUUID();
-    pendingFollowUp = { requestId, resolve };
+    pendingFollowUp = { requestId, resolve(accepted) {
+      if (accepted) for (const ref of references) {
+        if (ref && codeReferences.get(ref.id) === ref) { codeReferences.delete(ref.id); ownedCopies.delete(ref.id); }
+      }
+      resolve(accepted);
+    } };
     state.busy = true;
-    state.task = { ...task, status: "starting", canAnswerClarification: false };
+    state.task = { ...task, status: "starting", canAnswerClarification: false, canContinueConversation: false };
     try {
       send({ ...record, type: "resume", runId, protectedRoot: app.getPath("userData"), connection, ...codeRunTools(),
-        previous: task, afterClarification: { requestId, text } });
+        previous: task, ...(clarification ? { afterClarification: { requestId, text } } : { nextTurn: { requestId, text, references: files, copiedPaths } }) });
     } catch {
       runId = null;
       pendingFollowUp = null;
@@ -3463,7 +3526,7 @@ function clearAccountWorkspace() {
     discardedRunId = runId;
     stop();
   }
-  leaveLiveCliRun();
+  leaveOpenCodeRun();
   parallel.lanes.stopAll();
   pendingInspection?.settle(null);
   discardTransientTask(state.task);
@@ -4932,7 +4995,7 @@ const parallel = createParallelHost({
     const source = start.sourceProject ?? start.project;
     const sameProject = projectRoot && same(projectRoot.path, source.path) && projectRoot.identity === source.identity;
     if (start.type === "start-provider-cli") return sameProject ? message : { ...message, mode: "read_only" };
-    if (message.mode === "allow_all" && (!sameProject || currentHistoryScope()?.home !== start.scope.home)) {
+    if ((message.mode === "allow_all" || message.mode === "auto_review") && (!sameProject || currentHistoryScope()?.home !== start.scope.home)) {
       return { ...message, mode: "ask" };
     }
     return message;
@@ -4944,7 +5007,7 @@ const parallel = createParallelHost({
   },
   foreground: () => {
     const task = state.task;
-    if (!task || task.liveCli) return null;
+    if (!task || task.liveCli || openCodeRunKey) return null;
     const busy = Boolean(runId && runId !== discardedRunId && state.busy);
     const said = [...task.entries].reverse().find((entry) => entry.role !== "user" && entry.role !== "plan" && entry.text.trim());
     return { key: busy && runId ? runId : IDLE_OPEN_TASK_KEY, busy, folder: task.root, title: task.title, status: task.status, taskId: task.id, changes: task.changes.length,
@@ -4952,15 +5015,19 @@ const parallel = createParallelHost({
   },
   stopForeground: stop,
   taskSaved: (task, key, review) => {
-    const live = liveCliRuns.get(key);
+    const live = interactiveCodeRuns.get(key);
     if (live) {
-      liveCliRuns.delete(key);
+      interactiveCodeRuns.delete(key);
       if (task?.id && live.history) {
         try { saveNativeHistory(live.history.home, task, live.history.mode); }
         catch { task.entries.push(desktopCodeNotice("unreadableCheckpoint")); }
       }
-      if (key === openLiveCliRun) {
-        leaveLiveCliRun();
+      if (key === openCodeRunKey) {
+        pendingFollowUp?.resolve(false);
+        pendingFollowUp = null;
+        pendingQueue?.resolve(false);
+        pendingQueue = null;
+        leaveOpenCodeRun();
         if (!live.owner.aborted) state.task = task;
       }
       if (!live.owner.aborted) {
@@ -4975,7 +5042,7 @@ const parallel = createParallelHost({
       }
     }
     refreshHistory();
-    if (!live?.owner.aborted) void generateSavedCodeTitle(task);
+    if (!live?.owner.aborted) void generateSavedCodeTitle(task, live?.source ?? projectRoot);
   },
   pumpApprovals: () => setImmediate(pumpApprovals),
   newWindow,
@@ -5257,7 +5324,7 @@ function registerIpc() {
     const session = chatSession.signal;
     const item = input.action === "select" ? input.item : undefined;
     // A run may finish while the requested project opens. Keep a reference to its saved conversation.
-    const live = item?.kind === "run" ? liveCliRuns.get(item.id) : undefined;
+    const live = item?.kind === "run" ? interactiveCodeRuns.get(item.id) : undefined;
     const reply = await codeProjectHost.run(input);
     if (input.action !== "select" || !item || !reply.result.ok) return reply;
     if (session.aborted || closing || signingOut || codeProjectHost.view().selectedId !== input.id) return { ...reply, itemOpened: false };
@@ -5284,8 +5351,7 @@ function registerIpc() {
   main("desktop:preview-code-reference", (value) => previewCodeReference(codeReferencePreview.parse(value)));
   main("desktop:open-code-run", (value) => { openLiveCodeRun(z.uuid().parse(value)); });
   main("desktop:new-task", async () => {
-    if ((state.busy && !openLiveCliRun) || pendingMutation || choosing) return;
-    leaveLiveCliRun();
+    if (pendingMutation || choosing || !leaveCodeConversation()) throw new Error("The current task cannot be left yet.");
     discardTransientTask(state.task);
     state.task = null;
     codeWorktreeDraft = undefined;
@@ -5479,17 +5545,18 @@ function registerIpc() {
     if (workspace?.kind === "worktree" && draft.mode !== "agent") throw new Error("Select Agent to start a worktree.");
     assertProjectRoot(sourceProject);
     let worktree: ManagedWorktree | undefined;
-    if (!hybrid && draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree")) {
+    const needsParallelWorktree = parallel.lanes.folderBusy(sourceProject.path) && codeGitProject && codeGitProject !== "unavailable" && !parallelStart;
+    if (needsParallelWorktree || (!hybrid && draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree"))) {
       if (hasCredential(input.prompt, connection.key)) throw new Error("The Code request contains a Tomverse credential.");
       const git = codeGitProject;
       const reservation = codeWorktreeDraft;
-      if (!git || git === "unavailable" || !reservation || (workspace && reservation.id !== workspace.id)) {
+      if (!git || git === "unavailable" || !reservation || (workspace?.kind === "worktree" && reservation.id !== workspace.id)) {
         throw new Error("Check the starting branch or select the current folder.");
       }
       const session = chatSession.signal;
       choosing = true;
       try {
-        worktree = await createManagedWorktree(sourceProject, git, reservation.home, reservation.id, workspace?.base ?? git.bases[0]!, {
+        worktree = await createManagedWorktree(sourceProject, git, reservation.home, reservation.id, workspace?.kind === "worktree" ? workspace.base : git.bases[0]!, {
           references: committed,
           checkReady(project) {
             if (projectRoot !== sourceProject || codeConnection() !== connection || !worker || session.aborted || signingOut ||
@@ -5546,7 +5613,7 @@ function registerIpc() {
     const prompt = cleanText(input.prompt, connection.key);
     discardTransientTask(state.task);
     state.task = { id: null, root: project.path, worktree: worktree?.info, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
-      execution: route, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
+      execution: route, model: model.id, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
     const approval = state.codeFallback;
     pendingCliContinuation = !project.remote && !worktree && input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
       (input.mode !== "agent" || codexRunFixture.allowFileEdits) && input.saveHistory !== false &&
@@ -5596,17 +5663,19 @@ function registerIpc() {
   });
   main("desktop:stop", stop);
   main("desktop:follow-up", followUpTask = (value) => {
-    const { id, text } = followUpInput.parse(value);
+    const { id, text, referenceIds } = followUpInput.parse(value);
     const task = state.task;
-    if (typeof id === "string" && task?.status === "clarification") return answerCodeClarification(id, text);
+    if (typeof id === "string" && (task?.status === "clarification" || task?.canContinueConversation)) return continueApiConversation(id, text, referenceIds);
+    if (referenceIds?.length) return false;
     if (typeof id === "string" && task?.status === "blocked") return resumeQuotaTask(id, text);
     const connection = codeConnection();
-    const activeRunId = runId;
+    const activeRunId = openCodeRunKey ?? runId;
+    const recipient = openCodeRunKey ? interactiveCodeRuns.get(openCodeRunKey)?.apiWorker : worker;
     const matchesTask = typeof id === "string" ? task?.id === id && task.execution?.executionMode === "tomverse_api"
       : DESKTOP_FIXTURE_ALLOWED && cliRunFixture && task?.execution?.executionMode === "provider_cli" &&
         task.execution.provider === nativeFixtureExecution.provider &&
         task.nativeSession?.threadId === id.threadId && task.nativeSession.turnId === id.turnId;
-    if (!worker || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
+    if (!recipient || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
         !matchesTask || task?.status !== "running" || task.pendingFollowUp || pendingFollowUp || suspended || closing || signingOut ||
         hasCredential(text, connection.key)) return false;
     assertProjectRoot(projectRoot);
@@ -5618,7 +5687,7 @@ function registerIpc() {
     return new Promise<boolean>((resolve) => {
       const requestId = randomUUID();
       pendingFollowUp = { requestId, resolve };
-      try { send({ type: "follow-up", runId: activeRunId, requestId, text, ...picturesOf(text) }); }
+      try { recipient.postMessage({ type: "follow-up", runId: activeRunId, requestId, text, ...picturesOf(text) } satisfies WorkerCommand); }
       catch {
         pendingFollowUp = null;
         resolve(false);
@@ -5629,8 +5698,9 @@ function registerIpc() {
     const { id, operation } = queueInput.parse(value);
     const task = state.task;
     const connection = codeConnection();
-    const activeRunId = runId;
-    if (!worker || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
+    const activeRunId = openCodeRunKey ?? runId;
+    const recipient = openCodeRunKey ? interactiveCodeRuns.get(openCodeRunKey)?.apiWorker : worker;
+    if (!recipient || !connection || !projectRoot || !activeRunId || activeRunId === discardedRunId || !state.busy ||
         task?.id !== id || task.execution?.executionMode !== "tomverse_api" || (task.status !== "running" && task.status !== "approval") ||
         pendingQueue || suspended || closing || signingOut || ("text" in operation && hasCredential(operation.text, connection.key))) return false;
     assertProjectRoot(projectRoot);
@@ -5642,7 +5712,7 @@ function registerIpc() {
     return new Promise<boolean>((resolve) => {
       const requestId = randomUUID();
       pendingQueue = { requestId, resolve };
-      try { send({ type: "queue", runId: activeRunId, requestId, operation }); }
+      try { recipient.postMessage({ type: "queue", runId: activeRunId, requestId, operation } satisfies WorkerCommand); }
       catch {
         pendingQueue = null;
         resolve(false);
@@ -5677,8 +5747,8 @@ function registerIpc() {
   main("desktop:review-task-approval", (value) => {
     const id = z.uuid().parse(value);
     if (approvalWindow || closing || signingOut || suspended) return false;
-    if (openLiveCliRun) {
-      const request = parallel.lanes.inlineApproval(openLiveCliRun);
+    if (openCodeRunKey) {
+      const request = parallel.lanes.inlineApproval(openCodeRunKey);
       if (pending || request?.id !== id || request.inlineCodeApproval) return false;
       shownLaneCard = id;
       showApproval(request);
@@ -5692,19 +5762,21 @@ function registerIpc() {
   main("desktop:stop-background", (value) => {
     const { id, handle } = backgroundInput.parse(value);
     const task = state.task;
-    const activeRunId = runId;
-    if (!worker || !activeRunId || activeRunId === discardedRunId || !state.busy || task?.id !== id ||
+    const activeRunId = openCodeRunKey ?? runId;
+    const recipient = openCodeRunKey ? interactiveCodeRuns.get(openCodeRunKey)?.apiWorker : worker;
+    if (!recipient || !activeRunId || activeRunId === discardedRunId || !state.busy || task?.id !== id ||
         task.execution?.executionMode !== "tomverse_api" || suspended || closing || signingOut) return false;
-    try { send({ type: "stop-background", runId: activeRunId, handle }); return true; }
+    try { recipient.postMessage({ type: "stop-background", runId: activeRunId, handle } satisfies WorkerCommand); return true; }
     catch { return false; }
   });
   main("desktop:stop-subagents", (value) => {
     const { id, subtask } = subagentStopInput.parse(value);
     const task = state.task;
-    const activeRunId = runId;
-    if (!worker || !activeRunId || activeRunId === discardedRunId || !state.busy || task?.id !== id ||
+    const activeRunId = openCodeRunKey ?? runId;
+    const recipient = openCodeRunKey ? interactiveCodeRuns.get(openCodeRunKey)?.apiWorker : worker;
+    if (!recipient || !activeRunId || activeRunId === discardedRunId || !state.busy || task?.id !== id ||
         task.execution?.executionMode !== "tomverse_api" || suspended || closing || signingOut) return false;
-    try { send({ type: "stop-subagent", runId: activeRunId, ...(subtask ? { subtask } : {}) }); return true; }
+    try { recipient.postMessage({ type: "stop-subagent", runId: activeRunId, ...(subtask ? { subtask } : {}) } satisfies WorkerCommand); return true; }
     catch { return false; }
   });
   main("desktop:resume", (value) => {

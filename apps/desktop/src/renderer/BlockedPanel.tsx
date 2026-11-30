@@ -51,6 +51,10 @@ export function BlockedPanel({ task, language }: { task: Task; language: Languag
       {resumeFailed && <p role="status">{copy.resumeUnavailable}</p>}
     </div>;
   }
+  const last = task.transmission.at(-1);
+  if (task.status === "failed" && last?.receipt.status === "refunded") {
+    return <p className="notice" role="status">{copy.providerFailure.replace("{seq}", String(last.seq))}{last.failureCode && <> (<code>{last.failureCode}</code>)</>}</p>;
+  }
   if (!message) return null;
 
   async function check(id: string) {

@@ -2,6 +2,7 @@ import type { Language } from "../../../../lib/language";
 import { desktopParallelCopy } from "../../../../locales/desktopParallel";
 import type { Task } from "../contract";
 import type { LaneRow } from "../parallel-contract";
+import { codeApiLabel } from "./code-api-label";
 import { AnswerMessage } from "./AnswerPanel";
 import { fill, kindLabel, rowStatus } from "./parallel-labels";
 import "./parallel.css";
@@ -18,6 +19,7 @@ export function LaneTaskView({ task, row, language, onStop }: { task: Task | nul
       <div>
         <strong>{task?.title ?? row?.title}</strong>
         {row && <small>{kindLabel(copy, row.kind)} · <span data-testid="lane-view-status">{rowStatus(copy, row)}</span></small>}
+        {task?.execution?.executionMode === "tomverse_api" && <small>{codeApiLabel(task, [], language)}</small>}
         <small><code>{task?.root ?? row?.folder}</code></small>
       </div>
       {row?.canStop && onStop && <button type="button" className="soft" onClick={onStop}>{copy.stop}</button>}

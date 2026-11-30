@@ -947,7 +947,7 @@ export class Runner {
      * after the instruction, only when this model takes images; for any other model the task is text only, as before.
      */
     async runTask(prompt: string, effort: Effort = "default", context?: {
-        visiblePrompt: string; references: import("./workspace.js").WorkspaceReference[];
+        visiblePrompt: string; references: import("./workspace.js").WorkspaceReference[]; onRecorded?: () => void;
     }, pictures: ImageAttachment[] = []): Promise<Outcome> {
         this.assertEffort(effort);
         const { journal } = this;
@@ -978,6 +978,7 @@ export class Runner {
             timeAllowanceMs: journal.state.limits.timeoutMs,
         });
         journal.commit();
+        context?.onRecorded?.();
         if (effort !== "default") {
             this.options.output.info("Requested reasoning effort: " + effort + " (this task).");
             this.options.output.event({ type: "effort", level: effort });

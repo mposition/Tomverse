@@ -131,6 +131,17 @@ export class TaskLanes {
     return key;
   }
 
+  /** Transfer ownership of an already running API worker when the user leaves its conversation. */
+  adopt(key: string, task: Task, workspace: Extract<LaneWorkspace, { type: "start" }>, child: LaneProcess, owner: AbortSignal) {
+    if (this.closed || this.lanes.has(key) || owner.aborted) throw new Error("The running task cannot be moved.");
+    const lane: Lane = { key, workspace, process: child, state: "running", task, approvals: [], order: this.sequence++,
+      spec: { kind: "parallel", title: task.title, folder: task.root, isolated: !!task.worktree, worktree: task.worktree, owner } };
+    this.lanes.set(key, lane);
+    child.onMessage((event) => this.onEvent(lane, event));
+    child.onExit(() => this.onExit(lane));
+    this.deps.changed();
+  }
+
   private running() {
     return [...this.lanes.values()].filter((lane) => lane.state === "running");
   }

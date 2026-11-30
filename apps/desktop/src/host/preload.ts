@@ -166,7 +166,7 @@ if (trustedWindow) {
     parallel: (command: Parameters<DesktopApi["parallel"]>[0]) => ipcRenderer.invoke("desktop:parallel", command),
     schedules: (command: Parameters<DesktopApi["schedules"]>[0]) => ipcRenderer.invoke("desktop:schedules", command),
     remoteControl: (command: Parameters<DesktopApi["remoteControl"]>[0]) => ipcRenderer.invoke("desktop:remote-control", command),
-    followUp: (id: FollowUpTarget, text: string) => ipcRenderer.invoke("desktop:follow-up", { id, text }),
+    followUp: (id: FollowUpTarget, text: string, referenceIds?: string[]) => ipcRenderer.invoke("desktop:follow-up", { id, text, referenceIds }),
     exportDiagnostics: () => ipcRenderer.invoke("desktop:export-diagnostics"),
     copyDiagnostics: () => ipcRenderer.invoke("desktop:copy-diagnostics"),
     accountSettings: (input: Parameters<DesktopApi["accountSettings"]>[0]) =>

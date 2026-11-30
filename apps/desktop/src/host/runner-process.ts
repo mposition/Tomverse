@@ -14,11 +14,12 @@ import { canonicalDigest, claimLock, SessionLockedError } from "../../../tomvers
 import { tomverseHome } from "../../../tomverse-cli/src/config.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { TerminalReadReply, TerminalReadRequest } from "../../../tomverse-cli/src/terminal-read.js";
+import { carryAttachmentCopies } from "./code-attachments";
 import { discoverForRuntime, slashPromptFor } from "./code-extensions";
 import { asProposedCodePlan, MAX_CODE_REFERENCES, sessionId as taskIdSchema, type QueueOperation, type ApprovalRequest, type ChangeInspection, type CodeNativeRecoverySummary,
   type CodeNativeUsage, type Decision, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, codeRouteFor, kimiFixtureExecution, qwenFixtureExecution, tomverseApiExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution } from "../code-execution";
-import { canAnswerClarification, canContinueApiQuota, canRewindJournal, markTurns, canResumeJournal, canResumeQuotaJournal, cleanPlanAnalysis, cleanText, hasCredential, journalChanges,
+import { canAnswerClarification, canContinueConversation, canContinueApiQuota, canRewindJournal, markTurns, canResumeJournal, canResumeQuotaJournal, cleanPlanAnalysis, cleanText, hasCredential, journalChanges,
   journalChecks, journalCommand, journalApiUsage, journalContext, journalEngine, journalEntries, journalPendingFollowUp, journalPlan, journalQuota, journalStatus } from "./journal-view";
 import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./messages";
 import type { PickedPicture } from "./browser-pick-store";
@@ -1109,7 +1110,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   const continuation = command.type === "start" ? command.continuation : undefined;
   const afterQuota = resuming ? command.afterQuota : undefined;
   const afterClarification = resuming ? command.afterClarification : undefined;
-  const resumedInstruction = afterQuota ?? afterClarification;
+  const nextTurn = resuming ? command.nextTurn : undefined;
+  const resumedInstruction = afterQuota ?? afterClarification ?? nextTurn;
   const clean = (text: string) => cleanText(text, command.connection.key);
   const task: Task = resuming ? { ...command.previous, entries: [...command.previous.entries] } : {
     id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
@@ -1191,6 +1193,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
             savedContinuation?.segmentId !== afterQuota.continuation?.segmentId ||
             savedContinuation?.maximumKeyCreditCap !== afterQuota.continuation?.maximumKeyCreditCap) {
           throw new Error("The saved quota pause cannot be resumed.");
+        }
+      } else if (nextTurn) {
+        if (!recorded.persisted || !canContinueConversation(recorded.state) || hasCredential(nextTurn.text, command.connection.key)) {
+          throw new Error("The saved conversation cannot be continued.");
         }
       } else if (afterClarification) {
         if (!canAnswerClarification(recorded.state) || hasCredential(afterClarification.text, command.connection.key)) {
@@ -1277,9 +1283,13 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       }
       remote.onLost(() => { addEvent(desktopCodeNotice("remoteLost")); publish(); });
     }
-    const savedReferences = resuming ? checkpoint?.tasks.at(-1)?.references ?? [] : command.references;
+    if (nextTurn && command.sourceProject && nextTurn.copiedPaths.length) {
+      assertProjectRoot(command.sourceProject);
+      await carryAttachmentCopies(new Workspace(command.sourceProject.path, protectedRoots(command.protectedRoot)), command.project.path, nextTurn.copiedPaths, assertAllowed);
+    }
+    const savedReferences = nextTurn?.references ?? (resuming ? checkpoint?.tasks.at(-1)?.references ?? [] : command.references);
     const references = validateReferences(workspace, savedReferences, command.connection.key);
-    task.references = references;
+    if (!resuming) task.references = references;
     if (resuming) {
       if (!recorded) throw new Error("The saved task cannot be resumed.");
       validateSession(recorded, gateway.endpoint, gateway.keyPrefix);
@@ -1316,6 +1326,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     task.quota = undefined;
     task.canResume = false;
     task.canResumeAfterQuota = false;
+    task.canContinueConversation = false;
     task.canAnswerClarification = false;
     task.canRewind = undefined;
     task.pendingFollowUp = journalPendingFollowUp(journal.state, command.connection.key);
@@ -1553,7 +1564,18 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       if (done) publish();
       return done;
     };
-    if (resuming) {
+    if (nextTurn) {
+      // A new user turn starts only after verifying the preceding turn. It never replays the failed step.
+      journal.closeGenerations(journal.unresolvedGenerations());
+      const slash = slashPromptFor(workspace.root, nextTurn.text);
+      await runner.runTask(slash?.prompt ?? nextTurn.text, task.effort, { references, visiblePrompt: nextTurn.text, onRecorded: () => {
+        resumedInstructionSaved = true;
+        task.entries.push({ role: "user", text: clean(nextTurn.text), references });
+        task.plan = undefined;
+        send({ type: "follow-up-queued", runId: command.runId, requestId: nextTurn.requestId, queued: true });
+        publish();
+      } });
+    } else if (resuming) {
       await control.runner.loop(resumedInstruction && { text: resumedInstruction.text, confirmed: () => {
         resumedInstructionSaved = true;
         send({ type: "follow-up-queued", runId: command.runId, requestId: resumedInstruction.requestId, queued: true });
@@ -1584,7 +1606,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     }
   } catch (error) {
     task.status = resumedInstruction && !resumedInstructionSaved && !journal?.broken
-      ? afterClarification ? "clarification" : "blocked"
+      ? nextTurn && resuming ? command.previous.status : afterClarification ? "clarification" : "blocked"
       : !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
     addEvent(desktopCodeNotice(error instanceof SessionLockedError ? "workspaceBusy"
       : task.status === "unknown" ? "runUnknown" : control.cancelled ? "runStoppedEarly" : "runtimeFailed"));
@@ -1612,7 +1634,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.actual = task.transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
       task.plan = journalPlan(journal.state, command.connection.key);
       task.pendingFollowUp = journalPendingFollowUp(journal.state, command.connection.key);
-      if (task.status === "blocked" || task.status === "failed") {
+      if (task.status === "blocked" || task.status === "failed" || (task.status === "unknown" && journalStatus(journal.state) === "failed")) {
         task.status = journal.broken ? "unknown" : journalStatus(journal.state);
         task.quota = task.status === "blocked" ? journalQuota(journal.state) : undefined;
       }
@@ -1620,6 +1642,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       markTurns(task.entries, journal.state);
       task.canRewind = (!usesCodePlugin && !journal.broken && journal.persisted && canRewindJournal(journal.state)) || undefined;
       task.canResume = (!usesCodePlugin && !journal.broken && canResumeJournal(journal.state)) || undefined;
+      task.canContinueConversation = (journal.persisted && !journal.broken && canContinueConversation(journal.state)) || undefined;
       task.canResumeAfterQuota = (journal.persisted && !journal.broken && canResumeQuotaJournal(journal.state)) || undefined;
       task.canAnswerClarification = (!usesCodePlugin && !journal.broken && canAnswerClarification(journal.state)) || undefined;
       if (!usesCodePlugin && !journal.persisted) transient = { journal, scopeHome: command.scope.home };

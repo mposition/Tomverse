@@ -65,6 +65,7 @@ export type WorkerCommand =
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task;
     browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; computerUse?: boolean; terminalRead?: boolean; webSearch?: boolean; taskSsh?: boolean;
     afterClarification?: { requestId: string; text: string };
+    nextTurn?: { requestId: string; text: string; references: WorkspaceReference[]; copiedPaths: string[] };
     afterQuota?: { requestId: string; refusedRequestId: string; text: string;
       continuation?: { segmentId: string; maximumKeyCreditCap: number } } })
   | { type: "code-plugin-result"; runId: string; requestId: string; result: DesktopMcpReply | null }
