@@ -3,6 +3,10 @@ import test, { mock } from "node:test";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { unzipSync } from "fflate";
+import { visibleGeneratedArtifacts } from "../../lib/generatedArtifactCore";
+import type { ArtifactToolReport } from "../../lib/generatedArtifactTool";
+import { readSpreadsheetGrid } from "../../lib/spreadsheetDataRows";
 
 /**
  * The per-turn collector's contract, with object storage replaced and nothing
@@ -144,6 +148,54 @@ test("a valid call stores one file and reports it as created", async () => {
   assert.ok(world.puts[0].byteSize > 0);
   assert.equal(subject.stored.length, 1);
   assert.equal(subject.failed.length, 0);
+});
+
+test("the spreadsheet tool replaces stale monthly totals with local SUM formulas and correct cached values", async () => {
+  resetWorld();
+  const { buildGeneratedArtifactToolConfig, CREATE_SPREADSHEET_TOOL_NAME } = await loadTool();
+  const spreadsheet = buildGeneratedArtifactToolConfig(await collector()).tools[CREATE_SPREADSHEET_TOOL_NAME];
+  const monthlyRows = Array.from({ length: 12 }, (_, month) => {
+    const revenue = 20 + month * 3;
+    const cost = 10 + month * 2;
+    return [month + 1, revenue, cost, revenue - cost];
+  });
+  const report = await spreadsheet.execute!({
+    filename: "monthly.xlsx",
+    worksheets: [{
+      name: "Monthly",
+      title: "Monthly report",
+      columns: [
+        { header: "Month" },
+        ...["Revenue", "Cost", "Profit"].map(header => ({ header, type: "number", total: "sum" })),
+      ],
+      rows: monthlyRows,
+      totalRow: ["Total", 450, 252, 198],
+    }],
+  }, { toolCallId: "monthly", messages: [], context: {} });
+  assert.equal((report as { status: string }).status, "created");
+  assert.equal(world.puts.length, 1);
+
+  const { bytes } = world.puts[0];
+  const parts = unzipSync(bytes);
+  const xml = new TextDecoder().decode(parts["xl/worksheets/sheet1.xml"]);
+  assert.deepEqual([...xml.matchAll(/<f>(.*?)<\/f>/g)].map(match => match[1]), [
+    "SUM(B3:B14)", "SUM(C3:C14)", "SUM(D3:D14)",
+  ]);
+  assert.match(xml, /<autoFilter ref="A2:D14"\/>/);
+
+  const { grid } = readSpreadsheetGrid(bytes, {
+    mediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    maxRows: 20,
+    maxValueLength: 100,
+  });
+  const detail = grid.slice(2, -1);
+  assert.deepEqual(detail, monthlyRows.map(row => row.map(String)));
+  const totals = [1, 2, 3].map(column => detail.reduce((sum, row) => sum + Number(row[column]), 0));
+  assert.deepEqual(totals, [438, 252, 186]);
+  assert.deepEqual(grid.at(-1), ["Total", ...totals.map(String)]);
+  for (const [, revenue, cost, profit] of grid.slice(2)) {
+    assert.equal(Number(revenue) - Number(cost), Number(profit));
+  }
 });
 
 test("Auto file intent reaches a real spreadsheet tool on the selected capable model", async () => {
@@ -560,11 +612,8 @@ test("a turn that never called the tool was never invoked", async () => {
 /**
  * One lifecycle, five tools.
  *
- * The collector has no per-kind branch in it -- idempotency, ordinals,
- * storage, failure recording and the report all run the same code whichever
- * tool was called. These tests are what says so: the same assertions, once per
- * kind, so a kind that grew its own path would show up here rather than in
- * production.
+ * Every kind uses the same storage lifecycle. Run the common assertions once
+ * per kind so changes to a tool's delivery rules still exercise that path.
  */
 const SPECS: Record<string, unknown> = {
   spreadsheet: QUARTERLY,
@@ -675,6 +724,111 @@ test("an archive may not smuggle in what a direct request is refused", async () 
 
   assert.equal(report.status, "failed");
   assert.equal(world.puts.length, 0);
+});
+
+const presentation = (filename: string, slideCount: number) => ({
+  filename,
+  slides: Array.from({ length: slideCount }, (_, index) => ({ title: `Slide ${index + 1}` })),
+});
+
+test("a corrected presentation attaches only the five-slide final file", async () => {
+  resetWorld();
+  const subject = await collector();
+  const { buildGeneratedArtifactToolConfig } = await loadTool();
+  const tool = buildGeneratedArtifactToolConfig(subject).tools.create_presentation;
+  const draft = presentation("cafe-plan.pptx", 4);
+  const final = { ...presentation("cafe-plan-5-slides.pptx", 5), deckNumber: 1 };
+  await tool.execute!(draft, { toolCallId: "draft", messages: [], context: {} });
+  const report = await tool.execute!(final, { toolCallId: "final", messages: [], context: {} }) as ArtifactToolReport;
+
+  assert.ok(typeof tool.description === "string");
+  assert.match(tool.description, /Use distinct numbers only when asked for separate decks/);
+  assert.match(tool.description, /filename, slide count and difference; identify the final version/);
+  assert.equal(report.status, "created");
+  assert.equal(report.filename, final.filename);
+  assert.equal(report.parts, "5 slides");
+  assert.match(report.note, /replaces the earlier version/);
+  assert.deepEqual(subject.stored.map(({ filename, ordinal }) => ({ filename, ordinal })), [
+    { filename: final.filename, ordinal: 0 },
+  ]);
+  assert.deepEqual(subject.toStreamArtifacts().map(({ filename }) => filename), [final.filename]);
+  const entries = Object.keys(unzipSync(world.puts[1].bytes));
+  assert.equal(entries.filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path)).length, 5);
+  assert.deepEqual(world.discarded, ["message-artifacts/user_1/conv_1/art_1.pptx"]);
+
+  for (const replay of [{ ...draft, deckNumber: 1 }, { ...draft, deckNumber: undefined }, final]) {
+    const replayReport = await subject.run("presentation", replay);
+    assert.equal(replayReport.status, "unchanged");
+    assert.equal(replayReport.filename, final.filename);
+    assert.equal(replayReport.parts, "5 slides");
+  }
+  assert.equal(world.puts.length, 2);
+});
+
+test("separately numbered presentations keep separate attachments and can be corrected at the file limit", async () => {
+  resetWorld();
+  const subject = await collector();
+  const pitch = await subject.run("presentation", presentation("pitch.pptx", 5));
+  const appendix = { ...presentation("appendix.pptx", 2), deckNumber: 2 };
+  const second = await subject.run("presentation", appendix);
+  assert.equal(pitch.status, "created");
+  assert.equal(pitch.parts, "5 slides");
+  assert.equal(second.status, "created");
+  assert.equal(second.parts, "2 slides");
+  await subject.run("text", SPECS.text);
+
+  const extra = await subject.run("presentation", { ...appendix, deckNumber: 3 });
+  assert.equal(extra.status, "failed");
+  assert.equal(extra.reason, "too_many_files");
+  const updated = await subject.run("presentation", { ...appendix, filename: "appendix-final.pptx" });
+  assert.equal(updated.status, "created");
+  assert.deepEqual(subject.toStreamArtifacts().map(({ filename }) => filename), [
+    "pitch.pptx", "appendix-final.pptx", "설정.json",
+  ]);
+  assert.deepEqual(world.discarded, ["message-artifacts/user_1/conv_1/art_2.pptx"]);
+});
+
+test("a failed presentation correction keeps the previous attachment and can be retried", async () => {
+  resetWorld();
+  const subject = await collector();
+  const draft = presentation("draft.pptx", 4);
+  const final = presentation("final.pptx", 5);
+  await subject.run("presentation", draft);
+  world.failNextPut = true;
+
+  const failure = await subject.run("presentation", final);
+  assert.equal(failure.status, "failed");
+  assert.match(failure.note, /draft\.pptx \(4 slides\) remains attached/);
+  assert.deepEqual(subject.toStreamArtifacts().map(({ filename }) => filename), [draft.filename]);
+  assert.deepEqual(world.discarded, []);
+
+  const [retried] = await Promise.all([subject.run("presentation", final), subject.discard()]);
+  assert.equal(retried.status, "created");
+  assert.deepEqual(subject.toStreamArtifacts(), []);
+  assert.deepEqual(world.discarded, [
+    "message-artifacts/user_1/conv_1/art_1.pptx",
+    "message-artifacts/user_1/conv_1/art_2.pptx",
+  ]);
+});
+
+test("an initial presentation storage failure can be retried without duplicating its failure card", async () => {
+  resetWorld();
+  const subject = await collector();
+  const deck = presentation("final.pptx", 5);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    world.failNextPut = true;
+    const failure = await subject.run("presentation", deck);
+    assert.equal(failure.status, "failed");
+    assert.equal(failure.reason, "storage_failed");
+  }
+  assert.equal(subject.failed.length, 1);
+
+  assert.equal((await subject.run("presentation", deck)).status, "created");
+  assert.equal(subject.failed.length, 1);
+  const visible = visibleGeneratedArtifacts(subject.toStreamArtifacts());
+  assert.deepEqual(visible.map(({ filename, status }) => ({ filename, status })), [
+    { filename: deck.filename, status: "ready" },
+  ]);
 });
 
 test("ordinals keep counting across kinds within one answer", async () => {

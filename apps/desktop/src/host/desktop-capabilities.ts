@@ -35,6 +35,7 @@ const capabilities = z.object({
   // What this server accepts in a Desktop turn. An older server names none of them, and the app then offers none.
   desktopTurnLocation: z.boolean().optional(),
   desktopChatPlugin: z.boolean().optional(),
+  desktopReviewPlugin: z.boolean().optional(),
   desktopReviewContext: z.boolean().optional(),
   desktopReviewTools: z.boolean().optional(),
   desktopReviewDeepResearch: z.boolean().optional(),
@@ -47,6 +48,10 @@ const capabilities = z.object({
   desktopRemotePreview: z.boolean().optional(),
   // A Code task run by the person's own Codex or Claude Code (no Tomverse API, no credits). An older server names none, and Code then keeps its API route.
   desktopProviderCliExec: z.boolean().optional(),
+  desktopCodeRouteOnly: z.boolean().optional(),
+  desktopCodeTaskTitle: z.boolean().optional(),
+  desktopCodeTaskShare: z.boolean().optional(),
+  desktopCodeTaskShareManagement: z.boolean().optional(),
   voiceConversation: z.object({ enabled: z.boolean(), maxSeconds: z.number().int().positive(), continuous: z.boolean().optional() }).optional().catch(undefined),
 });
 
@@ -76,6 +81,7 @@ export async function readDesktopCapabilities(accessToken: string, signal: Abort
     codeSession: data.desktopCodeSession === true,
     cloudExecution: data.desktopCloudExecution === true,
     turnLocation: data.desktopTurnLocation === true, chatPlugin: data.desktopChatPlugin === true,
+    reviewPlugin: data.desktopReviewPlugin === true && data.desktopReview !== undefined,
     reviewContext: data.desktopReviewContext === true,
     reviewTools: data.desktopReviewTools === true && data.desktopReviewContext === true,
     // A Deep Research column of a Review prepares its own context, as a one-model Review turn does.
@@ -86,6 +92,10 @@ export async function readDesktopCapabilities(accessToken: string, signal: Abort
     socialLink: data.desktopSocialLink ?? [],
     remotePreview: data.desktopRemotePreview === true,
     providerCliExec: data.desktopProviderCliExec === true,
+    codeRouteOnly: data.desktopCodeRouteOnly === true,
+    codeTaskTitle: data.desktopCodeTaskTitle === true,
+    codeTaskShare: data.desktopCodeTaskShare === true,
+    codeTaskShareManagement: data.desktopCodeTaskShareManagement === true,
     // The conversation is offered only where Desktop's own switch and the server's voice switch are both on.
     voiceConversation: data.desktopVoiceConversation === true && data.voiceConversation?.enabled
       ? { continuous: data.voiceConversation.continuous === true, maxSeconds: data.voiceConversation.maxSeconds } : null };

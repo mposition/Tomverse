@@ -223,6 +223,44 @@ test("there is no formula member anywhere in an admitted cell", () => {
   assert.equal(result.code, "SCHEMA_INVALID");
 });
 
+test("column sums reject arbitrary expressions and invalid ranges or input values", () => {
+  for (const [column, rows, totalRow] of [
+    [{ total: "SUM(A1:A2)" }, [[1]], [null]],
+    [{ type: "date" }, [[1]], [null]],
+    [{}, [], [null]],
+    [{}, [[1], [2]], undefined],
+    [{ total: undefined }, [[1]], [null]],
+    [{}, [["12"]], [null]],
+    [{}, [[true]], [null]],
+    [{}, [[Number.MAX_VALUE], [Number.MAX_VALUE]], [null]],
+  ]) {
+    const result = admitWorkbookSpecSafely({
+      filename: "totals.xlsx",
+      worksheets: [{ name: "Sheet", columns: [{ header: "Amount", type: "number", total: "sum", ...column }], rows, totalRow }],
+    });
+    assert.equal(result.ok, false, JSON.stringify({ column, rows }));
+    assert.equal(result.code, "SCHEMA_INVALID");
+  }
+});
+
+test("the total row counts toward the worksheet row limit", () => {
+  const rows = Array.from({ length: ARTIFACT_LIMITS.maxRowsPerSheet }, () => [1]);
+  const admit = (detailRows) => admitWorkbookSpecSafely({
+    filename: "totals.xlsx",
+    worksheets: [{
+      name: "Sheet",
+      columns: [{ header: "Amount", type: "number", total: "sum" }],
+      rows: detailRows,
+      totalRow: [null],
+    }],
+  });
+  const allowed = admit(rows.slice(1));
+  assert.ok(allowed.ok);
+  assert.equal(allowed.cellCount, ARTIFACT_LIMITS.maxRowsPerSheet + 1);
+  assert.deepEqual(allowed.spec.worksheets[0].totalRow, [ARTIFACT_LIMITS.maxRowsPerSheet - 1]);
+  assert.equal(admit(rows).ok, false);
+});
+
 test("a specification with no worksheets is refused", () => {
   const result = admitWorkbookSpecSafely({ filename: "x.xlsx", worksheets: [] });
   assert.equal(result.ok, false);

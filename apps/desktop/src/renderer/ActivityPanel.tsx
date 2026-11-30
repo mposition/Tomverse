@@ -14,8 +14,8 @@ import "./parallel.css";
  * another one now, two tasks side by side, a task in a window of its own, and the schedules. The list is the main process's; nothing here
  * decides what may run, it only asks.
  */
-export function ActivityControl({ snapshot, language, modelId, effort, onVisibilityChange }: {
-  snapshot: Snapshot; language: Language; modelId: string | undefined; effort: StartInput["effort"]; onVisibilityChange: (open: boolean) => void;
+export function ActivityControl({ snapshot, language, modelId, effort, independentReview, onVisibilityChange }: {
+  snapshot: Snapshot; language: Language; modelId: string | undefined; effort: StartInput["effort"]; independentReview?: StartInput["independentReview"]; onVisibilityChange: (open: boolean) => void;
 }) {
   const copy = desktopParallelCopy[language];
   const dialog = useRef<HTMLDialogElement>(null);
@@ -53,7 +53,8 @@ export function ActivityControl({ snapshot, language, modelId, effort, onVisibil
     const workspace: CodeWorktreeChoice | undefined = mode !== "agent" ? undefined
       : worktree && git?.kind === "git" ? { kind: "worktree", id: git.id, base: git.bases[0]! } : { kind: "local" };
     try {
-      await window.desktop.startParallel({ prompt, model: modelId, mode, effort, saveHistory: true, ...(workspace ? { workspace } : {}) });
+      await window.desktop.startParallel({ prompt, model: modelId, mode, effort, saveHistory: true,
+        ...(workspace ? { workspace } : {}), ...(mode === "agent" && independentReview ? { independentReview } : {}) });
       setPrompt("");
     } catch { setNotice({ text: copy.startFailed, alert: true }); }
     setStarting(false);

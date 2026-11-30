@@ -5,6 +5,7 @@ import { isCustomMcpServerId, mcpCustomServersEnabled, mcpPreviewEnabled, mcpSer
 import { connectMcp, forgetUnusedCustomMcpServer, listMcpConnections, registerCustomMcpServer } from "@/lib/mcpConnectorStore";
 import { customMcpServerInputSchema, listCustomMcpServers } from "@/lib/mcpCustomServers";
 import { listMcpInvocations } from "@/lib/mcpConnectorExecution";
+import { atlassianMcpVersion } from "@/lib/mcpAtlassianProfile";
 export const dynamic = "force-dynamic";
 export function GET(request: Request) {
   return mcpApi(request, async userId => {
@@ -12,8 +13,12 @@ export function GET(request: Request) {
     const connections = await listMcpConnections(userId);
     const servers = [...mcpServers(), ...await listCustomMcpServers(userId)];
     return { enabled: true, customEnabled: mcpCustomServersEnabled(),
-      servers: servers.map(({ id, name, auth, url, oauth }) => ({ id, name, auth, origin: new URL(url).origin, ...(isCustomMcpServerId(id) ? { custom: true } : {}),
-        ...(oauth?.selectableScopes ? { scopes: oauth.selectableScopes, defaultScopes: splitMcpScope(oauth.scope) } : {}) })),
+      servers: servers.map(({ id, name, auth, url, oauth }) => {
+        const atlassianVersion = atlassianMcpVersion(id, url);
+        return { id, name, auth, origin: new URL(url).origin, ...(isCustomMcpServerId(id) ? { custom: true } : {}),
+          ...(atlassianVersion ? { atlassianVersion } : {}),
+          ...(oauth?.selectableScopes ? { scopes: oauth.selectableScopes, defaultScopes: splitMcpScope(oauth.scope) } : {}) };
+      }),
       connections, invocations: await listMcpInvocations(userId) };
   });
 }

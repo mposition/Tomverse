@@ -16,6 +16,7 @@ export type ScriptedReply =
     | { fault: "drop_before_headers" }
     /** Dropped with no receipt yet: a lookup answers not found. */
     | { fault: "drop_unrecorded" }
+    | { fault: "refunded_stream" }
     | { fault: "drop_mid_stream"; text?: string }
     | { fault: "hang" };
 
@@ -49,6 +50,7 @@ export type FakeGatewayOptions = {
     models?: Array<Record<string, unknown>>;
     script: (body: any, index: number) => ScriptedReply | Promise<ScriptedReply>;
     routedModel?: string;
+    codeRoute?: (request: Recorded) => unknown;
     cappedContinuation?: { creditCap: number | null; beforeUsage?: () => Promise<void> };
     beforeStatus?: (requestId: string | null) => void | Promise<void>;
     /** POST /web-search: the answer for one search request ("drop" closes the connection). Absent: the route does not exist (404). */
@@ -152,6 +154,9 @@ export class FakeGateway {
             return this.json(res, 401, { error: { message: "A valid Tomverse API key is required.", code: "invalid_api_key", type: "authentication_error" } });
         }
         if (url.pathname === "/api/code/v1/models") return this.json(res, 200, { object: "list", data: this.options.models ?? DEFAULT_MODELS });
+        if (url.pathname === "/api/code/v1/route" && req.method === "POST" && this.options.codeRoute) {
+            return this.json(res, 200, await this.options.codeRoute(recorded));
+        }
         if (url.pathname === "/api/code/v1/usage") {
             const continuation = this.options.cappedContinuation;
             await continuation?.beforeUsage?.();
@@ -193,11 +198,11 @@ export class FakeGateway {
             modelId: r.modelId,
             protocol: "chat_completions",
             status: r.status,
-            outcome: r.status === "held" ? null : "completed",
+            outcome: r.status === "held" ? null : r.status === "refunded" ? "failed" : "completed",
             heldCredits: r.heldCredits,
             chargedCredits: r.chargedCredits,
             finishReason: null,
-            errorCode: null,
+            errorCode: r.status === "refunded" ? "upstream_error" : null,
             createdAt: new Date().toISOString(),
             completedAt: r.status === "held" ? null : new Date().toISOString(),
             usage: r.status === "held" ? null : { inputTokens: 100, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 20 },
@@ -280,6 +285,12 @@ export class FakeGateway {
         }
         res.writeHead(200, headers);
         const send = (data: unknown) => res.write(`data: ${JSON.stringify(data)}\n\n`);
+        if ("fault" in reply && reply.fault === "refunded_stream") {
+            this.receipts.set(requestId, { requestId, idempotencyKey, status: "refunded", chargedCredits: 0, heldCredits: 0, modelId });
+            send({ error: { code: "upstream_error", message: "Upstream request failed" } });
+            res.end("data: [DONE]\n\n");
+            return;
+        }
         if ("fault" in reply && reply.fault === "drop_mid_stream") {
             send(chunk(modelId, { role: "assistant", content: reply.text ?? "partial " }));
             setTimeout(() => res.socket?.destroy(), 100);

@@ -43,7 +43,8 @@ export function createRemoteProjectHost(deps: RemoteHostDeps) {
 
   const snapshot = (): RemoteSnapshot | null => {
     const current = deps.current();
-    return current ? { label: targetLabel(current.target), folder: current.target.folder, state: state(), sandboxOutside: deps.sandboxOn() } : null;
+    return current ? { label: targetLabel(current.target), folder: current.target.folder, destination: current.target.destination,
+      port: current.target.port, state: state(), sandboxOutside: deps.sandboxOn() } : null;
   };
 
   const view = (): RemoteView => {

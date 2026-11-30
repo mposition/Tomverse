@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 
@@ -162,7 +162,12 @@ test("the SDK still refuses system messages inside the messages array", () => {
   // The reason the split above exists. If a future `ai` release drops
   // `allowSystemInMessages`, or flips its default, this fails and the split
   // gets reconsidered instead of outliving the rule it was written for.
-  const declarations = read("node_modules/ai/dist/index.d.ts");
+  // The declarations live in hashed chunk files next to index.d.ts.
+  const dist = resolve(ROOT, "node_modules/ai/dist");
+  const declarations = readdirSync(dist)
+    .filter((name) => name.endsWith(".d.ts"))
+    .map((name) => readFileSync(resolve(dist, name), "utf8"))
+    .join("\n");
   assert.match(
     declarations,
     /allowSystemInMessages\?: boolean;/,

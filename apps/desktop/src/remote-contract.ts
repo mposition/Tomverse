@@ -60,4 +60,4 @@ export type RemoteView = {
 export type RemoteProjectReply = { view: RemoteView; result?: RemoteResult };
 
 /** What the snapshot says of the open project when it is on another machine. */
-export type RemoteSnapshot = RemoteCurrent & { sandboxOutside: boolean };
+export type RemoteSnapshot = RemoteCurrent & { sandboxOutside: boolean; destination?: string; port?: number };

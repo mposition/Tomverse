@@ -1,7 +1,10 @@
 import { z } from "zod";
+import { independentReviewRoute, type IndependentReviewDecision, type IndependentReviewView } from "./independent-review-contract";
+import { CONVERSATION_TITLE_MAX_LENGTH } from "../../../lib/conversationRename";
 import type { ComparisonReview, ReviewSetup } from "../../../packages/chat-core/src/review";
 import type { CodeSandboxInput, CodeSandboxView } from "./code-sandbox-contract";
 import type { RemoteProjectInput, RemoteProjectReply, RemoteSnapshot } from "./remote-contract";
+import type { CodeDelegation, DelegationResult, delegationAction } from "./delegation-contract";
 import type { AccountSettingsAction, AccountSettingsResult, DesktopAccountSettingsInput } from "./account-settings-contract";
 import type { DesktopAccountDataInput, DesktopAccountDataResult } from "./account-data-contract";
 import type { AssistantImportAction, AssistantImportInput, AssistantImportResult } from "./assistant-import-contract";
@@ -9,7 +12,7 @@ import type {
   ChatConversation, ChatHistoryHit, ChatHistoryRow, ChatImportedSource, ChatModel, ChatPageInput, ChatRenameInput, ChatSourceInput, ChatStarter,
   ChatTurnInput, ChatTurnProgress, ChatTurnResult, ChatUnlockImportedInput, ChatUnlockImportedResult, DesktopTextProduct, ReviewAnalysisRequest, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult, SaveArtifactInput,
 } from "./chat-contract";
-import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, ImageHistory, ImageRequest } from "./images-contract";
+import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, ImageHistory, ImageRequest, ImageModelSuggestion } from "./images-contract";
 import type { PullEvidence, taskPullCommand } from "./github-pr-contract";
 import type { GitApprovalView, GitCommand, GitResultMap } from "./git-actions-contract";
 import type { DictationClip, DictationReply } from "./dictation-contract";
@@ -39,12 +42,12 @@ import type { ApiQuotaReason } from "../../tomverse-cli/src/quota-refusal";
 import type { CodeOrchestration } from "./orchestrate-contract";
 import type { Language } from "../../../lib/language";
 import type { desktopNativeCopy } from "../../../locales/desktopNative";
-import { codeExecutionMode, type CliAccount, type CliLoginOpen, type CliPathCheck, type CliScan, type CliPaths, type CliProtocolCheck, type CliProvider,
+import { codeExecutionMode, type CliAccount, type CliLoginOpen, type CliPathCheck, type CliScan, type CliPaths, type CliProtocolCheck, type CliProtocolModel, type CliProvider,
   type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type kimiFixtureExecution, type qwenFixtureExecution, type vibeFixtureExecution, type zaiClaudeExecution, type miniMaxFixtureExecution, type grokFixtureExecution, type antigravityFixtureExecution,
   type tomverseApiExecution } from "./code-execution";
 import type { CodeCliContinuation, CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
 import type { PermissionCommand, PermissionResult, PermissionsView } from "./permission-contract";
-import type { LaneKind, ParallelCommand, ParallelView, ScheduleCommand, ScheduleResult, ScheduleView } from "./parallel-contract";
+import type { LaneKind, ParallelCommand, LaneRow, ParallelView, ScheduleCommand, ScheduleResult, ScheduleView } from "./parallel-contract";
 import type { RemoteControlCommand, RemoteControlView } from "./remote-control-contract";
 
 type DesktopDetail = keyof typeof desktopNativeCopy.en;
@@ -54,6 +57,17 @@ export const MAX_CODE_PROMPT_CHARACTERS = 24_000;
 export const MAX_HANDOFF_EXCERPT_CHARACTERS = 2_400;
 export const codeReferenceKind = z.enum(["file", "folder"]);
 export const codeReferencePath = z.string().min(1).max(2048);
+export const isCodePreviewImagePath = (path: string) => /\.(?:png|jpe?g|webp|gif)$/i.test(path);
+export const codeReferencePreview = z.discriminatedUnion("source", [
+  z.object({ source: z.literal("draft"), id: z.uuid() }).strict(),
+  z.object({ source: z.literal("task"), id: z.string().min(1).max(80).nullable(), path: codeReferencePath }).strict(),
+]);
+/** A clipboard image for Code: the types the agents' image tools read, at most 3 MB, what view_image reads (code-attachments.ts). */
+export const codePastedImage = z.object({
+  name: z.string().max(200),
+  mediaType: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+  bytes: z.instanceof(Uint8Array).refine((bytes) => bytes.byteLength > 0 && bytes.byteLength <= 3 * 1024 * 1024),
+}).strict();
 export const codePermissionProfile = z.enum(["manual", "accept_edits"]);
 export type CodePermissionProfile = z.infer<typeof codePermissionProfile>;
 export const codeWorktreeCommit = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
@@ -77,6 +91,15 @@ export type CodeGitWorkspace = { kind: "unavailable" } | {
 export const codeEffort = z.string().regex(/^(?:default|[a-z][a-z0-9_-]{0,23})$/);
 export const codeLimitProfile = z.enum(["standard", "extended", "unlimited"]);
 export type CodeLimitProfile = z.infer<typeof codeLimitProfile>;
+export type CodeStartIssue = "cliStartUnavailable" | "cliStartModelUnavailable" | "cliStartHistoryUnavailable"
+  | "cliStartParallelLimit" | "cliStartParallelProject" | "cliStartParallelWorktree";
+export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
+export const codeHistoryTitle = z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH);
+export const codeHistoryAction = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("rename"), id: sessionId, title: codeHistoryTitle }).strict(),
+  z.object({ action: z.literal("pin"), id: sessionId, pinned: z.boolean() }).strict(),
+  z.object({ action: z.literal("download"), id: sessionId }).strict(),
+]);
 export const startInput = z.object({
   pluginConnectionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   workspace: codeWorktreeChoice.optional(),
@@ -90,13 +113,14 @@ export const startInput = z.object({
   goal: z.boolean().optional(),
   /** Subagent orchestration for this task (parallel subtasks with write scopes and verification). Off unless the person turned it on. */
   orchestrate: z.boolean().optional(),
+  independentReview: independentReviewRoute.optional(),
   permissionProfile: codePermissionProfile.optional(),
   saveHistory: z.boolean().optional(),
+  continueLiveCliId: sessionId.optional(),
   handoffId: z.uuid().optional(),
   referenceIds: z.array(z.uuid()).max(MAX_CODE_REFERENCES).refine((items) => new Set(items).size === items.length).optional(),
 }).strict().refine((input) => input.prompt.length > 0 || Boolean(input.handoffId));
 
-export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
 const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 const nativeTurn = z.object({ threadId: nativeId, turnId: nativeId }).strict();
 export const codeNativeReportedModel = z.object({
@@ -105,7 +129,11 @@ export const codeNativeReportedModel = z.object({
   previousModel: nativeId.optional(),
 }).strict();
 const followUpTarget = z.union([sessionId, nativeTurn]);
-export const followUpInput = z.object({ id: followUpTarget, text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS) }).strict();
+export const followUpInput = z.object({ id: followUpTarget, text: z.string().trim().min(1).max(MAX_CODE_PROMPT_CHARACTERS),
+  referenceIds: startInput.shape.referenceIds }).strict();
+export const recoverCodeInput = z.object({ id: sessionId, seq: z.number().int().positive(),
+  model: z.string().min(1).max(240).optional() }).strict();
+export type RecoverCodeInput = z.infer<typeof recoverCodeInput>;
 export type FollowUpTarget = z.infer<typeof followUpTarget>;
 const handoffExcerpt = z.string().trim().min(1).max(MAX_HANDOFF_EXCERPT_CHARACTERS);
 export const workspaceHandoffInput = z.discriminatedUnion("target", [
@@ -161,18 +189,25 @@ export type CodeMemoryView = { enabled: boolean; project: boolean; entries: Arra
 export const decisions = z.object({
   id: z.uuid(),
   action: z.enum(["once", "run", "deny"]),
-}).strict();
+  note: z.string().trim().min(1).max(2000).optional(),
+}).strict().refine(({ action, note }) => !note || action === "deny");
 export type StartInput = z.infer<typeof startInput>;
 export type WorkspaceHandoffInput = z.infer<typeof workspaceHandoffInput>;
 export type WorkspaceHandoff = { id: string; target: WorkspaceHandoffInput["target"]; excerpt: string; project: string };
 export type Decision = z.infer<typeof decisions>;
 /** One entry of the coding catalogue. The optional facts are what the model picker shows beside the name. */
 export type Model = { id: string; name: string; provider: string; efforts: string[];
-  credits?: number; vision?: boolean; reasoning?: boolean; contextWindowTokens?: number };
+  credits?: number; vision?: boolean; reasoning?: boolean; contextWindowTokens?: number;
+  /** The provider's own model id: what a provider CLI is told to run when the person picks this model there. */
+  providerModelId?: string;
+  /** The provider CLI that runs this composer entry, named under it in the picker. */
+  via?: string };
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "clarification" | "blocked" | "stopped" | "unknown" | "failed";
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
 /** turn: the position of a user message among the turns of a saved task, for rewinding and forking there. */
-export type Entry = { role: "user" | "assistant"; text: string; turn?: number } | { role: "plan" } | CodeEventEntry;
+export const cliAnswerSource = z.object({ cli: z.string().min(1).max(80), model: z.string().min(1).max(240).optional() });
+export const cliTestResult = z.object({ command: z.string().min(1).max(240), state: z.string().min(1).max(24), exitCode: z.number().int().nullable().optional() });
+export type Entry = { role: "user" | "assistant"; text: string; source?: z.infer<typeof cliAnswerSource>; turn?: number; references?: WorkspaceReference[] } | { role: "plan" } | CodeEventEntry;
 export const kimiNativeSessionId = z.string().regex(/^session_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
 export const miniMaxNativeSessionId = z.string().regex(/^mvs_[a-f\d]{32}$/);
 export const codeNativeAssignment = nativeTurn.extend({
@@ -218,6 +253,7 @@ export const historyTurnInput = z.object({ id: sessionId, turn: z.int().min(0).m
 export type ForkTurnResult = { result: "forked" | "cancelled" | "unavailable" | "unconfirmed" };
 export type UndoChangeResult = "undone" | "cancelled" | "conflict" | "unavailable" | "unconfirmed";
 export type DeleteHistoryResult = "deleted" | "cancelled" | "locked" | "unavailable" | "unconfirmed";
+export type CodeHistoryShareResult = "copied" | "revoked" | "cancelled" | "unavailable" | "too_large" | "failed";
 export type CodeNativeRecoverySummary = { turn: "running" | "completed" | "stopped" | "failed" | "unconfirmed"; passed: number; failed: number; unconfirmed: number };
 export type RecoveryResult = { status: "checked"; notes: string[]; native?: CodeNativeRecoverySummary } | { status: "locked" | "unavailable" };
 export type Verification = { id: string; tool: string; state: string; exitCode?: number };
@@ -270,7 +306,8 @@ export type Transmission = {
   segmentId: string; requestId?: string; quota?: Extract<CodeQuotaEvidence, { source: "tomverse_api" }>;
   seq: number; purpose: string; state: string; model?: string; httpStatus?: number; appliedEffort?: StartInput["effort"];
   catalogProvider?: string;
-  receipt: { status: "held" | "settled" | "released"; credits: number } | { status: "unknown" };
+  failureCode?: string;
+  receipt: { status: "held" | "settled" | "released" | "refunded"; credits: number } | { status: "unknown" };
   receiptNotFound?: boolean;
   contents?: { model?: string; effort?: Exclude<StartInput["effort"], "default">;
     projectInstructions: boolean; projectInstructionsTruncated?: boolean; messageCount: number; toolResultCount: number;
@@ -310,6 +347,10 @@ export type Task = {
   nativeRuns?: CodeNativeRunEvidence[];
   /** Run by the person's own provider CLI on this computer (no Tomverse API, no credits). */
   liveCli?: true;
+  /** A live CLI model label, or null when the CLI is using its default and has not supplied a model id. */
+  liveCliModel?: string | null;
+  liveCliTests?: z.infer<typeof cliTestResult>[];
+  liveCliSelection?: string;
   pendingNativeApproval?: { callId: string; turnId: string };
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
   cliContinuation?: CodeCliContinuation & { sourceModel?: string; stage: "checking" | "unavailable" | "started" };
@@ -318,10 +359,12 @@ export type Task = {
   checks: Verification[];
   transmission: Transmission[];
   apiUsage?: CodeApiUsage;
+  independentReview?: IndependentReviewView;
   canCheckRecovery?: boolean;
   canResume?: boolean;
   canResumeAfterQuota?: boolean;
   canAnswerClarification?: boolean;
+  canContinueConversation?: boolean;
   pendingFollowUp?: string;
   /** Messages held for after the model finishes, in the order they will run. */
   queued?: Array<{ id: string; text: string }>;
@@ -349,7 +392,7 @@ export type UpdateState = {
   stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
   detail?: DesktopDetail;
 };
-export type TaskSummary = { id: string; title: string; status: string; unreadable?: true };
+export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number };
 export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
   | { stage: "connected"; label: string; storage: "device" | "session"; draftNamespace: string }) & { detail?: DesktopDetail };
 /**
@@ -359,6 +402,8 @@ export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "resto
 export type CodeKeyState = ({ stage: "missing" | "checking" | "account" } | { stage: "connected"; prefix: string; storage: "device" | "session" }) & { detail?: DesktopDetail };
 
 export type Snapshot = {
+  /** The open Code run's pending decision. Kept in memory by the host. */
+  taskApproval?: ApprovalRequest;
   codeGitWorkspace?: CodeGitWorkspace;
   codeBrowserAvailable?: boolean;
   /** Terminals: available when a project is open, enabled when the person turned them on. They belong to the open task. */
@@ -380,7 +425,14 @@ export type Snapshot = {
   /** `planRequired`: the server refused the account's plan for Code (Pro and above), with a key or the session alike. */
   codeCatalog: "unavailable" | "loading" | "ready" | "failed" | "planRequired";
   task: Task | null;
+  canBackgroundCodeTask?: boolean;
+  activeCodeRun?: string;
+  activeCodeRuns?: LaneRow[];
+  codeProjectRuns?: Record<string, LaneRow[]>;
+  codeHistoryRevision?: number;
   history: TaskSummary[];
+  delegations?: CodeDelegation[];
+  codeTaskTitles?: boolean;
   moreHistory: boolean;
   busy: boolean;
   localFixture: boolean;
@@ -398,6 +450,7 @@ export type Snapshot = {
   supportedCliPaths: CliProvider[];
   /** Provider CLIs a Code task can run with now: the server names the route, and the person saved and trusted the file. Empty or absent otherwise. */
   providerCliExec?: LiveCliProvider[];
+  providerCliModels?: Partial<Record<CliProvider, CliProtocolModel[]>>;
   /** Where the Z.ai Coding Plan key is kept: encrypted on this device, or for this session only. Absent when none is saved. */
   zaiKey?: "device" | "session";
   cliAuthFixture: boolean;
@@ -430,7 +483,7 @@ export type Snapshot = {
     /** Code tasks on a Tomverse runner (cloud-execution-contract.ts): the server names it only when its switch is on. */
     cloudExecution?: boolean;
     /** What the server accepts in a turn: the device position, a chosen plugin in Chat, a Review turn's own context, the "+" menu's choices for a Review. */
-    turnLocation?: boolean; chatPlugin?: boolean; reviewContext?: boolean; reviewTools?: boolean;
+    turnLocation?: boolean; chatPlugin?: boolean; reviewPlugin?: boolean; reviewContext?: boolean; reviewTools?: boolean;
     /** Deep Research from the Review "+" menu: the server accepts it for a Review and polls its result. */
     reviewDeepResearch?: boolean;
     /** Dictation in every composer, and the two-way voice conversation in Chat. */
@@ -443,6 +496,10 @@ export type Snapshot = {
     remotePreview?: boolean;
     /** The server lets this build run a Code task with the person's own Codex or Claude Code (no Tomverse API, no credits). */
     providerCliExec?: boolean;
+    codeRouteOnly?: boolean;
+    codeTaskTitle?: boolean;
+    codeTaskShare?: boolean;
+    codeTaskShareManagement?: boolean;
   } | null;
   codeKey: CodeKeyState;
   /** Tasks that run next to the open one: the activity list and the full view of the tasks the window observes. */
@@ -465,6 +522,14 @@ export type ApprovalRequest = {
   root: string;
   /** The action is on another machine (SSH), and the card says which. */
   remote?: { target: string; folder: string };
+  /** Run the current request once more, with writes in this local project sandbox. */
+  projectWrite?: true;
+  /** A CLI tool decision in the isolated approval view above the composer. */
+  inlineCodeApproval?: true;
+  /** The host temporarily holds decisions in a newly placed trusted approval view. */
+  decisionDelayMs?: number;
+  /** The CLI accepts a short user note on a denied tool request. */
+  codeReply?: true;
   tool: string;
   explanation?: string;
   canRemember: boolean;
@@ -477,6 +542,8 @@ export type ApprovalRequest = {
   command?: { mode: string; file: string; args: string[]; cwd: string; display: string; env: string[]; timeoutMs: number; background?: boolean };
   /** A public web page the task asks to read: the address, and the site the approval is for. */
   web?: { url: string; host: string };
+  /** A provider CLI that reads without asking is about to start in a project holding credential files: the CLI and those files. */
+  credentialStart?: { cli: string; paths: string[]; more: number };
   /** A web search through Tomverse, charged to the account: the queries it would send. */
   webSearch?: { queries: string[] };
   /** A click or typing in the local browser tab: the site, the page, the element and the text the agent would type. */
@@ -494,6 +561,9 @@ export type ApprovalRequest = {
 };
 
 export type DesktopApi = {
+  decideIndependentReview(taskId: string, decision: IndependentReviewDecision): Promise<boolean>;
+  reviewTaskApproval(id: string): Promise<boolean>;
+  layoutCodeApproval(id: string, bounds: { x: number; y: number; width: number; height: number } | null): Promise<void>;
   armChatLocation: () => Promise<boolean>;
   /** After a failed position read: whether Windows has location off for this app. Nothing is passed in. */
   osLocationStatus: () => Promise<"off" | "on" | "unknown">;
@@ -548,15 +618,21 @@ export type DesktopApi = {
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   /** Code projects (code-project-contract.ts): the register of this account's folders, and opening one. */
   codeProjects(input: CodeProjectInput): Promise<CodeProjectReply>;
+  codeProjectHistory(id: string): Promise<TaskSummary[] | null>;
   retryCodeCatalog(): Promise<void>;
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;
   removeCodeReference(id: string): Promise<void>;
+  previewCodeReference(input: z.input<typeof codeReferencePreview>): Promise<ImageBytes | null>;
+  /** An image pasted into the Code composer, saved in the project's attachment folder and attached as a project file. */
+  pasteCodeImage(input: z.input<typeof codePastedImage>): Promise<{ references: CodeReference[]; rejected: number }>;
   newTask(): Promise<void>;
+  openCodeRun(key: string): Promise<void>;
   confirmHandoff(input: WorkspaceHandoffInput): Promise<WorkspaceHandoff | null>;
   removeHandoff(id: string): Promise<void>;
-  start(input: StartInput): Promise<void>;
+  start(input: StartInput): Promise<CodeStartIssue | void>;
   resume(id: string): Promise<boolean>;
-  followUp(id: FollowUpTarget, text: string): Promise<boolean>;
+  recoverCode(input: RecoverCodeInput): Promise<{ accepted?: true; suggestion?: string }>;
+  followUp(id: FollowUpTarget, text: string, referenceIds?: string[]): Promise<boolean>;
   queueMessage(id: string, operation: QueueOperation): Promise<boolean>;
   stopBackground(id: string, handle: string): Promise<boolean>;
   stopSubagents(id: string, subtask?: string): Promise<boolean>;
@@ -565,6 +641,7 @@ export type DesktopApi = {
   localExtensions(command: LocalExtensionsCommand): Promise<LocalExtensionsView>;
   codeSandbox(input: CodeSandboxInput): Promise<CodeSandboxView>;
   remoteProject(input: RemoteProjectInput): Promise<RemoteProjectReply>;
+  codeDelegation(input: z.input<typeof delegationAction>): Promise<DelegationResult>;
   plugins(command: PluginsCommand): Promise<PluginsView>;
   /** Starts a task next to the open one (its own runtime process), and acts on the tasks in the activity list. */
   startParallel(input: StartInput): Promise<void>;
@@ -574,6 +651,11 @@ export type DesktopApi = {
   remoteControl(command: RemoteControlCommand): Promise<RemoteControlView>;
   stop(): Promise<void>;
   openHistory(id: string): Promise<void>;
+  codeHistoryAction(input: z.input<typeof codeHistoryAction>): Promise<boolean>;
+  shareCodeHistory(id: string): Promise<CodeHistoryShareResult>;
+  manageCodeShares(input: z.input<typeof import("../../../lib/codeTaskShareContract").codeTaskShareManagement>):
+    Promise<z.output<typeof import("../../../lib/codeTaskShareContract").codeTaskShareLink>[] | null>;
+  setCodeTaskTitles(enabled: boolean): Promise<void>;
   deleteHistory(id: string): Promise<DeleteHistoryResult>;
   compactTask(id: string): Promise<CompactHistoryResult>;
   moreHistory(): Promise<void>;
@@ -615,7 +697,7 @@ export type DesktopApi = {
   chatImportedSource(input: ChatSourceInput): Promise<ChatImportedSource>;
   chatUnlockImportedSource(input: ChatUnlockImportedInput): Promise<ChatUnlockImportedResult>;
   renameChat(input: ChatRenameInput): Promise<{ title: string }>;
-  removeChat(id: string): Promise<boolean>;
+  removeChat(id: string, product?: DesktopTextProduct): Promise<boolean>;
   chatModels(): Promise<ChatModel[]>;
   prepareReviewAnalysis(id: string): Promise<ReviewSetup>;
   runReviewAnalysis(input: ReviewAnalysisRequest): Promise<ComparisonReview>;
@@ -627,6 +709,7 @@ export type DesktopApi = {
   sendReview(input: ReviewTurnInput): Promise<ReviewTurnResult>;
   subscribeReview(listener: (progress: ReviewTurnProgress) => void): () => void;
   imageConversations(): Promise<ChatHistoryRow[]>;
+  suggestImageModel(prompt: string): Promise<ImageModelSuggestion | null>;
   imageHistory(id: string): Promise<ImageHistory>;
   imageGroup(id: string): Promise<ImageGroup>;
   generateImages(input: ImageRequest): Promise<ImageGenerationResult>;

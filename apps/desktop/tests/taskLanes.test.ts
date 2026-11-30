@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ApprovalRequest, Task } from "../src/contract";
-import { STOP_GRACE_MS, TaskLanes, type LaneProcess, type LaneResult, type LaneSpec } from "../src/host/task-lanes";
+import { STOP_GRACE_MS, TaskLanes, type LaneDeps, type LaneProcess, type LaneResult, type LaneSpec } from "../src/host/task-lanes";
 import type { WorkerCommand, WorkerEvent } from "../src/host/messages";
 
 class FakeProcess implements LaneProcess {
@@ -27,7 +27,7 @@ const task = (status: Task["status"], root = "/work"): Task => ({
 });
 const approval = (id = uuid(), over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({ id, root: "/work", tool: "run_command", canRemember: false, ...over });
 
-function setup(options: { limit?: number; external?: Array<{ folder: string }> } = {}) {
+function setup(options: { limit?: number; external?: Array<{ folder: string }>; permissionMessage?: LaneDeps["permissionMessage"] } = {}) {
   const processes: FakeProcess[] = [];
   const settled: LaneResult[] = [];
   let now = 1_000_000;
@@ -37,7 +37,7 @@ function setup(options: { limit?: number; external?: Array<{ folder: string }> }
   const lanes = new TaskLanes({
     spawn: () => { const child = new FakeProcess(); processes.push(child); return child; },
     now: () => now, limit: () => limit, external: () => external,
-    permissionMessage: () => ({ type: "permissions", mode: "ask", home: "/home" }),
+    permissionMessage: options.permissionMessage ?? (() => ({ type: "permissions", mode: "ask", home: "/home" })),
     changed: () => { changed++; },
     settled: (result) => { settled.push(result); },
   });
@@ -60,6 +60,87 @@ function setup(options: { limit?: number; external?: Array<{ folder: string }> }
     processOf: (key: string) => processes.find((child) => child.sent.some((message) => message.type === "start" && message.runId === key))!,
   };
 }
+
+function cliSpec(folder: string, owner = new AbortController()) {
+  return { kind: "parallel", title: "CLI task", folder, isolated: false, owner: owner.signal,
+    initialTask: task("starting", folder), start: { type: "start-provider-cli", runId: uuid(), project: project(folder),
+      provider: "openai", file: "/bin/codex", prompt: "Read the project", permission: "ask", protectedRoot: "/data",
+      selection: "provider-cli:openai" } } satisfies LaneSpec;
+}
+
+test("an interactive CLI task is admitted immediately or refused before saving a starting record", () => {
+  const { lanes, processes } = setup({ limit: 2, external: [{ folder: "/existing" }] });
+  const cli = cliSpec("/next");
+  const prepared: string[] = [];
+  assert.throws(() => lanes.submit(cliSpec("/existing"), () => prepared.push("busy")), /workspace is busy/);
+  assert.equal(lanes.submit(cli, () => prepared.push("saved")), cli.start.runId);
+  assert.throws(() => lanes.submit(cliSpec("/full"), () => prepared.push("full")), /workspace is busy/);
+  assert.deepEqual(prepared, ["saved"]);
+  assert.deepEqual(lanes.rows().map((row) => [row.folder, row.state]), [["/next", "running"]]);
+  assert.deepEqual(processes[0]!.sent.at(-1), cli.start);
+});
+
+test("parallel review results keep their account binding without retaining the launch command", () => {
+  const world = setup();
+  const api = world.spec("/api");
+  assert.equal(api.start.type, "start");
+  if (api.start.type !== "start") return;
+  api.start.scope.keyIdentity = "api-key-digest";
+  const apiKey = world.lanes.submit(api);
+  const cliKey = world.lanes.submit(cliSpec("/cli"));
+  const endedOwner = new AbortController();
+  const endedKey = world.lanes.submit(cliSpec("/ended", endedOwner));
+  const independentReview = { route: "api" as const, diff: "+change", providers: ["openai"] };
+  world.processes[0]!.emit({ type: "finished", runId: apiKey, task: task("completed", "/api"), independentReview });
+  world.processes[1]!.emit({ type: "finished", runId: cliKey, task: task("completed", "/cli"), independentReview });
+  endedOwner.abort();
+  world.processes[2]!.emit({ type: "finished", runId: endedKey, task: task("completed", "/ended"), independentReview });
+  assert.deepEqual(world.settled.map((result) => result.independentReview), [
+    { candidate: independentReview, keyIdentity: "api-key-digest" },
+    { candidate: independentReview },
+    undefined,
+  ]);
+  assert.ok(world.settled.every((result) => !("spec" in result)));
+});
+
+test("only eligible CLI approvals accept a note and an ended account cannot see or answer its card", () => {
+  const { lanes, processes } = setup();
+  const owner = new AbortController();
+  const key = lanes.submit(cliSpec("/work", owner));
+  const child = processes[0]!;
+  const shell = approval(uuid(), { inlineCodeApproval: true });
+  child.emit({ type: "approval", runId: key, request: shell });
+  assert.equal(lanes.inlineApproval(key)?.id, shell.id);
+  assert.equal(lanes.nextApproval(), null);
+  assert.equal(lanes.decide({ id: shell.id, action: "deny", note: "Do something else" }), false);
+  assert.deepEqual(child.answers(), []);
+  assert.equal(lanes.decide({ id: shell.id, action: "deny" }), true);
+
+  const eligible = approval(uuid(), { inlineCodeApproval: true, codeReply: true });
+  child.emit({ type: "approval", runId: key, request: eligible });
+  owner.abort();
+  assert.deepEqual(lanes.rows(), []);
+  assert.equal(lanes.task(key), null);
+  assert.equal(lanes.inlineApproval(key), undefined);
+  assert.equal(lanes.decide({ id: eligible.id, action: "deny", note: "Do something else" }), false);
+  assert.equal(child.answers().length, 1);
+});
+
+test("parallel tasks report their own project when resolving permissions at launch and after a change", () => {
+  let allowedFolder = "/a";
+  const world = setup({ permissionMessage: ({ project }) => ({
+    type: "permissions", mode: project.path === allowedFolder ? "allow_all" : "ask", home: "/home",
+  }) });
+  const a = world.submit("/a");
+  const b = world.submit("/b");
+  const mode = (key: string) => world.processOf(key).sent.findLast((message) => message.type === "permissions")?.mode;
+  assert.equal(mode(a.key), "allow_all");
+  assert.equal(mode(b.key), "ask");
+  allowedFolder = "/b";
+  world.lanes.permissionChanged();
+  assert.equal(mode(a.key), "ask");
+  assert.equal(mode(b.key), "allow_all");
+});
 
 test("tasks above the limit wait in a queue and start as slots free up", () => {
   const world = setup({ limit: 2 });

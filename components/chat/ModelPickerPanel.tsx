@@ -172,6 +172,9 @@ export type ModelPickerPanelProps = {
    * set means the tab is visible and its rows route to sign-in or upgrade.
    */
   onSelectImageModel?: (modelId: string) => void;
+  imageAutoEnabled?: boolean;
+  onImageAutoChange?: (enabled: boolean) => void;
+  onConfirmImageAuto?: () => void;
   /** Image models the composer answers with; shown as selected in the image tab. */
   selectedImageModelIds?: readonly string[];
   imageGenerationLock?: "sign_in" | "upgrade" | null;
@@ -213,6 +216,9 @@ export function ModelPickerPanel({
   onSelectionModeChange,
   comboFinderSlot,
   onSelectImageModel,
+  imageAutoEnabled = false,
+  onImageAutoChange,
+  onConfirmImageAuto,
   selectedImageModelIds,
   imageGenerationLock = null,
   onLockedImageGenerationClick,
@@ -242,6 +248,7 @@ export function ModelPickerPanel({
     EMPTY_MODEL_CATALOGUE_FILTERS
   );
   const [isFilterSheetOpen, setIsFilterSheetOpen] = useState(false);
+  const [catalogueToolbar, setCatalogueToolbar] = useState<HTMLDivElement | null>(null);
   const hasTrackedSearchRef = useRef(false);
   const openAllButtonRef = useRef<HTMLButtonElement | null>(null);
   const chatTabRef = useRef<HTMLButtonElement | null>(null);
@@ -460,13 +467,15 @@ export function ModelPickerPanel({
     }
   };
 
-  const tabClass = (active: boolean) =>
-    `flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition ${
-      touchTarget ? "min-h-11" : "py-2"
-    } ${
-      active
-        ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-100"
-        : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+  const tabClass = (category: "chat" | "image", active: boolean) =>
+    `flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-bold transition ${touchTarget ? "min-h-11" : "min-h-9"} ${
+      category === "image"
+        ? active
+          ? "bg-accent-image-700 text-white"
+          : "bg-accent-image-100 text-accent-image-800 dark:bg-accent-image-950/60 dark:text-accent-image-200"
+        : active
+          ? "bg-blue-600 text-white"
+          : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
     }`;
 
   const openAllHint = `${interpolate(stepCopy.openAllModelsHint, {
@@ -576,7 +585,7 @@ export function ModelPickerPanel({
           {!isImageTab && (
             <span
               data-testid="model-picker-selection-count"
-              className="block text-xs text-zinc-500"
+              className={isAutoMode ? "sr-only" : "block text-xs text-zinc-500"}
             >
               {isAutoMode ? (
                 autoCopy.activeSummary
@@ -599,25 +608,24 @@ export function ModelPickerPanel({
           substitute, because from the catalogue it returns to the
           recommendations instead of dismissing the sheet.
         */}
-        {isCompactLayout && (
-          <button
+        <button
             type="button"
             data-testid="model-picker-close"
             onClick={onDone}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-600 transition hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-            aria-label={t("auth.cancel")}
+            aria-label={t("chat.close")}
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
-        )}
       </div>
 
+      <div className="mb-1 flex shrink-0 flex-col gap-2 px-1 md:mb-2 md:flex-row md:items-center">
       {showImageTab && (
         <div
           role="tablist"
           aria-label={t("chat.modelPickerTabsLabel")}
           data-testid="model-picker-tabs"
-          className="mb-2 flex shrink-0 gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-900"
+          className="flex shrink-0 gap-1 rounded-xl border border-zinc-200 p-1 dark:border-zinc-700 dark:bg-zinc-950"
         >
           <button
             ref={chatTabRef}
@@ -630,7 +638,7 @@ export function ModelPickerPanel({
             data-testid="model-picker-tab-chat"
             onClick={() => setTab("chat")}
             onKeyDown={handleTabKeyDown}
-            className={tabClass(!isImageTab)}
+            className={tabClass("chat", !isImageTab)}
           >
             <Boxes className="h-3.5 w-3.5" aria-hidden="true" />
             {t("chat.modelPickerTabChat")}
@@ -647,10 +655,10 @@ export function ModelPickerPanel({
             data-locked={imageGenerationLock ? "true" : "false"}
             onClick={() => setTab("image")}
             onKeyDown={handleTabKeyDown}
-            className={tabClass(isImageTab)}
+            className={tabClass("image", isImageTab)}
           >
             <ImagePlus
-              className={`h-3.5 w-3.5 ${isImageTab ? "text-accent-image-500" : ""}`}
+              className="h-3.5 w-3.5"
               aria-hidden="true"
             />
             {t("chat.modelPickerTabImage")}
@@ -659,7 +667,7 @@ export function ModelPickerPanel({
       )}
 
       {!isImageTab && (
-      <div className="mb-2 shrink-0 px-1">
+      <div className="min-w-0 flex-1">
         <div className="relative">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
@@ -691,6 +699,8 @@ export function ModelPickerPanel({
         </div>
       </div>
       )}
+      {showCatalogue && !isCompactLayout && <div className="min-w-0 shrink-0" ref={setCatalogueToolbar} />}
+      </div>
 
       {/*
         UI-001. Everything between the search box and the footer becomes one
@@ -724,117 +734,82 @@ export function ModelPickerPanel({
         }
       >
       {isImageTab ? (
+        <>
+        {onImageAutoChange && !imageGenerationLock && (
+          <div className="mb-2 shrink-0 rounded-xl border border-zinc-200 bg-zinc-50 px-2 dark:border-zinc-700 dark:bg-zinc-900">
+            <AutoRoutingToggle offered enabled={imageAutoEnabled} language={language}
+              description={t("chat.imagePickerAutoDescription")} testId="image-auto-routing-toggle"
+              onChange={onImageAutoChange} />
+          </div>
+        )}
         <ImageModelTabPanel
           lock={imageGenerationLock}
           onSelectModel={(modelId) => onSelectImageModel?.(modelId)}
-          selectedModelIds={selectedImageModelIds}
+          selectedModelIds={imageAutoEnabled ? [] : selectedImageModelIds}
           onLockedClick={(lock) => onLockedImageGenerationClick?.(lock)}
           touchTarget={touchTarget}
           isKeyboardCompact={isKeyboardCompact}
         />
+        </>
       ) : (
       <>
-      {/*
-        Above the list, and inside the keyboard-scroll region rather than
-        pinned: UI-001 already has ~390px of pinned rows competing for 352
-        visible px at 320x568 with the keyboard up, and a pinned toggle would
-        take model rows off the screen entirely. Scrolling with the middle band
-        keeps it reachable without costing anything the sheet cannot spare.
-
-        The wrapper is inside the condition, not around it: the component
-        returns null on `offered: false` by itself, but a wrapper rendered
-        anyway would leave an empty div carrying `mb-2` -- a margin and a row
-        height for a control that does not exist. "Renders nothing" has to mean
-        nothing, which is what the contract test measures.
-      */}
-      {autoSelectionOffered && onSelectionModeChange && (
-        <div className="mb-2 shrink-0 px-1">
-          <AutoRoutingToggle
-            offered={autoSelectionOffered}
-            enabled={selectionMode === "auto"}
-            pending={selectionModePending}
-            language={language}
-            onChange={(next) => {
-              void onSelectionModeChange(next);
-            }}
-          />
-        </div>
-      )}
-      {isAutoMode && reasoningEffortSlot}
-      {selectedModelIds.length > 0 && (
-        <div className="mb-2 shrink-0 px-1">
-          <p className="mb-1 px-1 text-[11px] font-bold uppercase tracking-wide text-zinc-400">
-            {isAutoMode ? autoCopy.manualFallbackLabel : pickerCopy.selectedModelsLabel}
-          </p>
-          {isAutoMode && (
-            <p className="mb-1 px-1 text-xs text-zinc-500 dark:text-zinc-400">
-              {autoCopy.manualFallbackDescription}
-            </p>
+      {((autoSelectionOffered && onSelectionModeChange) || (!isAutoMode && selectedModelIds.length > 0) || reasoningEffortSlot) && (
+        <div className="mb-1 flex shrink-0 flex-wrap items-center gap-x-2 rounded-xl md:mb-2 border border-zinc-200 bg-zinc-50 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900">
+          {autoSelectionOffered && onSelectionModeChange && (
+            <AutoRoutingToggle offered enabled={isAutoMode} pending={selectionModePending} language={language}
+              description={catalogueOnly ? t("chat.codePickerAutoDescription") : undefined}
+              onChange={(next) => { void onSelectionModeChange(next); }} />
           )}
-          {/*
-            On the compact sheet the wrapped chip list cost three rows (~110px)
-            at 320px -- with the sticky footer, that left zero model rows fully
-            on screen. It is bounded to one horizontally scrollable row instead.
-
-            The chips there also carry their touch target in the layout box
-            (44px-tall chip, 44px remove control) rather than in an invisible
-            ::before: a scroll container establishes a clipping box, so a hit
-            area that lives outside the element's own bounds would be silently
-            cut off by it.
-          */}
-          <div
-            data-testid="model-picker-selected-list"
-            className={
-              isCompactLayout
-                ? "flex max-w-full gap-x-2 overflow-x-auto overscroll-x-contain pb-1"
-                : "flex flex-wrap gap-x-4 gap-y-2.5 md:gap-1.5"
-            }
-          >
-            {selectedModelIds.map((modelId) => {
-              const model = models.find((item) => item.id === modelId);
-              return (
-                <span
-                  key={modelId}
-                  data-testid="selected-model-chip"
-                  className={`inline-flex max-w-full items-center gap-1 rounded-full border bg-zinc-100 pl-2 pr-1 text-[11px] font-bold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 ${
-                    isAutoMode
-                      ? "border-zinc-300 dark:border-zinc-700"
-                      : "border-blue-300 dark:border-blue-800"
-                  } ${
-                    isCompactLayout ? "h-11 shrink-0" : "py-1"
-                  }`}
-                >
-                  {!isAutoMode && (
-                    <Check
-                      className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <ModelLogo model={model} size="xs" />
-                  <span className="max-w-[120px] truncate">{model?.name || modelId}</span>
-                  {!singleModelSelection && !isAutoMode && <button
-                    type="button"
-                    aria-label={t("chat.removeModelFromComparison")}
-                    onClick={(event) => {
-                      if (model) void selectModel(model, event.currentTarget);
-                    }}
-                    disabled={selectionModePending}
-                    className={
-                      isCompactLayout
-                        ? "flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-zinc-300/60 dark:text-zinc-400 dark:hover:bg-zinc-700"
-                        : `relative flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-zinc-500 transition before:absolute before:content-[''] hover:bg-zinc-300/60 dark:text-zinc-400 dark:hover:bg-zinc-700 ${touchTarget ? "before:-inset-3.5" : "before:-inset-2"}`
-                    }
-                  >
-                    <X className="h-3 w-3" />
-                  </button>}
-                </span>
-              );
-            })}
-          </div>
+          {!isAutoMode && selectedModelIds.length > 0 && (
+            <>
+              <span className="shrink-0 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                {pickerCopy.selectedModelsLabel}
+              </span>
+              <div
+                data-testid="model-picker-selected-list"
+                className={
+                  isCompactLayout
+                    ? "flex min-w-0 flex-1 gap-2 overflow-x-auto overscroll-x-contain"
+                    : "flex min-w-0 flex-1 flex-wrap gap-1.5"
+                }
+              >
+                {selectedModelIds.map((modelId) => {
+                  const model = models.find((item) => item.id === modelId);
+                  return (
+                    <span
+                      key={modelId}
+                      data-testid="selected-model-chip"
+                      className={`inline-flex max-w-full items-center gap-1 rounded-full border bg-zinc-100 pl-2 pr-1 text-[11px] font-bold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 border-blue-300 dark:border-blue-800 ${
+                        isCompactLayout ? "h-11 shrink-0" : "py-1"
+                      }`}
+                    >
+                      <Check className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                      <ModelLogo model={model} size="xs" />
+                      <span className="max-w-[120px] truncate">{model?.name || modelId}</span>
+                      {!singleModelSelection && <button
+                        type="button"
+                        aria-label={t("chat.removeModelFromComparison")}
+                        onClick={(event) => {
+                          if (model) void selectModel(model, event.currentTarget);
+                        }}
+                        disabled={selectionModePending}
+                        className={
+                          isCompactLayout
+                            ? "flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-zinc-300/60 dark:text-zinc-400 dark:hover:bg-zinc-700"
+                            : `relative flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-zinc-500 transition before:absolute before:content-[''] hover:bg-zinc-300/60 dark:text-zinc-400 dark:hover:bg-zinc-700 ${touchTarget ? "before:-inset-3.5" : "before:-inset-2"}`
+                        }
+                      >
+                        <X className="h-3 w-3" />
+                      </button>}
+                    </span>
+                  );
+                })}
+              </div>
+            </>
+          )}
+          {reasoningEffortSlot && <div className="ml-auto shrink-0">{reasoningEffortSlot}</div>}
         </div>
       )}
-
-      {!isAutoMode && reasoningEffortSlot}
 
       {/*
         Hitting the comparison cap is a normal constraint, not an error. It used
@@ -844,9 +819,9 @@ export function ModelPickerPanel({
         reachable -- announced once on reaching the cap, and referenced by every
         model whose activation would require a swap -- without costing a row.
       */}
-      {singleModelSelection && !catalogueOnly && (
-        <p className="px-1 py-2 text-xs text-zinc-600 dark:text-zinc-300">{t("chat.singleModelRequired")}</p>
-      )}
+      {singleModelSelection && (isAutoMode ? (
+        <p className="mb-1 px-1 text-xs text-zinc-600 dark:text-zinc-300 md:text-right">{t("chat.modelPickerDirectSelection")}</p>
+      ) : !catalogueOnly && <p className="sr-only">{t("chat.singleModelRequired")}</p>)}
       {!singleModelSelection && selectionLimit.limitReached && (
         <p
           id={limitDescriptionId}
@@ -874,11 +849,13 @@ export function ModelPickerPanel({
           isFilterSheetOpen={isFilterSheetOpen}
           onFilterSheetOpenChange={handleFilterSheetOpenChange}
           selectedModelIds={isAutoMode ? [] : selectedModelIds}
+          singleModelSelection={singleModelSelection}
           currentPlan={currentPlan}
           isGuestMode={isGuestMode}
           isMobileShell={isMobileShell}
           isKeyboardCompact={isKeyboardCompact}
           hideTaskFilter={catalogueOnly}
+          toolbarTarget={catalogueToolbar}
           creditFreeModelIds={creditFreeModelIds}
           modelStatuses={modelStatuses}
           hasImageAttachments={hasImageAttachments}
@@ -996,7 +973,7 @@ export function ModelPickerPanel({
           // The chat comparison estimate is not the image price: quoting it
           // here would put a number next to a list it does not describe.
           <p className="min-w-0 flex-1 text-[11px] font-bold text-zinc-600 dark:text-zinc-300">
-            {t("chat.imageModelTabFooterHint")}
+            {imageAutoEnabled ? t("chat.imagePickerAutoDescription") : t("chat.imageModelTabFooterHint")}
           </p>
         ) : (
         <p className="min-w-0 flex-1 text-[11px] font-bold text-zinc-600 dark:text-zinc-300">
@@ -1034,7 +1011,7 @@ export function ModelPickerPanel({
         <button
           type="button"
           data-testid="model-picker-done"
-          onClick={onDone}
+          onClick={isImageTab && imageAutoEnabled && onConfirmImageAuto ? onConfirmImageAuto : onDone}
           className={`flex shrink-0 items-center justify-center rounded-xl bg-blue-600 px-3 text-xs font-bold text-white transition hover:bg-blue-500 ${touchTarget ? "h-11" : "py-2"}`}
         >
           {pickerCopy.done}

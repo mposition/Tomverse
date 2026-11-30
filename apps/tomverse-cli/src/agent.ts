@@ -33,6 +33,7 @@ import type { RemoteWorkspace } from "./remote-workspace.js";
 import { planRemoteCommandCall, planRemotePatchCall } from "./remote-tools.js";
 import { withWorkspaceReferences, type Workspace } from "./workspace.js";
 import { terminalReadTool, type TerminalReadReply, type TerminalReadRequest } from "./terminal-read.js";
+import { taskSshGuidance, taskSshInput, type TaskSshInput, type TaskSshReply } from "./task-ssh.js";
 
 const GIT_READ_ONLY_MODE = "Read-only mode: nothing is committed or pushed. Do not ask again; say what you would have committed.";
 
@@ -113,6 +114,8 @@ export type RunnerOptions = {
     launchCommand?: CommandLaunch;
     /** The project is a folder on another machine: its files and commands go there (remote-tools.ts), never to this computer's disk. */
     remote?: RemoteWorkspace;
+    /** A Desktop foreground task can ask the host to run one exact SSH command. */
+    taskSsh?: (input: TaskSshInput, signal: AbortSignal, toolCallId: string) => Promise<TaskSshReply>;
     /** The host confirms commands run in a sandbox it enforces: run_command's description says so. Leave it out and commands are described as not sandboxed. */
     sandboxed?: boolean;
     instructions: string | null;
@@ -346,6 +349,8 @@ class StepClock {
     }
 }
 
+const readByteLimitForWindow = (tokens: number) => Math.max(8 * 1024, Math.min(100 * 1024, Math.floor(tokens * 0.25 * 3)));
+
 export class Runner {
     private controller = new AbortController();
     readonly tools: ToolSet;
@@ -405,7 +410,7 @@ export class Runner {
                 carriesKey: (text) => options.gateway.carriesKey(text),
             } } : {}),
             // One read may use at most about a quarter of the model's window.
-            readByteLimit: Math.max(8 * 1024, Math.min(100 * 1024, Math.floor(window * 0.25 * 3))),
+            readByteLimit: readByteLimitForWindow(window),
             workspace: options.workspace,
             ...(options.remote ? { remote: options.remote } : {}),
             assertAllowed: options.assertAllowed,
@@ -543,6 +548,20 @@ export class Runner {
             this.tools.read_terminal = terminalReadTool({ read: options.terminalRead, signal: () => this.controller.signal,
                 assertAllowed: options.assertAllowed, redactText: options.redactText });
         }
+        if (options.taskSsh && options.prompter && !options.journal.state.readOnly && options.taskPlan !== "plan") {
+            const runSsh = options.taskSsh;
+            let previous: Promise<unknown> = Promise.resolve();
+            this.tools.run_ssh_command = tool({
+                description: "Ask the person to approve one exact command on an SSH host they specified. The host and command are shown before SSH connects. If direct access is unavailable, return the manual login command, remote command and required output.",
+                inputSchema: taskSshInput,
+                execute: (input, { toolCallId }) => {
+                    const signal = this.controller.signal;
+                    const result = previous.then(() => this.whileWaiting(() => runSsh(input, signal, toolCallId)));
+                    previous = result.catch(() => undefined);
+                    return result;
+                },
+            });
+        }
         if (options.taskPlan) {
             this.tools.update_task_plan = tool({
                 description: "Publish or revise the public work plan after read-only analysis. Include analysis the first time and when the user's follow-up requires reanalysis. For an unresolved decision include analysis and a focused clarification question, set activeId to null, omit completeId and use an empty items array if no work is defined. Use revision 0 first and the returned revision for updates. Select activeId for the next work item. completeId refers to the preceding active item and requires successful recorded tool evidence. This tool cannot grant approval.",
@@ -647,7 +666,11 @@ export class Runner {
             continued ? "Use project-relative file paths." : this.rootLine(shellNote),
             readOnly
                 ? "This session is read-only: you can list, search and read files, but you cannot change files or run commands. Explain what you would change."
-                : "Change files only with apply_patch and run programs only with run_command. The user approves each patch and each command; if one is denied, do not ask for the same thing again -- explain or ask instead.",
+                : `Change workspace files with apply_patch and run workspace programs with run_command. The user approves each patch and command; if one is denied, explain or ask instead of repeating it.`,
+            ...(this.tools.run_ssh_command ? [
+                "When the task needs a separate SSH host, call run_ssh_command with the user-specified target and exact arguments. Each call requires fresh approval. Relay a manual result to the user with its exact commands and requested output. Do not work around a refusal or rerun an unknown outcome.",
+            ] : []),
+            ...(this.options.productName === "Tomverse Code" ? taskSshGuidance(this.journal.state.tasks.at(-1)?.prompt ?? "", readOnly) : []),
             ...(this.model().vision && this.tools.view_image ? [
                 "view_image shows you a PNG, JPEG, WebP or GIF file of the workspace (a screenshot, a diagram): the image arrives in the next message from the user.",
             ] : []),
@@ -926,7 +949,7 @@ export class Runner {
      * after the instruction, only when this model takes images; for any other model the task is text only, as before.
      */
     async runTask(prompt: string, effort: Effort = "default", context?: {
-        visiblePrompt: string; references: import("./workspace.js").WorkspaceReference[];
+        visiblePrompt: string; references: import("./workspace.js").WorkspaceReference[]; onRecorded?: () => void; selectedModel?: CatalogModel;
     }, pictures: ImageAttachment[] = []): Promise<Outcome> {
         this.assertEffort(effort);
         const { journal } = this;
@@ -956,7 +979,14 @@ export class Runner {
             allowance: journal.state.limits.maxRequests,
             timeAllowanceMs: journal.state.limits.timeoutMs,
         });
+        if (context?.selectedModel) {
+            const model = context.selectedModel;
+            this.toolContext.readByteLimit = readByteLimitForWindow(model.contextWindowTokens);
+            journal.state.model = { requested: model.id, pinned: model.id, pinnedFrom: "user",
+                contextWindowTokens: model.contextWindowTokens, maxOutputTokens: model.maxOutputTokens };
+        }
         journal.commit();
+        context?.onRecorded?.();
         if (effort !== "default") {
             this.options.output.info("Requested reasoning effort: " + effort + " (this task).");
             this.options.output.event({ type: "effort", level: effort });

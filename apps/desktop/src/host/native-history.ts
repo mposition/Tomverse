@@ -3,7 +3,8 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { same, sha256, writeFileAtomic, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { taskAnalysisSchema } from "../../../tomverse-cli/src/task-plan.js";
-import { acpUsageSources, asProposedCodePlan, codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, codeReferenceKind, codeReferencePath,
+import { liveCliFile, liveCliProviderForModel, type LiveCliProvider } from "../provider-cli-exec-contract";
+import { cliAnswerSource, cliTestResult, acpUsageSources, asProposedCodePlan, codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, codeReferenceKind, codeReferencePath,
   kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_NATIVE_RUNS, MAX_CODE_REFERENCES, sessionId, startInput,
   type CodeNativeRunEvidence, type CodeNativeUsage, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, kimiFixtureExecution, nativeFixtureProvider, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type NativeFixtureProvider } from "../code-execution";
@@ -33,19 +34,25 @@ const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optiona
   return !row.cancelled && current.length > 0 && current.every(({ state }) => state === "succeeded") &&
     row.evidence.every(({ state }) => state !== "unconfirmed");
 })).max(24) });
-const entry = z.union([z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000) }), z.object({ role: z.literal("plan") })]);
+const references = z.array(z.object({ path: codeReferencePath, kind: codeReferenceKind }).strict()).max(MAX_CODE_REFERENCES);
+const entry = z.union([
+  z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000), source: cliAnswerSource.optional(), references: references.optional() }),
+  z.object({ role: z.literal("plan") }),
+]);
 const checkpoint = z.object({
   provider: nativeFixtureProvider.default("openai"),
   version: z.literal(1), id: sessionId, root: z.string().max(4096), title: z.string().max(80), mode: z.enum(["ask", "plan", "agent"]),
   status: z.enum(["completed", "stopped", "failed", "unknown", "blocked"]), entries: z.array(entry).max(80),
-  references: z.array(z.object({ path: codeReferencePath, kind: codeReferenceKind }).strict()).max(MAX_CODE_REFERENCES).optional(),
+  references: references.optional(),
+  liveCliSelection: z.string().min(1).max(240).optional(), liveCliModel: z.string().max(240).nullable().optional(),
+  liveCliReadOnly: z.boolean().optional(), liveCliTests: z.array(cliTestResult).max(24).optional(),
   plan: plan.optional(), nativeSession: assignment.optional(), effort: startInput.shape.effort.optional(),
   nativeRuns: z.array(codeNativeRunEvidence).max(MAX_CODE_NATIVE_RUNS).optional(), quota: codeNativeQuota.optional(),
   continuation: codeContinuation.optional(),
   apiSource: codeCliContinuation.optional(),
   changes: z.array(z.object({ id: nativeId, path: z.string().min(1).max(2048), kind: z.enum(["create", "update", "delete"]),
     current: z.enum(["applied", "writing", "failed", "undone", "not_attempted"]) })).max(1200).optional(),
-}).refine(({ provider, mode, nativeSession, nativeRuns, plan, status, quota, continuation, apiSource, changes }) => {
+}).refine(({ provider, mode, nativeSession, nativeRuns, plan, status, quota, continuation, apiSource, changes, liveCliSelection }) => {
   const session = nativeSession ?? nativeRuns?.at(-1)?.session;
   const modelSource = provider === "openai" ? "codex_reroute" : provider === "anthropic" ? "claude_assistant" : undefined;
   const threadId = provider === "moonshot" ? kimiNativeSessionId : provider === "openai" ? nativeId : provider === "mistral" ? z.guid() : provider === "minimax" ? miniMaxNativeSessionId : z.uuid();
@@ -65,7 +72,7 @@ const checkpoint = z.object({
         (!usage || usage.source === usageSources[provider]) &&
         (!quota || quotaProviders[quota.source] === provider &&
           quota.threadId === session.threadId && quota.turnId === session.turnId)))) return false;
-  if (mode !== "agent" && changes?.length) return false;
+  if (mode !== "agent" && changes?.length && !liveCliSelection) return false;
   return !plan || plan.items.every((row) =>
     (!row.segmentId || !nativeSession || row.segmentId === (apiSource?.segmentId ?? nativeSession.threadId)) &&
     (provider === "openai" ? !row.nativeStatus
@@ -86,6 +93,8 @@ export function nativeHistoryHome(apiHistoryHome: string, fixture: CliFixtureInp
 }
 
 export const nativeSessionDirectory = (home: string, id: string) => join(home, "sessions", sessionId.parse(id));
+/** Live CLI recovery is kept inside the original API session. */
+export const recoveryCliHome = (home: string, id: string) => join(nativeSessionDirectory(home, id), "recovery-cli");
 export const apiCliDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "cli");
 export const stagedNativeDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "native-source");
 export const retiredHistoryDirectory = (directory: string, identity: string) =>
@@ -123,6 +132,9 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
     version: 1, id, root: task.root, title: task.title, mode, status: starting ? "unknown" : task.status,
     entries: recent.map((entry) => entry.role === "plan" ? entry : { ...entry, text: entry.text.slice(0, 24_000) }),
     references: task.references,
+    liveCliSelection: task.liveCliSelection,
+    liveCliModel: task.liveCliModel, liveCliTests: task.liveCliTests,
+    liveCliReadOnly: task.liveCli ? task.readOnly : undefined,
     plan: task.plan && { activeId: null, analysis: task.plan.analysis, items: task.plan.items.map((row) => ({
       ...row, evidence: row.evidence.map((item) => item.state === "running" ? { ...item, state: "unconfirmed" } : item),
       ...(starting && !row.complete && !row.cancelled ? { completionUnverified: true } : {}),
@@ -133,23 +145,29 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
     quota: starting ? undefined : task.quota,
     continuation,
     apiSource,
-    changes: mode === "agent" ? task.changes : undefined,
+    changes: mode === "agent" || task.liveCli ? task.changes : undefined,
   });
   writeFileAtomic(checkpointPath(directory), JSON.stringify(data));
 }
 
-export function readNativeHistory(home: string, id: string, root: string, provider: Provider) {
+// A live task stays in its original directory when its executor changes. Fixture and native session readers still require their exact provider.
+type HistoryProvider = Provider | { liveHome: LiveCliProvider | null };
+
+export function readNativeHistory(home: string, id: string, root: string | ((path: string) => boolean), provider: HistoryProvider) {
   return sessionId.safeParse(id).success ? readNativeCheckpoint(nativeSessionDirectory(home, id), id, root, provider) : null;
 }
 
-export function readNativeCheckpoint(directory: string, id: string, root: string, provider: Provider) {
+export function readNativeCheckpoint(directory: string, id: string, root: string | ((path: string) => boolean), provider: HistoryProvider) {
   try {
     if (!same(realpathSync(directory), directory)) return null;
     const path = checkpointPath(directory);
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.size > limit || !same(realpathSync(path), path)) return null;
     const result = checkpoint.parse(JSON.parse(readFileSync(path, "utf8")));
-    return result.id === id && result.root === root && result.provider === provider ? result : null;
+    const executor = result.liveCliSelection && liveCliProviderForModel(result.liveCliSelection);
+    const live = executor || (typeof provider === "object" && provider.liveHome);
+    const expected = typeof provider === "string" ? provider : live && liveCliFile[live];
+    return result.id === id && result.provider === expected && (typeof root === "string" ? result.root === root : root(result.root)) ? result : null;
   } catch { return null; }
 }
 
@@ -160,13 +178,13 @@ export function matchesNativeContinuation(native: ReturnType<typeof readNativeCh
     native.continuation.model === api.model.requested;
 }
 
-export function listNativeHistory(home: string, root: string, provider: Provider) {
+export function listNativeHistory(home: string, root: string | ((path: string) => boolean), provider: HistoryProvider) {
   try {
     const directory = join(home, "sessions");
     if (!same(realpathSync(directory), directory)) return [];
     return readdirSync(directory).flatMap((id) => {
       const saved = readNativeHistory(home, id, root, provider);
-      return saved ? [{ id, title: saved.title, status: saved.status }] : [];
+      return saved ? [{ id, root: saved.root, title: saved.title, status: saved.status }] : [];
     });
   } catch { return []; }
 }
@@ -202,7 +220,9 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     id: saved.id, root: saved.root, title: saved.title, status: saved.status, entries,
     plan: plan && saved.mode === "plan" ? asProposedCodePlan(plan) : plan,
     references: saved.references,
-    readOnly: saved.mode !== "agent", savedLocally: true, execution: fixtureExecutions[saved.provider], quota: saved.quota,
+    liveCliSelection: saved.liveCliSelection,
+    liveCliModel: saved.liveCliModel, liveCliTests: saved.liveCliTests,
+    readOnly: saved.liveCliReadOnly ?? (saved.mode !== "agent"), savedLocally: true, execution: fixtureExecutions[saved.provider], quota: saved.quota,
     nativeSession: saved.nativeSession, nativeRuns: saved.nativeRuns, effort: saved.effort,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },
     model: saved.nativeSession?.model, canResume: (saved.mode !== "agent" || saved.provider !== "openai") &&

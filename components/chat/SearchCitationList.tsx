@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { WebSearchCitation } from "@/lib/webSearchCitations";
+import { CitationListDisclosure } from "./CitationListDisclosure";
 
 /** Set by the save_memory tool when this answer saved something to memory (lib/chatMemoryTool.ts). */
 const MEMORY_SAVED_PROVIDER = "memory_saved";
@@ -7,10 +8,12 @@ const MEMORY_SAVED_PROVIDER = "memory_saved";
 export function SearchCitationList({
   citations: allCitations,
   label,
+  moreLabel,
   memorySaved,
 }: {
   citations: WebSearchCitation[];
   label: string;
+  moreLabel: string;
   /** The localized note and link text for an answer that saved a memory. */
   memorySaved?: { note: string; manage: string };
 }) {
@@ -35,53 +38,52 @@ export function SearchCitationList({
           </Link>
         </p>
       )}
-      {citations.length > 0 && <SourceList citations={citations} label={label} />}
+      {citations.length > 0 && <SourceList citations={citations} label={label} moreLabel={moreLabel} />}
     </>
   );
 }
 
-function SourceList({ citations, label }: { citations: WebSearchCitation[]; label: string }) {
+function SourceList({ citations, label, moreLabel }: { citations: WebSearchCitation[]; label: string; moreLabel: string }) {
   return (
     <div
       data-testid="search-citation-list"
       className="mt-3 border-t border-zinc-200 pt-2 dark:border-zinc-700/60"
     >
-      <p className="mb-1.5 text-xs font-bold uppercase tracking-wide text-zinc-400 dark:text-zinc-500">
+      <p className="mb-1.5 text-sm font-semibold text-zinc-600 dark:text-zinc-400">
         {label}
       </p>
-      <ul className="space-y-2">
-        {citations.map((citation, citationIndex) => (
-          <li
-            key={`${citation.url}-${citationIndex}`}
-            data-testid="search-citation-item"
-            data-reference-number={citation.referenceNumber ?? ""}
-            className="flex items-baseline gap-1.5"
-          >
-            {/*
-              The number the answer text already used, shown
-              as the provider numbered it. Providers that
-              publish no citation order (OpenAI, Anthropic,
-              Google inline annotations) leave it undefined
-              and the row renders without one -- a made-up
-              sequence would point at the wrong source.
-            */}
-            {citation.referenceNumber !== undefined && (
-              <span className="shrink-0 text-xs font-bold tabular-nums text-zinc-400 dark:text-zinc-500">
-                [{citation.referenceNumber}]
-              </span>
-            )}
-            <a
-              href={citation.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={citation.url}
-              className="truncate py-0.5 text-sm leading-6 font-medium text-blue-600 underline underline-offset-2 dark:text-blue-400"
-            >
-              {citation.title || citation.url}
-            </a>
-          </li>
-        ))}
-      </ul>
+      <CitationListDisclosure items={citations} moreLabel={moreLabel} className="mt-2"
+        summaryClassName="w-fit max-w-full cursor-pointer rounded py-1 text-sm leading-6 font-semibold text-blue-600 dark:text-blue-400"
+        renderList={(items, offset) => <CitationRows items={items} extra={offset > 0} />} />
     </div>
   );
+}
+
+function CitationRows({ items, extra }: { items: readonly WebSearchCitation[]; extra: boolean }) {
+  return <ul className={extra ? "mt-2 space-y-2" : "space-y-2"}>
+    {items.map((citation, citationIndex) => (
+      <li
+        key={`${citation.url}-${citationIndex}`}
+        data-testid="search-citation-item"
+        data-reference-number={citation.referenceNumber ?? ""}
+        className="flex items-baseline gap-1.5"
+      >
+        {/* Providers without explicit reference numbers render no number. */}
+        {citation.referenceNumber !== undefined && (
+          <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-600 dark:text-zinc-400">
+            [{citation.referenceNumber}]
+          </span>
+        )}
+        <a
+          href={citation.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={citation.url}
+          className="min-w-0 [overflow-wrap:anywhere] py-0.5 text-sm leading-6 font-medium text-blue-600 underline underline-offset-2 dark:text-blue-400"
+        >
+          {citation.title || citation.url}
+        </a>
+      </li>
+    ))}
+  </ul>;
 }

@@ -916,10 +916,13 @@ test("equivalent strict OR surface membership preserves behavior and every mutat
 
 test("the rollout flag has an admin read, an admin write and a panel control", () => {
     const route = readFileSync("app/api/admin/app-settings/route.ts", "utf8");
+    const writer = readFileSync("lib/adminPlatformSettings.ts", "utf8");
     // Read back, written, and named in the strict schema -- a flag missing any
     // of the three has no supported activation or rollback path.
     assert.match(route, /isExternalContinuationEnabled\(\)/);
-    assert.match(route, /setExternalContinuationEnabled\(/);
+    assert.match(route, /await saveAdminPlatformSettings\(tx, patch\)/);
+    assert.match(writer, /externalConversationContinuationEnabled: EXTERNAL_CONTINUATION_FLAG_KEY/);
+    assert.match(writer, /await tx\.appSetting\.upsert\(/);
     assert.match(route, /externalConversationContinuationEnabled: z\.boolean\(\)/);
 
     const panel = readFileSync(
@@ -932,12 +935,10 @@ test("the rollout flag has an admin read, an admin write and a panel control", (
 });
 
 test("the flag write invalidates the snapshot the chat path reads", () => {
-    const settings = readFileSync("lib/appSettings.ts", "utf8");
-    const writer = settings.slice(
-        settings.indexOf("export async function setExternalContinuationEnabled")
-    );
-    const body = writer.slice(0, writer.indexOf("\n}\n") + 3);
-    assert.match(body, /invalidatePublicSnapshot\("external-continuation-flag"\)/);
+    const route = readFileSync("app/api/admin/app-settings/route.ts", "utf8");
+    const writer = readFileSync("lib/adminPlatformSettings.ts", "utf8");
+    assert.match(route, /invalidateAdminPlatformSettings\(patch\)/);
+    assert.match(writer, /if \(patch\.externalConversationContinuationEnabled !== undefined\) invalidatePublicSnapshot\("external-continuation-flag"\)/);
 });
 
 test("every seed outcome is recorded, and the healthy ones are not logged", () => {

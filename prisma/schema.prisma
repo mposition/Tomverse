@@ -96,6 +96,7 @@ model User {
   imageGenerations                     ImageGeneration[]
   messageArtifacts                     MessageArtifact[]
   artifactShares                       ArtifactShare[]
+  codeTaskShares                       CodeTaskShare[]
   messageAttachments                   MessageAttachment[]
   messageAttachmentUploads             MessageAttachmentUpload[]
   chatComposerDrafts                   ChatComposerDraft[]
@@ -824,6 +825,21 @@ model MessageArtifact {
   @@index([parentArtifactId])
   @@index([conversationId, createdAt])
   @@index([userId, createdAt])
+}
+
+/// An immutable snapshot published from a local Desktop Code task.
+model CodeTaskShare {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  taskKey   String
+  token     String   @unique
+  title     String
+  snapshot  Json
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@id([userId, taskKey])
+  @@index([expiresAt])
 }
 
 /// A public, read-only page made from one previewed HTML page, SVG or React

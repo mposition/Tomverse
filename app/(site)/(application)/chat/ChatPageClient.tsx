@@ -4,6 +4,7 @@ import { estimateDeepResearchInputTokens } from "@/lib/deepResearchModel";
 import { bindJourneyFirstSource, captureJourneyDraft, connectedDraftScope, invalidateJourneyDraft, observeJourneyWorkspace, type ConnectedJourney } from "@/lib/connectedJourneyAnalytics";
 import { ReviewChatHandoffProvider, ReviewChatAction } from "@/components/chat/ReviewChatHandoff";
 import { AvailableCreditsProvider } from "@/components/credits/UsageMeter";
+import { autoRoutingCopy } from "@/lib/autoRoutingCopy";
 import { ReviewAnalysisActions } from "@/components/chat/ReviewAnalysisActions";
 import { ReviewChatDraftReceiver } from "@/components/chat/ReviewChatDraftReceiver";
 import { REVIEW_CHAT_PARAM, type ReviewChatSource } from "@/lib/reviewToChat";
@@ -1033,7 +1034,9 @@ export function ChatPageClient({
     panel into one. Empty means the conversation models answer (owner
     direction 2026-11-25: no separate image mode).
   */
-  const [composerImageModelIds, setComposerImageModelIds] = useState<string[]>([]);
+  const [composerImageSelection, setComposerImageModelIds] = useState<string[] | "auto">([]);
+  const composerImageAuto = composerImageSelection === "auto";
+  const composerImageModelIds = composerImageSelection === "auto" ? [] : composerImageSelection;
   const router = useRouter();
   // Which URL this mount is actually at, so a selection that already has the
   // right one does not push it again (a repeated push of the current path is
@@ -2651,6 +2654,15 @@ export function ChatPageClient({
     imageGenerationEnabled &&
     planAllowsImageGeneration(accountUsage?.plan ?? "Free") &&
     mountedSurface === "chat";
+  const imageAutoOffered = imageIntentRoutedOnSend && imageCatalog.models.some(model => !model.disabledReason);
+  const imageAutoScopeRef = useRef<object>(null);
+  useLayoutEffect(() => {
+    imageAutoScopeRef.current = composerImageAuto && imageAutoOffered ? {} : null;
+    return () => { imageAutoScopeRef.current = null; };
+  }, [composerImageAuto, imageAutoOffered, identityKey, currentChatId, inputValue, attachments]);
+  const changeComposerImageAuto = (enabled: boolean) => {
+    setComposerImageModelIds(enabled ? "auto" : []);
+  };
   const planLockedModelIds = useMemo(
     () =>
       selectedModels.filter((modelId) => {
@@ -4863,7 +4875,7 @@ export function ChatPageClient({
             const answering = selectedModels.filter(id => !disabledPanels.includes(id));
             setComposerImageModelIds(current => reviewImageModelSelection({
                 imageModels: imageCatalog.models,
-                current,
+                current: current === "auto" ? [] : current,
                 picked: modelId,
                 providers: [...new Set(answering.flatMap(id => {
                     const model = getModel(id); return model ? [model.provider] : [];
@@ -6310,6 +6322,36 @@ export function ChatPageClient({
       }) === "awaiting_capability"
     ) {
       return;
+    }
+    if (ordinaryComposerSend && mountedSurface === "chat" && composerImageAuto) {
+      const scope = imageAutoScopeRef.current;
+      if (!scope) {
+        showToast(t("chat.imagePickerAutoUnavailable"), "info");
+        return;
+      }
+      if (imageIntentCheckPendingRef.current || !inputValue.trim()) return;
+      const conversationId = currentChatIdRef.current;
+      const attachedPhoto = chatImageEditEnabled && attachments.some(attachment =>
+        IMAGE_EDIT_SOURCE_MEDIA_TYPES.includes(attachment.mediaType.toLowerCase()));
+      imageIntentCheckPendingRef.current = true;
+      // The existing image router receives the explicit generation intent even
+      // when the prompt is a subject rather than a sentence asking for an image.
+      const decision = await askChatImageTurn(inputValue, {
+        conversationId, explicit: true,
+        ...(attachedPhoto ? { attachedPhoto: true } : {}),
+      }).finally(() => { imageIntentCheckPendingRef.current = false; });
+      if (imageAutoScopeRef.current !== scope || conversationId !== currentChatIdRef.current) return;
+      if (!decision?.modelIds[0] || decision.modelIds.some(id => {
+        const model = imageCatalog.getModel(id);
+        return !model || Boolean(model.disabledReason);
+      })) {
+        showToast(t("chat.imagePickerAutoUnavailable"), "info");
+        return;
+      }
+      return handleGlobalSubmitRef.current({
+        ...options, imageIntentChecked: true, submittedAtMonotonicMs,
+        imageTurnDecision: Promise.resolve(decision),
+      }, submitJourney);
     }
     /*
       An image model picked in Chat answers this send with an image in the
@@ -10624,14 +10666,20 @@ export function ChatPageClient({
         return model && !model.disabledReason ? [{ id, name: model.name, owner: imageModelOwner(model) as string }] : [];
       })
     : [];
-  const composerImageMode: ComposerImageMode | null = composerImageModels.length > 0 &&
+  const composerImageMode: ComposerImageMode | null = (composerImageModels.length > 0 || (composerImageAuto && mountedSurface === "chat" && inConversationImagesAllowed)) &&
     (mountedSurface === "chat" || reviewWorkspace.mode === "professional")
     ? {
         modelIds: composerImageModels.map(model => model.id),
-        labels: composerImageModels.map(model => model.name),
+        labels: composerImageAuto ? [t("chat.imageGenerationTitle") + " · " + autoRoutingCopy[lang].label] : composerImageModels.map(model => model.name),
+        auto: composerImageAuto,
         onExit: () => { setComposerImageModelIds([]); setFocusToken(value => value + 1); },
       }
     : null;
+  const selectConversationMode = async (enabled: boolean) => {
+    const changed = await handleSelectionModeChange(enabled);
+    if (changed) setComposerImageModelIds([]);
+    return changed;
+  };
   // Picking a conversation model in the chat tab leaves the image models.
   const toggleConversationModel = (...args: Parameters<typeof toggleModel>) => {
     setComposerImageModelIds([]);
@@ -11166,6 +11214,7 @@ export function ChatPageClient({
           imageLock={imageLock}
           onLockedImageClick={handleLockedImageClick}
           onSelectImageModel={canOfferNewImage && inConversationImagesAllowed ? selectComposerImageModel : undefined}
+          onImageAutoChange={imageAutoOffered ? changeComposerImageAuto : undefined}
           composerImageMode={composerImageMode}
           imageWorkspace={imageWorkspaceElement}
           starterGallery={starterGalleryElement}
@@ -11214,7 +11263,7 @@ export function ChatPageClient({
           }
           selectionMode={selectionMode}
           selectionModePending={selectionModePending}
-          onSelectionModeChange={handleSelectionModeChange}
+          onSelectionModeChange={selectConversationMode}
           accountMemoryDefault={accountMemorySettings?.defaultConversationMode ?? null}
           accountMemoryMasterEnabled={accountMemorySettings?.masterEnabled ?? null}
           onMemorySettingsRefresh={refreshAccountMemorySettings}
@@ -11367,6 +11416,7 @@ export function ChatPageClient({
           imageLock={imageLock}
           onLockedImageClick={handleLockedImageClick}
           onSelectImageModel={canOfferNewImage && inConversationImagesAllowed ? selectComposerImageModel : undefined}
+          onImageAutoChange={imageAutoOffered ? changeComposerImageAuto : undefined}
           composerImageMode={composerImageMode}
           imageWorkspace={imageWorkspaceElement}
           starterGallery={starterGalleryElement}
@@ -11415,7 +11465,7 @@ export function ChatPageClient({
           }
           selectionMode={selectionMode}
           selectionModePending={selectionModePending}
-          onSelectionModeChange={handleSelectionModeChange}
+          onSelectionModeChange={selectConversationMode}
           accountMemoryDefault={accountMemorySettings?.defaultConversationMode ?? null}
           accountMemoryMasterEnabled={accountMemorySettings?.masterEnabled ?? null}
           onMemorySettingsRefresh={refreshAccountMemorySettings}

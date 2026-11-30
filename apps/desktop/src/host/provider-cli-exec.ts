@@ -6,11 +6,16 @@ import { StringDecoder } from "node:string_decoder";
 import { killTree, killTreeSync } from "../../../tomverse-cli/src/commands.js";
 import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { PermissionModeId } from "../permission-contract";
-import { cliPermissionPlan, LIVE_CLI_LIMITS, ZAI_ANTHROPIC_BASE_URL, type CliPermissionPlan, type LiveCliProvider } from "../provider-cli-exec-contract";
+import type { CliProtocolModel } from "../code-execution";
+import { readLiveCliCatalogue } from "./cli-protocol";
+import type { ApprovalRequest } from "../contract";
+import { CLI_READ_ONLY_REFUSAL, CREDENTIAL_START_SHOWN, cliMayReadCredentials, cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, isLiveAcpProvider, LIVE_CLI_LIMITS, liveCliNames, ZAI_ANTHROPIC_BASE_URL, type CliPermissionPlan, type LiveCliProvider } from "../provider-cli-exec-contract";
 import { codeProcessLaunch } from "./code-process-launch";
+import { ACP_EXIT_GRACE_MS, acpArguments, acpCredentialPathsIn, createAcpClient } from "./provider-cli-acp";
 
 /**
- * Runs the person's own provider CLI (Codex `exec`, Claude Code's stream protocol) for one task and turns what it prints
+ * Runs the person's own provider CLI (Codex `exec`, Claude Code's stream protocol, or an ACP agent: Qwen Code, Grok Build, Kimi Code,
+ * Mistral Vibe, MiniMax Code; see provider-cli-acp.ts) for one task and turns what it prints
  * into the events the Code screen already shows. The file is the one the person saved and trusted (providerCli.resolveSaved);
  * this module never searches PATH and never takes a path from model output. It calls no Tomverse API and spends no credits.
  */
@@ -18,15 +23,32 @@ import { codeProcessLaunch } from "./code-process-launch";
 export type ExecFile = { path: string; kind: "create" | "update" | "delete" };
 export type ExecEvent =
   | { type: "session"; id: string; model?: string }
-  | { type: "message"; id: string; text: string }
+  | { type: "message"; id: string; text: string; model?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "command"; id: string; command: string; state: "running" | "done" | "failed" | "declined"; exitCode?: number | null; output?: string }
   | { type: "files"; id: string; files: ExecFile[]; state: "running" | "done" | "failed" }
   | { type: "tool"; id: string; name: string; detail?: string; state: "running" | "done" | "failed" }
+  | { type: "protection_compacted" }
   | { type: "notice"; text: string }
   | { type: "turn"; state: "completed" | "failed"; error?: string };
 
-export type CliApproval = { id: string; tool: string; input: Record<string, unknown> };
+export const CODEX_PROJECT_WRITE_GUIDANCE = "This pass is read-only. If completing the current request requires changing the local project, finish with a fenced tomverse-write block containing exactly one JSON object, {\"reason\":\"what you will change and why\"}. Desktop will show it to the user. Send the block as your entire final message only when writes are necessary.";
+
+export function readCodexWriteRequest(message: string): string | null {
+  if (message.length > 1200) return null;
+  const block = /^```tomverse-write\r?\n([^\r\n]+)\r?\n```$/.exec(message.trim());
+  if (!block) return null;
+  try {
+    const value: unknown = JSON.parse(block[1]!);
+    if (!isRecord(value) || Object.keys(value).length !== 1 || typeof value.reason !== "string") return null;
+    const reason = value.reason.trim();
+    return reason && reason.length <= 600 && !/[\u0000-\u001f\u007f-\u009f]/.test(reason) ? reason : null;
+  } catch { return null; }
+}
+
+export type CliApproval = { id: string; tool: string; input: Record<string, unknown>;
+  /** The request names a credential file or a provider settings folder: the card is never shown, and the answer is no. */
+  refused?: boolean };
 
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -66,8 +88,26 @@ export function codexWriteProfile(readOnlyPaths: readonly string[]): string[] {
   return ["-c", 'default_permissions="tomverse"', "-c", `permissions.tomverse={filesystem={${entries.join(", ")}}}`];
 }
 
-/** Codex's command line cannot grow without bound (Windows stops at 32 767 characters). */
-const PROFILE_CHARACTERS = 28_000;
+// CreateProcessW counts UTF-16 code units, including the terminating NUL. Node quotes arguments with spaces, tabs or quotes.
+const WINDOWS_COMMAND_LINE_LIMIT = 32_767;
+function windowsCommandLineLength(file: string, args: readonly string[]): number {
+  return [file, ...args].reduce((length, arg) => {
+    if (!arg) return length + 3;
+    if (!/[ \t"]/.test(arg)) return length + arg.length + 1;
+    const escaped = arg.replace(/(\\*)"/g, (_, slashes: string) => slashes.repeat(2) + '\\"').replace(/\\+$/, "$&$&");
+    return length + escaped.length + 3;
+  }, 0);
+}
+
+/** An exact read-only directory covers every protected name within that nested Git checkout. */
+function compactCredentialPaths(paths: readonly string[]): string[] {
+  const roots: string[] = [];
+  const candidates = paths.flatMap((path) => path.match(/^(.+)\/\.git(?:\/\*\*)?$/s)?.[1] ?? []);
+  for (const dir of candidates.sort((a, b) => a.length - b.length)) {
+    if (!roots.some((root) => dir.startsWith(root + "/"))) roots.push(dir);
+  }
+  return [...roots, ...paths.filter((path) => !roots.some((root) => path === root || path.startsWith(root + "/")))];
+}
 
 /**
  * The files and folders under `root` that can hold credentials (isSecretPath), relative to it with forward slashes; a
@@ -103,18 +143,36 @@ export async function credentialPathsIn(root: string): Promise<string[]> {
 }
 
 /**
+ * The card a task on a CLI that can read credential files without asking must have approved before it starts (cliMayReadCredentials),
+ * or null when it starts without one: another CLI, or a project with no credential files, judged as its permission requests
+ * are (acpCredentialPathsIn: provider settings folders and links too). A project folder that cannot be
+ * searched counts as holding them (`**`). It names up to CREDENTIAL_START_SHOWN of them and counts the rest; it is answered at this PC only.
+ */
+export async function credentialStartCard(provider: LiveCliProvider, root: string, clean: (text: string) => string = (text) => text): Promise<ApprovalRequest | null> {
+  if (!cliMayReadCredentials(provider)) return null;
+  let found: string[];
+  try { found = await acpCredentialPathsIn(root); } catch { found = ["**"]; }
+  if (!found.length) return null;
+  const cli = liveCliNames[provider];
+  return { id: randomUUID(), root: clean(root), tool: cli, canRemember: false, atPcOnly: true,
+    credentialStart: { cli, paths: found.slice(0, CREDENTIAL_START_SHOWN).map(clean), more: Math.max(0, found.length - CREDENTIAL_START_SHOWN) } };
+}
+
+/**
  * `codex exec` never asks for approval. The user's config file and exec-policy rules are not loaded (they could widen the
  * sandbox or add tools that run outside it); the flags below are the whole permission. The prompt comes on stdin.
  * On Windows the sandbox is named here: without the config file Codex has none there and refuses every command, reads
  * included. The unelevated sandbox needs no administrator setup.
  */
-export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; platform?: NodeJS.Platform; readOnlyPaths?: readonly string[] }): string[] {
+export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; platform?: NodeJS.Platform; readOnlyPaths?: readonly string[]; model?: string; diffOnly?: boolean }): string[] {
   const { grants } = input.plan;
   const permission = grants === "read_only" ? ["--sandbox", "read-only"]
     : grants === "auto_review" || grants === "allow_all" ? codexWriteProfile(input.readOnlyPaths ?? []) : null;
   if (!permission) throw new Error("Codex has no approval route for this permission.");
   const windows = (input.platform ?? process.platform) === "win32" ? ["-c", 'windows.sandbox="unelevated"'] : [];
-  return ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", ...windows, "-C", input.cwd, ...permission, "-"];
+  return ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", ...windows, "-C", input.cwd, ...permission,
+    ...(input.diffOnly ? ["--disable", "shell_tool", "--disable", "shell_snapshot", "--disable", "remote_control"] : []),
+    ...modelArgument("--model", input.model), "-"];
 }
 
 /**
@@ -125,15 +183,23 @@ export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; pl
  * confined the way Codex's sandbox is. Claude Code itself still runs a few commands it classes as read-only (such as `echo`)
  * without asking; the credential deny rules apply to those too.
  */
-export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform }): string[] {
+export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string; diffOnly?: boolean }): string[] {
   const { grants } = input.plan;
-  const tools = claudeTools(grants, input.platform);
+  const tools = input.diffOnly ? [] : claudeTools(grants, input.platform);
   const mode = grants === "read_only" ? ["--permission-mode", "dontAsk", "--permission-prompts", "none"]
     : ["--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"];
   return ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
     "--restricted", "--disable-slash-commands", "--no-session-persistence", "--session-id", input.sessionId, "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
     "--tools", tools.join(","), "--disallowedTools", claudeSecretRules.join(","),
-    ...(grants === "allow_all" ? ["--allowedTools", tools.filter((tool) => !claudeShell.includes(tool)).join(",")] : []), ...mode];
+    ...(grants === "allow_all" ? ["--allowedTools", tools.filter((tool) => !claudeShell.includes(tool)).join(",")] : []), ...mode,
+    ...modelArgument("--model", input.model)];
+}
+
+/** The Tomverse model the person chose, by its provider's own id; none keeps the CLI's default. Anything else is refused, never passed. */
+function modelArgument(flag: string, model: string | undefined): string[] {
+  if (model === undefined) return [];
+  if (!cliModelArgumentPattern.test(model)) throw new Error("The selected model cannot be passed to the CLI.");
+  return [flag, model];
 }
 
 const inherited = ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "ProgramData", "ProgramFiles",
@@ -158,10 +224,12 @@ export function cliExecEnvironment(env: NodeJS.ProcessEnv, provider: LiveCliProv
     if (value) result[platform === "win32" && name.toLowerCase() === "path" ? "PATH" : name] = value;
   }
   result.NO_COLOR = "1";
-  if (provider !== "openai") {
+  if (provider === "anthropic" || provider === "zai") {
     result.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
     result.DISABLE_AUTOUPDATER = "1";
   }
+  // Antigravity: its own update switch (the fixture sets it too), so a run never replaces the person's file.
+  if (provider === "google") result.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   if (provider === "zai" && zai) {
     result.CLAUDE_CONFIG_DIR = zai.configDir;
     result.ANTHROPIC_BASE_URL = ZAI_ANTHROPIC_BASE_URL;
@@ -181,7 +249,7 @@ const fileKinds: Record<string, ExecFile["kind"]> = { add: "create", create: "cr
 export function codexParser() {
   return (line: Json): ExecEvent[] => {
     const type = text(line.type);
-    if (type === "thread.started") return [{ type: "session", id: text(line.thread_id, 200) ?? "" }];
+    if (type === "thread.started") return [{ type: "session", id: text(line.thread_id, 200) ?? "", ...(text(line.model, 160) && { model: text(line.model, 160) }) }];
     if (type === "turn.completed") return [{ type: "turn", state: "completed" }];
     if (type === "turn.failed") return [{ type: "turn", state: "failed", ...(isRecord(line.error) ? { error: text(line.error.message, 600) } : {}) }];
     if (type === "error") return [{ type: "notice", text: text(line.message, 600) ?? "" }];
@@ -192,7 +260,7 @@ export function codexParser() {
     if (!id || !kind) return [];
     const finished = type === "item.completed";
     const status = text(item.status);
-    if (kind === "agent_message") return finished && typeof item.text === "string" ? [{ type: "message", id, text: item.text.slice(0, LIVE_CLI_LIMITS.message) }] : [];
+    if (kind === "agent_message") return finished && typeof item.text === "string" ? [{ type: "message", id, text: item.text.slice(0, LIVE_CLI_LIMITS.message), ...(text(item.model, 160) && { model: text(item.model, 160) }) }] : [];
     if (kind === "command_execution") {
       const state = !finished || status === "in_progress" ? "running" : status === "declined" ? "declined" : status === "completed" ? "done" : "failed";
       return [{ type: "command", id, command: text(item.command, 2_000) ?? "", state,
@@ -251,10 +319,12 @@ export function claudeParser() {
       const events: ExecEvent[] = [];
       const frameId = text(frame.uuid, 100) ?? randomUUID();
       streaming.block = -1;
+      const messageModel = text(frame.message.model, 160);
       frame.message.content.forEach((block, index) => {
         if (!isRecord(block)) return;
         if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
-          events.push({ type: "message", id: `${frameId}:${index}`, text: block.text.slice(0, LIVE_CLI_LIMITS.message) });
+          events.push({ type: "message", id: `${frameId}:${index}`, text: block.text.slice(0, LIVE_CLI_LIMITS.message),
+              ...(messageModel && { model: messageModel }) });
         } else if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
           const input = isRecord(block.input) ? block.input : {};
           const id = block.id.slice(0, 200);
@@ -317,27 +387,68 @@ export type ExecRun = {
   file: string;
   /** Arguments placed before the CLI's own (a test runs a stand-in script through the Node binary this way). */
   argsPrefix?: readonly string[];
+  /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
+  model?: string;
+  onCatalog?: (models: CliProtocolModel[]) => void;
   cwd: string;
   prompt: string;
+  diffOnly?: true;
   mode: PermissionModeId;
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
   onEvent: (event: ExecEvent) => void;
-  /** Claude Code only: asks the person; false denies. Called one request at a time. */
-  approve?: (request: CliApproval, signal: AbortSignal) => Promise<boolean>;
+  /** Claude Code and the ACP CLIs: asks the person; false denies. Called one request at a time. */
+  approve?: (request: CliApproval, signal: AbortSignal) => Promise<boolean | { denied: true; note: string }>;
   platform?: NodeJS.Platform;
   /** Lower limits for a test. */
-  limits?: Partial<{ stream: number; line: number }>;
+  limits?: Partial<{ stream: number; line: number; handshake: number; confirm: number }>;
 };
 export type ExecResult = {
   status: "completed" | "stopped" | "failed" | "unknown";
   exitCode: number | null;
   error?: string;
+  notice?: "cliCredentialProfileTooLong";
   plan: CliPermissionPlan;
   /** Lines the CLI printed that were too long or not protocol JSON. */
   skipped: number;
   stderr: string;
 };
+
+/** Opens only the catalogue handshake, using the trusted executable and its own sign-in from an empty folder. */
+export async function readProviderCliModels(input: Omit<ExecRun, "model" | "onCatalog" | "onEvent" | "mode" | "prompt">) {
+  if (isLiveAcpProvider(input.provider)) {
+    let models: CliProtocolModel[] = [];
+    const result = await runProviderCli({ ...input, prompt: "", mode: "ask",
+      onCatalog: (entries) => { models = entries; }, onEvent: () => {} });
+    return result.status === "completed" ? models : undefined;
+  }
+  if (input.provider === "zai" || input.signal.aborted) return undefined;
+  const args = input.provider === "openai"
+    ? ["app-server", "--listen", "stdio://", "--disable", "remote_control", "--disable", "plugins",
+      "-c", "check_for_update_on_startup=false"]
+    : ["--print", "--restricted", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--permission-mode", "plan", "--tools", "", "--disable-slash-commands", "--strict-mcp-config",
+      "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence"];
+  const launch = codeProcessLaunch(input.file, [...(input.argsPrefix ?? []), ...args]);
+  const child = spawn(launch.file, launch.args, {
+    cwd: input.cwd, env: cliExecEnvironment(input.env, input.provider, input.platform),
+    windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"],
+  });
+  let killing: Promise<unknown> | undefined;
+  const kill = () => { killing ??= killTree(child).catch(() => child.kill("SIGKILL")); return killing; };
+  const stop = () => { void kill(); };
+  const pid = child.pid;
+  const onExit = () => { if (pid) killTreeSync(pid); };
+  process.once("exit", onExit);
+  input.signal.addEventListener("abort", stop, { once: true });
+  if (input.signal.aborted) stop();
+  try { return await readLiveCliCatalogue(child, input.provider, input.signal); }
+  finally {
+    input.signal.removeEventListener("abort", stop);
+    process.removeListener("exit", onExit);
+    await kill();
+  }
+}
 
 const closeDeadline = 3_000;
 const stderrKeep = 4_000;
@@ -376,28 +487,42 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     ({ status, exitCode, plan, skipped, stderr: stderrTail, ...extra });
   let skipped = 0;
   let stderrTail = "";
+  // A CLI that edits without asking and has no mode that stops it cannot honour Read only: the task is not started.
+  if (run.diffOnly && (run.mode !== "read_only" || isLiveAcpProvider(run.provider))) return result("failed", null);
+  if (run.onCatalog && !isLiveAcpProvider(run.provider)) return result("failed", null);
+  if (!run.onCatalog && cliReadOnlyRefused(run.provider, run.mode)) return result("failed", null, { error: CLI_READ_ONLY_REFUSAL });
   // Codex changes files without asking in the write modes, so the credential files it may read are made read-only first.
+  const codexWrite = run.provider === "openai" && plan.grants !== "read_only";
   let readOnlyPaths: string[] = [];
-  try { if (run.provider === "openai" && plan.grants !== "read_only") readOnlyPaths = await credentialPathsIn(run.cwd); } catch {
+  try { if (codexWrite) readOnlyPaths = await credentialPathsIn(run.cwd); } catch {
     return result("failed", null, { error: "The project folder could not be read." });
   }
-  if (codexWriteProfile(readOnlyPaths).join(" ").length > PROFILE_CHARACTERS) {
-    return result("failed", null, { error: "The project has too many credential files to protect. Use Read only, or another route." });
-  }
-  const args = [...(run.argsPrefix ?? []),
-    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths }) : claudeArguments({ plan, sessionId, platform: run.platform }))];
+  const acp = isLiveAcpProvider(run.provider);
+  const command = (paths: readonly string[]) => codeProcessLaunch(run.file, [...(run.argsPrefix ?? []),
+    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths: paths, model: run.model, diffOnly: run.diffOnly })
+      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model, diffOnly: run.diffOnly }))]);
   if (run.provider === "zai" && !run.zai?.key) return result("failed", null, { error: "Add the Z.ai Coding Plan key in Settings > Development CLIs." });
   if (run.signal.aborted) return result("stopped", null);
 
-  const launch = codeProcessLaunch(run.file, args);
+  let launch = command(readOnlyPaths);
+  let compacted = false;
+  const profileTooLong = () => result("failed", null, { notice: "cliCredentialProfileTooLong" });
+  if (codexWrite && (run.platform ?? process.platform) === "win32" &&
+      windowsCommandLineLength(launch.file, launch.args) > WINDOWS_COMMAND_LINE_LIMIT) {
+    launch = command(compactCredentialPaths(readOnlyPaths));
+    if (windowsCommandLineLength(launch.file, launch.args) > WINDOWS_COMMAND_LINE_LIMIT) return profileTooLong();
+    compacted = true;
+  }
+  const startFailure = (code?: string) => codexWrite && code === "E2BIG"
+    ? profileTooLong() : result("failed", null, { error: "The CLI could not be started." });
   let child: ChildProcess;
   try {
     child = spawn(launch.file, launch.args, {
       cwd: run.cwd, env: cliExecEnvironment(run.env, run.provider, run.platform, run.zai), shell: false, windowsHide: true,
       detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
     });
-  } catch {
-    return result("failed", null, { error: "The CLI could not be started." });
+  } catch (error) {
+    return startFailure((error as NodeJS.ErrnoException).code);
   }
   const pid = child.pid;
   const onExit = () => { if (pid) killTreeSync(pid); };
@@ -406,18 +531,25 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   const stdin = child.stdin!;
   stdin.on("error", () => undefined);
   const parse = run.provider === "openai" ? codexParser() : claudeParser();
+  let exitTimer: ReturnType<typeof setTimeout> | undefined;
   let turn: "completed" | "failed" | undefined;
   let error: string | undefined;
   let bytes = 0;
   let overflow = false;
-  let spawnFailed = false;
+  let spawnError: NodeJS.ErrnoException | undefined;
   let approvals = Promise.resolve();
   const pendingApprovals = new Map<string, AbortController>();
   const send = (frame: Json) => { try { stdin.write(`${JSON.stringify(frame)}\n`); } catch { /* The CLI already ended. */ } };
   const emit = (event: ExecEvent) => {
-    if (event.type === "turn") { turn = event.state; error = event.error ?? error; }
+    if (event.type === "turn") {
+      turn = event.state; error = event.error ?? error;
+      // An ACP agent does not always leave when its input ends: after the turn it is given a moment, then ended with its tree.
+      if (acp) { stdin.end(); exitTimer ??= setTimeout(() => { void kill(); }, event.state === "failed" ? 0 : ACP_EXIT_GRACE_MS); }
+    }
     run.onEvent(event);
   };
+  const client = isLiveAcpProvider(run.provider) ? createAcpClient({ provider: run.provider, cwd: run.cwd, prompt: run.prompt, mode: run.mode, plan, send, emit, approve: run.approve ? async (request, signal) => (await run.approve?.(request, signal)) === true : undefined, signal: run.signal,
+    model: run.model, onCatalog: run.onCatalog, handshakeMs: run.limits?.handshake, confirmMs: run.limits?.confirm }) : undefined;
 
   const answer = (requestId: string, request: Json) => {
     const input = isRecord(request.input) ? request.input : {};
@@ -426,14 +558,16 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     pendingApprovals.set(requestId, controller);
     const signal = AbortSignal.any([run.signal, controller.signal]);
     approvals = approvals.then(async () => {
-      let allowed = false;
+      let decision: boolean | { denied: true; note: string } = false;
       try {
-        allowed = !!run.approve && plan.approvals === "card" && !signal.aborted && await run.approve({ id: requestId, tool, input }, signal);
-      } catch { allowed = false; }
+        if (run.approve && plan.approvals === "card" && !signal.aborted) decision = await run.approve({ id: requestId, tool, input }, signal);
+      } catch { decision = false; }
+      const allowed = decision === true && !signal.aborted;
+      const note = typeof decision === "object" && !signal.aborted ? decision.note : undefined;
       pendingApprovals.delete(requestId);
       if (controller.signal.aborted && !run.signal.aborted) return;
       send({ type: "control_response", response: { subtype: "success", request_id: requestId,
-        response: allowed ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The person declined this action in Tomverse Desktop." } } });
+        response: allowed ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: ["The person declined this action in Tomverse Desktop.", note].filter(Boolean).join("\n") } } });
     });
   };
 
@@ -441,6 +575,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     let frame: unknown;
     try { frame = JSON.parse(line); } catch { skipped += 1; return; }
     if (!isRecord(frame)) { skipped += 1; return; }
+    if (client) { client.handle(frame); return; }
     if (run.provider !== "openai") {
       if (frame.type === "control_request" && isRecord(frame.request) && frame.request.subtype === "can_use_tool" && typeof frame.request_id === "string") {
         answer(frame.request_id, frame.request);
@@ -481,7 +616,8 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   const closed = new Promise<number | null>((resolve) => {
     let settled = false;
     const done = (code: number | null) => { if (!settled) { settled = true; resolve(code); } };
-    child.once("error", () => { spawnFailed = true; done(null); });
+    child.once("error", (error) => { spawnError = error; done(null); });
+    if (compacted) child.once("spawn", () => run.onEvent({ type: "protection_compacted" }));
     child.once("close", (code) => done(code));
     child.once("exit", (code) => {
       // Whatever the CLI left running (a background command, a child of a crashed CLI) ends with it, and a question
@@ -489,17 +625,20 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
       // killTree lists the orphans of the exited process too: on Windows by the parent id they still record, on POSIX by the
       // process group (a command that started its own session is not found once its parent is gone).
       for (const controller of pendingApprovals.values()) controller.abort();
+      client?.cancelPending();
       void kill();
       // A grandchild that kept the pipes open must not hold the run: give the pipes a moment to flush, then let go.
       setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); done(code); }, closeDeadline).unref();
     });
   });
 
-  const onAbort = () => { for (const controller of pendingApprovals.values()) controller.abort(); void kill(); };
+  const onAbort = () => { for (const controller of pendingApprovals.values()) controller.abort(); client?.cancelPending(); void kill(); };
   run.signal.addEventListener("abort", onAbort, { once: true });
   if (run.signal.aborted) onAbort();
 
-  if (run.provider === "openai") {
+  if (client) {
+    client.start();
+  } else if (run.provider === "openai") {
     stdin.end(run.prompt);
   } else {
     send({ type: "user", session_id: sessionId, uuid: randomUUID(), parent_tool_use_id: null,
@@ -510,16 +649,22 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     const exitCode = await closed;
     stdout.end();
     await approvals.catch(() => undefined);
-    if (spawnFailed) return result("failed", null, { error: "The CLI could not be started." });
+    await client?.idle();
+    if (spawnError) return startFailure(spawnError.code);
     if (run.signal.aborted) return result("stopped", exitCode);
     if (overflow) return result("failed", exitCode, { error: "The CLI printed more than Tomverse Desktop reads." });
-    if (turn === "completed" && exitCode === 0) return result("completed", exitCode);
+    // An ACP agent that finished its turn is ended by this adapter when it does not leave itself, so its exit code says nothing.
+    if (turn === "completed" && (exitCode === 0 || acp)) return result("completed", exitCode);
+    // An ACP agent that ended before it was given the task changed nothing.
+    if (!turn && client && !client.prompted()) return result("failed", exitCode, { error: "The CLI ended before it accepted the task." });
     // A run that ended without saying how it went has an unknown outcome: it may have changed files.
     if (!turn) return result("unknown", exitCode, { error });
     return result("failed", exitCode, { error });
   } finally {
     run.signal.removeEventListener("abort", onAbort);
     process.removeListener("exit", onExit);
+    clearTimeout(exitTimer);
+    client?.dispose();
     await kill();
     stdin.destroy();
   }

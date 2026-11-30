@@ -18,6 +18,7 @@ import { AttachmentDraftStatus, AttachmentPicker, type DesktopAttachmentDraft } 
 import { DesktopModelPicker } from "./DesktopModelPicker";
 import { SavedImageTurn } from "./ImageWorkspace";
 import { ComposerTools } from "./ComposerTools";
+import { ChatConnectorPicker, ChatConnectorStatus, useChatConnector } from "./ChatConnectorPicker";
 import { ChatLocationStatus, ChatLocationTool, useChatLocation } from "./ChatDraftLocation";
 import { sendToolOptions, shownWebSearchMode } from "./new-conversation-search";
 import { useSendGuard } from "./send-guard";
@@ -82,7 +83,7 @@ export function useReviewRun(history: History) {
 
   /** Sends the composer draft to the chosen models, or, with `followUp`, one question to one model of the saved Review. */
   async function send(mode: ReviewMode, choices: string[], effort: Effort, attachmentUploadIds: string[], followUp?: { prompt: string; modelId: string },
-    extra: Pick<ReviewTurnInput, "currentLocation" | "tools" | "deepResearchDepth"> = {}) {
+    extra: Pick<ReviewTurnInput, "currentLocation" | "tools" | "deepResearchDepth" | "mcpConnectionId"> = {}) {
     const prompt = followUp ? followUp.prompt : history.draft;
     if (request.current || (!prompt.trim() && !attachmentUploadIds.length) || (history.selected && !history.conversation)) return false;
     const requestId = crypto.randomUUID();
@@ -102,7 +103,8 @@ export function useReviewRun(history: History) {
         conversationId: history.conversation?.id, ...(followUp ? { onlyModelId: followUp.modelId } : {}),
         ...(extra.currentLocation ? { currentLocation: extra.currentLocation } : {}),
         ...(!followUp && extra.tools && Object.keys(extra.tools).length ? { tools: extra.tools } : {}),
-        ...(extra.deepResearchDepth ? { deepResearchDepth: extra.deepResearchDepth } : {}) });
+        ...(extra.deepResearchDepth ? { deepResearchDepth: extra.deepResearchDepth } : {}),
+        ...(!followUp && !extra.deepResearchDepth && extra.mcpConnectionId ? { mcpConnectionId: extra.mcpConnectionId } : {}) });
       if (request.current !== requestId) return false;
       if (result.savedQuestion && !followUp) history.setDraft("");
       if (result.conversation) history.applyConversation(result.conversation);
@@ -127,14 +129,14 @@ export function useReviewRun(history: History) {
 }
 
 export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages, onImageStarter, attachments, online, dictation, preferredModelIds,
-  analysisEnabled, searchReadiness, imageCapability, onModelImage, composerTools, deviceLocation, deepResearch }: {
+  analysisEnabled, searchReadiness, imageCapability, onModelImage, onAutoImage, composerTools, deviceLocation, deepResearch, connectors, onManageConnectors }: {
   history: History; capability: ReviewCapability | null; run: ReturnType<typeof useReviewRun>;
   onFollowUp?: (draft: string) => void;
   onImages: (offer: ReviewImageOffer) => void;
   onImageStarter?: (prompt: string) => void;
   attachments: DesktopAttachmentDraft;
   analysisEnabled?: boolean; searchReadiness?: { brave: boolean };
-  imageCapability: ImageCapability | null; onModelImage(modelId: string, prompt: string): void;
+  imageCapability: ImageCapability | null; onModelImage(modelId: string, prompt: string): void; onAutoImage(prompt: string): void;
   online: boolean;
   dictation: boolean;
   preferredModelIds?: readonly string[];
@@ -142,6 +144,8 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
   composerTools?: boolean; deviceLocation?: boolean;
   /** The server runs Deep Research as a column of a Review: the "+" menu offers it in Professional. */
   deepResearch?: boolean;
+  /** The server takes a chosen plugin in a Review: the composer shows Chat's plugin control. */
+  connectors?: boolean; onManageConnectors?: () => void;
 }) {
   const { language } = history;
   const copy = desktopReviewCopy[language];
@@ -157,6 +161,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
   const [modeChoice, setModeChoice] = useState<ReviewMode | null>(null);
   const [picked, setPicked] = useState<{ conversationId?: string; mode: ReviewMode; choices: string[] }>();
   const [effort, setEffort] = useState<Effort>("default");
+  const [connectorApproval, setConnectorApproval] = useState(false);
   useEffect(() => {
     let active = true;
     void window.desktop.chatModels().then((available) => {
@@ -176,6 +181,7 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
   const eligible = useMemo(() => models.filter((model) => capability && canUseModelWithPlan(capability.plan, model)), [models, capability]);
   const providerIds = [...new Set(eligible.map((model) => model.provider))];
   const id = history.selected?.id;
+  const connector = useChatConnector(id);
   const chatKey = id ?? "new";
   const toolsScope = `${history.account ?? ""}:${chatKey}`;
   const [toolDraft, setToolDraft] = useState<{ scope: string; changes: ComposerOptions }>();
@@ -385,6 +391,8 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
         conversationId={id} scope={JSON.stringify([latest?.question.id, latest?.answers.map(({ id }) => id)])}
         ready={online && !history.writing} />}
     </div>}
+    {connectors && <ChatConnectorStatus language={language} progress={undefined} waiting={connectorApproval} sending={run.running}
+      onManage={onManageConnectors ?? (() => {})} onResolved={() => setConnectorApproval(false)} />}
     <form className="composer chat-composer" aria-label={copy.composer} onSubmit={async (event) => {
       event.preventDefault();
       if (!online || !choices.length || (!history.draft.trim() && !attachments.files.length) || run.running || preparing || location.state.pending) return;
@@ -394,7 +402,9 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
         // A fresh fix for this message only; a failed read continues without a location.
         const currentLocation = await location.read();
         if (stale()) return;
-        if (await run.send(mode, choices, actualEffort, attachmentUploadIds, undefined, { currentLocation, tools: composerTools ? sendTools : undefined })) {
+        if (await run.send(mode, choices, actualEffort, attachmentUploadIds, undefined, { currentLocation, tools: composerTools ? sendTools : undefined,
+          mcpConnectionId: connectors ? connector : undefined })) {
+          if (connectors && connector) setConnectorApproval(true);
           attachments.clear();
           setToolDraft(undefined);
         }
@@ -402,38 +412,12 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
     }}>
       <AttachmentDraftStatus draft={attachments} busy={run.running} />
       <ChatLocationStatus location={location} language={language} />
-      <div className="review-setup">
-        {capability.easy && <div className="review-mode-toggle" role="group" aria-label={copy.mode}>
+      {capability.easy && <div className="review-setup">
+        <div className="review-mode-toggle" role="group" aria-label={copy.mode}>
           {(["easy", "professional"] as const).map((value) => <button type="button" key={value} aria-pressed={mode === value}
             disabled={run.running} onClick={() => setModeChoice(value)}>{welcome[value]}</button>)}
-        </div>}
-        {mode === "easy" ? <div className="review-participants" role="group" aria-label={welcome.providers}>
-          <span className="review-participants-label">{welcome.providers} <b>{choices.length} / {limit}</b></span>
-          {shownProviders.map((provider) => {
-            const on = choices.includes(provider);
-            return <button type="button" key={provider} className="review-chip" aria-pressed={on} title={welcome.automatic}
-              disabled={run.running || (on ? choices.length <= 1 : limit !== 1 && choices.length >= limit)}
-              onClick={() => setPicked({ conversationId: id, mode, choices: on ? choices.filter((choice) => choice !== provider)
-                : limit === 1 ? [provider] : [...choices, provider] })}>
-              <BrandMark provider={provider} /><span>{reviewProviderName(provider)}</span>{on && <Check size={14} aria-hidden="true" />}
-            </button>;
-          })}
-        </div> : <DesktopModelPicker key={id ?? "new"} account={history.account} language={language} label={copy.picker}
-          models={models} choices={choices} limit={limit} plan={capability.plan}
-          disabled={run.running || history.writing} onChoose={(choices) => setPicked({ conversationId: id, mode, choices })}
-          imageCapability={imageCapability} onImage={(modelId) => onModelImage(modelId, history.draft)}
-          searchReadiness={searchReadiness} hasImageAttachments={attachments.files.some(({ mediaType }) => mediaType.startsWith("image/"))}
-          effort={levels.length > 0 && <label>{common.reasoningEffort} <select aria-label={common.reasoningEffort} value={actualEffort} disabled={run.running}
-            onChange={(event) => setEffort(event.currentTarget.value as Effort)}><option value="default">{effortNames.default}</option>
-            {levels.map((level) => <option value={level} key={level}>{effortNames[level]}</option>)}
-          </select></label>}>
-          <span className="review-participants-label">{welcome.models}{actualEffort !== "default" && ` · ${effortNames[actualEffort]}`} <b>{choices.length} / {limit}</b></span>
-          {choices.map((modelId) => <span className="review-chip" key={modelId}>
-            <BrandMark provider={eligible.find((model) => model.id === modelId)?.provider ?? ""} /><span>{describe(modelId).name}</span>
-          </span>)}
-          {!choices.length && <span className="review-chip review-chip--empty">{welcome.choose}</span>}
-        </DesktopModelPicker>}
-      </div>
+        </div>
+      </div>}
       <textarea id="review-draft-input" aria-label={copy.question} placeholder={copy.ask} value={history.draft}
         disabled={run.running || attachments.uploading || preparing} onPaste={attachments.onPaste}
         onChange={(event) => history.setDraft(event.currentTarget.value)} onKeyDown={(event) => {
@@ -454,9 +438,37 @@ export function ReviewWorkspace({ history, capability, run, onFollowUp, onImages
           {deviceLocation && <ChatLocationTool location={location} disabled={run.running || attachments.uploading || preparing} />}
           {attachments.enabled && <AttachmentPicker draft={attachments} busy={run.running} tool />}
         </ComposerTools>}
+        {connectors && <ChatConnectorPicker key={"connectors:" + toolsScope} language={language} conversationId={id}
+          disabled={run.running || history.writing} onManage={onManageConnectors ?? (() => {})} />}
+        <span className="spacer"/>
+        {mode === "easy" ? <div className="review-participants review-composer-picks" role="group" aria-label={welcome.providers}>
+          <span className="review-participants-label">{welcome.providers} <b>{choices.length} / {limit}</b></span>
+          {shownProviders.map((provider) => {
+            const on = choices.includes(provider);
+            return <button type="button" key={provider} className="review-chip" aria-pressed={on} title={welcome.automatic}
+              disabled={run.running || (on ? choices.length <= 1 : limit !== 1 && choices.length >= limit)}
+              onClick={() => setPicked({ conversationId: id, mode, choices: on ? choices.filter((choice) => choice !== provider)
+                : limit === 1 ? [provider] : [...choices, provider] })}>
+              <BrandMark provider={provider} /><span>{reviewProviderName(provider)}</span>{on && <Check size={14} aria-hidden="true" />}
+            </button>;
+          })}
+        </div> : <DesktopModelPicker key={id ?? "new"} account={history.account} language={language} label={copy.picker}
+          models={models} choices={choices} limit={limit} plan={capability.plan}
+          disabled={run.running || history.writing} onChoose={(choices) => setPicked({ conversationId: id, mode, choices })}
+          imageCapability={imageCapability} onImage={(modelId) => onModelImage(modelId, history.draft)} onImageAuto={() => onAutoImage(history.draft)}
+          searchReadiness={searchReadiness} hasImageAttachments={attachments.files.some(({ mediaType }) => mediaType.startsWith("image/"))}
+          effort={levels.length > 0 && <label>{common.reasoningEffort} <select aria-label={common.reasoningEffort} value={actualEffort} disabled={run.running}
+            onChange={(event) => setEffort(event.currentTarget.value as Effort)}><option value="default">{effortNames.default}</option>
+            {levels.map((level) => <option value={level} key={level}>{effortNames[level]}</option>)}
+          </select></label>}>
+          <span className="review-participants-label">{welcome.models}{actualEffort !== "default" && ` · ${effortNames[actualEffort]}`} <b>{choices.length} / {limit}</b></span>
+          {choices.map((modelId) => <span className="review-chip" key={modelId}>
+            <BrandMark provider={eligible.find((model) => model.id === modelId)?.provider ?? ""} /><span>{describe(modelId).name}</span>
+          </span>)}
+          {!choices.length && <span className="review-chip review-chip--empty">{welcome.choose}</span>}
+        </DesktopModelPicker>}
         {dictation && <DraftDictation language={language} scope={"review:" + (history.selected?.id ?? "new")}
           disabled={run.running || attachments.uploading || preparing} draft={history.draft} setDraft={history.setDraft} />}
-        <span className="spacer"/>
         {/* With an empty draft, a spoken instruction takes the Send button's place: it is sent as typed words are, and nothing is read back. */}
         {run.running
           ? <button className="send stop" type="button" aria-label={copy.stop} onClick={() => void window.desktop.stopChat()}><Square size={16} /></button>

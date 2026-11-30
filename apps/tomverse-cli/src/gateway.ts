@@ -25,6 +25,8 @@ export type CatalogModel = {
     contextWindowTokens: number;
     maxOutputTokens: number;
     creditsPerRequest: number;
+    /** The provider's own id of the model, when the server names it. */
+    providerModelId?: string;
 };
 
 type CatalogEntry = {
@@ -38,6 +40,7 @@ type CatalogEntry = {
         context_window_tokens?: unknown;
         max_output_tokens?: unknown;
         credits_per_request?: unknown;
+        provider_model_id?: unknown;
     };
 };
 
@@ -300,6 +303,18 @@ export class Gateway {
         }
     }
 
+    async routeCodeTask(prompt: string, localClis: readonly string[], signal: AbortSignal, followUp?: { context: string; localModelIds?: string[]; excludeModelId?: string }): Promise<unknown> {
+        if (this.carriesKey(prompt)) throw new GatewayError("protocol", "The Code request contains a Tomverse credential.");
+        const response = await this.send(this.url("/route"), {
+            method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+            body: JSON.stringify({ messages: [...(followUp ? [{ role: "assistant", content: followUp.context }] : []), { role: "user", content: prompt }],
+                localClis, nameableOnly: true, localModelIds: followUp?.localModelIds, excludeModelId: followUp?.excludeModelId }),
+            timeoutMs: 20_000, signal,
+        });
+        if (!response.ok) throw await readError(response);
+        return response.json();
+    }
+
     async models(): Promise<CatalogModel[]> {
         const body = await this.getJson<{ data?: CatalogEntry[] }>("/models");
         if (!Array.isArray(body.data)) throw new GatewayError("protocol", "The model list has an unexpected shape.");
@@ -316,6 +331,8 @@ export class Gateway {
             contextWindowTokens: Number(entry.tomverse?.context_window_tokens ?? 0),
             maxOutputTokens: Number(entry.tomverse?.max_output_tokens ?? 0),
             creditsPerRequest: Number(entry.tomverse?.credits_per_request ?? 0),
+            ...(typeof entry.tomverse?.provider_model_id === "string" && entry.tomverse.provider_model_id
+                ? { providerModelId: entry.tomverse.provider_model_id.slice(0, 160) } : {}),
         }));
     }
 

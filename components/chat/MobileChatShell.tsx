@@ -252,6 +252,7 @@ type MobileChatShellProps = {
   imageLock?: "sign_in" | "upgrade" | null;
   onLockedImageClick?: (lock: "sign_in" | "upgrade") => void;
   onSelectImageModel?: (modelId: string) => void;
+  onImageAutoChange?: (enabled: boolean) => void;
   composerImageMode?: ComposerImageMode | null;
   imageWorkspace?: ReactNode;
   /** The Project workspace pane; replaces the chat surface like `imageWorkspace`. */
@@ -549,6 +550,7 @@ export function MobileChatShell({
   imageLock,
   onLockedImageClick,
   onSelectImageModel,
+  onImageAutoChange,
   composerImageMode,
   imageWorkspace,
   projectWorkspace,
@@ -2014,6 +2016,7 @@ export function MobileChatShell({
             isDeepResearchPending={isDeepResearchPending}
             onDismissDeepResearchChip={onDismissDeepResearchChip}
             onSelectImageModel={onSelectImageModel}
+            onImageAutoChange={onImageAutoChange}
               composerImageMode={composerImageMode}
             imageGenerationLock={imageLock ?? null}
             onLockedImageGenerationClick={onLockedImageClick}

@@ -211,6 +211,7 @@ export type DesktopChatShellProps = {
   imageLock?: "sign_in" | "upgrade" | null;
   onLockedImageClick?: (lock: "sign_in" | "upgrade") => void;
   onSelectImageModel?: (modelId: string) => void;
+  onImageAutoChange?: (enabled: boolean) => void;
   composerImageMode?: ComposerImageMode | null;
   imageWorkspace?: React.ReactNode;
   /**
@@ -524,6 +525,7 @@ export function DesktopChatShell({
   imageLock,
   onLockedImageClick,
   onSelectImageModel,
+  onImageAutoChange,
   composerImageMode,
   imageWorkspace,
   projectWorkspace,
@@ -1704,6 +1706,7 @@ export function DesktopChatShell({
               isDeepResearchPending={isDeepResearchPending}
               onDismissDeepResearchChip={onDismissDeepResearchChip}
               onSelectImageModel={onSelectImageModel}
+              onImageAutoChange={onImageAutoChange}
               composerImageMode={composerImageMode}
               imageGenerationLock={imageLock ?? null}
               onLockedImageGenerationClick={onLockedImageClick}

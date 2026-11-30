@@ -13,7 +13,7 @@
  * What the package deliberately does not contain, and cannot be made to
  * contain, because nothing here writes the part:
  *
- *   * `<f>` formula elements -- values only, always;
+ *   * formulas other than the writer's fixed local column SUM;
  *   * `xl/externalLinks/**` or any external workbook reference;
  *   * `xl/connections.xml` -- no remote data connection;
  *   * `vbaProject.bin` -- the package is `.xlsx`, never `.xlsm`;
@@ -343,17 +343,27 @@ const worksheetXml = (
       `</row>`
   );
   rowNumber += 1;
+  const firstDataRow = rowNumber;
+  const totalRowNumber = sheet.totalRow ? firstDataRow + sheet.rows.length : null;
 
-  for (const row of sheet.rows) {
+  for (const row of sheet.totalRow ? [...sheet.rows, sheet.totalRow] : sheet.rows) {
     const cells = row
-      .map((value, index) =>
-        dataCell(
-          `${columnLetter(index)}${rowNumber}`,
-          value,
-          sheet.columns[index]!,
-          styles
-        )
-      )
+      .map((value, index) => {
+        const letter = columnLetter(index);
+        const reference = `${letter}${rowNumber}`;
+        const column = sheet.columns[index]!;
+        if (rowNumber === totalRowNumber && column.total === "sum") {
+          if (typeof value !== "number" || !Number.isFinite(value) || firstDataRow >= rowNumber) {
+            throw new ArtifactGenerationError("GENERATION_FAILED", "Invalid XLSX sum total.");
+          }
+          const styleIndex = styles.indexFor(column.format);
+          // Admission supplies the cached sum. Only server-built coordinates
+          // enter the formula, and the range ends before the total cell.
+          return `<c r="${reference}"${styleIndex ? ` s="${styleIndex}"` : ""}>` +
+            `<f>SUM(${letter}${firstDataRow}:${letter}${rowNumber - 1})</f><v>${value}</v></c>`;
+        }
+        return dataCell(reference, value, column, styles);
+      })
       .join("");
     // An all-null row still occupies its row number, so the row element is
     // written even when every cell was skipped.
@@ -384,11 +394,11 @@ const worksheetXml = (
       `</cols>`
     : "";
 
-  // autoFilter over the header row: a convenience that adds no relationship,
-  // no external reference and no script.
+  // Keep the total row visible when a filter hides detail rows.
+  const filterLastRow = headerRowNumber + sheet.rows.length;
   const autoFilter = `<autoFilter ref="A${headerRowNumber}:${columnLetter(
     columnCount - 1
-  )}${lastRow}"/>`;
+  )}${filterLastRow}"/>`;
 
   return (
     `${XML_DECLARATION}` +
@@ -531,7 +541,7 @@ export const renderWorkbookCsv = (spec: WorkbookSpec): Uint8Array => {
   const lines: string[] = [];
   if (sheet.title) lines.push(csvCell(sheet.title));
   lines.push(sheet.columns.map((column) => csvCell(column.header)).join(","));
-  for (const row of sheet.rows) {
+  for (const row of sheet.totalRow ? [...sheet.rows, sheet.totalRow] : sheet.rows) {
     lines.push(
       row
         .map((value) =>

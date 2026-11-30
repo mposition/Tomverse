@@ -319,12 +319,19 @@ retry() {
 # on one mirror, any failure, a resolve failure included, moves the fetch to the
 # next (HandleFailure in apt-pkg/acquire-worker.cc). Azure stays the fallback.
 prefer_ubuntu_archive() {
-  local mirrors="$1" updated=""
+  local mirrors="$1" codename="$2" updated=""
   [ "${GITHUB_ACTIONS:-false}" = "true" ] || return 0
   [ -f "$mirrors" ] || return 0
   grep -Eq '^[[:blank:]]*https?://azure[.]archive[.]ubuntu[.]com/ubuntu/?([[:space:]]|$)' "$mirrors" || return 0
   # Already added by an earlier run of this script in the same job.
   if grep -Eq '^https://archive[.]ubuntu[.]com/ubuntu/[[:blank:]]+priority:0([[:space:]]|$)' "$mirrors"; then
+    return 0
+  fi
+  # apt retries a slow first mirror for each index. Keep the runner's order
+  # unless the archive can serve this release's metadata within a few seconds.
+  if [ -z "$codename" ] || ! curl --fail --silent --output /dev/null --connect-timeout 3 --max-time 5 \
+      "https://archive.ubuntu.com/ubuntu/dists/${codename}/InRelease"; then
+    echo "The Ubuntu archive probe did not succeed; keeping the runner's mirror order."
     return 0
   fi
   # Insert one line before the first Azure entry and copy every line as it is,
@@ -344,7 +351,8 @@ prefer_ubuntu_archive() {
   fi
   if [ -n "$updated" ]; then rm -f "$updated"; fi
 }
-prefer_ubuntu_archive /etc/apt/apt-mirrors.txt
+ubuntu_codename="$(. /etc/os-release 2>/dev/null; printf '%s' "${VERSION_CODENAME:-}")"
+prefer_ubuntu_archive /etc/apt/apt-mirrors.txt "$ubuntu_codename"
 
 # On 2026-11-07 (#3439) one Admin E2E shard drew ubuntu-26.04 image
 # 20261101.64.1, whose apt had no Ubuntu source at all: `apt-get update` read
@@ -376,7 +384,7 @@ Signed-By: ${keyring}"
   fi
 }
 ensure_ubuntu_archive /etc/apt /usr/share/keyrings/ubuntu-archive-keyring.gpg \
-  "$(. /etc/os-release 2>/dev/null; printf '%s' "${VERSION_CODENAME:-}")" \
+  "$ubuntu_codename" \
   "$(dpkg --print-architecture 2>/dev/null)"
 
 # Applies to the apt-get calls Playwright makes for us, which is the only way

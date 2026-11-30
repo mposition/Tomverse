@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { expect, type ElectronApplication } from "@playwright/test";
-import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { expect as playwrightExpect, type ElectronApplication } from "@playwright/test";
+import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { remotePath } from "../../tomverse-cli/tests/remote-fixture.js";
 import { openCodeProject } from "./code-project-fixture";
 import { launchNativeFixture } from "./launch-native-fixture";
 import type { Page } from "@playwright/test";
 import { chooseCodeModel, codeModelControl, codeModelPicker } from "./code-model-picker";
+import { codexFixtureExecution } from "../src/code-execution";
+import { nativeSessionDirectory, saveNativeHistory } from "../src/host/native-history";
 
 // A made-up Z.ai key, put together at run time so no credential-shaped literal sits in the source.
 const sampleZai = ["zai", "e2e", "key", "0123456789"].join("-");
@@ -19,6 +24,7 @@ const sampleZai = ["zai", "e2e", "key", "0123456789"].join("-");
  * stand-in script run through a copy of the Node binary saved and trusted as the CLI file; the fake Tomverse coding API is a
  * tripwire that must see no request. Requires a build with TOMVERSE_DESKTOP_AUTH_TEST_ORIGIN and the Desktop auth switch.
  */
+const expect = playwrightExpect.configure({ timeout: 25_000 });
 const authOrigin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-provider-cli.mjs");
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -32,37 +38,78 @@ async function dead(pid: number) {
   return !alive(pid);
 }
 
-test("Code runs a task with the person's own CLI: mapped permissions, approvals, history, Stop and quit, and no Tomverse API call", {
-  timeout: 300_000, skip: !authOrigin ? "Requires a Desktop build with TOMVERSE_DESKTOP_AUTH_TEST_ORIGIN" : false,
-}, async () => {
+const cliFixture = { timeout: 300_000, skip: !authOrigin && "Requires a Desktop build with TOMVERSE_DESKTOP_AUTH_TEST_ORIGIN" };
+test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI or API model", cliFixture, () => exerciseProviderCli("routing"));
+test("a refunded request continues through a recommended trusted CLI in the original task", cliFixture, () => exerciseProviderCli("recovery"));
+
+async function exerciseProviderCli(scenario: "routing" | "recovery") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
+  const otherProject = join(folder, "other-project");
   const profile = join(folder, "profile");
   const bin = join(folder, "bin");
   const record = join(folder, "record.json");
   const pidFile = join(folder, "pids.json");
   const descriptor = join(folder, "fixture.json");
+  const legacyId = "s-20260101-010000-000001";
+  const owner = createHash("sha256").update("provider-cli-account").digest("hex").slice(0, 32);
+  const legacyHome = join(profile, "provider-cli-tasks", owner, "openai");
+  const sshLog = join(folder, "ssh-log.jsonl");
+  const fakeSsh = fileURLToPath(new URL("../../tomverse-cli/tests/fake-ssh.mjs", import.meta.url));
   const exe = process.platform === "win32" ? ".exe" : "";
   const codex = join(bin, `codex${exe}`);
   const claude = join(bin, `claude${exe}`);
-  // The Tomverse coding API is the tripwire: a provider CLI task must not reach it.
-  const gateway = await new FakeGateway({ script: () => ({ text: "Unexpected Tomverse API execution." }) }).start();
+  const vibe = join(bin, `vibe-acp${exe}`);
+  // The Code catalogue has one Anthropic entry. The trusted CLI also advertises Fable and Codex advertises Astra.
+  const opus = { id: "claude-fixture-opus", object: "model", tomverse: { name: "Claude Fixture Opus", provider: "anthropic", reasoning_efforts: [],
+    capabilities: { tools: true, vision: true, reasoning: true }, protocols: ["chat_completions"], context_window_tokens: 200_000, max_output_tokens: 8_000,
+    credits_per_request: 9, provider_model_id: "claude-fixture-opus-upstream" } };
+  const routedCodex = { id: "fixture-codex", object: "model", tomverse: { ...opus.tomverse, name: "Fixture Codex", provider: "openai", provider_model_id: "fixture-codex" } };
+  const vibeModel = { id: "vibe-large", object: "model", tomverse: { ...opus.tomverse, name: "Vibe Large", provider: "mistral", provider_model_id: "vibe/large" } };
+  const absentModel = { ...vibeModel, id: "vibe-newer", tomverse: { ...vibeModel.tomverse, name: "Vibe Newer", provider_model_id: "vibe/newer" } };
+  const catalogueAlias = { ...opus, id: "claude-fable-fixture", tomverse: { ...opus.tomverse, name: "Fable 5.2", provider_model_id: "claude-fable-5-2" } };
+  let releaseParallelRoute: () => void = () => undefined;
+  const parallelRoute = new Promise<void>((resolve) => { releaseParallelRoute = resolve; });
+  const gateway = await new FakeGateway({
+    models: [...DEFAULT_MODELS, opus, routedCodex, vibeModel, absentModel, catalogueAlias],
+    codeRoute: async ({ body }) => {
+      const prompt = JSON.stringify((body.messages as unknown[]).at(-1));
+      if (body.excludeModelId === "fake-coder") return { model: catalogueAlias.id, provider: "anthropic", providerModel: catalogueAlias.tomverse.provider_model_id, execution: "cli" };
+      if (prompt.includes("Route to a Claude catalogue alias [hang]")) await parallelRoute;
+      const model = prompt.includes("Route to Vibe") ? vibeModel : prompt.includes("Route to a Claude catalogue alias")
+        ? catalogueAlias : body.localModelIds ? routedCodex : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
+      return model
+        ? { model: model.id, provider: model.tomverse.provider, providerModel: model.tomverse.provider_model_id, execution: "cli", routedBy: "router" }
+        : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" };
+    },
+    script: (body) => JSON.stringify(body.messages).includes("Recover this failed API request") ? { fault: "refunded_stream" } : { text: "Executed through the API." },
+  }).start();
   let app: ElectronApplication | undefined;
   let closed = false;
   try {
-    await Promise.all([mkdir(root), mkdir(profile), mkdir(bin)]);
+    await Promise.all([mkdir(root), mkdir(otherProject), mkdir(profile), mkdir(bin)]);
     await writeFile(join(profile, "language.txt"), "en");
     await writeFile(join(root, "notes.txt"), "Project notes\n");
-    for (const file of [codex, claude]) {
+    await writeFile(join(root, "other.txt"), "Other notes\n");
+    saveNativeHistory(legacyHome, {
+      id: legacyId, root: await realpath(root), title: "Legacy Codex task", status: "completed", execution: codexFixtureExecution,
+      entries: [{ role: "user", text: "Inspect the project." }, { role: "assistant", text: "I inspected the project." }],
+      changes: [], checks: [], transmission: [], liveCli: true, liveCliSelection: "provider-cli:openai", liveCliModel: null, readOnly: true,
+    }, "agent");
+    for (const file of [codex, claude, vibe]) {
       await copyFile(process.execPath, file);
       await chmod(file, 0o755);
     }
-    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY,
-      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile })] } }));
+    await writeFile(sshLog, "");
+    await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, projectFolders: [root, otherProject],
+      sshFixture: { file: process.execPath, args: [fakeSsh, `--fake-log=${sshLog}`] },
+      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root) })] } }));
     app = await launchNativeFixture(descriptor, 30_000);
-    await app.evaluate(({ shell, dialog }, origin) => {
+    await app.evaluate(({ shell, dialog, clipboard }, origin) => {
       const realFetch = globalThis.fetch;
+      const shared = globalThis as typeof globalThis & { testShare?: string; copiedCodeShare?: string };
+      clipboard.writeText = async (value) => { shared.copiedCodeShare = value; };
       // The person's own answer to "trust this file" is a native dialog; the test is that person.
       dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as unknown as typeof dialog.showMessageBox;
       shell.openExternal = async (href) => {
@@ -76,7 +123,26 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
         if (target.origin !== origin) return realFetch(payload, options);
         if (target.pathname === "/api/auth/desktop/exchange") return Response.json({ ok: true, accessToken: "cli-access", refreshToken: "cli-refresh", expiresIn: 600 });
         if (target.pathname === "/api/auth/desktop/session") return Response.json({ ok: true, account: { id: "provider-cli-account", name: "CLI fixture", email: null } });
-        if (target.pathname === "/api/products/chat/capabilities") return Response.json({ autoSelection: { offered: false }, desktopProviderCliExec: true });
+        if (target.pathname === "/api/products/chat/capabilities") return Response.json({
+          autoSelection: { offered: false }, desktopProviderCliExec: true, desktopCodeRouteOnly: true,
+          desktopCodeTaskTitle: true, desktopCodeTaskShare: true, desktopCodeTaskShareManagement: true });
+        if (target.pathname === "/api/products/code/task-title") {
+          const { message } = JSON.parse(String(options?.body));
+          return Response.json({ title: message === "Read the project" ? "Project inspection" : null });
+        }
+        if (target.pathname === "/api/products/code/task-share") {
+          const request = JSON.parse(String(options?.body));
+          const token = "f".repeat(32);
+          const url = `https://tomverse.app/share/${token}?product=code`;
+          const expiresAt = "2030-01-01T00:00:00.000Z";
+          if (request.action === "publish") shared.testShare = JSON.stringify(request.snapshot);
+          if (request.action === "revoke" || (request.action === "revokeLink" && request.token === token)) delete shared.testShare;
+          if (request.action === "list") return Response.json({ url: null, expiresAt: null, shares: shared.testShare
+            ? [{ token, url, expiresAt, title: JSON.parse(shared.testShare).title }] : [] });
+          return Response.json(shared.testShare
+            ? { url, expiresAt }
+            : { url: null, expiresAt: null });
+        }
         return Response.json({}, { status: 404 });
       };
     }, authOrigin);
@@ -87,6 +153,9 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     await page.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
     await expect.poll(async () => (await state()).account.stage).toBe("connected");
     await expect.poll(async () => (await state()).capabilities?.providerCliExec).toBe(true);
+    assert.equal((await state()).codeTaskTitles, false);
+    await page.evaluate(() => window.desktop.setCodeTaskTitles(true));
+    await expect.poll(async () => (await state()).codeTaskTitles).toBe(true);
 
     // With no saved CLI the route has nothing to run and says what to do; once the person trusts and saves the two files, both are offered.
     assert.deepEqual((await state()).providerCliExec, []);
@@ -97,36 +166,114 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
       assert.deepEqual(await page.evaluate((input) => window.desktop.trustCliPath(input), { provider, path }), { status: "userTrusted" });
     }
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic"]);
+    await expect.poll(async () => (await state()).providerCliModels?.openai?.map(({ id }) => id)).toContain("gpt-6.2-astra");
+    assert.equal((await state()).providerCliModels?.openai?.find(({ isDefault }) => isDefault)?.id, "gpt-6-luna");
+    await expect.poll(async () => (await state()).providerCliModels?.anthropic?.map(({ id }) => id)).toContain("claude-fable-5-2[1m]");
     await expect(page.getByText("Connect Codex / Claude Code to use this model.")).toHaveCount(0);
+    await expect(codeModelControl(page)).toContainText("Smart Adaptive");
     await openCodeProject(page);
     await expect.poll(async () => (await state()).root).toBeTruthy();
 
     const picker = page.getByTestId("permission-picker");
-    const setPermission = async (mode: "read_only" | "ask" | "auto_review") => {
+    const setPermission = async (mode: "read_only" | "ask" | "auto_review" | "allow_all") => {
       if ((await picker.getAttribute("data-mode")) === mode) return;
       await picker.click();
       await expect(page.getByTestId(`permission-item-${mode}`)).not.toHaveAttribute("aria-disabled", "true");
       await page.getByTestId(`permission-item-${mode}`).click();
+      if (mode === "allow_all") await page.getByTestId("permission-allow-all-accept").click();
       await expect(picker).toHaveAttribute("data-mode", mode);
     };
-    const chooseCli = async (name: "Codex" | "Claude Code") => {
+    const chooseCli = async (name: "GPT 6.2 Astra" | "Claude Fixture Opus") => {
       // A provider CLI runs on the person's own subscription: its row shows no Tomverse credit usage and no estimate.
       await codeModelControl(page).click();
       await expect(codeModelPicker(page).locator('[data-testid="model-option"][data-model-id^="provider-cli:"]').first()).toBeVisible();
       await expect(codeModelPicker(page).getByTestId("model-credit-badge")).toHaveCount(0);
       await expect(codeModelPicker(page).getByTestId("model-selection-summary")).not.toContainText(/estimate/i);
       await page.keyboard.press("Escape");
-      await chooseCodeModel(page, { model: name === "Codex" ? "provider-cli:openai" : "provider-cli:anthropic" });
+      await chooseCodeModel(page, { model: name === "GPT 6.2 Astra" ? "provider-cli:openai:local:gpt-6.2-astra" : "provider-cli:anthropic:claude-fixture-opus" });
       await expect(codeModelControl(page)).toContainText(name);
     };
     const send = async (prompt: string) => {
       await page.getByRole("textbox", { name: "Code request" }).fill(prompt);
       await page.getByRole("button", { name: "Send Code request" }).click();
     };
-    const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; prompt: string; response?: { response: { response: Record<string, unknown> } } };
+    const newTask = async () => {
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await page.evaluate(() => window.desktop.newTask());
+    };
+    const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
+    if (scenario === "recovery") {
+      await page.evaluate(() => window.desktop.setCodeExecutionPreference("tomverse_api"));
+      await setPermission("ask");
+      // A confirmed API failure can be recovered by a trusted CLI under the original history row.
+      await newTask();
+      await chooseCodeModel(page, { model: "smart-adaptive" });
+      await send("Recover this failed API request");
+      const card = page.getByTestId("code-recovery");
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
+      const recoveryId = (await state()).task!.id!;
+      await card.getByRole("button", { name: "Continue with another model" }).click();
+      await expect(card.getByRole("combobox")).toHaveValue("provider-cli:anthropic:claude-fable-fixture", { timeout: 15_000 });
+      const countBeforeCli = gateway.completions.length;
+      await card.getByRole("button", { name: "Continue with Fable 5.2" }).click();
+      await expect.poll(async () => (await state()).task?.liveCliModel, { timeout: 30_000 }).toBe("Fable 5.2");
+      await answerCard("Allow once");
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      assert.match((await seen()).prompt, /Recover this failed API request/);
+      assert.equal(gateway.completions.length, countBeforeCli);
+      await newTask();
+      await page.evaluate((id) => window.desktop.openHistory(id), recoveryId);
+      await expect.poll(async () => (await state()).task?.liveCliModel).toBe("Fable 5.2");
+      assert.equal((await state()).task?.transmission.at(-1)?.receipt.status, "refunded");
+      assert.equal((await state()).history.filter((row) => row.id === recoveryId).length, 1);
+      await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
+      await send("Continue this recovered task");
+      await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);
+      await answerCard("Allow once");
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.equal((await state()).task?.id, recoveryId);
+      return;
+    }
+
+    const legacy = page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Legacy Codex task", exact: true });
+    await legacy.click();
+    await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
+    await setPermission("allow_all");
+    await send("Format a reply in this task [markdown-reply]");
+    const answer = page.getByRole("group", { name: "Model response" }).filter({ hasText: "Permit summary" });
+    await expect(answer.getByRole("heading", { name: "Permit summary" })).toBeVisible({ timeout: 30_000 });
+    await expect(answer.locator("strong")).toHaveText("Ready");
+    await expect(answer.getByRole("table").getByRole("cell", { name: "Approved" })).toBeVisible();
+    await expect(answer.locator("code").filter({ hasText: "context_paths" })).toBeVisible();
+    await expect(answer.locator("pre code")).toContainText("const permit = true;");
+    await expect(answer.getByRole("link", { name: "Documentation" })).toHaveAttribute("href", "https://example.com/docs");
+    await expect(answer.getByRole("link", { name: "https://example.org/permit", exact: true })).toHaveAttribute("href", "https://example.org/permit");
+    await expect(answer).toContainText("을 참고");
+    await expect(answer.getByRole("link", { name: "Local path" })).toHaveCount(0);
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    assert.equal((await state()).task?.id, legacyId);
+    assert.equal((await state()).task?.readOnly, false);
+    assert.ok((await seen()).args.includes('default_permissions="tomverse"'));
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 1);
+
+    const legacyCheckpoint = join(nativeSessionDirectory(legacyHome, legacyId), "session.json");
+    await rename(legacyCheckpoint, legacyCheckpoint + ".bak");
+    try {
+      await send("Keep this draft when the checkpoint is unavailable");
+      await expect(page.getByText("The saved CLI task could not be opened or updated. Reopen the task from its project and try again.")).toBeVisible();
+      await expect(page.getByRole("textbox", { name: "Code request" })).toHaveValue("Keep this draft when the checkpoint is unavailable");
+      assert.equal((await state()).task?.id, legacyId);
+    } finally {
+      await rename(legacyCheckpoint + ".bak", legacyCheckpoint);
+    }
+    await page.getByRole("textbox", { name: "Code request" }).fill("");
+    await newTask();
+
     // Codex, Read only: the sandbox is read-only, its messages, command and file changes show as the task, and it is saved to history.
+    await chooseCli("GPT 6.2 Astra");
     await expect(page.getByText("Codex · Runs on this computer with your own sign-in")).toBeVisible();
     await expect(page.getByTestId("permission-item-auto_review")).toHaveCount(0);
     await setPermission("read_only");
@@ -138,17 +285,97 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     let run = await seen();
     assert.equal(sandbox(run.args), "read-only");
     assert.equal(run.prompt, "Read the project");
+    assert.equal(run.args[run.args.indexOf("--model") + 1], "gpt-6.2-astra");
     assert.ok(run.env.every((name) => !/^TOMVERSE_|^ELECTRON|TOKEN|KEY/i.test(name)), "no Tomverse or secret variable reaches the CLI");
     // The task is saved when the run has ended, which includes the wait for the CLI's process tree to be gone.
-    await expect.poll(async () => (await state()).history.map(({ title }) => title), { timeout: 30_000 }).toContain("Read the project");
+    await expect.poll(async () => (await state()).history.map(({ title }) => title), { timeout: 30_000 }).toContain("Project inspection");
     assert.equal((await state()).task?.liveCli, true);
+    const savedRow = page.getByRole("button", { name: "Project inspection", exact: true });
+    const share = async () => {
+      await savedRow.click({ button: "right" });
+      await page.locator(".history-action-popover:popover-open").getByRole("button", { name: "Share", exact: true }).click();
+    };
+    await share();
+    await expect(page.locator(".history-action-popover:popover-open").getByRole("button", { name: "Share", exact: true })).toBeEnabled();
+    assert.equal(await app.evaluate(() => (globalThis as typeof globalThis & { testShare?: string }).testShare), undefined,
+      "cancel does not upload");
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    await share();
+    await expect.poll(() => app!.evaluate(() => (globalThis as typeof globalThis & { copiedCodeShare?: string }).copiedCodeShare))
+      .toBe(`https://tomverse.app/share/${"f".repeat(32)}?product=code`);
+    const shared = await app.evaluate(() => (globalThis as typeof globalThis & { testShare?: string }).testShare);
+    assert.deepEqual(JSON.parse(shared!).messages.map(({ role, content }: { role: string; content: string }) => [role, content]), [
+      ["user", "Read the project"], ["assistant", "done: Read the project"],
+    ]);
+    const links = await page.evaluate(() => window.desktop.manageCodeShares({ action: "list" }));
+    assert.equal(links?.[0]?.title, "Project inspection");
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    assert.deepEqual(await page.evaluate((token) => window.desktop.manageCodeShares({ action: "revokeLink", token }), links![0].token), []);
+    await page.keyboard.press("Escape");
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+    });
 
-    // Codex cannot ask, so Ask runs read-only and the task says so; Auto review is the CLI's own reviewer.
+    // Ask starts Codex read-only. It can request scoped writes in the conversation.
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await expect(codeModelControl(page)).toContainText("Smart Adaptive");
+    await chooseCli("GPT 6.2 Astra");
     await setPermission("ask");
     await send("Change the project");
     await expect(page.getByText("done: Change the project", { exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator("summary", { hasText: "Codex cannot ask for approval here, so this task ran read-only." })).toBeAttached();
+    await expect(page.locator("summary", { hasText: "Codex starts in read-only mode and can request permission to write in this project." })).toBeAttached();
     assert.equal(sandbox((await seen()).args), "read-only");
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    const writeCard = page.getByTestId("inline-approval");
+    const decideProjectWrite = async (decision: "Allow once" | "Deny") => {
+      await expect(writeCard.getByText("Allow project writes for this request?")).toBeVisible({ timeout: 30_000 });
+      await expect(writeCard.getByText("Write write-approved.txt for this request.")).toBeVisible();
+      await expect(writeCard.getByRole("button", { name: "Allow once", exact: true })).toHaveCount(0);
+      const [decisionWindow] = await Promise.all([app!.waitForEvent("window"),
+        writeCard.getByRole("button", { name: "Review Code action", exact: true }).click()]);
+      await decide(decisionWindow, decision);
+    };
+    await send("Change the project [write-approval]");
+    await decideProjectWrite("Deny");
+    await expect(page.locator("summary", { hasText: "Project writes were not approved." })).toBeAttached();
+    await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await send("Change the project [write-approval]");
+    await expect(writeCard).toBeVisible({ timeout: 30_000 });
+    const beforeApproval = (await state()).task?.id;
+    assert.ok(beforeApproval);
+    await decideProjectWrite("Allow once");
+    await expect(page.getByText("Wrote the file in this request.", { exact: true })).toBeVisible();
+    assert.equal(await readFile(join(root, "write-approved.txt"), "utf8"), "Approved write fixture\n");
+    assert.equal((await state()).task?.id, beforeApproval);
+    assert.equal((await state()).permissions?.mode, "ask");
+    assert.equal((await state()).task?.readOnly, false);
+    await rm(join(root, "write-approved.txt"));
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await send("Change the project [write-approval]");
+    await expect(writeCard).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => window.desktop.permissions({ action: "set-mode", mode: "read_only" })), { ok: true });
+    await decideProjectWrite("Allow once");
+    await expect(page.locator("summary", { hasText: "Project writes were not approved." })).toBeAttached();
+    await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
+
+    await newTask();
+    await page.evaluate(() => window.desktop.start({
+      model: "provider-cli:openai", prompt: "Use the Codex default", mode: "ask",
+      effort: "default", executionMode: "provider_cli", saveHistory: true,
+    }));
+    await expect(page.getByText("done: Use the Codex default", { exact: true })).toBeVisible();
+    await expect(page.locator(".task-status")).toContainText("Codex · GPT 6 Luna");
+    const defaultRun = (await seen()).args;
+    assert.equal(defaultRun[defaultRun.indexOf("--model") + 1], "gpt-6-luna");
+    assert.equal((await state()).task?.liveCliSelection, "provider-cli:openai");
+    await newTask();
     await setPermission("auto_review");
     await send("Change the project with review");
     await expect(page.getByText("done: Change the project with review", { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -157,38 +384,164 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     assert.ok(!(await seen()).args.includes("--sandbox") && (await seen()).args.includes('default_permissions="tomverse"'));
     assert.ok(!(await seen()).args.includes("--approve-for-me"), "Codex's own reviewer is never used");
 
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await setPermission("read_only");
+    await page.evaluate(() => window.desktop.remoteProject({ action: "set-enabled", enabled: true }));
+    const sshApproval = page.getByTestId("inline-approval");
+    await send("Check builder@devbox [ssh-task]");
+    await expect(page.getByText("Read-only mode does not allow remote commands.", { exact: true })).toBeVisible();
+    await expect(sshApproval).toHaveCount(0);
+    assert.equal((await readFile(sshLog, "utf8")).trim(), "", "read-only mode cannot route SSH through the desktop");
+
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await setPermission("ask");
+    const decideSsh = async (decision: "Allow once" | "Deny") => {
+      const [window] = await Promise.all([
+        app!.waitForEvent("window"),
+        sshApproval.getByRole("button", { name: "Review Code action", exact: true }).click(),
+      ]);
+      await decide(window, decision);
+    };
+    await send("Check builder@devbox [ssh-task]");
+    await expect(sshApproval.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
+    await decideSsh("Deny");
+    await expect(page.getByText("The user declined the remote operation.", { exact: true })).toBeVisible();
+    await expect(sshApproval).toHaveCount(0);
+    assert.equal((await readFile(sshLog, "utf8")).trim(), "", "a denied action never connects to SSH");
+
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await send("Check builder@devbox [ssh-task]");
+    await expect(sshApproval.getByTestId("approval-remote-target")).toHaveText("builder@devbox");
+    await expect(sshApproval).toContainText("SSH fixture ready");
+    assert.equal((await readFile(sshLog, "utf8")).trim(), "", "the CLI cannot start SSH before approval");
+    await decideSsh("Allow once");
+    await expect(page.getByText("Verified over SSH in the same Code task.", { exact: true })).toBeVisible();
+    await expect(page.getByText(/```tomverse-ssh/)).toHaveCount(0);
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await send("Check the SSH server badauth [ssh-manual]");
+    await expect(sshApproval.getByTestId("approval-remote-target")).toHaveText("badauth");
+    await decideSsh("Allow once");
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    const manualEntry = (await state()).task?.entries.findLast((entry) => entry.role === "assistant");
+    const manual = manualEntry && "text" in manualEntry ? manualEntry.text : "";
+    assert.match(manual, /ssh -- badauth/);
+    assert.match(manual, /Send only the printed readiness line\./);
+    await expect(page.locator(".entry--assistant").last()).toContainText("ssh -- badauth");
+
     // A saved task reopens from history with its messages, and reads as a provider CLI task.
-    await page.evaluate(() => window.desktop.newTask());
+    await newTask();
     await expect(page.getByText("done: Read the project", { exact: true })).toHaveCount(0);
-    await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Read the project", exact: true }).click();
+    await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Project inspection", exact: true }).click();
     await expect(page.getByText("done: Read the project", { exact: true })).toBeVisible();
     await expect(page.locator(".task-status")).toContainText("Runs on this computer with your own sign-in");
+    const original = (await state()).task!;
+    const originalHistory = (await state()).history.map(({ id }) => id);
+    await setPermission("read_only");
+    await page.getByRole("textbox", { name: "Code request" }).evaluate((textarea, encoded) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0))], "follow-up.png", { type: "image/png" }));
+      textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+    }, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+    await expect(page.locator(".attachment-draft .code-reference-thumb")).toBeVisible();
+    await send("Explain the earlier answer with the image");
+    await expect.poll(async () => (await state()).task?.entries.filter(({ role }) => role === "user").length).toBe(2);
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    const continued = (await state()).task!;
+    assert.equal(continued.id, original.id);
+    assert.deepEqual((await state()).history.map(({ id }) => id), originalHistory);
+    assert.match((await seen()).prompt, /"role":"assistant","text":"done: Read the project"/);
+    assert.match((await seen()).prompt, /Current user request:\s*Explain the earlier answer with the image/);
+    await expect(page.locator(".saved-attachments .code-reference-thumb")).toBeVisible();
+    await newTask();
+    await page.getByRole("complementary", { name: "History" }).getByRole("button", { name: "Project inspection", exact: true }).click();
+    await expect(page.locator(".saved-attachments .code-reference-thumb")).toBeVisible();
+    assert.equal((await state()).task?.id, original.id);
 
-    // Claude Code, Ask: each approval comes to the person's card; a denial reaches the CLI, an approval runs the tool.
-    await setPermission("ask");
-    await chooseCli("Claude Code");
-    const [denyWindow] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the build")]);
-    await expect(denyWindow.getByText("echo hi")).toBeVisible();
-    await expect(denyWindow.getByRole("button", { name: "Allow always" })).toHaveCount(0);
-    await decide(denyWindow, "Deny");
-    await expect(page.getByText("denied: The person declined this action in Tomverse Desktop.")).toBeVisible({ timeout: 30_000 });
+    // Claude Code commands still need a decision in Allow all. The card above the composer has its own WebContents.
+    await setPermission("allow_all");
+    // Claude Code lists the catalogue's Anthropic model by its Tomverse name, with the CLI that runs it, not the CLI itself.
+    await codeModelControl(page).click();
+    await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic"]')).toHaveCount(0);
+    await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic:claude-fixture-opus"]')).toContainText("Claude Code");
+    await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic:local:claude-fable-5-2[1m]"]')).toContainText("Fable 5.2");
+    await page.keyboard.press("Escape");
+    await chooseCli("Claude Fixture Opus");
+    const cardSlot = page.getByTestId("code-approval-slot");
+    async function openCard() {
+      const card = () => app!.windows().find((window) => !window.isClosed() && window.url().endsWith("/approval"));
+      await expect.poll(() => !!card()).toBe(true);
+      return card()!;
+    }
+    async function answerCard(label: string, note?: string) {
+      const card = await openCard();
+      if (note) await card.getByRole("textbox", { name: "Note to the model (optional)" }).fill(note);
+      try { await card.getByRole("button", { name: label, exact: true }).click(); }
+      catch (error) { if (!card.isClosed()) throw error; }
+    }
+    await send("Run the build");
+    await expect(cardSlot).toBeVisible();
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1, "the approval does not open another native window");
+    assert.equal(await page.evaluate(() => typeof window.approvalHost), "undefined", "the main renderer cannot answer approvals");
+    await expect((await openCard()).getByText("echo hi", { exact: true })).toBeVisible();
+    const approvalBounds = () => app!.evaluate(({ BrowserWindow, WebContentsView }) => {
+      const owner = BrowserWindow.getAllWindows()[0];
+      return owner?.contentView.children.find((view) => view instanceof WebContentsView &&
+        view.webContents.getURL().endsWith("/approval"))?.getBounds();
+    });
+    const pinned = await approvalBounds();
+    assert.ok(pinned && pinned.width >= 400 && pinned.height >= 220, "the approval has room to review the command");
+    const approvalId = (await state()).taskApproval!.id;
+    await page.evaluate((id) => window.desktop.layoutCodeApproval(id, { x: 10, y: 10, width: 480, height: 230 }), approvalId);
+    assert.deepEqual(await approvalBounds(), pinned, "the main renderer cannot move an already placed approval");
+    await page.evaluate((id) => window.desktop.layoutCodeApproval(id, { x: 10, y: 10, width: 50, height: 40 }), approvalId);
+    assert.deepEqual(await approvalBounds(), pinned, "the main renderer cannot crop an already placed approval");
+    await expect(page.locator(".task-status")).toContainText("Claude Code · Claude Fixture Opus");
+    assert.equal((await state()).taskApproval?.canRemember, false, "a shell command cannot be remembered");
+    await answerCard("Skip and send note", "Continue with project files instead.");
+    await expect(page.getByText(/denied: The person declined this action in Tomverse Desktop/)).toBeVisible({ timeout: 30_000 });
+    // The note about a CLI's own rules is for the ACP CLIs that have some; Claude Code has none.
+    await expect(page.locator("summary", { hasText: "under its own rules" })).toHaveCount(0);
     run = await seen();
     assert.equal(run.response?.response.response.behavior, "deny");
+    assert.match(String(run.response?.response.response.message), /Continue with project files instead/);
+    // The model runs by its provider's own id, read from the catalogue by the host.
+    assert.equal(run.args[run.args.indexOf("--model") + 1], "claude-fixture-opus-upstream");
     assert.ok(run.args.includes("--restricted") && run.args.includes("--no-session-persistence"));
     assert.equal(run.args[run.args.indexOf("--tools") + 1], "Read,Glob,Edit,Write,Bash,PowerShell".split(",").filter((tool) => tool !== "PowerShell" || process.platform === "win32").join(","));
-    assert.ok(!run.args.includes("--allowedTools"));
-    const [allowWindow] = await Promise.all([app.waitForEvent("window", { timeout: 30_000 }), send("Run the build again")]);
-    await decide(allowWindow, "Allow once");
+    const allowed = run.args[run.args.indexOf("--allowedTools") + 1]?.split(",") ?? [];
+    assert.ok(allowed.includes("Edit") && !allowed.includes("Bash") && !allowed.includes("PowerShell"));
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    await setPermission("ask");
+    await send("Run the build again");
+    await answerCard("Allow once");
     await expect(page.getByText("ran it", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(page.locator("code", { hasText: "docs/new.md" })).toBeAttached();
     assert.equal((await seen()).response?.response.response.behavior, "allow");
 
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    await send("Read exactly the same project file twice [repeat-read]");
+    await expect.poll(async () => (await state()).taskApproval?.explanation).toContain("notes.txt");
+    await answerCard("Auto-allow this file for this run");
+    await expect.poll(async () => (await state()).taskApproval?.explanation).toContain("other.txt");
+    await answerCard("Skip action");
+    await expect(page.getByText("Read checks complete.", { exact: true })).toBeVisible({ timeout: 30_000 });
+    const reads = JSON.parse(await readFile(record, "utf8")).reads;
+    assert.deepEqual(reads, ["allow", "allow", "deny"]);
+
     // Claude Code, Read only: no tool but the three readers, and no approvals at all.
+    await newTask();
     await setPermission("read_only");
+    await chooseCodeModel(page, { model: "provider-cli:anthropic:local:claude-fable-5-2[1m]" });
+    await expect(codeModelControl(page)).toContainText("Fable 5.2");
     await rm(record, { force: true });
     await send("Read the project with Claude");
     await expect.poll(async () => { try { return (await seen()).prompt; } catch { return ""; } }, { timeout: 30_000 }).toBe("Read the project with Claude");
     const readOnly = await seen();
+    assert.equal(readOnly.args[readOnly.args.indexOf("--model") + 1], "claude-fable-5-2[1m]");
     assert.equal(readOnly.args[readOnly.args.indexOf("--tools") + 1], "Read,Glob");
     assert.equal(readOnly.args[readOnly.args.indexOf("--permission-prompts") + 1], "none");
     // The fake still asks; with no approver and no prompts allowed, the answer is a denial.
@@ -222,9 +575,15 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
 
     // Stop ends the CLI and its child.
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
-    await chooseCli("Codex");
+    await chooseCli("GPT 6.2 Astra");
+    await picker.click();
+    await page.getByTestId("permission-item-allow_all").click();
+    await page.getByTestId("permission-allow-all-accept").click();
+    await expect(picker).toHaveAttribute("data-mode", "allow_all");
     await send("Wait for a long time [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
+    await expect(page.locator(".task-status")).toContainText("Codex · GPT 6.2 Astra");
+    await expect(page.locator("summary", { hasText: /^Allow all runs in the project sandbox\./ })).toBeVisible();
     const pids = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
     assert.ok(alive(pids.parent) && alive(pids.child));
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
@@ -233,24 +592,219 @@ test("Code runs a task with the person's own CLI: mapped permissions, approvals,
     assert.ok(await dead(pids.child), "its child stopped");
     await rm(pidFile);
 
-    // Closing the app while a task runs ends the CLI tree too.
+    // Mistral Vibe (an ACP CLI): its own installed executable, trusted by the person, runs a task in the project. Ask puts the CLI's
+    // request on the same approval card, a denial reaches the CLI, and Read only denies without a card.
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.deepEqual(await page.evaluate((input) => window.desktop.trustCliPath(input), { provider: "mistral" as const, path: vibe }), { status: "userTrusted" });
+    await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic", "mistral"]);
+    await expect.poll(async () => (await state()).providerCliModels?.mistral?.map(({ id }) => id)).toContain("vibe/large");
+    await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+    await expect(codeModelControl(page)).toContainText("Vibe Large");
+    const outcomes = async () => (JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; outcomes: Array<{ outcome: { optionId?: string } }>;
+      initialize: { clientCapabilities: unknown }; configSets: Array<{ configId: string; value: string }> });
+    await setPermission("ask");
+    await rm(record, { force: true });
+    await send("Run the tool [simple]");
+    const vibeCard = await openCard();
+    await expect(vibeCard.getByText("echo hi", { exact: true })).toBeVisible();
+    assert.equal((await state()).taskApproval?.canRemember, false);
+    await answerCard("Skip action");
+    await expect(page.getByText("I will work. denied it", { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator("summary", { hasText: "under its own rules" })).toBeAttached();
+    const vibeRun = await outcomes();
+    assert.equal(vibeRun.outcomes[0]!.outcome.optionId, "reject");
+    assert.deepEqual(vibeRun.configSets, [{ configId: "model", value: "vibe/large" }]);
+    assert.deepEqual(vibeRun.args, []);
+    assert.ok(vibeRun.env.every((name) => !/^TOMVERSE_|^ELECTRON|TOKEN|KEY/i.test(name)), "no Tomverse or secret variable reaches the CLI");
+    assert.deepEqual(vibeRun.initialize.clientCapabilities, { fs: { readTextFile: false, writeTextFile: false }, terminal: false });
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    await send("Run the tool again [simple]");
+    await answerCard("Allow once");
+    await expect(page.getByText("I will work. ran it", { exact: true })).toBeVisible({ timeout: 30_000 });
+    assert.equal((await outcomes()).outcomes[0]!.outcome.optionId, "allow");
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    await setPermission("read_only");
+    await send("Run the tool in read only [simple]");
+    await expect.poll(async () => (await state()).task?.entries.filter(({ role }) => role === "user").length).toBe(3);
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    await expect(page.getByText("I will work. denied it", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+    assert.equal((await outcomes()).outcomes[0]!.outcome.optionId, "reject");
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+
+    // The one route was the legacy Smart Adaptive follow-up. Manual CLI turns never call it.
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 1);
+    assert.equal(gateway.completions.length, 0);
+    assert.deepEqual(gateway.requests.filter(({ url }) => !url.startsWith("/api/code/v1/models") && url !== "/api/code/v1/route").map(({ url }) => url), []);
+    await newTask();
+    await chooseCodeModel(page, { model: "smart-adaptive" });
+    await expect(codeModelControl(page)).toContainText("Smart Adaptive");
+    await send("Route to Vibe [simple]");
+    await expect.poll(async () => (await state()).task?.title, { timeout: 30_000 }).toBe("Route to Vibe [simple]");
+    await expect(page.getByText("I will work. denied it", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.deepEqual((await outcomes()).configSets, [{ configId: "model", value: "vibe/large" }]);
+    await expect(page.locator(".task-status")).toContainText("Mistral Vibe · Vibe Large");
+    await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
+    await codeModelControl(page).click();
+    await expect(codeModelPicker(page).getByRole("switch", { name: "Smart Adaptive", exact: true })).toBeChecked();
+    await codeModelPicker(page).getByTestId("model-picker-done").click();
+    assert.equal(gateway.completions.length, 0);
+    const routedTaskId = (await state()).task?.id;
+    await setPermission("allow_all");
+    await send("Run the regression [test-handoff]");
+    await expect.poll(async () => (await state()).task?.entries.filter(({ role }) => role === "user").length).toBe(2);
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.equal((await state()).task?.id, routedTaskId);
+    assert.equal(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").length, 3);
+    assert.equal((await seen()).args.includes("fixture-codex"), true);
+    await expect(page.locator(".answer-source").first()).toContainText("Mistral Vibe · Vibe Large");
+    await expect(page.locator(".answer-source").last()).toHaveText("Codex · Fixture Codex");
+    await newTask();
+    await page.evaluate((id) => window.desktop.openHistory(id!), routedTaskId);
+    await expect(page.locator(".answer-source").last()).toHaveText("Codex · Fixture Codex");
+    await setPermission("read_only");
+    await send("Route to a Claude catalogue alias");
+    await expect.poll(async () => (await state()).task?.entries.filter(({ role }) => role === "user").length).toBe(3);
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.equal((await state()).task?.id, routedTaskId);
+    assert.equal((await state()).history.filter(({ id }) => id === routedTaskId).length, 1);
+    assert.match((await seen()).prompt, /Run the regression/);
+    assert.match((await seen()).prompt, /src\/a\.ts/);
+    assert.match((await seen()).prompt, /"command":"npm test","state":"failed","exitCode":1/);
+    await expect(page.locator(".answer-source").last()).toHaveText("Claude Code · Fable 5.2");
+    await newTask();
+    await page.evaluate((id) => window.desktop.openHistory(id!), routedTaskId);
+    await expect(page.locator(".answer-source").first()).toContainText("Mistral Vibe · Vibe Large");
+    await expect(page.locator(".answer-source").last()).toHaveText("Claude Code · Fable 5.2");
+    await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
+    await newTask();
+    await send("Route to the API");
+    await expect(page.getByText("Executed through the API.", { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
+    const choices = gateway.requests.filter(({ url }) => url === "/api/code/v1/route");
+    assert.equal(choices.length, 5);
+    assert.deepEqual(choices[1]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
+      localClis: ["openai", "anthropic", "mistral"], nameableOnly: true });
+    await newTask();
+    await send("Route to a Claude catalogue alias");
+    await expect.poll(async () => (await state()).task?.title).toBe("Route to a Claude catalogue alias");
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.equal((await state()).task?.liveCli, true);
+    const aliasArgs = (await seen()).args;
+    assert.equal(aliasArgs[aliasArgs.indexOf("--model") + 1], "claude-fable-5-2");
+    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
+    await newTask();
+    await send("Route to a model missing from the CLI");
+    await expect.poll(async () => (await state()).task?.title).toBe("Route to a model missing from the CLI");
+    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder", absentModel.id]);
+
+    // Adding a project rule creates a protected .tomverse directory. Do this after checking the other CLI adapters.
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await setPermission("ask");
+    const denyPatch = { effect: "deny", tool: "apply_patch" } as const;
+    assert.deepEqual(await page.evaluate((rule) => window.desktop.permissions({ action: "add-rule", scope: "project", rule }), denyPatch), { ok: true });
+    await send("Change the project [write-approval]");
+    await expect(page.locator("summary", { hasText: "Project writes were not approved." })).toBeAttached();
+    await expect(writeCard).toHaveCount(0);
+    await assert.rejects(readFile(join(root, "write-approved.txt")), { code: "ENOENT" });
+
+    // A new task is independently routed while the earlier CLI is still running, even in the same project.
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "ignore", windowsHide: true });
+    git("init");
+    git("add", "--", "notes.txt");
+    git("-c", "user.name=Desktop fixture", "-c", "user.email=desktop@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Initial notes");
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
+    await setPermission("allow_all");
+    const first = "Keep Codex running [hang]";
+    const second = "Route to a Claude catalogue alias [hang]";
+    const readPids = async () => { try {
+      return JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
+    } catch { return null; } };
+    const sidebar = page.getByRole("complementary", { name: "History" });
+    const firstRow = sidebar.locator("button.code-history-title").filter({ hasText: first });
+    const secondRow = sidebar.locator("button.code-history-title").filter({ hasText: second });
+    const startNew = page.getByRole("button", { name: "New task", exact: true });
+    const stopCurrent = page.getByRole("button", { name: "Stop Code task", exact: true });
+    await send(first);
+    await expect.poll(async () => (await readPids())?.parent ?? 0).toBeGreaterThan(0);
+    const firstProcess = (await readPids())!;
+    assert.equal((await state()).task?.root, await realpath(root));
+    await expect(firstRow).toBeVisible();
+    await expect(startNew).toBeEnabled();
+    await startNew.click();
+    await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
+    await send(second);
+    try {
+      await expect(secondRow).toBeVisible();
+      await expect(secondRow).toBeDisabled();
+      await expect.poll(async () => (await state()).activeCodeRuns?.length).toBe(1);
+      assert.equal((await readPids())?.parent, firstProcess.parent);
+    } finally {
+      releaseParallelRoute();
+    }
+    await expect.poll(async () => (await readPids())?.parent ?? firstProcess.parent).not.toBe(firstProcess.parent);
+    const secondProcess = (await readPids())!;
+    await expect.poll(async () => (await state()).activeCodeRuns?.length).toBe(2);
+    const other = (await state()).task!;
+    assert.equal(other.liveCliModel, "Fable 5.2");
+    assert.ok(other.worktree && other.root === other.worktree.path && other.root !== await realpath(root));
+    assert.equal((await seen()).cwd, other.root);
+    assert.equal(await readFile(join(other.root, "notes.txt"), "utf8"), "Project notes\n");
+    assert.ok(alive(firstProcess.parent) && alive(secondProcess.parent), "both CLI processes are live");
+    assert.deepEqual(gateway.requests.filter(({ url }) => url === "/api/code/v1/route").at(-1)?.body.messages,
+      [{ role: "user", content: second }]);
+    await expect(secondRow).toHaveAttribute("aria-current", "page");
+    await firstRow.click();
+    await expect(firstRow).toHaveAttribute("aria-current", "page");
+    await stopCurrent.click();
+    await expect.poll(async () => (await state()).task?.status).toBe("stopped");
+    assert.ok(await dead(firstProcess.parent) && await dead(firstProcess.child), "stop only ends the selected task's process tree");
+    assert.ok(alive(secondProcess.parent) && alive(secondProcess.child), "the other task keeps running");
+    await secondRow.click();
+    await stopCurrent.click();
+    await expect.poll(async () => (await state()).task?.status).toBe("stopped");
+    assert.ok(await dead(secondProcess.parent) && await dead(secondProcess.child));
+    await expect.poll(async () => (await state()).history.find(({ id }) => id === other.id)?.status).toBe("stopped");
+    await newTask();
+    await secondRow.click();
+    await expect.poll(async () => (await state()).task?.id).toBe(other.id);
+    assert.equal((await state()).task?.worktree?.path, other.root);
+    await rm(pidFile);
+
+    // Closing the app while a task runs ends the CLI tree too.
+    await newTask();
+    await chooseCli("GPT 6.2 Astra");
     await send("Wait again [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
     const open = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
     assert.ok(alive(open.parent) && alive(open.child));
+    const activeId = (await state()).task?.id;
+    await page.getByTestId("create-project-sidebar").click();
+    await page.getByTestId("project-existing-folder").click();
+    await expect.poll(async () => (await state()).root).toBe(await realpath(otherProject));
+    await expect(page.getByRole("region", { name: "other-project", exact: true })).toBeVisible();
+    const running = page.getByRole("region", { name: "project", exact: true }).locator("button.code-history-title")
+      .filter({ hasText: "Wait again [hang]" });
+    await expect(running).toBeVisible();
+    assert.ok(alive(open.parent) && alive(open.child), "changing project does not stop the CLI or its child");
+    await running.click();
+    await expect.poll(async () => (await state()).task?.id).toBe(activeId);
+    await expect.poll(async () => (await state()).busy).toBe(true);
     await app.close().catch(() => undefined);
     closed = true;
     assert.ok(await dead(open.parent), "the CLI stopped with the app");
     assert.ok(await dead(open.child), "its child stopped with the app");
 
-    // The tripwire: nothing but the model catalogue reached the Tomverse coding API, and nothing was charged.
-    assert.equal(gateway.completions.length, 0);
-    assert.deepEqual(gateway.requests.filter(({ url }) => !url.startsWith("/api/code/v1/models")).map(({ url }) => url), []);
+    assert.equal(gateway.completions.length, 2, "Only the two API paths send completions");
   } finally {
+    releaseParallelRoute();
     if (!closed) await app?.close().catch(() => undefined);
     await gateway.stop().catch(() => undefined);
     await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }).catch(() => undefined);
   }
-});
+}
 

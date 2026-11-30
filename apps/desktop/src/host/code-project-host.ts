@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { same } from "../../../tomverse-cli/src/runtime.js";
 import {
-  codeProjectInput, parseWslList, sortCodeProjects,
-  type CodeProject, type CodeProjectFailure, type CodeProjectInput, type CodeProjectPermission, type CodeProjectReply, type CodeProjectResult,
+  codeProjectInput, parseWslList,
+  type CodeProjectFailure, type CodeProjectInput, type CodeProjectPermission, type CodeProjectReply, type CodeProjectResult,
   type CodeProjectsView, type CodeWslState,
 } from "../code-project-contract";
 import type { PermissionModeId } from "../permission-contract";
@@ -27,9 +27,13 @@ export type CodeProjectHostDeps = {
   /** The folder a dialog returned, or null when the person closed it. `parent` is where a new folder is made. */
   pickFolder(kind: "existing" | "parent" | "relocate"): Promise<string | null>;
   /** Makes the folder the open project (the same window path a folder dialog used before). */
-  open(folder: string): Promise<unknown>;
+  open(folder: string, restorePermission: () => void): Promise<unknown>;
   /** The open project's folder, when it is a folder of this computer. */
-  current(): string | null;
+  current(verifyIdentity?: boolean): string | null;
+  /** The verified filesystem identity of the open local project. */
+  currentIdentity(): string | null;
+  /** Reloads the currently open project's list without leaving its conversation. */
+  refreshHistory(): void;
   /** The permission mode now in force, and a way to change it (the same typed command the Settings screen sends). */
   permission(): PermissionModeId;
   setPermission(mode: PermissionModeId): void;
@@ -83,49 +87,84 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
   const view = (): CodeProjectsView => {
     migrate();
     const entry = load();
-    return entry ? { items: sortCodeProjects(entry.data.projects), selectedId: selectedOf(entry.data), platform: deps.platform }
-      : { items: [], selectedId: null, platform: deps.platform };
+    if (!entry) return { items: [], selectedId: null, platform: deps.platform };
+    const items = entry.data.projects.map(({ id, name, folder, favorite, createdAt, lastUsedAt, defaultLocation, permissionMode, worktree }) => ({
+      id, name, folder, favorite, createdAt, lastUsedAt, defaultLocation, permissionMode, worktree,
+    }));
+    return { items, selectedId: selectedOf(entry.data), platform: deps.platform };
   };
 
   const done = (result: CodeProjectResult, extra: Partial<CodeProjectReply> = {}): CodeProjectReply => { deps.changed(); return { result, ...extra }; };
   const fail = (failure: CodeProjectFailure) => done({ ok: false, failure });
 
-  /** The mode a conversation in this project starts with: the project's own, else the current one (Allow all never follows to another project). */
-  const startMode = (project: CodeProject, switching: boolean): PermissionModeId => {
+  /** A saved Allow all confirmation applies to the same folder and filesystem identity. */
+  const startMode = (project: CodeProjectFile["projects"][number], folder: string): PermissionModeId => {
+    if (project.permissionMode === "allow_all") {
+      return project.allowAllIdentity && same(project.folder, folder) && project.allowAllIdentity === deps.currentIdentity() ? "allow_all" : "ask";
+    }
     const now = deps.permission();
-    return project.permissionMode ?? (switching && now === "allow_all" ? "ask" : now);
+    return project.permissionMode ?? (now === "allow_all" ? "ask" : now);
   };
 
-  async function openProject(entry: { file: string; data: CodeProjectFile }, project: CodeProject): Promise<CodeProjectReply> {
+  async function openProject(entry: { file: string; data: CodeProjectFile }, project: CodeProjectFile["projects"][number], remember = true): Promise<CodeProjectReply> {
     if (!deps.canChange()) return fail("busy");
     const bound = canonicalProjectFolder(project.folder);
     if (!bound.ok) return fail(bound.failure);
-    const switching = !deps.current() || !same(deps.current()!, bound.folder);
+    const previous = deps.current(true);
+    const switching = !previous || !same(previous, bound.folder) ||
+      (project.permissionMode === "allow_all" && !deps.currentIdentity());
     // The project that is open already is not opened again: that would drop the conversation on screen.
-    if (switching) await deps.open(bound.folder);
-    if (!deps.current() || !same(deps.current()!, bound.folder)) return fail("failed");
-    updateProject(entry.data, project.id, { folder: bound.folder, lastUsedAt: deps.now() });
-    // The conversation that stays open keeps the mode it has; only a project that is newly open brings its own.
-    if (switching) {
-      const mode = startMode(project, true);
+    const restorePermission = () => {
+      const current = deps.current();
+      if (deps.file() !== entry.file || !current || !same(current, bound.folder)) return;
+      const mode = startMode(project, bound.folder);
       if (mode !== deps.permission()) deps.setPermission(mode);
+    };
+    if (switching) await deps.open(bound.folder, restorePermission);
+    else deps.refreshHistory();
+    const current = deps.current();
+    if (deps.file() !== entry.file || !current || !same(current, bound.folder)) return fail("failed");
+    if (switching && project.permissionMode === "allow_all" && deps.permission() !== "allow_all" && remember) {
+      project.permissionMode = "ask";
+      delete project.allowAllIdentity;
     }
-    save(entry);
+    if (remember) {
+      updateProject(entry.data, project.id, { folder: bound.folder, lastUsedAt: deps.now() });
+      save(entry);
+    }
     return done({ ok: true, id: project.id, changed: switching });
   }
 
   return {
     view,
     migrate,
-    /** The person changed the permission mode: the open project remembers it (Allow all is remembered as Ask). */
+    async restoreLastProject() {
+      if (working || deps.current() || !deps.canChange()) return;
+      const entry = load();
+      if (!entry) return;
+      const latest = [...entry.data.projects].sort((a, b) => (b.lastUsedAt ?? -1) - (a.lastUsedAt ?? -1))[0];
+      if (!latest || latest.lastUsedAt === null) return;
+      working = true;
+      try {
+        await openProject(entry, latest, false);
+      } catch {
+        // The project may no longer be accessible. The picker still lets the person relocate it.
+      } finally {
+        working = false;
+      }
+    },
+    /** The person changed the permission mode. Remember any Allow all confirmation for this folder only. */
     rememberPermission(mode: PermissionModeId) {
       const entry = load();
       const folder = deps.current();
       const project = entry && folder ? entry.data.projects.find((item) => same(item.folder, folder)) : undefined;
       if (!entry || !project) return;
-      const stored: CodeProjectPermission = mode === "allow_all" ? "ask" : mode;
-      if (project.permissionMode === stored) return;
+      const identity = mode === "allow_all" ? deps.currentIdentity() : null;
+      const stored: CodeProjectPermission = mode === "allow_all" && !identity ? "ask" : mode;
+      if (project.permissionMode === stored && project.allowAllIdentity === (identity ?? undefined)) return;
       project.permissionMode = stored;
+      if (identity) project.allowAllIdentity = identity;
+      else delete project.allowAllIdentity;
       save(entry);
     },
     async run(value: unknown): Promise<CodeProjectReply> {
@@ -151,7 +190,7 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
           const added = addProject(entry.data, { folder: bound.folder }, deps.now(), deps.newId());
           if (!added.ok) return fail(added.failure);
           if (added.created) save(entry);
-          return openProject(entry, added.project);
+          return await openProject(entry, added.project);
         }
         if (input.action === "create-new") {
           if (!validFolderName(input.name)) return fail("invalid-name");
@@ -169,7 +208,7 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
         const project = entry.data.projects.find((item) => item.id === input.id);
         if (!project) return fail("not-found");
         switch (input.action) {
-          case "select": return openProject(entry, project);
+          case "select": return await openProject(entry, project);
           case "rename": updateProject(entry.data, project.id, { name: input.name }); break;
           case "favorite": updateProject(entry.data, project.id, { favorite: input.favorite }); break;
           case "set-location":
@@ -186,6 +225,10 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
             const bound = canonicalProjectFolder(picked);
             if (!bound.ok) return fail(bound.failure);
             if (entry.data.projects.some((item) => item.id !== project.id && same(item.folder, bound.folder))) return fail("exists");
+            if (project.permissionMode === "allow_all" && !same(project.folder, bound.folder)) {
+              project.permissionMode = "ask";
+              delete project.allowAllIdentity;
+            }
             updateProject(entry.data, project.id, { folder: bound.folder });
             break;
           }

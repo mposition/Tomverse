@@ -46,7 +46,7 @@ export function parseCanonicalWorkbookSpec(value: unknown): CanonicalWorkbookSpe
       if (!jsonText(column.header) || !jsonText(column.key ?? "")) return null;
       characters += column.header.length + (column.key?.length ?? 0);
     }
-    for (const row of sheet.rows) for (const cell of row) {
+    for (const row of sheet.totalRow ? [...sheet.rows, sheet.totalRow] : sheet.rows) for (const cell of row) {
       if (typeof cell === "string" && !jsonText(cell)) return null;
       characters += typeof cell === "string" ? cell.length : 8;
     }
@@ -61,13 +61,14 @@ export function parseCanonicalWorkbookSpec(value: unknown): CanonicalWorkbookSpe
 
 /** The stored source reflects the trusted XML writer's character normalisation. */
 export function canonicalWorkbookSpecFor(spec: WorkbookSpec, fidelity?: "values"): CanonicalWorkbookSpec | null {
-  if (spec.worksheets.some(sheet => sheet.rows.some(row => row.some((cell, index) =>
+  if (spec.worksheets.some(sheet => [...sheet.rows, ...(sheet.totalRow ? [sheet.totalRow] : [])].some(row => row.some((cell, index) =>
     typeof cell === "string" && sheet.columns[index]?.type === "date" && xmlText(cell) !== cell)))) return null;
   const normalized: WorkbookSpec = { ...spec, filename: xmlText(spec.filename), worksheets: spec.worksheets.map(sheet => ({
     ...sheet, name: xmlText(sheet.name), ...(sheet.title === undefined ? {} : { title: xmlText(sheet.title) }),
     columns: sheet.columns.map(column => ({ ...column, header: xmlText(column.header),
       ...(column.key === undefined ? {} : { key: xmlText(column.key) }) })),
     rows: sheet.rows.map(row => row.map(cell => typeof cell === "string" ? xmlText(cell) : cell)),
+    ...(sheet.totalRow ? { totalRow: sheet.totalRow.map(cell => typeof cell === "string" ? xmlText(cell) : cell) } : {}),
   })) };
   return parseCanonicalWorkbookSpec({ version: 1, kind: "spreadsheet", spec: normalized,
     ...(fidelity ? { fidelity } : {}) });
@@ -107,7 +108,7 @@ type LegacyCell = { type: string; text: string; formula?: boolean; bold?: boolea
 type LegacySheet = { type: string; metadata?: { sheetName?: string; hidden?: boolean };
   rows?: Array<{ type: string; metadata?: { hidden?: boolean }; cells?: LegacyCell[] }> };
 
-/** Existing parser AST -> the existing values-only writer. No XML parser or formula evaluator. */
+/** Existing parser AST -> a value grid. No XML parser or formula evaluator. */
 export function workbookFromOfficeAst(raw: unknown[], filename: string,
   physicalSheets: ReadonlyMap<string, ReturnType<typeof readSpreadsheetGrid>>): CanonicalWorkbookSpec {
   const unsupported = () => new WorkbookRevisionError("UNSUPPORTED_ATTACHMENT_TYPE");

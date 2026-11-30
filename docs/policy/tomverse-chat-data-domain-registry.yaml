@@ -571,6 +571,19 @@ domains:
       the account, the conversation, the answer or the generated file it came
       from (every relation cascades). An expired row is never served.
 
+  - domain: codeTaskShare
+    prismaModel: CodeTaskShare
+    userLinkageRole: subject
+    owner: security-privacy
+    deletionAction: delete
+    deletionMechanism: cascade_from_user
+    retentionPolicy: immediate
+    implementationStatus: implemented
+    inUnifiedExport: included_filtered
+    note: >-
+      An explicitly published Code history snapshot. Deleted on share revocation
+      or account deletion, unavailable after 30 days and purged by maintenance.
+
   # The files a person attached to their own messages
   # (docs/policy/user-attachment-persistence.md). The row cascades from the
   # account; the object it names is enqueued on MessageAttachmentCleanup in the

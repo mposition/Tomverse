@@ -47,13 +47,17 @@ test("the inventory parser accepts the web response and drops what Desktop does 
   const parsed = connectorInventory.parse({
     enabled: true, customEnabled: true,
     servers: [{ id: "github", name: "GitHub", auth: "oauth", origin: "https://api.githubcopilot.com", scopes: ["repo"], defaultScopes: ["repo"] },
-      { id: "custom-ab12", name: "Team", auth: "bearer", origin: "https://mcp.example.com", custom: true }],
+      { id: "custom-ab12", name: "Team", auth: "bearer", origin: "https://mcp.example.com", custom: true },
+      { id: "atlassian", name: "Atlassian", auth: "oauth", origin: "https://mcp.atlassian.com", atlassianVersion: "v1" },
+      { id: "atlassian-2", name: "Atlassian", auth: "oauth", origin: "https://mcp.atlassian.com", atlassianVersion: "v2" },
+      { id: "future", name: "Future", auth: "oauth", origin: "https://mcp.example.com", atlassianVersion: "v3" }],
     connections: [{ id: "conn_1", serverId: "github", name: "GitHub", status: "connected", version: 2, createdAt: "2026-11-25T00:00:00.000Z",
       catalog: [{ name: "search_issues", mode: "read", inputSchema: { type: "object" } }], grants: [{ name: "search_issues", mode: "read", inputSchema: {} }] }],
     invocations: [{ id: "inv_1", connectionId: "conn_1", toolName: "create_issue", state: "pending", arguments: { title: "x" }, expiresAt: "2026-11-25T00:10:00.000Z" }],
   });
   assert.equal("inputSchema" in parsed.connections[0].catalog[0], false);
   assert.equal("createdAt" in parsed.connections[0], false);
+  assert.deepEqual(parsed.servers.map(server => server.atlassianVersion), [undefined, undefined, "v1", "v2", undefined]);
   assert.equal(connectorInventory.safeParse({ enabled: false, customEnabled: false, servers: [], connections: [], invocations: [] }).success, true);
   assert.equal(connectorInventory.safeParse({ enabled: true, servers: [{ id: "BAD ID", name: "x", auth: "oauth", origin: "" }], connections: [], invocations: [] }).success, false);
 });

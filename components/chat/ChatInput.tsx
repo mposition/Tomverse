@@ -256,6 +256,7 @@ type ChatInputWebSearchChipViewProps = {
 export type ComposerImageMode = {
   modelIds: readonly string[];
   labels: readonly string[];
+  auto?: boolean;
   /** Back to the conversation model(s); the typed draft stays. */
   onExit: () => void;
 };
@@ -876,6 +877,7 @@ type ChatInputProps = {
    * there is no separate image mode. Absent when the image feature is off.
    */
   onSelectImageModel?: (modelId: string) => void;
+  onImageAutoChange?: (enabled: boolean) => void;
   /** The image models answering the next send, with the way back to chat models. */
   composerImageMode?: ComposerImageMode | null;
   /**
@@ -1007,6 +1009,7 @@ export function ChatInput({
   studyMode = false,
   onStudyModeChange,
   onSelectImageModel,
+  onImageAutoChange,
   composerImageMode = null,
   voiceInputEnabled = false,
   voiceConversationControl,
@@ -4909,6 +4912,8 @@ export function ChatInput({
                             : undefined
                         }
                         selectedImageModelIds={composerImageMode?.modelIds}
+                        imageAutoEnabled={composerImageMode?.auto}
+                        onImageAutoChange={onImageAutoChange}
                         autoSelectionOffered={
                           // Both halves, because either alone would be a
                           // control that cannot act: no handler means nothing

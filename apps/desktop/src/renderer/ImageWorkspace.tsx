@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Download, Plus } from "lucide-react";
 import type { Language } from "../../../../lib/language";
+import { autoRoutingCopy } from "@/lib/autoRoutingCopy";
+import { translate } from "@/components/LanguageProvider";
 import { desktopImagesCopy } from "../../../../locales/desktopImages";
 import type { ChatConversation, ChatHistoryRow, ReviewImageOffer } from "../chat-contract";
 import type { ImageCapability, ImageGeneration, ImageGroup, ImageRequest } from "../images-contract";
@@ -11,6 +13,7 @@ const activeImage = (image: ImageGeneration) => ["pending", "processing", "settl
 const sizeLabels = { "1024x1024": "square", "1536x1024": "landscape", "1024x1536": "portrait" } as const;
 const qualityLabels = { low: "draft", medium: "standard", high: "final" } as const;
 type ImageNotice = "historyFailed" | "loadFailed" | "unconfirmed" | "priceChanged";
+type ImageDraftSeed = ReviewImageOffer & { auto?: boolean };
 type ResultNotice = "previewFailed" | "saved" | "saveFailed";
 
 export function useImageWorkspace(active: boolean, language: Language) {
@@ -21,8 +24,8 @@ export function useImageWorkspace(active: boolean, language: Language) {
   const [notice, setNotice] = useState<ImageNotice | null>(null);
   const [sending, setSending] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [offer, setOffer] = useState<ReviewImageOffer>();
-  const [seed, setSeed] = useState<ReviewImageOffer>();
+  const [offer, setOffer] = useState<ImageDraftSeed>();
+  const [seed, setSeed] = useState<ImageDraftSeed>();
   const [seedVersion, setSeedVersion] = useState(0);
   const operation = useRef(0);
   const lastRequest = useRef<{ signature: string; id: string } | null>(null);
@@ -122,7 +125,7 @@ export function useImageWorkspace(active: boolean, language: Language) {
     }
   }
 
-  function applyImageOffer(reference: ReviewImageOffer) {
+  function applyImageOffer(reference: ImageDraftSeed) {
     if (sending) return;
     operation.current++;
     lastRequest.current = null;
@@ -137,7 +140,7 @@ export function useImageWorkspace(active: boolean, language: Language) {
 
   return { rows, selected, images, prompt, setPrompt, language, notice: notice ? desktopImagesCopy[language][notice] : "", sending,
     open, generate, offer, seed, seedVersion,
-    offerImages: (reference: ReviewImageOffer) => prompt.trim() ? setOffer(reference) : applyImageOffer(reference),
+    offerImages: (reference: ImageDraftSeed) => prompt.trim() ? setOffer(reference) : applyImageOffer(reference),
     applyImageOffer, dismissOffer: () => setOffer(undefined) };
 }
 
@@ -250,6 +253,14 @@ export function ImageWorkspace({ workspace, capability }: { workspace: Workspace
   const initialQuality = workspace.seed?.quality ?? "medium";
   const initialPrice = initialModel?.prices.find(({ size, quality }) => size === "1024x1024" && quality === initialQuality)
     ?? initialModel?.prices.find(({ quality }) => quality === initialQuality) ?? initialModel?.prices[0];
+  const [smart, setSmart] = useState(() => workspace.seed?.auto === true);
+  const [routedPrompt, setRoutedPrompt] = useState<string>();
+  const [routing, setRouting] = useState(false);
+  const [routingFailed, setRoutingFailed] = useState(false);
+  const routingRequest = useRef<symbol | null>(null);
+  useEffect(() => () => { routingRequest.current = null; }, []);
+  const autoSelected = smart && capability?.autoSelection === true;
+  const needsRoute = autoSelected && routedPrompt !== workspace.prompt;
   const [size, setSize] = useState<ImageRequest["size"]>(initialPrice?.size ?? "1024x1024");
   const [quality, setQuality] = useState<ImageRequest["quality"]>(initialPrice?.quality ?? initialQuality);
   const [selected, setSelected] = useState<string[]>(() => {
@@ -264,6 +275,33 @@ export function ImageWorkspace({ workspace, capability }: { workspace: Workspace
   const quoted = !!picked.length && picked.length <= (capability?.maxModels ?? 0) &&
     picked.every((model) => model.price !== undefined);
   const credits = picked.reduce((sum, model) => sum + (model.price ?? 0), 0);
+  async function chooseImageModel() {
+    const ticket = Symbol();
+    if (routingRequest.current) return;
+    routingRequest.current = ticket;
+    const prompt = workspace.prompt;
+    setRouting(true);
+    setRoutingFailed(false);
+    try {
+      const choice = await window.desktop.suggestImageModel(prompt);
+      if (routingRequest.current !== ticket) return;
+      const model = capability?.models.find(({ id }) => id === choice?.modelId);
+      const price = model?.prices.find((price) => price.size === size && price.quality === quality)
+        ?? model?.prices.find((price) => price.size === size && price.quality === choice?.quality);
+      if (!model || !price) { setRoutingFailed(true); return; }
+      setQuality(price.quality);
+      setSelected([model.id]);
+      setRoutedPrompt(prompt);
+    } catch {
+      if (routingRequest.current === ticket) setRoutingFailed(true);
+    } finally {
+      if (routingRequest.current === ticket) {
+        routingRequest.current = null;
+        setRouting(false);
+      }
+    }
+  }
+
   const groups = new Map<string, Map<string, ImageGeneration>>();
   for (const image of workspace.images) {
     const group = groups.get(image.groupId) ?? new Map();
@@ -280,6 +318,7 @@ export function ImageWorkspace({ workspace, capability }: { workspace: Workspace
           <button type="button" className="soft" onClick={workspace.dismissOffer}>{copy.keep}</button>
         </section>}
         {workspace.notice && <p className="notice" role="status">{workspace.notice}</p>}
+        {routingFailed && <p className="notice" role="status">{translate(language, "chat.imagePickerAutoUnavailable")}</p>}
         {!workspace.images.length && <section className="welcome chat-welcome">
           <h2>{copy.welcome}</h2>
           <p>{copy.describe}</p>
@@ -296,40 +335,49 @@ export function ImageWorkspace({ workspace, capability }: { workspace: Workspace
     {capability && <div className="composer-slot chat-composer-slot">
       <form className="composer chat-composer" aria-label={copy.composer} onSubmit={(event) => {
         event.preventDefault();
+        if (needsRoute) { void chooseImageModel(); return; }
         if (!quoted) return;
         void workspace.generate({ size, quality, models: picked.map(({ id }) => id),
           pricing: Object.fromEntries(picked.map(({ id, pricingVersion }) => [id, pricingVersion])) });
       }}>
         <textarea aria-label={copy.description} placeholder={copy.placeholder} value={workspace.prompt}
-          disabled={workspace.sending} maxLength={8000} onChange={(event) => workspace.setPrompt(event.currentTarget.value)} />
+          disabled={workspace.sending || routing} maxLength={8000} onChange={(event) => workspace.setPrompt(event.currentTarget.value)} />
         <div className="composer-actions">
-          <label>{copy.ratio} <select aria-label={copy.ratio} value={size} disabled={workspace.sending}
-            onChange={(event) => setSize(event.currentTarget.value as ImageRequest["size"])}>
+          <label>{copy.ratio} <select aria-label={copy.ratio} value={size} disabled={workspace.sending || routing}
+            onChange={(event) => { setRoutedPrompt(undefined); setSize(event.currentTarget.value as ImageRequest["size"]); }}>
             {Object.entries(sizeLabels).map(([value, label]) => <option key={value} value={value}>{copy[label]}</option>)}
             {capability?.models.some(({ prices }) => prices.some(({ size }) => size === RECRAFT_SIZE)) &&
               <option value={RECRAFT_SIZE}>{copy.square} · 2048×2048</option>}
           </select></label>
-          <label>{copy.quality} <select aria-label={copy.quality} value={quality} disabled={workspace.sending}
-            onChange={(event) => setQuality(event.currentTarget.value as ImageRequest["quality"])}>
+          <label>{copy.quality} <select aria-label={copy.quality} value={quality} disabled={workspace.sending || routing}
+            onChange={(event) => { setRoutedPrompt(undefined); setQuality(event.currentTarget.value as ImageRequest["quality"]); }}>
             {Object.entries(qualityLabels).map(([value, label]) => <option key={value} value={value}>{copy[label]}</option>)}
           </select></label>
           <details className="model-menu">
-            <summary aria-label={copy.picker}>{copy.models}{picked.length ? ` · ${copy.selected.replace("{count}", picked.length.toLocaleString(language))}` : ""}</summary>
+            <summary aria-label={copy.picker}>{autoSelected ? autoRoutingCopy[language].label : copy.models}{picked.length ? ` · ${copy.selected.replace("{count}", picked.length.toLocaleString(language))}` : ""}</summary>
             <div className="model-popover review-picker">
-              <fieldset disabled={workspace.sending}><legend>{copy.models}</legend>
+              <fieldset disabled={workspace.sending || routing}><legend>{copy.models}</legend>
+                {capability.autoSelection && <label>
+                  <input type="checkbox" role="switch" checked={autoSelected} onChange={(event) => {
+                    setSmart(event.currentTarget.checked); setRoutedPrompt(undefined); setSelected([]); setRoutingFailed(false);
+                  }} />
+                  {autoRoutingCopy[language].label}
+                </label>}
                 {available.map((model) => <label key={model.id}>
                   <input type="checkbox" checked={selected.includes(model.id)} disabled={!selected.includes(model.id) &&
                     (model.price === undefined || picked.length >= capability.maxModels)}
-                    onChange={(event) => setSelected(event.currentTarget.checked
-                      ? [...selected, model.id] : selected.filter((id) => id !== model.id))} />
+                    onChange={(event) => {
+                      setSmart(false); setRoutingFailed(false);
+                      setSelected(event.currentTarget.checked ? [...selected, model.id] : selected.filter((id) => id !== model.id));
+                    }} />
                   {model.name}{model.price !== undefined && ` · ${copy.credits.replace("{credits}", model.price.toLocaleString(language))}`}
                 </label>)}
               </fieldset>
             </div>
           </details>
           <span className="spacer" />
-          <button className="primary" type="submit" disabled={!workspace.prompt.trim() || !quoted || workspace.sending}>
-            <ArrowUp size={16}/> {quoted ? copy.quotedGenerate.replace("{credits}", credits.toLocaleString(language)) : copy.generate}
+          <button className="primary" type="submit" disabled={!workspace.prompt.trim() || (!quoted && !needsRoute) || workspace.sending || routing}>
+            <ArrowUp size={16}/> {needsRoute ? copy.picker : quoted ? copy.quotedGenerate.replace("{credits}", credits.toLocaleString(language)) : copy.generate}
           </button>
         </div>
       </form>

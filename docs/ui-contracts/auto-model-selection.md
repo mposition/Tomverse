@@ -246,6 +246,13 @@ A refused, failed or identity-stale write leaves the confirmed Auto UI intact.
   readiness gate.
 - A change that violates this contract is a release blocker.
 
+### Picker presentation
+
+The selector shows the automated mode description while Smart Adaptive is
+on and the selected model in manual mode. The stored manual choice stays
+available to restore on switch-off. The effort control opens from the same
+settings row, and the model list uses the remaining height.
+
 ## 8. Code in the desktop app uses the same picker
 
 The Code composer's model control is the Chat picker, not a second design
@@ -255,10 +262,19 @@ The Code composer's model control is the Chat picker, not a second design
 - It lists the **coding catalogue** the Code connection returns, never the Chat
   catalogue. A row's name, provider, credits and capabilities are the
   catalogue's own (`apps/desktop/src/code-model-catalog.ts`).
+- In provider CLI mode, adding a trusted CLI refreshes the list immediately.
+  Codex and Claude Code combine their CLI model lists with the coding
+  catalogue, using the provider model ID to deduplicate. ACP CLIs list the
+  models they actually advertise for selection. A CLI without model entries
+  offers its default.
 - Smart Adaptive is the switch above the list, as in Chat. It selects the
   catalogue's `smart-adaptive` entry, so it is offered exactly when the
   catalogue lists that entry beside at least one model, and the §7 rule holds:
   it is never a row.
+- Provider CLI mode offers the switch when the Code connection also advertises
+  route-only support. Turning it on sends the task text to Tomverse for a model
+  choice. The chosen model uses a connected CLI when it is supported there,
+  or the Tomverse API with its usual credits. The choice is made once per task.
 - The task reasoning effort sits in the picker's effort slot, where Chat's does.
 - The coding catalogue has no Chat use cases, so the picker opens on the full
   list, without the recommended screen, the use-case filter or the "Chat uses

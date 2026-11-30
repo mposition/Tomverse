@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
-import { FakeGateway, fixtureInitialWorkPlan, fixtureNeedsWorkPlan, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway";
+import { DEFAULT_MODELS, FakeGateway, fixtureInitialWorkPlan, fixtureNeedsWorkPlan, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway";
 import { Journal } from "../../tomverse-cli/src/session.js";
 import { codeHistoryScope } from "../src/host/history-scope";
 import { bindProjectRoot } from "../src/host/project-root";
@@ -36,6 +36,7 @@ async function workspace(prefix: string) {
 
 const state = (page: Page) => page.evaluate(() => window.desktop.state());
 const picker = (page: Page) => page.getByTestId("code-project-picker");
+const sidebarProjectNames = (page: Page) => page.locator(".code-sidebar-project-title");
 const rows = (page: Page) => page.locator('[data-testid^="environment-project-"]');
 
 async function openPicker(page: Page) {
@@ -66,6 +67,8 @@ test("Create project registers folders, the picker lists, searches and favourite
     await page.getByTestId("project-existing-folder").click();
     await expect(picker(page)).toContainText("alpha");
     assert.equal((await state(page)).root, w.alpha);
+    const project = (name: string) => page.getByRole("region", { name, exact: true });
+    await expect(project("alpha")).toBeVisible();
 
     // The history column's button makes the next one; a folder that is already a project is only opened again.
     await page.locator(".open-folder").click();
@@ -75,6 +78,9 @@ test("Create project registers folders, the picker lists, searches and favourite
     await page.locator(".open-folder").click();
     await page.getByTestId("project-existing-folder").click();
     await expect(picker(page)).toContainText("repo");
+    await expect(project("alpha")).toBeVisible();
+    await expect(project("beta")).toBeVisible();
+    await expect(project("repo").getByRole("button", { name: "repo", exact: true })).toHaveAttribute("aria-current", "true");
 
     await openPicker(page);
     await expect(rows(page)).toHaveCount(3);
@@ -96,11 +102,12 @@ test("Create project registers folders, the picker lists, searches and favourite
       await expect(page.getByTestId("environment-wsl-Debian")).toBeVisible();
     } else await expect(page.getByRole("heading", { name: "WSL" })).toHaveCount(0);
 
-    // A favourite goes to the top; the order survives a restart (below).
+    // Marking a favourite keeps its place in the picker and sidebar.
     const star = (name: string) => page.getByRole("button", { name: `Add ${name} to favorites` });
     await star("beta").click();
     await expect(page.getByRole("button", { name: "Remove beta from favorites" })).toHaveAttribute("aria-pressed", "true");
-    await expect(rows(page).first()).toContainText("beta");
+    await expect(rows(page)).toContainText(["alpha", "beta", "repo"]);
+    await expect(sidebarProjectNames(page)).toHaveText(["alpha", "beta", "repo"]);
 
     // Search filters by name, and typing from a row goes to the search box.
     const search = page.getByTestId("project-search");
@@ -122,10 +129,9 @@ test("Create project registers folders, the picker lists, searches and favourite
     await expect(page.getByTestId("code-project-popover")).toHaveCount(0);
     await expect(picker(page)).toBeFocused();
 
-    // Settings rename the project; the folder keeps its name.
-    await openPicker(page);
-    const alphaId = (await state(page)).codeProjects!.selectedId!;
-    await page.getByTestId(`project-settings-${alphaId}`).click();
+    // Sidebar settings rename the project; the folder keeps its name.
+    await project("alpha").getByRole("button", { name: "Settings for alpha", exact: true }).click();
+    await project("alpha").getByRole("button", { name: "Project settings", exact: true }).click();
     await page.getByTestId("project-settings-name").fill("Alpha app");
     await page.getByTestId("project-settings-done").click();
     await expect(picker(page)).toContainText("Alpha app");
@@ -139,12 +145,17 @@ test("Create project registers folders, the picker lists, searches and favourite
       await expect(page.getByText("Done in the chosen folder.", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
     };
     await send("Run in alpha");
+    await expect(page.locator(".task-status")).toContainText("OpenAI · Fake Coder · Tomverse API");
     assert.equal((await state(page)).task?.root, w.alpha);
+    const alphaTask = (await state(page)).task?.id;
     // The open conversation says which project it belongs to; choosing another starts a new one.
     await openPicker(page);
     await expect(page.getByText("Choosing another project starts a new conversation.")).toBeVisible();
     // Choosing the project that is open already leaves its conversation alone.
     const open = (await state(page)).task?.id;
+    const editor = page.getByRole("textbox", { name: "Code request", exact: true });
+    const betaPrompt = "Run in beta\nKeep the second line.";
+    await editor.fill(betaPrompt);
     await page.getByTestId(/^environment-project-/).filter({ hasText: "Alpha app" }).click();
     await expect(page.getByTestId("code-project-popover")).toHaveCount(0);
     assert.equal((await state(page)).task?.id, open);
@@ -152,10 +163,56 @@ test("Create project registers folders, the picker lists, searches and favourite
     await page.getByTestId(/^environment-project-/).filter({ hasText: "beta" }).click();
     await expect(picker(page)).toContainText("beta");
     assert.equal((await state(page)).task, null);
-    await send("Run in beta");
+    for (const name of ["Alpha app", "beta"]) {
+      await expect(editor).toHaveValue(betaPrompt);
+      await openPicker(page);
+      await page.getByTestId(/^environment-project-/).filter({ hasText: name }).click();
+      await expect(picker(page)).toContainText(name);
+    }
+    await expect(editor).toHaveValue(betaPrompt);
+    await page.getByRole("button", { name: "Send Code request", exact: true }).click();
+    await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
+    await expect(editor).toHaveValue("");
+    const betaTask = (await state(page)).task!.id;
+    const notes = join(w.beta, "notes.txt");
+    await writeFile(notes, "Beta project notes");
+    await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, notes);
+    await page.getByLabel("Attach project files or folders").click();
+    await page.getByRole("button", { name: "Attach files", exact: true }).click();
+    await expect(page.getByRole("list", { name: "Project references", exact: true })).toContainText("notes.txt");
+    await editor.fill("Continue in beta");
+    await page.getByRole("button", { name: "Send follow-up instruction" }).click();
+    await expect.poll(async () => (await state(page)).task?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : [])).toEqual([betaPrompt, "Continue in beta"]);
+    await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
+    assert.equal((await state(page)).task?.id, betaTask);
+    assert.equal((await state(page)).history.length, 1);
     assert.equal((await state(page)).task?.root, w.beta);
+    await expect(page.locator(".entry--user").last()).toContainText("notes.txt");
+    assert.match(JSON.stringify(gateway.completions.at(-1)!.body.messages), /notes\.txt/);
+    const alpha = project("Alpha app");
+    const beta = project("beta");
+    const alphaDisclosure = alpha.getByRole("button", { name: "Tasks for Alpha app", exact: true });
+    if (await alphaDisclosure.getAttribute("aria-expanded") !== "true") await alphaDisclosure.click();
+    await expect(alpha.getByRole("button", { name: "Run in alpha", exact: true })).toBeVisible();
+    const inactiveBetaTask = beta.getByRole("button", { name: /^Run in beta/ });
+    await expect(inactiveBetaTask).toBeVisible();
+    const beforePreview = await state(page);
+    assert.equal(beforePreview.root, w.beta, "expanding a project only reads the preview");
+    assert.equal(beforePreview.task?.root, w.beta);
+    await alpha.getByRole("button", { name: "Run in alpha", exact: true }).click();
+    await expect.poll(async () => (await state(page)).task?.id).toBe(alphaTask);
+    await expect(picker(page)).toContainText("Alpha app");
+    await expect(sidebarProjectNames(page)).toHaveText(["Alpha app", "beta", "repo"]);
+    await expect(inactiveBetaTask).toBeVisible();
+    await expect(alpha.getByRole("button", { name: "Run in beta", exact: true })).toHaveCount(0);
     const calls = gateway.completions.map((completion) => JSON.stringify(completion.body.messages));
     assert.ok(calls.some((call) => call.includes("Run in alpha")) && calls.some((call) => call.includes("Run in beta")));
+
+    await inactiveBetaTask.click();
+    await expect.poll(async () => (await state(page)).task?.id).toBe(betaTask);
+    await expect(sidebarProjectNames(page)).toHaveText(["Alpha app", "beta", "repo"]);
+    await expect(page.locator(".entry--user").last()).toContainText("notes.txt");
+    await expect(page.locator(".entry--user").last()).not.toContainText("workspace-relative path identifiers");
 
     // Worktree: on for a Git project (the first time), off and explained for a folder that is not one.
     await openPicker(page);
@@ -201,9 +258,177 @@ test("Create project registers folders, the picker lists, searches and favourite
     const again = await app.firstWindow();
     await again.getByRole("button", { name: "Code", exact: true }).click();
     await openPicker(again);
-    assert.deepEqual((await state(again)).codeProjects!.items.map((item) => item.name), ["repo", "Alpha app"]);
+    await expect(sidebarProjectNames(again)).toHaveText(["Alpha app", "repo"]);
+    await expect(rows(again)).toContainText(["Alpha app", "repo"]);
+    await expect(again.getByRole("region", { name: "Alpha app", exact: true })).toBeVisible();
+    await expect(again.getByRole("region", { name: "repo", exact: true })).toBeVisible();
+    await expect(again.getByRole("region", { name: "beta", exact: true })).toHaveCount(0);
     await expect(rows(again)).toHaveCount(2);
     await expect(again.getByTestId("environment-project-" + (await state(again)).codeProjects!.items.find((item) => item.name === "Alpha app")!.id)).toBeVisible();
+  } finally {
+    await app?.close().catch(() => undefined);
+    await gateway.stop();
+    await removeNativeFixtureDirectory(w.directory);
+  }
+});
+
+test("New task keeps an API worker running while another project answers and stays in its own conversation", { timeout: 90_000 }, async () => {
+  const w = await workspace("tomverse-api-background-");
+  let finishAlpha!: () => void;
+  let finishBeta!: () => void;
+  const first = new Promise<void>((done) => { finishAlpha = done; });
+  const second = new Promise<void>((done) => { finishBeta = done; });
+  const gateway = await new FakeGateway({ async script(body) {
+    if (JSON.stringify(body.messages).includes("Hold alpha")) { await first; return { text: "Alpha finished" }; }
+    await second;
+    return { text: "Beta finished" };
+  } }).start();
+  let app: ElectronApplication | undefined;
+  try {
+    const descriptor = join(w.directory, "fixture.json");
+    await writeFile(descriptor, JSON.stringify({ root: w.alpha, profile: w.profile, endpoint: gateway.base, key: TEST_KEY,
+      projectFolders: [w.alpha, w.beta] }));
+    app = await launchNativeFixture(descriptor);
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    const editor = page.getByRole("textbox", { name: "Code request", exact: true });
+    const addProject = async () => {
+      await page.locator(".open-folder").click();
+      await page.getByTestId("project-existing-folder").click();
+    };
+    await addProject();
+    await selectCodeMode(page, "ask");
+    await editor.fill("Hold alpha");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect.poll(() => gateway.completions.length).toBe(1);
+    const alpha = (await state(page)).task!.id;
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await expect.poll(async () => (await state(page)).task).toBeNull();
+    await addProject();
+    await expect(picker(page)).toContainText("beta");
+    await selectCodeMode(page, "ask");
+    await editor.fill("Hold beta");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect.poll(() => gateway.completions.length).toBe(2);
+    const runs = (await state(page)).parallel!.rows.filter(({ state }) => state === "running");
+    assert.equal(runs.length, 2);
+    assert.deepEqual(new Set(runs.map(({ folder }) => folder)), new Set([w.alpha, w.beta]));
+    const beta = (await state(page)).task!.id;
+    assert.notEqual(alpha, beta);
+    finishAlpha();
+    await expect.poll(async () => (await state(page)).parallel!.rows.find((row) => row.taskId === alpha)?.outcome).toBe("completed");
+    assert.equal((await state(page)).task?.id, beta);
+    assert.equal((await state(page)).busy, true);
+    finishBeta();
+    await expect(page.getByText("Beta finished", { exact: true }).first()).toBeVisible();
+    await expect(page.locator(".thread")).not.toContainText("Alpha finished");
+  } finally {
+    finishAlpha();
+    finishBeta();
+    await app?.close().catch(() => undefined);
+    await gateway.stop();
+    await removeNativeFixtureDirectory(w.directory);
+  }
+});
+
+test("consecutive Code progress messages and Markdown paragraphs have a compact gap", { timeout: 60_000 }, async () => {
+  const w = await workspace("tomverse-code-message-spacing-");
+  const gateway = await new FakeGateway({ script: (_body, index) => index === 0
+    ? { text: "Checking the folder.", toolCalls: [{ name: "list_files", args: { path: "." } }] }
+    : { text: "Found the folder.\n\nReady to continue." } }).start();
+  let app: ElectronApplication | undefined;
+  try {
+    const descriptor = join(w.directory, "fixture.json");
+    await writeFile(descriptor, JSON.stringify({ root: w.alpha, profile: w.profile, endpoint: gateway.base, key: TEST_KEY }));
+    app = await launchNativeFixture(descriptor);
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await page.locator(".open-folder").click();
+    await page.getByTestId("project-existing-folder").click();
+    await selectCodeMode(page, "ask");
+    await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Inspect the folder");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
+    const id = (await state(page)).task!.id!;
+    await page.evaluate(async (id) => { await window.desktop.newTask(); await window.desktop.openHistory(id); }, id);
+    const lines = page.locator(".code-thread .entry--assistant p");
+    await expect(lines).toHaveText(["Checking the folder.", "Found the folder.", "Ready to continue."]);
+    const gaps = await lines.evaluateAll((elements) => elements.slice(1).map((el, i) => el.getBoundingClientRect().top - elements[i]!.getBoundingClientRect().bottom));
+    assert.ok(gaps.every((gap) => gap >= 0 && gap <= 5), JSON.stringify(gaps));
+    const turnGap = await page.locator(".code-thread").evaluate((thread) =>
+      thread.querySelector(".entry--assistant")!.getBoundingClientRect().top - thread.querySelector(".entry--user")!.getBoundingClientRect().bottom);
+    assert.ok(turnGap >= 12);
+  } finally {
+    await app?.close().catch(() => undefined);
+    await gateway.stop();
+    await removeNativeFixtureDirectory(w.directory);
+  }
+});
+
+test("a refunded upstream failure can continue in the same saved conversation after restart", { timeout: 90_000 }, async () => {
+  const w = await workspace("tomverse-refunded-follow-up-");
+  const gateway = await new FakeGateway({ models: DEFAULT_MODELS.map((m) => ({ ...m, tomverse: { ...m.tomverse, context_window_tokens: 200_000 } })),
+    beforeStatus: () => {
+      if (holdReceipt) for (const receipt of gateway.receipts.values()) Object.assign(receipt, { status: "held", chargedCredits: null, heldCredits: 1 });
+    },
+    script: (_body, index) => index < 2
+    ? { fault: "refunded_stream" } : { text: index === 2 ? "Resumed on another model" : "Continued after failure" } }).start();
+  let holdReceipt = true;
+  let app: ElectronApplication | undefined;
+  try {
+    const descriptor = join(w.directory, "fixture.json");
+    await writeFile(descriptor, JSON.stringify({ root: w.alpha, profile: w.profile, endpoint: gateway.base, key: TEST_KEY }));
+    app = await launchNativeFixture(descriptor);
+    let page = await app.firstWindow();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await page.locator(".open-folder").click();
+    await page.getByTestId("project-existing-folder").click();
+    await selectCodeMode(page, "ask");
+    await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Investigate this project");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    const unknownCard = page.getByTestId("code-recovery");
+    await expect.poll(async () => (await state(page)).busy).toBe(false);
+    await expect(unknownCard.getByRole("button", { name: "Check execution results" })).toBeEnabled({ timeout: 25_000 });
+    assert.equal(await unknownCard.getByRole("button", { name: "Continue with the same model" }).count(), 0);
+    holdReceipt = false;
+    for (const receipt of gateway.receipts.values()) Object.assign(receipt, { status: "refunded", chargedCredits: 0, heldCredits: 0 });
+    await unknownCard.getByRole("button", { name: "Check execution results" }).click();
+    await expect(unknownCard.getByText("Provider request failed", { exact: true })).toBeVisible();
+    assert.equal(gateway.completions.length, 1);
+    await unknownCard.getByText("Details", { exact: true }).click();
+    await expect(page.getByText("upstream_error", { exact: true })).toBeVisible();
+    const id = (await state(page)).task!.id;
+    await app.close();
+    app = await launchNativeFixture(descriptor);
+    page = await app.firstWindow();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await openPicker(page);
+    await page.getByTestId(/^environment-project-/).filter({ hasText: "alpha" }).click();
+    await page.getByRole("button", { name: "Investigate this project", exact: true }).click();
+    await expect(page.getByTestId("code-recovery").getByText("Provider request failed", { exact: true })).toBeVisible();
+    assert.equal(gateway.completions.length, 1);
+    const card = page.getByTestId("code-recovery");
+    assert.equal(await page.evaluate((id) => window.desktop.recoverCode({ id: id!, seq: 99, model: "fake-small" }), id).then((r) => r.accepted), undefined);
+    await card.getByRole("button", { name: "Continue with the same model" }).click();
+    await expect(card.getByText(/Request #2 failed/)).toBeVisible();
+    assert.equal(gateway.completions[1]!.body.model, "fake-coder");
+    await card.getByRole("button", { name: "Continue with another model" }).click();
+    await card.getByRole("combobox").selectOption("fake-small");
+    assert.equal(gateway.completions.length, 2);
+    await card.getByRole("button", { name: "Continue with Fake Small" }).click();
+    await expect(page.getByText("Resumed on another model", { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+    await expect.poll(async () => (await state(page)).busy).toBe(false);
+    assert.equal(gateway.completions[2]!.body.model, "fake-small");
+    assert.equal((await state(page)).task?.id, id);
+    await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Explain what happened");
+    await page.getByRole("button", { name: "Send follow-up instruction" }).click();
+    await expect(page.getByText("Continued after failure", { exact: true }).first()).toBeVisible();
+    await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
+    assert.equal((await state(page)).task?.id, id);
+    assert.equal((await state(page)).history.length, 1);
+    assert.equal(gateway.completions.length, 4);
+    assert.equal(gateway.completions[3]!.body.model, "fake-small");
+    assert.match(JSON.stringify(gateway.completions[3]!.body.messages), /Investigate this project/);
   } finally {
     await app?.close().catch(() => undefined);
     await gateway.stop();

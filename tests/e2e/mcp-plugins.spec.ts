@@ -63,6 +63,34 @@ test("plugin cards explain capabilities before opening details", async ({ page }
   }
 });
 
+test("Korean Atlassian cards distinguish existing connections from the recommended new profile", async ({ page }) => {
+  await page.route("**/api/mcp/connections", route => route.fulfill({ json: {
+    enabled: true, connections: [], invocations: [], servers: [
+      { id: "atlassian", name: "Atlassian", origin: "https://mcp.atlassian.com", auth: "oauth", atlassianVersion: "v1" },
+      { id: "atlassian-2", name: "Atlassian · mcp.atlassian.com/v2/mcp", origin: "https://mcp.atlassian.com", auth: "oauth", atlassianVersion: "v2" },
+    ],
+  } }));
+  await page.goto("/plugins?lang=ko");
+  const search = page.getByRole("textbox", { name: "플러그인 검색" });
+  await search.fill("Atlassian");
+  const cards = page.locator('[data-testid="plugin-card"][data-provider="atlassian"]');
+  await expect(cards).toHaveCount(2);
+  const v1 = cards.filter({ has: page.getByRole("heading", { name: "Atlassian MCP v1", exact: true }) });
+  const v2 = cards.filter({ has: page.getByRole("heading", { name: "Atlassian MCP v2", exact: true }) });
+  await expect(v1.getByTestId("plugin-capability")).toContainText("기존 Jira·Confluence v1 연결");
+  await expect(v2.getByTestId("plugin-capability")).toContainText("새 Jira·Confluence 연결에 권장");
+  await expect(v1.getByText("https://mcp.atlassian.com/v1/mcp/authv2", { exact: true })).toBeVisible();
+  await expect(v2.getByText("https://mcp.atlassian.com/v2/mcp", { exact: true })).toBeVisible();
+
+  await search.fill("Atlassian MCP v2");
+  await expect(cards).toHaveCount(1);
+  await v2.getByRole("button", { name: "연결", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("combobox")).toHaveValue("atlassian-2");
+  await expect(dialog.getByText("https://mcp.atlassian.com/v2/mcp", { exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+});
+
 test("@ui-risk mobile plugin header exposes global navigation and the current page", async ({ page, isMobile }) => {
   test.skip(!isMobile, "The header menu is a mobile entry point.");
   await page.setViewportSize({ width: 320, height: 800 });
@@ -332,5 +360,33 @@ test("@ui-risk a signed-in user connects their own MCP server URL and every tool
   await expect(detail.getByText("search", { exact: true })).toBeVisible();
   await expect(detail.getByText("매번 실행 확인", { exact: true })).toBeVisible();
   await expect(page.locator(`[data-testid="plugin-card"][data-provider="${customId}"]`)).toContainText("https://mcp.example.com");
+  await expectNoHorizontalOverflow(page);
+});
+
+test("Korean Airwallex cards name the environment before opening the connection form", async ({ page }) => {
+  await page.route("**/api/mcp/connections", route => route.fulfill({ json: {
+    enabled: true, connections: [], invocations: [], servers: [
+      { id: "airwallex", name: "Airwallex", origin: "https://mcp.sandbox.airwallex.com", auth: "oauth" },
+      { id: "airwallex-2", name: "Airwallex · mcp.airwallex.com/mcp", origin: "https://mcp.airwallex.com", auth: "oauth" },
+    ],
+  } }));
+  await page.goto("/plugins?lang=ko");
+  const search = page.getByRole("textbox", { name: "플러그인 검색" });
+  await search.fill("Airwallex");
+  const cards = page.locator('[data-testid="plugin-card"][data-provider="airwallex"]');
+  await expect(cards).toHaveCount(2);
+  for (const { title, origin, id } of [
+    { title: "Airwallex · 테스트 환경", origin: "https://mcp.sandbox.airwallex.com", id: "airwallex" },
+    { title: "Airwallex · 운영 환경", origin: "https://mcp.airwallex.com", id: "airwallex-2" },
+  ]) {
+    const card = cards.filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+    await expect(card.getByText(origin, { exact: true })).toBeVisible();
+    await card.getByRole("button", { name: "연결", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "MCP 연결 추가" });
+    await expect(dialog.getByRole("combobox")).toHaveValue(id);
+    await expect(dialog.locator("option:checked")).toHaveText(title);
+    await expect(dialog.getByText(origin, { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "닫기", exact: true }).click();
+  }
   await expectNoHorizontalOverflow(page);
 });

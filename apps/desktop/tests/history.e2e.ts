@@ -79,6 +79,29 @@ test("Code deletes one confirmed local journal and keeps unsaved task evidence i
     const otherId = (await state()).task!.id!;
     const otherCheckpoint = await readFile(join(sessionDirectory(otherId), "session.json"));
 
+    const savedRow = page.getByRole("button", { name: "Saved change", exact: true });
+    const beforeMenu = await savedRow.boundingBox();
+    await page.getByRole("button", { name: "Another saved task", exact: true }).click({ button: "right" });
+    const popup = page.locator(".history-action-popover:popover-open");
+    await expect(popup).toBeVisible();
+    assert.equal((await savedRow.boundingBox())?.y, beforeMenu?.y);
+    await page.keyboard.press("Escape");
+    await expect(popup).toHaveCount(0);
+    await savedRow.click({ button: "right" });
+    await page.getByRole("button", { name: "Rename conversation", exact: true }).click();
+    await page.getByLabel("Conversation name", { exact: true }).fill("Renamed saved task");
+    await page.getByRole("button", { name: "Save name", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Renamed saved task", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Conversation actions · Renamed saved task", exact: true }).click();
+    await page.getByRole("button", { name: "Pin task", exact: true }).click();
+    await expect(page.locator(".code-history-title").first()).toHaveText("Renamed saved task");
+    assert.equal((await state()).task?.id, otherId, "row presentation actions keep the open conversation");
+    await page.getByRole("button", { name: "Conversation actions · Renamed saved task", exact: true }).click();
+    await page.getByRole("button", { name: "Rename conversation", exact: true }).click();
+    await page.getByLabel("Conversation name", { exact: true }).fill("Saved change");
+    await page.getByRole("button", { name: "Save name", exact: true }).click();
+    await expect(savedRow).toBeVisible();
+
     await chooseCodeModel(page, { model: "fake-coder" });
     await composer().fill("Active task");
     await send().click();
@@ -91,14 +114,16 @@ test("Code deletes one confirmed local journal and keeps unsaved task evidence i
     await expect(newTask()).toBeEnabled();
     assert.ok(await readFile(join(sessionDirectory(activeId), "session.json")));
 
-    await page.getByRole("button", { name: "Saved change", exact: true }).click();
+    const selectedBeforeDelete = (await state()).task?.id;
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
     });
-    await actions().click();
+    await savedRow.click({ button: "right" });
     await deleteAction().click();
-    await expect(actions()).toBeVisible();
+    await expect(newTask()).toBeEnabled();
+    assert.equal((await state()).task?.id, selectedBeforeDelete);
     assert.ok(await readFile(join(sessionDirectory(target.id), "session.json")));
+    await savedRow.click();
 
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
@@ -112,10 +137,11 @@ test("Code deletes one confirmed local journal and keeps unsaved task evidence i
     } finally { lease.release(); }
 
     const requestCount = gateway.requests.length;
-    await actions().click();
+    await page.getByRole("button", { name: "Another saved task", exact: true }).click();
+    await savedRow.click({ button: "right" });
     await deleteAction().click();
     await expect(page.getByRole("button", { name: "Saved change", exact: true })).toHaveCount(0);
-    assert.equal((await state()).task, null);
+    assert.equal((await state()).task?.id, otherId);
     await assert.rejects(readdir(sessionDirectory(target.id)), { code: "ENOENT" });
     assert.equal(await readFile(join(root, "kept.txt"), "utf8"), "Project content survives removing the task record.");
     assert.deepEqual(await readFile(join(sessionDirectory(otherId), "session.json")), otherCheckpoint);

@@ -1,6 +1,9 @@
+import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
+import { CODE_GITHUB_PROMPT_CONTEXT } from "../../../../lib/codeTaskTitleContract";
+import { AMUX_DELEGATION_CONTEXT } from "../../../../lib/desktopAmuxDelegation";
 import { createHash, randomUUID } from "node:crypto";
 import { commandNamesSecretPath, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
-import type { ApprovalRequest, Change, Entry } from "../contract";
+import type { ApprovalRequest, Change, Entry, Task } from "../contract";
 import { LIVE_CLI_LIMITS } from "../provider-cli-exec-contract";
 import type { CliApproval, ExecEvent } from "./provider-cli-exec";
 
@@ -29,6 +32,50 @@ export function holdsText(value: unknown, text: string): boolean {
 }
 
 const mark = { running: "…", done: "✓", failed: "✗", declined: "⊘" } as const;
+
+export function liveCliConversation(previous: Pick<Task, "title" | "entries" | "changes" | "references"> | undefined,
+    text: string, references: Task["references"]): Pick<Task, "title" | "entries" | "changes" | "references"> {
+  const entries = previous?.entries ?? [];
+  const recent = entries.length > LIVE_CLI_LIMITS.entries
+    ? [entries[0]!, ...entries.slice(1 - LIVE_CLI_LIMITS.entries)] : entries;
+  return {
+    title: previous?.title ?? text.slice(0, 80),
+    entries: [...recent, { role: "user", text, ...(previous && references?.length ? { references } : {}) }],
+    changes: previous?.changes ?? [],
+    references: previous ? previous.references : references,
+  };
+}
+
+/** Portable context for one task. Raw tool output, attachment bytes and delegated connection details stay out of the handoff. */
+export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCliTests" | "checks">, clean: (text: string) => string, routing = false) {
+  const clip = (value: string, max: number) => {
+    const visible = value.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]!.split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0]!;
+    const safe = clean(visible).replace(/data:[^\s,]+;base64,[A-Za-z0-9+/=]+/gi, "[attachment]");
+    return detectSecrets(safe).length ? "[redacted]" : safe.slice(0, max);
+  };
+  const dialogue = task.entries.flatMap((entry) => entry.role === "user" || entry.role === "assistant"
+    ? [{ role: entry.role, text: clip(entry.text, routing ? 480 : 3_000) }] : []);
+  const recent = [];
+  let budget = routing ? 1_600 : 12_000;
+  for (const row of dialogue.slice(1).reverse()) {
+    budget -= JSON.stringify(row).length;
+    if (budget < 0) break;
+    recent.unshift(row);
+  }
+  if (dialogue[0]) recent.unshift(dialogue[0]);
+  const outcomes = [...task.checks.map(({ tool, state, exitCode }) => ({ command: tool, state, exitCode })), ...task.liveCliTests ?? []];
+  if (routing) return JSON.stringify({ dialogue: recent, changedFiles: task.changes.length,
+    recentTestResults: outcomes.slice(-4).map(({ state, exitCode }) => ({ state, exitCode })) });
+  const changes = task.changes.slice(-32).map(({ path, kind, current }) => ({ path: clip(path, 240), kind, current }));
+  const tests = outcomes.slice(-12).map(({ command, state, exitCode }) => ({ command: clip(command, 240), state, exitCode }));
+  return JSON.stringify({ dialogue: recent, changes, tests });
+}
+
+export function mergeReportedChange(previous: Change | undefined, change: Change): Change {
+  return { ...change, kind: previous?.kind === "create" && change.kind === "update" ? "create" : change.kind,
+    current: change.current === "failed" && previous?.current === "applied" ? "applied" : change.current };
+}
+
 const oneLine = (value: string, max: number) => {
   const flat = value.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
@@ -39,7 +86,7 @@ const oneLine = (value: string, max: number) => {
  * happened, the files the CLI reported changing, and the answer that is still being written. Everything is bounded, so a long
  * run cannot grow the task without limit. Text is passed through `clean` (credential and control-character removal) on the way in.
  */
-export function createTranscript(clean: (text: string) => string) {
+export function createTranscript(clean: (text: string) => string, source?: () => { cli: string; model?: string }) {
   const entries: Entry[] = [];
   const positions = new Map<string, number>();
   const changes = new Map<string, Change>();
@@ -65,9 +112,7 @@ export function createTranscript(clean: (text: string) => string) {
     const previous = changes.get(path);
     const id = `cli:${createHash("sha256").update(path).digest("hex").slice(0, 16)}`;
     if (!previous && changes.size >= LIVE_CLI_LIMITS.changes) return;
-    // A file the run created and then edited is still a created file.
-    const merged = previous?.kind === "create" && kind === "update" ? "create" : kind;
-    changes.set(path, { id, path, kind: merged, current: current === "failed" && previous?.current === "applied" ? "applied" : current });
+    changes.set(path, mergeReportedChange(previous, { id, path, kind, current }));
   };
 
   return {
@@ -76,7 +121,7 @@ export function createTranscript(clean: (text: string) => string) {
         streaming = (streaming + event.text).slice(-LIVE_CLI_LIMITS.message);
       } else if (event.type === "message") {
         streaming = "";
-        place(`message:${event.id}`, { role: "assistant", text: clean(event.text) });
+        place(`message:${event.id}`, { role: "assistant", text: clean(event.text), ...(source && { source: source() }) });
       } else if (event.type === "command") {
         const key = `tool:${event.id}`;
         const at = positions.get(key);
@@ -113,7 +158,7 @@ const JSON_LIMIT = SHOWN_LIMITS.other;
 /**
  * The approval card for something Claude Code asks to do, or null when it must not be asked: a request the card cannot show
  * in full (a longer command or file text would be approved unseen), or one naming a file that can hold credentials. The
- * answer is the person's alone, and "run" (remember) is not offered because the CLI's own rule files are never written from here.
+ * answer is the person's alone. The runtime binds eligible in-project reads before offering approval for the rest of the run.
  * Every field of the request is on the card: the ones that have no place of their own go into the explanation.
  */
 export function approvalRequestFor(approval: CliApproval, root: string, clean: (text: string) => string): ApprovalRequest | null {
@@ -137,7 +182,7 @@ export function approvalRequestFor(approval: CliApproval, root: string, clean: (
     if (typeof command !== "string" || commandNamesSecretPath(String(input.command), { everyWord: true }) || !extras ||
         (input.timeout !== undefined && typeof input.timeout !== "number") ||
         (input.run_in_background !== undefined && typeof input.run_in_background !== "boolean")) return null;
-    return { ...base, ...extras, command: { mode: "shell", file: base.tool, args: [], cwd: clean(root), display: command, env: [],
+    return { ...base, ...extras, inlineCodeApproval: true, atPcOnly: true, command: { mode: "shell", file: base.tool, args: [], cwd: clean(root), display: command, env: [],
       timeoutMs: typeof input.timeout === "number" && input.timeout > 0 ? Math.min(input.timeout, 3_600_000) : 120_000,
       ...(input.run_in_background === true ? { background: true } : {}) } };
   }

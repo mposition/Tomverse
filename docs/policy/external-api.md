@@ -211,7 +211,7 @@ offers nothing on the coding API.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /models` | OpenAI model list of what this key's account can run now. Tomverse facts under `tomverse`: capabilities, `context_window_tokens`, `max_output_tokens`, `credits_per_request`. |
+| `GET /models` | OpenAI model list of what this key's account can run now. Tomverse facts under `tomverse`: capabilities, `context_window_tokens`, `max_output_tokens`, `credits_per_request`, and `provider_model_id` (the provider's own id, so Desktop Code can run the model on the person's own provider CLI; owner request 2026-11-28). |
 | `POST /chat/completions` | Chat Completions, streaming or not. |
 | `GET /usage?limit=50` | Tomverse-specific: this key's cap, committed and held credits, and recent request receipts. |
 | `GET /requests/status` | Tomverse-specific, read only: the receipt of **one** request of this key, by `?request_id=req_…` or by the `Idempotency-Key` header it was sent with -- exactly one of the two. For a client that lost a response (before or after its headers) or keeps a session longer than the 100 receipts `/usage` lists. Never dispatches, reserves or changes anything; returns no output (none is stored). Another key's request, another account's and a missing one answer the same `404 request_not_found`, and not found is not evidence that nothing was sent or charged: a request may not have arrived or been admitted yet. `usage_source: server_settlement` because the row does not say whether the token counts came from the provider or the reservation estimate. |
@@ -502,18 +502,21 @@ Tomverse API. This route is only the server half: it chooses, and runs nothing.
 Default off (`EXTERNAL_API_ROUTE_ONLY_ENABLED`, section 2). Code:
 `lib/externalApiRouteOnly.ts`, `lib/externalApiRouteOnlyCore.ts`.
 
-- **Request.** `{ messages: Chat Completions messages, localClis?: string[] }`,
+- **Request.** `{ messages: Chat Completions messages, localClis?: string[], localModelIds?: string[], excludeModelId?: string, nameableOnly?: true }`,
   strict. `messages` go through Chat Completions' own parser (its message
   shapes and limits) and the route's own 2 MiB body limit. `localClis` lists the
   providers whose CLI Desktop has connected and trusts on this PC, each at most
   once, from `openai`, `anthropic`, `zhipu` (Z.ai), `qwen`, `xai`, `moonshot`,
-  `mistral`, `minimax`; any other value is a 400, never ignored. Missing or empty
-  means no CLI.
+  `mistral`, `minimax`, `google`; any other value is a 400, never ignored. Missing or empty
+  means no CLI. Recovery can supply `excludeModelId` to remove the failed catalog model before both routing and fallback selection.
+  Desktop sends `nameableOnly: true` so the chosen model can also
+  be addressed directly through the coding API if the CLI cannot run it.
 - **Answer.** `{ model, provider, providerModel?, routedBy, execution }`: the
   Tomverse model id, its provider, the provider's own model id when there is
   one, `routedBy` as in 5.1 (`router`, `default`, `continued`), and
   `execution` -- `cli` when `provider` is in `localClis`, `api` otherwise (the
-  CLI first).
+  CLI first). Desktop verifies the chosen model against its CLI choices before
+  dispatch. New tasks may use the same model through the API. A follow-up in a saved CLI task restricts the choice to available CLI models.
 - **The same choice.** The pool is the models the key's or session's plan can
   run on the coding API (the same list Smart Adaptive routes among), and the
   pick is `routeSmartAdaptive`'s: the same candidates, coding guidance,
@@ -522,10 +525,10 @@ Default off (`EXTERNAL_API_ROUTE_ONLY_ENABLED`, section 2). Code:
   refusal); a closed gate makes no router call and picks by the default rule.
   With no model Smart Adaptive may default to, the answer is 404
   `model_not_found`.
-- **Once per task.** The last message must be the person's (400
-  `invalid_request` otherwise): a tool round is never routed here, because the
-  CLI running the task keeps its model for the whole task and the server never
-  sees its tool calls. A pick that cannot take the request (its window, images
+- **Once per user turn.** The last message must be the person's (400
+  `invalid_request` otherwise). Desktop can send a bounded summary of the same task with a follow-up
+  and restrict candidates to locally runnable catalogue IDs with `localModelIds`. The selected CLI
+  handles the tool calls for that turn. A pick that cannot take the request (its window, images
   or features) is answered 400 `unsupported_request`, never recommended, since
   nothing after this route refuses it as the completions route would. The
   completions route's own request checks then run for the pick (images: inline

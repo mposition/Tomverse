@@ -39,6 +39,8 @@ export function AutoRoutingToggle({
   pending,
   language,
   onChange,
+  description,
+  testId = "auto-routing-toggle",
 }: {
   /** From the server's `autoSelection.offered`. False renders nothing. */
   offered: boolean;
@@ -47,41 +49,18 @@ export function AutoRoutingToggle({
   pending?: boolean;
   language: AutoRoutingLanguage;
   onChange: (next: boolean) => void;
+  description?: string;
+  testId?: string;
 }) {
   if (!offered) return null;
   const copy = autoRoutingCopy[language] ?? autoRoutingCopy.en;
 
   return (
-    <div
-      data-testid="auto-routing-toggle"
-      className="flex items-start gap-3 rounded-xl border border-zinc-200 bg-white px-4 py-3 dark:border-zinc-700 dark:bg-zinc-900"
-    >
-      <span
-        aria-hidden="true"
-        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${
-          enabled
-            ? "border-transparent bg-status-switch-on-500 text-white"
-            : "border-zinc-300 text-zinc-400 dark:border-zinc-600 dark:text-zinc-500"
-        }`}
-      >
-        <Sparkles className="h-3.5 w-3.5" />
+    <div data-testid={testId} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+      <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-lg bg-status-switch-on-500/15 text-status-switch-on-700 dark:text-status-switch-on-300">
+        <Sparkles className="size-4" />
       </span>
-
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-          {copy.label}
-        </div>
-        <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-          {copy.description}
-        </p>
-        <p
-          data-testid="auto-routing-mode-hint"
-          className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400"
-        >
-          {copy.modeHint}
-        </p>
-      </div>
-
+      <span className="shrink-0 text-sm font-semibold text-zinc-900 dark:text-zinc-100">{copy.label}</span>
       <button
         type="button"
         role="switch"
@@ -89,33 +68,24 @@ export function AutoRoutingToggle({
         aria-label={copy.label}
         disabled={pending}
         onClick={() => onChange(!enabled)}
-        // The state is on aria-checked and in the knob's position, never in
-        // the colour alone -- the same rule the selection badge follows.
-        className="mt-0.5 flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center disabled:opacity-50"
+        className="grid h-11 w-11 shrink-0 touch-manipulation place-items-center rounded-lg disabled:opacity-50"
       >
         <span
           aria-hidden="true"
           data-testid="auto-routing-track"
-          className={`relative h-6 w-11 overflow-hidden rounded-full border transition-colors ${
-            enabled
-              ? "border-transparent bg-status-switch-on-500"
-              : "border-zinc-300 bg-zinc-200 dark:border-zinc-600 dark:bg-zinc-700"
-          }`}
+          className={`relative h-5 w-9 rounded-full transition-colors ${enabled ? "bg-status-switch-on-500" : "bg-zinc-300 dark:bg-zinc-700"}`}
         >
-          <span
-            data-testid="auto-routing-thumb"
-            className={`absolute left-0 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
-              enabled ? "translate-x-6" : "translate-x-1"
-            }`}
-          />
+          <span data-testid="auto-routing-thumb"
+            className={`absolute top-0.5 left-0 size-4 rounded-full bg-white transition-transform ${enabled ? "translate-x-[18px]" : "translate-x-0.5"}`} />
         </span>
       </button>
-
-      {/* Announced on change rather than on render, so a screen reader is told
-          what happened instead of re-reading the control. */}
-      <span className="sr-only" role="status" aria-live="polite">
-        {enabled ? copy.turnedOn : copy.turnedOff}
-      </span>
+      {enabled && (
+        <p className="min-w-0 flex-1 text-xs text-zinc-600 dark:text-zinc-400">
+          {description ?? copy.description}
+        </p>
+      )}
+      {!description && <span className="sr-only" data-testid="auto-routing-mode-hint">{copy.modeHint}</span>}
+      <span className="sr-only" role="status" aria-live="polite">{enabled ? copy.turnedOn : copy.turnedOff}</span>
     </div>
   );
 }

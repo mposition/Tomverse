@@ -37,6 +37,7 @@ export const planRemotePatchCall = (remote: RemoteWorkspace, input: PatchInput, 
 
 /** The approval's view of a command: where it will run, resolved on the remote machine. */
 export const planRemoteCommandCall = async (remote: RemoteWorkspace, ctx: Pick<ToolContext, "commandTimeoutMs">, input: CommandToolInput, signal?: AbortSignal): Promise<CommandPlan> => {
+    if (!remote.operations.command) throw new CommandError("Remote commands are outside the delegated scope.");
     if (input.background) throw new CommandError("Background commands are not available in a remote project; run the command in the foreground.");
     const cwd = await remote.resolve(input.cwd ?? ".", "read", signal);
     if (cwd.kind !== "dir") throw new CommandError(`${cwd.relative} is not a folder on ${remote.label}.`);
@@ -212,7 +213,7 @@ export const applyRemotePatch = async (ctx: ToolContext, remote: RemoteWorkspace
     };
 };
 
-export const remoteWriteTools = (ctx: ToolContext, remote: RemoteWorkspace): ToolSet => ({
+export const remoteWriteTools = (ctx: ToolContext, remote: RemoteWorkspace) => ({
     apply_patch: tool({
         description:
             "Create, update (exact text replacements) or delete files of the remote project. The user sees the diff and must approve it. Read a file before updating it; each old text must occur exactly once.",

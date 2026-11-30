@@ -583,11 +583,9 @@ test.describe("guest initial cost hydration", () => {
     const dialog = page.locator("#chat-input-popover");
     await expect(dialog.getByTestId("auto-routing-toggle").getByRole("switch"))
       .toHaveAttribute("aria-checked", "true");
-    // The remembered manual return preference may remain visible, but it
-    // must not claim to be Auto's selected answer model.
-    await expect(dialog.getByText("Manual return model", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("Used after Smart Adaptive is turned off.", { exact: true }))
-      .toBeVisible();
+    // While Auto is on the picker shows no selected-model chips, so nothing
+    // claims to be Auto's selected answer model.
+    await expect(dialog.getByTestId("model-picker-selected-list")).toHaveCount(0);
     await expect(dialog.locator('[data-testid="recommended-model-option"][aria-pressed="true"]'))
       .toHaveCount(0);
     await page.keyboard.press("Escape");

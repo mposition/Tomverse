@@ -318,8 +318,16 @@ function withMirrorFixture(action) {
     const source = read(SCRIPT_PATH).replaceAll("\r", "").match(/prefer_ubuntu_archive\(\) \{[\s\S]*?\n\}/)?.[0];
     assert.ok(source, "the mirror selector function is missing");
     try {
-        action(path, (githubActions) => execFileSync(bash, ["-c", `sudo() { "$@"; }\n${source}\nprefer_ubuntu_archive "$1"`, "mirror-fixture", path.replaceAll("\\", "/")], {
-            encoding: "utf8", windowsHide: true, env: { ...process.env, GITHUB_ACTIONS: githubActions },
+        const command = `
+sudo() { "$@"; }
+curl() {
+    [ "\${@: -1}" = "https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease" ] || return 22
+    return "$MIRROR_PROBE_EXIT"
+}
+${source}
+prefer_ubuntu_archive "$1" resolute`;
+        action(path, (githubActions, probeExit = 0) => execFileSync(bash, ["-c", command, "mirror-fixture", path.replaceAll("\\", "/")], {
+            encoding: "utf8", windowsHide: true, env: { ...process.env, GITHUB_ACTIONS: githubActions, MIRROR_PROBE_EXIT: String(probeExit) },
         }));
     } finally {
         if (existsSync(path)) unlinkSync(path);
@@ -328,6 +336,15 @@ function withMirrorFixture(action) {
 }
 
 const ARCHIVE_FIRST = "https://archive.ubuntu.com/ubuntu/\tpriority:0\n";
+
+test("the hosted runner keeps Azure first when the archive probe times out", { skip: noWindowsBash }, () => {
+    withMirrorFixture((path, run) => {
+        const runner = "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\n";
+        writeFileSync(path, runner);
+        assert.match(run("true", 28), /keeping the runner's mirror order/);
+        assert.equal(read(path), runner);
+    });
+});
 
 // 2026-11-11 14:11-15:02 UTC: archive.ubuntu.com did not resolve on the hosted
 // runners. The earlier selector had rewritten the Azure entry into

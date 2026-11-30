@@ -27,20 +27,15 @@ type UsageMeterProps = {
   kind: "chat" | "image";
   testId?: string;
   className?: string;
-  /**
-   * Draw the "about N uses" line under the bars. A dense list whose right
-   * column is narrow (the model catalogue at 320px) turns it off and renders
-   * `UsageMeterCount` in its text column instead; the meter's accessible name
-   * still carries the count either way.
-   */
+  inline?: boolean;
+  basisLabel?: string;
   showCount?: boolean;
+  countClassName?: string;
 };
 
-/** "about 180 answers", or null when the viewer's balance is unknown. */
-function useUsesLabel(credits: number, kind: "chat" | "image") {
+function useUsesLabel(credits: number, kind: UsageMeterProps["kind"]) {
   const { t, lang } = useLanguage();
-  const available = useAvailableCredits();
-  const uses = remainingUses(available, credits);
+  const uses = remainingUses(useAvailableCredits(), credits);
   const usesLabel =
     uses === null
       ? null
@@ -52,19 +47,22 @@ function useUsesLabel(credits: number, kind: "chat" | "image") {
   return { uses, usesLabel };
 }
 
-/** The meter's "about N uses" line on its own, for a layout that places it apart from the bars. */
-export function UsageMeterCount({ credits, kind, className = "" }: { credits: number; kind: "chat" | "image"; className?: string }) {
-  const { usesLabel } = useUsesLabel(credits, kind);
-  if (!usesLabel) return null;
+function UsageMeterCountText({ label, className }: { label: string | null; className: string }) {
+  if (!label) return null;
   return (
     <span
       aria-hidden="true"
       data-testid="usage-meter-count"
       className={`text-[11px] leading-4 text-zinc-500 dark:text-zinc-400 ${className}`}
     >
-      {usesLabel}
+      {label}
     </span>
   );
+}
+
+export function UsageMeterCount({ credits, kind, className = "" }: Pick<UsageMeterProps, "credits" | "kind" | "className">) {
+  const { usesLabel } = useUsesLabel(credits, kind);
+  return <UsageMeterCountText label={usesLabel} className={className} />;
 }
 
 /**
@@ -73,7 +71,16 @@ export function UsageMeterCount({ credits, kind, className = "" }: { credits: nu
  * they have left cover. The exact cost stays where it is spent -- the image
  * generate button and the chat's estimated-usage summary.
  */
-export function UsageMeter({ credits, kind, testId = "usage-meter", className = "", showCount = true }: UsageMeterProps) {
+export function UsageMeter({
+  credits,
+  kind,
+  testId = "usage-meter",
+  className = "",
+  inline = false,
+  basisLabel,
+  showCount = true,
+  countClassName = "",
+}: UsageMeterProps) {
   const { t } = useLanguage();
   const level = usageMeterLevel(credits);
   const { uses, usesLabel } = useUsesLabel(credits, kind);
@@ -81,16 +88,17 @@ export function UsageMeter({ credits, kind, testId = "usage-meter", className = 
   const remainingLabel =
     usesLabel === null ? null : uses === 0 ? usesLabel : fill(t("chat.usageMeterRemaining"), { uses: usesLabel });
   const label = [levelLabel, remainingLabel].filter(Boolean).join(" · ");
+  const title = [label, basisLabel ?? (usesLabel && kind === "chat" ? t("chat.usageMeterShortRequests") : null)].filter(Boolean).join(" · ");
 
   return (
     <span
       role="img"
       aria-label={label}
-      title={usesLabel && kind === "chat" ? `${label} · ${t("chat.usageMeterShortRequests")}` : label}
+      title={title}
       data-testid={testId}
       data-usage-level={level}
       data-usage-count={uses ?? undefined}
-      className={`inline-flex flex-col items-end gap-0.5 ${className}`}
+      className={`${inline ? "inline-grid grid-cols-[2.75rem_minmax(0,1fr)] items-center gap-2" : "inline-flex flex-col items-end gap-0.5"} ${className}`}
     >
       <span className="flex items-end gap-0.5" aria-hidden="true">
         {Array.from({ length: USAGE_METER_LEVELS }, (_, index) => (
@@ -101,7 +109,7 @@ export function UsageMeter({ credits, kind, testId = "usage-meter", className = 
           />
         ))}
       </span>
-      {showCount && <UsageMeterCount credits={credits} kind={kind} className="whitespace-nowrap" />}
+      {showCount && <UsageMeterCountText label={usesLabel} className={`whitespace-nowrap ${countClassName}`} />}
     </span>
   );
 }

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { codeTaskTitleReply } from "../../../../lib/codeTaskTitleContract";
+import { codeTaskShareReply, type codeTaskShareInput } from "../../../../lib/codeTaskShareContract";
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import type { DriveSelection } from "../../../../lib/desktopDrivePickerContract";
 import type { ComparisonReview, ReviewSetup } from "../../../../packages/chat-core/src/review";
@@ -6,7 +8,7 @@ import { parseChatLocation } from "@tomverse/chat-core";
 import { DESKTOP_LIVE_ORIGIN } from "../../../../lib/desktopAuthContract";
 import {
   DESKTOP_APP_ORIGIN, DESKTOP_CHAT_CONTEXT, DESKTOP_CHAT_CREATE, DESKTOP_CHAT_HISTORY, DESKTOP_CHAT_SEARCH, DESKTOP_CHAT_TURN, DESKTOP_VOICE_CONVERSATION,
-  DESKTOP_DEEP_RESEARCH_STATUS, DESKTOP_IMAGE_GENERATIONS, DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_REVIEW_ROUTING,
+  DESKTOP_CODE_TASK_SHARE, DESKTOP_CODE_TASK_TITLE, DESKTOP_DEEP_RESEARCH_STATUS, DESKTOP_IMAGE_GENERATIONS, DESKTOP_IMAGE_INTENT, DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_REVIEW_ROUTING,
 } from "../../../../lib/nativeBearerGate";
 import { CHAT_INITIAL_SELECTION_MODE_HEADER } from "../../../../lib/chatWorkspaceEntry";
 import { getModel, isPubliclySelectableModel, MODEL_USAGE_CLASSES, type AiProvider } from "../../../../lib/models";
@@ -15,6 +17,7 @@ import { consumeChatStream } from "../../../../lib/chatStreamConsumer";
 import { fitChatRequestTranscript } from "../../../../lib/chatRequestLimits";
 import { parseChatStreamTrailer } from "../../../../lib/webSearchStreamTrailer";
 import { readChatImageTurnRequest } from "../../../../lib/chatImageTurnCore";
+import { askChatImageIntent } from "../../../../lib/chatImageIntentClient";
 import { askReviewRoute } from "../../../../lib/reviewRoutingClient";
 import { detectImageMimeType } from "../../../../lib/imageDimensions";
 import { IMAGE_ORIGINAL_MAX_READ_BYTES } from "../../../../lib/imageGenerationStateCore";
@@ -172,6 +175,8 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
   }
 
   return {
+    codeTaskTitle: (message: string) => request(DESKTOP_CODE_TASK_TITLE, codeTaskTitleReply, "POST", { message }),
+    codeTaskShare: (input: z.input<typeof codeTaskShareInput>) => request(DESKTOP_CODE_TASK_SHARE, codeTaskShareReply, "POST", input),
     async history(product: DesktopTextProduct = "chat") {
       const rows = await request(DESKTOP_CHAT_HISTORY, z.array(chatHistoryRow));
       return rows.filter(matchesProduct(product));
@@ -203,6 +208,14 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
         throw new DesktopApiError(response.status);
       }
       return { status: "ok", catalog: pluginCatalogBody.parse(await response.json()), etag: response.headers.get("etag"), maxAge };
+    },
+    suggestImageModel(prompt: string) {
+      return askChatImageIntent(prompt, { explicit: true }, (path, init) => {
+        if (path !== DESKTOP_IMAGE_INTENT || init?.method !== "POST" || typeof init.body !== "string" || !init.signal) {
+          throw new Error("Invalid image model routing request.");
+        }
+        return send(DESKTOP_IMAGE_INTENT, "POST", JSON.parse(init.body), { signal: turnSignal(init.signal) });
+      });
     },
     async imageConversations() {
       const rows = await request(DESKTOP_CHAT_HISTORY, z.array(chatHistoryRow));
@@ -387,6 +400,8 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
       return request(DESKTOP_REVIEW_PREFLIGHT, reviewAdmission, "POST", {
         comparisonId: Date.now().toString(), conversationId: current.id, modelIds,
         prompt: input.prompt, attachments: attachments.map(({ mediaType, size }) => ({ mediaType, size })), webSearchMode: current.webSearchMode,
+        // The plugin's tools are priced into every model's share, so the credits either carry the whole comparison or none of it.
+        ...(input.mcpConnectionId ? { mcpConnectionId: input.mcpConnectionId } : {}),
       }, { turn });
     },
     async saveQuestion(id: string, input: Pick<ChatTurnInput, "requestId" | "prompt" | "attachmentUploadIds"> & { onlyModelId?: string }, turn: AbortSignal) {
@@ -430,10 +445,12 @@ export function desktopChatApi(token: string, signal: AbortSignal, origin = DESK
           return null;
         }
       };
-      // A chosen plugin turn is never a signed-context (location fusion) turn, as on the web.
-      const mcpConnectionId = input.review ? undefined : input.mcpConnectionId;
-      // Memory, the assistant and the project reach the model through this context. A Review of several models carries the one its admission was priced with.
-      const ownContext = !input.admission && !mcpConnectionId && (!input.review || input.reviewContext === true);
+      // A chosen plugin turn in Chat is never a signed-context (location fusion) turn, as on the web.
+      const mcpConnectionId = input.mcpConnectionId;
+      // Memory, the assistant and the project reach the model through this context, a chosen plugin turn included, as on
+      // the web; a project conversation is refused without it. A Review of several models carries the one its admission was priced with;
+      // a Review that one model answers prepares its own, with a plugin too (a project Review is refused without it).
+      const ownContext = !input.admission && (!input.review || input.reviewContext === true);
       const contextBundle = input.admission ? input.admission.contextBundle : ownContext ? await prepare() : null;
       const timeout = new AbortController();
       const watchdog = createChatLivenessWatchdog({ onExpire: () => timeout.abort() });

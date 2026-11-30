@@ -21,7 +21,8 @@ export const chatSearch = z.string().trim().min(2).max(80);
 export const chatHistorySearchInput = z.object({ query: chatSearch, product: desktopTextProduct.optional() }).strict();
 export const chatPageInput = z.object({ id: chatId, cursor: chatId.optional(), product: desktopTextProduct.optional() }).strict();
 export const chatSourceInput = z.object({ id: chatId, offset: z.number().int().nonnegative().optional() }).strict();
-export const chatRenameInput = z.object({ id: chatId, title: z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH) }).strict();
+export const chatConversationTarget = z.object({ id: chatId, product: desktopTextProduct.optional() }).strict();
+export const chatRenameInput = chatConversationTarget.extend({ title: z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH) });
 // `medium` is a step only a server that names `desktopReasoningSteps` takes; the host refuses to send it otherwise.
 export const chatEffort = z.enum(["low", "medium", "default", "high"]);
 export const composerOptions = z.object({
@@ -71,7 +72,10 @@ export const reviewTurnInput = z.object({
    * the first of them that fit beside it).
    */
   deepResearchDepth: deepResearchDepth.optional(),
+  /** The plugin connection chosen for this Review; each model may use it, as in Chat. Never with Deep Research or a one-model follow-up. */
+  mcpConnectionId: chatTurnInput.shape.mcpConnectionId,
 }).strict().refine((input) => input.prompt.length > 0 || Boolean(input.attachmentUploadIds?.length))
+  .refine((input) => !input.mcpConnectionId || (!input.deepResearchDepth && !input.onlyModelId))
   .refine((input) => !input.onlyModelId || (Boolean(input.conversationId) && !input.tools && input.choices.length === 1 && input.choices[0] === input.onlyModelId))
   .refine((input) => !input.deepResearchDepth || (input.mode === "professional" && !input.onlyModelId && input.effort === "default" &&
     input.prompt.length > 0 && !input.choices.includes(DEEP_RESEARCH_MODEL_ID)));
