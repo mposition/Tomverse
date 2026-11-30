@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { unzipSync } from "fflate";
+import { visibleGeneratedArtifacts } from "../../lib/generatedArtifactCore";
 import type { ArtifactToolReport } from "../../lib/generatedArtifactTool";
 import { readSpreadsheetGrid } from "../../lib/spreadsheetDataRows";
 
@@ -755,7 +756,7 @@ test("a corrected presentation attaches only the five-slide final file", async (
   assert.equal(entries.filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path)).length, 5);
   assert.deepEqual(world.discarded, ["message-artifacts/user_1/conv_1/art_1.pptx"]);
 
-  for (const replay of [{ ...draft, deckNumber: 1 }, draft, final]) {
+  for (const replay of [{ ...draft, deckNumber: 1 }, { ...draft, deckNumber: undefined }, final]) {
     const replayReport = await subject.run("presentation", replay);
     assert.equal(replayReport.status, "unchanged");
     assert.equal(replayReport.filename, final.filename);
@@ -807,6 +808,26 @@ test("a failed presentation correction keeps the previous attachment and can be 
   assert.deepEqual(world.discarded, [
     "message-artifacts/user_1/conv_1/art_1.pptx",
     "message-artifacts/user_1/conv_1/art_2.pptx",
+  ]);
+});
+
+test("an initial presentation storage failure can be retried without duplicating its failure card", async () => {
+  resetWorld();
+  const subject = await collector();
+  const deck = presentation("final.pptx", 5);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    world.failNextPut = true;
+    const failure = await subject.run("presentation", deck);
+    assert.equal(failure.status, "failed");
+    assert.equal(failure.reason, "storage_failed");
+  }
+  assert.equal(subject.failed.length, 1);
+
+  assert.equal((await subject.run("presentation", deck)).status, "created");
+  assert.equal(subject.failed.length, 1);
+  const visible = visibleGeneratedArtifacts(subject.toStreamArtifacts());
+  assert.deepEqual(visible.map(({ filename, status }) => ({ filename, status })), [
+    { filename: deck.filename, status: "ready" },
   ]);
 });
 

@@ -956,7 +956,7 @@ export class GeneratedArtifactCollector {
     // two calls that differ only in a character the sanitiser removes are one
     // file rather than two.
     const specHash = createHash("sha256")
-      .update(JSON.stringify({ kind, ...(deckNumber !== undefined ? { deckNumber } : {}), ...spec, filename,
+      .update(JSON.stringify({ kind, ...spec, filename, deckNumber,
         ...(revisionSource ? { revision: [revisionSource.lineageId, revisionSource.sourceArtifactId] } : {}) }))
       .digest("hex");
 
@@ -1475,6 +1475,7 @@ export class GeneratedArtifactCollector {
   }): Promise<ArtifactToolReport> {
     const { kind, format, filename, specHash, deckNumber } = job;
     const previousDeck = deckNumber === undefined ? undefined : this.presentationDecks.get(deckNumber);
+    const recordNewFailure = !previousDeck && (deckNumber === undefined || !this.seenSpecHashes.has(specHash));
     const retainedDeckNote = previousDeck
       ? `The update failed. ${previousDeck.artifact.filename} (${previousDeck.parts}) remains attached.`
       : undefined;
@@ -1487,7 +1488,7 @@ export class GeneratedArtifactCollector {
     try {
       rendered = await job.render();
     } catch (error) {
-      if (!previousDeck) this.recordFailure(filename, format, renderFailureCode(error), specHash);
+      if (recordNewFailure) this.recordFailure(filename, format, renderFailureCode(error), specHash);
       // Not `error.message`: a parser or font error quotes the model's content.
       // The model still gets the message below, so it can correct the file.
       console.error("Generated artifact rendering failed:", {
@@ -1524,7 +1525,7 @@ export class GeneratedArtifactCollector {
         ...(job.lineageId ? { lineageId: job.lineageId } : {}),
       });
     } catch (error) {
-      if (!previousDeck) this.recordFailure(filename, format, "storage_failed", specHash);
+      if (recordNewFailure) this.recordFailure(filename, format, "storage_failed", specHash);
       console.error("Generated artifact storage failed:", {
         traceId: this.options.traceId,
         conversationId: this.options.conversationId,
