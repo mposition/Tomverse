@@ -5,6 +5,7 @@ import type { Language } from "../../../../lib/language";
 import { mcpConnectorCopy } from "../../../../lib/mcpConnectorCopy";
 import { mcpProviderCopy } from "../../../../lib/mcpProviderCopy";
 import { mcpProviderSummary } from "../../../../lib/mcpProviderSummary";
+import { atlassianMcpProfile } from "../../../../lib/mcpAtlassianProfile";
 import type { McpProvider, McpProviderCategory } from "../../../../lib/mcpProviderCatalog";
 import { filterPluginCards, findMcpProvider, pluginCards } from "../../../../lib/mcpProviderBrowse";
 import { PluginScopePicker, initialPluginScopes } from "../../../../components/plugins/PluginScopePicker";
@@ -221,6 +222,7 @@ export function ConnectorWorkspace({ language, lane = null }: { language: Langua
   };
 
   const formServer = form?.kind === "server" ? inventory?.servers.find(({ id }) => id === form.serverId) : undefined;
+  const formProfile = atlassianMcpProfile(formServer, language);
   const formAuth = form?.kind === "custom" ? custom.auth : formServer?.auth;
   const scopeServer = formServer?.auth === "oauth" && formServer.scopes ? formServer : undefined;
   const refused = formServer?.auth === "oauth" ? serverSignInRefused(formServer.origin) : null;
@@ -291,7 +293,7 @@ export function ConnectorWorkspace({ language, lane = null }: { language: Langua
   </>;
 
   const formView = form && <form className="desktop-connector-form" aria-labelledby={titleId} onSubmit={(event) => void submit(event)}>
-    <h3 id={titleId}>{form.kind === "custom" ? c.custom : formServer?.name}</h3>
+    <h3 id={titleId}>{form.kind === "custom" ? c.custom : formProfile?.name ?? formServer?.name}</h3>
     {form.kind === "custom" ? <>
       <label>{c.customUrl}<input data-testid="desktop-connector-url" data-autofocus type="url" inputMode="url" placeholder="https://mcp.example.com/mcp"
         value={custom.url} maxLength={2048} autoComplete="off" required onChange={(event) => setCustom({ ...custom, url: event.currentTarget.value })} /></label>
@@ -305,7 +307,7 @@ export function ConnectorWorkspace({ language, lane = null }: { language: Langua
       </select></label>
       <p className="desktop-connector-help">{c.customHelp}</p>
     </> : <>
-      {formServer && <p className="desktop-connector-help">{formServer.origin}</p>}
+      {formServer && <p className="desktop-connector-help">{formProfile?.endpoint ?? formServer.origin}</p>}
       {scopeServer && <PluginScopePicker server={scopeServer} value={scopes} onChange={setScopes} disabled={busy} copy={c}
         className="desktop-connector-scopes" />}
     </>}
@@ -429,15 +431,16 @@ export function ConnectorWorkspace({ language, lane = null }: { language: Langua
           const { server, provider } = card;
           if (server) {
             const connection = connectionOf(server.id);
+            const profile = atlassianMcpProfile(server, language);
             // A sign-in the app cannot run says so before the person tries it; the server's own record of the connection is shown as it is.
             const refusedHost = !connection && server.auth === "oauth" ? serverSignInRefused(server.origin) : null;
             return <li key={card.id} data-testid="desktop-connector-row" data-provider={provider?.id ?? card.id}>
               <ServiceLogo src={logoOf(provider)} />
               <div className="desktop-connector-summary">
-                <strong>{server.name}</strong>
+                <strong>{card.name}</strong>
                 <p>{stateOf(server)}{connection && ` · ${d.toolsAllowed.replace("{granted}", String(connection.grants.length)).replace("{total}", String(connection.catalog.length))}`}</p>
-                <p className="desktop-connector-help">{provider ? mcpProviderSummary(provider, language) : c.customDescription}</p>
-                <p className="desktop-connector-help">{server.origin}</p>
+                <p className="desktop-connector-help">{profile?.description ?? (provider ? mcpProviderSummary(provider, language) : c.customDescription)}</p>
+                <p className="desktop-connector-help">{card.endpoint ?? server.origin}</p>
                 {refusedHost && <p className="desktop-connector-help" data-testid="desktop-connector-unavailable">{d.oauthUnsupportedHost.replace("{host}", () => refusedHost)}</p>}
               </div>
               <button type="button" className="soft" disabled={busy} onClick={(event) => connection ? choose(connection, event.currentTarget) : openServer(server, event.currentTarget)}>

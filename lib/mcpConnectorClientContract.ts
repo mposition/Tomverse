@@ -1,10 +1,11 @@
 import { discardResponseBody } from "@/lib/discardResponseBody";
 import { MCP_PROVIDERS, mcpProvider } from "@/lib/mcpProviderCatalog";
+import type { AtlassianMcpVersion } from "@/lib/mcpAtlassianProfile";
 
 export type PluginTool = { name: string; mode: "read" | "confirm"; inputSchema?: Record<string, unknown> };
 export type PluginConnection = { id: string; serverId: string; name: string; status: string; catalog: PluginTool[]; grants: PluginTool[]; version: number; scopes?: string[] };
 export { PLUGIN_SCOPE_LIMITS } from "@/lib/pluginScopeLimits";
-export type PluginServer = { id: string; name: string; auth: "none" | "bearer" | "oauth"; origin: string; custom?: boolean; scopes?: string[]; defaultScopes?: string[] };
+export type PluginServer = { id: string; name: string; auth: "none" | "bearer" | "oauth"; origin: string; custom?: boolean; scopes?: string[]; defaultScopes?: string[]; atlassianVersion?: AtlassianMcpVersion };
 export type PluginAction = { id: string; connectionId: string; toolName: string; state: string; arguments: unknown; expiresAt: string };
 export type PluginInventory = { enabled: boolean; customEnabled?: boolean; servers: PluginServer[]; connections: PluginConnection[]; invocations: PluginAction[] };
 export const EMPTY_PLUGIN_INVENTORY: PluginInventory = { enabled: false, servers: [], connections: [], invocations: [] };
