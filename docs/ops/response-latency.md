@@ -144,6 +144,8 @@ The run and limits are recorded in [the comparison report](smart-adaptive-search
   verification do not become available from a partial account result. An EOF or
   final save failure keeps the first result visible without claiming success or
   a refund. There is no automatic paid retry after an unknown outcome.
+- When the final result contains one reviewer, Classic and Studio show that
+  the review finished with one result.
 - Disconnecting the reader does not cancel server-side review finalization.
   Whitespace heartbeats keep the remaining streaming connection active.
 

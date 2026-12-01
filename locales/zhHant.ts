@@ -982,6 +982,7 @@ export const zhHant = {
         aiReviewRun: "執行交叉審閱",
         aiReviewRunning: "正在審閱答案…",
         aiReviewSecondaryPending: "第一份審閱已完成，正在完成其餘審閱…",
+        aiReviewSingleResult: "審閱已結束，現在可以查看一位審閱者的結果。",
         aiReviewPartialInterrupted: "目前可以查看第一份審閱，但尚未確認最終結果。重新執行前，請先確認審閱狀態。",
         aiReviewSecondaryReviewer: "審閱者 2",
         aiReviewSourceGrounding: "來源支撐度",
