@@ -122,6 +122,7 @@ export type RunnerOptions = {
     instructionsTruncated?: boolean;
     echoCommandOutput?: boolean;
     productName?: string;
+    progressInstructions?: string;
     assertAllowed?: () => void;
     redactText?: (text: string) => string;
     captureTransmission?: boolean;
@@ -699,6 +700,7 @@ export class Runner {
             ...this.endedBackgroundNote(),
             ...this.endedSubagentNote(),
             ...this.ext.promptLines(),
+            ...(this.options.progressInstructions ? [this.options.progressInstructions] : []),
             "When the task is done, say briefly what changed and what you ran, with the result.",
             ...(this.options.taskPlan ? [
                 "For work that needs implementation or verification, first inspect relevant workspace files with read-only tools.",

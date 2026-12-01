@@ -73,12 +73,13 @@ import { codeApiLabel } from "./code-api-label";
 import { NativeUsagePanel, TransmissionPanel } from "./TransmissionPanel";
 import { VerificationPanel } from "./VerificationPanel";
 import { TaskList } from "./TaskList";
-import { desktopPlanAnalysisCopy } from "../../../../locales/desktopTaskList";
+import { progressFor, RecordedReads, ReportedTaskList } from "./ReportedTaskList";
+import { desktopProgressCopy, desktopPlanAnalysisCopy } from "../../../../locales/desktopTaskList";
 import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { ChatConversationActions, ChatHistory, ChatWorkspace, chatTitle, sidebarCopy, useChatHistory } from "./ChatWorkspace";
 import { PermissionProfileSelect } from "./PermissionProfileSelect";
 import { PermissionSettings } from "./PermissionSettings";
-import { CodeProjectPicker, CodeProjectRunItem, CodeSidebarProject, CreateProjectMenu, WorktreeToggle } from "./CodeProjects";
+import { CodeProjectPicker, CodeProjectRunItem, CodeSidebarProject, CreateProjectMenu, savedCodeRows, WorktreeToggle } from "./CodeProjects";
 import type { CodeProjectItem } from "../code-project-contract";
 import { ComposerPermission } from "./ComposerPermission";
 import { CodeModelPicker } from "./CodeModelPicker";
@@ -216,6 +217,10 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
   const apiUsage = task.apiUsage && task.transmission.length > 0 &&
     <TransmissionPanel records={task.transmission} usage={task.apiUsage} taskId={task.id} language={language} />;
   const hasDiagnostics = task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0;
+  const progress = progressFor(task);
+  const active = ["starting", "running", "approval", "stopping", "clarification"].includes(task.status);
+  const nativeList = !!task.plan?.items.length;
+  const hasPlanMarker = task.entries.some(entry => entry.role === "plan");
   const analysis = task.plan?.analysis;
   const analysisPosition = analysis ? Math.max(task.entries.findIndex(({ role }) => role === "plan"),
     task.entries.findLastIndex(({ role }) => role === "user") + 1) : -1;
@@ -223,15 +228,17 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
     <ol className={task.entries.length > 40 ? "thread code-thread long-thread" : "thread code-thread"} aria-label={copy.taskConversation}>
       {task.entries.map((entry, index) => {
       const references = entry.role === "user" ? entry.references ?? (index === 0 ? task.references : undefined) : undefined;
+      const current = index === progress.latestUser;
+      const body = progress.answers.get(index);
       return <Fragment key={index}>
       {analysis && index === analysisPosition && <CodePlanAnalysis analysis={analysis} language={language} />}
-      {(entry.role !== "plan" || !!task.plan?.items.length) && <li className={`entry entry--${entry.role}`}>
+      {(entry.role !== "plan" || nativeList) && body !== "" && <li className={`entry entry--${entry.role}`}>
         {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort}
           models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
           : entry.role === "event"
           ? <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
           : entry.role === "assistant" ? <div>{entry.source && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
-            <div data-handoff-content="code"><AnswerMessage text={entry.text} language={language} /></div></div> : <div>
+            <div data-handoff-content="code"><AnswerMessage text={body ?? entry.text} language={language} /></div></div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
             {entry.turn !== undefined && onRewound && <TurnMenu task={task} turn={entry.turn} language={language} onRewound={onRewound} notify={(text) => setTurnNotice(text ? { key: turnKey, text } : null)} />}
             {!!references?.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
@@ -239,6 +246,13 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
                 reference={reference} copy={copy} source="task" id={task.id} />)}
             </ul>}
           </div>}
+      </li>}
+      {entry.role === "user" && !current && (progress.reports.has(index) || progress.requests.has(index) && !nativeList) &&
+        <li className="entry entry--plan"><ReportedTaskList rows={progress.reports.get(index)} requested={progress.requests.get(index)}
+          active={false} language={language} /></li>}
+      {current && nativeList && !hasPlanMarker && task.plan && <li className="entry entry--plan">
+        <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort}
+          models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
       </li>}
       {index === 0 && stage && <li className="entry code-continuation" role="status">
         <strong>{continued ? continuationCopy.continued : destinationCli
@@ -249,15 +263,20 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       </li>}</Fragment>;
       })}
       {analysis && analysisPosition === task.entries.length && <CodePlanAnalysis analysis={analysis} language={language} />}
-      {task.status === "running" && task.streamingAnswer && <li className="entry entry--assistant">
+      {task.status === "running" && progress.streaming && <li className="entry entry--assistant">
         {task.liveCli && taskCli && <small className="answer-source">{taskCli} · {task.liveCliModel ?? native.cliDefaultModel}</small>}
-        <AnswerMessage text={task.streamingAnswer} language={language} />
+        <AnswerMessage text={progress.streaming} language={language} />
+      </li>}
+      {progress.latestUser >= 0 && !nativeList && task.status !== "clarification" && <li className="entry entry--plan">
+        <ReportedTaskList rows={progress.reports.get(progress.latestUser)} requested={progress.requests.get(progress.latestUser)}
+          active={active} language={language} />
       </li>}
       {task.pendingFollowUp && <li className="entry entry--user">
         <div>{task.pendingFollowUp}</div>
         <small className="pending-follow-up" role="status">{copy.queuedFollowUp}</small>
       </li>}
     </ol>
+    {progress.latestUser >= 0 && <RecordedReads reads={progress.reads} language={language} />}
     {turnNotice?.key === turnKey && <p className="turn-notice" role="status">{turnNotice.text}</p>}
     {task.status === "blocked" && task.quota && <CodeQuotaPanel quota={task.quota} language={language} openSettings={openSettings} />}
     {continued && <details className="code-continuation-details">
@@ -284,7 +303,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       <span className="task-status-label">
         {(task.status === "starting" || task.status === "running") &&
           <LoaderCircle className="code-running-spinner" size={15} aria-hidden="true" />}
-        {copy[statusLabels[task.status]]}
+        {task.status === "completed" && (nativeList ? task.plan!.items.some(row => !row.complete && !row.cancelled) : task.liveCli || task.readOnly)
+          ? desktopProgressCopy[language][3] : copy[statusLabels[task.status]]}
       </span>
       {task.execution?.executionMode === "tomverse_api" && <span>{codeApiLabel(task, models, language)}</span>}
       {taskCli && <span>{desktopCodeExecutionCopy[language][task.liveCli ? "cliLive" : "cliFixture"].replace("{cli}",
@@ -746,14 +766,9 @@ function Desktop() {
     ...(snapshot?.activeCodeRuns ?? []),
     ...(snapshot?.parallel?.rows.filter((row) => row.kind === "foreground" && row.state !== "done") ?? []),
   ].toReversed() : [];
-  const activeTaskIds = new Set(activeCodeRows.map(({ taskId }) => taskId));
   const visibleActiveCodeRuns = activeCodeRows.filter(({ title }) => title.toLowerCase().includes(historyFilter));
   const showStartingCode = !snapshot?.busy && !!startingCodeTitle && startingCodeTitle.toLowerCase().includes(historyFilter);
-  const visibleCodeHistory = surface === "code" ? snapshot?.history
-    .filter(({ id }) => !activeTaskIds.has(id))
-    .map((entry) => ({ ...entry, title: entry.unreadable ? native.unreadableTask : entry.title || copy.codeTask }))
-    .filter(({ title }) => title.toLowerCase().includes(historyFilter))
-    .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.id.localeCompare(a.id)) ?? [] : [];
+  const visibleCodeHistory = surface === "code" && snapshot ? savedCodeRows(snapshot.history, activeCodeRows, historyFilter, language) : [];
   const selectedHistoryTitle = snapshot?.history.find(({ id }) => id === task?.id)?.title;
   const catalogUnavailable = codeCatalog === "failed" || codeCatalog === "planRequired" || (codeCatalog === "ready" && !selectedModel);
   const canReloadCatalog = !busy && online && !cliRoute && !liveCliOffered && catalogUnavailable &&

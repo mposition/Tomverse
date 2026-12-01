@@ -297,8 +297,8 @@ recorder의 비트레이트는 32 kbps로 **고정**합니다. 브라우저에 �
    정산 기준으로 승인합니다.**
 
    register는 텍스트 모델의 `PENDING_VERIFIED_PRICE_REGISTER`와 **분리**합니다
-   (`lib/voiceInputPricing.ts`). 담당자·검증 티켓·등록일·기한을 데이터로 들고
-   있고, 기한이 지나면 검사가 경고에서 실패로 바뀝니다.
+   (`lib/voiceInputPricing.ts`). 담당자·검증 티켓·재확인일을 기록합니다. 기한이
+   지정된 항목은 마감일에 검사가 경고에서 실패로 바뀝니다.
 
    **`measured_clip` 승인의 근거는 다른 선택지가 없다는 것이 아니라, 이것이
    맞는 것을 잰다는 것입니다.** 설정된 모델은 token-billed라 동기 응답에 초가
@@ -756,10 +756,14 @@ readiness가 판정하는 모델과 port가 실제로 호출하는 모델이 갈
 
 #### 6.1.5 재검증 마감은 예고를 갖습니다
 
-**마감 자체는 그대로 gate입니다.** `reverifyBy`가 지나면
-`check:voice-price-register`가 실패하고, 그 검사는 PR Fast Gate에 있으므로 그
-순간부터 모든 PR이 막힙니다. 이 규칙은 완화하지 않습니다 — 아무도 다시 읽지
-않은 가격은 한때 참이었던 가격이고, 마감이 곧 그 층의 전부입니다.
+운영자는 2026-12-01에 `gpt-4o-mini-transcribe`와 `gpt-4o-transcribe`의 공개
+토큰 단가를 재확인하고 두 항목의 정기 재확인 기한을 없애기로 했습니다(#1247).
+두 모델의 공급자 종료일은 2027-02-26입니다. [OpenAI 종료 일정](https://developers.openai.com/api/docs/deprecations)
+
+**`reverifyBy`가 지정된 항목은 마감이 gate입니다.** 기한이 지나면 PR Fast Gate의
+`check:voice-price-register`가 실패합니다. 운영자가 기한을 면제한 항목은
+`reverifyBy: null`로 표시합니다. 등록 항목, 담당자, 티켓, 확인일, 청구 근거와 단가
+검사는 기한 면제 항목에도 적용됩니다.
 
 **바뀐 것은 그 사실이 언제 처음 들리는가입니다.** 이전에는 마감 당일 아침에
 모든 PR이 한꺼번에 빨개지는 것이 첫 신호였습니다. 검사는 옳게 동작했지만

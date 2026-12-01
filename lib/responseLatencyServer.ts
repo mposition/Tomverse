@@ -9,6 +9,7 @@ export function createServerLatency(id: string, now = () => performance.now()) {
   let finished = false;
   let refinerRouterPreparation: ResponseLatencyContext["refinerRouterPreparation"];
   let routingEnded: number | undefined;
+  let routerArm: ResponseLatencyContext["trivialRouterArm"];
   // Moments before the response stream exists, for a turn that never reaches one. Not part of the
   // stored sample: they exist so a request that dies early (a client that gave up waiting for
   // headers) can still say how far it got and what it was waiting on.
@@ -19,6 +20,9 @@ export function createServerLatency(id: string, now = () => performance.now()) {
     dimensions,
     setRefinerRouterPreparation(arm: ResponseLatencyContext["refinerRouterPreparation"]) {
       refinerRouterPreparation = arm;
+    },
+    trivialRouterArm(arm: NonNullable<ResponseLatencyContext["trivialRouterArm"]>) {
+      routerArm = arm;
     },
     /** Names a point on the way to the stream. Bounded; never carries content. */
     checkpoint(name: string) {
@@ -55,10 +59,16 @@ export function createServerLatency(id: string, now = () => performance.now()) {
       if (finished) return;
       finished = true;
       timings.settlementMs = duration(started);
-      const context = refinerRouterPreparation
-        ? { ...responseLatencyContext(process.env), refinerRouterPreparation }
+      const context = refinerRouterPreparation || routerArm
+        ? {
+            ...responseLatencyContext(process.env),
+            ...(refinerRouterPreparation ? { refinerRouterPreparation } : {}),
+            ...(routerArm ? { trivialRouterArm: routerArm } : {}),
+          }
         : undefined;
-      void recordResponseLatency(`${id}:server`, { ...dimensions, modelId, provider, source: "server", outcome, timings, context });
+      void recordResponseLatency(`${id}:server`, {
+        ...dimensions, modelId, provider, source: "server", outcome, timings, context,
+      });
     },
   };
 }

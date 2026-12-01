@@ -24,6 +24,11 @@
  *
  * `outcome` is the turn's settlement outcome, plus `failed_before_stream` for a
  * request that failed before a response stream existed.
+ *
+ * `finishReason` is the provider's own finish reason, kept only on an `empty`
+ * or `failed` turn: it is what says why the turn produced no answer (a `stop`
+ * with no text, a `content-filter`, a `length` spent on reasoning). It is an
+ * SDK enum, never content; anything that does not look like one is `other`.
  */
 
 import type { ChatSearchSummary } from "./chatSearchObservation";
@@ -44,11 +49,17 @@ export type ChatTurnTimingInput = {
     firstVisibleChunkAt: number | null;
     endedAt: number;
     search?: ChatSearchSummary;
+    finishReason?: string | null;
 };
 
 export const CHAT_TURN_TIMING_EVENT = "chat_turn_timing";
 
 const nonNegative = (value: number) => Math.max(0, Math.round(value));
+
+const finishReasonField = (input: ChatTurnTimingInput) =>
+    (input.outcome === "empty" || input.outcome === "failed") && input.finishReason
+        ? { finishReason: /^[a-z][a-z-]{0,31}$/.test(input.finishReason) ? input.finishReason : "other" }
+        : {};
 
 export const chatTurnTimingEvent = (input: ChatTurnTimingInput) => ({
     event: CHAT_TURN_TIMING_EVENT,
@@ -56,6 +67,7 @@ export const chatTurnTimingEvent = (input: ChatTurnTimingInput) => ({
     modelId: input.modelId,
     provider: input.provider,
     outcome: input.outcome,
+    ...finishReasonField(input),
     ...(input.search ? { search: input.search } : {}),
     firstVisibleChunkSent: input.firstVisibleChunkAt !== null,
     serverMsToFirstVisibleChunk:

@@ -16,9 +16,9 @@
  *
  * ## What an entry claims, and what it does not
  *
- * An entry says: this model's list price was read from the provider's own
- * pricing page on `verifiedAt`, by `owner`, under `ticket`, and somebody has
- * to look again by `reverifyBy`. It does **not** claim the price was observed
+ * An entry records the published token rates that `owner` read on `verifiedAt`
+ * from the provider's documentation under `ticket`. A scheduled rereading
+ * uses `reverifyBy`. It does **not** claim the price was observed
  * on an invoice -- that is `costObservation`, and it is `null` until the paid
  * verification in §6.1.2 has actually run. A register that could not tell
  * those apart would let a list price stand in for a measurement.
@@ -34,9 +34,9 @@
  *
  * ## Why the deadline is enforced rather than advisory
  *
- * A price nobody has re-read is a price that used to be true. The check turns
- * from warning to failure at `reverifyBy` so the register cannot quietly
- * become a record of what was true a year ago.
+ * Entries with a scheduled deadline warn before `reverifyBy` and fail after it.
+ * The operator waived periodic rereading for the two existing transcription
+ * models on 2026-12-01 (#1247).
  */
 
 /**
@@ -126,7 +126,7 @@ export type VoiceModelListPrice = {
 export type VoiceModelPriceEntry = {
   modelId: string;
   price: VoiceModelListPrice;
-  /** The date the price above was read from the provider's pricing page. */
+  /** The date the published token rates were read from the provider's documentation. */
   verifiedAt: string;
   /** Who read it and is accountable for it. A person, never automation. */
   owner: string;
@@ -139,8 +139,8 @@ export type VoiceModelPriceEntry = {
    * repository, or a full URL.
    */
   ticket: string;
-  /** After this date the check fails rather than warns. At most 90 days out. */
-  reverifyBy: string;
+  /** Scheduled rereading within 90 days, or null when the operator waived it. */
+  reverifyBy: string | null;
   /**
    * The invoice this entry's rates were checked against, or `null`.
    *
@@ -234,9 +234,12 @@ export const VOICE_PRICE_REVERIFY_MAX_DAYS = 90;
 /**
  * Every transcription model this deployment may use.
  *
- * Read from developers.openai.com `/api/docs/pricing` on 2026-09-02. The
- * per-minute column is headed "Estimated cost" there, which is why the field
- * is named for the estimate rather than for a rate.
+ * Published token rates were checked on 2026-12-01 on the OpenAI model pages.
+ * https://developers.openai.com/api/docs/models/gpt-4o-mini-transcribe
+ * https://developers.openai.com/api/docs/models/gpt-4o-transcribe
+ * The per-minute estimates come from the September 2026 pricing table.
+ * OpenAI scheduled both models to shut down on 2027-02-26.
+ * https://developers.openai.com/api/docs/deprecations
  */
 export const VOICE_MODEL_PRICE_REGISTER: readonly VoiceModelPriceEntry[] = [
   {
@@ -251,10 +254,10 @@ export const VOICE_MODEL_PRICE_REGISTER: readonly VoiceModelPriceEntry[] = [
       outputPerMillionTokensUsd: 5.0,
       estimatedCostPerMinuteUsd: 0.003,
     },
-    verifiedAt: "2026-09-02",
+    verifiedAt: "2026-12-01",
     owner: "@mposition",
     ticket: "#1247",
-    reverifyBy: "2026-12-01",
+    reverifyBy: null,
     costObservation: {
       billedOn: "2026-09-02",
       totalUsd: 0.001616,
@@ -299,10 +302,10 @@ export const VOICE_MODEL_PRICE_REGISTER: readonly VoiceModelPriceEntry[] = [
       outputPerMillionTokensUsd: 10.0,
       estimatedCostPerMinuteUsd: 0.006,
     },
-    verifiedAt: "2026-09-02",
+    verifiedAt: "2026-12-01",
     owner: "@mposition",
     ticket: "#1247",
-    reverifyBy: "2026-12-01",
+    reverifyBy: null,
     costObservation: {
       billedOn: "2026-09-09",
       totalUsd: 0.00083,
@@ -497,7 +500,7 @@ export const voicePriceReverificationNotices = (input: {
   const notices: VoicePriceReverificationNotice[] = [];
   for (const modelId of input.modelIds) {
     const entry = register.find((candidate) => candidate.modelId === modelId);
-    if (!entry) continue;
+    if (!entry || entry.reverifyBy === null) continue;
     const reverifyBy = parseDay(entry.reverifyBy);
     if (reverifyBy === null) continue;
     const daysRemaining = Math.floor((reverifyBy - today) / dayMs);
@@ -567,8 +570,8 @@ export const auditVoicePriceRegister = (input: {
       });
     }
     const verifiedAt = parseDay(entry.verifiedAt);
-    const reverifyBy = parseDay(entry.reverifyBy);
-    if (verifiedAt === null || reverifyBy === null) {
+    const reverifyBy = entry.reverifyBy === null ? null : parseDay(entry.reverifyBy);
+    if (verifiedAt === null || (entry.reverifyBy !== null && reverifyBy === null)) {
       problems.push({
         modelId,
         code: "expired",
@@ -576,19 +579,21 @@ export const auditVoicePriceRegister = (input: {
       });
       continue;
     }
-    if (reverifyBy - verifiedAt > VOICE_PRICE_REVERIFY_MAX_DAYS * dayMs) {
-      problems.push({
-        modelId,
-        code: "reverify_window_too_long",
-        detail: `more than ${VOICE_PRICE_REVERIFY_MAX_DAYS} days between the reading and its deadline`,
-      });
-    }
-    if (input.now.getTime() > reverifyBy) {
-      problems.push({
-        modelId,
-        code: "expired",
-        detail: `the price was last read on ${entry.verifiedAt} and was due for re-reading by ${entry.reverifyBy}`,
-      });
+    if (reverifyBy !== null) {
+      if (reverifyBy - verifiedAt > VOICE_PRICE_REVERIFY_MAX_DAYS * dayMs) {
+        problems.push({
+          modelId,
+          code: "reverify_window_too_long",
+          detail: `more than ${VOICE_PRICE_REVERIFY_MAX_DAYS} days between the reading and its deadline`,
+        });
+      }
+      if (input.now.getTime() > reverifyBy) {
+        problems.push({
+          modelId,
+          code: "expired",
+          detail: `the price was last read on ${entry.verifiedAt} and was due for re-reading by ${entry.reverifyBy}`,
+        });
+      }
     }
 
     const { audioInputPerMillionTokensUsd: audioRate } = entry.price;

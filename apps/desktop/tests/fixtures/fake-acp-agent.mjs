@@ -139,6 +139,14 @@ async function prompt(id, params) {
     out({ id, result: { stopReason: "end_turn" } });
     return;
   }
+  if (tag === "progress") {
+    notify(sessionId, { sessionUpdate: "plan", entries: [{ content: "Review the request", status: "completed" }, { content: "Read the marker", status: "in_progress" }] });
+    notify(sessionId, { sessionUpdate: "tool_call", kind: "read", title: "Read file", toolCallId: "read", status: "in_progress", rawInput: { path: "notes.txt" } });
+    notify(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "read", status: "completed" });
+    notify(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Read the marker." } });
+    out({ id, result: { stopReason: "end_turn" } });
+    return;
+  }
   if (tag === "formats") {
     await formats(sessionId);
     notify(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "formats done" } });
