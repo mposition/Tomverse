@@ -48,7 +48,7 @@ export function journalEntries(state: SessionState, key?: string): Entry[] {
     if (compacted && start + index === 0) return [];
     if (message.role !== "user" && message.role !== "assistant") return [];
     const turn = message.role === "user" ? promptAt.get(start + index) : undefined;
-    if (turn && state.tasks[turn]) return [{ ...userEntry(state.tasks[turn]!.prompt), references: journalReferences(state, key, turn) }];
+    if (turn !== undefined && state.tasks[turn]) return [{ ...userEntry(state.tasks[turn]!.prompt), references: journalReferences(state, key, turn) }];
     const text = message.role === "user" && start + index === 0 && original && (original.references?.length || state.codeContinuation)
       ? original.prompt : typeof message.content === "string"
       ? message.content

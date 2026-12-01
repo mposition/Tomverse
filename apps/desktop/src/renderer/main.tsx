@@ -414,6 +414,7 @@ function Desktop() {
   const [delegationForm, setDelegationForm] = useState<"ssh" | null>(null);
   const [handoffNotice, setHandoffNotice] = useState<HandoffNotice | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [apiHandoffTask, setApiHandoffTask] = useState<string | null>(null);
   const [dispatchingCode, setDispatchingCode] = useState(false);
   const [startingCodeTitle, setStartingCodeTitle] = useState("");
   const [historyDraft, setHistoryDraft] = useState(false);
@@ -715,7 +716,9 @@ function Desktop() {
   const nativeTask = task?.nativeSession;
   const pausedByQuota = task?.status === "blocked" && !!task.quota;
   const pausedForInput = pausedByQuota || waitingForAnswer;
-  const continueApi = Boolean(task?.canContinueConversation && task.execution?.executionMode === "tomverse_api" && !codeHandoff);
+  const chooseCliForApiTask = !!task?.canContinueConversation && !task.unreadable && task.execution?.executionMode === "tomverse_api" && liveCli && !codeHandoff;
+  const apiHandoffNeedsChoice = !!task?.liveCli && !!task.id && !codeHandoff && snapshot?.codeExecutionPreference === "tomverse_api" && apiHandoffTask !== task.id;
+  const continueApi = Boolean(!chooseCliForApiTask && task?.canContinueConversation && task.execution?.executionMode === "tomverse_api" && !codeHandoff);
   const taskSelectionLocked = !!task && (snapshot?.busy || pausedForInput || continueApi);
   const composerModelId = (taskSelectionLocked && !hybridAdaptive && task.model) || selectedModel?.id || "";
   const composerModelName = models.find(({ id }) => id === composerModelId)?.name || composerModelId ||
@@ -727,9 +730,9 @@ function Desktop() {
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" :
     pausedByQuota ? task.canResumeAfterQuota : continueApi || (waitingForAnswer && task.canAnswerClarification)) &&
     !task?.pendingFollowUp && !codeHandoff && (continueApi || !codeReferences.length);
-  const continueLiveCliId = !busy && !codeHandoff && liveCli && task?.liveCli && task.id &&
-    task.execution?.executionMode === "provider_cli" && !task.worktree?.unavailable && canContinueLiveCliStatus(task.status) &&
-    (hybridAdaptive || (selectedCli && task.execution.cli === liveCliNames[selectedCli])) ? task.id : undefined;
+  const continueLiveCliId = !busy && !codeHandoff && task?.id && !task.worktree?.unavailable &&
+    (chooseCliForApiTask || (task.liveCli && canContinueLiveCliStatus(task.status))) &&
+    (hybridAdaptive || selectedCli || (apiHandoffTask === task.id && snapshot?.codeExecutionPreference === "tomverse_api" && selectedModel)) ? task.id : undefined;
   const queueTarget = task?.id && snapshot?.busy && (task.status === "running" || task.status === "approval") &&
     task.execution?.executionMode === "tomverse_api" && !codeHandoff && !codeReferences.length ? task.id : undefined;
   const canQueue = !!queueTarget && online && !requesting && !!prompt.trim();
@@ -746,10 +749,10 @@ function Desktop() {
   const canStartCode = cliFixtureModel ? (prompt.trim() || codeHandoff) &&
     (codeMode !== "agent" || (snapshot?.nativeFixtureEdits && saveNativeHistory))
     : liveCli ? (prompt.trim() || codeHandoff) && (hybridAdaptive || codeRoute.executionMode === "provider_cli")
-    : (prompt.trim() || codeHandoff) && codeRoute.executionMode === "tomverse_api" &&
-      (codeGit?.kind !== "unavailable" || workspaceChoice?.kind === "local");
+    : (prompt.trim() || codeHandoff) && snapshot?.codeExecutionPreference === "tomverse_api" && codeRoute.executionMode === "tomverse_api" &&
+      (continueLiveCliId || codeGit?.kind !== "unavailable" || workspaceChoice?.kind === "local");
   const unresolvedApiTask = !codeHandoff && !busy && task?.execution?.executionMode === "tomverse_api" && task.status === "unknown";
-  const canSendCode = !unresolvedApiTask && online && snapshot?.root && !requesting && (snapshot.busy || pausedForInput || continueApi ? canFollowUp && prompt.trim() : canStartCode);
+  const canSendCode = !apiHandoffNeedsChoice && !unresolvedApiTask && online && snapshot?.root && !requesting && (snapshot.busy || pausedForInput || continueApi ? canFollowUp && prompt.trim() : canStartCode);
   const handoffSource = account?.stage === "connected" && !nativeImages &&
     (snapshot?.localFixture || snapshot?.codeKey.stage === "connected" || snapshot?.codeKey.stage === "account")
     ? nativeChat && chat.conversation ? "chat" : surface === "code" && snapshot?.capabilities?.chatWrite && task?.id ? "code" : null : null;
@@ -781,10 +784,11 @@ function Desktop() {
     tomverseRoute && !capabilitiesPending && !snapshot.capabilities?.codeSession;
   const needsCodeProject = !busy && online && selectedModel && !snapshot?.root;
   const canChooseApi = !busy && online && !pausedForInput && !cliFixtureModel && snapshot?.root &&
-    selectedModel && codeRoute.executionMode !== "tomverse_api";
+    (snapshot.codeExecutionPreference === "provider_cli" || apiHandoffNeedsChoice);
   let codeStatus = "";
   if (!busy && snapshot && online) {
-    if (pausedByQuota && task.execution) {
+    if (apiHandoffNeedsChoice) codeStatus = executionCopy.apiRequired;
+    else if (pausedByQuota && task.execution) {
       codeStatus = task.execution.executionMode === "provider_cli"
         ? executionCopy.cliFixture.replace("{cli}", cliName(task.execution.cli, language)) : "Tomverse API";
     } else if (liveCliOffered && !liveCli) {
@@ -1012,7 +1016,7 @@ ${text}` : text;
       const issue = await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
         // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
-        handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: workspaceChoice,
+        handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: continueLiveCliId ? undefined : workspaceChoice,
         continueLiveCliId,
         ...(codeMode === "agent" && engine.independentReview ? { independentReview: engine.independentReview } : {}),
         referenceIds: codeReferences.map(({ id }) => id),
@@ -1021,6 +1025,7 @@ ${text}` : text;
         ...(!cliRoute && engine.orchestrate && executionMode === "tomverse_api" ? { orchestrate: true } : {}),
         permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
       if (issue) { setNotice(issue); return; }
+      setApiHandoffTask(null);
       if (previousNamespace.current === namespace && composer.current?.value === prompt) changeDraft("");
       clearPromptAttachments(attachmentScope);
       setCodePlugin(undefined);
@@ -1298,7 +1303,7 @@ ${text}` : text;
           {task && surface === "code" && <SubagentPanel task={task} language={language} />}
           {surface === "code" && <CodeComputer language={language} />}
           {task && surface === "code" && <QueuePanel task={task} language={language} live={!!queueTarget} />}
-          {(historyDraft || task?.liveCli) && !busy && !unresolvedApiTask && !waitingForAnswer && !continueApi && !continueLiveCliId && <p className="notice">{copy.newHistoryRequest}</p>}
+          {(historyDraft || task?.liveCli) && !busy && !unresolvedApiTask && !waitingForAnswer && !continueApi && !apiHandoffNeedsChoice && !continueLiveCliId && <p className="notice">{copy.newHistoryRequest}</p>}
           {snapshot?.remote && <RemoteProjectStatus language={language} remote={snapshot.remote} />}
           <CodeDelegationPanel key={accountDraft} language={language} ssh={snapshot?.remoteEnabled === true && Boolean(snapshot.remote)}
             remote={snapshot?.remote} grants={snapshot?.delegations ?? []}
@@ -1317,8 +1322,14 @@ ${text}` : text;
             }}>{copy.reloadCodeModels}</button>}
             {canChooseApi && <button className="soft" type="button" onClick={() => {
               composer.current?.focus();
+              setApiHandoffTask(task?.id ?? null);
               void act(() => window.desktop.setCodeExecutionPreference("tomverse_api"));
             }}>{executionCopy.useApi}</button>}
+            {!busy && !pausedForInput && online && tomverseRoute && snapshot?.providerCliExec?.length && (task?.liveCli || task?.canContinueConversation) ?
+              <button className="soft" type="button" onClick={() => {
+                setApiHandoffTask(null);
+                void act(() => window.desktop.setCodeExecutionPreference("provider_cli"));
+              }}>{executionCopy.providerCli}</button> : null}
             {!busy && online && needsCodeConnection && account?.stage !== "unavailable" &&
               <button className="soft" type="button" onClick={() => {
                 const connected = account?.stage === "connected";

@@ -46,7 +46,9 @@ test("a waiting CLI stays visible while a second CLI starts with two images in a
 
 test("consecutive Claude tools collapse without hiding replies, failures or command output", cliFixture, () => exerciseProviderCli("activity"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity") {
+test("an existing task switches trusted CLI channels and uses the API only after selection and send", cliFixture, () => exerciseProviderCli("handoff"));
+
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -208,6 +210,66 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
+    if (scenario === "handoff") {
+      await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
+      await setPermission("ask");
+      await chooseCli("Claude Fixture Opus");
+      await send("Continue with Claude");
+      await openCard();
+      await answerCard("Allow once");
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.equal((await state()).task?.id, legacyId);
+      assert.match((await seen()).prompt, /I inspected the project/);
+      assert.equal(gateway.completions.length, 0);
+      await page.getByRole("button", { name: "Use Tomverse API", exact: true }).click();
+      await chooseCodeModel(page, { model: "fake-coder" });
+      assert.equal(gateway.completions.length, 0);
+      await send("Continue with the selected API model");
+      await expect.poll(() => gateway.completions.length).toBe(1);
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.equal((await state()).task?.id, legacyId);
+      assert.match(JSON.stringify(gateway.completions[0]!.body), /I inspected the project/);
+      assert.match(JSON.stringify(gateway.completions[0]!.body), /docs\/new\.md/);
+      await newTask();
+      await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
+      let saved = (await state()).task!;
+      assert.equal(saved.execution?.executionMode, "tomverse_api");
+      assert.ok(saved.entries.some((entry) => entry.role === "assistant" && entry.text === "I inspected the project."));
+      assert.ok(saved.entries.some((entry) => entry.role === "assistant" && entry.text === "Executed through the API."));
+      assert.equal((await state()).history.filter((row) => row.id === legacyId).length, 1);
+      await page.getByRole("button", { name: "Provider CLI", exact: true }).click();
+      await chooseCli("GPT 6.2 Astra");
+      await send("Return to the local CLI");
+      await expect.poll(async () => (await state()).task?.entries.some((entry) => entry.role === "user" && entry.text === "Return to the local CLI")).toBe(true);
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      saved = (await state()).task!;
+      assert.equal(saved.id, legacyId);
+      assert.equal(saved.execution?.executionMode, "provider_cli");
+      assert.match((await seen()).prompt, /Executed through the API/);
+      assert.match((await seen()).prompt, /docs\/new\.md/);
+      await page.evaluate((path) => window.desktop.trustCliPath({ provider: "mistral", path }), vibe);
+      await expect.poll(async () => (await state()).providerCliModels?.mistral?.map(({ id }) => id)).toContain("vibe/large");
+      await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+      await send("Continue through ACP [simple]");
+      await openCard();
+      await answerCard("Skip action");
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.equal((await state()).task?.id, legacyId);
+      assert.equal((await state()).task?.liveCliSelection, "provider-cli:mistral:local:vibe/large");
+      assert.equal(gateway.completions.length, 1);
+      await newTask();
+      await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
+      assert.equal((await state()).task?.liveCliSelection, "provider-cli:mistral:local:vibe/large");
+      await page.getByRole("button", { name: "Use Tomverse API", exact: true }).click();
+      await chooseCodeModel(page, { model: "fake-coder" });
+      await send("Finish the ACP task in the API");
+      await expect.poll(() => gateway.completions.length).toBe(2);
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.match(JSON.stringify(gateway.completions.at(-1)!.body), /Continue through ACP/);
+      assert.equal((await state()).task?.id, legacyId);
+      assert.equal((await state()).history.filter(({ id }) => id === legacyId).length, 1);
+      return;
+    }
     if (scenario === "activity") {
       await chooseCli("Claude Fixture Opus");
       await send("Inspect the tool activity [group-tools]");
@@ -693,7 +755,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await expect(codeModelControl(page)).toContainText("Z.ai CLI (via Claude Code)");
     await rm(record, { force: true });
     await send("Read the project on Z.ai");
-    await expect.poll(async () => { try { return (await seen()).prompt; } catch { return ""; } }, { timeout: 30_000 }).toBe("Read the project on Z.ai");
+    await expect.poll(async () => { try { return (await seen()).prompt; } catch { return ""; } }, { timeout: 30_000 }).toContain("Current user request:\nRead the project on Z.ai");
     const zaiRun = await seen();
     for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"]) assert.ok(zaiRun.env.includes(name), name);
     assert.ok(!zaiRun.args.some((arg) => arg.includes(sampleZai)));
@@ -703,7 +765,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic"]);
 
     // Stop ends the CLI and its child.
-    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    await newTask();
     await chooseCli("GPT 6.2 Astra");
     await picker.click();
     await page.getByTestId("permission-item-allow_all").click();
@@ -723,7 +785,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
 
     // Mistral Vibe (an ACP CLI): its own installed executable, trusted by the person, runs a task in the project. Ask puts the CLI's
     // request on the same approval card, a denial reaches the CLI, and Read only denies without a card.
-    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    await newTask();
     assert.deepEqual(await page.evaluate((input) => window.desktop.trustCliPath(input), { provider: "mistral" as const, path: vibe }), { status: "userTrusted" });
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic", "mistral"]);
     await expect.poll(async () => (await state()).providerCliModels?.mistral?.map(({ id }) => id)).toContain("vibe/large");
@@ -808,6 +870,11 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
     await newTask();
     await send("Route to the API");
+    await expect(page.getByText(/No connected CLI model can run this request/)).toBeVisible();
+    assert.equal(gateway.completions.length, 0);
+    await page.getByRole("button", { name: "Use Tomverse API", exact: true }).click();
+    await chooseCodeModel(page, { model: "fake-coder" });
+    await send("Route to the API");
     await expect(page.getByText("Executed through the API.", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
@@ -816,6 +883,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     assert.deepEqual(choices[1]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
       localClis: ["openai", "anthropic", "mistral"], nameableOnly: true });
     await newTask();
+    await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
+    await chooseCodeModel(page, { model: "smart-adaptive" });
     await send("Route to a Claude catalogue alias");
     await expect.poll(async () => (await state()).task?.title).toBe("Route to a Claude catalogue alias");
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
@@ -825,9 +894,9 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
     await newTask();
     await send("Route to a model missing from the CLI");
-    await expect.poll(async () => (await state()).task?.title).toBe("Route to a model missing from the CLI");
-    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
-    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder", absentModel.id]);
+    await expect(page.getByText(/No connected CLI model can run this request/)).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Code request" })).toHaveValue("Route to a model missing from the CLI");
+    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
 
     // Adding a project rule creates a protected .tomverse directory. Do this after checking the other CLI adapters.
     await newTask();

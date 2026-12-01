@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -506,6 +506,20 @@ test("Codex's write modes make the project's credential files read-only, a folde
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Windows protects the containing directory of an unresolved credential link", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tv-cred-link-"));
+  try {
+    const ssl = join(root, "image", "ssl");
+    await mkdir(ssl, { recursive: true });
+    await writeFile(join(ssl, ".env"), "fixture");
+    await writeFile(join(root, "ordinary.ts"), "fixture");
+    await symlink(join(root, "missing-target"), join(ssl, "cert.pem"), "junction");
+    assert.deepEqual(await credentialPathsIn(root, "win32"), ["image/ssl"]);
+    await symlink(join(root, "missing-target"), join(root, "cert.pem"), "junction");
+    await assert.rejects(credentialPathsIn(root, "win32"), /project root/);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("A folder the search cannot list is read-only as a whole", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {

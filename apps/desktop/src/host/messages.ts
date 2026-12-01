@@ -42,6 +42,7 @@ export type WorkerCommand =
     references: WorkspaceReference[]; pictures?: PickedPicture[]; preference: CodeExecutionMode; browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; computerUse?: boolean; terminalRead?: boolean;
     /** The server offers the Code agent's paid web search (its desktopCodeWebSearch capability). */
     webSearch?: boolean; taskSsh?: boolean; delegation?: SshDelegation;
+    cliHandoff?: { id: string; home: string; provider: LiveCliProvider; checkpointHash: string; context: string };
     continuation?: CodeContinuation & { taskId: string; sourceHome: string; sourceProvider: "openai" | "anthropic" } }
   | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string;
     apiSource?: CodeCliContinuation & { scope: HistoryScope; connection: Connection } })
