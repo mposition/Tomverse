@@ -23,14 +23,12 @@
  * Section 2's provider classes. Owner decision 2026-11-10 added
  * `antigravity` (Google's Antigravity CLI, Gemini 4 on the owner's Google AI
  * Pro sign-in), unverified with an implementation ceiling like Copilot.
- * Owner request 2026-11-28 added `kimi` (Moonshot's Kimi Code plan;
- * through Claude Code since 2026-12-01), unverified at implementation like Cursor, and
- * `qwen` (Alibaba's Qwen Code CLI on the owner's Coding Plan); both take
- * every v22 role, implement by editing files inside a bubblewrap view
- * (AMUX_V22_PROVIDERS). A later decision the same day added `zai`: Claude Code
- * driven against Z.ai's Anthropic-compatible endpoint on the owner's GLM
- * Coding Plan, a class of its own so its runs and reviews carry Z.ai's
- * models, not Anthropic's.
+ * Owner request 2026-11-28 added `kimi` (Moonshot's Kimi Code plan) and `qwen`
+ * (Alibaba's Qwen Code CLI on the owner's Coding Plan), and the owner's
+ * decision that day `zai` (Z.ai's GLM Coding Plan), all unverified at
+ * implementation like Cursor. Qwen implements by editing files, with no
+ * shell, inside a bubblewrap view. Z.ai, and Kimi since 2026-12-01, run Claude
+ * Code and implement as a Claude worker does.
  */
 export const AMUX_WORKER_PROVIDER_CLASSES = ["claude", "codex", "cursor", "copilot", "antigravity", "kimi",
   "qwen", "zai"] as const;
