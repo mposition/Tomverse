@@ -1,3 +1,4 @@
+import { validSteps, type ReportedStep } from "../reported-task-list";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
@@ -27,7 +28,8 @@ export type ExecEvent =
   | { type: "delta"; id: string; text: string }
   | { type: "command"; id: string; command: string; state: "running" | "done" | "failed" | "declined"; exitCode?: number | null; output?: string }
   | { type: "files"; id: string; files: ExecFile[]; state: "running" | "done" | "failed" }
-  | { type: "tool"; id: string; name: string; detail?: string; state: "running" | "done" | "failed" }
+  | { type: "tool"; id: string; name: string; detail?: string; readPath?: string; state: "running" | "done" | "failed" }
+  | { type: "checklist"; steps: ReportedStep[] }
   | { type: "protection_compacted" }
   | { type: "notice"; text: string }
   | { type: "turn"; state: "completed" | "failed"; error?: string };
@@ -260,6 +262,12 @@ export function codexParser() {
     if (!id || !kind) return [];
     const finished = type === "item.completed";
     const status = text(item.status);
+    if (kind === "todo_list" && Array.isArray(item.items) && item.items.length <= 24) {
+      const rows = item.items.map(row => isRecord(row) && typeof row.completed === "boolean" && {
+        title: row.text, status: row.completed ? "completed" : "pending",
+      });
+      return validSteps(rows) ? [{ type: "checklist", steps: rows }] : [];
+    }
     if (kind === "agent_message") return finished && typeof item.text === "string" ? [{ type: "message", id, text: item.text.slice(0, LIVE_CLI_LIMITS.message), ...(text(item.model, 160) && { model: text(item.model, 160) }) }] : [];
     if (kind === "command_execution") {
       const state = !finished || status === "in_progress" ? "running" : status === "declined" ? "declined" : status === "completed" ? "done" : "failed";
@@ -336,7 +344,7 @@ export function claudeParser() {
             uses.set(id, { tool: block.name, path });
             events.push({ type: "files", id, files: path ? [{ path, kind: block.name === "Write" ? "create" : "update" }] : [], state: "running" });
           } else {
-            uses.set(id, { tool: block.name });
+            uses.set(id, { tool: block.name, path: block.name === "Read" ? text(input.file_path, 2048) : undefined });
             events.push({ type: "tool", id, name: block.name.slice(0, 120),
               detail: text(input.file_path, 300) ?? text(input.pattern, 300) ?? text(input.query, 300) ?? text(input.url, 300), state: "running" });
           }
@@ -361,7 +369,7 @@ export function claudeParser() {
           const kind: ExecFile["kind"] = written === "create" ? "create" : "update";
           events.push({ type: "files", id, files: use.path ? [{ path: use.path, kind }] : [], state: failed ? "failed" : "done" });
         } else {
-          events.push({ type: "tool", id, name: use.tool, state: failed ? "failed" : "done" });
+          events.push({ type: "tool", id, name: use.tool, ...(!failed && use.path && { readPath: use.path }), state: failed ? "failed" : "done" });
         }
       }
       return events;

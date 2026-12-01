@@ -36,7 +36,7 @@ const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optiona
 })).max(24) });
 const references = z.array(z.object({ path: codeReferencePath, kind: codeReferenceKind }).strict()).max(MAX_CODE_REFERENCES);
 const entry = z.union([
-  z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000), source: cliAnswerSource.optional(), references: references.optional() }),
+  z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000), source: cliAnswerSource.optional(), readPaths: z.array(z.string().min(1).max(512)).max(32).optional(), references: references.optional() }),
   z.object({ role: z.literal("plan") }),
 ]);
 const checkpoint = z.object({

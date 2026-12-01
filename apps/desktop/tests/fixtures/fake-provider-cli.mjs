@@ -104,6 +104,11 @@ async function codex() {
   out({ type: "item.completed", item: { id: "item_2", type: "file_change", changes: [{ path: "src/a.ts", kind: "update" }, { path: "src/new.ts", kind: "add" }], status: "completed" } });
   if (prompt.endsWith("[test-handoff]")) out({ type: "item.completed", item: { id: "tests", type: "command_execution",
     command: "npm test", aggregated_output: "private tool output", exit_code: 1, status: "failed" } });
+  if (prompt.endsWith("[markdown-reply]")) {
+    const todo = (completed) => ({ id: "list", type: "todo_list", items: [{ text: "Inspect the permit", completed }, { text: "Publish the change", completed: false }] });
+    out({ type: "item.started", item: todo(false) });
+    out({ type: "item.updated", item: todo(true) });
+  }
   const answer = prompt.endsWith("[markdown-reply]") ? [
     "## Permit summary", "", "**Ready** with `context_paths`.", "", "| Field | Value |", "| --- | --- |", "| Permit | Approved |",
     "", "```ts", "const permit = true;", "```", "", "[Documentation](https://example.com/docs) · [Local path](file:///C:/example)",
@@ -137,6 +142,14 @@ function claude() {
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
     const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : "claude-test";
     out({ type: "system", subtype: "init", session_id: first.session_id, model, permissionMode: "default" });
+    if (prompt.includes("Recover this failed API request")) {
+      out({ type: "assistant", uuid: "progress", message: { model, content: [{ type: "text",
+        text: ["```tomverse-tasks", "[x] Review the request", "[~] Inspect the files", "```"].join("\n") }] } });
+      for (const [id, file, failed] of [["file-1", "notes.txt", false], ["file-2", "unread.txt", true]]) {
+        out({ type: "assistant", uuid: id, message: { model, content: [{ type: "tool_use", id, name: "Read", input: { file_path: file } }] } });
+        out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: failed ? "failed" : "file text", is_error: failed }] } });
+      }
+    }
     if (prompt.includes("[repeat-read]")) {
       const reads = [];
       for (const [index, file_path] of ["notes.txt", "notes.txt", "other.txt"].entries()) {

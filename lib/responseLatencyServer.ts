@@ -1,6 +1,6 @@
 import "server-only";
 import { recordResponseLatency } from "@/lib/responseLatencyStore";
-import type { ResponseLatencyDimensions, ResponseLatencySample, ResponseLatencyTimings } from "@/lib/responseLatencyCore";
+import { responseLatencyContext, type ResponseLatencyContext, type ResponseLatencyDimensions, type ResponseLatencySample, type ResponseLatencyTimings } from "@/lib/responseLatencyCore";
 
 export function createServerLatency(id: string, now = () => performance.now()) {
   const started = now();
@@ -8,6 +8,7 @@ export function createServerLatency(id: string, now = () => performance.now()) {
   const dimensions: ResponseLatencyDimensions = { product: "unknown", mode: "unknown", modelId: null, provider: null };
   let finished = false;
   let routingEnded: number | undefined;
+  let routerArm: ResponseLatencyContext["trivialRouterArm"];
   // Moments before the response stream exists, for a turn that never reaches one. Not part of the
   // stored sample: they exist so a request that dies early (a client that gave up waiting for
   // headers) can still say how far it got and what it was waiting on.
@@ -16,6 +17,9 @@ export function createServerLatency(id: string, now = () => performance.now()) {
   const duration = (since: number) => Math.max(0, Math.min(3_600_000, Math.round(now() - since)));
   return {
     dimensions,
+    trivialRouterArm(arm: NonNullable<ResponseLatencyContext["trivialRouterArm"]>) {
+      routerArm = arm;
+    },
     /** Names a point on the way to the stream. Bounded; never carries content. */
     checkpoint(name: string) {
       if (checkpoints.length < 32) checkpoints.push({ name, ms: duration(started) });
@@ -53,7 +57,10 @@ export function createServerLatency(id: string, now = () => performance.now()) {
       if (finished) return;
       finished = true;
       timings.settlementMs = duration(started);
-      void recordResponseLatency(`${id}:server`, { ...dimensions, modelId, provider, source: "server", outcome, timings });
+      void recordResponseLatency(`${id}:server`, {
+        ...dimensions, modelId, provider, source: "server", outcome, timings,
+        ...(routerArm ? { context: { ...responseLatencyContext(process.env), trivialRouterArm: routerArm } } : {}),
+      });
     },
   };
 }

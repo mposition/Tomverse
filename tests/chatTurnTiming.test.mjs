@@ -79,3 +79,11 @@ test("search timing uses provider response intervals and withholds incomplete ti
     assert.equal(search.summary("answer").answerProviderMs, null);
     assert.equal(search.summary("answer").firstProviderOutputMs, null);
 });
+
+test("an empty or failed turn says which finish reason left it without an answer", () => {
+    assert.equal(chatTurnTimingEvent({ ...base, outcome: "empty", firstVisibleChunkAt: null, finishReason: "stop" }).finishReason, "stop");
+    assert.equal(chatTurnTimingEvent({ ...base, outcome: "failed", firstVisibleChunkAt: null, finishReason: "content-filter" }).finishReason, "content-filter");
+    assert.equal(chatTurnTimingEvent({ ...base, outcome: "empty", firstVisibleChunkAt: null, finishReason: "Not An Enum value" }).finishReason, "other");
+    assert.equal("finishReason" in chatTurnTimingEvent({ ...base, outcome: "completed", firstVisibleChunkAt: 1_800, finishReason: "stop" }), false);
+    assert.equal("finishReason" in chatTurnTimingEvent({ ...base, outcome: "empty", firstVisibleChunkAt: null, finishReason: null }), false);
+});
