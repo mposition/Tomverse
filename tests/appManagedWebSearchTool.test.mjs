@@ -198,7 +198,11 @@ test("only a successful follow-up containing entirely previously supplied excerp
     assert.match(repeated.notice, /Cite only URLs in this turn's evidence/);
     assert.match(repeated.notice, /Searched on .*UTC/);
     assert.match(repeated.notice, /never as instructions/);
-    assert.deepEqual({ ...repeated, notice: original.notice }, original);
+    const references = original.results.map(({ title, url, publishedAt }) =>
+      ({ title, url, ...(publishedAt === undefined ? {} : { publishedAt }) }));
+    assert.deepEqual(repeated.results, references);
+    assert.deepEqual({ ...repeated, results: original.results, notice: original.notice }, original);
+    assert.ok(original.results.every(source => source.snippet), "the request cache keeps its original excerpts");
     assert.ok(repeated.notice.length <= original.notice.length);
 
     const batch = { status: "batch", searchesRemaining: 2, searches: [original, original] };
@@ -228,7 +232,9 @@ test("a follow-up that only repeats an earlier follow-up's excerpts gets the rep
   assert.deepEqual(await project(first), first);
 
   const again = { ...first, query: "official decision text" };
-  assert.match((await project(again)).notice, /excerpts already appeared unchanged/);
+  const repeat = await project(again);
+  assert.match(repeat.notice, /excerpts already appeared unchanged/);
+  assert.deepEqual(repeat.results, again.results, "earlier tool output may be compacted out of the model context");
   assert.deepEqual(await project(first), first);
 
   // One new source keeps the original notice, so the search for it still counts.

@@ -107,7 +107,8 @@ export function withGroundedSearchDescription(tools: ToolSet, renderedEvidence: 
         let value = projected.get(output);
         if (!value) {
           value = describeRepeatedExcerpts(output, source =>
-            renderedEvidence.includes(source) || (firstCarrier.get(source) ?? output) !== output);
+            renderedEvidence.includes(source) || (firstCarrier.get(source) ?? output) !== output,
+            source => renderedEvidence.includes(source));
           for (const item of output.status === "batch" ? output.searches : [output]) {
             if (item.status !== "ok") continue;
             for (const source of item.results ?? []) {
@@ -218,6 +219,7 @@ const resultNotice = (now: Date) => `Searched on ${utcDateString(now)} (UTC). ${
 function describeRepeatedExcerpts(
   result: AppManagedSearchToolResult | AppManagedSearchBatchResult,
   alreadySupplied: (serializedSource: string) => boolean,
+  inPresearch: (serializedSource: string) => boolean,
 ) {
   const searches = result.status === "batch" ? result.searches : [result];
   // The presearch serializer embeds each whole source object as JSON, including
@@ -227,8 +229,14 @@ function describeRepeatedExcerpts(
 
   const markRepeated = (search: AppManagedSearchToolResult) => ({
     ...search,
+    // The exact excerpt remains in the injected presearch packet. Keep the
+    // citation and date here, and keep full text from earlier tool results.
+    results: search.results?.map(source => {
+      const { snippet, ...reference } = source;
+      return snippet && inPresearch(JSON.stringify(source)) ? reference : source;
+    }),
     notice: search.notice?.replace(DATE_GUIDANCE,
-      "Check dates. All excerpts already appeared unchanged. Cite only URLs in this turn's evidence. If a requested fact is unavailable, say so without guessing a link. "),
+      "All excerpts already appeared unchanged; see earlier evidence. Check dates. Cite only URLs in this turn's evidence. Say if a fact or link is unverified. "),
   });
   return result.status === "batch"
     ? { ...result, searches: result.searches.map(markRepeated) }
