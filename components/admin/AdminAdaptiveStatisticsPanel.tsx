@@ -67,6 +67,27 @@ function MeasureTable({ caption, measures }: { caption: string; measures: Measur
 
 const duration = (value: number | null) => value === null ? "—" : `${value.toFixed(1)} ms`;
 
+export function AutoLlmRouterCallStatistics({ stats }: { stats: Report["llmRouter"] | undefined }) {
+  const m = useAdminMessages(adminAdaptiveStatisticsMessages);
+  const measures = stats && stats.decisions > 0 ? [
+    { key: "timeouts", title: m.llmRouterTimeouts,
+      value: `${stats.timeouts} / ${stats.decisions} (${(100 * stats.timeouts / stats.decisions).toFixed(1)}%)` },
+    { key: "errors", title: m.llmRouterErrors, value: String(stats.errors) },
+    { key: "latency", title: m.llmRouterLatency,
+      value: `${duration(stats.latencyMs.p50)} / ${duration(stats.latencyMs.p90)}`, detail: `n=${stats.decisions}` },
+  ] : [];
+
+  return <AdminTile title={m.llmRouterCalls} description={m.llmRouterScope} data-testid="admin-llm-router-call-statistics">
+    {!stats ? <p className="text-sm text-zinc-400">{m.llmRouterUnavailable}</p>
+      : measures.length === 0 ? <p className="text-sm text-zinc-400">{m.llmRouterEmpty}</p>
+      : <>
+        {stats.truncated && <p className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-200">{m.partial}</p>}
+        <MeasureTable caption={m.llmRouterCalls} measures={measures} />
+        <p className="text-xs text-zinc-400">{m.llmRouterRecordedOnly}</p>
+      </>}
+  </AdminTile>;
+}
+
 export function AdminAdaptiveStatisticsPanel() {
   const m = useAdminMessages(adminAdaptiveStatisticsMessages);
   const screens = useAdminMessages(adminRoutingScreensMessages);
@@ -129,10 +150,11 @@ export function AdminAdaptiveStatisticsPanel() {
         <p className="text-xs text-zinc-400">{formatAestDateTime(report.since, { seconds: true }) ?? "-"} – {formatAestDateTime(report.observedAt, { seconds: true }) ?? "-"}</p>
         <p className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-200">{m.denominator}</p>
         {(report.coverage.refinerTruncated || report.coverage.autoRouterTruncated || report.coverage.providerUsageTruncated) && <p className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-200">{m.partial}</p>}
-        {report.refiner.requests === 0 && report.autoRouter.recordedRuns === 0 && <AdminStateBlock kind="empty" title={m.noData} />}
+        {report.refiner.requests === 0 && report.autoRouter.recordedRuns === 0 && !report.llmRouter?.decisions && <AdminStateBlock kind="empty" title={m.noData} />}
       </>}
     </AdminTile>
     {report && <>
+      <AutoLlmRouterCallStatistics stats={report.llmRouter} />
       <AdminTile title={m.refiner} description={screens.stats.window(days)}>
         <MeasureTable caption={screens.stats.refinerTable} measures={refinerMeasures} />
       </AdminTile>
