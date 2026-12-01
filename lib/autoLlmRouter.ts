@@ -517,6 +517,8 @@ export async function pickAutoModelWithLlm(input: {
     userId: string | null;
     conversationId: string | null;
     traceId: string;
+    /** Read-only Chat guidance started while validating the held Refiner view. */
+    preparedGuidance?: ReturnType<typeof readActiveRouterGuidance>;
     /**
      * False when the turn cannot be rewritten (attachments anywhere in the
      * conversation): the call then does not ask for one at all.
@@ -603,7 +605,7 @@ export async function pickAutoModelWithLlm(input: {
         readRouterSession(input.conversationId, input.locationFusion?.resume?.traceId),
         // A coding request follows the coding guidance (its code default, or a
         // coding cycle's promotion), never the Chat one.
-        input.coding ? readActiveRouterGuidance(prisma, "coding") : readActiveRouterGuidance(),
+        input.coding ? readActiveRouterGuidance(prisma, "coding") : (input.preparedGuidance ?? readActiveRouterGuidance()),
         canRewrite ? readAutoLlmRouterRewrite().then(on => on ? readActiveRouterGuidance(prisma, "rewrite") : null) : null,
         input.imageIntent ?? null,
     ]);

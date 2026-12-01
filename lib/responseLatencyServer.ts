@@ -1,12 +1,13 @@
 import "server-only";
 import { recordResponseLatency } from "@/lib/responseLatencyStore";
-import type { ResponseLatencyDimensions, ResponseLatencySample, ResponseLatencyTimings } from "@/lib/responseLatencyCore";
+import { responseLatencyContext, type ResponseLatencyContext, type ResponseLatencyDimensions, type ResponseLatencySample, type ResponseLatencyTimings } from "@/lib/responseLatencyCore";
 
 export function createServerLatency(id: string, now = () => performance.now()) {
   const started = now();
   const timings: ResponseLatencyTimings = {};
   const dimensions: ResponseLatencyDimensions = { product: "unknown", mode: "unknown", modelId: null, provider: null };
   let finished = false;
+  let refinerRouterPreparation: ResponseLatencyContext["refinerRouterPreparation"];
   let routingEnded: number | undefined;
   // Moments before the response stream exists, for a turn that never reaches one. Not part of the
   // stored sample: they exist so a request that dies early (a client that gave up waiting for
@@ -16,6 +17,9 @@ export function createServerLatency(id: string, now = () => performance.now()) {
   const duration = (since: number) => Math.max(0, Math.min(3_600_000, Math.round(now() - since)));
   return {
     dimensions,
+    setRefinerRouterPreparation(arm: ResponseLatencyContext["refinerRouterPreparation"]) {
+      refinerRouterPreparation = arm;
+    },
     /** Names a point on the way to the stream. Bounded; never carries content. */
     checkpoint(name: string) {
       if (checkpoints.length < 32) checkpoints.push({ name, ms: duration(started) });
@@ -51,7 +55,10 @@ export function createServerLatency(id: string, now = () => performance.now()) {
       if (finished) return;
       finished = true;
       timings.settlementMs = duration(started);
-      void recordResponseLatency(`${id}:server`, { ...dimensions, modelId, provider, source: "server", outcome, timings });
+      const context = refinerRouterPreparation
+        ? { ...responseLatencyContext(process.env), refinerRouterPreparation }
+        : undefined;
+      void recordResponseLatency(`${id}:server`, { ...dimensions, modelId, provider, source: "server", outcome, timings, context });
     },
   };
 }

@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import {
   responseLatencyDimensionsSchema, responseLatencyOutcomeSchema, responseLatencyTimingsSchema,
   summarizeResponseLatency, type ResponseLatencySample,
-  responseLatencyContext, storedResponseLatencyTimings,
+  responseLatencyContext, responseLatencyContextSchema, storedResponseLatencyTimings,
   attributePairedClientLatency,
 } from "@/lib/responseLatencyCore";
 
@@ -23,7 +23,9 @@ export async function recordResponseLatency(id: string, sample: ResponseLatencyS
         timings: { ...responseLatencyTimingsSchema.parse(sample.timings),
           // Browser reports may arrive after a deployment. Never attribute the
           // ingestion server's build to an earlier browser turn.
-          ...(sample.source === "server" ? { _context: responseLatencyContext(process.env) } : {}) } }],
+          ...(sample.source === "server"
+            ? { _context: responseLatencyContextSchema.parse(sample.context ?? responseLatencyContext(process.env)) }
+            : {}) } }],
       skipDuplicates: true,
     });
   } catch {

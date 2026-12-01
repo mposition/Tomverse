@@ -44,6 +44,7 @@ export const responseLatencyContextSchema = z.object({
   routerPresearch: configuredFlag,
   parallelContextPrecheck: configuredFlag,
   compactSearchMenu: configuredFlag,
+  refinerRouterPreparation: z.enum(["overlap", "sequential"]).optional(),
 }).strict();
 export type ResponseLatencyContext = z.infer<typeof responseLatencyContextSchema>;
 
@@ -146,7 +147,7 @@ export function summarizeResponseLatency(samples: ResponseLatencySample[]) {
 export const RESPONSE_LATENCY_ANALYSIS_RULE =
   "responseLatency is content-free observational timing evidence, not a causal benchmark. " +
   "Compare only the same product, mode, source, model, outcome and recorded deployment/configuration context. Missing historical context is unknown. " +
-  "Context records configured environment states, not proof that a request used an experiment. chatPresearchLatency windows are not split by deployment/configuration. " +
+  "Context records configured environment states. The optional refinerRouterPreparation field identifies the observed arm on a fused Auto turn that picks a model and answers without a location continuation. chatPresearchLatency windows are not split by deployment/configuration. " +
   "Client timings are untrusted browser reports; " +
   "Client firstContentMs ends when text reaches UI state, not actual browser paint; completionMs ends when the client handler finishes. " +
   "Review firstReviewMs and reviewMs start at service entry and exclude route persistence. Sample count counts measurements, not unique requests. " +
