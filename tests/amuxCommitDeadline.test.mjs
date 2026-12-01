@@ -476,6 +476,9 @@ const MIGRATIONS_AFTER_COMMIT_DEADLINE = new Set([
   // CHECK constraints as the antigravity one; no commit-deadline marker,
   // classifier or deferred trigger changes.
   "20261128120000_amux_kimi_qwen_zai_worker_classes",
+  // Owner decision 2026-12-01: Kimi's usage source in the usage ledger's shape
+  // CHECK; no commit-deadline marker, classifier or trigger changes.
+  "20261201130000_amux_kimi_claude_result",
 ]);
 
 test("the migration is additive, later than every other AMUX migration but the ones named after it, and holds one table, one function and one trigger", () => {

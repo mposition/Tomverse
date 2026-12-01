@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
+  amuxCliModelHasChoices,
   amuxCliModelLinkFor,
   amuxCliModelLinkMap,
   amuxCliModelOptions,
@@ -98,6 +99,17 @@ test("the editor offers what the CLI lists, Admin models for Claude and Codex be
   assert.deepEqual(amuxCliModelOptions(view, "claude", "claude-opus-5").map((option) => [option.value, option.issues]),
     [["claude-opus-5", ["retired"]], ["claude-opus-5-5", []]]);
   assert.deepEqual(amuxCliModelOptions(view, "copilot", "").map((option) => option.value), ["kimi-k3"]);
+});
+
+test("a plan run through Claude Code has its model typed, whatever an earlier CLI of its class listed", () => {
+  for (const cli of ["kimi", "zai"]) {
+    const old = { ...view, refreshedAt: { ...view.refreshedAt, [cli]: AT },
+      entries: [...view.entries, { ...view.entries[0], cli, cliModel: "kimi-old", displayName: null, listed: true, link: null }] };
+    assert.equal(amuxCliModelHasChoices(old, cli), false, cli);
+    assert.deepEqual(amuxCliModelOptions(old, cli, "kimi-k3").map((option) => [option.value, option.issues]),
+      [["kimi-k3", []]], cli);
+  }
+  assert.equal(amuxCliModelHasChoices(view, "cursor"), true);
 });
 
 test("the view survives JSON exactly, and anything else in its place is refused", () => {
