@@ -1965,6 +1965,7 @@ function ChatAppComponent({
         errorMeta,
         {
           ...extraFields,
+          firstResponseDelayed: extraFields?.firstResponseDelayed,
           continuationReceipt: sourceReceipt,
           ...(status === "error" && transcriptScope === "conversation"
             ? { recoveryNotice: content, isGeneratingArtifact: false }
@@ -3088,6 +3089,7 @@ function ChatAppComponent({
                   autoRewrite: routedModelId && !progress.retryingWithModelId
                     ? autoRewrite : undefined,
                   isGeneratingArtifact: progress.isGeneratingArtifact,
+                  firstResponseDelayed: progress.firstResponseDelayed,
                   mcpProgress: progress.mcpProgress,
                   ...(progress.reasoning ? { reasoning: progress.reasoning } : {}),
                   ...(progress.generatingArtifactFormat

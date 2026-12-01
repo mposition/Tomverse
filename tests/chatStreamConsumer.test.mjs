@@ -39,6 +39,31 @@ import {
 
 resetChatStreamRuntime();
 
+test("a pending delay notice is stripped from the answer and cleared by text or terminal stall", async () => {
+  const notice = buildStreamKeepaliveChunk({ state: "awaiting_first_token", elapsedMs: 120_000, firstResponseDelayed: true });
+  const stall = buildStreamKeepaliveChunk({ state: "stalled", elapsedMs: 540_000, code: "CHAT_FIRST_RESPONSE_TIMEOUT" });
+  for (const end of ["The answer.", stall]) {
+    const chunks = [notice, end];
+    const frames = [];
+    let visibleChunks = 0;
+    const result = await consumeChatStream({
+      reader: new ReadableStream({
+        start(controller) {
+          for (const text of chunks) controller.enqueue(new TextEncoder().encode(text));
+          controller.close();
+        },
+      }).getReader(),
+      liveness: { noteKeepalive() {}, noteVisibleChunk() { visibleChunks++; } },
+      onProgress: progress => frames.push(progress),
+    });
+    assert.equal(frames[0].firstResponseDelayed, true);
+    assert.equal(frames[0].displayText, "");
+    assert.equal(frames[1].firstResponseDelayed, undefined);
+    assert.equal(visibleChunks, end === stall ? 0 : 1);
+    assert.equal(result.serverStallCode, end === stall ? "CHAT_FIRST_RESPONSE_TIMEOUT" : null);
+  }
+});
+
 const fakeTimers = () => {
   let now = 0;
   let nextId = 1;

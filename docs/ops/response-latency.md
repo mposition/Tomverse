@@ -201,6 +201,22 @@ outcome.
 | Review processing | Service entry through attempts and operational recording; excludes route persistence |
 | Existing review run duration | Existing `ComparisonReviewRun` operational measurement, a separate source |
 
+### Manual Apex first response
+
+`CHAT_MANUAL_APEX_DELAY_NOTICE_MS` is an opt-in threshold for manual Apex Chat
+streams. For a staging trial, set it to `120000` for a two-minute notice.
+The threshold must be a positive whole number below the active first-token
+deadline. The browser shows the notice on the next keepalive while it is still
+waiting for an answer. Text, artifact progress or a terminal event clears the
+notice. The original timeout still determines when to stop and report a failure.
+
+Join `chat_manual_apex_first_response_delayed` to `chat_turn_timing` by
+`traceId` to compare delayed turns that completed, failed or were cancelled.
+Use `chat_stream_first_token_timeout` for confirmed first-token timeouts and
+`chat_durable_attempt_terminal_failed` for terminal storage conflicts. Report
+completed late answers alongside failed turns before considering a shorter
+deadline.
+
 The summary separates product, mode, source, model and outcome. Each metric has
 its own sample count and nearest-rank p50/p95. Missing measurements are unknown,
 not zero. Groups below 30 samples are marked inconclusive; all evidence remains
