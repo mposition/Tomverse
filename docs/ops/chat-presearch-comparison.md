@@ -77,6 +77,29 @@ below also compare GPT-5.4 mini and Gemini 3.6 Flash with both presearch
 queries fixed and the same official evidence. Provider responses are replayed
 in those tests.
 
+### Replay the GLM 5.3 Flash and Qwen 3.8 Flash tail comparison
+
+The matched tail fixture uses the NASA and RFC questions below and replays the
+same ordered sources with both standard model IDs. It runs three repetitions
+per question, alternating model order. Each answer must preserve both fixture
+facts and both official citations. One pair simulates waiting for the first
+answer text on GLM and waiting for the stream to finish after text on Qwen.
+
+From the repository root in local PowerShell, with Node 22, dependencies and
+Playwright Chromium installed, run the replay through the loopback browser
+fixture.
+
+```powershell
+$env:RUN_MATCHED_PRESEARCH_CHROMIUM = '1'
+node --conditions=react-server --experimental-test-module-mocks --import tsx --test --test-force-exit --test-name-pattern='matched first-content tails' tests/server-contract/chat-route-fallback-liveness.test.ts
+Remove-Item Env:RUN_MATCHED_PRESEARCH_CHROMIUM
+```
+
+The test prints paired server and Chromium p50 and p95 values for first
+content and completion. These measurements validate the replay and the
+measurement paths. Use authorized provider runs and answer reviews from the
+same matched turns to compare model latency and quality for routing decisions.
+
 ## Replayed presearch fixtures
 
 The route contract tests replay two fixed questions in both arms, alternating
