@@ -159,6 +159,24 @@ counts. `abortSource: router_deadline` means the app timer fired first.
 failures retain their own status codes. Match the observed deadline and
 request shape when comparing p90 or considering a setting proposal.
 
+For that comparison, export the structured `chat_auto_llm_router` and
+`auto_llm_router_call_failed` events from one deployment and window as JSON or
+JSON Lines. Run the report from local PowerShell at the repository root with
+Node and the project dependencies installed. It reads the local export.
+
+```powershell
+node --import tsx scripts/report-auto-router-deadlines.mjs --logs router-events.jsonl
+```
+
+The report groups observations by applied deadline, router model and version,
+surface, and recorded request shape. Read the picked-call p90 margin alongside
+the full latency distribution, timeout count, and observed failure causes.
+Deadlines absent from both matching events stay unknown. A legacy timeout
+without an abort source or a provider HTTP status has an unknown cause, even
+if its elapsed time is close to the deadline. The log population also includes
+external API calls and older records with an unknown surface. Compare the
+same group and use its own denominator.
+
 ## 4. Who is excluded, and why
 
 - **Guests.** Structural rather than commercial: Auto's stickiness and
