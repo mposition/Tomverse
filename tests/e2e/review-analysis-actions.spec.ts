@@ -4,11 +4,11 @@ import { mockComparisonReview, mockConversationHistory, reviewModels } from "./s
 
 test.setTimeout(90000);
 
-async function setup(page: Page, baseURL: string, appearance: "studio" | "classic" = "studio") {
+async function setup(page: Page, baseURL: string, appearance: "studio" | "classic" = "studio", withSecondary = true) {
   await prepareGuestPage(page, "ko", appearance, "studio");
   await mockAuthenticatedApi(page, { selectedModels: reviewModels, productKey: "review" });
   await mockConversationHistory(page);
-  const api = await mockComparisonReview(page, { withSecondary: true, recoverStored: true, withoutSynthesis: true });
+  const api = await mockComparisonReview(page, { withSecondary, recoverStored: true, withoutSynthesis: true });
   await page.context().addCookies([{ name: "__tomverse_e2e_chat_workspace", value: "1", url: baseURL }]);
   await page.goto("/review?lang=ko&conversation=qa-conversation");
   const studio = page.getByTestId("studio-analysis-entry");
@@ -21,8 +21,9 @@ async function setup(page: Page, baseURL: string, appearance: "studio" | "classi
   return api;
 }
 
-for (const finalizes of [true, false]) test(`first review is readable before ${finalizes ? "completion" : "a recoverable finalization failure"} and transfer waits for a saved result`, async ({ page, baseURL }, info) => {
+for (const outcome of ["dual", "primary-only", "failed"] as const) test(`first review is readable before a ${outcome} terminal outcome and transfer waits for a saved result`, async ({ page, baseURL }, info) => {
   test.skip(info.project.name !== "desktop-chromium");
+  const finalizes = outcome !== "failed";
   await page.addInitScript(({ finalizes }) => {
     const original = window.fetch;
     window.fetch = async (...args) => {
@@ -37,9 +38,11 @@ for (const finalizes of [true, false]) test(`first review is readable before ${f
       return new Response(stream, { headers: { "Content-Type": "application/x-ndjson" } });
     };
   }, { finalizes });
-  const api = await setup(page, baseURL!);
+  const api = await setup(page, baseURL!, "studio", outcome !== "primary-only");
   await expect(page.getByTestId("studio-analysis-entry")).toHaveAttribute("data-state", "partial");
   await expect(page.getByRole("heading", { name: "우선순위", exact: true })).toBeVisible();
+  const singleResult = page.getByTestId("ai-review-single-result");
+  await expect(singleResult).toHaveCount(0);
   await expect(page.getByTestId("review-analysis-share")).toBeDisabled();
   await expect(page.getByTestId("review-analysis-export")).toBeDisabled();
   await expect(page.getByTestId("review-chat-continue")).toBeDisabled();
@@ -49,12 +52,19 @@ for (const finalizes of [true, false]) test(`first review is readable before ${f
   await page.evaluate(() => (window as unknown as { finishAnalysis(): void }).finishAnalysis());
   if (!finalizes) {
     await expect(page.getByTestId("studio-analysis-entry")).toHaveAttribute("data-state", "error");
+    await expect(singleResult).toHaveCount(0);
     await expect(page.getByTestId("review-analysis-export")).toBeDisabled();
     await page.getByRole("dialog").getByRole("button", { name: "다시 시도", exact: true }).click();
   }
   await expect(page.getByTestId("review-analysis-export")).toBeEnabled();
   await expect(page.getByTestId("review-chat-continue")).toBeEnabled();
   await expect(page.getByTestId("studio-analysis-entry")).toHaveAttribute("data-state", "done");
+  if (outcome === "primary-only") {
+    await expect(singleResult).toHaveText("검토가 종료되었습니다. 검토자 한 명의 결과를 확인할 수 있습니다.");
+    await expect(page.getByRole("heading", { name: "우선순위", exact: true })).toBeVisible();
+  } else {
+    await expect(singleResult).toHaveCount(0);
+  }
   expect(api.getRunCount()).toBe(1);
 });
 

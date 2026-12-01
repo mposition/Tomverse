@@ -987,6 +987,7 @@ export const zh = {
         aiReviewRun: "运行交叉审阅",
         aiReviewRunning: "正在审阅答案…",
         aiReviewSecondaryPending: "第一份审阅已完成，正在完成其余审阅…",
+        aiReviewSingleResult: "评审已结束，现可查看一位评审者的结果。",
         aiReviewPartialInterrupted: "目前可以查看第一份审阅，但尚未确认最终结果。请先检查审阅状态，再重新运行。",
         aiReviewSecondaryReviewer: "审阅者 2",
         aiReviewSourceGrounding: "来源支撑度",

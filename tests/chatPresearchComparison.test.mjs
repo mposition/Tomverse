@@ -80,3 +80,27 @@ test("CLI joins exported JSONL logs and signed timings without a database", asyn
   assert.equal(report.fewerModelCallsPairs, 1);
   assert.deepEqual(report.matched.presearchMs.off, { count: 0, p50: null, p95: null });
 });
+
+test("browser completion percentiles keep successful mates and the 10-second rate counts every attempt", () => {
+  const logs = ids.slice(0, 6).map((_, index) => event(index));
+  logs[1].outcome = "failed_before_stream";
+  logs[2].outcome = "cancelled";
+  logs[5].search.flagEnabled = false;
+  const samples = [timing(0), timing(3), timing(4), timing(5), timing(7)];
+  samples[0].timings.completionMs = 10_000;
+  samples[1].timings.completionMs = 10_001;
+  delete samples[2].timings.firstContentMs;
+  samples[4].outcome = "failed";
+  const report = comparePresearch(pairs, logs, samples);
+  assert.equal(report.eligibleCompletedPairs, 0);
+  assert.deepEqual(report.byArm.off, {
+    attempted: 4, failed: 0, cancelled: 1, unverified: 1, missingBrowser: 2,
+    browserCompletionMs: { count: 2, p50: 2000, p95: 10_000 },
+    completedWithin10s: { count: 1, rate: 0.25 },
+  });
+  assert.deepEqual(report.byArm.on, {
+    attempted: 4, failed: 2, cancelled: 0, unverified: 1, missingBrowser: 1,
+    browserCompletionMs: { count: 1, p50: 10_001, p95: 10_001 },
+    completedWithin10s: { count: 0, rate: 0 },
+  });
+});
