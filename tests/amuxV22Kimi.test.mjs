@@ -76,7 +76,11 @@ test("the run's environment is the global endpoint, the plan key and the route's
     assert.equal(amuxV22ChannelPreflight("kimi", config,
       { exists: (path) => path.replaceAll("\\", "/").endsWith(`/.claude/${name}`) }),
     "project_cli_config_present", name);
-  assert.equal(amuxV22ChannelPreflight("kimi", config, { exists: () => false }), null);
+  assert.equal(amuxV22ChannelPreflight("kimi", config, { exists: () => false, ownGitDir: () => true }), null);
+  // A linked worktree (or no repository at all) would read another checkout's settings.
+  assert.equal(amuxV22ChannelPreflight("kimi", config, { exists: () => false, ownGitDir: () => false }),
+    "project_cli_config_present");
+  assert.equal(amuxV22ChannelPreflight("kimi", config, { exists: () => false }), "project_cli_config_present");
 });
 
 test("only a plan provider has a plan key file", async () => {

@@ -94,7 +94,11 @@ test("the run is Claude Code's environment with Z.ai's endpoint, key and model, 
     assert.equal(amuxV22ChannelPreflight("zai", config,
       { exists: (path) => path.replaceAll("\\", "/").endsWith(`/.claude/${name}`) }),
     "project_cli_config_present", name);
-  assert.equal(amuxV22ChannelPreflight("zai", config, { exists: () => false }), null);
+  assert.equal(amuxV22ChannelPreflight("zai", config, { exists: () => false, ownGitDir: () => true }), null);
+  // A linked worktree (or no repository at all) would read another checkout's settings.
+  assert.equal(amuxV22ChannelPreflight("zai", config, { exists: () => false, ownGitDir: () => false }),
+    "project_cli_config_present");
+  assert.equal(amuxV22ChannelPreflight("zai", config, { exists: () => false }), "project_cli_config_present");
 });
 
 test("the key is read only from a root-owned regular file nobody else may read", async () => {
