@@ -144,6 +144,34 @@ test("a turn that dies before its stream can say how far it got and which step w
   assert.ok(timing.prestream().checkpoints.length <= 32);
 });
 
+test("the server timing store separates both probe arms on the same build and mode", async t => {
+  const { createServerLatency } = await import(url("lib/responseLatencyServer.ts"));
+  const { readResponseLatencyEvidence } = await import(url("lib/responseLatencyStore.ts")) as typeof import("../../lib/responseLatencyStore");
+  const build = "c".repeat(40);
+  const previousBuild = process.env.RAILWAY_GIT_COMMIT_SHA;
+  process.env.RAILWAY_GIT_COMMIT_SHA = build;
+  t.after(() => {
+    if (previousBuild === undefined) delete process.env.RAILWAY_GIT_COMMIT_SHA;
+    else process.env.RAILWAY_GIT_COMMIT_SHA = previousBuild;
+  });
+  for (const [arm, routingMs] of [["control", 40], ["fast_path", 0]] as const) {
+    let time = 0;
+    const timer = createServerLatency(randomUUID(), () => time);
+    timer.dimensions.mode = "auto";
+    timer.dimensions.product = "chat";
+    timer.trivialRouterArm(arm);
+    const stop = timer.stage("routingMs");
+    time = routingMs;
+    stop();
+    timer.finish("completed", "probe-model", "openai");
+  }
+  const evidence = await readResponseLatencyEvidence();
+  assert.equal(evidence.status, "available");
+  const groups = evidence.groups.filter(group => group.modelId === "probe-model");
+  assert.deepEqual(groups.map(group => [group.context?.build, group.mode, group.context?.trivialRouterArm, group.timings.routingMs.p50Ms]),
+    [[build, "auto", "control", 40], [build, "auto", "fast_path", 0]]);
+});
+
 test("the store attributes only server samples and reads legacy and deployment cohorts separately", async () => {
   const store = await import(url("lib/responseLatencyStore.ts"));
   const old = process.env.RAILWAY_GIT_COMMIT_SHA;
