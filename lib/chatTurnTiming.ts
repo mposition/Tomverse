@@ -24,6 +24,7 @@
  *
  * `outcome` is the turn's settlement outcome, plus `failed_before_stream` for a
  * request that failed before a response stream existed.
+ * `mode` identifies manual and Auto requests for per-trace incident analysis.
  *
  * `finishReason` is the provider's own finish reason, kept only on an `empty`
  * or `failed` turn: it is what says why the turn produced no answer (a `stop`
@@ -32,6 +33,7 @@
  */
 
 import type { ChatSearchSummary } from "./chatSearchObservation";
+import type { ResponseLatencyDimensions } from "./responseLatencyCore";
 
 export type ChatTurnTimingOutcome =
     | "completed"
@@ -44,6 +46,7 @@ export type ChatTurnTimingInput = {
     traceId: string;
     modelId: string | null;
     provider: string | null;
+    mode: ResponseLatencyDimensions["mode"];
     outcome: ChatTurnTimingOutcome;
     requestReceivedAt: number;
     firstVisibleChunkAt: number | null;
@@ -66,6 +69,7 @@ export const chatTurnTimingEvent = (input: ChatTurnTimingInput) => ({
     traceId: input.traceId,
     modelId: input.modelId,
     provider: input.provider,
+    mode: input.mode,
     outcome: input.outcome,
     ...finishReasonField(input),
     ...(input.search ? { search: input.search } : {}),

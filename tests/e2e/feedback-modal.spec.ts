@@ -1385,21 +1385,25 @@ test.describe("per-message trace ownership", () => {
   const TOKEN_A = ["qa-report", "token-alpha"].join("-");
   const TOKEN_B = ["qa-report", "token-bravo"].join("-");
 
-  const seedGuestConversation = async (page: Page, models: string[]) => {
+  const seedGuestConversation = async (page: Page, models: string[], product: "chat" | "review" = "review") => {
     await prepareGuestPage(page, "en");
+    await page.route("**/api/chat/context", (route) =>
+      route.fulfill({ json: { ok: true, contextBundle: null, memoryUsedCount: 0 } })
+    );
     await page.addInitScript(
-      ({ chatId, selectedModels }) => {
+      ({ chatId, selectedModels, storageKey }) => {
         // Init scripts re-run on every navigation, including reloads. Seed
         // only once so a reload test reads what the app persisted, not a
         // fixture reset.
-        if (window.localStorage.getItem("guest_conversations")) return;
+        if (window.localStorage.getItem(storageKey)) return;
         window.localStorage.setItem(
-          "guest_conversations",
+          storageKey,
           JSON.stringify([
             {
               id: chatId,
               title: "Trace ownership",
               selectedModels,
+              selectionMode: "manual",
               disabledPanels: [],
               webSearchMode: "off",
               createdAt: new Date().toISOString(),
@@ -1424,7 +1428,11 @@ test.describe("per-message trace ownership", () => {
           );
         }
       },
-      { chatId: CHAT_ID, selectedModels: models }
+      {
+        chatId: product === "chat" ? "guest_chat_trace_chat" : CHAT_ID,
+        selectedModels: models,
+        storageKey: product === "chat" ? "guest_chat_conversations" : "guest_conversations",
+      }
     );
   };
 
@@ -1610,5 +1618,30 @@ test.describe("per-message trace ownership", () => {
     expect(sent.errorReportToken).toBeUndefined();
     expect(sent.clientErrorCode).toBe("EMPTY_RESPONSE");
     expect(sent.traceProvenance).toBe("server_generated");
+  });
+
+  test("manual Chat shows an immediate empty stream as an error", async ({ page, baseURL }, testInfo) => {
+    await seedGuestConversation(page, [MODEL_A], "chat");
+    await page.context().addCookies([{ name: "__tomverse_e2e_chat_workspace", value: "1", url: baseURL! }]);
+    await page.route("**/api/chat", async (route) => {
+      const request = route.request().postDataJSON();
+      expect(request.modelId).toBe(MODEL_A);
+      expect(request.guestAutoCapability).toBeUndefined();
+      await route.fulfill({
+        status: 200,
+        contentType: "text/plain; charset=utf-8",
+        headers: { "X-Request-ID": TRACE_EMPTY },
+        body: "",
+      });
+    });
+    await page.goto("/chat?lang=en");
+    await openRecentConversation(page, { title: "Trace ownership" });
+    await sendChatMessage(page, testInfo, "answer with nothing");
+
+    const failure = page.locator('[data-message-status="error"][data-error-code="EMPTY_RESPONSE"]');
+    await expect(failure).toBeVisible();
+    await expect(failure).toContainText("No answer was received. Please try again in a moment.");
+    await expect(failure.getByTestId("chat-error-icon")).toBeVisible();
+    await expect(failure.getByTestId("report-error-button")).toBeVisible();
   });
 });
