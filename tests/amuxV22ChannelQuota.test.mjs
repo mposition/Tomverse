@@ -4,10 +4,11 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { normalizeAmuxV22AntigravityQuota, normalizeAmuxV22CodexQuota,
-  normalizeAmuxV22CopilotQuota, normalizeAmuxV22CursorQuota, normalizeAmuxV22ZaiQuota,
+  normalizeAmuxV22CopilotQuota, normalizeAmuxV22CursorQuota, normalizeAmuxV22KimiQuota,
+  normalizeAmuxV22ZaiQuota, amuxV22KimiUsageRequest,
   amuxV22ZaiUsageRequest, probeAmuxV22ChannelQuota } from
   "../lib/amux/v22ChannelQuota.mjs";
-import { AMUX_V22_ZAI_BASE_URL, createAmuxV22SidecarHandler } from "../lib/amux/v22OneShotSidecar.mjs";
+import { AMUX_V22_PLAN_PROVIDERS, createAmuxV22SidecarHandler, readAmuxV22PlanKey } from "../lib/amux/v22OneShotSidecar.mjs";
 
 const at = "2026-11-08T00:00:00.000Z";
 const now = Date.parse(at);
@@ -472,14 +473,14 @@ test("Z.ai probe reads the run's key file and starts no CLI", async () => {
   const sent = [];
   const options = { now: () => now, spawn: () => assert.fail("no CLI"),
     createRunHome: () => assert.fail("no run home"),
-    readZaiKey: async (given) => { assert.equal(given.claudeConfigDir, config.claudeConfigDir); return key; },
+    readPlanKey: async (provider, given) => { assert.equal(provider, "zai"); assert.equal(given.claudeConfigDir, config.claudeConfigDir); return key; },
     request: async (token) => { sent.push(token); return { code: 200, success: true, data: { limits: [
       { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 25, nextResetTime: reset }] } }; } };
   assertObservation(await probeAmuxV22ChannelQuota("zai", config, options), "zai", 7500,
     new Date(reset).toISOString());
   assert.deepEqual(sent, [key]);
   assert.equal(await probeAmuxV22ChannelQuota("zai", config, { ...options,
-    readZaiKey: async () => null }), null);
+    readPlanKey: async () => null }), null);
   assert.equal(await probeAmuxV22ChannelQuota("zai", config, { ...options,
     request: async () => { throw new Error("quota unavailable"); } }), null);
   assert.equal(sent.length, 1);
@@ -501,7 +502,7 @@ test("Z.ai's key goes only to the global host, and only a 200 is a reading", asy
   };
   assert.deepEqual(await amuxV22ZaiUsageRequest("k", requestFn(200, "{\"code\":200}")), { code: 200 });
   const [target] = calls;
-  assert.equal(target.hostname, new URL(AMUX_V22_ZAI_BASE_URL).hostname);
+  assert.equal(target.hostname, new URL(AMUX_V22_PLAN_PROVIDERS.zai.baseUrl).hostname);
   assert.equal(target.hostname, "api.z.ai");
   assert.equal(target.path, "/api/monitor/usage/quota/limit");
   assert.equal(target.method, "GET");
@@ -510,4 +511,83 @@ test("Z.ai's key goes only to the global host, and only a 200 is a reading", asy
   for (const status of [301, 302, 401, 429, 500])
     await assert.rejects(amuxV22ZaiUsageRequest("k", requestFn(status, "{}")));
   await assert.rejects(amuxV22ZaiUsageRequest("k", requestFn(200, "<html>")));
+});
+
+test("Kimi quota is the most-used pool of the plan, its Kimi Code share aside", () => {
+  const week = new Date(now + 3 * 86_400_000).toISOString();
+  const body = (usages) => ({ user: {}, usages });
+  assertObservation(normalizeAmuxV22KimiQuota(body({
+    limit_5h: { used_ratio: 0.1, reset_time: "2026-11-08T02:00:00.443553353Z" },
+    limit_7d: { used_ratio: "0.4", reset_time: week },
+    limit_month_code: { used_ratio: 0.99, reset_time: week } }), at),
+  "kimi", 6000, "2026-11-08T02:00:00.443Z");
+  assertObservation(normalizeAmuxV22KimiQuota(body({
+    limit_month_total: { used_ratio: 1.2, reset_time: week } }), at), "kimi", 0, week);
+  // A pool nobody has used: full, one window ahead.
+  assertObservation(normalizeAmuxV22KimiQuota(body({ limit_5h: { used_ratio: 0 } }), at),
+    "kimi", 10_000, new Date(now + 5 * 3_600_000).toISOString());
+  for (const bad of [null, [], {}, { usages: [] }, body({}), body({ limit_7d: "full" }),
+    body({ limit_month_code: { used_ratio: 0.1, reset_time: week } }),
+    body({ limit_7d: { used_ratio: -0.1, reset_time: week } }),
+    body({ limit_7d: { used_ratio: "0x1", reset_time: week } }),
+    body({ limit_7d: { used_ratio: 0.1 } }), body({ limit_7d: { used_ratio: 0.1, reset_time: at } }),
+    body({ limit_7d: { used_ratio: 0.1, reset_time: now } }), body({ limit_7d: { reset_time: week } })])
+    assert.equal(normalizeAmuxV22KimiQuota(bad, at), null, JSON.stringify(bad));
+});
+
+test("Kimi probe sends its plan key to the global host only and starts no CLI", async () => {
+  const key = "kimi-test-key-not-real-000";
+  const reset = new Date(now + 3_600_000).toISOString();
+  const sent = [];
+  const options = { now: () => now, spawn: () => assert.fail("no CLI"),
+    createRunHome: () => assert.fail("no run home"),
+    readPlanKey: async (provider, given) => { assert.equal(provider, "kimi"); assert.equal(given.claudeConfigDir, config.claudeConfigDir); return key; },
+    request: async (token) => { sent.push(token);
+      return { usages: { limit_5h: { used_ratio: 0.25, reset_time: reset } } }; } };
+  assertObservation(await probeAmuxV22ChannelQuota("kimi", config, options), "kimi", 7500, reset);
+  assert.deepEqual(sent, [key]);
+  assert.equal(await probeAmuxV22ChannelQuota("kimi", config, { ...options,
+    readPlanKey: async () => null }), null);
+  assert.equal(sent.length, 1);
+
+  const calls = [];
+  const requestFn = (statusCode) => (target, onResponse) => {
+    calls.push(target);
+    const req = new EventEmitter();
+    req.end = () => {
+      const response = new PassThrough();
+      response.statusCode = statusCode;
+      onResponse(response);
+      response.end("{\"usages\":{}}");
+    };
+    return req;
+  };
+  assert.deepEqual(await amuxV22KimiUsageRequest(key, requestFn(200)), { usages: {} });
+  assert.equal(calls[0].hostname, "api.kimi.ai");
+  assert.equal(calls[0].hostname, new URL(AMUX_V22_PLAN_PROVIDERS.kimi.baseUrl).hostname);
+  assert.equal(calls[0].path, "/coding/v1/usages");
+  assert.equal(calls[0].method, "GET");
+  assert.equal(calls[0].rejectUnauthorized, true);
+  assert.equal(calls[0].headers.Authorization, `Bearer ${key}`);
+  for (const status of [302, 401, 404, 500])
+    await assert.rejects(amuxV22KimiUsageRequest(key, requestFn(status)));
+});
+
+test("Kimi's plan key is its own root-owned file, never Z.ai's", async () => {
+  const opened = [];
+  const openFile = (info) => async (path) => {
+    opened.push(path.replaceAll("\\", "/"));
+    const bytes = Buffer.from("kimi-test-key-not-real-000\n");
+    let sentBytes = false;
+    return { stat: async () => ({ isFile: () => true, uid: 0, mode: 0o100640, size: bytes.length, ...info }),
+      read: async (target, offset) => {
+        if (sentBytes) return { bytesRead: 0 };
+        sentBytes = true;
+        return { bytesRead: bytes.copy(target, offset) };
+      }, close: async () => {} };
+  };
+  assert.equal(await readAmuxV22PlanKey("kimi", config, { openFile: openFile({}) }), "kimi-test-key-not-real-000");
+  assert.equal(opened[0], `${config.claudeConfigDir}/kimi/coding-plan-key`);
+  assert.equal(await readAmuxV22PlanKey("kimi", config, { openFile: openFile({ uid: 1000 }) }), null);
+  assert.equal(await readAmuxV22PlanKey("kimi", config, { openFile: openFile({ mode: 0o100644 }) }), null);
 });

@@ -1482,6 +1482,14 @@ export const RAW_SQL_ALLOWLIST = [
       " The migration only replaces the same five CHECK constraints as the antigravity one (registry class, the two CLI model tables' CLI, and the usage ledger's source and shape); its write verbs are the DROP/ADD CONSTRAINT clauses and words of comments. It writes no row.",
   })),
   {
+    path: "prisma/migrations/20261201130000_amux_kimi_claude_result/migration.sql",
+    table: "AmuxCliUsageEvent",
+    tableMentions: 1,
+    writeVerbs: 2,
+    reason:
+      "Owner decision 2026-12-01: replaces the usage ledger's shape CHECK so Kimi's source is kimi_claude_result, Claude Code's result JSON. Its write verbs are the DROP/ADD CONSTRAINT clauses. It writes no row.",
+  },
+  {
     path: "prisma/migrations/20261106200000_amux_cli_usage_failure_kind/migration.sql",
     table: "AmuxCliUsageEvent",
     tableMentions: 3,

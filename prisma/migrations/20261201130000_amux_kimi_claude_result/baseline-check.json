@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "migrationSqlSha256": "32551b5cbf3ba6356b070d72d1187bfbeb0c4be617cffd70b98e155c51ab1dc3",
+  "replacedChecks": [
+    {
+      "table": "AmuxCliUsageEvent",
+      "constraint": "AmuxCliUsageEvent_shape_check",
+      "previousDefinitionSha256": "40839ab08a3b163eff5757707145f8b4195df551e507370bdc2b2c0273a84931"
+    }
+  ]
+}

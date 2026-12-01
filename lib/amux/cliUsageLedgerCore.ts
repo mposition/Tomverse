@@ -44,7 +44,7 @@ export const amuxUsageLedgerReceiptSchema = z.object({
   status: z.enum(["succeeded", "failed", "interrupted", "outcome_unknown"]),
   completeness: z.enum(["reported_complete", "reported_partial", "unknown"]),
   source: z.enum(["codex_jsonl", "claude_result", "copilot_json",
-    "cursor_stream", "antigravity_stream", "kimi_wire", "qwen_stream", "zai_claude_result",
+    "cursor_stream", "antigravity_stream", "kimi_claude_result", "qwen_stream", "zai_claude_result",
     "anthropic_messages_api", "unreported"]),
   observed: counts.nullable(),
   inputTokensIncludeCacheRead: z.boolean(),
@@ -73,7 +73,7 @@ export const amuxUsageLedgerReceiptSchema = z.object({
       (value.source === "copilot_json" && value.cli !== "copilot") ||
       (value.source === "cursor_stream" && value.cli !== "cursor") ||
       (value.source === "antigravity_stream" && value.cli !== "antigravity") ||
-      (value.source === "kimi_wire" && value.cli !== "kimi") ||
+      (value.source === "kimi_claude_result" && value.cli !== "kimi") ||
       (value.source === "qwen_stream" && value.cli !== "qwen") ||
       (value.source === "zai_claude_result" && value.cli !== "zai") ||
       (value.source === "anthropic_messages_api" &&
@@ -95,18 +95,13 @@ export const amuxUsageLedgerReceiptSchema = z.object({
       // thinking is not known.
       (value.cli === "antigravity" && (value.inputTokensIncludeCacheRead ||
         value.reasoningOutputIncludedInOutput !== null)) ||
-      // Kimi Code CLI's wire TokenUsage (documented for the wire protocol):
-      // input_other excludes input_cache_read, so input excludes cache reads;
-      // whether output includes thinking is not documented.
-      (value.cli === "kimi" && (value.inputTokensIncludeCacheRead ||
-        value.reasoningOutputIncludedInOutput !== null)) ||
       // Qwen Code's result usage (BaseJsonOutputAdapter): input_tokens is the
       // prompt count as the provider reports it, cache reads not taken out,
       // so it is read as Copilot's is; reasoning is not reported apart.
       (value.cli === "qwen" && (!value.inputTokensIncludeCacheRead ||
         value.reasoningOutputIncludedInOutput !== null)) ||
-      // Z.ai's runs are Claude Code's result JSON, read as Claude's.
-      (value.cli === "zai" &&
+      // Z.ai's and Kimi's runs are Claude Code's result JSON, read as Claude's.
+      ((value.cli === "zai" || value.cli === "kimi") &&
         (value.inputTokensIncludeCacheRead ||
           value.inputTokensIncludeCacheWrite !== false)) ||
       (value.cli === "anthropic_api" &&
@@ -153,7 +148,7 @@ export type AmuxUsageLedgerReceipt =
 export type AmuxCliUsageReceipt = AmuxUsageLedgerReceipt & {
   cli: "codex" | "claude" | "copilot" | "cursor" | "antigravity" | "kimi" | "qwen" | "zai";
   source: "codex_jsonl" | "claude_result" | "copilot_json" | "cursor_stream" |
-    "antigravity_stream" | "kimi_wire" | "qwen_stream" | "zai_claude_result" | "unreported";
+    "antigravity_stream" | "kimi_claude_result" | "qwen_stream" | "zai_claude_result" | "unreported";
 };
 
 const CLI_PROVIDER = { codex: "openai", claude: "anthropic",
@@ -161,7 +156,7 @@ const CLI_PROVIDER = { codex: "openai", claude: "anthropic",
   kimi: "kimi", qwen: "qwen", zai: "zai" } as const;
 const CLI_SOURCE = { codex: "codex_jsonl", claude: "claude_result",
   copilot: "copilot_json", cursor: "cursor_stream",
-  antigravity: "antigravity_stream", kimi: "kimi_wire", qwen: "qwen_stream",
+  antigravity: "antigravity_stream", kimi: "kimi_claude_result", qwen: "qwen_stream",
   zai: "zai_claude_result" } as const;
 
 /** v22 accepts no silent CLI model fallback. A different served model has a
