@@ -203,10 +203,10 @@ export type CreatePullRequestResult = { state: "created"; url: string } | { stat
  */
 export async function createPullRequest(run: GhRunner, repo: string, head: string, draft: PullRequestDraft, cwd: string): Promise<CreatePullRequestResult> {
   const created = await run(["pr", "create", "--repo", repo, "--head", head, "--base", draft.base, "--title", draft.title, "--body", draft.body,
-    ...(draft.draft ? ["--draft"] : [])], { cwd, timeoutMs: 60_000 });
+    ...(draft.draft ? ["--draft"] : []), ...(draft.labels ?? []).flatMap(label => ["--label", label])], { cwd, timeoutMs: 60_000 });
   const url = created.stdout.split("\n").map((line) => line.trim()).findLast((line) => githubPullUrl(line)?.repo.toLowerCase() === repo.toLowerCase());
   if (created.code === 0 && url) return { state: "created", url: githubPullUrl(url)!.url };
-  const listed = await run(["pr", "list", "--repo", repo, "--head", head, "--state", "open", "--json", "url", "--limit", "5"], { cwd, timeoutMs: 30_000 });
+  const listed = await run(["pr", "list", "--repo", repo, "--head", head, "--base", draft.base, "--state", "open", ...(draft.labels ?? []).flatMap(label => ["--label", label]), "--json", "url", "--limit", "5"], { cwd, timeoutMs: 30_000 });
   const rows = listed.code === 0 ? items(z.object({ url: z.string() }), parseJson(listed.stdout), 5) : null;
   const existing = rows?.map((row) => githubPullUrl(row.url)).find((row) => row?.repo.toLowerCase() === repo.toLowerCase());
   if (existing) return { state: "exists", url: existing.url };

@@ -21,6 +21,7 @@ export type GitHostDeps = {
   linkPull(url: string): Promise<void>;
   readPublic(link: PullLink): Promise<PullEvidence | null>;
   agentSwitch: { read(): boolean; write(enabled: boolean): void };
+  canAct?(): boolean;
   afterBranchChange?(): void;
   env?: NodeJS.ProcessEnv;
 };
@@ -92,8 +93,9 @@ export function createGitHost(deps: GitHostDeps) {
     const ctx = await context();
     if (!ctx) return { status: "error", code: "no-git" };
     const action = parsed.data;
-    if (action.kind === "commit") return agentResult(await commitChanges(ctx, { message: action.message, paths: action.paths }, "agent", approvals));
-    const result = await publishBranch(ctx, { remote: action.remote, remoteBranch: action.remoteBranch, pullRequest: action.pullRequest }, "agent", approvals);
+    const agentApprovals = { ...approvals, stillAllowed: () => deps.agentSwitch.read() && (deps.canAct?.() ?? true) && !!deps.target() };
+    if (action.kind === "commit") return agentResult(await commitChanges(ctx, { message: action.message, paths: action.paths }, "agent", agentApprovals));
+    const result = await publishBranch(ctx, { remote: action.remote, remoteBranch: action.remoteBranch, pullRequest: action.pullRequest }, "agent", agentApprovals);
     if (result.status === "ok" && result.pullRequest && "url" in result.pullRequest) await deps.linkPull(result.pullRequest.url).catch(() => undefined);
     return agentResult(result);
   }

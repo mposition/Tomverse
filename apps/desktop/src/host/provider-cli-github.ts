@@ -1,4 +1,7 @@
 import { CODE_GITHUB_PROMPT_CONTEXT } from "../../../../lib/codeTaskTitleContract";
+import { z } from "zod";
+import { agentGitAction, gitBranchName } from "../git-actions-contract";
+import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { CliApproval } from "./provider-cli-exec";
 
 export type DesktopGithubSignIn = "ready" | "unconfirmed";
@@ -8,7 +11,50 @@ export function githubCliGuidance(state?: DesktopGithubSignIn) {
   const status = state === "ready" ? "Desktop verified an active github.com login on this computer."
     : state === "unconfirmed" ? "Desktop could not confirm its github.com login for this turn."
     : "The Desktop github.com login has not been checked for this turn.";
-  return status + " Desktop's Git panel uses the host's own gh sign-in. The provider shell has a separate environment. Never infer the host's sign-in from the sandbox, inspect token variables or GitHub CLI settings, or ask the person to supply credentials. Continue local work with project tools. For a requested push or pull request, prepare the local changes and use the Desktop Git panel when the run is idle. Report publication only after a confirmed result.";
+  return status + " Desktop's Git panel uses the host's own gh sign-in. The provider shell has a separate environment. Never infer the host's sign-in from the sandbox, inspect token variables or GitHub CLI settings, or ask the person to supply credentials. Continue local work with project tools. For a requested PR, use the host Git proposal described below when available. Report publication only from its returned result.";
+}
+
+const relativePath = z.string().max(512).regex(/^[A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*$/)
+  .refine(path => !path.split("/").some(part => [".", "..", ".git"].includes(part.toLowerCase())) && !isSecretPath(path));
+const inspect = z.object({
+  kind: z.literal("inspect"), commit: gitBranchName.optional(), ref: gitBranchName, paths: z.array(relativePath).max(32),
+}).strict();
+export type LocalGitInspection = z.infer<typeof inspect>;
+
+export const gitInspectGuidance = 'For local commit statistics and path existence, finish a pass with only a fenced tomverse-git JSON block: {"kind":"inspect","commit":"HEAD","ref":"origin/develop","paths":["src/example.ts"]}. The host returns local evidence in this turn. Use this instead of shell loops.';
+export const gitPrGuidance = 'When the person asks for a PR, prepare and verify their changes. Check the diff against the base; isolate unrelated commits or clarify an ambiguous scope. Once ready, end the pass with only a fenced tomverse-git JSON block: {"kind":"publish","remote":"origin","remoteBranch":"feature-name","pullRequest":{"title":"...","body":"...","base":"develop","draft":true,"labels":["ci:hold"]}}. Use the actual destination, branch and repository instructions; omit labels unless required. For an uncommitted change you can first submit {"kind":"commit","message":"...","paths":["src/example.ts"]} in the same format. Desktop presents the action for approval and returns its result here. Never run git push or gh pr create in the provider shell, or ask the person to operate the Git panel.';
+
+export function describeGitResult(reply: import("../git-actions-contract").AgentGitResult | null) {
+  if (!reply) return "Git · outcome unknown";
+  if (reply.status === "committed") return "Git commit · " + reply.sha;
+  if (reply.status !== "published") return "Git · " + (reply.code ?? reply.status);
+  const pr = reply.pullRequest;
+  const pushed = "Git push · " + reply.remote + "/" + reply.branch + " · " + reply.sha.slice(0, 12);
+  return pr ? pushed + "\nPR · " + ("url" in pr ? pr.url : pr.state) : pushed;
+}
+
+export function readCliGitProposal(message: string) {
+  const block = /^\x60{3}tomverse-git\s*\n([\s\S]+?)\n\x60{3}$/.exec(message.trim());
+  if (!block || block[1]!.length > 16_000) return null;
+  try {
+    const json: unknown = JSON.parse(block[1]!);
+    const read = inspect.safeParse(json);
+    if (read.success) return read.data;
+    const proposal = agentGitAction.safeParse(json);
+    return proposal.success && (proposal.data.kind === "commit" || proposal.data.pullRequest?.draft === true) ? proposal.data : null;
+  } catch { return null; }
+}
+
+/** Translate the common commit-and-paths probe into fixed host reads. Never run any part of the supplied shell string. */
+export function gitInspectionForShell(approval: CliApproval): LocalGitInspection | null {
+  if (approval.tool !== "Bash" || typeof approval.input.command !== "string" || approval.input.command.length > 4000) return null;
+  const command = approval.input.command.trim();
+  const summary = /^git show --stat --format=%h ([\w./-]+)(?:\s*\|\s*cat)?$/.exec(command);
+  if (summary) return inspect.safeParse({ kind: "inspect", commit: summary[1], ref: summary[1], paths: [] }).data ?? null;
+  const exists = /^git cat-file -e ([\w./-]+):([\w@./-]+)$/.exec(command);
+  if (exists) return inspect.safeParse({ kind: "inspect", ref: exists[1], paths: [exists[2]] }).data ?? null;
+  const loop = /^git show --stat --format=%h ([\w./-]+)\s*\|\s*cat;\s*for f in ([\w@./ -]+);\s*do git cat-file -e ([\w./-]+):\$f 2>\/dev\/null && echo "[\w./-]+ has \$f" \|\| echo "[\w./-]+ lacks \$f";\s*done$/.exec(command);
+  return loop ? inspect.safeParse({ kind: "inspect", commit: loop[1], ref: loop[3], paths: loop[2]!.trim().split(/ +/) }).data ?? null : null;
 }
 
 /** Recognize a redundant login probe only to skip it. Other shell commands keep their normal approval flow. */

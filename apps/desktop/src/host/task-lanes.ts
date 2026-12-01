@@ -59,6 +59,7 @@ type Approval = {
 
 type Lane = {
   key: string; spec: Omit<LaneSpec, "start" | "initialTask">; start?: StartCommand; workspace: LaneWorkspace; state: "queued" | "running" | "done"; process?: LaneProcess; task: Task | null;
+  interactiveGit?: boolean;
   approvals: Approval[]; startedAt?: number; finishedAt?: number; outcome?: LaneOutcome;
   stopRequestedAt?: number; expired?: boolean; waitingSince?: number; order: number;
 };
@@ -74,7 +75,7 @@ export type LaneDeps = {
   changed(): void;
   settled?(result: LaneResult): void;
   /** An agent's commit or push from a lane: `ask` puts the approval card in the shared queue under this lane's name. */
-  gitAction?(lane: { key: string; folder: string; title: string; isolated: boolean; project: StartCommand["project"] }, action: AgentGitAction,
+  gitAction?(lane: { key: string; folder: string; title: string; isolated: boolean; project: StartCommand["project"]; canUseCliGit?: () => boolean }, action: AgentGitAction,
     ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
 };
 
@@ -123,7 +124,8 @@ export class TaskLanes {
     const { project, sourceProject } = start;
     const workspace: LaneWorkspace = start.type === "start" ? { type: start.type, project, sourceProject, scope: start.scope }
       : { type: start.type, project, sourceProject };
-    const lane: Lane = { key, spec: metadata, start, workspace, state: "queued", task: initialTask ?? null, approvals: [], order: this.sequence++ };
+    const interactiveGit = start.type === "start-provider-cli" && !!start.githubSignIn && start.permission !== "read_only" && !start.project.remote;
+    const lane: Lane = { key, spec: metadata, start, workspace, interactiveGit, state: "queued", task: initialTask ?? null, approvals: [], order: this.sequence++ };
     this.lanes.set(key, lane);
     if (start.type === "start-provider-cli") this.launch(lane);
     else this.pump();
@@ -216,8 +218,15 @@ export class TaskLanes {
 
   private async runGit(lane: Lane, event: Extract<WorkerEvent, { type: "git-action" }>) {
     let result: AgentGitResult = { status: "error" };
-    if (this.deps.gitAction) {
-      try { result = await this.deps.gitAction({ key: lane.key, folder: lane.spec.folder, title: lane.spec.title, isolated: lane.spec.isolated, project: lane.workspace.project }, event.action, (request) => this.ask(lane, request)); }
+    const cli = lane.workspace.type === "start-provider-cli";
+    const canUseCliGit = () => {
+      const permission = this.deps.permissionMessage(lane.workspace);
+      return !!lane.interactiveGit && lane.state === "running" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted &&
+        !!permission && permission.mode !== "read_only";
+    };
+    if (this.deps.gitAction && (!cli || canUseCliGit())) {
+      try { result = await this.deps.gitAction({ key: lane.key, folder: lane.spec.folder, title: lane.spec.title, isolated: lane.spec.isolated,
+        project: lane.workspace.project, ...(cli ? { canUseCliGit } : {}) }, event.action, (request) => this.ask(lane, request)); }
       catch { result = { status: "error" }; }
     }
     if (lane.state !== "running") return;

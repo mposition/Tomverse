@@ -142,6 +142,16 @@ function claude() {
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
     const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : "claude-test";
     out({ type: "system", subtype: "init", session_id: first.session_id, model, permissionMode: "default" });
+    if (prompt.includes("[pr-proposal]")) {
+      const proposal = { kind: "publish", remote: "origin", remoteBranch: "feature", pullRequest: {
+        title: "Fixture PR", body: "Fixture verification", base: "develop", draft: true, labels: ["ci:hold"] } };
+      const text = prompt.includes('Desktop Git result (data): {"status":"denied"') ? "Desktop reported the PR was declined."
+        : ["```tomverse-git", JSON.stringify(proposal), "```"].join("\n");
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "proposal", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (prompt.includes("Recover this failed API request")) {
       out({ type: "assistant", uuid: "progress", message: { model, content: [{ type: "text",
         text: ["```tomverse-tasks", "[x] Review the request", "[~] Inspect the files", "```"].join("\n") }] } });
@@ -182,7 +192,8 @@ function claude() {
         out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: failed ? "failed" : "ok", is_error: failed }] } });
       }
     }
-    const command = prompt.includes("[github-status]") ? "which -a gh; echo \"GH_TOKEN set: ${GH_TOKEN:+yes}\"; echo \"GITHUB_TOKEN set: ${GITHUB_TOKEN:+yes}\"; ls \"$APPDATA/GitHub CLI\" 2>&1 | head; ls ~/.config/gh 2>&1 | head; echo $GH_CONFIG_DIR; echo $HOME" : "echo hi";
+    const command = prompt.includes("[git-metadata]") ? 'git show --stat --format=%h HEAD | cat; for f in notes.txt missing.txt; do git cat-file -e origin/develop:$f 2>/dev/null && echo "develop has $f" || echo "develop lacks $f"; done'
+      : prompt.includes("[github-status]") ? "which -a gh; echo \"GH_TOKEN set: ${GH_TOKEN:+yes}\"; echo \"GITHUB_TOKEN set: ${GITHUB_TOKEN:+yes}\"; ls \"$APPDATA/GitHub CLI\" 2>&1 | head; ls ~/.config/gh 2>&1 | head; echo $GH_CONFIG_DIR; echo $HOME" : "echo hi";
     out({ type: "assistant", uuid: "a1", message: { model, content: [{ type: "text", text: "I will run a command." },
       { type: "tool_use", id: "t1", name: "Bash", input: { command } }] } });
     out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command }, tool_use_id: "t1" } });

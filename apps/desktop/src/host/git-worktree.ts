@@ -88,6 +88,27 @@ export async function readGitProject(project: ProjectRoot): Promise<GitProject |
   } catch { return "unavailable"; }
 }
 
+/** Local metadata only. No provider-supplied command, object content, helper program or network request is executed. */
+export async function inspectLocalGit(project: ProjectRoot, input: import("./provider-cli-github").LocalGitInspection) {
+  assertProjectRoot(project);
+  const repo = await readGitProject(project);
+  if (!repo || repo === "unavailable" || project.remote) throw new Error("Local Git metadata is unavailable.");
+  await verifyGitRepository(repo);
+  const cwd = { executable: repo.executable, root: project.path };
+  const oid = async (ref: string) => {
+    const value = await git(cwd, ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]);
+    if (!/^[a-f0-9]{40,64}$/.test(value)) throw new Error("Invalid commit.");
+    return value;
+  };
+  const commit = input.commit ? await oid(input.commit) : undefined;
+  const stat = commit ? await git(cwd, ["show", "--format=%h", "--shortstat", "--no-color", "--no-ext-diff", "--no-textconv",
+    "--no-renames", "--no-notes", "--no-show-signature", commit, "--", "."]) : undefined;
+  const ref = input.paths.length ? await oid(input.ref) : undefined;
+  const paths = ref ? (await git(cwd, ["--literal-pathspecs", "ls-tree", "--name-only", "-z", ref, "--", ...input.paths])).split("\0") : [];
+  assertProjectRoot(project);
+  return { stat, ref: input.ref, paths: input.paths.map(path => ({ path, exists: paths.includes(path) })) };
+}
+
 export const worktreeBranch = (id: string) => "tomverse-task-" + id;
 export const worktreePath = (home: string, id: string, subdirectory: string) => join(home, id, "checkout", subdirectory);
 

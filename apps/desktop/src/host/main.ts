@@ -5174,7 +5174,7 @@ const parallel = createParallelHost({
   gitAction: (lane, action, ask) => gitIntegration.agentFor(() => {
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
-  }, ask, action),
+  }, ask, action, lane.canUseCliGit),
   schedule: {
     openProject: () => projectRoot?.path ?? null,
     gitProject: () => codeGitProject !== null && codeGitProject !== "unavailable",

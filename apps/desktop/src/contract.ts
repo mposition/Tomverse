@@ -562,6 +562,7 @@ export type ApprovalRequest = {
   origin?: { id: string; title: string };
   /** A commit or push the main process asks the person to approve: built from the repository, answered only in the approval window. */
   git?: GitApprovalView;
+  gitEnable?: true;
 };
 
 export type DesktopApi = {
