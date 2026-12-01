@@ -42,7 +42,9 @@ const cliFixture = { timeout: 300_000, skip: !authOrigin && "Requires a Desktop 
 test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI or API model", cliFixture, () => exerciseProviderCli("routing"));
 test("a refunded request continues through a recommended trusted CLI in the original task", cliFixture, () => exerciseProviderCli("recovery"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery") {
+test("a waiting CLI stays visible while a second CLI starts with two images in a linked project", cliFixture, () => exerciseProviderCli("parallel"));
+
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -204,6 +206,71 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
     const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
+    if (scenario === "parallel") {
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { windowsHide: true, stdio: "ignore" });
+      const source = join(folder, "main-checkout");
+      await mkdir(source);
+      git(source, "init");
+      git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "baseline");
+      git(source, "config", "extensions.worktreeConfig", "true");
+      // The selected project already has fixture files. Attach it to the repository as a linked checkout.
+      const linked = join(folder, "linked-project");
+      git(source, "worktree", "add", "-b", "studio", linked);
+      await rename(join(linked, ".git"), join(root, ".git"));
+      git(source, "worktree", "repair", root);
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      const first = "1. Tomverse Desktop에서 승인 대기 중인 긴 제목의 작업을 이어서 확인해주세요";
+      await send(first);
+      await openCard();
+      await page.getByRole("button", { name: "New task", exact: true }).click();
+      await page.evaluate(() => window.desktop.setLanguage("ko"));
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => !w.getParentWindow())!.setContentSize(728, 550));
+      const row = page.locator(".code-history-title").filter({ hasText: first });
+      const status = row.locator("small");
+      await expect(status).toHaveText("승인 대기 중");
+      await page.evaluate(() => document.fonts.ready.then(() => true));
+      if (process.env.DESKTOP_QA_ARTIFACT_DIR) {
+        await mkdir(process.env.DESKTOP_QA_ARTIFACT_DIR, { recursive: true });
+        await page.locator(".history").screenshot({ path: join(process.env.DESKTOP_QA_ARTIFACT_DIR, "parallel-sidebar.png") });
+      }
+      const layout = await status.evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const label = el.getBoundingClientRect();
+        const button = el.closest("button")!.getBoundingClientRect();
+        return { lines: range.getClientRects().length, inside: label.top >= button.top && label.bottom <= button.bottom };
+      });
+      await page.evaluate(() => window.desktop.setLanguage("en"));
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => !w.getParentWindow())!.setContentSize(1200, 800));
+      await chooseCli("GPT 6.2 Astra");
+      const editor = page.getByRole("textbox", { name: "Code request" });
+      for (const name of ["first.png", "second.png"]) {
+        await editor.evaluate((textarea, name) => {
+          const png = atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+          const transfer = new DataTransfer();
+          transfer.items.add(new File([Uint8Array.from(png, c => c.charCodeAt(0))], name, { type: "image/png" }));
+          textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+        }, name);
+        await expect(page.locator(".attachment-draft .code-reference-thumb")).toHaveCount(name === "first.png" ? 1 : 2);
+      }
+      await send("Inspect these two images [hang]");
+      const issue = page.getByText("The parallel task could not open its Git worktree.", { exact: false });
+      await expect.poll(async () => !!(await state()).task?.worktree || await issue.isVisible()).toBe(true);
+      assert.equal(await issue.isVisible(), false, JSON.stringify(layout));
+      const second = (await state()).task!;
+      assert.ok(second.worktree);
+      assert.equal((await state()).parallel?.rows.find(r => r.title === first)?.state, "approval");
+      await expect.poll(async () => (await state()).task?.status).toBe("running");
+      const user = second.entries.find(e => e.role === "user");
+      const references = (user?.role === "user" && user.references) || second.references;
+      assert.equal(references?.length, 2);
+      for (const ref of references!) {
+        assert.deepEqual(await readFile(join(second.root, ref.path)), await readFile(join(root, ref.path)));
+      }
+      assert.deepEqual(layout, { lines: 1, inside: true });
+      return;
+    }
     if (scenario === "recovery") {
       await page.evaluate(() => window.desktop.setCodeExecutionPreference("tomverse_api"));
       await setPermission("ask");

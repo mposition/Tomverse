@@ -145,7 +145,7 @@ import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
 import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
-  type GitProject, type ManagedWorktree } from "./git-worktree";
+  WorktreeConfigError, type GitProject, type ManagedWorktree } from "./git-worktree";
 import { configureUpdates } from "./updates";
 import { createGitIntegration } from "./git-integration";
 import { createFixtureGhRunner, createGhRunner, ghFixtureFile } from "./github-cli";
@@ -1721,7 +1721,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
         });
       } catch (error) {
         if (error instanceof ProviderCliStartError) throw error;
-        throw new ProviderCliStartError("cliStartParallelWorktree");
+        throw new ProviderCliStartError(error instanceof WorktreeConfigError ? "cliStartParallelConfig" : "cliStartParallelWorktree");
       }
     }
     checkReady();

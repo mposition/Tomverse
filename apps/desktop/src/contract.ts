@@ -92,7 +92,7 @@ export const codeEffort = z.string().regex(/^(?:default|[a-z][a-z0-9_-]{0,23})$/
 export const codeLimitProfile = z.enum(["standard", "extended", "unlimited"]);
 export type CodeLimitProfile = z.infer<typeof codeLimitProfile>;
 export type CodeStartIssue = "cliStartUnavailable" | "cliStartModelUnavailable" | "cliStartHistoryUnavailable"
-  | "cliStartParallelLimit" | "cliStartParallelProject" | "cliStartParallelWorktree";
+  | "cliStartParallelLimit" | "cliStartParallelProject" | "cliStartParallelWorktree" | "cliStartParallelConfig";
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
 export const codeHistoryTitle = z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH);
 export const codeHistoryAction = z.discriminatedUnion("action", [
