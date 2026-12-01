@@ -182,12 +182,13 @@ function claude() {
         out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: failed ? "failed" : "ok", is_error: failed }] } });
       }
     }
+    const command = prompt.includes("[github-status]") ? "which -a gh; echo \"GH_TOKEN set: ${GH_TOKEN:+yes}\"; echo \"GITHUB_TOKEN set: ${GITHUB_TOKEN:+yes}\"; ls \"$APPDATA/GitHub CLI\" 2>&1 | head; ls ~/.config/gh 2>&1 | head; echo $GH_CONFIG_DIR; echo $HOME" : "echo hi";
     out({ type: "assistant", uuid: "a1", message: { model, content: [{ type: "text", text: "I will run a command." },
-      { type: "tool_use", id: "t1", name: "Bash", input: { command: "echo hi" } }] } });
-    out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" }, tool_use_id: "t1" } });
+      { type: "tool_use", id: "t1", name: "Bash", input: { command } }] } });
+    out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command }, tool_use_id: "t1" } });
     const response = JSON.parse(await next());
     const decision = response.response.response;
-    record({ prompt, response });
+    record({ prompt, wirePrompt: first.message.content[0].text, response });
     if (decision.behavior === "allow") {
       out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "hi\n" }] } });
       out({ type: "assistant", uuid: "a2", message: { model, content: [{ type: "tool_use", id: "t2", name: "Write", input: { file_path: "docs/new.md", content: "x" } }] } });

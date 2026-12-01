@@ -41,6 +41,7 @@ import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-to
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
+import { githubCliGuidance, isGithubSignInProbe } from "./provider-cli-github";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
@@ -723,7 +724,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       return runProviderCli({
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
-          TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
+          githubCliGuidance(command.githubSignIn), TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
@@ -780,6 +781,9 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             if (!leading.some((entry) => entry.role === "event" && entry.notice === "cliApprovalRefused")) leading.push(desktopCodeNotice("cliApprovalRefused"));
             refresh();
             return false;
+          }
+          if (runMode === "allow_all" && isGithubSignInProbe(approval)) {
+            return { denied: true as const, byHost: true, note: githubCliGuidance(command.githubSignIn) };
           }
           if (!claude) return ask(request, signal);
           const input = approval.tool === "Read" ? claudeReadInput.strict().safeParse(approval.input) : undefined;

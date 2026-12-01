@@ -147,8 +147,9 @@ import { launchScheduledRun } from "./schedule-launch";
 import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
   WorktreeConfigError, type GitProject, type ManagedWorktree } from "./git-worktree";
 import { configureUpdates } from "./updates";
+import { mentionsGithub, type DesktopGithubSignIn } from "./provider-cli-github";
 import { createGitIntegration } from "./git-integration";
-import { createFixtureGhRunner, createGhRunner, ghFixtureFile } from "./github-cli";
+import { createFixtureGhRunner, createGhRunner, ghFixtureFile, readGhStatus } from "./github-cli";
 import { githubGitAuth } from "./plugin-github-auth";
 import { resolveProgram } from "./tool-process";
 import type { AgentGitResult } from "../git-actions-contract";
@@ -1708,10 +1709,15 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   }
   const linkedHome = apiRecord && previous?.id && apiRecord.storage === apiRecord.scope.home ? recoveryCliHome(apiRecord.storage, previous.id) : null;
   let worktree: ManagedWorktree | null = null;
+  let githubSignIn: DesktopGithubSignIn | undefined;
   let resolved: Awaited<ReturnType<typeof providerCli.resolveSaved>>;
   choosing = true;
   try {
-    resolved = await providerCli.resolveSaved(file, saved);
+    const githubTask = mentionsGithub(draft.prompt) || previous?.entries.flatMap(entry => entry.role === "user" ? [entry.text] : []).slice(-3).some(mentionsGithub);
+    [resolved, githubSignIn] = await Promise.all([providerCli.resolveSaved(file, saved), githubTask
+      ? readGhStatus(fixture ? createFixtureGhRunner(ghFixtureFile(fixture.profile)) : createGhRunner(process.env, source.path))
+        .then(({ state }): DesktopGithubSignIn => state === "ready" ? "ready" : "unconfirmed", (): DesktopGithubSignIn => "unconfirmed")
+      : undefined]);
     if (!resolved && state.cliPaths[file] === saved) invalidateCliPath(file, saved);
     if (!resolved) throw new ProviderCliStartError("cliStartUnavailable");
     checkReady();
@@ -1769,7 +1775,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
-        provider, file: resolved.file, prompt: draft.prompt, permission, selection: draft.model, independentReview: draft.independentReview,
+        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),

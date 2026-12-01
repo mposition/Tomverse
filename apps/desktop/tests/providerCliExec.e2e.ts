@@ -48,7 +48,9 @@ test("consecutive Claude tools collapse without hiding replies, failures or comm
 
 test("an existing task switches trusted CLI channels and uses the API only after selection and send", cliFixture, () => exerciseProviderCli("handoff"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff") {
+test("Code acknowledges a delayed send immediately and reports the host GitHub sign-in without another shell approval", cliFixture, () => exerciseProviderCli("github"));
+
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -82,7 +84,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     codeRoute: async ({ body }) => {
       const prompt = JSON.stringify((body.messages as unknown[]).at(-1));
       if (body.excludeModelId === "fake-coder") return { model: catalogueAlias.id, provider: "anthropic", providerModel: catalogueAlias.tomverse.provider_model_id, execution: "cli" };
-      if (prompt.includes("Route to a Claude catalogue alias [hang]")) await parallelRoute;
+      if (prompt.includes("Route to a Claude catalogue alias [hang]") || prompt.includes("Route to a Claude catalogue alias [github-status]")) await parallelRoute;
       const model = prompt.includes("Route to Vibe") ? vibeModel : prompt.includes("Route to a Claude catalogue alias")
         ? catalogueAlias : body.localModelIds ? routedCodex : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
       return model
@@ -207,9 +209,39 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
       await page.evaluate(() => window.desktop.newTask());
     };
-    const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; response?: { response: { response: Record<string, unknown> } } };
+    const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; wirePrompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
+    if (scenario === "github") {
+      const check = "Route to a Claude catalogue alias [github-status] and check the GitHub login";
+      const editor = page.getByRole("textbox", { name: "Code request" });
+      const pending = page.getByTestId("pending-code-send");
+      await writeFile(join(profile, "gh-fixture.json"), JSON.stringify({ responses: [
+        { args: "auth status", code: 0, stdout: "private-gh-account-detail", stderr: "private-gh-status-output" },
+      ] }));
+      await setPermission("allow_all");
+      await send(check);
+      try {
+        await expect(editor).toHaveValue("");
+        await expect(pending.getByRole("status")).toHaveText("Starting");
+        await expect(pending.locator(".entry--user")).toHaveText(check);
+        assert.equal((await state()).busy, false, "the route has not returned");
+      } finally { releaseParallelRoute(); }
+      await expect(page.getByText(/denied: Desktop skipped this shell command/).last()).toBeVisible({ timeout: 30_000 });
+      await expect(pending).toHaveCount(0);
+      await expect(page.locator(".code-thread .entry--user").filter({ hasText: check })).toHaveCount(1);
+      const command = await seen();
+      assert.match(command.wirePrompt, /Desktop verified an active github.com login/);
+      assert.doesNotMatch(command.wirePrompt, /private-gh-/);
+      assert.equal(command.response?.response.response.behavior, "deny");
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      await newTask();
+      await chooseCli("GPT 6.2 Astra");
+      await send("Check the gh sign-in");
+      await expect.poll(async () => (await seen()).prompt).toContain("Check the gh sign-in");
+      assert.match((await seen()).wirePrompt, /Desktop verified an active github.com login/);
+      return;
+    }
     if (scenario === "handoff") {
       await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
       await setPermission("ask");
@@ -953,6 +985,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     try {
       await expect(secondRow).toBeVisible();
       await expect(secondRow).toBeDisabled();
+      await expect(page.getByRole("textbox", { name: "Code request" })).toHaveValue("");
+      await expect(page.getByTestId("pending-code-send").getByRole("status")).toHaveText("Starting");
       await expect.poll(async () => (await state()).activeCodeRuns?.length).toBe(1);
       assert.equal((await readPids())?.parent, firstProcess.parent);
     } finally {

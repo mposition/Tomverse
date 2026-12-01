@@ -415,7 +415,9 @@ function Desktop() {
   const [handoffNotice, setHandoffNotice] = useState<HandoffNotice | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [apiHandoffTask, setApiHandoffTask] = useState<string | null>(null);
-  const [dispatchingCode, setDispatchingCode] = useState(false);
+  const [codeSubmission, setCodeSubmission] = useState<{ namespace: string | null; owner?: string; taskId?: string | null;
+    text: string; references: CodeReference[]; userCount: number; queued: boolean } | null>(null);
+  const sendingCode = useRef(false);
   const [startingCodeTitle, setStartingCodeTitle] = useState("");
   const [historyDraft, setHistoryDraft] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
@@ -525,7 +527,7 @@ function Desktop() {
   }, [prompt, surface]);
   useLayoutEffect(() => {
     if (scroll.current && nearBottom.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [snapshot?.task, surface]);
+  }, [snapshot?.task, surface, codeSubmission]);
   useLayoutEffect(() => {
     const pane = scroll.current;
     if (!pane) return;
@@ -568,6 +570,10 @@ function Desktop() {
   const task = snapshot?.task;
   const busy = snapshot?.busy || requesting;
   const canSwitchCodeTask = !requesting && (!snapshot?.busy || !!snapshot.activeCodeRun || !!snapshot.canBackgroundCodeTask);
+  const dispatchingCode = !!codeSubmission && codeSubmission.namespace === (snapshot?.draftNamespace ?? null) && codeSubmission.owner === codeDraft;
+  const pendingCode = dispatchingCode && codeSubmission.taskId === task?.id &&
+    !(task && (task.entries.filter(entry => entry.role === "user").length > codeSubmission.userCount ||
+      (!codeSubmission.queued && task.pendingFollowUp === codeSubmission.text))) ? codeSubmission : null;
   const attachmentScope = (snapshot?.draftNamespace ?? "") + ":" + (task?.id ?? "new");
   const cliFixture = snapshot?.antigravityFixtureModel ? antigravityFixtureExecution : snapshot?.grokFixtureModel ? grokFixtureExecution : snapshot?.miniMaxFixtureModel ? miniMaxFixtureExecution : snapshot?.vibeFixtureModel ? vibeFixtureExecution : snapshot?.kimiFixtureModel ? kimiFixtureExecution : snapshot?.qwenFixtureModel ? qwenFixtureExecution :
     snapshot?.claudeFixtureModel ? claudeFixtureExecution : codexFixtureExecution;
@@ -945,17 +951,39 @@ function Desktop() {
     composer.current?.focus();
   }
 
-  async function queueDraft() {
-    if (!queueTarget || !canQueue) return;
-    const submitted = prompt;
+  async function dispatchCode(action: () => Promise<ShellNotice | null | void>, queued = false) {
+    if (sendingCode.current) return;
+    sendingCode.current = true;
     const namespace = previousNamespace.current;
+    setNotice(null);
     setRequesting(true);
     nearBottom.current = true;
-    await act(async () => {
-      if (!await window.desktop.queueMessage(queueTarget, { kind: "add", text: submitted })) throw new Error("The message was not queued.");
-      if (previousNamespace.current === namespace && composer.current?.value === submitted) changeDraft("");
-    });
-    setRequesting(false);
+    setCodeSubmission({ namespace, owner: codeDraft, text: prompt, references: queued ? [] : codeReferences, taskId: task?.id,
+      userCount: task?.entries.filter(entry => entry.role === "user").length ?? 0, queued });
+    try {
+      const issue = await action();
+      if (previousNamespace.current !== namespace || draftProject.current?.owner !== codeDraft) return;
+      if (issue) { setNotice(issue); return; }
+      if (promptValue.current === prompt) changeDraft("");
+      if (!queued) {
+        clearPromptAttachments(attachmentScope);
+        setCodeReferences([]);
+      }
+    } catch {
+      if (previousNamespace.current === namespace && draftProject.current?.owner === codeDraft) setNotice("actionFailed");
+    } finally {
+      sendingCode.current = false;
+      setCodeSubmission(null);
+      setRequesting(false);
+      setStartingCodeTitle("");
+    }
+  }
+
+  async function queueDraft() {
+    if (!queueTarget || !canQueue) return;
+    await dispatchCode(async () => {
+      if (!await window.desktop.queueMessage(queueTarget, { kind: "add", text: prompt })) throw new Error("The message was not queued.");
+    }, true);
   }
 
   /** Adds text (review comments, a finding to fix) after what is already typed in the instruction box. */
@@ -970,6 +998,7 @@ ${text}` : text;
 
   async function send(event: FormEvent) {
     event.preventDefault();
+    if (sendingCode.current) return;
     // /review opens the review panel; it is a command for the app, not an instruction for the agent.
     const reviewCommand = parseReviewCommand(prompt);
     if (reviewCommand && task && canReview(task)) {
@@ -990,29 +1019,15 @@ ${text}` : text;
       return;
     }
     if (canFollowUp && followUpTarget) {
-      const submitted = prompt;
-      const namespace = previousNamespace.current;
-      setRequesting(true);
-      setDispatchingCode(true);
-      nearBottom.current = true;
-      await act(async () => {
-        if (!await window.desktop.followUp(followUpTarget, withPromptAttachments(submitted, promptAttachmentsFor(attachmentScope)), codeReferences.map(({ id }) => id))) throw new Error("The instruction was not confirmed.");
-        clearPromptAttachments(attachmentScope);
-        if (previousNamespace.current === namespace) setCodeReferences([]);
-        if (previousNamespace.current === namespace && composer.current?.value === submitted) changeDraft("");
+      await dispatchCode(async () => {
+        if (!await window.desktop.followUp(followUpTarget, withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), codeReferences.map(({ id }) => id))) throw new Error("The instruction was not confirmed.");
       });
-      setRequesting(false);
-      setDispatchingCode(false);
       return;
     }
     const { executionMode } = codeRoute;
     if (!selectedModel || (!hybridAdaptive && executionMode !== "tomverse_api" && !(cliRoute && executionMode === "provider_cli"))) return;
-    const namespace = previousNamespace.current;
-    setRequesting(true);
-    setDispatchingCode(true);
     if (!continueLiveCliId) setStartingCodeTitle(prompt.trim().replace(/\s+/g, " ").slice(0, 80) || copy.newTask);
-    nearBottom.current = true;
-    await act(async () => {
+    await dispatchCode(async () => {
       const issue = await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
         // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
@@ -1024,18 +1039,12 @@ ${text}` : text;
         ...(!cliRoute && engine.goal && codeMode === "agent" ? { goal: true } : {}),
         ...(!cliRoute && engine.orchestrate && executionMode === "tomverse_api" ? { orchestrate: true } : {}),
         permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
-      if (issue) { setNotice(issue); return; }
+      if (issue) return issue;
       setApiHandoffTask(null);
-      if (previousNamespace.current === namespace && composer.current?.value === prompt) changeDraft("");
-      clearPromptAttachments(attachmentScope);
       setCodePlugin(undefined);
       setWorkspaceSelection(undefined);
-      setCodeReferences([]);
       setHistoryDraft(false);
     });
-    setRequesting(false);
-    setDispatchingCode(false);
-    setStartingCodeTitle("");
   }
 
   function resizeHistory(event: PointerEvent<HTMLDivElement>) {
@@ -1278,7 +1287,7 @@ ${text}` : text;
           <div className="content">
             {task ? <TaskConversation task={task} models={task.execution?.executionMode === "tomverse_api" || task.continuation?.stage === "started" ? snapshot?.models ?? [] : models}
               language={language} openSettings={() => openSettings("execution")} onRewound={surface === "code" ? changeDraft : undefined} insertReview={surface === "code" && !snapshot?.remote ? insertIntoDraft : undefined}
-              engine={surface === "code" ? <CodeEngineBar task={task} language={language} idle={!busy && online} /> : null} /> : <section className="welcome">
+              engine={surface === "code" ? <CodeEngineBar task={task} language={language} idle={!busy && online} /> : null} /> : !pendingCode && <section className="welcome">
               <h2>{copy.build}</h2>
               <div className="project-picker">
                 <CreateProjectMenu language={language} variant="welcome" disabled={Boolean(busy)} onOpened={codeProjectOpened} />
@@ -1287,6 +1296,15 @@ ${text}` : text;
               </div>
               {snapshot?.remoteEnabled && <RemoteProjectPicker language={language} disabled={Boolean(busy)} />}
             </section>}
+            {pendingCode && <ol className="thread code-thread" data-testid="pending-code-send">
+              <li className="entry entry--user"><div>{pendingCode.text}
+                {!!pendingCode.references.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
+                  {pendingCode.references.map(reference => <CodeReferenceItem key={reference.id} reference={reference} copy={copy} source="draft" id={reference.id} />)}
+                </ul>}
+              </div></li>
+              <li className="task-status-label" role="status"><LoaderCircle className="code-running-spinner" size={15} aria-hidden="true" />
+                {pendingCode.queued ? copy.queuedFollowUp : copy.starting}</li>
+            </ol>}
             {snapshot?.taskApproval && !snapshot.taskApproval.inlineCodeApproval && <ApprovalCard key={snapshot.taskApproval.id} request={snapshot.taskApproval}
               language={language} onReview={(id) => window.desktop.reviewTaskApproval(id)} />}
           </div>
@@ -1311,9 +1329,7 @@ ${text}` : text;
             onSshGranted={keepDraftAfterSshGrant} />
           <div className="code-readiness">
             <span id="code-readiness" role="status">
-              {dispatchingCode && !snapshot?.busy ? <span className="task-status-label">
-                <LoaderCircle className="code-running-spinner" size={15} aria-hidden="true" />{copy.starting}
-              </span> : needsCodeProject ? copy.chooseProjectToSend : codeStatus}
+              {needsCodeProject ? copy.chooseProjectToSend : codeStatus}
             </span>
             {needsCodeProject && <span>{codeStatus}</span>}
             {canReloadCatalog && <button className="soft" type="button" onClick={() => {
@@ -1347,9 +1363,10 @@ ${text}` : text;
             <div className="code-composer-body">
               {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
               <textarea ref={composer} aria-label={copy.codeRequest} aria-describedby={online ? "code-readiness" : "desktop-offline"}
-                placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
+                placeholder={task ? copy.followUp : copy.firstRequest} value={dispatchingCode ? "" : prompt} readOnly={dispatchingCode}
                 onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
                 onPaste={(event) => {
+                  if (dispatchingCode) return;
                   const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
                   // A saved conversation can carry these project references with the next turn.
                   if (!images.length || !snapshot?.draftNamespace || !snapshot.root || snapshot.remote) return;
@@ -1363,7 +1380,7 @@ ${text}` : text;
                     event.preventDefault(); event.currentTarget.form?.requestSubmit();
                   }
                 }} />
-              {!!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
+              {!dispatchingCode && !!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
                 {codeReferences.map((reference) => <CodeReferenceItem key={reference.id} reference={reference} copy={copy} source="draft" id={reference.id}>
                   <button className="icon" type="button" disabled={busy} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
                     onClick={() => void act(async () => {
@@ -1372,7 +1389,7 @@ ${text}` : text;
                     })}><X size={13} /></button>
                 </CodeReferenceItem>)}
               </ul>}
-              <PromptAttachmentChips scope={attachmentScope} language={language} disabled={Boolean(busy)} />
+              {!dispatchingCode && <PromptAttachmentChips scope={attachmentScope} language={language} disabled={Boolean(busy)} />}
             </div>
             <div className="composer-actions">
               {snapshot?.draftNamespace && !snapshot.remote && <details className="model-menu code-attach-menu">
@@ -1701,6 +1718,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
       {request.git && <GitApprovalSection git={request.git} language={language} />}
       {request.command && <section aria-label={copy.commandDetails}>
         <h2>{copy.exactCommand}</h2>
+        {request.liveCliPermission === "allow_all" && <p role="note">{native.cliAllowAllCommandsAsk}</p>}
         <pre>{request.command.display}</pre>
         <details open={request.inlineCodeApproval ? undefined : true} className="approval-command-context">
           <summary>{copy.commandDetails}</summary>
