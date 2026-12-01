@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CHAT_TURN_TIMING_EVENT, chatTurnTimingEvent } from "../lib/chatTurnTiming.ts";
+import { createChatSearchObservation } from "../lib/chatSearchObservation.ts";
 
 /**
  * CHAT-LATENCY-01. The timing line is the one latency record written on every
@@ -63,6 +64,28 @@ test("empty turns retain their routing mode for trace correlation", () => {
     for (const mode of ["manual", "auto", "unknown"]) {
         assert.equal(chatTurnTimingEvent({ ...base, mode, outcome: "empty", firstVisibleChunkAt: null }).mode, mode);
     }
+});
+
+test("search timing uses provider response intervals and withholds incomplete timings", () => {
+    const search = createChatSearchObservation({ flagEnabled: true, planOffered: true, plannedQueries: 1,
+        selectionEligible: true, snapshot: () => ({ sources: [], backendRequestCount: 0, succeededRequestCount: 0 }) });
+    assert.equal(search.summary(null).presearchMs, null);
+    search.recordPresearchMs(35);
+    search.sdk.onLanguageModelCallStart({ messages: [] });
+    search.sdk.onStepEnd({ text: "", toolCalls: [{ toolName: "web_search" }],
+        performance: { stepTimeMs: 65, responseTimeMs: 14.5, timeToFirstOutputMs: 8 } });
+    search.sdk.onLanguageModelCallStart({ messages: [] });
+    search.sdk.onStepEnd({ text: "answer", toolCalls: [],
+        performance: { stepTimeMs: 35, responseTimeMs: 20.5, timeToFirstOutputMs: 10 } });
+    const result = search.summary("answer");
+    assert.equal(result.presearchMs, 35);
+    assert.equal(result.answerProviderMs, 35);
+    assert.equal(result.firstProviderOutputMs, 8);
+
+    assert.equal(search.summary(null).answerProviderMs, null);
+    search.sdk.onLanguageModelCallStart({ messages: [] });
+    assert.equal(search.summary("answer").answerProviderMs, null);
+    assert.equal(search.summary("answer").firstProviderOutputMs, null);
 });
 
 test("an empty or failed turn says which finish reason left it without an answer", () => {

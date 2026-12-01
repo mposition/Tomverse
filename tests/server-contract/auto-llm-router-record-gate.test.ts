@@ -450,6 +450,7 @@ test("router failures preserve known usage and log content-free causes without r
   });
   const parseError = structuredError(new JSONParseError({ text: secret, cause: new Error(secret) }), "length");
   const schemaError = structuredError(new TypeValidationError({ value: secret, cause: new Error(secret) }));
+  const candidateError = structuredError(new TypeValidationError({ value: { modelId: "gpt-5-6-terra", reason: secret }, cause: new Error(secret) }));
   const input = {
     routerModel: AVAILABLE_MODELS.find(model => model.id === "gpt-6-luna")!,
     guidance: "Choose an eligible candidate.", prompt: secret, previousAnswer: null,
@@ -460,14 +461,16 @@ test("router failures preserve known usage and log content-free causes without r
     // Cut off at the ceiling: its own code, so a tight ceiling shows as itself.
     { name: "JSON parsing failure", result: () => { throw parseError; }, outcome: "invalid", failure: "output_truncated", failureKind: "output_parse", usage, detail: { finishReason: "length", outputChars: secret.length } },
     { name: "schema validation failure", result: () => { throw schemaError; }, outcome: "invalid", failure: "output_schema", failureKind: "output_validation", usage },
+    { name: "schema validation rejected an unoffered catalogue ID", result: () => { throw candidateError; }, outcome: "invalid", failure: "output_schema", failureKind: "output_validation", usage,
+      detail: { candidateMismatch: true, offeredCandidateCount: 2, returnedCatalogueModelId: "gpt-5-6-terra" } },
     { name: "output getter failure", result: () => ({ usage, finishReason: "length", get output() { throw parseError; } }), outcome: "invalid", failure: "output_truncated", failureKind: "output_parse", usage },
     { name: "empty output getter", result: () => ({ usage, finishReason: "stop", get output() { throw new NoOutputGeneratedError(); } }), outcome: "invalid", failure: "empty_output", failureKind: "output_missing", usage },
-    { name: "ineligible model", result: () => ({ usage, finishReason: "stop", output: { modelId: secret } }), outcome: "invalid", failure: "invalid_pick", failureKind: "invalid_output", usage, detail: { modelIdPresent: true, modelIdEligible: false } },
+    { name: "ineligible model", result: () => ({ usage, finishReason: "stop", output: { modelId: secret } }), outcome: "invalid", failure: "invalid_pick", failureKind: "invalid_output", usage, detail: { modelIdPresent: true, modelIdEligible: false, candidateMismatch: true, returnedCatalogueModelId: null } },
     { name: "invalid file intent", result: () => ({ usage, output: { modelId: "gpt-5-6-luna", requiresFileGeneration: "yes" } }), outcome: "invalid", failure: "invalid_pick", failureKind: "invalid_output", usage, detail: { modelIdEligible: true, fileIntentType: "string" } },
     { name: "provider HTTP error", result: () => { throw new APICallError({ message: secret, url: `https://example.com/${secret}`, requestBodyValues: { prompt: secret }, responseBody: secret, statusCode: 429, isRetryable: true }); }, outcome: "error", failure: "provider_error", failureKind: "provider", usage: undefined, detail: { statusCode: 429, retryable: true } },
     { name: "provider gateway timeout", result: () => { throw new APICallError({ message: secret, url: "https://example.com", requestBodyValues: {}, statusCode: 504 }); },
       outcome: "error", failure: "provider_error", failureKind: "provider", usage: undefined, detail: { statusCode: 504, statusClass: "server", abortSource: undefined } },
-    { name: "unrecognized finish reason", result: () => ({ usage, finishReason: secret, output: { modelId: secret } }), outcome: "invalid", failure: "invalid_pick", failureKind: "invalid_output", usage, detail: { finishReason: undefined } },
+    { name: "unrecognized finish reason", result: () => ({ usage, finishReason: secret, output: { modelId: "gpt-5-6-luna", requiresFileGeneration: "yes" } }), outcome: "invalid", failure: "invalid_pick", failureKind: "invalid_output", usage, detail: { finishReason: undefined } },
     { name: "unknown failure", result: () => { throw new Error(secret); }, outcome: "error", failure: "call_error", failureKind: "unknown", usage: undefined },
   ];
   for (const scenario of cases) {
@@ -480,6 +483,7 @@ test("router failures preserve known usage and log content-free causes without r
         const result = await callAutoLlmRouter(input);
         assert.equal(result.outcome, scenario.outcome);
         assert.equal(result.pick, null);
+        assert.equal(result.candidateMismatch, scenario.detail?.candidateMismatch);
         assert.deepEqual(result.usage, scenario.usage);
         assert.equal(routerRequests.length, 1);
         assert.equal(routerRequests[0].maxRetries, 0);
@@ -660,14 +664,22 @@ test("a caller abort that wins the race is not a router deadline", async (t) => 
 test("an out-of-set model records invalid output and keeps the fallback", async () => {
   const original = routerOutput;
   const log = mock.method(console, "info", () => {});
-  routerOutput = { ...original, modelId: "outside-candidate-set" };
+  routerOutput = { ...original, modelId: "gpt-5-6-luna" };
+  const reported: unknown[] = [];
   try {
     created.length = 0;
-    assert.equal(await pick(), null);
-    assert.equal((created[0] as { outcome: string }).outcome, "invalid");
+    assert.equal(await pick(undefined, { eligibleModelIds: ["gpt-6-luna", "deepseek-v4-flash"],
+      ruleModelId: "deepseek-v4-flash",
+      onCallOutcome: (outcome: string, candidateMismatch: true | undefined) => reported.push([outcome, candidateMismatch]) }), null);
+    const row = created[0] as { outcome: string; pickedModelId: string | null; candidates: { id: string }[] };
+    assert.equal(row.outcome, "invalid");
+    assert.equal(row.pickedModelId, null);
+    assert.deepEqual(row.candidates.map(candidate => candidate.id), ["gpt-6-luna", "deepseek-v4-flash"]);
+    assert.deepEqual(reported, [["invalid", true]]);
     const entry = JSON.parse(log.mock.calls.at(-1)!.arguments[0] as string);
     assert.deepEqual(entry.failure, { kind: "invalid_output" });
     assert.equal(entry.pickedModelId, null);
+    assert.equal(entry.candidateMismatch, true);
   } finally {
     routerOutput = original;
     log.mock.restore();
@@ -1014,6 +1026,29 @@ test("follow-up location and execution decisions share one request but keep thei
   } finally { generateRouterResult = original; }
 });
 
+test("prepared guidance preserves the fused Router input and budget", async () => {
+  const guidance = { guidance: "Use the existing Chat routing guidance.", cycleId: null };
+  let guidanceReads = 0;
+  readGuidance = async () => { guidanceReads++; return guidance; };
+  const locationFusion = { scope: "existing", authoredText: "Do I need a coat nearby?", searchUtcDate: "2026-11-13",
+    resume: null, onRouterDigest: () => {} };
+  const prompt = "Give clothing advice for the current conditions.";
+  try {
+    const holdOffset = holds.length;
+    const sequential = await pick(undefined, false, { prompt, locationFusion });
+    const request = routerRequests.at(-1)!;
+    const sequentialHolds = holds.slice(holdOffset);
+    assert.equal(sequentialHolds.length, 2);
+    const overlap = await pick(undefined, false, { prompt, locationFusion, preparedGuidance: Promise.resolve(guidance) });
+    assert.ok(overlap);
+    assert.deepEqual(overlap, sequential);
+    assert.deepEqual(routerRequests.at(-1)?.messages, request.messages);
+    assert.equal(routerRequests.at(-1)?.system, request.system);
+    assert.deepEqual(holds.slice(holdOffset + sequentialHolds.length), sequentialHolds);
+    assert.equal(guidanceReads, 1, "no second read when this request already prepared guidance");
+  } finally { readGuidance = async () => ({ guidance: "", cycleId: null }); }
+});
+
 test("the router's outcome reaches the caller, and a resumed location turn replays it instead of hiding a failure", async () => {
   // A failed call means the turn goes to the requested model, not the rule's
   // choice (applyLlmModelPick). A location consent resumes in a second request
@@ -1036,6 +1071,13 @@ test("the router's outcome reaches the caller, and a resumed location turn repla
       locationFusion: { ...locationFusion, resume: { traceId: "first", routerDigest: digest[0], pick: null, routerOutcome: "error" } } }), null);
     assert.deepEqual(resumed, ["error"]);
     assert.equal(routerRequests.length, calls, "a resume makes no second call");
+
+    const mismatch: unknown[] = [];
+    await pick(undefined, true, { prompt: "near me?", onCallOutcome: (...outcome: unknown[]) => mismatch.push(outcome),
+      locationFusion: { ...locationFusion, resume: { traceId: "first", routerDigest: digest[0],
+        pick: null, routerOutcome: "invalid", candidateMismatch: true } } });
+    assert.deepEqual(mismatch, [["invalid", true]]);
+    assert.equal(routerRequests.length, calls);
 
     // A continuation sealed before the field existed resumes as a turn the router never saw.
     const legacy: string[] = [];

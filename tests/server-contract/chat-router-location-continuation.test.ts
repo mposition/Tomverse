@@ -22,3 +22,11 @@ test("a consent continuation conceals its execution view, expires and is bound t
     assert.equal(openRouterLocation(opaque, routerLocationDigest({ ...request, ...settings }), "test-secret", 0), null);
   }
 });
+
+test("a sealed unoffered model result carries the rule fallback reason", () => {
+  const requestDigest = routerLocationDigest("saved turn");
+  const decision = { requestDigest, routerDigest: routerLocationDigest("menu"), traceId: "original",
+    expiresAt: 2_000, searchPlan: false, searchUtcDate: "2026-11-24", image: { image: false as const },
+    pick: null, routerOutcome: "invalid" as const, candidateMismatch: true as const };
+  assert.deepEqual(openRouterLocation(sealRouterLocation(decision, "test-secret"), requestDigest, "test-secret", 0), decision);
+});

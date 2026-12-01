@@ -4,6 +4,7 @@ import test, { mock } from "node:test";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import * as aiModule from "ai";
 import { MockLanguageModelV4 } from "ai/test";
@@ -20,6 +21,7 @@ import {
 } from "@/lib/chatResponseAttemptCore";
 import { buildTaskProfile } from "@/lib/taskProfileCore";
 import { DispatchBoundaryError } from "@/lib/routingAttemptStore";
+import type { ChatSearchSummary } from "@/lib/chatSearchObservation";
 import type { ResponseLatencySample } from "@/lib/responseLatencyCore";
 
 /**
@@ -78,6 +80,9 @@ const REFINER_PROMPT = "이 질문에 답해 줘. 사용자가 작성한 질문�
 const REFINER_SCOPE_ID = "44444444-4444-4444-8444-444444444444";
 const REFINER_SUGGESTION_ID = "55555555-5555-4555-8555-555555555555";
 let refinerMode: "explicit" | "auto" | null = null;
+let refinerRoutingOrder: string[] | null = null;
+type LatencyContext = NonNullable<ResponseLatencySample["context"]>;
+const refinerTimingArms: NonNullable<LatencyContext["refinerRouterPreparation"]>[] = [];
 let refinerPreviews = 0;
 let refinerConsumes = 0;
 let invalidateRefinerAfterPreview = false;
@@ -86,6 +91,7 @@ let pinnedInputs: readonly object[] | null = null;
 const routerInputs: Array<Parameters<typeof import("../../lib/autoModelSelection").selectAutoModel>[0]> = [];
 const llmRouterInputs: Array<Parameters<typeof import("../../lib/autoLlmRouter").pickAutoModelWithLlm>[0]> = [];
 let llmRouterRewrite: string | null = null;
+let invalidRouterPick: { candidateMismatch?: true } | undefined;
 let paidRouterCalls = 0;
 let trivialRouterTrial: { text: string; firstMessageId: string; clock: number; samples: ResponseLatencySample[] } | undefined;
 let fusedLocationRequired: boolean | undefined;
@@ -103,6 +109,39 @@ let llmSearchModelId: string | undefined;
 let llmSearchFileIntent: boolean | undefined;
 let llmSimpleLookup: boolean | undefined;
 let pairedSearchModel: MockLanguageModelV4 | undefined;
+const pairedSearchCases = [
+  {
+    id: "nasa-voyager",
+    question: "When did Voyager 1 and Voyager 2 launch? Cite both NASA mission pages.",
+    initial: {
+      query: "NASA Voyager 1 launch date", title: "NASA Voyager 1",
+      url: "https://science.nasa.gov/mission/voyager/voyager-1/",
+      snippet: "Voyager 1 launched on September 5, 1977.",
+    },
+    followUp: {
+      query: "NASA Voyager 2 launch date", title: "NASA Voyager 2",
+      url: "https://science.nasa.gov/mission/voyager/voyager-2/",
+      snippet: "Voyager 2 launched on August 20, 1977.",
+    },
+    repeatsInitialSearch: false,
+  },
+  {
+    id: "rfc-retry-after",
+    question: "What does HTTP 429 mean, and what forms can Retry-After take? Cite the RFCs.",
+    initial: {
+      query: "RFC 6585 429 meaning", title: "RFC 6585",
+      url: "https://www.rfc-editor.org/rfc/rfc6585.html#section-4",
+      snippet: "HTTP 429 signals rate limiting. A response can include Retry-After.",
+    },
+    followUp: {
+      query: "RFC 9110 Retry-After formats", title: "RFC 9110",
+      url: "https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3",
+      snippet: "Retry-After accepts an HTTP date or a delay expressed in seconds.",
+    },
+    repeatsInitialSearch: true,
+  },
+];
+let pairedSearchCase: (typeof pairedSearchCases)[number] | undefined;
 let forceAppManagedSearch = false;
 let forceNativeSearch = false;
 let refusePresearchAdmission = false;
@@ -139,12 +178,11 @@ mock.module(mod("lib/webSearchBackendAdapter.ts"), { namedExports: {
   runWebSearchBackendRequest: async (_backend: unknown, request: { query: string }) => {
     assert.equal(ledger.accessAcquisitions, 1, "search cannot precede credit admission");
     presearchCalls.push(request);
-    if (pairedSearchModel) {
-      const followUp = request.query === "dependent fact";
-      assert.ok(followUp || request.query === "one fact");
-      return { ok: true, results: [{ title: followUp ? "Follow-up source" : "Initial source",
-        url: followUp ? "https://example.com/follow-up" : "https://example.com/initial",
-        snippet: followUp ? "The verified total is 42." : "The initial count is 17." }] };
+    if (pairedSearchCase) {
+      const result = [pairedSearchCase.initial, pairedSearchCase.followUp].find(source => source.query === request.query);
+      assert.ok(result, "use the same two official sources in both arms");
+      await delay(10);
+      return { ok: true, results: [{ title: result.title, url: result.url, snippet: result.snippet }] };
     }
     if (failPresearchBackend === "all" || (failPresearchBackend === "partial" && request.query === "another fact")) return { ok: false, failure: "backend_timeout" };
     return { ok: true, results: [{ title: "Search evidence", url: "https://example.com/evidence", snippet: "Verified fixture fact." }] };
@@ -195,18 +233,24 @@ const realLatency = require(resolve(ROOT, "lib/responseLatencyServer.ts")) as ty
 mock.module(mod("lib/responseLatencyServer.ts"), { namedExports: {
   createServerLatency: (id: string) => {
     const trial = trivialRouterTrial;
-    if (!trial) return realLatency.createServerLatency(id);
-    const timing = realLatency.createServerLatency(id, () => trial.clock);
-    let arm: NonNullable<ResponseLatencySample["context"]>["trivialRouterArm"];
+    const timing = realLatency.createServerLatency(id, trial ? () => trial.clock : undefined);
+    if (!trial && !refinerMode) return timing;
+    let arm: LatencyContext["trivialRouterArm"];
+    let refinerArm: LatencyContext["refinerRouterPreparation"];
     return {
       ...timing,
+      setRefinerRouterPreparation(value: typeof refinerArm) {
+        refinerArm = value;
+        timing.setRefinerRouterPreparation(value);
+      },
       trivialRouterArm(value: NonNullable<typeof arm>) {
         arm = value;
         timing.trivialRouterArm(value);
       },
       finish(outcome: ResponseLatencySample["outcome"], modelId: string | null, provider: string | null) {
         timing.finish(outcome, modelId, provider);
-        trial.samples.push({ ...timing.dimensions, modelId, provider, outcome, source: "server",
+        if (refinerArm) refinerTimingArms.push(refinerArm);
+        trial?.samples.push({ ...timing.dimensions, modelId, provider, outcome, source: "server",
           timings: timing.prestream().timings,
           context: { build: "a".repeat(40), routerPresearch: "unset", parallelContextPrecheck: "unset",
             compactSearchMenu: "unset", trivialRouterArm: arm } });
@@ -215,10 +259,22 @@ mock.module(mod("lib/responseLatencyServer.ts"), { namedExports: {
   },
 } });
 const realLlmRouter = require(resolve(ROOT, "lib/autoLlmRouter.ts")) as typeof import("../../lib/autoLlmRouter");
+const realRouterGuidance = require(resolve(ROOT, "lib/autoLlmRouterGuidance.ts")) as typeof import("../../lib/autoLlmRouterGuidance");
+mock.module(mod("lib/autoLlmRouterGuidance.ts"), { namedExports: {
+  ...realRouterGuidance,
+  readActiveRouterGuidance: (...args: Parameters<typeof realRouterGuidance.readActiveRouterGuidance>) => {
+    refinerRoutingOrder?.push("guidance");
+    return realRouterGuidance.readActiveRouterGuidance(...args);
+  },
+} });
 mock.module(mod("lib/autoLlmRouter.ts"), { namedExports: {
   ...realLlmRouter,
   pickAutoModelWithLlm: async (input: Parameters<typeof realLlmRouter.pickAutoModelWithLlm>[0]) => {
     llmRouterInputs.push(input);
+    if (invalidRouterPick) {
+      input.onCallOutcome?.("invalid", invalidRouterPick.candidateMismatch);
+      return null;
+    }
     if (trivialRouterTrial) {
       trivialRouterTrial.clock += 40;
       input.onCallOutcome?.("picked");
@@ -227,6 +283,11 @@ mock.module(mod("lib/autoLlmRouter.ts"), { namedExports: {
     if (input.locationFusion) {
       input.locationFusion.onRouterDigest(fusionRouterDigest);
       if (input.locationFusion.resume) return input.locationFusion.resume.pick;
+      if (refinerRoutingOrder) {
+        await input.preparedGuidance;
+        refinerRoutingOrder.push("router");
+      }
+      input.onCallOutcome?.("picked");
       paidRouterCalls++;
       if (displaceSourceAfterPick) fusionLatestSource = "newer-durable-user";
       return { modelId: input.ruleModelId, rewrite: null, requiresLocation: fusedLocationRequired };
@@ -272,6 +333,7 @@ mock.module(mod("lib/promptRefinerChatExecutionStore.ts"), { namedExports: {
     input: Parameters<typeof import("../../lib/promptRefinerChatExecutionStore").previewPromptRefinerChatExecution>[0]
   ) => {
     assert.ok(refinerMode);
+    refinerRoutingOrder?.push("refiner");
     const view = validatePromptRefinerChatExecution({ ...input,
       held: { id: REFINER_SUGGESTION_ID, userId: USER_ID, conversationId: CONVERSATION_ID,
         surface: "chat", scopeId: REFINER_SCOPE_ID, scopeEpoch: 1, recoveryEpoch: 0,
@@ -1030,7 +1092,7 @@ const OVERRIDES: Record<string, Record<string, (args: never) => unknown>> = {
       }
       return {
         id: where?.id ?? SOURCE_USER_MESSAGE_ID,
-        content: trivialRouterTrial?.text ?? "이 질문에 답해 줘",
+        content: pairedSearchCase?.question ?? trivialRouterTrial?.text ?? "이 질문에 답해 줘",
         attachments: persistedSourceAttachments,
       };
     },
@@ -3247,6 +3309,32 @@ test("a text turn without a semantic pick preserves the ordinary Auto selection 
   assert.equal(attempts[0].modelId, selection.modelId);
 });
 
+test("an unoffered Router ID dispatches the rule model and other invalid outputs use the requested model", async t => {
+  const previousEnv = process.env.APP_ENV;
+  const previousModels = selectedConversationModels;
+  const requested = "gpt-6-luna";
+  process.env.APP_ENV = "dev";
+  selectedConversationModels = [requested];
+  t.after(() => {
+    if (previousEnv === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = previousEnv;
+    selectedConversationModels = previousModels;
+    invalidRouterPick = undefined;
+  });
+  for (const candidateMismatch of [true, undefined] as const) {
+    invalidRouterPick = { candidateMismatch };
+    modelPickInputs.length = 0;
+    const { streamError } = await ask("answers", "claimed", 200, false, undefined, true, false, undefined, "off", "none", requested);
+    assert.equal(streamError, null);
+    const [selection, pick, , recovery] = modelPickInputs[0];
+    assert.equal(pick, null);
+    assert.ok(selection.routed);
+    assert.ok(selection.record.eligibleModelIds.includes(requested));
+    assert.notEqual(selection.modelId, requested, "the fixture must distinguish the two fallbacks");
+    assert.equal(recovery, candidateMismatch ? null : requested);
+    assert.equal(attempts[0].modelId, candidateMismatch ? selection.modelId : requested);
+  }
+});
+
 test("standalone probes keep the ordinary Auto text response and avoid the measured Router wait by default", async t => {
   const flag = "CHAT_TRIVIAL_ROUTER_FAST_PATH_ENABLED";
   const previous = process.env[flag];
@@ -4206,19 +4294,23 @@ test("Guest Auto provider unknown retains the converted hold and confirms its re
 });
 
 
-async function compareSavedSearch(repeatsInitialSearch: boolean) {
+async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
   const oldFlag = process.env.CHAT_ROUTER_PRESEARCH_ENABLED;
   const oldBrave = process.env.BRAVE_SEARCH_API_KEY;
   const oldEnv = process.env.APP_ENV;
   process.env.APP_ENV = "dev"; // Normal dev Auto cohort, without a fault-injection header.
   process.env.BRAVE_SEARCH_API_KEY = "synthetic-never-sent";
-  llmSearchQueries = ["one fact"];
+  pairedSearchCase = fixture;
+  const { question, initial, followUp, repeatsInitialSearch } = fixture;
+  llmSearchQueries = [initial.query];
   llmSearchModelId = "gpt-6-luna";
   llmSearchFileIntent = false;
-  const answer = "The initial count is 17 [source](https://example.com/initial). The verified total is 42.";
+  const answer = `${initial.snippet} [Source](${initial.url}) ${followUp.snippet} [Source](${followUp.url})`;
   const outcomes = [];
+  const events: Record<string, unknown>[] = [];
+  const pair = { caseId: fixture.id, repeat: 1, off: "", on: "" };
   try {
-    for (const enabled of [false, true]) {
+    for (const enabled of repeatsInitialSearch ? [true, false] : [false, true]) {
       process.env.CHAT_ROUTER_PRESEARCH_ENABLED = String(enabled);
       presearchCalls.length = 0;
       const steps: Array<{ hasInitial: boolean; hasFollowUp: boolean; backendCalls: number }> = [];
@@ -4226,14 +4318,16 @@ async function compareSavedSearch(repeatsInitialSearch: boolean) {
       // received. The real AI SDK drives the route's registered search tool.
       pairedSearchModel = new MockLanguageModelV4({ doStream: async ({ prompt }) => {
         const facts = JSON.stringify(prompt);
-        const hasInitial = facts.includes("The initial count is 17.");
-        const hasFollowUp = facts.includes("The verified total is 42.");
+        assert.ok(facts.includes(question));
+        const hasInitial = facts.includes(initial.snippet);
+        const hasFollowUp = facts.includes(followUp.snippet);
         steps.push({ hasInitial, hasFollowUp, backendCalls: presearchCalls.length });
+        await delay(5);
         return { stream: new ReadableStream({ start(controller) {
           if (!hasFollowUp) {
             controller.enqueue({ type: "tool-call", toolCallId: `search_${steps.length}`, toolName: "web_search",
               input: JSON.stringify({ query: hasInitial && (!repeatsInitialSearch || steps.length > 1)
-                ? ["one fact", "dependent fact"] : "one fact" }) });
+                ? [initial.query, followUp.query] : initial.query }) });
           } else {
             controller.enqueue({ type: "text-start", id: "answer" });
             controller.enqueue({ type: "text-delta", id: "answer", delta: answer });
@@ -4245,7 +4339,8 @@ async function compareSavedSearch(repeatsInitialSearch: boolean) {
           controller.close();
         } }) };
       } });
-      const { body, streamError } = await ask("answers", "claimed", 200, false, undefined, true, false, undefined, "always");
+      const { body, streamError } = await ask("answers", "claimed", 200, false,
+        [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: question }], true, false, undefined, "always");
       assert.equal(streamError, null);
       assert.equal(attempts.length, 1);
       assert.equal(attempts[0].modelId, llmSearchModelId);
@@ -4260,10 +4355,15 @@ async function compareSavedSearch(repeatsInitialSearch: boolean) {
         { queryCount: number; citations: Array<{ url: string }> };
       assert.equal(metadata.queryCount, 2);
       const sources = metadata.citations.map(source => source.url).sort();
-      assert.deepEqual(sources, ["https://example.com/follow-up", "https://example.com/initial"]);
+      assert.deepEqual(sources, [initial.url, followUp.url].sort());
       const answerText = splitStreamKeepaliveSignal(displayText).text;
       assert.equal(answerText, answer);
-      assert.deepEqual(timingLines[0].search, {
+      const { presearchMs, answerProviderMs, firstProviderOutputMs, ...observed } = timingLines[0].search as ChatSearchSummary;
+      if (enabled) assert.ok(presearchMs !== null && presearchMs > 0);
+      else assert.equal(presearchMs, 0);
+      assert.ok(answerProviderMs !== null && answerProviderMs > 0);
+      assert.ok(firstProviderOutputMs !== null && firstProviderOutputMs > 0 && firstProviderOutputMs <= answerProviderMs);
+      assert.deepEqual(observed, {
         flagEnabled: enabled, planOffered: enabled, plannedQueries: enabled ? 1 : 0, selectionEligible: true,
         presearchEntered: enabled, presearchBackendRequests: enabled ? 1 : 0,
         evidenceInjected: enabled, injectedSources: enabled ? 1 : 0,
@@ -4271,21 +4371,28 @@ async function compareSavedSearch(repeatsInitialSearch: boolean) {
         finishedSteps: steps.length, toolOnlySearchSteps: modelUsesInitialResults ? 1 : 2,
         searchToolCalls: modelUsesInitialResults ? 1 : 2, searchStepsAfterResults: enabled && repeatsInitialSearch ? 2 : 1,
         answerBackendRequests: enabled ? 1 : 2, successfulBackendRequests: 2,
-        returnedSources: 2, sourceCards: 2, mentionedSources: 1, mentionedInjectedSources: enabled ? 1 : 0,
+        returnedSources: 2, sourceCards: 2, mentionedSources: 2, mentionedInjectedSources: enabled ? 1 : 0,
       });
+      pair[enabled ? "on" : "off"] = String(timingLines[0].traceId);
+      events.push(timingLines[0]);
       outcomes.push({ answer: answerText, sources, tools: attempts[0].toolNames.sort() });
     }
     assert.deepEqual(outcomes[0], outcomes[1]);
+    const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
+    const report = comparePresearch([pair], events, []);
+    assert.equal(report.sameModelWithPresearchPairs, 1);
+    for (const metric of ["presearchMs", "answerProviderMs", "firstProviderOutputMs"]) {
+      assert.equal(report.matchedSameModelWithPresearch[metric].onMinusOff.count, 1, metric);
+    }
   } finally {
-    pairedSearchModel = undefined; llmSearchQueries = undefined; llmSearchModelId = undefined; llmSearchFileIntent = undefined;
+    pairedSearchCase = undefined; pairedSearchModel = undefined; llmSearchQueries = undefined; llmSearchModelId = undefined; llmSearchFileIntent = undefined;
     if (oldFlag === undefined) delete process.env.CHAT_ROUTER_PRESEARCH_ENABLED; else process.env.CHAT_ROUTER_PRESEARCH_ENABLED = oldFlag;
     if (oldBrave === undefined) delete process.env.BRAVE_SEARCH_API_KEY; else process.env.BRAVE_SEARCH_API_KEY = oldBrave;
     if (oldEnv === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = oldEnv;
   }
 }
-for (const repeatsInitialSearch of [false, true]) {
-  test(`a saved GPT 6 Luna question uses the same sources with presearch off and on (repeats initial search: ${repeatsInitialSearch})`,
-    () => compareSavedSearch(repeatsInitialSearch));
+for (const fixture of pairedSearchCases) {
+  test(`matched presearch keeps official sources and separates provider time: ${fixture.id}`, () => compareSavedSearch(fixture));
 }
 
 test("router presearch stays behind admission, preserves search recovery policy and retains incurred cost on failure", async () => {
@@ -4773,14 +4880,22 @@ test("existing Auto fusion binds the saved follow-up, reuses consent once and pr
     assert.equal(paidRouterCalls, 0);
     assert.equal(fusionReceipt, null);
 
-    for (const [mode, choice] of [["explicit", "accepted"], ["explicit", "kept_original"], ["auto", "accepted"]] as const) {
+    let sequentialPick: { modelId: string; prompt: string } | undefined;
+    for (const [mode, choice, overlap] of [
+      ["explicit", "accepted", false], ["explicit", "kept_original", false],
+      ["auto", "accepted", false], ["auto", "accepted", true],
+    ] as const) {
+      process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED = String(overlap);
       refinerMode = mode;
       refinerConsumes = 0;
       fusionReceipt = null;
       fusedLocationRequired = true;
       fusionPayload = { routerLocationFusion: true, routerLocationScope: "existing" };
       const before: number = paidRouterCalls;
+      refinerRoutingOrder = [];
       const pending = await send(200, choice);
+      assert.deepEqual(refinerRoutingOrder, overlap ? ["guidance", "refiner", "router"] : ["refiner", "router"]);
+      refinerRoutingOrder = null;
       const { continuation, requiresLocation } = JSON.parse(pending.body);
       assert.equal(requiresLocation, true);
       assert.ok(continuation);
@@ -4798,15 +4913,37 @@ test("existing Auto fusion binds the saved follow-up, reuses consent once and pr
       await send(409, choice);
       fusionLatestSource = SOURCE_USER_MESSAGE_ID;
       const resumed = await send(200, choice); // Consent declined, no coordinates.
+      const routed = llmRouterInputs.at(-1)!;
+      assert.equal(routed.preparedGuidance, undefined, "consent resumes with fresh guidance");
+      assert.equal(attempts.length, 1);
+      if (mode === "auto") {
+        const modelId = attempts[0].modelId;
+        assert.ok(modelId);
+        const result = { modelId, prompt: routed.prompt };
+        if (overlap) assert.deepEqual(result, sequentialPick);
+        else sequentialPick = result;
+      }
       assert.notEqual(resumed.response.headers.get("X-Chat-Response-Mode"), "router-location");
       assert.equal(resumed.response.headers.get("X-Prompt-Refiner-Execution"), choice === "accepted" ? "applied" : "original");
       assert.equal(refinerConsumes, 1);
-      assert.equal(attempts.length, 1);
       assert.match(JSON.stringify(attempts[0].messages), new RegExp(choice === "accepted" ? REFINER_PROMPT : messages[2].content));
       await send(409, choice);
       assert.equal(paidRouterCalls, before + 1);
       assert.equal(attempts.length, 0);
     }
+
+    refinerTimingArms.length = 0;
+    for (const overlap of [false, true]) {
+      process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED = String(overlap);
+      refinerConsumes = 0;
+      fusedLocationRequired = false;
+      fusionPayload = { routerLocationFusion: true, routerLocationScope: "existing" };
+      fusionReceipt = null;
+      const inline = await send(200, "accepted");
+      assert.equal(inline.streamError, null);
+      assert.equal(attempts[0].modelId, sequentialPick?.modelId);
+    }
+    assert.deepEqual(refinerTimingArms, ["sequential", "overlap"]);
 
     refinerMode = null;
     fusedLocationRequired = false;
@@ -4821,10 +4958,10 @@ test("existing Auto fusion binds the saved follow-up, reuses consent once and pr
     assert.equal(attempts.length, 0, "a displaced inline decision cannot dispatch the answer model");
   } finally {
     for (const key of ["APP_ENV", "CHAT_ROUTER_LOCATION_FUSION_ENABLED", "CHAT_EXISTING_ROUTER_LOCATION_FUSION_ENABLED",
-      "TOMVERSE_CHAT_LOCATION_INTENT_ENABLED","CHAT_FRESH_LOCATION_PREPARATION_ENABLED"]) {
+      "TOMVERSE_CHAT_LOCATION_INTENT_ENABLED", "CHAT_FRESH_LOCATION_PREPARATION_ENABLED", "CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED"]) {
       if (previousEnv[key] === undefined) delete process.env[key]; else process.env[key] = previousEnv[key];
     }
-    refinerMode = null; fusionPayload = undefined; fusionReceipt = null; priorFusionMessage = false;
+    refinerMode = null; refinerRoutingOrder = null; fusionPayload = undefined; fusionReceipt = null; priorFusionMessage = false;
     fusionLatestSource = SOURCE_USER_MESSAGE_ID; fusionAttemptExists = false; fusionAnswerExists = false; displaceSourceAfterPick = false;
     fusedLocationRequired = undefined;
   }
