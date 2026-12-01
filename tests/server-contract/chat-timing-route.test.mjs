@@ -22,7 +22,10 @@ mock.module("@/lib/responseLatencyToken", { namedExports: {
     ? { id: sampleId, product: "chat", mode: "auto", modelId: null, provider: null } : null,
 } });
 mock.module("@/lib/responseLatencyStore", { namedExports: {
-  recordResponseLatency: async (id, sample) => { recorded.push({ id, sample }); },
+  recordResponseLatency: async (id, sample) => {
+    recorded.push({ id, sample });
+    return true;
+  },
 } });
 
 const { POST } = await import(mod("app/api/chat/timing/route.ts"));

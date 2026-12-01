@@ -1,10 +1,13 @@
 import "server-only";
 
-import { generateText, Output } from "ai";
+import { generateText, Output, RetryError } from "ai";
 import {
   createReviewAttemptQueue,
+  REVIEW_GENERATION_DEADLINE_ERROR_CODE,
+  REVIEW_GENERATION_DEADLINE_MS,
   shouldRetryReviewGeneration,
 } from "@/lib/comparisonReviewAttempts";
+import { responseLatencyContext, type ResponseLatencyContext } from "@/lib/responseLatencyCore";
 import { recordResponseLatency } from "@/lib/responseLatencyStore";
 import { getComparisonReviewModel } from "@/lib/activeAiModel";
 import { getModelGenerationSettings } from "@/lib/modelGenerationCompatibility";
@@ -39,7 +42,7 @@ import {
   perplexityUsageHeaders,
 } from "@/lib/perplexityUsageCapture";
 import type { PerplexityUsageCostSnapshot } from "@/lib/perplexityUsageCore";
-import { safeErrorMetadata } from "@/lib/providerErrorClassification";
+import { contentFreeErrorMetadata, safeErrorMetadata } from "@/lib/providerErrorClassification";
 import {
   comparisonReviewPrimaryOnlyCause,
   comparisonReviewRunOutcome,
@@ -224,6 +227,13 @@ export const runComparisonReview = async (
   let secondaryCompleted = false;
   let primaryModel: AiModel | null = null;
   const { traceId } = options;
+  const sharedReviewerDeadline = process.env.COMPARISON_REVIEW_SHARED_DEADLINE_ENABLED === "true";
+  const deadlineMode = sharedReviewerDeadline ? "per_reviewer" : "per_request";
+  const parallelReview = process.env.COMPARISON_REVIEW_PARALLEL_ENABLED === "true";
+  const experiment: NonNullable<ResponseLatencyContext["reviewExperiment"]> = {
+    executionMode: parallelReview ? "parallel" : "sequential",
+    deadlineMode,
+  };
   const candidates =
     options.candidates ??
     (await resolveComparisonReviewers(subject, input.responses));
@@ -238,7 +248,7 @@ export const runComparisonReview = async (
         language: input.language || "en",
         responseCount: input.responses.length,
         promptVersion: COMPARISON_REVIEW_PROMPT_VERSION,
-      })
+      }, experiment)
     : null;
 
   if (!candidates.length) {
@@ -282,6 +292,9 @@ export const runComparisonReview = async (
     // attempt that retried and still failed, the case where a retry count
     // matters most, recorded no retries at all.
     let retryCount = 0;
+    let generationFailed = false;
+    let deadlineExceeded = false;
+    let retryTrigger: { errorCategory: string; providerStatus?: number } | undefined;
     let reservedCredits = 0;
     let leaseId: string | null = null;
     let reservation: ChatUsageReservation | null = null;
@@ -355,7 +368,9 @@ export const runComparisonReview = async (
           }
         | undefined;
       let generationError: unknown;
+      const sharedSignal = sharedReviewerDeadline ? AbortSignal.timeout(REVIEW_GENERATION_DEADLINE_MS) : null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        const abortSignal = sharedSignal ?? AbortSignal.timeout(REVIEW_GENERATION_DEADLINE_MS);
         try {
           generated = await generateText({
             // Qwen reviewers answer without thinking (see getComparisonReviewModel).
@@ -378,7 +393,7 @@ export const runComparisonReview = async (
             // immediate re-request on a 429 is worse behaviour than an
             // unmeasured one. The metric is labelled instead.
             maxRetries: 1,
-            abortSignal: AbortSignal.timeout(45_000),
+            abortSignal,
             headers:
               candidate.provider === "perplexity"
                 ? perplexityUsageHeaders(providerUsageTraceId)
@@ -386,12 +401,20 @@ export const runComparisonReview = async (
           });
           break;
         } catch (error) {
-          generationError = error;
+          deadlineExceeded = abortSignal.aborted;
+          generationError = deadlineExceeded ? abortSignal.reason : error;
           retryCount += 1;
-          if (!shouldRetryReviewGeneration(error)) break;
+          if (deadlineExceeded || !shouldRetryReviewGeneration(error)) break;
+          if (attempt === 0) {
+            const initial = contentFreeErrorMetadata(RetryError.isInstance(error) ? error.lastError : error);
+            retryTrigger = { errorCategory: initial.name, providerStatus: initial.statusCode };
+          }
         }
       }
-      if (!generated) throw generationError || new Error("No review output.");
+      if (!generated) {
+        generationFailed = true;
+        throw generationError || new Error("No review output.");
+      }
       if (candidate.provider === "perplexity") {
         providerUsageSnapshot = await consumePerplexityUsage(providerUsageTraceId);
       }
@@ -522,12 +545,27 @@ export const runComparisonReview = async (
           ),
         ]);
       }
-      console.error("Comparison reviewer attempt failed:", {
+      const metadata = contentFreeErrorMetadata(error);
+      const providerError = RetryError.isInstance(error) ? contentFreeErrorMetadata(error.lastError) : metadata;
+      const durationMs = Date.now() - attemptStartedAt;
+      const errorCode = deadlineExceeded ? REVIEW_GENERATION_DEADLINE_ERROR_CODE
+        : metadata.code ?? "COMPARISON_REVIEW_FAILED";
+      console.error(JSON.stringify({
+        event: "comparison_review_attempt_failed",
         traceId,
         reviewerModelId: candidate.id,
-        ...safeErrorMetadata(error),
-      });
-      const metadata = safeErrorMetadata(error);
+        reviewerProvider: candidate.provider,
+        durationMs,
+        retryCount,
+        deadlineMode,
+        deadlineMs: REVIEW_GENERATION_DEADLINE_MS,
+        failureKind: isLocalRefusal ? "local_refusal" : deadlineExceeded ? "deadline"
+          : generationFailed ? "reviewer_generation" : "review_processing",
+        errorCode,
+        errorCategory: metadata.name,
+        providerStatus: generationFailed && !deadlineExceeded ? providerError.statusCode : undefined,
+        retryTrigger,
+      }));
       return {
         attempt: null,
         record: {
@@ -536,8 +574,8 @@ export const runComparisonReview = async (
           // refusal never reached a provider, so it is `refused` and stays out
           // of the reviewer-failure rate.
           status: isLocalRefusal ? "refused" : "failed",
-          durationMs: Date.now() - attemptStartedAt,
-          errorCode: metadata.code ?? "COMPARISON_REVIEW_FAILED",
+          durationMs,
+          errorCode,
           errorCategory: metadata.name ?? null,
           reservedCredits,
           // Refunded, so nothing was charged. 0 rather than null: settlement
@@ -557,8 +595,7 @@ export const runComparisonReview = async (
     }
   };
 
-  const attempts = createReviewAttemptQueue(candidates, attemptReview,
-    process.env.COMPARISON_REVIEW_PARALLEL_ENABLED === "true");
+  const attempts = createReviewAttemptQueue(candidates, attemptReview, parallelReview);
   try {
     let primaryAttempt: ReviewAttempt | null = null;
     // Whether ANY attempt actually sent something. A run where every candidate
@@ -625,6 +662,7 @@ export const runComparisonReview = async (
         event: "comparison_review_primary_only",
         traceId,
         reviewerModelId: primaryAttempt.candidate.id,
+        deadlineMode,
         ...comparisonReviewPrimaryOnlyCause(secondaryRecords),
       }));
     }
@@ -681,6 +719,7 @@ export const runComparisonReview = async (
       source: "server", product: "review", mode: "cross_review",
       modelId: primaryModel?.id ?? null, provider: primaryModel?.provider ?? null,
       outcome: completed ? secondaryCompleted ? "completed" : "primary_only" : "failed",
+      context: { ...responseLatencyContext(process.env), reviewExperiment: experiment },
       timings: { ...(firstReviewMs === undefined ? {} : { firstReviewMs }),
         reviewMs: Math.round(performance.now() - startedAt) },
     });

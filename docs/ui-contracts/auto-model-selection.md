@@ -115,13 +115,32 @@ the device's normal permission flow. Changing accounts, models or the selected
 conversation prevents a late positive decision from sharing coordinates.
 Confirmed unsupported routes use the saved-turn location lookup once.
 
-When the LLM Router was asked and failed -- it timed out, errored or answered
-with nothing usable -- the turn is answered by the requested model (normally
-the default) if it is eligible, not by the rule's cheapest fit. The rule cannot
-see whether the message asks for a file or carries a photo, and on 2026-11-13 a
-timed-out Router left a two-photo PDF request with a model that had no file
-tools. The reason stays `fallback_order`. A turn the Router never looked at
-(no Router model, too few candidates, budget) keeps the rule's choice.
+An ID outside the exact menu sent with the request is recorded as `invalid`
+and keeps the rule's choice. The Router does not normalize aliases, case or
+whitespace. Use `candidateMismatch` in the failure log to find these cases.
+The log includes the returned ID only when it is in the built-in catalogue.
+
+When the LLM Router times out, errors, or otherwise gives an unusable reply,
+the turn is answered by the requested model (normally the default) if it is
+eligible. The rule cannot see whether the message asks for a file or carries
+a photo, and on 2026-11-13 a timed-out Router left a two-photo PDF request
+with a model that had no file tools. The reason stays `fallback_order`.
+A turn the Router never looked at (no Router model, too few candidates,
+budget) keeps the rule's choice.
+
+An authenticated Auto Chat can also use the rule's choice for a standalone test
+message or a single ASCII letter or Hangul jamo. The supplied message must be
+the stored first turn. Search, location, study mode, MCP, attachments, held
+Refiner decisions, priced context, projects, assistant profiles, continuations
+and regenerated turns stay on ordinary routing. The fast path uses ordinary
+text dispatch and skips both the semantic Router and image intent. Set
+`CHAT_TRIVIAL_ROUTER_FAST_PATH_ENABLED=false` to use ordinary routing for the
+same turns. This switch defaults to on.
+
+Server response-latency evidence records the eligible arm alongside
+`routingMs`. Compare both arms on the same build and Auto mode with matching
+prompts and settings. Report selected models and answer quality separately
+from routing time. First content and completion remain separate measurements.
 
 The router's question (4,000 UTF-16 units) and previous answer (600) retain
 both ends when long, with an explicit omitted-middle marker and no split

@@ -224,8 +224,12 @@ contains `.claude/settings.json` or `.claude/settings.local.json` is refused
 too, because either file could point the endpoint elsewhere or add a hook.
 
 Receipts are Claude Code's result counts recorded under `zai` (source
-`zai_claude_result`) and settled as the selected model. Z.ai documents no
-quota endpoint, so its quota stays unknown.
+`zai_claude_result`) and settled as the selected model. Its quota is the Coding
+Plan read Z.ai's own Claude Code plugin makes (`glm-plan-usage`,
+`GET https://api.z.ai/api/monitor/usage/quota/limit`, owner decision
+2026-12-01): the most-used model window, the MCP tools' count left out. The
+path is not in Z.ai's API reference, so any other answer is unknown. The bridge
+must be built with `zai` among its quota providers.
 
 The Antigravity sidecar runs agy (a single Go binary) from a root-owned copy
 under `/opt/tomverse-amux-v22/`, with `AGY_CLI_DISABLE_AUTO_UPDATE=true` (agy

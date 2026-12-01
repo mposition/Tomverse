@@ -91,14 +91,29 @@ export async function readGitProject(project: ProjectRoot): Promise<GitProject |
 export const worktreeBranch = (id: string) => "tomverse-task-" + id;
 export const worktreePath = (home: string, id: string, subdirectory: string) => join(home, id, "checkout", subdirectory);
 
+export class WorktreeConfigError extends Error {
+  constructor() { super("This Git configuration requires a manually prepared worktree."); }
+}
+
 export async function verifyGitRepository(repo: GitProject) {
-  const [common, keys] = await Promise.all([gitCommonDirectory(repo), git(repo, ["config", "--local", "--no-includes", "--name-only", "--list", "-z"])]);
+  // Query only checkout-sensitive keys. Large repositories can have thousands of unrelated branch settings.
+  const keys = await git(repo, ["config", "--local", "--no-includes", "--name-only", "-z", "--get-regexp",
+    "^(include(if)?\\.|filter\\.|extensions\\.worktreeconfig$)"]).catch((error: { code?: number | string; stderr?: string }) => {
+    if (error.code === 1 && !error.stderr) return ""; // git config found no matching key.
+    throw error;
+  });
+  const common = await gitCommonDirectory(repo);
   if (!same(common, repo.commonDirectory.path) || pathIdentity(common, "directory") !== repo.commonDirectory.identity) {
     throw new Error("The selected Git repository changed.");
   }
   // Checkout must not trigger repository-defined programs or nested configuration.
-  if (keys.split("\0").some(key => /^(?:include(?:if)?\.|filter\.|extensions\.worktreeconfig$)/i.test(key))) {
-    throw new Error("This Git configuration requires a manually prepared worktree.");
+  const found = keys.split("\0").filter(Boolean);
+  if (found.some(key => key !== "extensions.worktreeconfig")) throw new WorktreeConfigError();
+  if (found.length) {
+    // An enabled extension without a config file supplies no overrides. Refuse any such file,
+    // including a symbolic link, in the source or main checkout before Git prepares another one.
+    const current = await git(repo, ["rev-parse", "--absolute-git-dir"]);
+    if ([common, current].some(dir => lstatSync(join(dir, "config.worktree"), { throwIfNoEntry: false }))) throw new WorktreeConfigError();
   }
   return common;
 }

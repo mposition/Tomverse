@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -207,7 +207,7 @@ test("Claude Code's frames become messages, tool calls with their results, and t
     { type: "command", id: "b1", command: "", state: "done", output: "a\nb" },
     { type: "files", id: "w1", files: [{ path: "n.md", kind: "create" }], state: "done" },
     { type: "files", id: "e1", files: [{ path: "o.md", kind: "update" }], state: "failed" },
-    { type: "tool", id: "r1", name: "Read", state: "done" },
+    { type: "tool", id: "r1", name: "Read", readPath: "p.md", state: "done" },
     { type: "turn", state: "completed" },
     { type: "turn", state: "failed", error: "error_max_turns" },
   ]);
@@ -506,6 +506,25 @@ test("Codex's write modes make the project's credential files read-only, a folde
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Windows protects the containing directory of an unreadable Linux credential link without following its target", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tv-cred-link-"));
+  try {
+    const ssl = join(root, "image", "ssl");
+    await mkdir(ssl, { recursive: true });
+    await writeFile(join(ssl, ".env"), "fixture");
+    await writeFile(join(root, "ordinary.ts"), "fixture");
+    await symlink(join(root, "missing-target"), join(ssl, "cert.pem"), "junction");
+    if (process.platform === "win32") assert.deepEqual(await credentialPathsIn(root), ["image/ssl/.env", "image/ssl/cert.pem"]);
+    assert.deepEqual(await credentialPathsIn(root, "win32", async () => "\\\\?\\C:\\fixtures\\cert.pem"), ["image/ssl/.env", "image/ssl/cert.pem"]);
+    const unreadableLink = async () => { throw Object.assign(new Error("Fixture Linux reparse point"), { code: "EACCES" }); };
+    assert.deepEqual(await credentialPathsIn(root, "win32", unreadableLink), ["image/ssl"]);
+    assert.deepEqual(await credentialPathsIn(root, "win32", async () => "/etc/ssl/certs/ca-certificates.crt"), ["image/ssl"]);
+    assert.deepEqual(await credentialPathsIn(root, "win32", async () => "\\\\server\\share\\cert.pem"), ["image/ssl"]);
+    await symlink(join(root, "missing-target"), join(root, "cert.pem"), "junction");
+    await assert.rejects(credentialPathsIn(root, "win32", unreadableLink), /project root/);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("A folder the search cannot list is read-only as a whole", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {

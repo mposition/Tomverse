@@ -54,7 +54,7 @@ import { prepareChatContextBundle } from "@/lib/chatContextBundleClient";
 import { projectReferenceFields } from "@/lib/projectReferences";
 import { createClientLatency } from "@/lib/responseLatencyClient";
 import { boundedLatencyMs } from "@/lib/responseLatencyStages";
-import type { ClientLatencyStages } from "@/lib/responseLatencyCore";
+import type { ClientLatencyFailure, ClientLatencyStages } from "@/lib/responseLatencyCore";
 import { decideBundleStaleRecovery } from "@/lib/chatContextBundleRecovery";
 import { parseChatStreamTrailer } from "@/lib/webSearchStreamTrailer";
 import type { WebSearchExecution } from "@/lib/webSearchExecutionNormalizer";
@@ -1965,6 +1965,7 @@ function ChatAppComponent({
         errorMeta,
         {
           ...extraFields,
+          firstResponseDelayed: extraFields?.firstResponseDelayed,
           continuationReceipt: sourceReceipt,
           ...(status === "error" && transcriptScope === "conversation"
             ? { recoveryNotice: content, isGeneratingArtifact: false }
@@ -2057,6 +2058,7 @@ function ChatAppComponent({
       }),
     });
     let latencyCompleted = false;
+    let latencyFailure: ClientLatencyFailure | undefined;
     let latencyHandedOff = false;
 
     let requestTraceId: string | null = null;
@@ -2266,7 +2268,7 @@ function ChatAppComponent({
         finish: (checkpointed) => {
           assistantText = recoveredPartialText(assistantText, checkpointed);
           endAsInterrupted(interruption);
-          latency.finish(interruption.kind === "timeout" ? "cancelled" : "failed");
+          latency.finish("failed", interruption.kind === "timeout" ? "client_deadline" : undefined);
         },
         // The poller showed the server's completed answer: the turn the user
         // sees is a completion, and its latency is recorded as one.
@@ -3021,6 +3023,7 @@ function ChatAppComponent({
       }
 
       if (!response.body) {
+        latencyFailure = "missing_response_body";
         throw new Error(t("chat.responseBodyMissing"));
       }
 
@@ -3088,6 +3091,7 @@ function ChatAppComponent({
                   autoRewrite: routedModelId && !progress.retryingWithModelId
                     ? autoRewrite : undefined,
                   isGeneratingArtifact: progress.isGeneratingArtifact,
+                  firstResponseDelayed: progress.firstResponseDelayed,
                   mcpProgress: progress.mcpProgress,
                   ...(progress.reasoning ? { reasoning: progress.reasoning } : {}),
                   ...(progress.generatingArtifactFormat
@@ -3107,7 +3111,6 @@ function ChatAppComponent({
       // header named the model that was asked first, and it is no longer true.
       const retryingWithModelId = streamed.retryingWithModelId;
       const serverStallCode = streamed.serverStallCode;
-      latencyCompleted = !serverStallCode && Boolean(assistantText.trim());
       const searchMetadataJson = streamed.searchMetadataJson;
       const trailer = parseChatStreamTrailer(searchMetadataJson);
       adoptStreamErrorReport(trailer);
@@ -3138,6 +3141,11 @@ function ChatAppComponent({
         !assistantText.trim() &&
         artifacts.some((artifact) => artifact.status === "ready");
       const cardOnlyAnswer = !assistantText.trim() && artifacts.length > 0;
+      latencyFailure = serverStallCode ? "server_deadline"
+        : trailer?.errorReport ? "server_reported_failure"
+        : trailer?.persistence ? "response_persistence"
+        : undefined;
+      latencyCompleted = !latencyFailure && (Boolean(assistantText.trim()) || fileOnlyAnswer);
 
       // The server stopped waiting for the provider and said so. Checked
       // before the empty-response branch below, and that order is the whole
@@ -3272,6 +3280,8 @@ function ChatAppComponent({
       ) {
         return;
       }
+      latencyCompleted = false;
+      if (serverReportedFailure) latencyFailure = "server_reported_failure";
       const requestError =
         error && typeof error === "object"
           ? (error as {
@@ -3565,9 +3575,11 @@ function ChatAppComponent({
     } finally {
 	  liveness.stop();
       detachPageLivenessListeners();
-      if (!latencyHandedOff) latency.finish(latencyCompleted ? "completed" :
-        controller.signal.aborted && classifyChatAbort(getChatRuntimeAbortCause(runKey, controller)).kind !== "timeout"
-          ? "cancelled" : "failed");
+      if (!latencyHandedOff) {
+        const abort = controller.signal.aborted ? classifyChatAbort(getChatRuntimeAbortCause(runKey, controller)) : null;
+        const failure = abort?.kind === "timeout" ? "client_deadline" : latencyFailure;
+        latency.finish(latencyCompleted ? "completed" : abort?.kind === "cancelled" ? "cancelled" : "failed", failure);
+      }
 
       endChatRuntimeRun(runKey, controller);
       // A guest answer can finish while no panel is mounted on this

@@ -122,6 +122,7 @@ export type RunnerOptions = {
     instructionsTruncated?: boolean;
     echoCommandOutput?: boolean;
     productName?: string;
+    progressInstructions?: string;
     assertAllowed?: () => void;
     redactText?: (text: string) => string;
     captureTransmission?: boolean;
@@ -429,7 +430,7 @@ export class Runner {
                 void execution.then(() => this.executions.delete(execution), () => this.executions.delete(execution));
             },
             onActivity: (line) => {
-                options.output.info(`  · ${line}`);
+                options.output.info(`  · ${line}`, "tool");
             },
             onCommandOutput: (_stream, text) => {
                 options.output.event({ type: "command_output", stream: _stream, text });
@@ -493,7 +494,7 @@ export class Runner {
                 signal: () => this.controller.signal,
                 assertAllowed: options.assertAllowed,
                 redactText: options.redactText,
-                onActivity: (line) => options.output.info(`  · ${line}`),
+                onActivity: (line) => options.output.info(`  · ${line}`, "tool"),
             });
         }
         const plugin = options.codePlugin;
@@ -699,6 +700,7 @@ export class Runner {
             ...this.endedBackgroundNote(),
             ...this.endedSubagentNote(),
             ...this.ext.promptLines(),
+            ...(this.options.progressInstructions ? [this.options.progressInstructions] : []),
             "When the task is done, say briefly what changed and what you ran, with the result.",
             ...(this.options.taskPlan ? [
                 "For work that needs implementation or verification, first inspect relevant workspace files with read-only tools.",

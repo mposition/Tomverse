@@ -92,6 +92,7 @@ import {
 import { modelReasoningEfforts, modelReasoningEffortSteps, modelWithReasoningEffort, reasoningEffortEnabled, reasoningEffortStepsEnabled } from "@/lib/reasoningEffort";
 import { applyLlmModelPick, selectAutoModel } from "@/lib/autoModelSelection";
 import { pickAutoModelWithLlm } from "@/lib/autoLlmRouter";
+import { readActiveRouterGuidance } from "@/lib/autoLlmRouterGuidance";
 import { chatRouterLocationFusionEnabled, existingChatRouterLocationFusionEnabled } from "@/lib/chatRouterLocationFusionEnabled";
 import { consumeChatLocationIntentLimit } from "@/lib/chatLocationIntentRateLimit";
 import { openRouterLocation, routerLocationDigest, sealRouterLocation, type RouterLocationContinuation } from "@/lib/chatRouterLocationContinuation";
@@ -104,7 +105,7 @@ import {
     type ChatImageDecision,
 } from "@/lib/chatImageIntentCore";
 import { CHAT_IMAGE_TURN_CONTENT_PREFIX } from "@/lib/chatImageTurnCore";
-import { autoLlmRouterCandidates, previousAnswerExcerpt, previousAnswerWasCut, withRouterRewrite } from "@/lib/autoLlmRouterCore";
+import { autoLlmRouterCandidates, isTrivialAutoRouterPrompt, previousAnswerExcerpt, previousAnswerWasCut, withRouterRewrite } from "@/lib/autoLlmRouterCore";
 import {
     consumePreviewedPromptRefinerChatExecution,
     previewPromptRefinerChatExecution,
@@ -246,7 +247,7 @@ import { parseClientTimeZone } from "@/lib/chatCurrentDatePrompt";
 import { chatTurnSettlement, resolveChatTurnCompletion } from "@/lib/chatTurnCompletion";
 import { ERROR_REPORT_TOKEN_HEADER } from "@/lib/errorReportContract";
 import { issueChatErrorReportGrant } from "@/lib/traceErrorEvidence";
-import { emptyResponseCause, streamFailureGrantInput } from "@/lib/chatStreamErrorReport";
+import { emptyChatObservation, emptyResponseCause, streamFailureGrantInput } from "@/lib/chatStreamErrorReport";
 import {
     consumePerplexityResponseCapture,
     consumePerplexityUsage,
@@ -401,7 +402,7 @@ import { buildRoutingRetryChunk } from "@/lib/routingRetrySignal";
 import { buildStreamKeepaliveChunk } from "@/lib/chatStreamKeepalive";
 import { CHAT_REASONING_DISPLAY_HEADER, withStoredReasoning } from "@/lib/chatReasoningDisplay";
 import { chatReasoningDisplayEnabled, createChatReasoningRelay } from "@/lib/chatReasoningRelay";
-import { resolveChatStreamKeepalivePlan } from "@/lib/chatStreamKeepalivePlan";
+import { resolveChatStreamKeepalivePlan, resolveManualApexDelayNoticeMs } from "@/lib/chatStreamKeepalivePlan";
 import { buildArtifactProgressChunk } from "@/lib/generatedArtifactProgressSignal";
 import {
     conversationLockedResponse,
@@ -1393,6 +1394,10 @@ async function handleChatPost(
     // settlement or the request failure path below. Shared, so a turn that
     // settled and then threw on its way out is not written twice.
     let turnTimingLogged = false;
+    // The provider's finish reason, once the stream reported one: the timing
+    // line uses it to say why an empty or failed turn had no answer.
+    let turnFinishReason: string | null = null;
+    let presearchPreparationArm: "sequential" | "overlap" | undefined;
     // Who holds the concurrency slot right now. The failure path at the bottom
     // asks this rather than a boolean, because "the request no longer holds it"
     // covers both a clean handoff to the stream and a stream that was built and
@@ -1789,6 +1794,16 @@ async function handleChatPost(
         type RefinerExecution = { mode: "explicit" | "auto"; applied: boolean };
         let refinerExecution: RefinerExecution | null = null;
         let refinerPreview: Awaited<ReturnType<typeof previewPromptRefinerChatExecution>> | null = null;
+        const refinerPresearchCandidate = promptRefinerDecision !== undefined &&
+            process.env.CHAT_ROUTER_PRESEARCH_ENABLED === "true" &&
+            webSearchMode === "always" && !wantsFusion && !isResearchPreview && !deepResearchDepth &&
+            modelId !== DEEP_RESEARCH_MODEL_ID && !currentLocation && !mcpConnectionId && !turnCarriesAttachments(messages);
+        let preparedExploration: Promise<boolean | undefined> | undefined;
+        let preparedRouterGuidance: ReturnType<typeof readActiveRouterGuidance> | undefined;
+        const textRefinerTrialCandidate = promptRefinerDecision !== undefined &&
+            !desktop && !wantsFusion && !currentLocation &&
+            !isResearchPreview && !deepResearchDepth && modelId !== DEEP_RESEARCH_MODEL_ID &&
+            !mcpConnectionId && !admissionToken && !turnCarriesAttachments(messages);
         const refuseRefinerDecision = (reason: PromptRefinerRefusalReason, status = 409): never => {
             refinerRefusalReasonForLog = reason;
             throw new ChatAccessError(status, "PROMPT_REFINER_DECISION_UNAVAILABLE", "The Prompt Refiner decision is no longer available.");
@@ -1829,6 +1844,20 @@ async function handleChatPost(
             // still-valid decision.
             await consumeApiRateLimit(req, session.user.id, "chat-durable-attempt", { minute: 60, day: 5_000 });
             durableAttemptAdmissionConsumed = true;
+            if (release.autoEnabled && refinerPresearchCandidate &&
+                process.env.CHAT_AUTO_PRESEARCH_PREPARATION_OVERLAP_ENABLED === "true") {
+                // This read carries no turn input. A missed read uses the ordinary lookup.
+                preparedExploration = isAutoExplorationEnabled().catch(() => undefined);
+            }
+            const overlapFused = existingFusion && resumeToken === undefined &&
+                process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true";
+            const overlapText = textRefinerTrialCandidate && release.autoEnabled &&
+                process.env.CHAT_ROUTER_TEXT_REFINER_PREPARATION_OVERLAP_ENABLED === "true";
+            if (overlapFused || overlapText) {
+                // Guidance has no turn input. Leave model settings, budget admission,
+                // and provider calls at their ordinary boundaries.
+                preparedRouterGuidance = readActiveRouterGuidance();
+            }
             try {
                 refinerPreview = await previewPromptRefinerChatExecution({
                     userId: session.user.id, conversationId, sourceMessageId: sourceUserMessageId,
@@ -2286,6 +2315,23 @@ async function handleChatPost(
         // change.
         const fusionHead = { orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }], take: 2,
             select: { id: true as const, role: true as const } };
+        const firstUserMessage = requestMessages.length === 1 && requestMessages[0].role === "user"
+            ? requestMessages[0] : null;
+        const trivialRouterCandidate = Boolean(
+            firstUserMessage && sourceUserMessageId && firstUserMessage.id === sourceUserMessageId &&
+            !firstUserMessage.attachments?.length && isTrivialAutoRouterPrompt(firstUserMessage.content) &&
+            !wantsFusion && !contextBundle && !promptRefinerDecision && !admissionToken &&
+            !isResearchPreview && !deepResearchDepth && modelId !== DEEP_RESEARCH_MODEL_ID &&
+            !currentLocation && !mcpConnectionId && webSearchMode !== "always" && !studyMode &&
+            !omittedEarlierMessages && supersedesMessageIds.length === 0
+        );
+        // The stored first message still identifies this turn if its own
+        // answer has since been saved. A clipped client transcript cannot
+        // turn a follow-up into a fresh prompt.
+        const firstStoredMessage = {
+            orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }], take: 1,
+            select: { id: true as const, role: true as const },
+        };
         const existingAttempt = { where: { OR: [{ assistantMessageId }, { sourceUserMessageId }] },
             take: 1, select: { assistantMessageId: true as const } };
         const conversationRouting =
@@ -2304,6 +2350,7 @@ async function handleChatPost(
                               ...(existingFusion ? { responseAttempts: existingAttempt } : {}),
                               routerLocationPreparations: { where: { sourceUserMessageId, assistantMessageId }, select: { requestDigest: true }, take: 1 },
                           } as const : {}),
+                           ...(trivialRouterCandidate ? { messages: firstStoredMessage, assistantProfileVersionId: true } as const : {}),
                           selectionMode: true,
                           routerModelId: true,
                           routerChallengerTurns: true,
@@ -2614,9 +2661,16 @@ async function handleChatPost(
                 "router_refused_before_dispatch"
             );
         }
+        const matchedPresearchPreparation = refinerPresearchCandidate && refinerPreview?.mode === "auto" &&
+            autoCohort.eligible && conversationRouting?.productKey === "chat" &&
+            conversationRouting.selectionMode === "auto" && !conversationRouting.continuationBridge;
+        if (matchedPresearchPreparation) {
+            presearchPreparationArm = preparedExploration ? "overlap" : "sequential";
+        }
+        const earlyExploration = matchedPresearchPreparation ? await preparedExploration : undefined;
         const deterministicAutoSelection = selectAutoModel({
             explorationEnabled:
-                !isResearchPreview && (await isAutoExplorationEnabled()),
+                !isResearchPreview && (earlyExploration ?? await isAutoExplorationEnabled()),
             conversationId: conversationId ?? null,
             requestedModelId,
             conversation: isResearchPreview ? null : conversationRouting,
@@ -2961,13 +3015,21 @@ async function handleChatPost(
             const searchUtcDate = resume?.searchUtcDate ?? new Date().toISOString().slice(0, 10);
             fusion = { key, userId, requestDigest, expiresAt, searchUtcDate, resume };
         }
-        const imageRouting = createChatTurnImageRouting(autoImageTurnEligible
+        const trivialRouterTurn = trivialRouterCandidate && autoTextTurnEligible && deterministicAutoSelection.routed &&
+            !conversationRouting?.projectId && !conversationRouting?.assistantProfileVersionId &&
+            conversationRouting?.messages?.[0]?.role === "user" &&
+            conversationRouting.messages[0].id === sourceUserMessageId;
+        const skipTrivialRouter = trivialRouterTurn && process.env.CHAT_TRIVIAL_ROUTER_FAST_PATH_ENABLED !== "false";
+        // These first-turn probes request neither an image nor a file. Use
+        // the ordinary Auto text selection without a standalone image call.
+        const imageRouting = createChatTurnImageRouting(autoImageTurnEligible && !skipTrivialRouter
             ? { userId: session!.user!.id!, conversationId: conversationId!, text: profileTextFor(messages),
                 plan: accountPlan, traceId, request: req, attachedPhoto: latestUserTurnHasAttachments(autoRoutingMessages) }
             : null, deterministicAutoSelection.routed && combinedChatImageIntentEnabled(), fusion?.resume?.image);
         let fusionRouterDigest: string | null = null;
         const finishRoutingTiming = latency.stage("routingMs");
         latency.dimensions.mode = deterministicAutoSelection.routed ? "auto" : "manual";
+        if (trivialRouterTurn) latency.trivialRouterArm(skipTrivialRouter ? "fast_path" : "control");
         const routerSearchPlanCandidate = deterministicAutoSelection.routed &&
             Boolean(session?.user?.id) && webSearchMode === "always" && !currentLocation &&
             !mcpConnectionId && !turnCarriesAttachments(autoRoutingMessages);
@@ -3012,14 +3074,16 @@ async function handleChatPost(
         };
         const presearchFlagEnabled = process.env.CHAT_ROUTER_PRESEARCH_ENABLED === "true";
         const allowRouterSearchPlan = !hasContinuation && routerSearchPlanCandidate && presearchFlagEnabled;
+        const textRefinerTrial = textRefinerTrialCandidate && refinerPreview?.mode === "auto" && !hasContinuation;
         // Set only when the router model was actually asked.
         let routerCallOutcome = null as string | null;
+        let routerCandidateMismatch: true | undefined;
         let routerOfferedModelIds: readonly string[] | undefined;
         // A combined router call slower than this starts the separate image
         // classification beside it (off unless CHAT_ROUTER_IMAGE_HEDGE_MS).
         const imageHedgeMs = imageRouting.context ? chatRouterImageHedgeMs() : null;
         const imageHedge = imageHedgeMs ? setTimeout(() => imageRouting.hedge(), imageHedgeMs) : null;
-        let llmPick = deterministicAutoSelection.routed
+        let llmPick = deterministicAutoSelection.routed && !skipTrivialRouter
             ? await pickAutoModelWithLlm({
                       // A client that goes away stops the paid call with it.
                       abortSignal: req.signal,
@@ -3051,6 +3115,7 @@ async function handleChatPost(
                       userId: session?.user?.id ?? null,
                       conversationId: conversationId ?? null,
                       traceId,
+                      preparedGuidance: existingFusion || textRefinerTrial ? preparedRouterGuidance : undefined,
                       // Atomic Refiner consume restores this exact preview
                       // before provider dispatch. A second rewrite would be
                       // discarded, including an explicit keep-original choice.
@@ -3064,7 +3129,10 @@ async function handleChatPost(
                       searchPlan: fusion?.resume?.searchPlan ?? allowRouterSearchPlan,
                       imageIntent: imageRouting.context,
                       onImageDecision: imageRouting.accept,
-                      onCallOutcome: (outcome: string) => { routerCallOutcome = outcome; },
+                      onCallOutcome: (outcome, candidateMismatch) => {
+                          routerCallOutcome = outcome;
+                          routerCandidateMismatch = candidateMismatch;
+                      },
                       onCandidatesResolved: (ids) => { routerOfferedModelIds = ids; },
                       // An image turn is not a routing decision a chat model
                       // answered; its row would teach the router the wrong thing.
@@ -3138,10 +3206,11 @@ async function handleChatPost(
                 required: llmPick?.requiresFileGeneration === true,
                 capableModelIds: fileCapableModelIds,
             },
-            // The router was asked and gave nothing usable: answer with the
-            // requested model (normally the default), not the rule's cheapest
-            // fit, which never saw whether this is a file request.
-            routerCallOutcome !== null && routerCallOutcome !== "picked" ? requestedModelId : null,
+            // A model ID outside this request's menu keeps the rule's choice.
+            // Other router failures prefer the requested model, which can
+            // supply file tools when the rule could not detect a file request.
+            routerCallOutcome !== null && routerCallOutcome !== "picked" &&
+                !(routerCallOutcome === "invalid" && routerCandidateMismatch) ? requestedModelId : null,
             routerOfferedModelIds
         );
         const autoRouted = guestAutoSelection?.routed === true ||
@@ -4001,11 +4070,15 @@ async function handleChatPost(
             } else if (llmPick?.requiresLocation !== false) {
                 const continuation = sealRouterLocation({ requestDigest: fusion.requestDigest, routerDigest: fusionRouterDigest,
                     traceId, searchPlan: allowRouterSearchPlan, searchUtcDate: fusion.searchUtcDate,
-                    pick: llmPick, image: autoImageDecision, expiresAt: fusion.expiresAt,
+                     pick: llmPick, image: autoImageDecision, expiresAt: fusion.expiresAt,
+                     ...(routerCallOutcome === "invalid" && routerCandidateMismatch ? { candidateMismatch: routerCandidateMismatch } : {}),
                     ...(routerCallOutcome === "picked" || routerCallOutcome === "invalid" ||
                         routerCallOutcome === "error" || routerCallOutcome === "timeout"
                         ? { routerOutcome: routerCallOutcome } : {}) }, process.env.NEXTAUTH_SECRET!);
                 return routerLocationResponse(llmPick?.requiresLocation === true ? true : null, traceId, { continuation });
+            } else if (existingFusion && refinerPreview && routerCallOutcome === "picked") {
+                // The paired browser sample and the Router ran on one request.
+                latency.setRefinerRouterPreparation(preparedRouterGuidance ? "overlap" : "sequential");
             }
         }
         if (autoImageDecision.image) {
@@ -4031,6 +4104,9 @@ async function handleChatPost(
                     },
                 }
             );
+        }
+        if (textRefinerTrial && routerCallOutcome !== null && llmPick?.requiresFileGeneration !== true) {
+            latency.setRefinerRouterPreparation(preparedRouterGuidance ? "overlap" : "sequential", "text");
         }
         await consumeRefinerPreview();
         latency.checkpoint("refinerConsumed");
@@ -6949,7 +7025,10 @@ async function handleChatPost(
                     }
                 }
                 searchObservation?.presearch(injected, Boolean(lookupStep));
-            } finally { finishPresearch(); }
+            } finally {
+                const presearchMs = finishPresearch();
+                searchObservation?.recordPresearchMs(presearchMs);
+            }
             await providerBudgetNotice;
         }
         const { messages: splitSdkMessages, instructions: sdkInstructions } =
@@ -7376,6 +7455,7 @@ async function handleChatPost(
             modelId: modelConfig.id,
             provider: modelConfig.provider,
             reasoning: modelConfig.reasoning,
+            usageClass: modelConfig.usageClass as AiModel["usageClass"],
             abortController: initialAttemptAbortController,
             stream: result,
             reader: faultedReader(
@@ -7654,11 +7734,14 @@ async function handleChatPost(
                 turnTimingLogged = true;
                 latency.finish(outcome, dispatched.modelId, dispatched.provider);
                 logChatTurnTiming({
-                    search: searchObservation?.summary(outcome === "completed" ? generatedText : null),
+                    search: searchObservation?.summary(outcome === "completed" && dispatched.attemptIndex === 0 ? generatedText : null),
+                    presearchPreparationArm,
                     traceId,
                     modelId: dispatched.modelId,
                     provider: dispatched.provider,
+                    mode: latency.dimensions.mode,
                     outcome,
+                    finishReason: turnFinishReason,
                     requestReceivedAt,
                     firstVisibleChunkAt: firstVisibleTokenAt?.getTime() ?? null,
                     endedAt: Date.now(),
@@ -8261,6 +8344,8 @@ async function handleChatPost(
                     provider: dispatched.provider,
                     abortCause: "first_response_timeout",
                     phase: "first_response",
+                    mode: latency.dimensions.mode,
+                    usageClass: dispatched.usageClass,
                     elapsedMs,
                     timestamp: new Date().toISOString(),
                 })
@@ -8299,6 +8384,10 @@ async function handleChatPost(
             if (firstTokenWatchStarted || visibleTokenEmitted) return;
             firstTokenWatchStarted = true;
             const plan = resolveChatStreamKeepalivePlan();
+            const delayNoticeMs = conversationProductKey === "chat" && conversationRouting?.selectionMode !== "auto" &&
+                latency.dimensions.mode === "manual" && dispatched.usageClass === "apex"
+                ? resolveManualApexDelayNoticeMs(plan.firstTokenDeadlineMs) : null;
+            let delayNoticeLogged = false;
             keepaliveWriter = setInterval(() => {
                 if (streamState !== "open") {
                     stopFirstTokenWatch();
@@ -8313,14 +8402,23 @@ async function handleChatPost(
                     providerPartsObserved !== providerPartsAtLastTick;
                 providerPartsAtLastTick = providerPartsObserved;
                 if (!visibleTokenEmitted) {
-                    enqueueSafely(
+                    const elapsedMs = Date.now() - firstTokenWatchStartedAt;
+                    const delayed = delayNoticeMs !== null && elapsedMs >= delayNoticeMs;
+                    const written = enqueueSafely(
                         controller,
                         buildStreamKeepaliveChunk({
                             state: "awaiting_first_token",
-                            elapsedMs: Date.now() - firstTokenWatchStartedAt,
+                            elapsedMs,
                             intervalMs: plan.intervalMs,
+                            ...(delayed ? { firstResponseDelayed: true } : {}),
                         })
                     );
+                    if (written && delayed && !delayNoticeLogged) {
+                        delayNoticeLogged = true;
+                        console.info(JSON.stringify({ event: "chat_manual_apex_first_response_delayed",
+                            traceId, modelId: dispatched.modelId, provider: dispatched.provider, elapsedMs,
+                            noticeThresholdMs: delayNoticeMs, firstTokenDeadlineMs: plan.firstTokenDeadlineMs }));
+                    }
                     return;
                 }
                 // After the first token: on evidence, and only into silence.
@@ -8835,6 +8933,7 @@ async function handleChatPost(
             dispatched.modelId = plan.modelId;
             dispatched.provider = plan.provider;
             dispatched.reasoning = plan.modelConfig.reasoning;
+            dispatched.usageClass = plan.modelConfig.usageClass;
             appliedEffort = nextEffort;
             dispatched.abortController = nextAttemptAbortController;
             dispatched.stream = nextStream;
@@ -9076,6 +9175,7 @@ async function handleChatPost(
                             rawFinishReasonResult.status === "fulfilled"
                                 ? rawFinishReasonResult.value
                                 : undefined;
+                        turnFinishReason = finishReason;
                         if (responseResult.status === "fulfilled") {
                             try {
                                 const responseHeaders = responseResult.value.headers;
@@ -10020,6 +10120,15 @@ async function handleChatPost(
                                 finishReasonCode,
                                 carriedFiles: nativeFilePartCount > 0,
                             });
+                            if (latency.dimensions.mode === "manual" && latency.dimensions.product === "chat") {
+                                console.info(JSON.stringify({
+                                    event: "chat_manual_empty_response",
+                                    traceId,
+                                    provider: dispatched.provider,
+                                    modelId: dispatched.modelId,
+                                    ...emptyChatObservation({ cause: emptyCause, observedStreamError, finishReason }),
+                                }));
+                            }
                             const diagnosticCode = emptyCause.diagnosticCode;
                             const completionMetadata = safeErrorMetadata(
                                 emptyCause.cause
@@ -10721,9 +10830,11 @@ async function handleChatPost(
             latency.finish("failed_before_stream", dispatchModelIdForLog ?? null, dispatchProviderForLog ?? null);
             logChatTurnTiming({
                 search: searchObservation?.summary(null),
+                presearchPreparationArm,
                 traceId,
                 modelId: dispatchModelIdForLog ?? null,
                 provider: dispatchProviderForLog ?? null,
+                mode: latency.dimensions.mode,
                 outcome: "failed_before_stream",
                 requestReceivedAt,
                 firstVisibleChunkAt: null,

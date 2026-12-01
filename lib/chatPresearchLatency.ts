@@ -11,6 +11,7 @@ type PresearchWindow = {
   failed: number;
   cancelled: number;
   completed: number;
+  completedWithoutBrowserTiming: number;
   completedWithFirstContent: number;
   withinTenSeconds: number;
   firstP50Ms: number | null;
@@ -60,6 +61,8 @@ export async function readChatPresearchLatency(now = new Date()) {
              count(*) FILTER (WHERE outcome = 'failed')::int AS failed,
              count(*) FILTER (WHERE outcome = 'cancelled')::int AS cancelled,
              count(total_ms) FILTER (WHERE outcome = 'completed')::int AS completed,
+             count(*) FILTER (WHERE server_outcome = 'completed'
+               AND (outcome IS NULL OR (outcome = 'completed' AND total_ms IS NULL)))::int AS "completedWithoutBrowserTiming",
              count(first_ms) FILTER (WHERE outcome = 'completed' AND total_ms IS NOT NULL)::int AS "completedWithFirstContent",
              count(*) FILTER (WHERE outcome = 'completed' AND first_ms IS NOT NULL AND total_ms <= 10000)::int AS "withinTenSeconds",
              percentile_disc(0.5) WITHIN GROUP (ORDER BY first_ms) FILTER (WHERE outcome = 'completed' AND total_ms IS NOT NULL) AS "firstP50Ms",
@@ -75,7 +78,15 @@ export async function readChatPresearchLatency(now = new Date()) {
       GROUP BY hours ORDER BY hours
     `;
   });
-  return { status: "available" as const, scope: "smart_adaptive_presearch_attempts" as const, asOf, windows: windows.map(row => ({
-    ...row, withinTenSecondsRate: row.serverAttempts === 0 ? null : row.withinTenSeconds / row.serverAttempts,
-  })) };
+  return { status: "available" as const, scope: "smart_adaptive_presearch_attempts" as const, asOf, windows: windows.map(row => {
+    const completionPopulation = row.completed + row.completedWithoutBrowserTiming;
+    return {
+      ...row,
+      missingClientOther: row.missingClient - row.missingClientNoToken - row.missingClientServerCompleted,
+      completionTimingCoverage: completionPopulation === 0 ? null : row.completed / completionPopulation,
+      withinTenSecondsRate: row.serverAttempts === 0 ? null : row.withinTenSeconds / row.serverAttempts,
+      withinTenSecondsRateUpperBound: row.serverAttempts === 0
+        ? null : (row.withinTenSeconds + row.completedWithoutBrowserTiming) / row.serverAttempts,
+    };
+  }) };
 }

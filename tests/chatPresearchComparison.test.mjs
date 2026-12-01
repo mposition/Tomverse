@@ -26,13 +26,23 @@ function timing(i) {
 }
 test("paired comparisons count actual dispatches, keep missing signed timings and unmatched events out of the denominator", () => {
   const logs = ids.slice(0, 7).map((_, i) => event(i));
+  Object.assign(logs[0].search, { presearchMs: 0, answerProviderMs: 70, firstProviderOutputMs: 20 });
+  Object.assign(logs[1].search, { presearchMs: 30, answerProviderMs: 25, firstProviderOutputMs: 14 });
+  // An older log has no phase timings. An ON turn without a plan is still
+  // a valid flag comparison, but is omitted from the executed-path cohort.
+  Object.assign(logs[3].search, { plannedQueries: 0, presearchEntered: false, presearchBackendRequests: 0,
+    evidenceInjected: false, injectedSources: 0, presearchMs: null, answerProviderMs: 40, firstProviderOutputMs: 16 });
   logs[5].search.flagEnabled = false;
   logs[1] = { message: JSON.stringify(logs[1]) };
   const report = comparePresearch(pairs, logs, [timing(0), timing(1), timing(2)]);
   assert.equal(report.pairs, 4);
   assert.equal(report.eligibleCompletedPairs, 2);
   assert.equal(report.sameModelPairs, 1);
-  assert.equal(report.injectedWithSourcesPairs, 2);
+  assert.equal(report.sameModelWithPresearchPairs, 1);
+  assert.deepEqual(report.matched.presearchMs.onMinusOff, { count: 1, p50: 30, p95: 30 });
+  assert.deepEqual(report.matched.answerProviderMs.onMinusOff, { count: 1, p50: -45, p95: -45 });
+  assert.deepEqual(report.matchedSameModelWithPresearch.firstProviderOutputMs.onMinusOff, { count: 1, p50: -6, p95: -6 });
+  assert.equal(report.injectedWithSourcesPairs, 1);
   assert.equal(report.fewerModelCallsPairs, 1);
   assert.deepEqual(report.matched.modelCalls.onMinusOff, { count: 2, p50: -1, p95: 0 });
   assert.deepEqual(report.matched.firstMs.onMinusOff, { count: 1, p50: -1000, p95: -1000 });
@@ -68,4 +78,29 @@ test("CLI joins exported JSONL logs and signed timings without a database", asyn
     "--pairs", files[0], "--logs", files[1], "--timings", files[2]], { encoding: "utf8" }));
   assert.equal(report.matched.completionMs.off.count, 1);
   assert.equal(report.fewerModelCallsPairs, 1);
+  assert.deepEqual(report.matched.presearchMs.off, { count: 0, p50: null, p95: null });
+});
+
+test("browser completion percentiles keep successful mates and the 10-second rate counts every attempt", () => {
+  const logs = ids.slice(0, 6).map((_, index) => event(index));
+  logs[1].outcome = "failed_before_stream";
+  logs[2].outcome = "cancelled";
+  logs[5].search.flagEnabled = false;
+  const samples = [timing(0), timing(3), timing(4), timing(5), timing(7)];
+  samples[0].timings.completionMs = 10_000;
+  samples[1].timings.completionMs = 10_001;
+  delete samples[2].timings.firstContentMs;
+  samples[4].outcome = "failed";
+  const report = comparePresearch(pairs, logs, samples);
+  assert.equal(report.eligibleCompletedPairs, 0);
+  assert.deepEqual(report.byArm.off, {
+    attempted: 4, failed: 0, cancelled: 1, unverified: 1, missingBrowser: 2,
+    browserCompletionMs: { count: 2, p50: 2000, p95: 10_000 },
+    completedWithin10s: { count: 1, rate: 0.25 },
+  });
+  assert.deepEqual(report.byArm.on, {
+    attempted: 4, failed: 2, cancelled: 0, unverified: 1, missingBrowser: 1,
+    browserCompletionMs: { count: 1, p50: 10_001, p95: 10_001 },
+    completedWithin10s: { count: 0, rate: 0 },
+  });
 });

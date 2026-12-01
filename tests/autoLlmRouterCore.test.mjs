@@ -11,6 +11,7 @@ import {
   AUTO_LLM_ROUTER_MAX_REASON_CHARS,
   AUTO_LLM_ROUTER_MAX_TOPIC_CHARS,
   autoLlmRouterCandidates,
+  isTrivialAutoRouterPrompt,
   autoLlmRouterFailureDetail,
   autoLlmRouterOutputSchema,
   autoLlmRouterSession,
@@ -22,6 +23,15 @@ import {
   resolveAutoLlmRouterModel,
   withAutoFileCapabilities,
 } from "../lib/autoLlmRouterCore.ts";
+
+test("the standalone probe matcher accepts complete test inputs and a small set of single letters", () => {
+  for (const input of ["a", " Z ", "ㅎ", "ㅏ", " TEST ", "test message", "테스트", "테스트 메시지"]) {
+    assert.ok(isTrivialAutoRouterPrompt(input), input);
+  }
+  for (const input of ["", "1", "?", "😀", "天", "집", "A?", "AB", "test my code", "테스트 이미지", "test\nmessage"]) {
+    assert.equal(isTrivialAutoRouterPrompt(input), false, input);
+  }
+});
 
 const ids = ["gpt-5-6-luna", "deepseek-v4-flash", "claude-opus-4-8"];
 const candidates = autoLlmRouterCandidates(ids, AVAILABLE_MODELS, {
@@ -147,6 +157,9 @@ test("an answer outside the set, or of the wrong shape, is no pick", () => {
   );
   assert.equal(long.reason.length, AUTO_LLM_ROUTER_MAX_REASON_CHARS);
   assert.equal(parseAutoLlmRouterOutput({ modelId: "gpt-6-sol" }, candidates), null);
+  assert.equal(parseAutoLlmRouterOutput({ modelId: "gpt-5-6-terra" }, candidates), null);
+  assert.equal(parseAutoLlmRouterOutput({ modelId: " GPT-5-6-LUNA " }, candidates), null);
+  assert.equal(parseAutoLlmRouterOutput({ modelId: "gpt-5.6-luna" }, candidates), null);
   assert.equal(parseAutoLlmRouterOutput({ modelId: 3 }, candidates), null);
   assert.equal(parseAutoLlmRouterOutput("deepseek-v4-flash", candidates), null);
   assert.equal(parseAutoLlmRouterOutput(null, candidates), null);

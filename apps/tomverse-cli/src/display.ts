@@ -20,7 +20,7 @@ export const safeLine = (text: string): string => safeText(text).replace(/\r?\n/
 
 export type Output = {
     /** Human-facing text: progress, prompts, diffs. stderr in JSON mode. */
-    info(text: string): void;
+    info(text: string, kind?: "tool"): void;
     /** Assistant text as it streams. stdout in human mode. */
     stream(text: string): void;
     /** One JSON event line on stdout (JSON mode only). */

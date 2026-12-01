@@ -119,6 +119,8 @@ pre, code { font-family: var(--font-code); }
 .projects li button[aria-current] { border-left-color: var(--action); }
 .code-history-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; margin-bottom: 1px; }
 .code-history-row .code-history-title { justify-content: space-between; gap: 5px; }
+.code-history-title > span { min-width: 0; }
+.code-history-title > small { flex: none; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .code-history-title > svg { flex: none; color: var(--muted); }
 
 .desktop-plugins { width: 100%; max-width: 1160px; margin: 32px auto; }
@@ -552,6 +554,12 @@ dialog.desktop-review-analysis::backdrop { background: transparent; }
 .code-task-list { container: code-task-list / inline-size; font-size: 13px; line-height: 20px; }
 .code-task-list > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; }
 .code-task-list > summary small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.reported-task-list { max-inline-size: 38rem; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.reported-task-list > summary > span { font-weight: 600; }
+.reported-task-list > small, .code-read-evidence { color: var(--muted); font-size: 12px; line-height: 18px; }
+.reported-task-list .code-task-list-row > svg { margin-top: 3px; }
+.code-read-evidence summary { cursor: pointer; }
+.code-read-evidence code { overflow-wrap: anywhere; }
 .code-task-list > ol { margin: 8px 0 0; padding: 0; list-style: none; }
 .code-task-list-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) minmax(0, max-content); column-gap: 10px; min-height: 24px; padding-block: 2px; align-items: start; }
 .code-task-list-icon { position: relative; display: block; width: 14px; height: 14px; margin-top: 3px; }
@@ -573,6 +581,9 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
   .code-task-list-row { grid-template-columns: 14px minmax(0, 1fr); }
   .code-task-list-model { grid-column: 2; text-align: start; }
 }
+.tool-activity-group > ol { list-style: none; margin: 4px 0; padding-inline-start: 14px; border-inline-start: 1px solid var(--line); }
+.tool-activity-group summary { cursor: pointer; overflow-wrap: anywhere; }
+.tool-activity-group pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .entry--event, .evidence, .task-status { color: var(--muted); font-size: 12px; }
 .entry--event pre, .approval pre { background: var(--history); border-radius: 8px; padding: 10px; border: 1px solid var(--line); }
 .evidence, .task-status { margin-block: 18px 5px; }

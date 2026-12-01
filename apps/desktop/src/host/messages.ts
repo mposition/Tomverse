@@ -3,6 +3,7 @@ import type { ApprovalRequest, Change, CodeRewindMode, CodeRewindPlan, CompactHi
 import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { BrowserAgentReply, BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tools";
 import type { ComputerAgentReply, ComputerAgentRequest } from "../../../tomverse-cli/src/computer-tools";
+import type { DesktopGithubSignIn } from "./provider-cli-github";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
 import type { CodeExecutionMode, NativeFixtureProvider } from "../code-execution";
@@ -42,6 +43,7 @@ export type WorkerCommand =
     references: WorkspaceReference[]; pictures?: PickedPicture[]; preference: CodeExecutionMode; browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; computerUse?: boolean; terminalRead?: boolean;
     /** The server offers the Code agent's paid web search (its desktopCodeWebSearch capability). */
     webSearch?: boolean; taskSsh?: boolean; delegation?: SshDelegation;
+    cliHandoff?: { id: string; home: string; originHome: string; sequence: number; provider: LiveCliProvider; checkpointHash: string; context: string };
     continuation?: CodeContinuation & { taskId: string; sourceHome: string; sourceProvider: "openai" | "anthropic" } }
   | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string;
     apiSource?: CodeCliContinuation & { scope: HistoryScope; connection: Connection } })
@@ -52,11 +54,12 @@ export type WorkerCommand =
    */
   | { type: "start-provider-cli"; runId: string; project: ProjectRoot; sourceProject?: ProjectRoot; provider: LiveCliProvider; file: string; prompt: string;
     permission: PermissionModeId; independentReview?: IndependentReviewRoute; protectedRoot: string; references?: WorkspaceReference[]; history?: { id: string; directory: string };
+    githubSignIn?: DesktopGithubSignIn;
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;
     modelName?: string;
     selection: string;
-    previous?: Pick<Task, "title" | "entries" | "changes" | "references" | "liveCliTests">; historyContext?: string;
+    previous?: Pick<Task, "title" | "entries" | "changes" | "references" | "liveCliTests" | "plan">; historyContext?: string;
     /** A test runs a stand-in script through the Node binary this way; set only where fixtures are allowed. */
     argsPrefix?: string[];
     /** The Z.ai route only: its key and Claude Code settings folder, held in memory for this run. */

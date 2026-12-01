@@ -104,6 +104,11 @@ async function codex() {
   out({ type: "item.completed", item: { id: "item_2", type: "file_change", changes: [{ path: "src/a.ts", kind: "update" }, { path: "src/new.ts", kind: "add" }], status: "completed" } });
   if (prompt.endsWith("[test-handoff]")) out({ type: "item.completed", item: { id: "tests", type: "command_execution",
     command: "npm test", aggregated_output: "private tool output", exit_code: 1, status: "failed" } });
+  if (prompt.endsWith("[markdown-reply]")) {
+    const todo = (completed) => ({ id: "list", type: "todo_list", items: [{ text: "Inspect the permit", completed }, { text: "Publish the change", completed: false }] });
+    out({ type: "item.started", item: todo(false) });
+    out({ type: "item.updated", item: todo(true) });
+  }
   const answer = prompt.endsWith("[markdown-reply]") ? [
     "## Permit summary", "", "**Ready** with `context_paths`.", "", "| Field | Value |", "| --- | --- |", "| Permit | Approved |",
     "", "```ts", "const permit = true;", "```", "", "[Documentation](https://example.com/docs) · [Local path](file:///C:/example)",
@@ -137,6 +142,14 @@ function claude() {
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
     const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : "claude-test";
     out({ type: "system", subtype: "init", session_id: first.session_id, model, permissionMode: "default" });
+    if (prompt.includes("Recover this failed API request")) {
+      out({ type: "assistant", uuid: "progress", message: { model, content: [{ type: "text",
+        text: ["```tomverse-tasks", "[x] Review the request", "[~] Inspect the files", "```"].join("\n") }] } });
+      for (const [id, file, failed] of [["file-1", "notes.txt", false], ["file-2", "unread.txt", true]]) {
+        out({ type: "assistant", uuid: id, message: { model, content: [{ type: "tool_use", id, name: "Read", input: { file_path: file } }] } });
+        out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: failed ? "failed" : "file text", is_error: failed }] } });
+      }
+    }
     if (prompt.includes("[repeat-read]")) {
       const reads = [];
       for (const [index, file_path] of ["notes.txt", "notes.txt", "other.txt"].entries()) {
@@ -163,12 +176,19 @@ function claude() {
       hold();
       return;
     }
+    if (prompt.includes("[group-tools]")) {
+      for (const [id, name, failed] of [["g", "Grep", true], ["r", "Read", false]]) {
+        out({ type: "assistant", uuid: id, message: { model, content: [{ type: "tool_use", id, name, input: { file_path: "notes.txt" } }] } });
+        out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: failed ? "failed" : "ok", is_error: failed }] } });
+      }
+    }
+    const command = prompt.includes("[github-status]") ? "which -a gh; echo \"GH_TOKEN set: ${GH_TOKEN:+yes}\"; echo \"GITHUB_TOKEN set: ${GITHUB_TOKEN:+yes}\"; ls \"$APPDATA/GitHub CLI\" 2>&1 | head; ls ~/.config/gh 2>&1 | head; echo $GH_CONFIG_DIR; echo $HOME" : "echo hi";
     out({ type: "assistant", uuid: "a1", message: { model, content: [{ type: "text", text: "I will run a command." },
-      { type: "tool_use", id: "t1", name: "Bash", input: { command: "echo hi" } }] } });
-    out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" }, tool_use_id: "t1" } });
+      { type: "tool_use", id: "t1", name: "Bash", input: { command } }] } });
+    out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command }, tool_use_id: "t1" } });
     const response = JSON.parse(await next());
     const decision = response.response.response;
-    record({ prompt, response });
+    record({ prompt, wirePrompt: first.message.content[0].text, response });
     if (decision.behavior === "allow") {
       out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "hi\n" }] } });
       out({ type: "assistant", uuid: "a2", message: { model, content: [{ type: "tool_use", id: "t2", name: "Write", input: { file_path: "docs/new.md", content: "x" } }] } });

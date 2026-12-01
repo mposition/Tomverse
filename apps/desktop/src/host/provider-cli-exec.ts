@@ -1,7 +1,8 @@
+import { validSteps, type ReportedStep } from "../reported-task-list";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, readlink } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { killTree, killTreeSync } from "../../../tomverse-cli/src/commands.js";
 import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
@@ -27,7 +28,8 @@ export type ExecEvent =
   | { type: "delta"; id: string; text: string }
   | { type: "command"; id: string; command: string; state: "running" | "done" | "failed" | "declined"; exitCode?: number | null; output?: string }
   | { type: "files"; id: string; files: ExecFile[]; state: "running" | "done" | "failed" }
-  | { type: "tool"; id: string; name: string; detail?: string; state: "running" | "done" | "failed" }
+  | { type: "tool"; id: string; name: string; detail?: string; readPath?: string; state: "running" | "done" | "failed" }
+  | { type: "checklist"; steps: ReportedStep[] }
   | { type: "protection_compacted" }
   | { type: "notice"; text: string }
   | { type: "turn"; state: "completed" | "failed"; error?: string };
@@ -109,6 +111,8 @@ function compactCredentialPaths(paths: readonly string[]): string[] {
   return [...roots, ...paths.filter((path) => !roots.some((root) => path === root || path.startsWith(root + "/")))];
 }
 
+class UnresolvedRootCredential extends Error {}
+
 /**
  * The files and folders under `root` that can hold credentials (isSecretPath), relative to it with forward slashes; a
  * folder is given as `<folder>/**`, and so is a folder that cannot be listed. Nothing under one is listed, and no link is
@@ -118,7 +122,8 @@ function compactCredentialPaths(paths: readonly string[]): string[] {
  * The cost is that packages with such names (an `.npmrc`, test keys such as `*.pem`, `credential-provider-*`) are read-only
  * for the run, so installing or updating one of them from Codex fails on macOS and Linux.
  */
-export async function credentialPathsIn(root: string): Promise<string[]> {
+export async function credentialPathsIn(root: string, platform: NodeJS.Platform = process.platform,
+    linkTarget: (path: string) => Promise<string> = readlink): Promise<string[]> {
   const found: string[] = [];
   const base = root.replaceAll("\\", "/").replace(/\/+$/, "");
   const pending = [""];
@@ -130,6 +135,27 @@ export async function credentialPathsIn(root: string): Promise<string[]> {
       if (!relative) throw error;
       found.push(`${relative}/**`);
       continue;
+    }
+    // Windows cannot materialize a deny-write ACL on some Linux image symlinks. Protect the
+    // containing directory as a whole before queuing any children of that directory.
+    if (platform === "win32") {
+      let protectDirectory = false;
+      for (const entry of entries) {
+        if (!entry.isSymbolicLink() || !isSecretPath(entry.name)) continue;
+        try {
+          // Inspect only the reparse point. Resolving its target could access a network share.
+          const target = await linkTarget([base, relative, entry.name].filter(Boolean).join("/"));
+          const localDrive = target.startsWith("\\\\?\\") && /^[a-z]:\\/i.test(target.slice(4));
+          if (!target.startsWith("/") && (!target.startsWith("\\\\") || localDrive)) continue;
+        } catch { /* Win32 cannot read the target of an LX_SYMLINK. */ }
+        protectDirectory = true;
+        break;
+      }
+      if (protectDirectory) {
+        if (!relative) throw new UnresolvedRootCredential("The project root contains an unresolved protected link.");
+        found.push(relative);
+        continue;
+      }
     }
     for (const entry of entries) {
       const path = relative ? `${relative}/${entry.name}` : entry.name;
@@ -260,6 +286,12 @@ export function codexParser() {
     if (!id || !kind) return [];
     const finished = type === "item.completed";
     const status = text(item.status);
+    if (kind === "todo_list" && Array.isArray(item.items) && item.items.length <= 24) {
+      const rows = item.items.map(row => isRecord(row) && typeof row.completed === "boolean" && {
+        title: row.text, status: row.completed ? "completed" : "pending",
+      });
+      return validSteps(rows) ? [{ type: "checklist", steps: rows }] : [];
+    }
     if (kind === "agent_message") return finished && typeof item.text === "string" ? [{ type: "message", id, text: item.text.slice(0, LIVE_CLI_LIMITS.message), ...(text(item.model, 160) && { model: text(item.model, 160) }) }] : [];
     if (kind === "command_execution") {
       const state = !finished || status === "in_progress" ? "running" : status === "declined" ? "declined" : status === "completed" ? "done" : "failed";
@@ -336,7 +368,7 @@ export function claudeParser() {
             uses.set(id, { tool: block.name, path });
             events.push({ type: "files", id, files: path ? [{ path, kind: block.name === "Write" ? "create" : "update" }] : [], state: "running" });
           } else {
-            uses.set(id, { tool: block.name });
+            uses.set(id, { tool: block.name, path: block.name === "Read" ? text(input.file_path, 2048) : undefined });
             events.push({ type: "tool", id, name: block.name.slice(0, 120),
               detail: text(input.file_path, 300) ?? text(input.pattern, 300) ?? text(input.query, 300) ?? text(input.url, 300), state: "running" });
           }
@@ -361,7 +393,7 @@ export function claudeParser() {
           const kind: ExecFile["kind"] = written === "create" ? "create" : "update";
           events.push({ type: "files", id, files: use.path ? [{ path: use.path, kind }] : [], state: failed ? "failed" : "done" });
         } else {
-          events.push({ type: "tool", id, name: use.tool, state: failed ? "failed" : "done" });
+          events.push({ type: "tool", id, name: use.tool, ...(!failed && use.path && { readPath: use.path }), state: failed ? "failed" : "done" });
         }
       }
       return events;
@@ -398,7 +430,7 @@ export type ExecRun = {
   signal: AbortSignal;
   onEvent: (event: ExecEvent) => void;
   /** Claude Code and the ACP CLIs: asks the person; false denies. Called one request at a time. */
-  approve?: (request: CliApproval, signal: AbortSignal) => Promise<boolean | { denied: true; note: string }>;
+  approve?: (request: CliApproval, signal: AbortSignal) => Promise<boolean | { denied: true; byHost?: boolean; note: string }>;
   platform?: NodeJS.Platform;
   /** Lower limits for a test. */
   limits?: Partial<{ stream: number; line: number; handshake: number; confirm: number }>;
@@ -407,7 +439,7 @@ export type ExecResult = {
   status: "completed" | "stopped" | "failed" | "unknown";
   exitCode: number | null;
   error?: string;
-  notice?: "cliCredentialProfileTooLong";
+  notice?: "cliCredentialProfileTooLong" | "cliCredentialLinkAtRoot";
   plan: CliPermissionPlan;
   /** Lines the CLI printed that were too long or not protocol JSON. */
   skipped: number;
@@ -494,7 +526,8 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   // Codex changes files without asking in the write modes, so the credential files it may read are made read-only first.
   const codexWrite = run.provider === "openai" && plan.grants !== "read_only";
   let readOnlyPaths: string[] = [];
-  try { if (codexWrite) readOnlyPaths = await credentialPathsIn(run.cwd); } catch {
+  try { if (codexWrite) readOnlyPaths = await credentialPathsIn(run.cwd, run.platform); } catch (error) {
+    if (error instanceof UnresolvedRootCredential) return result("failed", null, { notice: "cliCredentialLinkAtRoot" });
     return result("failed", null, { error: "The project folder could not be read." });
   }
   const acp = isLiveAcpProvider(run.provider);
@@ -558,7 +591,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
     pendingApprovals.set(requestId, controller);
     const signal = AbortSignal.any([run.signal, controller.signal]);
     approvals = approvals.then(async () => {
-      let decision: boolean | { denied: true; note: string } = false;
+      let decision: boolean | { denied: true; byHost?: boolean; note: string } = false;
       try {
         if (run.approve && plan.approvals === "card" && !signal.aborted) decision = await run.approve({ id: requestId, tool, input }, signal);
       } catch { decision = false; }
@@ -567,7 +600,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
       pendingApprovals.delete(requestId);
       if (controller.signal.aborted && !run.signal.aborted) return;
       send({ type: "control_response", response: { subtype: "success", request_id: requestId,
-        response: allowed ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: ["The person declined this action in Tomverse Desktop.", note].filter(Boolean).join("\n") } } });
+        response: allowed ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: [(typeof decision === "object" && decision.byHost) ? "Desktop skipped this shell command." : "The person declined this action in Tomverse Desktop.", note].filter(Boolean).join("\n") } } });
     });
   };
 

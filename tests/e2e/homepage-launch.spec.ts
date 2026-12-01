@@ -345,10 +345,12 @@ test("reduced motion exposes a complete static hero and local design assets", as
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/ko");
   await expect(page.getByTestId("landing-primary-cta")).toBeVisible();
-  const missing = await page.locator("main img").evaluateAll(images =>
+  for (const image of await page.locator('main img[loading="lazy"]').all()) {
+    await image.scrollIntoViewIfNeeded();
+  }
+  await expect.poll(() => page.locator("main img").evaluateAll(images =>
     images.filter(image => !(image as HTMLImageElement).complete || !(image as HTMLImageElement).naturalWidth)
       .map(image => image.getAttribute("src"))
-  );
-  expect(missing).toEqual([]);
+  )).toEqual([]);
   expect(await page.locator("main").evaluate(main => main.getAnimations({ subtree: true }).length)).toBe(0);
 });

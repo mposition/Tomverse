@@ -22,6 +22,11 @@ import { getWebSearchCapability, nativeSearchIsDispatchable } from "@/lib/webSea
 
 export const AUTO_LLM_ROUTER_VERSION = "auto-llm-router-v2-bounded";
 
+/** The caller must establish that this is a standalone, text-only first turn. */
+export function isTrivialAutoRouterPrompt(text: string): boolean {
+    return /^(?:[a-zㄱ-ㅎㅏ-ㅣ]|test(?: message)?|테스트(?: 메시지)?)$/i.test(text.trim());
+}
+
 /** Maximum bounded question length, including its omitted-middle marker. */
 export const AUTO_LLM_ROUTER_MAX_PROMPT_CHARS = 4_000;
 
@@ -586,6 +591,11 @@ const cut = (value: unknown, max: number) => {
     return trimmed ? trimmed.slice(0, max) : null;
 };
 
+export const isOfferedAutoLlmRouterModelId = (
+    modelId: unknown,
+    candidates: readonly AutoLlmRouterCandidate[]
+): modelId is string => typeof modelId === "string" && candidates.some(candidate => candidate.id === modelId);
+
 /** The pick, or null when the answer names no candidate. */
 export const parseAutoLlmRouterOutput = (
     output: unknown,
@@ -601,9 +611,8 @@ export const parseAutoLlmRouterOutput = (
         rewrite?: unknown;
         requiresFileGeneration?: unknown;
     };
-    if (typeof modelId !== "string") return null;
+    if (!isOfferedAutoLlmRouterModelId(modelId, candidates)) return null;
     if (requiresFileGeneration !== undefined && typeof requiresFileGeneration !== "boolean") return null;
-    if (!candidates.some((candidate) => candidate.id === modelId)) return null;
     // The model reads intent; code enforces the existing tool boundary. A bad
     // pick cannot overrule capability, plan, budget or search eligibility.
     const fileCandidates = candidates.filter(candidate => candidate.canCreateFiles);

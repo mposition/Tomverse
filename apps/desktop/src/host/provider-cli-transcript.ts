@@ -1,3 +1,4 @@
+import { reportedTaskList, taskListBlock, type ReportedStep } from "../reported-task-list";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import { CODE_GITHUB_PROMPT_CONTEXT } from "../../../../lib/codeTaskTitleContract";
 import { AMUX_DELEGATION_CONTEXT } from "../../../../lib/desktopAmuxDelegation";
@@ -33,9 +34,21 @@ export function holdsText(value: unknown, text: string): boolean {
 
 const mark = { running: "…", done: "✓", failed: "✗", declined: "⊘" } as const;
 
-export function liveCliConversation(previous: Pick<Task, "title" | "entries" | "changes" | "references"> | undefined,
+function portableSteps(plan: Task["plan"]) {
+  return plan?.items.filter(row => !row.cancelled).map((row): ReportedStep => ({
+    title: row.title, status: row.complete ? "completed" : row.id === plan.activeId ? "in_progress" : "pending",
+  }));
+}
+
+export function liveCliConversation(previous: Pick<Task, "title" | "entries" | "changes" | "references" | "plan"> | undefined,
     text: string, references: Task["references"]): Pick<Task, "title" | "entries" | "changes" | "references"> {
-  const entries = previous?.entries ?? [];
+  const rows = portableSteps(previous?.plan);
+  const prior = previous?.entries ?? [];
+  const entries: Entry[] = prior.filter(entry => entry.role !== "plan");
+  if (rows?.length) {
+    // Native plans are task-wide. Preserve the last snapshot at the handoff, including histories without a marker.
+    entries.push({ role: "assistant", text: taskListBlock(rows) });
+  }
   const recent = entries.length > LIVE_CLI_LIMITS.entries
     ? [entries[0]!, ...entries.slice(1 - LIVE_CLI_LIMITS.entries)] : entries;
   return {
@@ -47,14 +60,19 @@ export function liveCliConversation(previous: Pick<Task, "title" | "entries" | "
 }
 
 /** Portable context for one task. Raw tool output, attachment bytes and delegated connection details stay out of the handoff. */
-export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCliTests" | "checks">, clean: (text: string) => string, routing = false) {
+export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCliTests" | "checks" | "plan">, clean: (text: string) => string, routing = false) {
   const clip = (value: string, max: number) => {
     const visible = value.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]!.split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0]!;
     const safe = clean(visible).replace(/data:[^\s,]+;base64,[A-Za-z0-9+/=]+/gi, "[attachment]");
     return detectSecrets(safe).length ? "[redacted]" : safe.slice(0, max);
   };
-  const dialogue = task.entries.flatMap((entry) => entry.role === "user" || entry.role === "assistant"
-    ? [{ role: entry.role, text: clip(entry.text, routing ? 480 : 3_000) }] : []);
+  let reported: ReportedStep[] | undefined;
+  const dialogue = task.entries.flatMap(entry => {
+    if (entry.role !== "assistant" && entry.role !== "user") return [];
+    const answer = entry.role === "assistant" ? reportedTaskList(entry.text) : { body: entry.text };
+    if (answer.steps) reported = answer.steps;
+    return answer.body ? [{ role: entry.role, text: clip(answer.body, routing ? 480 : 3_000) }] : [];
+  });
   const recent = [];
   let budget = routing ? 1_600 : 12_000;
   for (const row of dialogue.slice(1).reverse()) {
@@ -68,7 +86,9 @@ export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCli
     recentTestResults: outcomes.slice(-4).map(({ state, exitCode }) => ({ state, exitCode })) });
   const changes = task.changes.slice(-32).map(({ path, kind, current }) => ({ path: clip(path, 240), kind, current }));
   const tests = outcomes.slice(-12).map(({ command, state, exitCode }) => ({ command: clip(command, 240), state, exitCode }));
-  return JSON.stringify({ dialogue: recent, changes, tests });
+  const steps = portableSteps(task.plan) ?? reported;
+  return JSON.stringify({ dialogue: recent, changes, tests,
+    ...(steps?.length && { lastReportedSteps: steps.map(row => ({ ...row, title: clip(row.title, 240) })) }) });
 }
 
 export function mergeReportedChange(previous: Change | undefined, change: Change): Change {
@@ -117,7 +137,10 @@ export function createTranscript(clean: (text: string) => string, source?: () =>
 
   return {
     apply(event: ExecEvent) {
-      if (event.type === "delta") {
+      if (event.type === "checklist") {
+        place("checklist", { role: "assistant", text: taskListBlock(event.steps.map(row => ({ ...row, title: oneLine(clean(row.title), 240) }))),
+          ...(source && { source: source() }) });
+      } else if (event.type === "delta") {
         streaming = (streaming + event.text).slice(-LIVE_CLI_LIMITS.message);
       } else if (event.type === "message") {
         streaming = "";
@@ -131,9 +154,9 @@ export function createTranscript(clean: (text: string) => string, source?: () =>
         // Cleaned before it is cut, so a key at the cut is removed whole rather than left as a piece inside the line.
         const head = `$ ${oneLine(clean(command), 200)} ${mark[event.state]}${event.exitCode ? ` ${event.exitCode}` : ""}`;
         const body = event.output ? `\n${clean(event.output.slice(-LIVE_CLI_LIMITS.commandOutput))}` : "";
-        place(key, { role: "event", text: head + body });
+        place(key, { role: "event", text: head + body, toolActivity: event.state === "failed" || event.state === "declined" ? "failed" : "normal" });
       } else if (event.type === "tool") {
-        place(`tool:${event.id}`, { role: "event", text: `⚙ ${oneLine(clean(`${event.name}${event.detail ? ` ${event.detail}` : ""}`), 200)} ${mark[event.state]}` });
+        place(`tool:${event.id}`, { role: "event", toolActivity: event.state === "failed" ? "failed" : "normal", text: `⚙ ${oneLine(clean(`${event.name}${event.detail ? ` ${event.detail}` : ""}`), 200)} ${mark[event.state]}` });
       } else if (event.type === "files") {
         for (const file of event.files) {
           if (event.state === "running") continue;

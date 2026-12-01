@@ -20,10 +20,148 @@ Each row shows the selected answer model and whether the router offered a plan, 
 
 `sourceCards` counts citations in the normalized response metadata. `mentionedSources` counts distinct returned source URLs literally present in the answer text, including Markdown links. `mentionedInjectedSources` restricts the latter count to injected sources. Numeric markers, paraphrases and source entailment require separate answer review. Whether one search depends on a previous fact also requires a controlled fixture or a review of the paired answers.
 
-The report gives equal-weight paired distributions for authorized, completed and selection-eligible turns and a second view restricted to the same selected model. Each metric includes both arms only when both measurements are present. `firstMs` and `completionMs` use signed browser observations. Server first enqueue and server settlement have their own fields. Negative `onMinusOff` values mean the ON value was smaller. Percentiles use nearest rank. Review the per-arm outcome, missing events, mismatched flags and client coverage alongside the aggregate. An injected result can lead to the same number of model calls in both arms.
+The report gives equal-weight paired distributions for authorized, completed and selection-eligible turns and a second view restricted to the same selected model. `matchedSameModelWithPresearch` also requires the ON turn to have entered presearch. For that comparison, keep the app build, Auto mode, model settings and ordered source results fixed. Review each answer against the fixed sources separately.
+
+| Metric | Interval |
+| --- | --- |
+| `presearchMs` | Elapsed server time in Router presearch, including the backend and evidence assembly. A measured OFF turn has no presearch and records zero. An ON turn with no presearch records null. |
+| `firstProviderOutputMs` | First answer-model call start to its first SDK output. Reasoning or a tool call can arrive before answer text. |
+| `answerProviderMs` | Sum of completed answer-model response times reported by the SDK, through the end of each model response. Application tool execution and prior Router/presearch time are outside those intervals. |
+| `firstMs` and `completionMs` | Signed browser observations from Send to first answer text and client completion. |
+
+Provider metrics require a completed primary answer with timing for every
+started SDK call. A retry or abandoned call can leave the interval unknown.
+Each metric includes a pair only when both measurements are present. Older
+events without the new intervals remain readable. Server first enqueue and
+settlement have their own fields. Negative `onMinusOff` values mean the ON
+value was smaller. Percentiles use nearest rank. Review per-arm outcomes,
+missing events, mismatched flags, and client coverage before interpreting the
+aggregate. The observed sample alone does not establish a slow model.
+
+## Compare two answer models with fixed evidence
+
+Keep one build, the same saved conversation state and the same search settings
+in both arms. Replay the exact ordered source packets, including the official
+URLs and excerpts that reach the answer model. Alternate which model runs
+first while keeping the A and B labels tied to the same model IDs. Review
+answer facts and citations against the official sources for both arms.
+
+Create a local JSON array with one object per pair. Set `caseId` to a short
+public fixture label and `repeat` to its repetition number. The `a` and `b`
+objects each contain these fields from that run's capture.
+
+| Field | Capture |
+|---|---|
+| `traceId` | The answer request's `X-Request-ID` |
+| `modelId` | The expected answer model ID |
+| `build` | The 40-character commit SHA of the tested app |
+| `questionSha256` | SHA-256 of the authored question and saved-history input serialized consistently |
+| `evidenceSha256` | SHA-256 of the actual ordered provider-facing evidence packet serialized consistently |
+| `searchSettingsSha256` | SHA-256 of the captured search backend, limits, feature switches and request settings, excluding the answer model |
+| `presearchEnabled` | Boolean value of the presearch flag for the captured run |
+
+Generate each digest from its own arm's capture. Keep the source captures
+local. The reporter checks those digests and uses timing logs to confirm the
+actual dispatched models, completion and observed search paths. Run it
+from the repository root in local PowerShell with Node 22 and dependencies
+installed. It reads exported files and requires no provider or database access.
+
+```powershell
+node --import tsx scripts/compare-chat-answer-models.mjs --pairs model-pairs.json --logs events.jsonl --timings timings.json
+```
+
+The report includes rejected pairs and their reasons. Read first-content and
+completion distributions separately, alongside SDK provider timings and
+the per-metric count of pairs with both observations. The two route fixtures
+below also compare GPT-5.4 mini and Gemini 3.6 Flash with both presearch
+queries fixed and the same official evidence. Provider responses are replayed
+in those tests.
+
+### Replay the GLM 5.3 Flash and Qwen 3.8 Flash tail comparison
+
+The matched tail fixture uses the NASA and RFC questions below and replays the
+same ordered sources with both standard model IDs. It runs three repetitions
+per question, alternating model order. Each answer must preserve both fixture
+facts and both official citations. One pair simulates waiting for the first
+answer text on GLM and waiting for the stream to finish after text on Qwen.
+
+From the repository root in local PowerShell, with Node 22, dependencies and
+Playwright Chromium installed, run the replay through the loopback browser
+fixture.
+
+```powershell
+$env:RUN_MATCHED_PRESEARCH_CHROMIUM = '1'
+node --conditions=react-server --experimental-test-module-mocks --import tsx --test --test-force-exit --test-name-pattern='matched first-content tails' tests/server-contract/chat-route-fallback-liveness.test.ts
+Remove-Item Env:RUN_MATCHED_PRESEARCH_CHROMIUM
+```
+
+The test prints paired server and Chromium p50 and p95 values for first
+content and completion. These measurements validate the replay and the
+measurement paths. Use authorized provider runs and answer reviews from the
+same matched turns to compare model latency and quality for routing decisions.
+
+## Replayed presearch fixtures
+
+The route contract tests replay two fixed questions in both arms, alternating
+which flag value runs first by case. The SDK runs the registered search tool
+against local transports with fixed evidence. Voyager launch dates use the
+[NASA Voyager 1](https://science.nasa.gov/mission/voyager/voyager-1/) and
+[Voyager 2](https://science.nasa.gov/mission/voyager/voyager-2/) mission pages.
+HTTP 429 and Retry-After use [RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
+and [RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3).
+Both arms are checked against the same answer fixture and official links.
+This local comparison verifies orchestration and timing attribution.
+
+Run the route fixtures from the repository root in local PowerShell with
+Node 22 and repository dependencies installed. The fixtures use temporary
+in-process state and make no live provider or database requests.
+
+```powershell
+node --conditions=react-server --experimental-test-module-mocks --import tsx --test --test-force-exit --test-name-pattern='matched presearch' tests/server-contract/chat-route-fallback-liveness.test.ts
+```
 
 For each browser metric, `within10s` reports the number of OFF and ON observations
 at or below 10,000 ms and the shared denominator `observedPairs`.
+
+`byArm` also reports every assigned attempt, including failures and
+cancellations. Its browser completion p95 uses the verified, completed
+browser samples for that arm even when the other arm failed. The 10-second
+rate counts attempts with visible content and verified completion at or
+below 10,000 ms, divided by every assigned attempt. Missing or mismatched
+evidence remains visible as unverified and contributes zero successes.
+
+### Reproduce the presearch ON/OFF comparison in Chromium
+
+From the repository root on a local workstation with dependencies and
+Playwright Chromium installed, run in PowerShell:
+
+```powershell
+$env:RUN_MATCHED_PRESEARCH_CHROMIUM = '1'
+node --conditions=react-server --experimental-test-module-mocks --import tsx --test --test-force-exit --test-name-pattern 'measures Chromium completion' tests/server-contract/chat-route-fallback-liveness.test.ts
+```
+
+The `matched_presearch_browser_fixture` event reports six measured pairs on
+one build. It alternates arm order and replays the same saved questions and
+fixed official evidence about the [Voyager 1](https://science.nasa.gov/mission/voyager/voyager-1/)
+and [Voyager 2](https://science.nasa.gov/mission/voyager/voyager-2/) launches
+and [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
+and [Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3).
+Both arms have to select the same answer model, cite both expected sources
+and return the same fixture answer. Only the ON arm enters presearch.
+
+The browser clock spans the loopback Chat POST through consumption of its
+response stream. This fixture exercises the Chat route and uses scripted
+model responses, fixed search results and in-process persistence stubs.
+Its timings describe the local transport and orchestration. A live comparison
+uses the exported browser timing samples and the same paired report above.
+
+Local fixture run on December 1, 2026 (AEST). With six observations per arm,
+nearest-rank p95 is the longest observed browser completion.
+
+| Presearch | Browser completion p95 | Completed within 10 seconds | Failures |
+| --- | ---: | ---: | ---: |
+| OFF | 141 ms | 6/6 (100%) | 0 |
+| ON | 208 ms | 6/6 (100%) | 0 |
 
 For paired Qwen 3.8 Flash evaluation, set `CHAT_QWEN_GROUNDED_LOOKUP_ENABLED=true` only in the candidate environment. It defaults off. It changes the first answer step only for a Smart Adaptive direct lookup with injected search sources; follow-up steps retain the regular model and tools. Report the selected model, observation date, answer correctness and linked sources alongside browser latency; distinguish live search from replayed evidence.
 
@@ -209,3 +347,21 @@ factual wording was identical on all ten. A local CPU replay of 100 iterations
 per answer took 0.319 ms p95 with the final renderer. Original provider chunk
 arrival times were not recorded, so this replay measures display behavior,
 not a new browser latency distribution. The 10-second p95 goal remains open.
+
+### Refiner and routing preparation
+
+`CHAT_AUTO_PRESEARCH_PREPARATION_OVERLAP_ENABLED=true` overlaps the read-only
+Auto exploration setting with validation of an authorized, held Refiner
+decision on the ordinary saved Auto Chat web-search path. It defaults off.
+Routing still uses the verified execution view, and presearch still waits for
+the Router queries and the existing tool and credit admission.
+
+For a matched comparison, keep `CHAT_ROUTER_PRESEARCH_ENABLED=true` in both
+arms. Use the same build, questions, held Refiner decisions, model settings,
+saved history and replayed sources. The server timing line records
+`presearchPreparationArm` for eligible turns. Pair it by trace ID with the
+browser timing and report `firstContentMs` and `completionMs` separately.
+Record refusals and missing browser samples separately. The local contract
+fixture runs two paired questions through the route and the client stream
+reader with replayed dependencies. It reports time from POST through the
+first displayable text and stream completion.

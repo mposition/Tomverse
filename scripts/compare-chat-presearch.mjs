@@ -4,17 +4,23 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { latencyDistribution } from "../lib/responseLatencyCore.ts";
+import { readSignedTimings } from "./read-chat-presearch-timings.mjs";
 
 const count = z.number().int().nonnegative();
 const labels = z.string().regex(/^[a-z0-9_.-]{1,100}$/i);
+export const searchModelIdSchema = z.string().regex(/^[a-z0-9_.:/-]{1,120}$/i);
 const search = z.object({
   flagEnabled: z.boolean(), selectionEligible: z.boolean(), planOffered: z.boolean(),
   plannedQueries: count, presearchEntered: z.boolean(), presearchBackendRequests: count,
   evidenceInjected: z.boolean(), injectedSources: count, modelCalls: count,
+  groundedLookupStep: z.boolean().optional(),
   modelCallsWithSearchResults: count, finishedSteps: count, toolOnlySearchSteps: count, searchToolCalls: count,
   searchStepsAfterResults: count, answerBackendRequests: count, successfulBackendRequests: count,
   returnedSources: count, sourceCards: count.nullable(), mentionedSources: count.nullable(),
   mentionedInjectedSources: count.nullable(),
+  presearchMs: count.nullable().optional(),
+  answerProviderMs: count.nullable().optional(),
+  firstProviderOutputMs: count.nullable().optional(),
 });
 const pairsSchema = z.array(z.object({ caseId: labels, repeat: count, off: z.uuid(), on: z.uuid() })).min(1);
 function validatePairs(value) {
@@ -27,7 +33,7 @@ function validatePairs(value) {
   return pairs;
 }
 const eventSchema = z.object({
-  event: z.literal("chat_turn_timing"), traceId: z.uuid(), modelId: labels.nullable(),
+  event: z.literal("chat_turn_timing"), traceId: z.uuid(), modelId: searchModelIdSchema.nullable(),
   outcome: z.enum(["completed", "failed", "cancelled", "empty", "failed_before_stream"]),
   serverMsToFirstVisibleChunk: count.nullable(), serverMsToSettlement: count, search: search.optional(),
 });
@@ -45,29 +51,57 @@ function distribution(values) {
   const { count, p50Ms, p95Ms } = latencyDistribution(values);
   return { count, p50: p50Ms, p95: p95Ms };
 }
-function metrics(rows) {
+/**
+ * @template {string} Left, Right, Delta
+ * @param {Array<Record<string, any>>} rows
+ * @param {Left} left
+ * @param {Right} right
+ * @param {Delta} delta
+ * @returns {Record<string, Record<Left | Right | Delta, ReturnType<typeof distribution>> &
+ *   { within10s?: Record<Left | Right | "observedPairs", number> }>}
+ */
+export function summarizeMatchedSearch(rows, left, right, delta) {
   const keys = ["firstMs", "completionMs", "serverFirstMs", "serverSettlementMs",
+    "presearchMs", "answerProviderMs", "firstProviderOutputMs",
     "modelCalls", "modelCallsWithSearchResults", "finishedSteps", "toolOnlySearchSteps", "searchStepsAfterResults",
     "answerBackendRequests", "sourceCards", "mentionedSources"];
   return Object.fromEntries(keys.map(key => {
     const value = row => row[key] ?? row.search[key];
-    const observed = rows.filter(r => Number.isFinite(value(r.off)) && Number.isFinite(value(r.on)));
+    const observed = rows.filter(r => Number.isFinite(value(r[left])) && Number.isFinite(value(r[right])));
     const target = key === "firstMs" || key === "completionMs" ? {
       within10s: {
         observedPairs: observed.length,
-        off: observed.filter(row => value(row.off) <= 10_000).length,
-        on: observed.filter(row => value(row.on) <= 10_000).length,
+        [left]: observed.filter(row => value(row[left]) <= 10_000).length,
+        [right]: observed.filter(row => value(row[right]) <= 10_000).length,
       },
     } : {};
-    return [key, { off: distribution(observed.map(r => value(r.off))), on: distribution(observed.map(r => value(r.on))),
-      onMinusOff: distribution(observed.map(r => value(r.on) - value(r.off))), ...target }];
+    return [key, { [left]: distribution(observed.map(r => value(r[left]))), [right]: distribution(observed.map(r => value(r[right]))),
+      [delta]: distribution(observed.map(r => value(r[right]) - value(r[left]))), ...target }];
   }));
 }
 
-/** The trace IDs only join local inputs. Output contains operator case labels and whitelisted measurements. */
-export function comparePresearch(pairsInput, logs, timings) {
-  const pairs = validatePairs(pairsInput);
-  const ids = new Set(pairs.flatMap(pair => [pair.off, pair.on]));
+const presearchMetrics = rows => summarizeMatchedSearch(rows, "off", "on", "onMinusOff");
+
+function armCompletion(arms) {
+  const completed = arms.filter(arm => !arm.issue && arm.completionMs !== null);
+  const failed = new Set(arms.filter(arm => arm.clientOutcome === "failed" ||
+    ["failed", "failed_before_stream", "empty"].includes(arm.outcome)));
+  const cancelled = arms.filter(arm => !failed.has(arm) &&
+    (arm.clientOutcome === "cancelled" || arm.outcome === "cancelled"));
+  const within10s = completed.filter(arm => arm.firstMs !== null && arm.completionMs <= 10_000).length;
+  return {
+    attempted: arms.length,
+    failed: failed.size,
+    cancelled: cancelled.length,
+    unverified: arms.length - completed.length - failed.size - cancelled.length,
+    missingBrowser: arms.filter(arm => arm.clientOutcome === null).length,
+    browserCompletionMs: distribution(completed.map(arm => arm.completionMs)),
+    completedWithin10s: { count: within10s, rate: within10s / arms.length },
+  };
+}
+
+/** Trace IDs join local inputs; the returned observations contain whitelisted metrics. */
+export function indexMatchedSearch(ids, logs, timings) {
   const events = new Map(), clients = new Map();
   for (const log of logs) {
     let raw = log;
@@ -85,7 +119,7 @@ export function comparePresearch(pairsInput, logs, timings) {
     const id = row.data.id.slice(0, -":client".length);
     if (ids.has(id)) indexUnique(clients, id, row.data);
   }
-  function arm(id, enabled) {
+  return function arm(id, enabled) {
     const event = events.get(id), client = clients.get(id);
     const search = event?.search ?? null;
     const issue = !event ? "missing_event" : !search ? "no_search_observation"
@@ -96,37 +130,30 @@ export function comparePresearch(pairsInput, logs, timings) {
       serverFirstMs: event?.serverMsToFirstVisibleChunk ?? null, serverSettlementMs: event?.serverMsToSettlement ?? null,
       clientOutcome: client?.outcome ?? null, firstMs: client?.outcome === "completed" ? client.timings.firstContentMs ?? null : null,
       completionMs: client?.outcome === "completed" ? client.timings.completionMs : null, search };
-  }
+  };
+}
+
+export function comparePresearch(pairsInput, logs, timings) {
+  const pairs = validatePairs(pairsInput);
+  const arm = indexMatchedSearch(new Set(pairs.flatMap(pair => [pair.off, pair.on])), logs, timings);
   const rows = pairs.map(pair => ({ caseId: pair.caseId, repeat: pair.repeat, off: arm(pair.off, false), on: arm(pair.on, true) }));
   const matched = rows.filter(r => !r.off.issue && !r.on.issue);
   const sameModel = matched.filter(r => r.off.modelId && r.off.modelId === r.on.modelId);
+  const sameModelWithPresearch = sameModel.filter(r => r.on.search.presearchEntered);
   return { pairs: pairs.length, eligibleCompletedPairs: matched.length, sameModelPairs: sameModel.length,
     injectedWithSourcesPairs: matched.filter(r => r.on.search.injectedSources > 0).length,
     fewerModelCallsPairs: matched.filter(r => r.on.search.modelCalls < r.off.search.modelCalls).length,
-    matched: metrics(matched), matchedSameModel: metrics(sameModel), rows };
+    byArm: { off: armCompletion(rows.map(row => row.off)), on: armCompletion(rows.map(row => row.on)) },
+    matched: presearchMetrics(matched), matchedSameModel: presearchMetrics(sameModel),
+    sameModelWithPresearchPairs: sameModelWithPresearch.length,
+    matchedSameModelWithPresearch: presearchMetrics(sameModelWithPresearch), rows };
 }
 
-async function readRecords(path) {
+export async function readRecords(path) {
   const text = (await readFile(path, "utf8")).replace(/^\uFEFF/, "").trim();
   if (!text) return [];
   try { return text.startsWith("[") ? JSON.parse(text) : text.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)); }
   catch { throw new Error("Expected a JSON array or JSON lines."); }
-}
-
-async function readSignedTimings(pairs) {
-  const { Client } = await import("pg");
-  const { resolvePostgresConnectionConfig } = await import("../lib/postgresConnectionConfigCore.mjs");
-  const config = resolvePostgresConnectionConfig(process.env.DATABASE_URL);
-  const client = new Client({ connectionString: config.connectionString, options: config.poolOptions,
-    connectionTimeoutMillis: 5000, statement_timeout: 10000 });
-  await client.connect();
-  try {
-    await client.query("BEGIN READ ONLY");
-    const ids = pairs.flatMap(pair => [pair.off + ":client", pair.on + ":client"]);
-    const result = await client.query('SELECT id, source, product, mode, outcome, timings FROM "ResponseLatencySample" WHERE id = ANY($1::text[])', [ids]);
-    await client.query("COMMIT");
-    return result.rows;
-  } finally { await client.end(); }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

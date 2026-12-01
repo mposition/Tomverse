@@ -36,7 +36,7 @@ const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optiona
 })).max(24) });
 const references = z.array(z.object({ path: codeReferencePath, kind: codeReferenceKind }).strict()).max(MAX_CODE_REFERENCES);
 const entry = z.union([
-  z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000), source: cliAnswerSource.optional(), references: references.optional() }),
+  z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000), source: cliAnswerSource.optional(), readPaths: z.array(z.string().min(1).max(512)).max(32).optional(), references: references.optional() }),
   z.object({ role: z.literal("plan") }),
 ]);
 const checkpoint = z.object({
@@ -95,6 +95,9 @@ export function nativeHistoryHome(apiHistoryHome: string, fixture: CliFixtureInp
 export const nativeSessionDirectory = (home: string, id: string) => join(home, "sessions", sessionId.parse(id));
 /** Live CLI recovery is kept inside the original API session. */
 export const recoveryCliHome = (home: string, id: string) => join(nativeSessionDirectory(home, id), "recovery-cli");
+/** A manually chosen API channel is scoped to its connection and owned by the original local conversation. */
+export const liveApiHome = (originHome: string, id: string, sequence: number) =>
+  join(nativeSessionDirectory(originHome, id), "api-" + sequence);
 export const apiCliDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "cli");
 export const stagedNativeDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "native-source");
 export const retiredHistoryDirectory = (directory: string, identity: string) =>
@@ -102,7 +105,7 @@ export const retiredHistoryDirectory = (directory: string, identity: string) =>
 const checkpointPath = (directory: string) => join(directory, "session.json");
 const limit = 8 * 1024 * 1024;
 
-function ensureLocalDirectory(directory: string) {
+export function ensureLocalDirectory(directory: string) {
   if (!existsSync(directory)) {
     ensureLocalDirectory(dirname(directory));
     mkdirSync(directory, { mode: 0o700 });

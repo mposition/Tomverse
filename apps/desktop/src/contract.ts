@@ -46,7 +46,7 @@ import { codeExecutionMode, type CliAccount, type CliLoginOpen, type CliPathChec
   type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type kimiFixtureExecution, type qwenFixtureExecution, type vibeFixtureExecution, type zaiClaudeExecution, type miniMaxFixtureExecution, type grokFixtureExecution, type antigravityFixtureExecution,
   type tomverseApiExecution } from "./code-execution";
 import type { CodeCliContinuation, CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
-import type { PermissionCommand, PermissionResult, PermissionsView } from "./permission-contract";
+import type { PermissionCommand, PermissionModeId, PermissionResult, PermissionsView } from "./permission-contract";
 import type { LaneKind, ParallelCommand, LaneRow, ParallelView, ScheduleCommand, ScheduleResult, ScheduleView } from "./parallel-contract";
 import type { RemoteControlCommand, RemoteControlView } from "./remote-control-contract";
 
@@ -92,7 +92,7 @@ export const codeEffort = z.string().regex(/^(?:default|[a-z][a-z0-9_-]{0,23})$/
 export const codeLimitProfile = z.enum(["standard", "extended", "unlimited"]);
 export type CodeLimitProfile = z.infer<typeof codeLimitProfile>;
 export type CodeStartIssue = "cliStartUnavailable" | "cliStartModelUnavailable" | "cliStartHistoryUnavailable"
-  | "cliStartParallelLimit" | "cliStartParallelProject" | "cliStartParallelWorktree";
+  | "cliStartParallelLimit" | "cliStartParallelProject" | "cliStartParallelWorktree" | "cliStartParallelConfig";
 export const sessionId = z.string().regex(/^s-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/);
 export const codeHistoryTitle = z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH);
 export const codeHistoryAction = z.discriminatedUnion("action", [
@@ -203,11 +203,11 @@ export type Model = { id: string; name: string; provider: string; efforts: strin
   /** The provider CLI that runs this composer entry, named under it in the picker. */
   via?: string };
 export type RunStatus = "starting" | "running" | "approval" | "stopping" | "completed" | "clarification" | "blocked" | "stopped" | "unknown" | "failed";
-export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail };
+export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail; toolActivity?: "normal" | "failed" };
 /** turn: the position of a user message among the turns of a saved task, for rewinding and forking there. */
 export const cliAnswerSource = z.object({ cli: z.string().min(1).max(80), model: z.string().min(1).max(240).optional() });
 export const cliTestResult = z.object({ command: z.string().min(1).max(240), state: z.string().min(1).max(24), exitCode: z.number().int().nullable().optional() });
-export type Entry = { role: "user" | "assistant"; text: string; source?: z.infer<typeof cliAnswerSource>; turn?: number; references?: WorkspaceReference[] } | { role: "plan" } | CodeEventEntry;
+export type Entry = { role: "user" | "assistant"; text: string; source?: z.infer<typeof cliAnswerSource>; readPaths?: string[]; turn?: number; references?: WorkspaceReference[] } | { role: "plan" } | CodeEventEntry;
 export const kimiNativeSessionId = z.string().regex(/^session_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
 export const miniMaxNativeSessionId = z.string().regex(/^mvs_[a-f\d]{32}$/);
 export const codeNativeAssignment = nativeTurn.extend({
@@ -349,6 +349,8 @@ export type Task = {
   liveCli?: true;
   /** A live CLI model label, or null when the CLI is using its default and has not supplied a model id. */
   liveCliModel?: string | null;
+  /** Effective permissions of the currently running CLI pass. */
+  liveCliPermission?: PermissionModeId;
   liveCliTests?: z.infer<typeof cliTestResult>[];
   liveCliSelection?: string;
   pendingNativeApproval?: { callId: string; turnId: string };
@@ -515,6 +517,8 @@ export type Snapshot = {
 };
 
 export type ApprovalRequest = {
+  /** Effective permissions of the CLI asking, including a background task. */
+  liveCliPermission?: PermissionModeId;
   /** Which task asked, when it is not the open one: set by the main process, never by the task. */
   task?: { title: string; folder: string; kind: LaneKind };
   language?: Language;

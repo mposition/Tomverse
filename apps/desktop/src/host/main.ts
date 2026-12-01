@@ -56,7 +56,7 @@ import { desktopBillingCopy } from "../../../../locales/desktopBilling";
 import { solveEmailLoginChallenge } from "./login-challenge";
 import { desktopIdentityProvider, desktopLoginEmail, type DesktopEmailResult, type DesktopLoginEmail } from "../login-contract";
 import { link, mkdtemp, open, readFile, realpath, rm, unlink } from "node:fs/promises";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { carryAttachmentCopies, copyOutsideFile, discardAttachmentCopy, readCodeAttachmentPreview, savePastedImage } from "./code-attachments";
 import { tmpdir } from "node:os";
@@ -105,11 +105,11 @@ import { canAnswerClarification, canContinueConversation, canResumeJournal, canR
 import { codeDiagnostics } from "./code-diagnostics";
 import { cliFixtureInput, qwenFixtureInput } from "./cli-fixture-input";
 import { recoveryCliHome, apiCliDirectory, nativeHistoryHome, nativeSessionDirectory, listNativeHistory, matchesNativeContinuation, readNativeCheckpoint, readNativeHistory,
-  restoredNativeTask, saveApiCliHistory, saveNativeHistory, stagedNativeDirectory } from "./native-history";
+  liveApiHome, restoredNativeTask, saveApiCliHistory, saveNativeHistory, stagedNativeDirectory } from "./native-history";
 import { codeHistoryScope, matchesHistory, type HistoryScope } from "./history-scope";
 import type { Connection, WorkerCommand, WorkerEvent } from "./messages";
 import { assertProjectRoot, bindProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
-import { same } from "../../../tomverse-cli/src/runtime.js";
+import { same, sha256 } from "../../../tomverse-cli/src/runtime.js";
 import { createRequire } from "node:module";
 import { TerminalHost } from "./terminal-host";
 import { createTerminalApi } from "./terminal-api";
@@ -145,10 +145,11 @@ import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
 import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
-  type GitProject, type ManagedWorktree } from "./git-worktree";
+  WorktreeConfigError, type GitProject, type ManagedWorktree } from "./git-worktree";
 import { configureUpdates } from "./updates";
+import { mentionsGithub, type DesktopGithubSignIn } from "./provider-cli-github";
 import { createGitIntegration } from "./git-integration";
-import { createFixtureGhRunner, createGhRunner, ghFixtureFile } from "./github-cli";
+import { createFixtureGhRunner, createGhRunner, ghFixtureFile, readGhStatus } from "./github-cli";
 import { githubGitAuth } from "./plugin-github-auth";
 import { resolveProgram } from "./tool-process";
 import type { AgentGitResult } from "../git-actions-contract";
@@ -538,6 +539,10 @@ function currentHistoryScope(project = projectRoot) {
   return codeHistoryScope(app.getPath("userData"), owner, project, connection);
 }
 
+function isCurrentHistoryScope(scope: HistoryScope) {
+  return currentHistoryScope()?.home === (scope.ownerHome ?? scope.home);
+}
+
 function managedWorktreeHome(scope: HistoryScope) {
   const base = DESKTOP_FIXTURE_ALLOWED && fixture ? dirname(app.getPath("userData")) : app.getPath("appData");
   let canonical = base;
@@ -631,8 +636,9 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
         ? readNativeCheckpoint(apiCliDirectory(storage, id), id, scope.root, "openai") : null;
       const linked = readable && storage === scope.home && existsSync(recoveryCliHome(storage, id))
         ? readNativeHistory(recoveryCliHome(storage, id), id, root, { liveHome: null }) : null;
-      rows.push(readable ? { id, title: cleanText(firstTask, key),
-        status: linked?.status ?? (cli?.apiSource && (cli.nativeSession || cli.status === "unknown") ? cli.status : status) }
+      const segment = linked && liveApiSegment(recoveryCliHome(storage, id), id, scope, root);
+      rows.push(readable && segment !== "unreadable" ? { id, title: cleanText(firstTask, key),
+        status: segment?.status ?? linked?.status ?? (cli?.apiSource && (cli.nativeSession || cli.status === "unknown") ? cli.status : status) }
         : { id, title: desktopNativeCopy.en.unreadableTask, status, unreadable: true });
     }
   }
@@ -650,7 +656,9 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
       storageById.set(saved.id, home);
       providerById.set(saved.id, provider);
       if (!same(project.path, root)) worktreeById.set(saved.id, root);
-      rows.push({ ...saved, title: cleanText(saved.title, key) });
+      const segment = liveApiSegment(home, saved.id, scope, root, provider);
+      rows.push(segment === "unreadable" ? { id: saved.id, status: "unknown", title: desktopNativeCopy.en.unreadableTask, unreadable: true }
+        : { ...saved, status: segment?.status ?? saved.status, title: cleanText(saved.title, key) });
     }
   }
   const display = readCodeHistoryDisplay(codeHistoryDisplayFile(project));
@@ -1432,7 +1440,7 @@ async function confirmWorkspaceHandoff(input: WorkspaceHandoffInput): Promise<Wo
     });
     if (response !== 1 || session.aborted || browserSession?.accountId !== account.accountId || owner !== mainWindow || owner.isDestroyed() ||
         signingOut || closing || suspended || state.busy || pendingMutation || chatWriting ||
-        projectRoot !== project || codeConnection() !== connection || currentHistoryScope()?.home !== scope.home ||
+        projectRoot !== project || codeConnection() !== connection || !isCurrentHistoryScope(scope) ||
         (codeExecution && codeExecution !== handoffCodeExecution()) ||
         (input.target === "chat" && (state.task !== task || !state.capabilities?.chatWrite))) return null;
     assertProjectRoot(project);
@@ -1695,18 +1703,27 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     assertProjectRoot(source);
   };
   const apiRecord = previous?.id ? historyRecord(previous.id) : null;
+  if (previous?.id && !apiRecord) {
+    const home = historyStorage.get(previous.id);
+    if (!home || existsSync(nativeSessionDirectory(liveApiHome(home, previous.id, 1), previous.id))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
+  }
   const linkedHome = apiRecord && previous?.id && apiRecord.storage === apiRecord.scope.home ? recoveryCliHome(apiRecord.storage, previous.id) : null;
   let worktree: ManagedWorktree | null = null;
+  let githubSignIn: DesktopGithubSignIn | undefined;
   let resolved: Awaited<ReturnType<typeof providerCli.resolveSaved>>;
   choosing = true;
   try {
-    resolved = await providerCli.resolveSaved(file, saved);
+    const githubTask = mentionsGithub(draft.prompt) || previous?.entries.flatMap(entry => entry.role === "user" ? [entry.text] : []).slice(-3).some(mentionsGithub);
+    [resolved, githubSignIn] = await Promise.all([providerCli.resolveSaved(file, saved), githubTask
+      ? readGhStatus(fixture ? createFixtureGhRunner(ghFixtureFile(fixture.profile)) : createGhRunner(process.env, source.path), 3_000)
+        .then(({ state }): DesktopGithubSignIn => state === "ready" ? "ready" : "unconfirmed", (): DesktopGithubSignIn => "unconfirmed")
+      : undefined]);
     if (!resolved && state.cliPaths[file] === saved) invalidateCliPath(file, saved);
     if (!resolved) throw new ProviderCliStartError("cliStartUnavailable");
     checkReady();
     const prepare = (project: ProjectRoot) => carryAttachmentCopies(new Workspace(source.path, [app.getPath("userData")]), project.path, [...copiedPaths], checkReady);
     if (previous && !same(previous.root, source.path)) {
-      worktree = apiRecord ? readManagedWorktree(managedWorktreeHome(apiRecord.scope), previous.root) : liveCliWorktree(previous.root, source);
+      worktree = liveCliWorktree(previous.root, source) ?? (apiRecord && readManagedWorktree(managedWorktreeHome({ ...apiRecord.scope, home: apiRecord.scope.ownerHome ?? apiRecord.scope.home }), previous.root));
       if (!worktree || worktree.info.unavailable) throw new ProviderCliStartError("cliStartHistoryUnavailable");
       if (parallel.lanes.folderBusy(worktree.project.path)) throw new ProviderCliStartError("cliStartHistoryUnavailable");
       if (copiedPaths.size) await prepare(worktree.project);
@@ -1721,7 +1738,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
         });
       } catch (error) {
         if (error instanceof ProviderCliStartError) throw error;
-        throw new ProviderCliStartError("cliStartParallelWorktree");
+        throw new ProviderCliStartError(error instanceof WorktreeConfigError ? "cliStartParallelConfig" : "cliStartParallelWorktree");
       }
     }
     checkReady();
@@ -1733,13 +1750,22 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   const storageProvider = linkedHome ? provider : previous && id ? liveHistory.get(id) : provider;
   const home = linkedHome || (id && storageProvider ? liveHistoryHome(storageProvider) : null);
   // The checkpoint can keep edits from earlier turns after switching the next turn to Read only.
+  // A local checkpoint stores edit/test evidence from earlier channels for the next model. The API
+  // journal only owns its own changes and keeps the earlier CLI checkpoint alongside it.
+  const fromApi = !!previous && !previous.liveCli && previous.execution?.executionMode === "tomverse_api";
+  const origin = fromApi && apiRecord?.cliPrefix ? restoredNativeTask(apiRecord.cliPrefix) : null;
+  const history = fromApi ? { ...previous, changes: [...origin?.changes ?? [], ...previous.changes].slice(-1200), checks: [],
+    liveCliTests: [...origin?.liveCliTests ?? [], ...previous.liveCliTests ?? [], ...previous.checks.map(({ tool, state, exitCode }) =>
+      ({ command: cleanHistory(tool).slice(0, 240), state, exitCode }))].slice(-12) } : previous;
   const before = previous && storageProvider && home && id ? readNativeHistory(home, id, project.path, { liveHome: storageProvider }) : null;
+  if (fromApi && (!previous.canContinueConversation || !linkedHome || existsSync(linkedHome))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
   if (recoverySeq !== undefined && (!linkedHome || !apiRecord || !previous || existsSync(linkedHome))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
-  if (previous && !before && recoverySeq === undefined) throw new ProviderCliStartError("cliStartHistoryUnavailable");
+  if (previous && !before && !fromApi && recoverySeq === undefined) throw new ProviderCliStartError("cliStartHistoryUnavailable");
   const mode = permission === "read_only" && before?.mode !== "agent" ? "ask" : "agent";
-  const task: Task = { ...liveCliConversation(previous, text, references), id, root: project.path, status: "starting",
+  const liveCliPermission = cliPermissionPlan(provider, permission).grants;
+  const task: Task = { ...liveCliConversation(history, text, references), id, root: project.path, status: "starting",
     worktree: worktree?.info, execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
-    readOnly: cliPermissionPlan(provider, permission).grants === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model, liveCliTests: previous?.liveCliTests };
+    readOnly: liveCliPermission === "read_only", liveCliPermission, savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model, liveCliTests: history?.liveCliTests };
   const selected = state.task;
   const apiEvidence = linkedHome && previous ? { transmission: previous.transmission, apiUsage: previous.apiUsage, checks: previous.checks } : undefined;
   interactiveCodeRuns.set(run, { source, owner: session, taskId: id, apiEvidence, ...(home ? { history: { home, mode } } : {}) });
@@ -1749,9 +1775,9 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
-        provider, file: resolved.file, prompt: draft.prompt, permission, selection: draft.model, independentReview: draft.independentReview,
-        ...(previous ? { previous: { title: previous.title, entries: previous.entries, changes: previous.changes, references: previous.references, liveCliTests: previous.liveCliTests },
-          historyContext: liveCliContext(previous, cleanHistory) } : {}),
+        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, selection: draft.model, independentReview: draft.independentReview,
+        ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
+          historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
         protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),
         ...(providerCliExecFixture ? { argsPrefix: providerCliExecFixture.argsPrefix } : resolved.args ? { argsPrefix: resolved.args } : {}), ...(zai ? { zai } : {}) } }, () => {
@@ -1759,13 +1785,13 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
       let original: Journal | undefined;
       let unlock: (() => void) | undefined;
       try {
-        if (recoverySeq !== undefined && apiRecord && id) {
+        if (fromApi && apiRecord && id) {
           unlock = claimCodeProject(project, codeProjectLocks());
           original = Journal.open(apiRecord.storage, id);
           if (original.broken || !matchesHistory(original.state, apiRecord.scope, apiRecord.storage) ||
-              currentHistoryScope()?.home !== apiRecord.scope.home || existsSync(home) ||
-              journalStatus(original.state) !== "failed" || !canContinueConversation(original.state) ||
-              original.state.generations.at(-1)?.seq !== recoverySeq) throw new Error("The recovery record changed.");
+              !isCurrentHistoryScope(apiRecord.scope) || existsSync(home) || original.state.codeContinuation ||
+              !canContinueConversation(original.state) || (recoverySeq !== undefined && (journalStatus(original.state) !== "failed" ||
+              original.state.generations.at(-1)?.seq !== recoverySeq))) throw new Error("The recovery record changed.");
         }
         saveNativeHistory(home, task, mode, true);
       } catch { throw new ProviderCliStartError("cliStartHistoryUnavailable"); }
@@ -2762,7 +2788,36 @@ async function previewCodeReference(input: z.infer<typeof codeReferencePreview>)
   }
 }
 
-function historyRecord(id: string | null | undefined) {
+// Walk the API segments inside this conversation. A journal is usable only under the
+// original account, endpoint and project identity, including when reopening a worktree.
+function liveApiSegment(cliHome: string | undefined, id: string, scope: HistoryScope | null, root: string, initialProvider?: LiveCliProvider) {
+  if (!cliHome) return null;
+  const originHome = cliHome;
+  let segment = null;
+  try {
+    for (let sequence = 1; ; sequence++) {
+      const home = liveApiHome(originHome, id, sequence);
+      const directory = nativeSessionDirectory(home, id);
+      if (!existsSync(directory)) break;
+      if (!scope) return "unreadable";
+      const owner = join(directory, "desktop-scope");
+      if (!same(realpathSync(owner), owner) || lstatSync(owner).size !== 64 || readFileSync(owner, "utf8") !== basename(scope.home)) return "unreadable";
+      const checkpoint = join(directory, "session.json");
+      if (!same(realpathSync(checkpoint), checkpoint) || !lstatSync(checkpoint).isFile()) return "unreadable";
+      const source = readNativeHistory(cliHome, id, root, { liveHome: initialProvider ?? null });
+      initialProvider = undefined;
+      const journal = Journal.read(directory);
+      const channelScope = { ...scope, root, ownerHome: scope.home, home };
+      if (!source || journal.id !== id || !matchesHistory(journal, channelScope, home)) return "unreadable";
+      cliHome = recoveryCliHome(home, id);
+      const next = existsSync(cliHome) ? readNativeHistory(cliHome, id, root, { liveHome: null }) : null;
+      segment = { storage: home, scope: channelScope, originHome, sequence, cliPrefix: source, status: next?.status ?? journalStatus(journal) };
+    }
+    return segment;
+  } catch { return "unreadable"; }
+}
+
+function baseHistoryRecord(id: string | null | undefined) {
   const scope = currentHistoryScope();
   const storage = id && historyStorage.get(id);
   if (!id || !scope || !projectRoot || (storage !== scope.home && storage !== scope.legacyHome)) return null;
@@ -2771,6 +2826,24 @@ function historyRecord(id: string | null | undefined) {
   if (path && !worktree) return null;
   return { storage, scope: worktree ? managedScope(scope, worktree.project) : scope,
     project: worktree?.project ?? projectRoot, sourceProject: worktree ? projectRoot : undefined, sessionId: id, worktree: worktree?.info };
+}
+
+// Follow only validated Desktop checkpoints belonging to this project and connection.
+// Each channel writes its own journal, while the sidebar and the user's task ID stay stable.
+function historyRecord(id: string | null | undefined) {
+  const record = baseHistoryRecord(id);
+  const scope = currentHistoryScope();
+  if (!id || !scope || !projectRoot) return null;
+  const owner = liveHistory.get(id);
+  const path = historyWorktreePaths.get(id);
+  const worktree = owner && path ? liveCliWorktree(path) : null;
+  if (owner && path && !worktree) return null;
+  const project = record?.project ?? worktree?.project ?? projectRoot;
+  const home = record && record.storage === scope.home ? recoveryCliHome(record.storage, id) : owner && liveHistoryHome(owner);
+  const segment = liveApiSegment(home, id, scope, project.path, owner);
+  if (segment === "unreadable") return null;
+  if (!segment) return record && { ...record, originHome: undefined, sequence: 0, cliPrefix: null };
+  return { ...segment, project, sessionId: id, sourceProject: record?.sourceProject ?? (worktree ? projectRoot : undefined), worktree: record?.worktree ?? worktree?.info };
 }
 
 function nativeHistoryRecord(id: string) {
@@ -2847,7 +2920,9 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
   try { assertProjectRoot(projectRoot); } catch { return null; }
   const liveProvider = liveHistory.get(id);
   const liveStorage = historyStorage.get(id);
-  if (liveProvider && liveStorage && !apiOnly) {
+  const record = historyRecord(id);
+  if (liveProvider && liveStorage && !apiOnly && !record) {
+    if (existsSync(nativeSessionDirectory(liveApiHome(liveStorage, id, 1), id))) return null;
     const path = historyWorktreePaths.get(id);
     const worktree = path ? liveCliWorktree(path) : null;
     if (path && !worktree) return null;
@@ -2870,7 +2945,6 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
       return restoredNativeTask(native.saved);
     }
   }
-  const record = historyRecord(id);
   if (!record) return null;
   let saved: ReturnType<typeof Journal.read>;
   try {
@@ -2885,13 +2959,14 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
   }
   if (saved.id !== id || !matchesHistory(saved, record.scope, record.storage)) return null;
   const key = codeConnection()?.key;
-  const entries = journalEntries(saved, key);
+  const prefix = record.cliPrefix && restoredNativeTask(record.cliPrefix);
+  const entries = [...prefix?.entries ?? [], ...journalEntries(saved, key)];
   const { transmission, apiUsage } = journalApiUsage(saved, key);
   const actual = transmission.findLast((record) => record.purpose === "agent")?.appliedEffort;
   const status = journalStatus(saved);
   const available = !record.worktree?.unavailable;
   const task: Task = {
-    id, root: saved.workspace.root, title: cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task", key),
+    id, root: saved.workspace.root, title: prefix?.title ?? cleanText(saved.tasks[0]?.prompt.slice(0, 80) ?? "Code task", key),
     worktree: record.worktree,
     status, entries, plan: journalPlan(saved, key), model: cleanText(saved.model.pinned ?? saved.model.requested, key), canCheckRecovery: available && status === "unknown", savedLocally: true,
     execution: tomverseApiExecution,
@@ -2936,6 +3011,7 @@ function continueApiConversation(id: string, text: string, referenceIds: string[
   const task = state.task;
   const connection = codeConnection();
   const clarification = task?.status === "clarification";
+  if (state.codeExecutionPreference !== "tomverse_api" && !recovery) return false;
   const references = referenceIds.map((id) => codeReferences.get(id));
   if ((clarification && references.length) || references.some((reference) => !reference)) return false;
   const files = references.flatMap((ref) => ref ? [{ path: ref.path, kind: ref.kind }] : []);
@@ -3103,7 +3179,7 @@ function readSelectedRecord<T>(request: InspectionRequest, read: (event: Inspect
   const requestId = randomUUID();
   const command = request.type === "check-recovery" ? { ...request, requestId, ...record, connection } : { ...request, requestId, ...record };
   return requestInspection(command, (event) => projectRoot === sourceProject && state.task?.id === taskId && codeConnection() === connection &&
-    currentHistoryScope()?.home === scope.home ? read(event) : null);
+    isCurrentHistoryScope(scope) ? read(event) : null);
 }
 
 async function checkSelectedRecovery(taskId: string): Promise<RecoveryResult> {
@@ -3125,7 +3201,7 @@ async function checkSelectedRecovery(taskId: string): Promise<RecoveryResult> {
       type: "check-native-recovery", requestId: randomUUID(), directory, sessionId: taskId, segmentId,
       project, provider, session, fixture: cliRunFixture, clientVersion: app.getVersion(),
     }, (event) => {
-      if (state.task !== task || projectRoot !== project || currentHistoryScope()?.home !== scope.home ||
+      if (state.task !== task || projectRoot !== project || !isCurrentHistoryScope(scope) ||
           suspended || closing || signingOut || event.type !== "recovery-detail") return null;
       if (event.recovery.status === "checked") {
         const updated = readTaskHistory(taskId);
@@ -3198,10 +3274,10 @@ async function undoSelectedChange(changeId: string): Promise<UndoChangeResult> {
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
         state.busy || pendingMutation || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
-        state.task?.id !== taskId || projectRoot !== sourceProject || currentHistoryScope()?.home !== scope.home) return "unavailable";
+        state.task?.id !== taskId || projectRoot !== sourceProject || !isCurrentHistoryScope(scope)) return "unavailable";
     return await runRecordedMutation(runtime, { type: "undo-change", requestId: randomUUID(), ...record, recordId: changeId }, (event) => {
       if (event?.type !== "change-undone") return "unconfirmed";
-      if (!session.aborted && projectRoot === sourceProject && state.task?.id === taskId && currentHistoryScope()?.home === scope.home && event.changes) {
+      if (!session.aborted && projectRoot === sourceProject && state.task?.id === taskId && isCurrentHistoryScope(scope) && event.changes) {
         state.task.changes = state.task.cliContinuation?.stage === "started"
           ? [...event.changes, ...state.task.changes.filter(({ id }) => id.startsWith("codex:"))] : event.changes;
         broadcast();
@@ -3264,7 +3340,7 @@ function historyEditStillHolds(target: NonNullable<ReturnType<typeof historyEdit
   const { task, record, owner, runtime, sourceProject, session } = target;
   return !owner.isDestroyed() && owner === mainWindow && runtime === worker && !session.aborted && !signingOut && !closing && !state.busy && !pendingMutation &&
     !recoveryCheckPending() && !choosing && state.update.stage !== "installing" && state.task?.id === task.id && projectRoot === sourceProject &&
-    currentHistoryScope()?.home === record.scope.home;
+    isCurrentHistoryScope(record.scope);
 }
 
 /**
@@ -3360,7 +3436,7 @@ async function compactSelectedTask(taskId: string): Promise<CompactHistoryResult
   const result = await runRecordedMutation(runtime, { type: "compact-history", requestId: randomUUID(), ...record, connection,
     protectedRoot: app.getPath("userData") }, (event) => event?.type === "history-compacted" ? event.result : "failed" as const, 200_000);
   if (result === "unconfirmed") return "failed";
-  if (state.task?.id === taskId && projectRoot === sourceProject && currentHistoryScope()?.home === scope.home && !state.busy) {
+  if (state.task?.id === taskId && projectRoot === sourceProject && isCurrentHistoryScope(scope) && !state.busy) {
     const updated = readTaskHistory(taskId);
     if (updated) { state.task = updated; broadcast(); }
   }
@@ -3388,11 +3464,17 @@ async function deleteLiveHistory(taskId: string, title: string, selection: Task 
     if (owner.isDestroyed() || owner !== mainWindow || closing || signingOut || state.busy || pendingMutation || choosing ||
         state.task !== selection || projectRoot !== project || historyStorage.get(taskId) !== storage) return "unavailable";
     let verified = false;
+    let unlockProject: (() => void) | undefined;
     try {
+      const path = historyWorktreePaths.get(taskId);
+      const target = path ? liveCliWorktree(path, project)?.project : project;
+      if (!target) return "unavailable";
+      unlockProject = claimCodeProject(target, codeProjectLocks());
       deleteSession(storage, taskId, (directory) => {
         assertProjectRoot(project);
         verified = directory === nativeSessionDirectory(storage, taskId) && pathIdentity(directory, "directory") === directoryIdentity &&
-          !!readNativeHistory(storage, taskId, (path) => same(path, project.path) || !!liveCliWorktree(path, project), { liveHome: provider });
+          !!readNativeHistory(storage, taskId, target.path, { liveHome: provider }) &&
+          liveApiSegment(storage, taskId, currentHistoryScope(project), target.path, provider) !== "unreadable";
         return verified;
       });
       if (selection?.id === taskId) state.task = null;
@@ -3403,7 +3485,7 @@ async function deleteLiveHistory(taskId: string, title: string, selection: Task 
       refreshHistory();
       broadcast();
       return verified ? "unconfirmed" : "unavailable";
-    }
+    } finally { unlockProject?.(); }
   } catch {
     return "unavailable";
   } finally {
@@ -3420,7 +3502,7 @@ async function deleteHistoryTask(taskId: string): Promise<DeleteHistoryResult> {
   const title = row.title || task.title;
   if (liveHistory.has(taskId)) return deleteLiveHistory(taskId, title, selection);
   const native = DESKTOP_FIXTURE_ALLOWED ? nativeHistoryRecord(taskId) : null;
-  const record = native ?? historyRecord(taskId);
+  const record = native ?? baseHistoryRecord(taskId);
   const owner = mainWindow;
   const runtime = worker;
   const session = chatSession.signal;
@@ -3443,7 +3525,7 @@ async function deleteHistoryTask(taskId: string): Promise<DeleteHistoryResult> {
     if (response !== 1) return "cancelled";
     if (owner.isDestroyed() || owner !== mainWindow || runtime !== worker || session.aborted || signingOut || closing ||
         state.busy || pendingMutation || recoveryCheckPending() || choosing || state.update.stage === "installing" ||
-        state.task !== selection || projectRoot !== sourceProject || currentHistoryScope()?.home !== scope.home) return "unavailable";
+        state.task !== selection || projectRoot !== sourceProject || !isCurrentHistoryScope(scope)) return "unavailable";
     if (DESKTOP_FIXTURE_ALLOWED && native) {
       if (currentNativeHistoryHome() !== storage || !nativeHistoryRecord(taskId)) return "unavailable";
       let verified = false;
@@ -3469,14 +3551,14 @@ async function deleteHistoryTask(taskId: string): Promise<DeleteHistoryResult> {
         unlockProject?.();
       }
     }
-    if (historyRecord(taskId)?.storage !== storage) return "unavailable";
+    if (baseHistoryRecord(taskId)?.storage !== storage) return "unavailable";
     if (source && (!sourceIdentity || currentNativeHistoryHome(scope) !== source.home)) return "unavailable";
     return await runRecordedMutation(runtime, {
       type: "delete-history", requestId: randomUUID(), ...record, directoryIdentity, protectedRoot: app.getPath("userData"),
       ...(source && sourceIdentity ? { nativeSource: { home: source.home, provider: source.provider, directory: source.directory, identity: sourceIdentity } } : {}),
     }, (event) => {
       const result = event?.type === "history-deleted" ? event.result : "unconfirmed";
-      if (!session.aborted && projectRoot === sourceProject && currentHistoryScope()?.home === scope.home) {
+      if (!session.aborted && projectRoot === sourceProject && isCurrentHistoryScope(scope)) {
         if (result === "deleted" && state.task === task) state.task = null;
         if (result === "deleted" || result === "unconfirmed") { refreshHistory(); broadcast(); }
       }
@@ -5037,7 +5119,7 @@ const parallel = createParallelHost({
     const source = start.sourceProject ?? start.project;
     const sameProject = projectRoot && same(projectRoot.path, source.path) && projectRoot.identity === source.identity;
     if (start.type === "start-provider-cli") return sameProject ? message : { ...message, mode: "read_only" };
-    if ((message.mode === "allow_all" || message.mode === "auto_review") && (!sameProject || currentHistoryScope()?.home !== start.scope.home)) {
+    if ((message.mode === "allow_all" || message.mode === "auto_review") && (!sameProject || !isCurrentHistoryScope(start.scope))) {
       return { ...message, mode: "ask" };
     }
     return message;
@@ -5461,27 +5543,40 @@ function registerIpc() {
       !state.capabilities?.codeMcp || !browserSession || !workspaceNamespace())) {
       throw new Error("Code plugins require a connected account and an Ask task without local history.");
     }
+    if (!parallelStart && preference === "tomverse_api" && state.task?.liveCli && !handoffId && continueLiveCliId !== state.task.id) throw new ProviderCliStartError("cliStartHistoryUnavailable");
     const previous = continueLiveCliId ? state.task : null;
-    if (continueLiveCliId) {
+    let cliHandoff: Extract<WorkerCommand, { type: "start" }>["cliHandoff"];
+    const fromApi = !!previous && previous.id === continueLiveCliId && !previous.liveCli && previous.execution?.executionMode === "tomverse_api" &&
+      previous.canContinueConversation && preference === "provider_cli";
+    if (fromApi && continueLiveCliId) {
+      if (!historyRecord(continueLiveCliId) || previous.worktree?.unavailable || draft.saveHistory === false || parallelStart || handoffId || draft.pluginConnectionId || workspace?.kind === "worktree" || sourceProject.remote) throw new ProviderCliStartError("cliStartHistoryUnavailable");
+      if (draft.model !== SMART_ADAPTIVE_MODEL_ID) {
+        await startProviderCliTask(sourceProject, draft, executionMode, references, copiedPaths, previous);
+        return;
+      }
+    } else if (continueLiveCliId) {
       const linked = historyRecord(continueLiveCliId);
       const provider = liveHistory.get(continueLiveCliId) ?? (linked && liveCliProviderForModel(previous?.liveCliSelection ?? ""));
       const previousHome = linked && linked.storage === linked.scope.home ? recoveryCliHome(linked.storage, continueLiveCliId) : provider && liveHistoryHome(provider);
+      if (!linked && previousHome && existsSync(nativeSessionDirectory(liveApiHome(previousHome, continueLiveCliId, 1), continueLiveCliId))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
       if (!previous?.liveCli || previous.id !== continueLiveCliId || previous.worktree?.unavailable ||
           !canContinueLiveCliStatus(previous.status) || !provider || !previousHome ||
           (!linked && historyStorage.get(continueLiveCliId) !== previousHome) ||
-          preference !== "provider_cli" || draft.saveHistory === false || draft.pluginConnectionId || handoffId ||
+          (preference !== "provider_cli" && executionMode !== "tomverse_api") || draft.saveHistory === false || draft.pluginConnectionId || handoffId ||
           parallelStart || sourceProject.remote || workspace?.kind === "worktree") {
         throw new ProviderCliStartError("cliStartHistoryUnavailable");
       }
-      if (draft.model !== SMART_ADAPTIVE_MODEL_ID) {
-        if (liveCliProviderForModel(draft.model) !== liveCliProviderForModel(previous.liveCliSelection ?? liveCliModelId(provider))) {
-          throw new ProviderCliStartError("cliStartModelUnavailable");
-        }
+      if (preference === "provider_cli" && draft.model !== SMART_ADAPTIVE_MODEL_ID) {
+        if (!liveCliProviderForModel(draft.model)) throw new ProviderCliStartError("cliStartModelUnavailable");
         await startProviderCliTask(sourceProject, draft, "provider_cli", references, copiedPaths, previous);
         return;
       }
-      if (!readNativeHistory(previousHome, continueLiveCliId, previous.root, { liveHome: provider })) {
-        throw new ProviderCliStartError("cliStartHistoryUnavailable");
+      const source = readNativeHistory(previousHome, continueLiveCliId, previous.root, { liveHome: provider });
+      if (!source || !canContinueLiveCliStatus(source.status)) throw new ProviderCliStartError("cliStartHistoryUnavailable");
+      if (preference === "tomverse_api") {
+        cliHandoff = { id: continueLiveCliId, home: previousHome, originHome: linked?.originHome ?? previousHome, sequence: (linked?.sequence ?? 0) + 1,
+          provider, checkpointHash: sha256(JSON.stringify(source)),
+          context: liveCliContext(restoredNativeTask(source), cleanHistory) };
       }
     }
     if (DESKTOP_FIXTURE_ALLOWED && cliRunFixture && preference === "provider_cli") {
@@ -5568,20 +5663,17 @@ function registerIpc() {
         ? provider !== "zai" && localModels?.some(({ id }) => id === providerModel) ? liveCliLocalModelId(provider, providerModel)
           : !isLiveAcpProvider(provider) ? liveCliModelId(provider, selected.id) : undefined
         : undefined;
-      if (previous && (!model || !localModelIds?.includes(selected.id))) throw new ProviderCliStartError("cliStartModelUnavailable");
-      if (model) {
-        await startProviderCliTask(sourceProject, { ...draft, model, prompt }, "provider_cli", references, copiedPaths, previous ?? undefined);
-        if (handoffId) removeWorkspaceHandoff(handoffId);
-        return;
-      }
-      draft.model = selected.id;
+      if (!model || (previous && !localModelIds?.includes(selected.id))) throw new ProviderCliStartError("cliStartModelUnavailable");
+      await startProviderCliTask(sourceProject, { ...draft, model, prompt }, "provider_cli", references, copiedPaths, previous ?? undefined);
+      if (handoffId) removeWorkspaceHandoff(handoffId);
+      return;
     }
     const model = state.models.find((candidate) => candidate.id === draft.model);
     if (!connection || !scope || !model) {
       throw new Error("Choose an available project and Code connection first.");
     }
-    const runPreference = hybrid ? "tomverse_api" : preference;
-    const route = codeRouteFor(runPreference, model);
+    if (preference !== "tomverse_api") throw new ProviderCliStartError("cliStartModelUnavailable");
+    const route = codeRouteFor(preference, model);
     if (route.executionMode !== "tomverse_api") throw new Error("The selected Code execution route is unavailable.");
     if (executionMode && executionMode !== route.executionMode) throw new Error("The Code execution route changed. Check the selected route and try again.");
     const input = { ...draft, prompt: withHandoffExcerpt("code", draft.prompt, handoffId) };
@@ -5593,7 +5685,27 @@ function registerIpc() {
     let worktree: ManagedWorktree | undefined;
     const needsParallelWorktree = draft.mode === "agent" && workspace?.kind !== "local" && !parallelStart &&
       parallel.lanes.folderBusy(sourceProject.path) && codeGitProject && codeGitProject !== "unavailable";
-    if (needsParallelWorktree || (!hybrid && draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree"))) {
+    if (cliHandoff && previous) {
+      const session = chatSession.signal;
+      const checkHandoff = () => {
+        if (session.aborted || state.task !== previous || state.codeExecutionPreference !== preference || state.busy || pendingMutation ||
+            projectRoot !== sourceProject || codeConnection() !== connection || !worker || signingOut || closing || suspended || installingUpdate()) {
+          throw new ProviderCliStartError("cliStartHistoryUnavailable");
+        }
+        assertProjectRoot(sourceProject);
+        if (worktree) assertProjectRoot(worktree.project);
+      };
+      if (!same(previous.root, sourceProject.path)) {
+        worktree = liveCliWorktree(previous.root, sourceProject) ?? readManagedWorktree(managedWorktreeHome(scope), previous.root) ?? undefined;
+        if (!worktree || worktree.info.unavailable) throw new ProviderCliStartError("cliStartHistoryUnavailable");
+        if (copiedPaths.size) {
+          choosing = true;
+          try { await carryAttachmentCopies(new Workspace(sourceProject.path, [app.getPath("userData")]), worktree.project.path, [...copiedPaths], checkHandoff); }
+          finally { choosing = false; }
+        }
+      }
+      checkHandoff();
+    } else if (needsParallelWorktree || (draft.mode === "agent" && workspace?.kind !== "local" && (codeGitProject || workspace?.kind === "worktree"))) {
       if (hasCredential(input.prompt, connection.key)) throw new Error("The Code request contains a Tomverse credential.");
       const git = codeGitProject;
       const reservation = codeWorktreeDraft;
@@ -5634,7 +5746,8 @@ function registerIpc() {
       } finally { choosing = false; }
     }
     const project = worktree?.project ?? sourceProject;
-    const taskScope = worktree ? managedScope(scope, project) : scope;
+    const taskScope = cliHandoff ? { ...scope, ownerHome: scope.home, root: project.path, home: liveApiHome(cliHandoff.originHome, cliHandoff.id, cliHandoff.sequence) }
+      : worktree ? managedScope(scope, project) : scope;
     assertProjectRoot(project);
     const id = randomUUID();
     if (parallelStart) {
@@ -5659,14 +5772,14 @@ function registerIpc() {
     state.busy = true;
     const prompt = cleanText(input.prompt, connection.key);
     discardTransientTask(state.task);
-    state.task = { id: null, root: project.path, worktree: worktree?.info, title: prompt.slice(0, 80), status: "starting", entries: [{ role: "user", text: prompt }],
+    state.task = { id: cliHandoff?.id ?? null, root: project.path, worktree: worktree?.info, title: previous?.title ?? prompt.slice(0, 80), status: "starting", entries: [...previous?.entries ?? [], { role: "user", text: prompt }],
       execution: route, model: model.id, changes: [], checks: [], transmission: [], readOnly: input.mode !== "agent", savedLocally: input.saveHistory !== false, references };
     const approval = state.codeFallback;
     pendingCliContinuation = !project.remote && !worktree && input.permissionProfile !== "accept_edits" && DESKTOP_FIXTURE_ALLOWED && connection === fixture && codexRunFixture?.allowSavedHistory &&
       (input.mode !== "agent" || codexRunFixture.allowFileEdits) && input.saveHistory !== false &&
       approval?.settings.automaticFrom === "tomverse_api"
       ? { mode: input.mode, project, approval } : undefined;
-    send({ type: "start", runId: id, project, ...(worktree ? { sourceProject } : {}), scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference: runPreference,
+    send({ type: "start", runId: id, project, ...(worktree ? { sourceProject } : {}), scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference, cliHandoff,
       ...picturesOf(input.prompt), ...codeRunTools() });
     if (handoffId) removeWorkspaceHandoff(handoffId);
     codeReferences.clear();
@@ -5945,7 +6058,7 @@ function registerIpc() {
       }
       return requestInspection({ type: "read-native-change", requestId: randomUUID(), taskId: task.id, project,
         recordId: id.replace(/^codex:/, ""), directory, provider }, (event) =>
-        state.task === task && projectRoot === project && currentHistoryScope()?.home === scope.home ? read(event) : null);
+        state.task === task && projectRoot === project && isCurrentHistoryScope(scope) ? read(event) : null);
     }
     return readSelectedRecord({ type: "read-change", recordId: id }, read);
   });

@@ -6,6 +6,8 @@ import type { ProjectRoot } from "./project-root";
 export type HistoryScope = {
   home: string;
   legacyHome: string;
+  /** Original connection namespace when a journal belongs to a CLI task. */
+  ownerHome?: string;
   root: string;
   base: string;
   origin: string;
