@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import postcss from "postcss";
 import { SEO_LOCALES } from "../lib/seo.ts";
+import { marketingDestinationsCopy } from "../locales/marketingDestinations.ts";
 import { chatPageContent, chatPageSeo } from "../components/marketing/v2/chat/chatPageContent.ts";
 
 // The V2 chat introduction page (/products/chat). Korean is the approved wording;
@@ -36,9 +37,10 @@ test("chat page copy states no provider count or unsupported claim", () => {
   // No estimate-before-send claim, and the Prompt Refiner is automatic.
   assert.doesNotMatch(JSON.stringify(chatPageContent.ko), /예상 크레딧|확인 후 채택|실행 전에 보여/);
   assert.doesNotMatch(JSON.stringify(chatPageContent.en), /estimated credits|after you confirm|shown before/i);
-  // Perplexity import is offered now; only the mobile apps are announced as coming.
+  // Perplexity import and Android are available. The iOS release is still upcoming.
   assert.ok(!("soon" in chatPageContent.ko.continue));
-  assert.match(chatPageContent.ko.mobile.eyebrow, /곧 출시/);
+  assert.match(marketingDestinationsCopy.ko.availability, /Android 출시.*iOS 곧 출시/);
+  assert.match(marketingDestinationsCopy.en.availability, /Android available.*iOS coming soon/);
 });
 
 test("Korean chat page names the products like the header menu", () => {
