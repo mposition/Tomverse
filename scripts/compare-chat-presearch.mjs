@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { latencyDistribution } from "../lib/responseLatencyCore.ts";
+import { readSignedTimings } from "./read-chat-presearch-timings.mjs";
 
 const count = z.number().int().nonnegative();
 const labels = z.string().regex(/^[a-z0-9_.-]{1,100}$/i);
@@ -15,6 +16,9 @@ const search = z.object({
   searchStepsAfterResults: count, answerBackendRequests: count, successfulBackendRequests: count,
   returnedSources: count, sourceCards: count.nullable(), mentionedSources: count.nullable(),
   mentionedInjectedSources: count.nullable(),
+  presearchMs: count.nullable().optional(),
+  answerProviderMs: count.nullable().optional(),
+  firstProviderOutputMs: count.nullable().optional(),
 });
 const pairsSchema = z.array(z.object({ caseId: labels, repeat: count, off: z.uuid(), on: z.uuid() })).min(1);
 function validatePairs(value) {
@@ -47,6 +51,7 @@ function distribution(values) {
 }
 function metrics(rows) {
   const keys = ["firstMs", "completionMs", "serverFirstMs", "serverSettlementMs",
+    "presearchMs", "answerProviderMs", "firstProviderOutputMs",
     "modelCalls", "modelCallsWithSearchResults", "finishedSteps", "toolOnlySearchSteps", "searchStepsAfterResults",
     "answerBackendRequests", "sourceCards", "mentionedSources"];
   return Object.fromEntries(keys.map(key => {
@@ -100,10 +105,13 @@ export function comparePresearch(pairsInput, logs, timings) {
   const rows = pairs.map(pair => ({ caseId: pair.caseId, repeat: pair.repeat, off: arm(pair.off, false), on: arm(pair.on, true) }));
   const matched = rows.filter(r => !r.off.issue && !r.on.issue);
   const sameModel = matched.filter(r => r.off.modelId && r.off.modelId === r.on.modelId);
+  const sameModelWithPresearch = sameModel.filter(r => r.on.search.presearchEntered);
   return { pairs: pairs.length, eligibleCompletedPairs: matched.length, sameModelPairs: sameModel.length,
     injectedWithSourcesPairs: matched.filter(r => r.on.search.injectedSources > 0).length,
     fewerModelCallsPairs: matched.filter(r => r.on.search.modelCalls < r.off.search.modelCalls).length,
-    matched: metrics(matched), matchedSameModel: metrics(sameModel), rows };
+    matched: metrics(matched), matchedSameModel: metrics(sameModel),
+    sameModelWithPresearchPairs: sameModelWithPresearch.length,
+    matchedSameModelWithPresearch: metrics(sameModelWithPresearch), rows };
 }
 
 async function readRecords(path) {
@@ -111,22 +119,6 @@ async function readRecords(path) {
   if (!text) return [];
   try { return text.startsWith("[") ? JSON.parse(text) : text.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)); }
   catch { throw new Error("Expected a JSON array or JSON lines."); }
-}
-
-async function readSignedTimings(pairs) {
-  const { Client } = await import("pg");
-  const { resolvePostgresConnectionConfig } = await import("../lib/postgresConnectionConfigCore.mjs");
-  const config = resolvePostgresConnectionConfig(process.env.DATABASE_URL);
-  const client = new Client({ connectionString: config.connectionString, options: config.poolOptions,
-    connectionTimeoutMillis: 5000, statement_timeout: 10000 });
-  await client.connect();
-  try {
-    await client.query("BEGIN READ ONLY");
-    const ids = pairs.flatMap(pair => [pair.off + ":client", pair.on + ":client"]);
-    const result = await client.query('SELECT id, source, product, mode, outcome, timings FROM "ResponseLatencySample" WHERE id = ANY($1::text[])', [ids]);
-    await client.query("COMMIT");
-    return result.rows;
-  } finally { await client.end(); }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
