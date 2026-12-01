@@ -1,16 +1,13 @@
-// Every transcription model this deployment can reach has a price somebody is
-// accountable for, and that price has been read recently enough to still be
-// true.
+// Check the expected price evidence and owner for every transcription model
+// this deployment can reach, along with any scheduled rereading deadlines.
 //
 //   npm run check:voice-price-register
 //
 // ## What this exists for
 //
 // docs/policy/voice-input.md §6.1-3 made the audio price register a decision
-// rather than a proposal. A register nobody audits becomes a record of what
-// was true once: the deadline is the whole mechanism, and a deadline that
-// only a unit test knows about passes forever because the test pins its own
-// clock.
+// rather than a proposal. Scheduled deadlines use the current date so CI
+// can report an expired entry when the rereading was due.
 //
 // So this runs against *today*. The test file proves the rule; this proves the
 // rule still holds now.
@@ -144,7 +141,7 @@ const unobserved = VOICE_MODEL_PRICE_REGISTER.filter(
 
 console.log(
   `Voice price register check passed: ${reachable.size} reachable model(s), ` +
-    `all priced, owned and within their re-reading deadline.` +
+    `all priced and owned, with any scheduled re-reading still current.` +
     (held.length > 0
       ? `\nHeld -- audio input rate unknown, not this build's model (docs/policy/voice-input.md §6.1.3): ${held
           .map((problem) => problem.modelId)
