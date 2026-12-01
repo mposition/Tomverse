@@ -2139,11 +2139,11 @@ struct HttpLocal {
 }
 
 /// The providers a v22 CLI sidecar reads its own sign-in's quota for (Codex,
-/// Copilot and Cursor since 2026-11-08, Antigravity since 2026-11-11; Claude
-/// before). The sidecar names its
+/// Copilot and Cursor since 2026-11-08, Antigravity since 2026-11-11, Z.ai
+/// since 2026-12-01; Claude before). The sidecar names its
 /// own provider; the quota route then refuses a reading whose provider is not
 /// the worker's configured one (worker_provider_mismatch).
-const V22_QUOTA_PROVIDERS: [&str; 5] = ["anthropic", "openai", "github-copilot", "cursor", "antigravity"];
+const V22_QUOTA_PROVIDERS: [&str; 6] = ["anthropic", "openai", "github-copilot", "cursor", "antigravity", "zai"];
 
 pub fn parse_v22_quota_response(value: serde_json::Value, request_id: &str,
     worker: &str, now: i64) -> Result<Option<crate::tomverse_api::AmuxWorkerQuota>> {
@@ -2224,7 +2224,7 @@ mod quota_tests {
     fn quota_accepts_each_cli_provider_with_the_same_checks() {
         let id = "00000000-0000-4000-8000-000000000001";
         let now = chrono::DateTime::parse_from_rfc3339("2026-10-12T00:00:01Z").unwrap().timestamp();
-        for provider in ["openai", "github-copilot", "cursor", "antigravity"] {
+        for provider in ["openai", "github-copilot", "cursor", "antigravity", "zai"] {
             let mut body = evidence();
             body["worker"] = serde_json::json!("codex-chore");
             body["observation"]["provider"] = serde_json::json!(provider);
