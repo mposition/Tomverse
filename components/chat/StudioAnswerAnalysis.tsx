@@ -228,6 +228,7 @@ export function StudioAnswerAnalysis({
           </div>
           <div className="studio-analysis-body">
             {review && busy && <div role="status" aria-live="polite"><p>{entry?.phase === "checking" ? copy.checking : t("reviewActions.partial")}</p><div className="studio-analysis-progress" role="progressbar" aria-label={copy.running}><span /></div></div>}
+            {entry?.phase === "done" && review && !review.result.secondary && <p role="status" data-testid="ai-review-single-result">{t("chat.aiReviewSingleResult")}</p>}
             {!review && entry?.phase !== "error" && <div className="studio-analysis-loading" role="status" aria-live="polite">
               <span className="studio-analysis-mark"><Sparkles size={30} /></span>
               <h3>{entry?.phase === "checking" ? copy.checking : copy.running}</h3><p>{copy.progress}</p>

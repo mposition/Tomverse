@@ -186,13 +186,6 @@ mock.module(mod("lib/webSearchBackendAdapter.ts"), { namedExports: {
       presearchPreparationTrial.order.push("presearch");
       return { ok: true, results: [presearchPreparationTrial.source] };
     }
-    if (pairedSearchModel) {
-      const followUp = request.query === "dependent fact";
-      assert.ok(followUp || request.query === "one fact");
-      return { ok: true, results: [{ title: followUp ? "Follow-up source" : "Initial source",
-        url: followUp ? "https://example.com/follow-up" : "https://example.com/initial",
-        snippet: followUp ? "The verified total is 42." : "The initial count is 17." }] };
-    }
     if (pairedSearchCase) {
       const result = [pairedSearchCase.initial, pairedSearchCase.followUp].find(source => source.query === request.query);
       assert.ok(result, "use the same two official sources in both arms");
@@ -2008,6 +2001,7 @@ const ask = async (
     | "during_primary_reader_cancel" = "none",
   requestedModelId = REQUESTED_MODEL_ID,
   reasoningEffort?: "low" | "medium" | "high",
+  dispatch = (post: RouteModule["POST"], request: Request) => post(request),
 ) => {
   activeSession = {
     user: { id: USER_ID, email: "fallback-qa@tomverse.app" },
@@ -2057,7 +2051,7 @@ const ask = async (
   abortActiveRequest = () =>
     requestAbortController.abort("client stopped during fallback transition");
   const startedAt = performance.now();
-  const response = await POST(
+  const response = await dispatch(POST,
     new Request(fusionPayload ? "http://127.0.0.1:3100/api/chat/router-location" : "http://127.0.0.1:3100/api/chat", {
       method: "POST",
       headers: {
@@ -4338,7 +4332,9 @@ test("Guest Auto provider unknown retains the converted hold and confirms its re
 });
 
 
-async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
+type MatchedSearchBrowser = Awaited<ReturnType<typeof import("./support/matched-presearch-browser").openMatchedPresearchBrowser>>;
+
+async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], repeat = 0, browser?: MatchedSearchBrowser) {
   const oldFlag = process.env.CHAT_ROUTER_PRESEARCH_ENABLED;
   const oldBrave = process.env.BRAVE_SEARCH_API_KEY;
   const oldEnv = process.env.APP_ENV;
@@ -4351,10 +4347,11 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
   llmSearchFileIntent = false;
   const answer = `${initial.snippet} [Source](${initial.url}) ${followUp.snippet} [Source](${followUp.url})`;
   const outcomes = [];
+  const pair = { caseId: fixture.id, repeat, off: "", on: "" };
   const events: Record<string, unknown>[] = [];
-  const pair = { caseId: fixture.id, repeat: 1, off: "", on: "" };
+  const browserTimings: unknown[] = [];
   try {
-    for (const enabled of repeatsInitialSearch ? [true, false] : [false, true]) {
+    for (const enabled of (repeat + Number(repeatsInitialSearch)) % 2 ? [true, false] : [false, true]) {
       process.env.CHAT_ROUTER_PRESEARCH_ENABLED = String(enabled);
       presearchCalls.length = 0;
       const steps: Array<{ hasInitial: boolean; hasFollowUp: boolean; backendCalls: number }> = [];
@@ -4384,7 +4381,15 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
         } }) };
       } });
       const { body, streamError } = await ask("answers", "claimed", 200, false,
-        [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: question }], true, false, undefined, "always");
+        [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: question }], true, false, undefined, "always", "none",
+        undefined, undefined, browser ? async (post, request) => {
+          const { response, timings } = await browser.run(post, request, initial.snippet);
+          const traceId = response.headers.get("X-Request-ID");
+          assert.ok(traceId);
+          assert.ok(timings.firstContentMs !== undefined && timings.firstContentMs <= timings.completionMs);
+          browserTimings.push({ id: `${traceId}:client`, source: "client", mode: "auto", product: "chat", outcome: "completed", timings });
+          return response;
+        } : undefined);
       assert.equal(streamError, null);
       assert.equal(attempts.length, 1);
       assert.equal(attempts[0].modelId, llmSearchModelId);
@@ -4422,12 +4427,7 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
       outcomes.push({ answer: answerText, sources, tools: attempts[0].toolNames.sort() });
     }
     assert.deepEqual(outcomes[0], outcomes[1]);
-    const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
-    const report = comparePresearch([pair], events, []);
-    assert.equal(report.sameModelWithPresearchPairs, 1);
-    for (const metric of ["presearchMs", "answerProviderMs", "firstProviderOutputMs"]) {
-      assert.equal(report.matchedSameModelWithPresearch[metric].onMinusOff.count, 1, metric);
-    }
+    return { pair, events, browserTimings };
   } finally {
     pairedSearchCase = undefined; pairedSearchModel = undefined; llmSearchQueries = undefined; llmSearchModelId = undefined; llmSearchFileIntent = undefined;
     if (oldFlag === undefined) delete process.env.CHAT_ROUTER_PRESEARCH_ENABLED; else process.env.CHAT_ROUTER_PRESEARCH_ENABLED = oldFlag;
@@ -4436,7 +4436,15 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
   }
 }
 for (const fixture of pairedSearchCases) {
-  test(`matched presearch keeps official sources and separates provider time: ${fixture.id}`, () => compareSavedSearch(fixture));
+  test(`matched presearch keeps official sources and separates provider time: ${fixture.id}`, async () => {
+    const { pair, events, browserTimings } = await compareSavedSearch(fixture);
+    const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
+    const report = comparePresearch([pair], events, browserTimings);
+    assert.equal(report.sameModelWithPresearchPairs, 1);
+    for (const metric of ["presearchMs", "answerProviderMs", "firstProviderOutputMs"]) {
+      assert.equal(report.matchedSameModelWithPresearch[metric].onMinusOff.count, 1, metric);
+    }
+  });
 }
 
 test("matched Auto search questions overlap Refiner validation with routing settings before the same admitted presearch", async (t) => {
@@ -4527,6 +4535,29 @@ test("matched Auto search questions overlap Refiner validation with routing sett
     presearchPreparationTrial = undefined;
     refinerMode = null;
   }
+});
+
+test("matched Smart Adaptive presearch measures Chromium completion", {
+  skip: process.env.RUN_MATCHED_PRESEARCH_CHROMIUM !== "1",
+}, async t => {
+  const { openMatchedPresearchBrowser } = await import("./support/matched-presearch-browser");
+  const browser = await openMatchedPresearchBrowser();
+  t.after(() => browser.close());
+  await compareSavedSearch(pairedSearchCases[0], 0, browser); // Warm the route and browser in both arms.
+  const trials = [];
+  for (let repeat = 1; repeat <= 3; repeat++) {
+    for (const fixture of pairedSearchCases) trials.push(await compareSavedSearch(fixture, repeat, browser));
+  }
+  const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
+  const report = comparePresearch(trials.map(trial => trial.pair), trials.flatMap(trial => trial.events),
+    trials.flatMap(trial => trial.browserTimings));
+  assert.equal(report.sameModelPairs, trials.length);
+  assert.equal(report.injectedWithSourcesPairs, trials.length);
+  for (const arm of [report.byArm.off, report.byArm.on]) {
+    assert.equal(arm.browserCompletionMs.count, trials.length);
+    assert.equal(arm.failed, 0);
+  }
+  console.info(JSON.stringify({ event: "matched_presearch_browser_fixture", byArm: report.byArm }));
 });
 
 test("router presearch stays behind admission, preserves search recovery policy and retains incurred cost on failure", async () => {

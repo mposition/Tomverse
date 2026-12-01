@@ -919,6 +919,7 @@ export const de = {
         aiReviewRun: "Gegenprüfung starten",
         aiReviewRunning: "Antworten werden geprüft …",
         aiReviewSecondaryPending: "Die erste Prüfung ist fertig. Die verbleibende Prüfung wird abgeschlossen …",
+        aiReviewSingleResult: "Die Prüfung ist abgeschlossen. Das Ergebnis eines Prüfers ist verfügbar.",
         aiReviewPartialInterrupted: "Die erste Prüfung ist verfügbar, aber das endgültige Ergebnis konnte nicht bestätigt werden. Prüfe den Status, bevor du einen weiteren Durchlauf startest.",
         aiReviewSecondaryReviewer: "Prüfer 2",
         aiReviewSourceGrounding: "Quellenabdeckung",
