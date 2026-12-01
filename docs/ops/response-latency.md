@@ -31,7 +31,23 @@ precedence over cancellation. A server failure can also lack a browser report.
 `missingClientNoToken` counts unpaired attempts that failed before a stream:
 they never receive a browser latency token, so no report can exist.
 `missingClientServerCompleted` counts unpaired attempts the server completed;
-those are the browser reports actually lost.
+those lack a usable browser report. `missingClientOther` accounts for other
+unpaired server outcomes.
+
+Read `withinTenSecondsRate` as the confirmed share. The upper bound
+(`withinTenSecondsRateUpperBound`) assumes every server completion without a
+browser duration met the target. Browser completion p95 is calculated from
+the `completed` sample count. `completionTimingCoverage` compares that count
+with the same count plus `completedWithoutBrowserTiming`. A known browser
+failure or cancellation stays outside the completion timing population.
+
+Timing report refusals after verification log
+`response_latency_report_refused` with the opaque client sample ID and
+HTTP status. A failed storage write logs `response_latency_record_failed`
+with the sample ID and source. Use the ID with the `:client` suffix to
+correlate either event with the corresponding server attempt. A browser
+report that never arrives has no ingestion event.
+
 Empty windows have null percentiles and rate. `status: unavailable` indicates
 the measurement could not be read.
 

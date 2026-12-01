@@ -29,7 +29,7 @@ export async function recordResponseLatency(id: string, sample: ResponseLatencyS
       skipDuplicates: true,
     });
   } catch {
-    console.warn(JSON.stringify({ event: "response_latency_record_failed", source: sample.source }));
+    console.warn(JSON.stringify({ event: "response_latency_record_failed", sampleId: id, source: sample.source }));
   }
 }
 

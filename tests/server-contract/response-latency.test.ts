@@ -31,10 +31,12 @@ const prisma = {
   comparisonReviewRun: { findMany: async () => [] },
 };
 mock.module(url("lib/prisma.ts"), { namedExports: { prisma } });
-const security = require(resolve(root, "lib/apiSecurity.ts")) as Record<string, unknown>;
+const security = require(resolve(root, "lib/apiSecurity.ts")) as typeof import("../../lib/apiSecurity");
 let limited = false;
 mock.module(url("lib/apiSecurity.ts"), { namedExports: { ...security,
-  consumeApiRateLimit: async () => { if (limited) throw new Error("rate limited"); },
+  consumeApiRateLimit: async () => {
+    if (limited) throw new security.ApiSecurityError(429, "API_RATE_LIMITED", "rate limited");
+  },
 } });
 
 let loaded: {
@@ -55,7 +57,8 @@ const request = (body: unknown, origin: string | null = "http://localhost:3100")
   method: "POST", headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}) }, body: JSON.stringify(body),
 });
 
-test("timing endpoint rejects absent/foreign origins, forged proofs and content fields before writing", async () => {
+test("timing endpoint rejects absent/foreign origins, forged proofs and content fields before writing or logging a sample id", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {});
   const { POST, createToken } = await load();
   const body = { token: createToken(randomUUID(), "chat", "auto"), outcome: "completed", prepareMs: 5, firstContentMs: 10, completionMs: 20 };
   const before = writes.length;
@@ -65,9 +68,11 @@ test("timing endpoint rejects absent/foreign origins, forged proofs and content 
   assert.equal((await POST(request({ ...body, prompt: "never store this" }))).status, 400);
   assert.equal((await POST(request({ ...body, firstContentMs: 3 }))).status, 400);
   assert.equal(writes.length, before);
+  assert.equal(warnings.mock.callCount(), 0);
 });
 
-test("a valid proof records one sample; replay cannot overwrite it or choose dimensions", async () => {
+test("a valid proof records one sample; replay cannot overwrite it or choose dimensions", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {});
   const { POST, createToken } = await load();
   const id = randomUUID();
   const body = { token: createToken(id, "chat", "auto"), outcome: "completed", prepareMs: 5, firstContentMs: 10, completionMs: 20 };
@@ -78,17 +83,26 @@ test("a valid proof records one sample; replay cannot overwrite it or choose dim
     timings: { prepareMs: 5, firstContentMs: 10, completionMs: 20 },
   });
   limited = true;
-  const before = writes.length;
-  assert.notEqual((await POST(request(body))).status, 204);
-  assert.equal(writes.length, before);
-  limited = false;
+  try {
+    const before = writes.length;
+    assert.equal((await POST(request(body))).status, 429);
+    assert.equal(writes.length, before);
+    assert.deepEqual(warnings.mock.calls[0].arguments, [JSON.stringify({
+      event: "response_latency_report_refused", sampleId: `${id}:client`, status: 429,
+    })]);
+  } finally { limited = false; }
 });
 
-test("telemetry outages do not break responses and are not represented as zero latency", async () => {
+test("telemetry outages are traceable and do not break responses or produce zero latencies", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {});
   const { POST, createToken, evidence } = await load();
+  const id = randomUUID();
   unavailable = true;
   try {
-    assert.equal((await POST(request({ token: createToken(randomUUID(), "chat", "auto"), outcome: "failed", prepareMs: 5, firstContentMs: null, completionMs: 20 }))).status, 204);
+    assert.equal((await POST(request({ token: createToken(id, "chat", "auto"), outcome: "failed", prepareMs: 5, firstContentMs: null, completionMs: 20 }))).status, 204);
+    assert.deepEqual(warnings.mock.calls[0].arguments, [JSON.stringify({
+      event: "response_latency_record_failed", sampleId: `${id}:client`, source: "client",
+    })]);
     assert.deepEqual(await evidence(), { status: "unavailable", windowDays: 7 });
   } finally { unavailable = false; }
 });
