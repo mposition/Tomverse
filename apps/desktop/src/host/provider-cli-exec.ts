@@ -2,7 +2,7 @@ import { validSteps, type ReportedStep } from "../reported-task-list";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, readlink } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { killTree, killTreeSync } from "../../../tomverse-cli/src/commands.js";
 import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
@@ -111,6 +111,8 @@ function compactCredentialPaths(paths: readonly string[]): string[] {
   return [...roots, ...paths.filter((path) => !roots.some((root) => path === root || path.startsWith(root + "/")))];
 }
 
+class UnresolvedRootCredential extends Error {}
+
 /**
  * The files and folders under `root` that can hold credentials (isSecretPath), relative to it with forward slashes; a
  * folder is given as `<folder>/**`, and so is a folder that cannot be listed. Nothing under one is listed, and no link is
@@ -120,7 +122,8 @@ function compactCredentialPaths(paths: readonly string[]): string[] {
  * The cost is that packages with such names (an `.npmrc`, test keys such as `*.pem`, `credential-provider-*`) are read-only
  * for the run, so installing or updating one of them from Codex fails on macOS and Linux.
  */
-export async function credentialPathsIn(root: string): Promise<string[]> {
+export async function credentialPathsIn(root: string, platform: NodeJS.Platform = process.platform,
+    linkTarget: (path: string) => Promise<string> = readlink): Promise<string[]> {
   const found: string[] = [];
   const base = root.replaceAll("\\", "/").replace(/\/+$/, "");
   const pending = [""];
@@ -132,6 +135,27 @@ export async function credentialPathsIn(root: string): Promise<string[]> {
       if (!relative) throw error;
       found.push(`${relative}/**`);
       continue;
+    }
+    // Windows cannot materialize a deny-write ACL on some Linux image symlinks. Protect the
+    // containing directory as a whole before queuing any children of that directory.
+    if (platform === "win32") {
+      let protectDirectory = false;
+      for (const entry of entries) {
+        if (!entry.isSymbolicLink() || !isSecretPath(entry.name)) continue;
+        try {
+          // Inspect only the reparse point. Resolving its target could access a network share.
+          const target = await linkTarget([base, relative, entry.name].filter(Boolean).join("/"));
+          const localDrive = target.startsWith("\\\\?\\") && /^[a-z]:\\/i.test(target.slice(4));
+          if (!target.startsWith("/") && (!target.startsWith("\\\\") || localDrive)) continue;
+        } catch { /* Win32 cannot read the target of an LX_SYMLINK. */ }
+        protectDirectory = true;
+        break;
+      }
+      if (protectDirectory) {
+        if (!relative) throw new UnresolvedRootCredential("The project root contains an unresolved protected link.");
+        found.push(relative);
+        continue;
+      }
     }
     for (const entry of entries) {
       const path = relative ? `${relative}/${entry.name}` : entry.name;
@@ -415,7 +439,7 @@ export type ExecResult = {
   status: "completed" | "stopped" | "failed" | "unknown";
   exitCode: number | null;
   error?: string;
-  notice?: "cliCredentialProfileTooLong";
+  notice?: "cliCredentialProfileTooLong" | "cliCredentialLinkAtRoot";
   plan: CliPermissionPlan;
   /** Lines the CLI printed that were too long or not protocol JSON. */
   skipped: number;
@@ -502,7 +526,8 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   // Codex changes files without asking in the write modes, so the credential files it may read are made read-only first.
   const codexWrite = run.provider === "openai" && plan.grants !== "read_only";
   let readOnlyPaths: string[] = [];
-  try { if (codexWrite) readOnlyPaths = await credentialPathsIn(run.cwd); } catch {
+  try { if (codexWrite) readOnlyPaths = await credentialPathsIn(run.cwd, run.platform); } catch (error) {
+    if (error instanceof UnresolvedRootCredential) return result("failed", null, { notice: "cliCredentialLinkAtRoot" });
     return result("failed", null, { error: "The project folder could not be read." });
   }
   const acp = isLiveAcpProvider(run.provider);

@@ -430,7 +430,7 @@ export class Runner {
                 void execution.then(() => this.executions.delete(execution), () => this.executions.delete(execution));
             },
             onActivity: (line) => {
-                options.output.info(`  · ${line}`);
+                options.output.info(`  · ${line}`, "tool");
             },
             onCommandOutput: (_stream, text) => {
                 options.output.event({ type: "command_output", stream: _stream, text });
@@ -494,7 +494,7 @@ export class Runner {
                 signal: () => this.controller.signal,
                 assertAllowed: options.assertAllowed,
                 redactText: options.redactText,
-                onActivity: (line) => options.output.info(`  · ${line}`),
+                onActivity: (line) => options.output.info(`  · ${line}`, "tool"),
             });
         }
         const plugin = options.codePlugin;

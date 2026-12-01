@@ -188,3 +188,21 @@ export const emptyResponseCause = (input: {
     attachmentRejected: false,
   };
 };
+
+/** Operational diagnostics use closed labels even when a provider sends an unfamiliar reason. */
+export function emptyChatObservation(input: {
+  cause: EmptyResponseCause;
+  observedStreamError: unknown;
+  finishReason: unknown;
+}) {
+  const { statusCode: status, name } = safeErrorMetadata(input.cause.cause);
+  const providerStatus = status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+  const cause = input.cause.attachmentRejected ? "attachment_rejected"
+    : providerStatus !== null ? "provider_http_error"
+    : isLocalRuntimeError(input.observedStreamError) || isLocalRuntimeError(input.cause.cause) ? "application_stream_error"
+    : input.observedStreamError ? "observed_stream_error"
+    : input.cause.cause && name !== "AI_NoOutputGeneratedError" ? "completion_error"
+    : "no_visible_output";
+  const finishReason = ["stop", "length", "content-filter", "tool-calls", "error", "other"].find(reason => reason === input.finishReason) ?? "unknown";
+  return { cause, providerStatus, finishReason };
+}

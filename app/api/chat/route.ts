@@ -247,7 +247,7 @@ import { parseClientTimeZone } from "@/lib/chatCurrentDatePrompt";
 import { chatTurnSettlement, resolveChatTurnCompletion } from "@/lib/chatTurnCompletion";
 import { ERROR_REPORT_TOKEN_HEADER } from "@/lib/errorReportContract";
 import { issueChatErrorReportGrant } from "@/lib/traceErrorEvidence";
-import { emptyResponseCause, streamFailureGrantInput } from "@/lib/chatStreamErrorReport";
+import { emptyChatObservation, emptyResponseCause, streamFailureGrantInput } from "@/lib/chatStreamErrorReport";
 import {
     consumePerplexityResponseCapture,
     consumePerplexityUsage,
@@ -1397,6 +1397,7 @@ async function handleChatPost(
     // The provider's finish reason, once the stream reported one: the timing
     // line uses it to say why an empty or failed turn had no answer.
     let turnFinishReason: string | null = null;
+    let presearchPreparationArm: "sequential" | "overlap" | undefined;
     // Who holds the concurrency slot right now. The failure path at the bottom
     // asks this rather than a boolean, because "the request no longer holds it"
     // covers both a clean handoff to the stream and a stream that was built and
@@ -1793,7 +1794,16 @@ async function handleChatPost(
         type RefinerExecution = { mode: "explicit" | "auto"; applied: boolean };
         let refinerExecution: RefinerExecution | null = null;
         let refinerPreview: Awaited<ReturnType<typeof previewPromptRefinerChatExecution>> | null = null;
+        const refinerPresearchCandidate = promptRefinerDecision !== undefined &&
+            process.env.CHAT_ROUTER_PRESEARCH_ENABLED === "true" &&
+            webSearchMode === "always" && !wantsFusion && !isResearchPreview && !deepResearchDepth &&
+            modelId !== DEEP_RESEARCH_MODEL_ID && !currentLocation && !mcpConnectionId && !turnCarriesAttachments(messages);
+        let preparedExploration: Promise<boolean | undefined> | undefined;
         let preparedRouterGuidance: ReturnType<typeof readActiveRouterGuidance> | undefined;
+        const textRefinerTrialCandidate = promptRefinerDecision !== undefined &&
+            !desktop && !wantsFusion && !currentLocation &&
+            !isResearchPreview && !deepResearchDepth && modelId !== DEEP_RESEARCH_MODEL_ID &&
+            !mcpConnectionId && !admissionToken && !turnCarriesAttachments(messages);
         const refuseRefinerDecision = (reason: PromptRefinerRefusalReason, status = 409): never => {
             refinerRefusalReasonForLog = reason;
             throw new ChatAccessError(status, "PROMPT_REFINER_DECISION_UNAVAILABLE", "The Prompt Refiner decision is no longer available.");
@@ -1834,8 +1844,16 @@ async function handleChatPost(
             // still-valid decision.
             await consumeApiRateLimit(req, session.user.id, "chat-durable-attempt", { minute: 60, day: 5_000 });
             durableAttemptAdmissionConsumed = true;
-            if (existingFusion && resumeToken === undefined &&
-                process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true") {
+            if (release.autoEnabled && refinerPresearchCandidate &&
+                process.env.CHAT_AUTO_PRESEARCH_PREPARATION_OVERLAP_ENABLED === "true") {
+                // This read carries no turn input. A missed read uses the ordinary lookup.
+                preparedExploration = isAutoExplorationEnabled().catch(() => undefined);
+            }
+            const overlapFused = existingFusion && resumeToken === undefined &&
+                process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true";
+            const overlapText = textRefinerTrialCandidate && release.autoEnabled &&
+                process.env.CHAT_ROUTER_TEXT_REFINER_PREPARATION_OVERLAP_ENABLED === "true";
+            if (overlapFused || overlapText) {
                 // Guidance has no turn input. Leave model settings, budget admission,
                 // and provider calls at their ordinary boundaries.
                 preparedRouterGuidance = readActiveRouterGuidance();
@@ -2643,9 +2661,16 @@ async function handleChatPost(
                 "router_refused_before_dispatch"
             );
         }
+        const matchedPresearchPreparation = refinerPresearchCandidate && refinerPreview?.mode === "auto" &&
+            autoCohort.eligible && conversationRouting?.productKey === "chat" &&
+            conversationRouting.selectionMode === "auto" && !conversationRouting.continuationBridge;
+        if (matchedPresearchPreparation) {
+            presearchPreparationArm = preparedExploration ? "overlap" : "sequential";
+        }
+        const earlyExploration = matchedPresearchPreparation ? await preparedExploration : undefined;
         const deterministicAutoSelection = selectAutoModel({
             explorationEnabled:
-                !isResearchPreview && (await isAutoExplorationEnabled()),
+                !isResearchPreview && (earlyExploration ?? await isAutoExplorationEnabled()),
             conversationId: conversationId ?? null,
             requestedModelId,
             conversation: isResearchPreview ? null : conversationRouting,
@@ -3049,6 +3074,7 @@ async function handleChatPost(
         };
         const presearchFlagEnabled = process.env.CHAT_ROUTER_PRESEARCH_ENABLED === "true";
         const allowRouterSearchPlan = !hasContinuation && routerSearchPlanCandidate && presearchFlagEnabled;
+        const textRefinerTrial = textRefinerTrialCandidate && refinerPreview?.mode === "auto" && !hasContinuation;
         // Set only when the router model was actually asked.
         let routerCallOutcome = null as string | null;
         let routerCandidateMismatch: true | undefined;
@@ -3089,7 +3115,7 @@ async function handleChatPost(
                       userId: session?.user?.id ?? null,
                       conversationId: conversationId ?? null,
                       traceId,
-                      preparedGuidance: preparedRouterGuidance,
+                      preparedGuidance: existingFusion || textRefinerTrial ? preparedRouterGuidance : undefined,
                       // Atomic Refiner consume restores this exact preview
                       // before provider dispatch. A second rewrite would be
                       // discarded, including an explicit keep-original choice.
@@ -4078,6 +4104,9 @@ async function handleChatPost(
                     },
                 }
             );
+        }
+        if (textRefinerTrial && routerCallOutcome !== null && llmPick?.requiresFileGeneration !== true) {
+            latency.setRefinerRouterPreparation(preparedRouterGuidance ? "overlap" : "sequential", "text");
         }
         await consumeRefinerPreview();
         latency.checkpoint("refinerConsumed");
@@ -7706,6 +7735,7 @@ async function handleChatPost(
                 latency.finish(outcome, dispatched.modelId, dispatched.provider);
                 logChatTurnTiming({
                     search: searchObservation?.summary(outcome === "completed" && dispatched.attemptIndex === 0 ? generatedText : null),
+                    presearchPreparationArm,
                     traceId,
                     modelId: dispatched.modelId,
                     provider: dispatched.provider,
@@ -10106,6 +10136,15 @@ async function handleChatPost(
                                 finishReasonCode,
                                 carriedFiles: nativeFilePartCount > 0,
                             });
+                            if (latency.dimensions.mode === "manual" && latency.dimensions.product === "chat") {
+                                console.info(JSON.stringify({
+                                    event: "chat_manual_empty_response",
+                                    traceId,
+                                    provider: dispatched.provider,
+                                    modelId: dispatched.modelId,
+                                    ...emptyChatObservation({ cause: emptyCause, observedStreamError, finishReason }),
+                                }));
+                            }
                             const diagnosticCode = emptyCause.diagnosticCode;
                             const completionMetadata = safeErrorMetadata(
                                 emptyCause.cause
@@ -10807,6 +10846,7 @@ async function handleChatPost(
             latency.finish("failed_before_stream", dispatchModelIdForLog ?? null, dispatchProviderForLog ?? null);
             logChatTurnTiming({
                 search: searchObservation?.summary(null),
+                presearchPreparationArm,
                 traceId,
                 modelId: dispatchModelIdForLog ?? null,
                 provider: dispatchProviderForLog ?? null,

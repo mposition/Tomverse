@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  emptyChatObservation,
   emptyResponseCause,
   isLocalRuntimeError,
   streamFailureGrantInput,
@@ -354,6 +355,19 @@ test("an empty answer with no provider HTTP error keeps the empty-response code"
       finishReasonCode: "ERROR", carriedFiles: true }).root,
     "AI_EMPTY_RESPONSE"
   );
+});
+
+test("empty-answer diagnostics distinguish observed causes and reduce unfamiliar reasons", () => {
+  const runtime = Object.assign(new TypeError("secret exception"), { code: "ERR_INVALID_STATE" });
+  const observe = (observedStreamError: unknown, finishReason: unknown, carriedFiles = false, completionError: unknown = sdkNoOutput) =>
+    emptyChatObservation({ observedStreamError, finishReason,
+      cause: emptyResponseCause({ observedStreamError, finishReasonCode: "ERROR", completionError, carriedFiles }) });
+  assert.deepEqual(observe(null, "content-filter"), { cause: "no_visible_output", providerStatus: null, finishReason: "content-filter" });
+  assert.deepEqual(observe(apiCallError(403), "error"), { cause: "provider_http_error", providerStatus: 403, finishReason: "error" });
+  assert.deepEqual(observe(apiCallError(415), "error", true), { cause: "attachment_rejected", providerStatus: 415, finishReason: "error" });
+  assert.deepEqual(observe(runtime, "secret-finish-reason"), { cause: "application_stream_error", providerStatus: null, finishReason: "unknown" });
+  assert.equal(observe(new Error("connection reset"), "error").cause, "observed_stream_error");
+  assert.equal(observe(null, "error", false, new Error("SDK completion error")).cause, "completion_error");
 });
 
 test("the trailer carries an attachment rejection and drops any other failure kind", () => {
