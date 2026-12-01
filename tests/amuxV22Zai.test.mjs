@@ -21,14 +21,14 @@ import { join } from "node:path";
 // "Key" with the next import on its line as a key and its value (#4331's
 // fingerprint in .gitleaksignore).
 import {
-  AMUX_V22_ZAI_BASE_URL,
+  AMUX_V22_PLAN_PROVIDERS,
   amuxV22ClaudeArgs,
   amuxV22CliEnv,
-  amuxV22ZaiDisallowedTools,
-  amuxV22ZaiEnv,
-  createAmuxV22ZaiRunHome,
+  amuxV22PlanDisallowedTools,
+  amuxV22PlanEnv,
+  createAmuxV22PlanRunHome,
   parseAmuxV22OneShotRequest,
-  readAmuxV22ZaiCodingPlanKey,
+  readAmuxV22PlanKey,
   runAmuxV22OneShot,
 } from "../lib/amux/v22OneShotSidecar.mjs";
 import { v22ExecutionReceiptVerified, v22ExecutionSourceForProvider } from
@@ -72,21 +72,22 @@ test("the run is Claude Code's environment with Z.ai's endpoint, key and model, 
   const runHome = { config: { ...config, homePath: `${config.homePath}/run-1`,
     claudeConfigDir: `${config.homePath}/run-1/.claude` } };
   const env = amuxV22CliEnv("zai", config, runHome, { shellJail: jail, worktreeTmp: "/w/tmp",
-    zaiKey: KEY, modelId: MODEL });
+    planKey: KEY, modelId: MODEL });
   assert.deepEqual(env, { HOME: runHome.config.homePath, PATH: "/usr/bin:/bin", LANG: "C.UTF-8",
     CLAUDE_CONFIG_DIR: runHome.config.claudeConfigDir, CLAUDE_CODE_SHELL_PREFIX: jail.prefixPath,
     CLAUDE_CODE_TMPDIR: "/w/tmp", ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic",
-    ANTHROPIC_AUTH_TOKEN: KEY, API_TIMEOUT_MS: "3000000", ANTHROPIC_DEFAULT_OPUS_MODEL: MODEL,
-    ANTHROPIC_DEFAULT_SONNET_MODEL: MODEL, ANTHROPIC_DEFAULT_HAIKU_MODEL: MODEL,
+    ANTHROPIC_AUTH_TOKEN: KEY, API_TIMEOUT_MS: "3000000", ANTHROPIC_DEFAULT_FABLE_MODEL: MODEL,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: MODEL, ANTHROPIC_DEFAULT_SONNET_MODEL: MODEL,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: MODEL, CLAUDE_CODE_SUBAGENT_MODEL: MODEL,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" });
   // The global endpoint, never mainland China's.
-  assert.equal(AMUX_V22_ZAI_BASE_URL, "https://api.z.ai/api/anthropic");
+  assert.equal(AMUX_V22_PLAN_PROVIDERS.zai.baseUrl, "https://api.z.ai/api/anthropic");
   assert.ok(!JSON.stringify(env).includes("bigmodel.cn"));
   // A Claude worker's environment is as it was.
   const claude = amuxV22CliEnv("anthropic", config, null, {});
   assert.deepEqual(Object.keys(claude).sort(), ["CLAUDE_CONFIG_DIR", "HOME", "LANG", "PATH"]);
   for (const [key, modelId] of [[null, MODEL], ["short", MODEL], [`${KEY}\n`, MODEL], [KEY, "claude-opus-5-5"]])
-    assert.throws(() => amuxV22ZaiEnv(key, modelId), /invalid z.ai run/);
+    assert.throws(() => amuxV22PlanEnv("zai", key, modelId), /invalid plan run/);
   // A project settings file could redirect the endpoint, so none may be there.
   for (const name of ["settings.json", "settings.local.json"])
     assert.equal(amuxV22ChannelPreflight("zai", config,
@@ -107,15 +108,15 @@ test("the key is read only from a root-owned regular file nobody else may read",
       close: async () => {} };
   };
   const file = (fields = {}) => ({ isFile: () => true, uid: 0, mode: 0o100640, size: 80, ...fields });
-  assert.equal(await readAmuxV22ZaiCodingPlanKey(config, { openFile: fakeOpen(file(), `${KEY}\n`) }), KEY);
+  assert.equal(await readAmuxV22PlanKey("zai", config, { openFile: fakeOpen(file(), `${KEY}\n`) }), KEY);
   assert.deepEqual(opened[0], [`${config.claudeConfigDir}/zai/coding-plan-key`,
     constants.O_RDONLY | constants.O_NOFOLLOW]);
   for (const stat of [file({ uid: 1001 }), file({ mode: 0o100644 }), file({ mode: 0o100660 }),
     file({ isFile: () => false }), file({ size: 9000 })])
-    assert.equal(await readAmuxV22ZaiCodingPlanKey(config, { openFile: fakeOpen(stat, KEY) }), null);
-  assert.equal(await readAmuxV22ZaiCodingPlanKey(config, { openFile: fakeOpen(file(), "not a key") }), null);
+    assert.equal(await readAmuxV22PlanKey("zai", config, { openFile: fakeOpen(stat, KEY) }), null);
+  assert.equal(await readAmuxV22PlanKey("zai", config, { openFile: fakeOpen(file(), "not a key") }), null);
   // A link (O_NOFOLLOW refuses it) or a missing file is no key.
-  assert.equal(await readAmuxV22ZaiCodingPlanKey(config, { openFile: async () => {
+  assert.equal(await readAmuxV22PlanKey("zai", config, { openFile: async () => {
     throw Object.assign(new Error("ELOOP"), { code: "ELOOP" }); } }), null);
 });
 
@@ -152,17 +153,17 @@ test("a Z.ai receipt is Claude Code's counts under Z.ai's name, settled as the s
 });
 
 test("a Z.ai run's file tools may not read the key, the profile, the run home or /proc", () => {
-  assert.deepEqual(amuxV22ZaiDisallowedTools(config), ["--disallowedTools", [
+  assert.deepEqual(amuxV22PlanDisallowedTools(config), ["--disallowedTools", [
     `Read(/${config.claudeConfigDir}/**)`, `Edit(/${config.claudeConfigDir}/**)`,
     "Read(//proc/**)", "Edit(//proc/**)",
     `Read(/${config.homePath}/**)`, `Edit(/${config.homePath}/**)`].join(",")]);
   // A checkout inside the run home keeps its own reads; the home is then not denied.
   const inside = { ...config, worktreePath: `${config.homePath}/checkout` };
-  assert.ok(!amuxV22ZaiDisallowedTools(inside)[1].includes(`Read(/${config.homePath}/**)`));
+  assert.ok(!amuxV22PlanDisallowedTools(inside)[1].includes(`Read(/${config.homePath}/**)`));
   // A checkout inside the profile, or an unsafe path, cannot be run at all.
   for (const bad of [{ worktreePath: `${config.claudeConfigDir}/w` }, { homePath: "/a b" },
     { claudeConfigDir: "relative" }, { worktreePath: "/proc/1" }])
-    assert.throws(() => amuxV22ZaiDisallowedTools({ ...config, ...bad }));
+    assert.throws(() => amuxV22PlanDisallowedTools({ ...config, ...bad }));
 });
 
 function fakeSpawn(output) {
@@ -194,10 +195,10 @@ test("a Z.ai run is Claude Code with its deny rules, its jail and Z.ai's environ
     ensureDependencies: async () => ({ ok: true, installed: false }),
     createShellJail: async () => ({ binPath: "/jail/bin", prefixPath: "/jail/prefix",
       cleanup: async () => {} }),
-    zaiManagedSettingsPresent: () => false,
-    createZaiRunHome: async (value) => ({ config: { ...value, homePath: "/run-home",
+    managedSettingsPresent: () => false,
+    createPlanRunHome: async (value) => ({ config: { ...value, homePath: "/run-home",
       claudeConfigDir: "/run-home/.claude" }, copilotToken: null, cleanup: async () => { cleaned += 1; } }),
-    readZaiKey: async (value) => { keys.push(value.claudeConfigDir); return KEY; } };
+    readPlanKey: async (provider, value) => { assert.equal(provider, "zai"); keys.push(value.claudeConfigDir); return KEY; } };
   let cleaned = 0;
   const outcome = await runAmuxV22OneShot(request, { ...config, binaryPath: "/opt/claude/bin/claude" },
     options);
@@ -205,10 +206,10 @@ test("a Z.ai run is Claude Code with its deny rules, its jail and Z.ai's environ
   const { binary, args, spawnOptions } = fake.calls[0];
   assert.equal(binary, "/opt/claude/bin/claude");
   assert.deepEqual(args, [...amuxV22ClaudeArgs(request, { flow: true }),
-    ...amuxV22ZaiDisallowedTools(config)]);
+    ...amuxV22PlanDisallowedTools(config)]);
   assert.ok(!args.includes(KEY));
   assert.equal(spawnOptions.env.ANTHROPIC_AUTH_TOKEN, KEY);
-  assert.equal(spawnOptions.env.ANTHROPIC_BASE_URL, AMUX_V22_ZAI_BASE_URL);
+  assert.equal(spawnOptions.env.ANTHROPIC_BASE_URL, AMUX_V22_PLAN_PROVIDERS.zai.baseUrl);
   assert.equal(spawnOptions.env.CLAUDE_CODE_SHELL_PREFIX, "/jail/prefix");
   assert.equal(spawnOptions.env.HOME, "/run-home");
   assert.equal(spawnOptions.env.CLAUDE_CONFIG_DIR, "/run-home/.claude");
@@ -219,7 +220,7 @@ test("a Z.ai run is Claude Code with its deny rules, its jail and Z.ai's environ
   // No key, no run.
   const none = fakeSpawn("");
   const refused = await runAmuxV22OneShot(request, { ...config, binaryPath: "/opt/claude/bin/claude" },
-    { ...options, spawnChild: none.spawnChild, readZaiKey: async () => null });
+    { ...options, spawnChild: none.spawnChild, readPlanKey: async () => null });
   assert.deepEqual([refused.kind, refused.cliStarted, refused.failure],
     ["failed", false, "channel_auth_refused"]);
   assert.equal(none.calls.length, 0);
@@ -235,7 +236,7 @@ test("a Z.ai run is Claude Code with its deny rules, its jail and Z.ai's environ
   assert.equal(none.calls.length, 0);
   // Claude Code's managed settings on the host: no run either.
   const managed = await runAmuxV22OneShot(request, { ...config, binaryPath: "/opt/claude/bin/claude" },
-    { ...options, spawnChild: none.spawnChild, zaiManagedSettingsPresent: () => true });
+    { ...options, spawnChild: none.spawnChild, managedSettingsPresent: () => true });
   assert.deepEqual([managed.kind, managed.cliStarted, managed.failure],
     ["failed", false, "project_cli_config_present"]);
   assert.equal(none.calls.length, 0);
@@ -246,7 +247,7 @@ test("a Z.ai run is Claude Code with its deny rules, its jail and Z.ai's environ
 
 test("a Z.ai run home is fresh and empty, and goes away after the run", async () => {
   const root = await mkdtemp(join(tmpdir(), "amux-v22-zai-"));
-  const run = await createAmuxV22ZaiRunHome({ ...config, homePath: root });
+  const run = await createAmuxV22PlanRunHome({ ...config, homePath: root });
   assert.ok(run.config.homePath.startsWith(join(root, "run-")));
   assert.equal(run.config.claudeConfigDir, join(run.config.homePath, ".claude"));
   assert.deepEqual(await readdir(run.config.homePath), [".claude"]);

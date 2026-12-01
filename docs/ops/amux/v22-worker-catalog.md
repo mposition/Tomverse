@@ -127,51 +127,20 @@ refreshes inside the run home, and the operator's own login stays as it was
 rotated by a refresh. The refresh token stays with the CLI process: the
 implement shell runs in the sidecar's jail, which has no run home.
 
-Kimi (`kimi:<worker>`, from `~/.kimi/credentials/kimi-code.json` to
-`<worker>/cli/kimi/kimi-code.json`, owner request 2026-11-28) keeps only
-the access token: a Kimi refresh rotates the refresh token, so the copy's
-refresh token is emptied and the CLI never refreshes it. A run gets the
-access token as `KIMI_API_KEY` in its environment only (no OAuth reference in
-its configuration and no sign-in file in its run home), and its bubblewrap
-view has no `/proc` to read that environment back. The copy is refused
-once `expires_at` has passed, so how long a Kimi Code access token lasts on
-the box decides how often the stage timer must run.
+Kimi (`kimi`, owner decision 2026-12-01) runs Claude Code against the Kimi Code
+plan's global Anthropic-compatible endpoint, `https://api.kimi.ai/coding/`, which
+Moonshot documents. `api.kimi.com` is `kimi-code`'s mainland China region and is
+out of scope. It is off unless its unit sets `TOMVERSE_AMUX_V22_KIMI=enabled`,
+and everything below for Z.ai holds for it with these differences:
 
-The Kimi sidecar is off unless its unit sets `TOMVERSE_AMUX_V22_KIMI=enabled`.
-It takes every role, implement by editing files and never with a shell
-(owner request 2026-11-28): `--print` approves every tool call, its file tools
-reach any absolute path, and Shell runs without a sandbox, so the whole CLI
-runs inside the bubblewrap view below. Each run home holds an agent file
-(`extend: default`, `tools` = ReadFile, Glob, Grep, plus WriteFile and
-StrReplaceFile for implement) and an empty `--skills-dir`; the whole
-configuration (Kimi Code platform, OAuth key `oauth/kimi-code`, the route's
-model) comes from `--config`, so no user `config.toml` or hook is read. The
-CLI runs only inside a bubblewrap view (network kept): `/usr`, only the
-`/etc` files TLS and name resolution read (certificates, `resolv.conf`,
-`hosts`, `nsswitch.conf`, `localtime`; the rest of `/etc` is empty), its own
-install directory `/opt/tomverse-amux-v22/<dir>` (the CLI and its Python must
-be installed there), the guard's node and script, the checkout (writable for
-implement with its `.git` read-only, read-only otherwise) and the run home; nothing else of the
-box is visible, and where bwrap cannot start the CLI does not either. A
-`PreToolUse` hook (`lib/amux/v22KimiToolGuard.mjs`) also blocks, before a tool
-runs, any path that resolves outside the checkout (symlinks and a pattern's
-fixed directories included) and logs each decision; a run with more tool
-calls than logged decisions is refused. The
-parser refuses any other tool, any undocumented argument and any path or path
-pattern that is absolute outside the checkout, has `..`, `~` or a
-backslash. A checkout with `.kimi/`, or with any symlink (`.git` included)
-that is dangling or resolves outside the checkout, is refused before the CLI
-starts, and again after the base sync. Kimi's stream-json carries no
-usage, so the sidecar reads the session's `wire.jsonl` in the run home
-(StatusUpdate `token_usage`, one step each) before the home is removed; a
-run without exactly one readable session has unknown usage and does not
-settle. Its quota (owner decision 2026-12-01) is the read Moonshot's `kimi-code`
-CLI makes, on its global host: `GET https://api.kimi.ai/coding/v1/usages`, with
-a Kimi Code API key the operator puts in `<worker>/cli/kimi/coding-plan-key`
-(root-owned, `0640`, the same checks as Z.ai's). The key is read for the quota
-only. A run still uses `api.kimi.com`, which `kimi-code` defines as its
-mainland China region, and the archived Python CLI, so no Kimi worker may be
-activated until its run is moved to the global region.
+- the key is a Kimi Code API key from the kimi.ai console, in
+  `<worker>/cli/kimi/coding-plan-key`, sent as `ANTHROPIC_API_KEY`;
+- the route is a `k<n>…` or `kimi-…` model, with the docs' 256K context settings;
+- receipts are recorded under `kimi` (source `kimi_claude_result`);
+- its quota is the read `kimi-code` makes,
+  `GET https://api.kimi.ai/coding/v1/usages`, with the run's own key.
+
+It replaces the first design, the Python `kimi-cli`, which Moonshot archived.
 
 Qwen (`qwen:<worker>`, from `~/.qwen/settings.json` to
 `<worker>/cli/qwen/coding-plan-key`, owner request 2026-11-28) copies only
@@ -183,7 +152,7 @@ with `OPENAI_BASE_URL` the plan's international endpoint
 of scope) and `--auth-type openai`. The Qwen sidecar is off unless its unit
 sets `TOMVERSE_AMUX_V22_QWEN=enabled`. It takes every role, implement by
 editing files and never with a shell (owner request 2026-11-28), and runs
-whole inside the same bubblewrap view as Kimi (its install directory under
+whole inside a bubblewrap view (its install directory under
 `/opt/tomverse-amux-v22/`, node from `/usr/bin`, the checkout writable for
 implement only). A read role runs `--approval-mode plan --safe-mode
 --extensions none --core-tools read_file glob grep_search`; implement runs

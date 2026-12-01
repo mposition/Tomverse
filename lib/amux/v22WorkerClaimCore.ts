@@ -53,6 +53,8 @@ export const amuxV22TaskWritesPatch = (taskRole: string | null | undefined) =>
  */
 // The CLI usage receipt's model grammar has no colon, so neither does a route.
 const ANY_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+/** The Kimi Code plan's models (k3.1-pro, kimi-for-coding, ...), never a Claude one. */
+export const AMUX_V22_KIMI_MODEL = /^(?:k[0-9]|kimi-)[A-Za-z0-9._-]{0,100}$/;
 export const AMUX_V22_PROVIDERS = Object.freeze({
   anthropic: Object.freeze({ providerClass: "claude", cli: "claude",
     model: /^claude-[A-Za-z0-9._-]{1,120}$/, implement: true }),
@@ -66,16 +68,13 @@ export const AMUX_V22_PROVIDERS = Object.freeze({
   // PATH (agy 1.5.4, measured on the box), so the sidecar's jail holds it.
   antigravity: Object.freeze({ providerClass: "antigravity", cli: "antigravity",
     model: ANY_MODEL, implement: true }),
-  // Owner requests 2026-11-28: Kimi Code CLI and Qwen Code CLI implement by
-  // editing files, with no shell tool in any role. Each runs whole inside a
-  // bubblewrap view (v22ChannelRun.mjs amuxV22CliSandboxArgs): the checkout is
-  // the one writable place besides the run's own home, its .git read-only,
-  // and nothing else of the box is visible. Their own checks (Kimi's hook,
-  // which fails open; Qwen's undocumented write boundary) are not the
-  // boundary. A shell would keep the CLI's network inside the view, and bwrap
-  // cannot nest a no-network jail there, so neither gets one.
-  kimi: Object.freeze({ providerClass: "kimi", cli: "kimi",
-    model: ANY_MODEL, implement: true }),
+  // Owner requests 2026-11-28: Qwen Code CLI implements by editing files, with
+  // no shell tool in any role. It runs whole inside a bubblewrap view
+  // (v22ChannelRun.mjs amuxV22CliSandboxArgs): the checkout is the one
+  // writable place besides the run's own home, its .git read-only, and
+  // nothing else of the box is visible. Its own undocumented write boundary is
+  // not the boundary. A shell would keep the CLI's network inside the view,
+  // and bwrap cannot nest a no-network jail there, so it gets none.
   qwen: Object.freeze({ providerClass: "qwen", cli: "qwen",
     model: ANY_MODEL, implement: true }),
   // Owner decision 2026-11-28: the GLM Coding Plan through Claude Code (Z.ai
@@ -84,6 +83,10 @@ export const AMUX_V22_PROVIDERS = Object.freeze({
   // only the endpoint, the key and the model (GLM) differ.
   zai: Object.freeze({ providerClass: "zai", cli: "zai",
     model: /^glm-[A-Za-z0-9._-]{1,100}$/, implement: true }),
+  // Owner decision 2026-12-01: the Kimi Code plan through Claude Code as well
+  // (Moonshot documents it), so Kimi implements as a Claude worker does too.
+  kimi: Object.freeze({ providerClass: "kimi", cli: "kimi",
+    model: AMUX_V22_KIMI_MODEL, implement: true }),
 });
 export type AmuxV22Provider = keyof typeof AMUX_V22_PROVIDERS;
 export const amuxV22Provider = (provider: string): AmuxV22Provider | null => {
