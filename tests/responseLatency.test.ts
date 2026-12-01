@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHmac, randomUUID } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import { RESPONSE_LATENCY_ANALYSIS_RULE, clientLatencyBodySchema, latencyDistribution, summarizeResponseLatency, responseLatencyContext, storedResponseLatencyTimings, attributePairedClientLatency, type ResponseLatencySample } from "../lib/responseLatencyCore";
 import { createResponseLatencyToken, verifyResponseLatencyToken } from "../lib/responseLatencyToken";
 import { createClientLatency } from "../lib/responseLatencyClient";
@@ -100,12 +101,15 @@ test("a rejected timing report leaves one content-free local observation with th
 test("timing submission retries the same sample once on transport or server failure", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const attempts: RequestInit[] = [];
+  const responses: Response[] = [];
   let response: number | "transport" | "adapter" = 204;
   t.mock.method(globalThis, "fetch", (_url: string, options: RequestInit) => {
     attempts.push(options);
     if (response === "adapter") throw new Error("keepalive unavailable");
     if (response === "transport") return Promise.reject(new TypeError("transport interrupted"));
-    return Promise.resolve(new Response(null, { status: response }));
+    const reply = new Response(response === 204 ? null : "Timing report unavailable", { status: response });
+    responses.push(reply);
+    return Promise.resolve(reply);
   });
 
   for (const [initial, retry, total] of [
@@ -113,19 +117,19 @@ test("timing submission retries the same sample once on transport or server fail
     [204, 204, 1], [400, 204, 1], [403, 204, 1], [429, 204, 1],
   ] as const) {
     attempts.length = 0;
+    responses.length = 0;
     response = initial;
     const recorder = createClientLatency(0, {}, () => 10);
     recorder.headers(new Response(null, { headers: { "X-Response-Latency-Token": "signed-proof" } }));
     recorder.content("private text");
     recorder.finish("completed");
     recorder.finish("failed");
-    await Promise.resolve();
+    await setImmediate();
     response = retry;
     t.mock.timers.runAll();
-    await Promise.resolve();
-    t.mock.timers.runAll();
-    await Promise.resolve();
+    await setImmediate();
     assert.deepEqual(attempts.map(attempt => attempt.keepalive), total === 2 ? [true, false] : [true], String(initial));
+    assert.ok(responses.every(reply => reply.body === null || reply.bodyUsed), String(initial));
     assert.ok(attempts.every(attempt => attempt.body === attempts[0].body));
     assert.doesNotMatch(String(attempts[0].body), /private text/);
   }

@@ -1,3 +1,4 @@
+import { discardResponseBody } from "./discardResponseBody";
 import type { ClientLatencyStages } from "./responseLatencyCore";
 import { boundedLatencyMs, createLatencyStages } from "./responseLatencyStages";
 
@@ -9,7 +10,7 @@ async function sendTimingReport(body: string) {
       const response = await fetch("/api/chat/timing", {
         method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive,
       });
-      void response.body?.cancel().catch(() => {});
+      await discardResponseBody(response);
       if (response.status < 500 || response.status > 599) return;
     } catch { /* A transport or keepalive budget failure can use a normal request. */ }
     if (keepalive) await new Promise<void>(resolve => setTimeout(resolve, 250));
