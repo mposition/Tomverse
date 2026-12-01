@@ -29,7 +29,8 @@ export function ResponseLatencyEvidenceView({ evidence, current = false, refresh
           ? m.context(group.context.build?.slice(0, 12) ?? m.unknownBuild, group.context.routerPresearch, group.context.parallelContextPrecheck, group.context.compactSearchMenu)
           : m.unknownContext}</p>
         {group.context?.refinerRouterPreparation && <p className="text-xs text-zinc-400">
-          {m.refinerRouterPreparation[group.context.refinerRouterPreparation]}
+          {m.refinerRouterPreparation[group.context.refinerRouterPreparation]} · {group.context.refinerRouterPath === "text"
+            ? m.refinerRouterTextPath : m.refinerRouterLocationPath}
         </p>}
         {group.context?.trivialRouterArm && <p className="mt-1 text-xs text-zinc-400">
           {m.trivialRouterArm(group.context.trivialRouterArm === "fast_path")}

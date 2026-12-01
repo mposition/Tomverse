@@ -1800,6 +1800,10 @@ async function handleChatPost(
             modelId !== DEEP_RESEARCH_MODEL_ID && !currentLocation && !mcpConnectionId && !turnCarriesAttachments(messages);
         let preparedExploration: Promise<boolean | undefined> | undefined;
         let preparedRouterGuidance: ReturnType<typeof readActiveRouterGuidance> | undefined;
+        const textRefinerTrialCandidate = promptRefinerDecision !== undefined &&
+            !desktop && !wantsFusion && !currentLocation &&
+            !isResearchPreview && !deepResearchDepth && modelId !== DEEP_RESEARCH_MODEL_ID &&
+            !mcpConnectionId && !admissionToken && !turnCarriesAttachments(messages);
         const refuseRefinerDecision = (reason: PromptRefinerRefusalReason, status = 409): never => {
             refinerRefusalReasonForLog = reason;
             throw new ChatAccessError(status, "PROMPT_REFINER_DECISION_UNAVAILABLE", "The Prompt Refiner decision is no longer available.");
@@ -1845,8 +1849,11 @@ async function handleChatPost(
                 // This read carries no turn input. A missed read uses the ordinary lookup.
                 preparedExploration = isAutoExplorationEnabled().catch(() => undefined);
             }
-            if (existingFusion && resumeToken === undefined &&
-                process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true") {
+            const overlapFused = existingFusion && resumeToken === undefined &&
+                process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true";
+            const overlapText = textRefinerTrialCandidate && release.autoEnabled &&
+                process.env.CHAT_ROUTER_TEXT_REFINER_PREPARATION_OVERLAP_ENABLED === "true";
+            if (overlapFused || overlapText) {
                 // Guidance has no turn input. Leave model settings, budget admission,
                 // and provider calls at their ordinary boundaries.
                 preparedRouterGuidance = readActiveRouterGuidance();
@@ -3067,6 +3074,7 @@ async function handleChatPost(
         };
         const presearchFlagEnabled = process.env.CHAT_ROUTER_PRESEARCH_ENABLED === "true";
         const allowRouterSearchPlan = !hasContinuation && routerSearchPlanCandidate && presearchFlagEnabled;
+        const textRefinerTrial = textRefinerTrialCandidate && refinerPreview?.mode === "auto" && !hasContinuation;
         // Set only when the router model was actually asked.
         let routerCallOutcome = null as string | null;
         let routerCandidateMismatch: true | undefined;
@@ -3107,7 +3115,7 @@ async function handleChatPost(
                       userId: session?.user?.id ?? null,
                       conversationId: conversationId ?? null,
                       traceId,
-                      preparedGuidance: preparedRouterGuidance,
+                      preparedGuidance: existingFusion || textRefinerTrial ? preparedRouterGuidance : undefined,
                       // Atomic Refiner consume restores this exact preview
                       // before provider dispatch. A second rewrite would be
                       // discarded, including an explicit keep-original choice.
@@ -4096,6 +4104,9 @@ async function handleChatPost(
                     },
                 }
             );
+        }
+        if (textRefinerTrial && routerCallOutcome !== null && llmPick?.requiresFileGeneration !== true) {
+            latency.setRefinerRouterPreparation(preparedRouterGuidance ? "overlap" : "sequential", "text");
         }
         await consumeRefinerPreview();
         latency.checkpoint("refinerConsumed");

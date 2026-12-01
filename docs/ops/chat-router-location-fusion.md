@@ -138,3 +138,13 @@ the browser harness from submit through any permission wait and resume.
 Report `firstContentMs` and `completionMs` separately with counts, p50 and
 p95. Keep failed and cancelled turns visible. Use `routingMs` to examine the
 server stage and avoid adding overlapping stages.
+
+For ordinary saved Auto text turns with a held Auto Refiner decision, compare
+`CHAT_ROUTER_TEXT_REFINER_PREPARATION_OVERLAP_ENABLED=false` and `true` on the
+same build with the same search settings, saved transcripts and Refiner choices.
+The default is off. The browser still prepares Refiner and saves the authored
+message before sending Chat. The treatment moves only the active guidance read
+beside server-side Refiner validation. The Router still needs the validated
+prompt before selecting a model. Filter observed arms by `refinerRouterPath=text`
+so the text and location-fusion samples are grouped separately. Record browser
+`firstContentMs` and `completionMs` separately, with counts and outcomes.

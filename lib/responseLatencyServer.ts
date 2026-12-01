@@ -8,6 +8,7 @@ export function createServerLatency(id: string, now = () => performance.now()) {
   const dimensions: ResponseLatencyDimensions = { product: "unknown", mode: "unknown", modelId: null, provider: null };
   let finished = false;
   let refinerRouterPreparation: ResponseLatencyContext["refinerRouterPreparation"];
+  let refinerRouterPath: ResponseLatencyContext["refinerRouterPath"];
   let routingEnded: number | undefined;
   let routerArm: ResponseLatencyContext["trivialRouterArm"];
   // Moments before the response stream exists, for a turn that never reaches one. Not part of the
@@ -18,8 +19,9 @@ export function createServerLatency(id: string, now = () => performance.now()) {
   const duration = (since: number) => Math.max(0, Math.min(3_600_000, Math.round(now() - since)));
   return {
     dimensions,
-    setRefinerRouterPreparation(arm: ResponseLatencyContext["refinerRouterPreparation"]) {
+    setRefinerRouterPreparation(arm: ResponseLatencyContext["refinerRouterPreparation"], path?: ResponseLatencyContext["refinerRouterPath"]) {
       refinerRouterPreparation = arm;
+      refinerRouterPath = path;
     },
     trivialRouterArm(arm: NonNullable<ResponseLatencyContext["trivialRouterArm"]>) {
       routerArm = arm;
@@ -65,6 +67,7 @@ export function createServerLatency(id: string, now = () => performance.now()) {
         ? {
             ...responseLatencyContext(process.env),
             ...(refinerRouterPreparation ? { refinerRouterPreparation } : {}),
+            ...(refinerRouterPath ? { refinerRouterPath } : {}),
             ...(routerArm ? { trivialRouterArm: routerArm } : {}),
           }
         : undefined;
