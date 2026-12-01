@@ -416,7 +416,7 @@ function Desktop() {
   const [requesting, setRequesting] = useState(false);
   const [apiHandoffTask, setApiHandoffTask] = useState<string | null>(null);
   const [codeSubmission, setCodeSubmission] = useState<{ namespace: string | null; owner?: string; taskId?: string | null;
-    text: string; references: CodeReference[]; userCount: number; queued: boolean } | null>(null);
+    text: string; sentText: string; references: CodeReference[]; userCount: number; queued: boolean } | null>(null);
   const sendingCode = useRef(false);
   const [startingCodeTitle, setStartingCodeTitle] = useState("");
   const [historyDraft, setHistoryDraft] = useState(false);
@@ -573,7 +573,7 @@ function Desktop() {
   const dispatchingCode = !!codeSubmission && codeSubmission.namespace === (snapshot?.draftNamespace ?? null) && codeSubmission.owner === codeDraft;
   const pendingCode = dispatchingCode && codeSubmission.taskId === task?.id &&
     !(task && (task.entries.filter(entry => entry.role === "user").length > codeSubmission.userCount ||
-      (!codeSubmission.queued && task.pendingFollowUp === codeSubmission.text))) ? codeSubmission : null;
+      (!codeSubmission.queued && task.pendingFollowUp === codeSubmission.sentText))) ? codeSubmission : null;
   const attachmentScope = (snapshot?.draftNamespace ?? "") + ":" + (task?.id ?? "new");
   const cliFixture = snapshot?.antigravityFixtureModel ? antigravityFixtureExecution : snapshot?.grokFixtureModel ? grokFixtureExecution : snapshot?.miniMaxFixtureModel ? miniMaxFixtureExecution : snapshot?.vibeFixtureModel ? vibeFixtureExecution : snapshot?.kimiFixtureModel ? kimiFixtureExecution : snapshot?.qwenFixtureModel ? qwenFixtureExecution :
     snapshot?.claudeFixtureModel ? claudeFixtureExecution : codexFixtureExecution;
@@ -951,17 +951,18 @@ function Desktop() {
     composer.current?.focus();
   }
 
-  async function dispatchCode(action: () => Promise<ShellNotice | null | void>, queued = false) {
+  async function dispatchCode(action: (sentText: string) => Promise<ShellNotice | null | void>, queued = false) {
     if (sendingCode.current) return;
     sendingCode.current = true;
     const namespace = previousNamespace.current;
     setNotice(null);
     setRequesting(true);
     nearBottom.current = true;
-    setCodeSubmission({ namespace, owner: codeDraft, text: prompt, references: queued ? [] : codeReferences, taskId: task?.id,
+    const sentText = queued ? prompt : withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope));
+    setCodeSubmission({ namespace, owner: codeDraft, text: prompt, sentText, references: queued ? [] : codeReferences, taskId: task?.id,
       userCount: task?.entries.filter(entry => entry.role === "user").length ?? 0, queued });
     try {
-      const issue = await action();
+      const issue = await action(sentText);
       if (previousNamespace.current !== namespace || draftProject.current?.owner !== codeDraft) return;
       if (issue) { setNotice(issue); return; }
       if (promptValue.current === prompt) changeDraft("");
@@ -981,8 +982,8 @@ function Desktop() {
 
   async function queueDraft() {
     if (!queueTarget || !canQueue) return;
-    await dispatchCode(async () => {
-      if (!await window.desktop.queueMessage(queueTarget, { kind: "add", text: prompt })) throw new Error("The message was not queued.");
+    await dispatchCode(async (text) => {
+      if (!await window.desktop.queueMessage(queueTarget, { kind: "add", text })) throw new Error("The message was not queued.");
     }, true);
   }
 
@@ -1019,16 +1020,16 @@ ${text}` : text;
       return;
     }
     if (canFollowUp && followUpTarget) {
-      await dispatchCode(async () => {
-        if (!await window.desktop.followUp(followUpTarget, withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), codeReferences.map(({ id }) => id))) throw new Error("The instruction was not confirmed.");
+      await dispatchCode(async (text) => {
+        if (!await window.desktop.followUp(followUpTarget, text, codeReferences.map(({ id }) => id))) throw new Error("The instruction was not confirmed.");
       });
       return;
     }
     const { executionMode } = codeRoute;
     if (!selectedModel || (!hybridAdaptive && executionMode !== "tomverse_api" && !(cliRoute && executionMode === "provider_cli"))) return;
     if (!continueLiveCliId) setStartingCodeTitle(prompt.trim().replace(/\s+/g, " ").slice(0, 80) || copy.newTask);
-    await dispatchCode(async () => {
-      const issue = await window.desktop.start({ prompt: withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope)), model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
+    await dispatchCode(async (text) => {
+      const issue = await window.desktop.start({ prompt: text, model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
         // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
         saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
         handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: continueLiveCliId ? undefined : workspaceChoice,

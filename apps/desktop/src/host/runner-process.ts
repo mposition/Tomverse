@@ -724,7 +724,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       return runProviderCli({
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
-          githubCliGuidance(command.githubSignIn), TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
+          ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []), TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,

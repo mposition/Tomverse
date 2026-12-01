@@ -54,11 +54,13 @@ export function createFixtureGhRunner(file: string): GhRunner | null {
   };
 }
 
-export async function readGhStatus(run: GhRunner | null): Promise<GhStatusResult> {
+export async function readGhStatus(run: GhRunner | null, timeoutMs = 15_000): Promise<GhStatusResult> {
   if (!run) return { state: "missing" };
   const args = ["auth", "status", "--hostname", "github.com"];
-  let result = await run([...args, "--active"], { timeoutMs: 15_000 });
-  if (result.code !== 0 && /unknown flag: --active/i.test(result.stderr)) result = await run(args, { timeoutMs: 15_000 });
+  const deadline = Date.now() + timeoutMs;
+  let result = await run([...args, "--active"], { timeoutMs });
+  const remaining = deadline - Date.now();
+  if (remaining > 0 && result.code !== 0 && /unknown flag: --active/i.test(result.stderr)) result = await run(args, { timeoutMs: remaining });
   if (result.code === null) return { state: "missing" };
   return result.code === 0 ? { state: "ready" } : { state: "signed-out" };
 }

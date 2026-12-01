@@ -1715,7 +1715,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   try {
     const githubTask = mentionsGithub(draft.prompt) || previous?.entries.flatMap(entry => entry.role === "user" ? [entry.text] : []).slice(-3).some(mentionsGithub);
     [resolved, githubSignIn] = await Promise.all([providerCli.resolveSaved(file, saved), githubTask
-      ? readGhStatus(fixture ? createFixtureGhRunner(ghFixtureFile(fixture.profile)) : createGhRunner(process.env, source.path))
+      ? readGhStatus(fixture ? createFixtureGhRunner(ghFixtureFile(fixture.profile)) : createGhRunner(process.env, source.path), 3_000)
         .then(({ state }): DesktopGithubSignIn => state === "ready" ? "ready" : "unconfirmed", (): DesktopGithubSignIn => "unconfirmed")
       : undefined]);
     if (!resolved && state.cliPaths[file] === saved) invalidateCliPath(file, saved);

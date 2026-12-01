@@ -3,6 +3,7 @@ import type { ApprovalRequest, Change, CodeRewindMode, CodeRewindPlan, CompactHi
 import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { BrowserAgentReply, BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tools";
 import type { ComputerAgentReply, ComputerAgentRequest } from "../../../tomverse-cli/src/computer-tools";
+import type { DesktopGithubSignIn } from "./provider-cli-github";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
 import type { CodeExecutionMode, NativeFixtureProvider } from "../code-execution";
@@ -53,7 +54,7 @@ export type WorkerCommand =
    */
   | { type: "start-provider-cli"; runId: string; project: ProjectRoot; sourceProject?: ProjectRoot; provider: LiveCliProvider; file: string; prompt: string;
     permission: PermissionModeId; independentReview?: IndependentReviewRoute; protectedRoot: string; references?: WorkspaceReference[]; history?: { id: string; directory: string };
-    githubSignIn?: import("./provider-cli-github").DesktopGithubSignIn;
+    githubSignIn?: DesktopGithubSignIn;
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;
     modelName?: string;
