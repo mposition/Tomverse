@@ -97,7 +97,6 @@ export type ChatPageCopy = {
     cards: Array<{ k: string; h: string; p: string; f: string }>;
   };
   mobile: {
-    eyebrow: string;
     title: [string, string];
     body: string;
     me: string;
@@ -254,7 +253,6 @@ const ko: ChatPageCopy = {
     ],
   },
   mobile: {
-    eyebrow: "Android · iOS · 곧 출시",
     title: ["책상에서 시작한 대화,", "주머니에서 마저."],
     body: "같은 계정, 같은 대화 목록. 출근길에 휴대폰으로 시작한 채팅을 자리에 앉아 웹에서 그대로 이어가세요. 사진을 찍어 바로 묻고, 위치가 필요한 질문은 허락한 경우에만 위치를 씁니다.",
     me: "이 메뉴판 사진에서 매운 음식 빼고 추천해 줘",
@@ -376,7 +374,6 @@ const en: ChatPageCopy = {
     ],
   },
   mobile: {
-    eyebrow: "Android · iOS · Coming soon",
     title: ["A conversation started at your desk,", "finished in your pocket."],
     body: "The same account and the same conversation list. Start a chat on your phone on the way to work and carry on with it on the web at your desk. Take a photo and ask about it, and location is used only when you allow it.",
     me: "From this menu photo, recommend dishes that aren’t spicy",

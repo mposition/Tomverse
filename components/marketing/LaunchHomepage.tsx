@@ -10,6 +10,8 @@ import { localizedPath } from "@/lib/seo";
 import { workspaceDestination } from "@/lib/productEntryDestination";
 import { CLI_DOWNLOAD_PATH, DEVELOPERS_PATH } from "@/lib/marketingRoutes";
 import type { Language } from "@/lib/language";
+import { marketingDestinationsCopy } from "@/locales/marketingDestinations";
+import { GooglePlayBadge } from "./GooglePlayBadge";
 import { MarketingFooter, MarketingHeader } from "./MarketingChrome";
 import { useMarketingChatEntry } from "./MarketingChatAvailability";
 import { homeV2Content, type HomeV2Copy } from "./home/homeV2Content";
@@ -642,13 +644,14 @@ export default function LaunchHomepage({ reviewInfoHref, variantCopy }: LaunchHo
       <section id="mobile" className="chapter" aria-labelledby="home-mobile-title">
         <div className="wrap mobile">
           <div className="mobile-copy rise">
-            <span className="eyebrow">{t.mobile.eyebrow}</span>
+            <span className="eyebrow">{marketingDestinationsCopy[lang].android}</span>
             <h2 id="home-mobile-title">{t.mobile.title[0]}<br /><span style={{ color: "var(--brand-hi)" }}>{t.mobile.title[1]}</span></h2>
             <p>{t.mobile.body}</p>
             <div className="stores">
-              {(["Android", "iOS"] as const).map((store) => <span key={store} className="store" aria-disabled="true">
-                <span><small>{t.mobile.soon}</small><strong>{store}</strong></span>
-              </span>)}
+              <GooglePlayBadge lang={lang} />
+              <span className="store">
+                <span><small>{t.mobile.soon}</small><strong>iOS</strong></span>
+              </span>
             </div>
           </div>
           <div className="phones" aria-hidden="true">

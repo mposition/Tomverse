@@ -207,7 +207,7 @@ test("Claude Code's frames become messages, tool calls with their results, and t
     { type: "command", id: "b1", command: "", state: "done", output: "a\nb" },
     { type: "files", id: "w1", files: [{ path: "n.md", kind: "create" }], state: "done" },
     { type: "files", id: "e1", files: [{ path: "o.md", kind: "update" }], state: "failed" },
-    { type: "tool", id: "r1", name: "Read", state: "done" },
+    { type: "tool", id: "r1", name: "Read", readPath: "p.md", state: "done" },
     { type: "turn", state: "completed" },
     { type: "turn", state: "failed", error: "error_max_turns" },
   ]);

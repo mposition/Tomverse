@@ -58,6 +58,37 @@ test("guide text stays at or above the 11px floor and uses the locale font varia
   assert.doesNotMatch(css, /font-family:\s*["']?Geist/);
 });
 
+test("the desktop comparison table keeps task names whole instead of splitting words", () => {
+  let columns = null;
+  let headerWrap = null;
+  root.walkAtRules("media", (at) => {
+    if (!/min-width:\s*641px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      rule.walkDecls((decl) => {
+        if (rule.selector === ".tv-page .gd-matrix .mrow" && decl.prop === "grid-template-columns") columns = decl.value;
+        if (rule.selector === ".tv-page .gd-matrix .mrow > b" && decl.prop === "overflow-wrap") headerWrap = decl.value;
+      });
+    });
+  });
+  // "explanations" at 14px/800 needs about 100px; the cell has 32px of padding.
+  const taskColumn = Number(/^(\d+)px\b/.exec(columns ?? "")?.[1]);
+  assert.ok(taskColumn - 32 >= 120, `task column ${columns}`);
+  assert.equal(headerWrap, "break-word");
+});
+
+test("the scroll reveal of guide rows never dims their text", () => {
+  // A view() timeline that does not advance (full-page capture, a stalled scroll) would
+  // hold the first keyframe, so the reveal may slide the body but not fade it.
+  const shared = postcss.parse(read("components/marketing/v2/v2-pages.css"));
+  let found = false;
+  shared.walkAtRules("keyframes", (at) => {
+    if (at.params !== "tvp-secIn") return;
+    found = true;
+    at.walkDecls("opacity", (decl) => assert.equal(Number(decl.value), 1, `${decl.parent.selector} { opacity: ${decl.value} }`));
+  });
+  assert.ok(found, "tvp-secIn keyframes exist");
+});
+
 test("the guides can be paused from the page root", () => {
   assert.match(css, /\.tv-page\[data-motion="paused"\]/);
   const page = read("components/marketing/v2/guides/GuidePage.tsx");

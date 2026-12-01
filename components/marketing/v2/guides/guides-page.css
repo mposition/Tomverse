@@ -61,6 +61,11 @@
 /* Model comparison */
 .tv-page .gd-models span { max-width: 100%; }
 .tv-page .gd-matrix .mrow > * { overflow-wrap: anywhere; }
+/* Desktop: the task column fits a whole word such as "explanations" and breaks only between words. */
+@media (min-width: 641px) {
+  .tv-page .gd-matrix .mrow { grid-template-columns: 168px repeat(3, minmax(0, 1fr)); }
+  .tv-page .gd-matrix .mrow > b { overflow-wrap: break-word; }
+}
 
 @media (max-width: 1080px) {
   /* The shared sheet ends with a two-column .gd-top that would beat its own one-column query. */
