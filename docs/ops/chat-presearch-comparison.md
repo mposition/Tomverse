@@ -25,6 +25,46 @@ The report gives equal-weight paired distributions for authorized, completed and
 For each browser metric, `within10s` reports the number of OFF and ON observations
 at or below 10,000 ms and the shared denominator `observedPairs`.
 
+`byArm` also reports every assigned attempt, including failures and
+cancellations. Its browser completion p95 uses the verified, completed
+browser samples for that arm even when the other arm failed. The 10-second
+rate counts attempts with visible content and verified completion at or
+below 10,000 ms, divided by every assigned attempt. Missing or mismatched
+evidence remains visible as unverified and contributes zero successes.
+
+### Reproduce the presearch ON/OFF comparison in Chromium
+
+From the repository root on a local workstation with dependencies and
+Playwright Chromium installed, run in PowerShell:
+
+```powershell
+$env:RUN_MATCHED_PRESEARCH_CHROMIUM = '1'
+node --conditions=react-server --experimental-test-module-mocks --import tsx --test --test-force-exit --test-name-pattern 'measures Chromium completion' tests/server-contract/chat-route-fallback-liveness.test.ts
+```
+
+The `matched_presearch_browser_fixture` event reports six measured pairs on
+one build. It alternates arm order and replays the same saved questions and
+fixed official evidence about the [Voyager 1](https://science.nasa.gov/mission/voyager/voyager-1/)
+and [Voyager 2](https://science.nasa.gov/mission/voyager/voyager-2/) launches
+and [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
+and [Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3).
+Both arms have to select the same answer model, cite both expected sources
+and return the same fixture answer. Only the ON arm enters presearch.
+
+The browser clock spans the loopback Chat POST through consumption of its
+response stream. This fixture exercises the Chat route and uses scripted
+model responses, fixed search results and in-process persistence stubs.
+Its timings describe the local transport and orchestration. A live comparison
+uses the exported browser timing samples and the same paired report above.
+
+Local fixture run on December 1, 2026 (AEST). With six observations per arm,
+nearest-rank p95 is the longest observed browser completion.
+
+| Presearch | Browser completion p95 | Completed within 10 seconds | Failures |
+| --- | ---: | ---: | ---: |
+| OFF | 141 ms | 6/6 (100%) | 0 |
+| ON | 208 ms | 6/6 (100%) | 0 |
+
 For paired Qwen 3.8 Flash evaluation, set `CHAT_QWEN_GROUNDED_LOOKUP_ENABLED=true` only in the candidate environment. It defaults off. It changes the first answer step only for a Smart Adaptive direct lookup with injected search sources; follow-up steps retain the regular model and tools. Report the selected model, observation date, answer correctness and linked sources alongside browser latency; distinguish live search from replayed evidence.
 
 For an answer-generation comparison, toggle `CHAT_CONCISE_GROUNDED_ANSWER_ENABLED`.
