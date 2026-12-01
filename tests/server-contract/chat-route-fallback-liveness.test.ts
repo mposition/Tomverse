@@ -4395,6 +4395,84 @@ for (const fixture of pairedSearchCases) {
   test(`matched presearch keeps official sources and separates provider time: ${fixture.id}`, () => compareSavedSearch(fixture));
 }
 
+for (const fixture of pairedSearchCases) {
+  test(`matched answer models receive the same official evidence: ${fixture.id}`, async () => {
+    const settings = { searchMode: "always", presearchEnabled: true };
+    const env = { ...process.env };
+    const models = ["gpt-5-4-mini", "gemini-3-6-flash"];
+    const { question, initial, followUp } = fixture;
+    const answer = `${initial.snippet} [Source](${initial.url}) ${followUp.snippet} [Source](${followUp.url})`;
+    const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+    type ModelArm = { modelId: string; traceId: string; build: string; questionSha256: string;
+      evidenceSha256: string; searchSettingsSha256: string; presearchEnabled: boolean };
+    const arms = new Map<string, ModelArm>();
+    const events: Record<string, unknown>[] = [];
+    process.env.APP_ENV = "dev";
+    process.env.CHAT_ROUTER_PRESEARCH_ENABLED = String(settings.presearchEnabled);
+    process.env.BRAVE_SEARCH_API_KEY = "synthetic-never-sent";
+    pairedSearchCase = fixture;
+    llmSearchQueries = [initial.query, followUp.query];
+    llmSearchFileIntent = false;
+    try {
+      for (const modelId of fixture.repeatsInitialSearch ? [...models].reverse() : models) {
+        llmSearchModelId = modelId;
+        presearchCalls.length = 0;
+        let observedEvidence = "";
+        pairedSearchModel = new MockLanguageModelV4({ doStream: async ({ prompt }) => {
+          const finalMessage = prompt.at(-1);
+          assert.equal(finalMessage?.role, "user");
+          const text = JSON.stringify(finalMessage);
+          assert.ok(text.includes(question));
+          assert.ok(text.includes(initial.snippet) && text.includes(followUp.snippet));
+          assert.ok(text.indexOf(initial.url) >= 0 && text.indexOf(initial.url) < text.indexOf(followUp.url));
+          // Hash the exact provider-facing user message containing the evidence.
+          observedEvidence = hash(finalMessage);
+          await delay(modelId === models[0] ? 5 : 12);
+          return { stream: new ReadableStream({ start(controller) {
+            controller.enqueue({ type: "text-start", id: "answer" });
+            controller.enqueue({ type: "text-delta", id: "answer", delta: answer });
+            controller.enqueue({ type: "text-end", id: "answer" });
+            controller.enqueue({ type: "finish", finishReason: { unified: "stop", raw: "fixture" },
+              usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 5, text: 5, reasoning: 0 } } });
+            controller.close();
+          } }) };
+        } });
+        const { body, streamError } = await ask("answers", "claimed", 200, false,
+          [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: question }], true, false, undefined, "always");
+        assert.equal(streamError, null);
+        assert.equal(attempts.length, 1);
+        assert.equal(attempts[0].modelId, modelId);
+        assert.ok(attempts[0].toolNames.includes("web_search"));
+        assert.deepEqual(presearchCalls.map(request => (request as { query: string }).query), llmSearchQueries);
+        const { displayText, searchMetadataJson } = splitSearchMetadataTrailer(body);
+        assert.equal(splitStreamKeepaliveSignal(displayText).text, answer);
+        const metadata = parseChatStreamTrailer(searchMetadataJson)?.searchMetadata as
+          { citations: Array<{ url: string }> };
+        assert.deepEqual(metadata.citations.map(source => source.url).sort(), [initial.url, followUp.url].sort());
+        const measured = timingLines[0];
+        assert.ok(measured);
+        assert.ok(observedEvidence);
+        arms.set(modelId, { modelId, traceId: String(measured.traceId), build: "a".repeat(40),
+          questionSha256: hash(question), evidenceSha256: observedEvidence,
+          searchSettingsSha256: hash(settings), presearchEnabled: settings.presearchEnabled });
+        events.push(measured);
+      }
+      const { compareAnswerModels } = await import(mod("scripts/compare-chat-answer-models.mjs")) as typeof import("../../scripts/compare-chat-answer-models.mjs");
+      const report = compareAnswerModels([{ caseId: fixture.id, repeat: 1, a: arms.get(models[0]), b: arms.get(models[1]) }], events, []);
+      assert.equal(report.rows[0].issue, null);
+      for (const metric of ["serverFirstMs", "firstProviderOutputMs", "answerProviderMs"]) {
+        assert.equal(report.matched[metric].bMinusA.count, 1, metric);
+      }
+    } finally {
+      pairedSearchCase = undefined; pairedSearchModel = undefined; llmSearchQueries = undefined; llmSearchModelId = undefined; llmSearchFileIntent = undefined;
+      for (const key of ["APP_ENV", "CHAT_ROUTER_PRESEARCH_ENABLED", "BRAVE_SEARCH_API_KEY"]) {
+        if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key];
+      }
+    }
+  });
+}
+
 test("router presearch stays behind admission, preserves search recovery policy and retains incurred cost on failure", async () => {
   const oldFlag = process.env.CHAT_ROUTER_PRESEARCH_ENABLED;
   const oldBrave = process.env.BRAVE_SEARCH_API_KEY;

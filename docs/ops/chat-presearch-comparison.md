@@ -38,6 +38,47 @@ value was smaller. Percentiles use nearest rank. Review per-arm outcomes,
 missing events, mismatched flags, and client coverage before interpreting the
 aggregate. The observed sample alone does not establish a slow model.
 
+## Compare two answer models with fixed evidence
+
+Keep one build, the same saved conversation state and the same search settings
+in both arms. Replay the exact ordered source packets, including the official
+URLs and excerpts that reach the answer model. Alternate which model runs
+first while keeping the A and B labels tied to the same model IDs. Review
+answer facts and citations against the official sources for both arms.
+
+Create a local JSON array with one object per pair. Set `caseId` to a short
+public fixture label and `repeat` to its repetition number. The `a` and `b`
+objects each contain these fields from that run's capture.
+
+| Field | Capture |
+|---|---|
+| `traceId` | The answer request's `X-Request-ID` |
+| `modelId` | The expected answer model ID |
+| `build` | The 40-character commit SHA of the tested app |
+| `questionSha256` | SHA-256 of the authored question and saved-history input serialized consistently |
+| `evidenceSha256` | SHA-256 of the actual ordered provider-facing evidence packet serialized consistently |
+| `searchSettingsSha256` | SHA-256 of the captured search backend, limits, feature switches and request settings, excluding the answer model |
+| `presearchEnabled` | Boolean value of the presearch flag for the captured run |
+
+Generate each digest from its own arm's capture. Keep the source captures
+local. The reporter checks those digests and uses timing logs to confirm the
+actual dispatched models, completion and observed search paths. Run it
+from the repository root in local PowerShell with Node 22 and dependencies
+installed. It reads exported files and requires no provider or database access.
+
+```powershell
+node --import tsx scripts/compare-chat-answer-models.mjs --pairs model-pairs.json --logs events.jsonl --timings timings.json
+```
+
+The report includes rejected pairs and their reasons. Read first-content and
+completion distributions separately, alongside SDK provider timings and
+the per-metric count of pairs with both observations. The two route fixtures
+below also compare GPT-5.4 mini and Gemini 3.6 Flash with both presearch
+queries fixed and the same official evidence. Provider responses are replayed
+in those tests.
+
+## Replayed presearch fixtures
+
 The route contract tests replay two fixed questions in both arms, alternating
 which flag value runs first by case. The SDK runs the registered search tool
 against local transports with fixed evidence. Voyager launch dates use the
