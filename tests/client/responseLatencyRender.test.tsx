@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ResponseLatencyEvidenceView } from "@/components/admin/ResponseLatencyEvidenceView";
 import { AutoRouterTunables } from "@/components/admin/AdminAutoRouterTunables";
+import { AutoLlmRouterCallStatistics } from "@/components/admin/AdminAdaptiveStatisticsPanel";
 import { responseLatencyContext, summarizeResponseLatency, type ResponseLatencyEvidence } from "@/lib/responseLatencyCore";
 
 const evidence: ResponseLatencyEvidence = {
@@ -22,6 +23,26 @@ test("the optimizer shows the current base deadline even with no stored override
   assert.match(render(7_000), /data-testid="admin-auto-router-base-timeout"/);
   assert.match(render(7_000), /Current base router deadline 7000 ms/);
   assert.doesNotMatch(render(), /admin-auto-router-base-timeout/);
+});
+
+test("router call statistics show the recorded timeout rate beside the call p50 and p90", () => {
+  const html = renderToStaticMarkup(createElement(AutoLlmRouterCallStatistics, {
+    stats: { decisions: 304, timeouts: 7, errors: 0, latencyMs: { p50: 3656, p90: 5173 }, truncated: true },
+  }));
+  assert.match(html, /7 \/ 304 \(2\.3%\)/);
+  assert.match(html, /3656\.0 ms \/ 5173\.0 ms/);
+  assert.match(html, /Other recorded errors/);
+  assert.match(html, /row limit was reached/);
+});
+
+test("router call statistics distinguish unavailable, empty and zero-timeout measurements", () => {
+  const render = (stats: Parameters<typeof AutoLlmRouterCallStatistics>[0]["stats"]) =>
+    renderToStaticMarkup(createElement(AutoLlmRouterCallStatistics, { stats }));
+  const empty = { decisions: 0, timeouts: 0, errors: 0, latencyMs: { p50: null, p90: null }, truncated: false };
+  assert.match(render(null), /could not be loaded/);
+  assert.match(render(empty), /No Router calls were recorded/);
+  assert.doesNotMatch(render(empty), /0\.0%/);
+  assert.match(render({ ...empty, decisions: 12, latencyMs: { p50: 5, p90: 9 } }), /0 \/ 12 \(0\.0%\)/);
 });
 
 test("current timing evidence renders independently with distinct first-content and completion percentiles", () => {
