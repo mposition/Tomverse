@@ -33,6 +33,7 @@
 
 import { getDefaultBillingPlans } from "@/lib/billingPlanDefaults";
 import { getCostGuardrailLimits } from "@/lib/chatCostGuardrails";
+import { isProviderApiKeyConfigured } from "@/lib/modelRegistryShared";
 import type { AiProvider } from "@/lib/models";
 
 export type ProviderBudgetPeriod = "day" | "month";
@@ -251,10 +252,12 @@ export const getProviderCostGuardrailLimits = (
  * Providers a request can actually reach, and therefore the ones that need a
  * budget. A provider whose every model is disabled cannot spend anything, so
  * requiring configuration for it would only teach operators to set values they
- * do not use.
+ * do not use. Cohere Chat is optional per deployment: its credential resolver
+ * also honors the Chat opt-out, even if the model is enabled in the catalog.
  */
 export const getActiveProviders = (
-    models: readonly { provider: AiProvider; enabled?: boolean; status?: string }[]
+    models: readonly { provider: AiProvider; enabled?: boolean; status?: string }[],
+    environment: Record<string, string | undefined> = process.env
 ): AiProvider[] => [
     ...new Set(
         models
@@ -263,7 +266,9 @@ export const getActiveProviders = (
             )
             .map((model) => model.provider)
     ),
-];
+].filter(
+    (provider) => provider !== "cohere" || isProviderApiKeyConfigured(provider, environment)
+);
 
 export const findProviderBudgetProblems = (
     providers: readonly string[],
