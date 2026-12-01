@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { planCommand, runCommand, type CommandPlan } from "../../../tomverse-cli/src/commands.js";
@@ -58,8 +59,34 @@ export function captureProjectScripts(root: string): ScriptGrant {
 }
 
 export const projectScript = z.object({ kind: z.literal("script"), name: z.string().max(100).refine(eligible),
+  timeoutMs: z.number().int().positive().max(300_000).optional(),
   folder: z.string().min(1).max(512).refine(value => value === "." || (folderName.test(value) && value.split("/").every(part => !part.startsWith(".")))).optional() }).strict();
 export type ProjectScript = z.infer<typeof projectScript>;
+
+// npm's installed lifecycle runner accepts a parsed package. Read the manifest once in the child so the checked
+// scripts (including pre/post hooks) are exactly the ones it executes, even if an editor saves the manifest again.
+const runVerifiedPackage = String.raw`
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const path = require('node:path');
+const [runner, npm, shell, digest, name] = process.argv.slice(1);
+async function run() {
+  const cwd = process.cwd();
+  const file = path.join(cwd, 'package.json');
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('Invalid manifest');
+  const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const scripts = pkg.scripts || {};
+  if (crypto.createHash('sha256').update(JSON.stringify(scripts)).digest('hex') !== digest ||
+      !Object.hasOwn(scripts, name)) throw new Error('Script definition changed');
+  const lifecycle = require(runner);
+  const env = { INIT_CWD: cwd, npm_execpath: npm, npm_node_execpath: process.execPath, npm_config_offline: 'true' };
+  for (const event of ['pre' + name, name, 'post' + name]) {
+    if (Object.hasOwn(scripts, event)) await lifecycle({ event, path: cwd, pkg, env, scriptShell: shell, stdio: 'inherit' });
+  }
+}
+run().catch(error => { process.exitCode = Number.isInteger(error.code) && error.code > 0 ? error.code : 1; });
+`.trim();
 
 /** Only the declared script name and package directory cross this boundary. No provider shell, command line or environment is run. */
 export function trustedScriptPlan(root: string, input: ProjectScript, grant: ScriptGrant) {
@@ -79,7 +106,11 @@ export function trustedScriptPlan(root: string, input: ProjectScript, grant: Scr
       if (inProjectFolder(root, npm) || !npm.endsWith("npm-cli.js") || !lstatSync(npm).isFile()) continue;
       const cwd = workspace.resolve(item.folder, "write").absolute;
       const shell = process.platform === "win32" ? join(env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe") : "/bin/sh";
-      return planCommand({ argv: [node, npm, "--script-shell=" + shell, "--offline", "--workspaces=false", "--prefix", cwd, "run", input.name], timeoutSeconds: 300 }, cwd, 300_000);
+      const runner = realpathSync.native(createRequire(npm).resolve("@npmcli/run-script"));
+      if (inProjectFolder(root, runner) || !lstatSync(runner).isFile()) continue;
+      const verified = planCommand({ argv: [node, "-e", runVerifiedPackage, "--", runner, npm, shell, item.digest, input.name], timeoutSeconds: 300 }, cwd, 300_000);
+      verified.timeoutMs = Math.min(verified.timeoutMs, input.timeoutMs ?? verified.timeoutMs);
+      return verified;
     } catch { /* Try the other installed location. */ }
   }
   return null;

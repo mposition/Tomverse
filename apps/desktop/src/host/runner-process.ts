@@ -42,7 +42,7 @@ import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
 import { inspectLocalGit, readLocalGitView } from "./git-worktree";
-import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, readLocalProposal, scriptGuidance, type LocalAction } from "./provider-cli-project";
+import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, readLocalProposal, scriptGuidance, searchProject, type LocalAction } from "./provider-cli-project";
 import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./project-scripts";
 import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, readCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
@@ -743,6 +743,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       } catch { /* A missing revision or a changed project is not evidence of missing files. */ }
       return "The host could not verify the requested local Git metadata.";
     };
+    const scriptGrant = () => permissionSetting?.mode === "allow_all" && command.projectTrustKey &&
+      command.projectTrustKey === permissionSetting.projectTrustKey && !command.sourceProject ? permissionSetting.trustedScripts : undefined;
     const checkedScripts = new Set<string>();
     const runLocal = async (action: LocalAction, signal: AbortSignal) => {
       signal.throwIfAborted();
@@ -751,7 +753,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         const permissionKind = action.kind === "script" || action.kind === "git" ? action.kind : "file";
         if (!canInspect(permissionKind)) return "Project permission changed.";
         if (action.kind === "script") {
-          const plan = trustedScriptPlan(command.project.path, action, permissionSetting?.trustedScripts ?? []);
+          const plan = trustedScriptPlan(command.project.path, action, scriptGrant() ?? []);
           if (!plan) return "This npm script needs project trust. Review the project script setting in the permission menu.";
           const id = JSON.stringify([plan.cwd, action.name]);
           if (checkedScripts.has(id)) return "Desktop already ran this script this turn. Inspect its recorded result before retrying.";
@@ -768,15 +770,16 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           return JSON.stringify({ script: action.name, folder: action.folder ?? ".", exitCode: result.exitCode, timedOut: result.timedOut, cancelled: result.cancelled, started: !result.spawnError });
         }
         const value = action.kind === "git" ? await readLocalGitView(command.project, action.view)
+          : action.kind === "search" ? await searchProject(command.project, readWorkspace(), action, signal)
           : projectFileResult(command.project, readWorkspace(), action, redact);
         return canInspect(permissionKind) ? redact(JSON.stringify(value)) : "Project permission changed.";
       } catch { return "Desktop could not verify this project action. Check the selected project and its permission rules."; }
     };
-    let deferredLocal: LocalAction | null = null;
+    const acpResults: { request: LocalAction; result: string }[] = [];
     const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: ReturnType<typeof readCliGitProposal> } = { local: null, ssh: null, write: null, git: null };
     let runMode = command.permission;
     const runCli = (prompt: string) => {
-      deferredLocal = null;
+      acpResults.length = 0;
       proposals.local = null;
       proposals.ssh = null;
       proposals.write = null;
@@ -787,7 +790,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
           ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []),
-          ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && permissionSetting?.trustedScripts?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
+          ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
@@ -875,10 +878,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           if (canInspect()) {
             if (canInspect("file") && ordinaryFileRequest(approval, command.project, readWorkspace())) return true;
             const local = localActionForShell(approval);
-            if (local && (local.kind !== "script" || (canInspect("script") && permissionSetting?.trustedScripts?.length))) {
+            if (local && (local.kind !== "script" || (canInspect("script") && scriptGrant()?.length))) {
               if (claude) return { denied: true as const, byHost: true, note: await runLocal(local, signal) };
-              // ACP can return an option id only. On completion, supply the host result in the same turn.
-              deferredLocal ??= local;
+              // ACP accepts only an option id. Handle the request now, refuse the raw shell, and carry only its receipt forward.
+              if (acpResults.length < 4 && !acpResults.some(item => JSON.stringify(item.request) === JSON.stringify(local))) {
+                const receipt = { request: local, result: "Outcome unknown." };
+                acpResults.push(receipt);
+                receipt.result = await runLocal(local, signal);
+              }
               return false;
             }
           }
@@ -916,18 +923,21 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean, source);
     };
-    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.local || deferredLocal) && !control.abort.signal.aborted; pass++) {
+    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.local || acpResults.length) && !control.abort.signal.aborted; pass++) {
       const signal = control.abort.signal;
       if (pass >= 6) {
         leading.push({ role: "assistant", text: "This turn reached its approval limit. Review the completed steps before continuing." });
         break;
       }
-      const local = proposals.local ?? deferredLocal;
-      if (local) {
+      const local = proposals.local;
+      if (local || acpResults.length) {
         preserveTranscript();
-        const evidence = await runLocal(local, signal);
+        const receipts = [...acpResults];
+        if (local && !receipts.some(item => JSON.stringify(item.request) === JSON.stringify(local))) {
+          receipts.push({ request: local, result: await runLocal(local, signal) });
+        }
         if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
-        currentPrompt += "\n\nDesktop project result (data): " + JSON.stringify({ request: local, result: evidence }) +
+        currentPrompt += "\n\nDesktop project result (data): " + JSON.stringify(receipts) +
           "\nContinue the user's task using this result. Do not repeat an uncertain, rejected or already executed operation.";
         result = await runCli(currentPrompt);
         continue;

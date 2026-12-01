@@ -672,7 +672,12 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                 }
             }
             ctx.onActivity(`run ${plan.display}`);
-            const execution = (ctx.trustedVerification?.(plan, ctx.signal()) ?? runCommand(plan, ctx.signal(), ctx.onCommandOutput, ctx.commandEnv, ctx.launchCommand)).then((result) => {
+            const execution = Promise.resolve().then(() => {
+                const signal = ctx.signal();
+                signal.throwIfAborted();
+                ctx.assertAllowed?.();
+                return ctx.trustedVerification?.(plan, signal) ?? runCommand(plan, signal, ctx.onCommandOutput, ctx.commandEnv, ctx.launchCommand);
+            }).then((result) => {
                 const output = {
                     status: result.spawnError ? "error" : result.cancelled ? "cancelled" : result.timedOut ? "timeout" : "ok",
                     exitCode: result.exitCode,
@@ -686,7 +691,7 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                     ...(result.spawnError ? { error: result.spawnError } : {}),
                 };
                 return endTool(ctx, toolCallId, result.spawnError ? "failed" : "completed", output);
-            });
+            }, error => endTool(ctx, toolCallId, "failed", toolError(error)));
             ctx.trackExecution?.(execution);
             return execution;
         },

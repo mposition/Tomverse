@@ -6,7 +6,7 @@ import test from "node:test";
 import { planCommand } from "../../tomverse-cli/src/commands.js";
 import { Workspace } from "../../tomverse-cli/src/workspace.js";
 import { captureProjectScripts, managedScriptPlan, runProjectScript, trustedScriptPlan } from "../src/host/project-scripts";
-import { localActionForShell, ordinaryFileRequest, projectFileResult, readLocalProposal } from "../src/host/provider-cli-project";
+import { localActionForShell, ordinaryFileRequest, projectFileResult, readLocalProposal, searchProject } from "../src/host/provider-cli-project";
 import { bindProjectRoot } from "../src/host/project-root";
 
 const makeRoot = () => mkdtempSync(join(tmpdir(), "desktop-verification-"));
@@ -35,10 +35,11 @@ test("only an explicitly trusted npm package runs, from its own folder, with its
   assert.equal(managedScriptPlan(root, planCommand({ command: "npm test && npm publish" }, pkg, 30000), grant), null);
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ scripts: { test: "node check.cjs", posttest: "node extra.cjs" } }));
   assert.equal(trustedScriptPlan(root, script, grant), null);
+  assert.notEqual((await runProjectScript(plan, new AbortController().signal)).exitCode, 0, "a manifest changed after planning cannot run");
   await assert.rejects(runProjectScript(plan, AbortSignal.abort()));
 });
 
-test("host inspection accepts concrete reads and Git views without authorizing arbitrary shell text", () => {
+test("host inspection accepts concrete reads and Git views without authorizing arbitrary shell text", async () => {
   const root = makeRoot();
   writeFileSync(join(root, "source.ts"), "first\nsecond\n");
   writeFileSync(join(root, ".env"), "do not read");
@@ -53,6 +54,9 @@ test("host inspection accepts concrete reads and Git views without authorizing a
   assert.equal(ordinaryFileRequest(request("Read file", { kind: "read", paths: ["source.ts"], rawInput: { filePath: "different" } }), project, ws), false);
   assert.deepEqual(projectFileResult(project, ws, { kind: "list" }, text => text), { entries: ["source.ts"], truncated: false });
   assert.throws(() => projectFileResult(project, ws, { kind: "read", path: ".env" }, text => text));
+  assert.deepEqual((await searchProject(project, ws, { kind: "search", text: "second" }, new AbortController().signal)).matches,
+    [{ path: "source.ts", line: 2 }]);
+  assert.deepEqual((await searchProject(project, ws, { kind: "search", text: "do not read" }, new AbortController().signal)).matches, []);
   linkSync(join(root, "source.ts"), join(root, "alias.ts"));
   assert.equal(ordinaryFileRequest(request("Write", { file_path: "alias.ts", content: "x" }), project, ws), false);
   assert.deepEqual(localActionForShell(request("Bash", { command: "git status --short", description: "check status" })), { kind: "git", view: "status" });

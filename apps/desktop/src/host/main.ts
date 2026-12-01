@@ -1517,6 +1517,11 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
   return window;
 }
 
+function projectTrustKeyFor(project: ProjectRoot) {
+  return projectRoot && !project.remote && same(projectRoot.path, project.path) && projectRoot.identity === project.identity
+    ? codeProjectHost.scriptSetting()?.key : undefined;
+}
+
 function currentPermissionMessage() {
   const message = permissionHost.runtimeMessage();
   const setting = codeProjectHost.scriptSetting();
@@ -1527,7 +1532,7 @@ function send(command: WorkerCommand) {
   if (!worker) throw new Error("The Code runtime is unavailable.");
   if (command.type === "start" || command.type === "resume") {
     if (!command.sourceProject && !command.project.remote && isCurrentHistoryScope(command.scope)) {
-      command = { ...command, projectTrustKey: codeProjectHost.scriptSetting()?.key };
+      command = { ...command, projectTrustKey: projectTrustKeyFor(command.project) };
     }
     worker.postMessage(currentPermissionMessage());
   }
@@ -1787,7 +1792,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
-        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, projectTrustKey: codeProjectHost.scriptSetting()?.key, selection: draft.model, independentReview: draft.independentReview,
+        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
@@ -5767,7 +5772,7 @@ function registerIpc() {
     if (parallelStart) {
       parallel.submit({ kind: "parallel", title: cleanText(input.prompt, connection.key).slice(0, 80), folder: project.path, isolated: !!worktree,
         ...(worktree ? { worktree: worktree.info } : {}),
-        start: { type: "start", runId: id, project, sourceProject: worktree ? sourceProject : undefined, projectTrustKey: !worktree ? codeProjectHost.scriptSetting()?.key : undefined, scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference, ...picturesOf(input.prompt) } });
+        start: { type: "start", runId: id, project, projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference, ...picturesOf(input.prompt) } });
       if (handoffId) removeWorkspaceHandoff(handoffId);
       codeReferences.clear();
       ownedCopies.clear();

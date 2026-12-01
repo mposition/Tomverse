@@ -262,6 +262,20 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       assert.equal(await readFile(join(root, "verified.txt"), "utf8"), "once");
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
+      await chooseCli("GPT 6.2 Astra");
+      await send("Verify via Codex [project-verification]");
+      await expect(page.getByText(/Host verification received:/).first()).toBeVisible();
+      assert.equal(await readFile(join(root, "verified.txt"), "utf8"), "onceonce");
+      await newTask();
+      await picker.click();
+      await trust.uncheck();
+      await expect.poll(async () => (await state()).permissions?.projectScripts?.enabled).toBe(false);
+      await page.keyboard.press("Escape");
+      await chooseCli("GPT 6.2 Astra");
+      await send("Verify after revocation [project-verification]");
+      await expect(page.getByText(/Host verification received:.*needs project trust/).first()).toBeVisible();
+      assert.equal(await readFile(join(root, "verified.txt"), "utf8"), "onceonce");
+      await newTask();
       await chooseCli("Claude Fixture Opus");
       await send("Create a draft PR [pr-proposal]");
       await expect(page.getByTestId("code-approval-slot")).toBeVisible();
@@ -495,7 +509,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
       await picker.click();
       await expect(page.getByTestId("permission-item-auto_review")).toContainText("This CLI asks you to review each approval");
-      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Command requests still need your approval");
+      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Other shell commands may need approval");
       await picker.click();
       await send("Continue this recovered task");
       await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);
@@ -857,7 +871,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await send("Wait for a long time [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
     await expect(page.locator(".task-status")).toContainText("Codex · GPT 6.2 Astra");
-    await expect(page.locator("summary", { hasText: /^Allow all runs in the project sandbox\./ })).toBeVisible();
+    await expect(page.locator("summary", { hasText: /^The CLI runs in the project sandbox/ })).toBeVisible();
     const pids = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
     assert.ok(alive(pids.parent) && alive(pids.child));
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();

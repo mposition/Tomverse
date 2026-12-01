@@ -1,5 +1,6 @@
-import { lstatSync, opendirSync } from "node:fs";
+import { lstatSync, opendirSync, openSync, fstatSync, readSync, closeSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import { z } from "zod";
 import { readFileTool } from "../../../tomverse-cli/src/tools.js";
 import { SKIPPED_DIRS, type Workspace } from "../../../tomverse-cli/src/workspace.js";
@@ -15,10 +16,11 @@ const localAction = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("git"), view: gitView }).strict(),
   z.object({ kind: z.literal("read"), path, startLine: z.number().int().positive().optional(), endLine: z.number().int().positive().optional() }).strict(),
   z.object({ kind: z.literal("list"), path: path.optional() }).strict(),
+  z.object({ kind: z.literal("search"), text: z.string().min(1).max(200), path: path.optional() }).strict(),
   projectScript,
 ]);
 export type LocalAction = z.infer<typeof localAction>;
-export const localGuidance = 'For local project inspection, end the pass with just a fenced tomverse-project JSON block. Examples: {"kind":"git","view":"status"} (also branch, diff-stat or log), {"kind":"list","path":"."}, {"kind":"read","path":"src/example.ts","startLine":1,"endLine":80}. Desktop returns the real result in this turn. Prefer this to issuing shell commands that require a card.';
+export const localGuidance = 'For local project inspection, end the pass with just a fenced tomverse-project JSON block. Examples: {"kind":"git","view":"status"} (also branch, diff-stat or log), {"kind":"list","path":"."}, {"kind":"search","text":"symbol","path":"src"} (literal search, returns file and line), {"kind":"read","path":"src/example.ts","startLine":1,"endLine":80}. Desktop returns the real result in this turn. Prefer this to issuing shell commands that require a card.';
 export const scriptGuidance = 'For verification scripts trusted by the person, use the same tomverse-project block with {"kind":"script","folder":".","name":"test"}. folder is a project-relative npm package folder. Wait for the host exit status. Never retry an unknown or declined execution.';
 export function readLocalProposal(text: string): LocalAction | null {
   const block = /^\x60{3}tomverse-project[ \t]*\r?\n([\s\S]{1,1800})\r?\n\x60{3}$/.exec(text.trim());
@@ -32,20 +34,29 @@ const gitCommands = new Map<string, LocalGitView>([
 ]);
 export function localActionForShell(approval: CliApproval): LocalAction | null {
   if (!["Bash", "PowerShell"].includes(approval.tool)) return null;
-  const input = z.object({ command: z.string().max(1024), description: z.string().optional(), run_in_background: z.literal(false).optional() }).strict().safeParse(approval.input);
+  const input = z.object({ command: z.string().max(1024), description: z.string().optional(), timeout: z.number().int().positive().optional(), run_in_background: z.literal(false).optional() }).strict().safeParse(approval.input);
   if (!input.success) return null;
   const cmd = input.data.command.trim();
   const view = gitCommands.get(cmd);
-  if (view) return { kind: "git", view };
-  return scriptForCommand(cmd);
+  if (view && (input.data.timeout ?? 5000) >= 5000) return { kind: "git", view };
+  const inspect = /^(ls|cat) ([\w@./-]+)$/.exec(cmd);
+  if (cmd === "ls") return { kind: "list" };
+  if (inspect && !inspect[2]!.startsWith("-")) return inspect[1] === "ls" ? { kind: "list", path: inspect[2]! } : { kind: "read", path: inspect[2]! };
+  const cd = /^cd ([\w@./-]+) && (npm(?:\.cmd)? .+)$/.exec(cmd);
+  const script = scriptForCommand(cd?.[2] ?? cmd);
+  return script ? projectScript.safeParse({ ...script, folder: cd?.[1],
+    ...(input.data.timeout && { timeoutMs: Math.min(300_000, input.data.timeout) }) }).data ?? null : null;
+}
+
+function availablePath(value: string, workspace: Workspace) {
+  return !namesCredential(value, workspace.root) && !value.split(/[\\/]/).some(part => SKIPPED_DIRS.has(part.toLowerCase()));
 }
 
 export function projectFileResult(project: ProjectRoot, workspace: Workspace, action: Extract<LocalAction, {kind: "read" | "list"}>, redact: (text: string) => string) {
   assertProjectRoot(project);
   const input = action.path ?? ".";
   const file = workspace.resolve(input, "write"); // Use the no-links path check for host reads as well.
-  const permitted = (value: string) => !namesCredential(value, workspace.root) && !value.split(/[\\/]/).some(part => SKIPPED_DIRS.has(part.toLowerCase()));
-  if (!permitted(file.relative) || (action.kind === "read" && lstatSync(file.absolute).nlink !== 1)) throw new Error("File unavailable.");
+  if (!availablePath(file.relative, workspace) || (action.kind === "read" && lstatSync(file.absolute).nlink !== 1)) throw new Error("File unavailable.");
   if (action.kind === "read") return readFileTool({ workspace, readByteLimit: 8000, redactText: redact }, action);
   const dir = opendirSync(file.absolute);
   const names: string[] = [];
@@ -54,10 +65,50 @@ export function projectFileResult(project: ProjectRoot, workspace: Workspace, ac
     for (let i = 0; i < 1024 && names.length < 128; i++) {
       const item = dir.readSync();
       if (!item) { truncated = false; break; }
-      if ((item.isFile() || item.isDirectory()) && permitted(join(file.relative, item.name))) names.push(item.name + (item.isDirectory() ? "/" : ""));
+      if ((item.isFile() || item.isDirectory()) && availablePath(join(file.relative, item.name), workspace)) names.push(item.name + (item.isDirectory() ? "/" : ""));
     }
   } finally { dir.closeSync(); }
   return { entries: names.sort(), truncated };
+}
+
+/** Look only in eligible ordinary project files. No executable from the project or shell is involved. */
+export async function searchProject(project: ProjectRoot, workspace: Workspace, action: Extract<LocalAction, {kind: "search"}>, signal: AbortSignal) {
+  const pending = [action.path ?? "."];
+  const matches: { path: string; line: number }[] = [];
+  let remaining = 8 * 1024 * 1024;
+  let truncated = false;
+  for (let visited = 0; pending.length && visited < 2500 && remaining > 0 && matches.length < 50; visited++) {
+    if (visited % 32 === 0) { await yieldTurn(); signal.throwIfAborted(); assertProjectRoot(project); }
+    const next = pending.pop()!;
+    try {
+      const entry = workspace.resolve(next, "write");
+      if (!availablePath(entry.relative, workspace)) continue;
+      const stat = lstatSync(entry.absolute);
+      if (stat.isDirectory()) {
+        const children = projectFileResult(project, workspace, { kind: "list", path: entry.relative }, text => text);
+        if (!("entries" in children)) continue;
+        truncated ||= children.truncated;
+        pending.push(...children.entries.map(name => join(entry.relative, name)).reverse());
+      } else if (stat.isFile() && stat.nlink === 1 && stat.size <= Math.min(remaining, 256 * 1024)) {
+        const fd = openSync(entry.absolute, "r");
+        try {
+          const opened = fstatSync(fd);
+          if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.nlink !== 1) continue;
+          const bytes = Buffer.alloc(stat.size);
+          const count = readSync(fd, bytes, 0, bytes.length, 0);
+          remaining -= count;
+          const body = bytes.subarray(0, count);
+          if (body.includes(0)) continue;
+          const lines = body.toString("utf8").split("\n");
+          for (let index = 0; index < lines.length; index++) {
+            if (lines[index]!.includes(action.text)) matches.push({ path: entry.relative, line: index + 1 });
+            if (matches.length >= 50) break;
+          }
+        } finally { closeSync(fd); }
+      } else if (stat.isFile() && stat.nlink === 1) truncated = true;
+    } catch { if (next === (action.path ?? ".")) throw new Error("Search folder unavailable."); }
+  }
+  return { matches, truncated: truncated || pending.length > 0 || matches.length >= 50 };
 }
 
 const fileInput = z.object({ file_path: z.string().min(1).max(4096) });

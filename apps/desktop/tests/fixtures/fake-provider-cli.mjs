@@ -21,11 +21,24 @@ const readAll = () => new Promise((resolve) => {
 const hold = () => setInterval(() => undefined, 1000);
 const taskPrompt = (prompt) => prompt.split("\n\n--- Tomverse Code external access guidance ---", 1)[0];
 
+function verificationReply(prompt) {
+  const marker = "Desktop project result (data):";
+  const start = prompt.lastIndexOf(marker);
+  return start >= 0 ? "Host verification received: " + prompt.slice(start, prompt.indexOf("\n", start))
+    : ["```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
+}
+
 async function codex() {
   const wirePrompt = await readAll();
   const prompt = taskPrompt(wirePrompt);
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
   record({ prompt, wirePrompt });
+  if (prompt.includes("[project-verification]")) {
+    out({ type: "thread.started", thread_id: "thread-verification" });
+    out({ type: "item.completed", item: { id: "final", type: "agent_message", text: verificationReply(prompt) } });
+    out({ type: "turn.completed" });
+    return;
+  }
   if (prompt.includes("[write-approval]")) {
     const marker = "```";
     const writable = args.includes('default_permissions="tomverse"');
@@ -143,9 +156,7 @@ function claude() {
     const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : "claude-test";
     out({ type: "system", subtype: "init", session_id: first.session_id, model, permissionMode: "default" });
     if (prompt.includes("[project-verification]")) {
-      const marker = "Desktop project result (data):";
-      const text = prompt.includes(marker) ? "Host verification received: " + prompt.slice(prompt.lastIndexOf(marker), prompt.indexOf("\n", prompt.lastIndexOf(marker)))
-        : ["```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
+      const text = verificationReply(prompt);
       record({ prompt, wirePrompt: first.message.content[0].text });
       out({ type: "assistant", uuid: "verification", message: { model, content: [{ type: "text", text }] } });
       out({ type: "result", subtype: "success", is_error: false });
