@@ -92,6 +92,7 @@ import {
 import { modelReasoningEfforts, modelReasoningEffortSteps, modelWithReasoningEffort, reasoningEffortEnabled, reasoningEffortStepsEnabled } from "@/lib/reasoningEffort";
 import { applyLlmModelPick, selectAutoModel } from "@/lib/autoModelSelection";
 import { pickAutoModelWithLlm } from "@/lib/autoLlmRouter";
+import { readActiveRouterGuidance } from "@/lib/autoLlmRouterGuidance";
 import { chatRouterLocationFusionEnabled, existingChatRouterLocationFusionEnabled } from "@/lib/chatRouterLocationFusionEnabled";
 import { consumeChatLocationIntentLimit } from "@/lib/chatLocationIntentRateLimit";
 import { openRouterLocation, routerLocationDigest, sealRouterLocation, type RouterLocationContinuation } from "@/lib/chatRouterLocationContinuation";
@@ -1798,6 +1799,7 @@ async function handleChatPost(
             webSearchMode === "always" && !wantsFusion && !isResearchPreview && !deepResearchDepth &&
             modelId !== DEEP_RESEARCH_MODEL_ID && !currentLocation && !mcpConnectionId && !turnCarriesAttachments(messages);
         let preparedExploration: Promise<boolean | undefined> | undefined;
+        let preparedRouterGuidance: ReturnType<typeof readActiveRouterGuidance> | undefined;
         const refuseRefinerDecision = (reason: PromptRefinerRefusalReason, status = 409): never => {
             refinerRefusalReasonForLog = reason;
             throw new ChatAccessError(status, "PROMPT_REFINER_DECISION_UNAVAILABLE", "The Prompt Refiner decision is no longer available.");
@@ -1842,6 +1844,12 @@ async function handleChatPost(
                 process.env.CHAT_AUTO_PRESEARCH_PREPARATION_OVERLAP_ENABLED === "true") {
                 // This read carries no turn input. A missed read uses the ordinary lookup.
                 preparedExploration = isAutoExplorationEnabled().catch(() => undefined);
+            }
+            if (existingFusion && resumeToken === undefined &&
+                process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true") {
+                // Guidance has no turn input. Leave model settings, budget admission,
+                // and provider calls at their ordinary boundaries.
+                preparedRouterGuidance = readActiveRouterGuidance();
             }
             try {
                 refinerPreview = await previewPromptRefinerChatExecution({
@@ -3099,6 +3107,7 @@ async function handleChatPost(
                       userId: session?.user?.id ?? null,
                       conversationId: conversationId ?? null,
                       traceId,
+                      preparedGuidance: preparedRouterGuidance,
                       // Atomic Refiner consume restores this exact preview
                       // before provider dispatch. A second rewrite would be
                       // discarded, including an explicit keep-original choice.
@@ -4059,6 +4068,9 @@ async function handleChatPost(
                         routerCallOutcome === "error" || routerCallOutcome === "timeout"
                         ? { routerOutcome: routerCallOutcome } : {}) }, process.env.NEXTAUTH_SECRET!);
                 return routerLocationResponse(llmPick?.requiresLocation === true ? true : null, traceId, { continuation });
+            } else if (existingFusion && refinerPreview && routerCallOutcome === "picked") {
+                // The paired browser sample and the Router ran on one request.
+                latency.setRefinerRouterPreparation(preparedRouterGuidance ? "overlap" : "sequential");
             }
         }
         if (autoImageDecision.image) {
@@ -7002,7 +7014,10 @@ async function handleChatPost(
                     }
                 }
                 searchObservation?.presearch(injected, Boolean(lookupStep));
-            } finally { finishPresearch(); }
+            } finally {
+                const presearchMs = finishPresearch();
+                searchObservation?.recordPresearchMs(presearchMs);
+            }
             await providerBudgetNotice;
         }
         const { messages: splitSdkMessages, instructions: sdkInstructions } =
@@ -7707,7 +7722,7 @@ async function handleChatPost(
                 turnTimingLogged = true;
                 latency.finish(outcome, dispatched.modelId, dispatched.provider);
                 logChatTurnTiming({
-                    search: searchObservation?.summary(outcome === "completed" ? generatedText : null),
+                    search: searchObservation?.summary(outcome === "completed" && dispatched.attemptIndex === 0 ? generatedText : null),
                     presearchPreparationArm,
                     traceId,
                     modelId: dispatched.modelId,

@@ -4,7 +4,11 @@ import type { AppManagedSearchSnapshot } from "./appManagedWebSearchCore";
 type SearchStep = {
   text: string;
   toolCalls: readonly { toolName: string }[];
+  performance?: { responseTimeMs: number; timeToFirstOutputMs?: number };
 };
+
+const isDuration = (value: number | undefined): value is number =>
+  value !== undefined && Number.isFinite(value) && value >= 0;
 
 function returnedResults(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
@@ -27,7 +31,7 @@ function mentionedSourceUrls(text: string, sources: AppManagedSearchSnapshot["so
   return mentioned;
 }
 
-/** Measure the primary app-managed search path. Only counts leave this closure. */
+/** Measure the primary app-managed search path. Only counts and timings leave this closure. */
 export function createChatSearchObservation(input: {
   flagEnabled: boolean;
   planOffered: boolean;
@@ -40,9 +44,13 @@ export function createChatSearchObservation(input: {
   let searchStepsAfterResults = 0, priorResults = false;
   let groundedLookupStep = false;
   let presearchEntered = false, evidenceInjected = false, presearchBackendRequests = 0;
+  let presearchMs: number | null = input.flagEnabled ? null : 0;
+  let providerResponseMs = 0, timedProviderSteps = 0;
+  let firstProviderOutputMs: number | null = null;
   let injectedUrls = new Set<string>();
   let sourceCards: number | null = null;
   return {
+    recordPresearchMs(ms: number) { presearchMs = ms; },
     presearch(injected: boolean, directStep = false) {
       groundedLookupStep = directStep;
       presearchEntered = true;
@@ -64,6 +72,13 @@ export function createChatSearchObservation(input: {
       },
       onStepEnd(step: SearchStep) {
         finishedSteps++;
+        const responseMs = step.performance?.responseTimeMs;
+        if (isDuration(responseMs)) {
+          providerResponseMs += responseMs;
+          timedProviderSteps++;
+        }
+        const firstOutputMs = step.performance?.timeToFirstOutputMs;
+        if (finishedSteps === 1 && isDuration(firstOutputMs)) firstProviderOutputMs = Math.round(firstOutputMs);
         const searches = step.toolCalls.filter(call => call.toolName === "web_search").length;
         searchToolCalls += searches;
         if (searches > 0 && priorResults) searchStepsAfterResults++;
@@ -75,10 +90,16 @@ export function createChatSearchObservation(input: {
     summary(answer: string | null) {
       const final = input.snapshot();
       const mentioned = answer === null ? null : mentionedSourceUrls(answer, final.sources);
+      // Retries and interrupted calls may have no completed SDK step.
+      const providerTimingComplete = answer !== null && modelCalls > 0 && modelCalls === timedProviderSteps &&
+        modelCalls === finishedSteps;
       return {
         flagEnabled: input.flagEnabled, planOffered: input.planOffered,
         plannedQueries: input.plannedQueries, selectionEligible: input.selectionEligible,
         presearchEntered, presearchBackendRequests, evidenceInjected,
+        presearchMs,
+        answerProviderMs: providerTimingComplete ? Math.round(providerResponseMs) : null,
+        firstProviderOutputMs: providerTimingComplete ? firstProviderOutputMs : null,
         ...(groundedLookupStep ? { groundedLookupStep } : {}),
         injectedSources: injectedUrls.size, modelCalls, modelCallsWithSearchResults, finishedSteps, toolOnlySearchSteps,
         searchToolCalls, searchStepsAfterResults,
