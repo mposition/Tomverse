@@ -12,7 +12,7 @@ const MAX_ROWS = 1_500;
 
 /** Best effort diagnostics, deliberately outside the response's critical path. */
 export async function recordResponseLatency(id: string, sample: ResponseLatencySample) {
-  if (process.env.E2E_DISABLE_DATABASE === "true") return;
+  if (process.env.E2E_DISABLE_DATABASE === "true") return true;
   try {
     const dimensions = responseLatencyDimensionsSchema.parse({
       product: sample.product, mode: sample.mode, modelId: sample.modelId, provider: sample.provider,
@@ -28,8 +28,10 @@ export async function recordResponseLatency(id: string, sample: ResponseLatencyS
             : {}) } }],
       skipDuplicates: true,
     });
+    return true;
   } catch {
     console.warn(JSON.stringify({ event: "response_latency_record_failed", sampleId: id, source: sample.source }));
+    return false;
   }
 }
 

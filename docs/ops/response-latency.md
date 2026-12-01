@@ -48,6 +48,15 @@ with the sample ID and source. Use the ID with the `:client` suffix to
 correlate either event with the corresponding server attempt. A browser
 report that never arrives has no ingestion event.
 
+The timing endpoint acknowledges stored samples and duplicates with 204. A
+storage failure returns 503. The browser first sends the finished sample as a
+keepalive request and retries the identical payload once on a transport error
+or a 5xx response using a normal request. The report remains in memory only.
+A second delivery is keyed to the same signed sample ID, so a lost
+acknowledgement cannot create a second sample. A missing report remains an
+unknown browser measurement, including when the page closed before it had a
+finished sample. Correlate repeated ingestion log lines by sample ID.
+
 Empty windows have null percentiles and rate. `status: unavailable` indicates
 the measurement could not be read.
 

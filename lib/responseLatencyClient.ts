@@ -3,6 +3,19 @@ import { boundedLatencyMs, createLatencyStages } from "./responseLatencyStages";
 
 const localTurnMeasure = "tomverse.chat.turn";
 
+async function sendTimingReport(body: string) {
+  for (const keepalive of [true, false]) {
+    try {
+      const response = await fetch("/api/chat/timing", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive,
+      });
+      void response.body?.cancel().catch(() => {});
+      if (response.status < 500 || response.status > 599) return;
+    } catch { /* A transport or keepalive budget failure can use a normal request. */ }
+    if (keepalive) await new Promise<void>(resolve => setTimeout(resolve, 250));
+  }
+}
+
 /** No content, identity, model strings or wall-clock timestamps leave the browser. */
 export function createClientLatency(startedAt?: number, initialStages: ClientLatencyStages = {}, now = () => performance.now()) {
   const started = startedAt ?? now();
@@ -53,11 +66,7 @@ export function createClientLatency(startedAt?: number, initialStages: ClientLat
         performance.measure(localTurnMeasure, { start: started, duration: completionMs,
           detail: { clock: startedAt === undefined ? "panel" : "submit", outcome, firstContentMs } });
       } catch { /* User Timing support is optional. */ }
-      // One best-effort report; diagnostics must not delay or retry the answer.
-      try {
-        void fetch("/api/chat/timing", { method: "POST", headers: { "Content-Type": "application/json" },
-          body, keepalive: true }).then(response => response.body?.cancel()).catch(() => {});
-      } catch { /* A native fetch adapter may reject synchronously. */ }
+      void sendTimingReport(body);
     },
   };
 }
