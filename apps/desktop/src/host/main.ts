@@ -1750,7 +1750,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
         provider, file: resolved.file, prompt: draft.prompt, permission, selection: draft.model, independentReview: draft.independentReview,
-        ...(previous ? { previous: { title: previous.title, entries: previous.entries, changes: previous.changes, references: previous.references, liveCliTests: previous.liveCliTests },
+        ...(previous ? { previous: { title: previous.title, plan: previous.plan, entries: previous.entries, changes: previous.changes, references: previous.references, liveCliTests: previous.liveCliTests },
           historyContext: liveCliContext(previous, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
         protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),

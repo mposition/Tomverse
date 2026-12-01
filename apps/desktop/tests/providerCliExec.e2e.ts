@@ -228,6 +228,9 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
       await page.evaluate((id) => window.desktop.openHistory(id), recoveryId);
       await expect.poll(async () => (await state()).task?.liveCliModel).toBe("Fable 5.2");
       assert.equal((await state()).task?.transmission.at(-1)?.receipt.status, "refunded");
+      await expect(page.locator(".reported-task-list").filter({ hasText: "Inspect the files" })).toContainText("1/2 complete");
+      await page.locator(".code-read-evidence summary").click();
+      await expect(page.locator(".code-read-evidence code")).toHaveText(["notes.txt"]);
       assert.equal((await state()).history.filter((row) => row.id === recoveryId).length, 1);
       await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
       await send("Continue this recovered task");
@@ -252,6 +255,10 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
     await expect(answer.getByRole("link", { name: "Documentation" })).toHaveAttribute("href", "https://example.com/docs");
     await expect(answer.getByRole("link", { name: "https://example.org/permit", exact: true })).toHaveAttribute("href", "https://example.org/permit");
     await expect(answer).toContainText("을 참고");
+    const progress = page.locator(".reported-task-list").filter({ hasText: "Inspect the permit" });
+    await expect(progress).toHaveCount(1);
+    await expect(progress).toContainText("1/2 complete");
+    await expect(progress).toContainText("Publish the change");
     await expect(answer.getByRole("link", { name: "Local path" })).toHaveCount(0);
     await expect.poll(async () => (await state()).busy).toBe(false);
     assert.equal((await state()).task?.id, legacyId);

@@ -11,7 +11,7 @@ export function AnswerMessage({ text, language }: { text: string; language: Lang
 
 export function AnswerBasis({ task, language }: { task: Task; language: Language }) {
   if (!task.readOnly || task.status !== "completed" || !task.entries.some((entry) => entry.role === "assistant")) return null;
-  const model = task.transmission.at(-1)?.model ?? task.model;
+  const model = task.liveCli ? task.liveCliModel : task.transmission.at(-1)?.model ?? task.model;
   const copy = desktopEvidenceCopy[language];
   return <p className="notice">
     {copy.readOnly}{model && ` · ${model}`}. {copy.readOnlyHint}
