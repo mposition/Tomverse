@@ -280,8 +280,18 @@ to cite the existing evidence and to search for a missing fact, conflicting
 result or missing official source. If all excerpts returned by a subsequent
 search already appeared verbatim in the evidence sent to the model, or in an
 earlier follow-up search result of the same answer, the tool labels them as
-repeated. A changed snippet, date or URL preserves the original
-notice. The model receives the original source records in either case.
+repeated. If every result in the follow-up is repeated, its model-facing
+output omits excerpts already present verbatim in the injected presearch
+packet. The source title, URL and date remain available. A changed snippet,
+date or URL keeps the complete output. Search requests, cached results and
+citation metadata keep the original evidence.
+
+The Himeji replay first supplies the [UNESCO property page](https://whc.unesco.org/en/list/661/).
+A reworded search returns the same excerpt, then a targeted search finds
+the [individual inscription decision](https://whc.unesco.org/en/decisions/3337/).
+The replay checks the year 1993, criteria (i) and (iv), and the direct decision
+URL in the answer. The optional Chromium run records first content and
+completion using replayed search and model responses.
 
 DashScope enables thinking by default on Qwen 3.8 Flash. For a direct lookup
 with no configured reasoning effort, the switch sets a 128-token thinking
