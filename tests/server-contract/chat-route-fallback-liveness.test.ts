@@ -4,6 +4,7 @@ import test, { mock } from "node:test";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import * as aiModule from "ai";
 import { MockLanguageModelV4 } from "ai/test";
@@ -20,6 +21,7 @@ import {
 } from "@/lib/chatResponseAttemptCore";
 import { buildTaskProfile } from "@/lib/taskProfileCore";
 import { DispatchBoundaryError } from "@/lib/routingAttemptStore";
+import type { ChatSearchSummary } from "@/lib/chatSearchObservation";
 import type { ResponseLatencySample } from "@/lib/responseLatencyCore";
 
 /**
@@ -107,6 +109,39 @@ let llmSearchModelId: string | undefined;
 let llmSearchFileIntent: boolean | undefined;
 let llmSimpleLookup: boolean | undefined;
 let pairedSearchModel: MockLanguageModelV4 | undefined;
+const pairedSearchCases = [
+  {
+    id: "nasa-voyager",
+    question: "When did Voyager 1 and Voyager 2 launch? Cite both NASA mission pages.",
+    initial: {
+      query: "NASA Voyager 1 launch date", title: "NASA Voyager 1",
+      url: "https://science.nasa.gov/mission/voyager/voyager-1/",
+      snippet: "Voyager 1 launched on September 5, 1977.",
+    },
+    followUp: {
+      query: "NASA Voyager 2 launch date", title: "NASA Voyager 2",
+      url: "https://science.nasa.gov/mission/voyager/voyager-2/",
+      snippet: "Voyager 2 launched on August 20, 1977.",
+    },
+    repeatsInitialSearch: false,
+  },
+  {
+    id: "rfc-retry-after",
+    question: "What does HTTP 429 mean, and what forms can Retry-After take? Cite the RFCs.",
+    initial: {
+      query: "RFC 6585 429 meaning", title: "RFC 6585",
+      url: "https://www.rfc-editor.org/rfc/rfc6585.html#section-4",
+      snippet: "HTTP 429 signals rate limiting. A response can include Retry-After.",
+    },
+    followUp: {
+      query: "RFC 9110 Retry-After formats", title: "RFC 9110",
+      url: "https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3",
+      snippet: "Retry-After accepts an HTTP date or a delay expressed in seconds.",
+    },
+    repeatsInitialSearch: true,
+  },
+];
+let pairedSearchCase: (typeof pairedSearchCases)[number] | undefined;
 let forceAppManagedSearch = false;
 let forceNativeSearch = false;
 let refusePresearchAdmission = false;
@@ -143,12 +178,11 @@ mock.module(mod("lib/webSearchBackendAdapter.ts"), { namedExports: {
   runWebSearchBackendRequest: async (_backend: unknown, request: { query: string }) => {
     assert.equal(ledger.accessAcquisitions, 1, "search cannot precede credit admission");
     presearchCalls.push(request);
-    if (pairedSearchModel) {
-      const followUp = request.query === "dependent fact";
-      assert.ok(followUp || request.query === "one fact");
-      return { ok: true, results: [{ title: followUp ? "Follow-up source" : "Initial source",
-        url: followUp ? "https://example.com/follow-up" : "https://example.com/initial",
-        snippet: followUp ? "The verified total is 42." : "The initial count is 17." }] };
+    if (pairedSearchCase) {
+      const result = [pairedSearchCase.initial, pairedSearchCase.followUp].find(source => source.query === request.query);
+      assert.ok(result, "use the same two official sources in both arms");
+      await delay(10);
+      return { ok: true, results: [{ title: result.title, url: result.url, snippet: result.snippet }] };
     }
     if (failPresearchBackend === "all" || (failPresearchBackend === "partial" && request.query === "another fact")) return { ok: false, failure: "backend_timeout" };
     return { ok: true, results: [{ title: "Search evidence", url: "https://example.com/evidence", snippet: "Verified fixture fact." }] };
@@ -1058,7 +1092,7 @@ const OVERRIDES: Record<string, Record<string, (args: never) => unknown>> = {
       }
       return {
         id: where?.id ?? SOURCE_USER_MESSAGE_ID,
-        content: trivialRouterTrial?.text ?? "이 질문에 답해 줘",
+        content: pairedSearchCase?.question ?? trivialRouterTrial?.text ?? "이 질문에 답해 줘",
         attachments: persistedSourceAttachments,
       };
     },
@@ -4260,19 +4294,23 @@ test("Guest Auto provider unknown retains the converted hold and confirms its re
 });
 
 
-async function compareSavedSearch(repeatsInitialSearch: boolean) {
+async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
   const oldFlag = process.env.CHAT_ROUTER_PRESEARCH_ENABLED;
   const oldBrave = process.env.BRAVE_SEARCH_API_KEY;
   const oldEnv = process.env.APP_ENV;
   process.env.APP_ENV = "dev"; // Normal dev Auto cohort, without a fault-injection header.
   process.env.BRAVE_SEARCH_API_KEY = "synthetic-never-sent";
-  llmSearchQueries = ["one fact"];
+  pairedSearchCase = fixture;
+  const { question, initial, followUp, repeatsInitialSearch } = fixture;
+  llmSearchQueries = [initial.query];
   llmSearchModelId = "gpt-6-luna";
   llmSearchFileIntent = false;
-  const answer = "The initial count is 17 [source](https://example.com/initial). The verified total is 42.";
+  const answer = `${initial.snippet} [Source](${initial.url}) ${followUp.snippet} [Source](${followUp.url})`;
   const outcomes = [];
+  const events: Record<string, unknown>[] = [];
+  const pair = { caseId: fixture.id, repeat: 1, off: "", on: "" };
   try {
-    for (const enabled of [false, true]) {
+    for (const enabled of repeatsInitialSearch ? [true, false] : [false, true]) {
       process.env.CHAT_ROUTER_PRESEARCH_ENABLED = String(enabled);
       presearchCalls.length = 0;
       const steps: Array<{ hasInitial: boolean; hasFollowUp: boolean; backendCalls: number }> = [];
@@ -4280,14 +4318,16 @@ async function compareSavedSearch(repeatsInitialSearch: boolean) {
       // received. The real AI SDK drives the route's registered search tool.
       pairedSearchModel = new MockLanguageModelV4({ doStream: async ({ prompt }) => {
         const facts = JSON.stringify(prompt);
-        const hasInitial = facts.includes("The initial count is 17.");
-        const hasFollowUp = facts.includes("The verified total is 42.");
+        assert.ok(facts.includes(question));
+        const hasInitial = facts.includes(initial.snippet);
+        const hasFollowUp = facts.includes(followUp.snippet);
         steps.push({ hasInitial, hasFollowUp, backendCalls: presearchCalls.length });
+        await delay(5);
         return { stream: new ReadableStream({ start(controller) {
           if (!hasFollowUp) {
             controller.enqueue({ type: "tool-call", toolCallId: `search_${steps.length}`, toolName: "web_search",
               input: JSON.stringify({ query: hasInitial && (!repeatsInitialSearch || steps.length > 1)
-                ? ["one fact", "dependent fact"] : "one fact" }) });
+                ? [initial.query, followUp.query] : initial.query }) });
           } else {
             controller.enqueue({ type: "text-start", id: "answer" });
             controller.enqueue({ type: "text-delta", id: "answer", delta: answer });
@@ -4299,7 +4339,8 @@ async function compareSavedSearch(repeatsInitialSearch: boolean) {
           controller.close();
         } }) };
       } });
-      const { body, streamError } = await ask("answers", "claimed", 200, false, undefined, true, false, undefined, "always");
+      const { body, streamError } = await ask("answers", "claimed", 200, false,
+        [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: question }], true, false, undefined, "always");
       assert.equal(streamError, null);
       assert.equal(attempts.length, 1);
       assert.equal(attempts[0].modelId, llmSearchModelId);
@@ -4314,10 +4355,15 @@ async function compareSavedSearch(repeatsInitialSearch: boolean) {
         { queryCount: number; citations: Array<{ url: string }> };
       assert.equal(metadata.queryCount, 2);
       const sources = metadata.citations.map(source => source.url).sort();
-      assert.deepEqual(sources, ["https://example.com/follow-up", "https://example.com/initial"]);
+      assert.deepEqual(sources, [initial.url, followUp.url].sort());
       const answerText = splitStreamKeepaliveSignal(displayText).text;
       assert.equal(answerText, answer);
-      assert.deepEqual(timingLines[0].search, {
+      const { presearchMs, answerProviderMs, firstProviderOutputMs, ...observed } = timingLines[0].search as ChatSearchSummary;
+      if (enabled) assert.ok(presearchMs !== null && presearchMs > 0);
+      else assert.equal(presearchMs, 0);
+      assert.ok(answerProviderMs !== null && answerProviderMs > 0);
+      assert.ok(firstProviderOutputMs !== null && firstProviderOutputMs > 0 && firstProviderOutputMs <= answerProviderMs);
+      assert.deepEqual(observed, {
         flagEnabled: enabled, planOffered: enabled, plannedQueries: enabled ? 1 : 0, selectionEligible: true,
         presearchEntered: enabled, presearchBackendRequests: enabled ? 1 : 0,
         evidenceInjected: enabled, injectedSources: enabled ? 1 : 0,
@@ -4325,21 +4371,28 @@ async function compareSavedSearch(repeatsInitialSearch: boolean) {
         finishedSteps: steps.length, toolOnlySearchSteps: modelUsesInitialResults ? 1 : 2,
         searchToolCalls: modelUsesInitialResults ? 1 : 2, searchStepsAfterResults: enabled && repeatsInitialSearch ? 2 : 1,
         answerBackendRequests: enabled ? 1 : 2, successfulBackendRequests: 2,
-        returnedSources: 2, sourceCards: 2, mentionedSources: 1, mentionedInjectedSources: enabled ? 1 : 0,
+        returnedSources: 2, sourceCards: 2, mentionedSources: 2, mentionedInjectedSources: enabled ? 1 : 0,
       });
+      pair[enabled ? "on" : "off"] = String(timingLines[0].traceId);
+      events.push(timingLines[0]);
       outcomes.push({ answer: answerText, sources, tools: attempts[0].toolNames.sort() });
     }
     assert.deepEqual(outcomes[0], outcomes[1]);
+    const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
+    const report = comparePresearch([pair], events, []);
+    assert.equal(report.sameModelWithPresearchPairs, 1);
+    for (const metric of ["presearchMs", "answerProviderMs", "firstProviderOutputMs"]) {
+      assert.equal(report.matchedSameModelWithPresearch[metric].onMinusOff.count, 1, metric);
+    }
   } finally {
-    pairedSearchModel = undefined; llmSearchQueries = undefined; llmSearchModelId = undefined; llmSearchFileIntent = undefined;
+    pairedSearchCase = undefined; pairedSearchModel = undefined; llmSearchQueries = undefined; llmSearchModelId = undefined; llmSearchFileIntent = undefined;
     if (oldFlag === undefined) delete process.env.CHAT_ROUTER_PRESEARCH_ENABLED; else process.env.CHAT_ROUTER_PRESEARCH_ENABLED = oldFlag;
     if (oldBrave === undefined) delete process.env.BRAVE_SEARCH_API_KEY; else process.env.BRAVE_SEARCH_API_KEY = oldBrave;
     if (oldEnv === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = oldEnv;
   }
 }
-for (const repeatsInitialSearch of [false, true]) {
-  test(`a saved GPT 6 Luna question uses the same sources with presearch off and on (repeats initial search: ${repeatsInitialSearch})`,
-    () => compareSavedSearch(repeatsInitialSearch));
+for (const fixture of pairedSearchCases) {
+  test(`matched presearch keeps official sources and separates provider time: ${fixture.id}`, () => compareSavedSearch(fixture));
 }
 
 test("router presearch stays behind admission, preserves search recovery policy and retains incurred cost on failure", async () => {

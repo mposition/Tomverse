@@ -43,8 +43,10 @@ export function createServerLatency(id: string, now = () => performance.now()) {
       if (key === "routingMs") timings.beforeRoutingMs = duration(started);
       return () => {
         if (openStage?.key === key) openStage = null;
-        timings[key] = duration(since);
+        const elapsedMs = duration(since);
+        timings[key] = elapsedMs;
         if (key === "routingMs") routingEnded = now();
+        return elapsedMs;
       };
     },
     provider() {

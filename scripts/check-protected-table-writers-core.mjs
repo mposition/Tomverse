@@ -4732,11 +4732,11 @@ export const RUNTIME_SQL_ALLOWLIST = [
       "AMUX v4 activation diagnostic: one pg import; a fixed allowlist of ciphertext/key columns (now including the v19 session result and, from 2026-11-18, the v22 changed-path list ciphertext) yields counts only inside BEGIN REPEATABLE READ READ ONLY with statement and idle-transaction timeouts. No audit, model call, switch or body write. S3 probes only version listing in an unused namespace and bucket versioning status; neither proves key deletion. Fingerprint is bound to the complete reviewed script.",
   },
   {
-    path: "scripts/compare-chat-presearch.mjs",
-    sha256: "2f4b12b5fa1b4ab545880172ef30b2d575ba962f2d87719dc81c7ba16a73fb17",
+    path: "scripts/read-chat-presearch-timings.mjs",
+    sha256: "f0e00f8dae5b80a8327e33762d376c58f5702101af635f567f00c5514007b6ee",
     count: 1,
     reason:
-      "Local presearch comparison (--db): one pg import; a single parameterized SELECT over ResponseLatencySample inside BEGIN READ ONLY with a statement timeout. No write.",
+      "Local presearch comparison (--db) reader: one pg import; a single parameterized SELECT over ResponseLatencySample inside BEGIN READ ONLY with a statement timeout. No write. The report's aggregation does not import a database driver.",
   },
   {
     path: "scripts/baseline-existing-database.mjs",
