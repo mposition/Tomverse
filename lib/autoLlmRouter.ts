@@ -14,7 +14,7 @@ import {
     buildChatImageIntentSystem, chatImageIntentUserMessage, chatImageIntentOutputSchema, parseChatImageIntentOutput,
     type ChatImageDecision, type ChatImageIntentContext,
 } from "@/lib/chatImageIntentCore";
-import type { AiModel } from "@/lib/models";
+import { AVAILABLE_MODELS, type AiModel } from "@/lib/models";
 import { prisma } from "@/lib/prisma";
 import { readAutoLlmRouterModelId, readAutoLlmRouterRewrite } from "@/lib/autoLlmRouterSettings";
 import { readActiveRouterGuidance } from "@/lib/autoLlmRouterGuidance";
@@ -44,6 +44,7 @@ import {
     buildAutoLlmRouterSystem,
     AUTO_LLM_ROUTER_CODING_VERSION,
     type CodingRouterContext,
+    isOfferedAutoLlmRouterModelId,
     parseAutoLlmRouterOutput,
     resolveAutoLlmRouterModel,
     type AutoLlmRouterCandidate,
@@ -69,11 +70,25 @@ export type AutoLlmRouterCallResult = {
         inputTokenDetails?: { cacheReadTokens?: number; cacheWriteTokens?: number };
     } | undefined;
     failure?: AutoLlmRouterFailure;
+    candidateMismatch?: true;
     imageDecision?: ChatImageDecision;
     searchQueries?: string[];
     simpleLookup?: boolean;
     requiresLocation?: boolean;
 };
+
+const knownCatalogueIds = new Set<string>(AVAILABLE_MODELS.map(model => model.id));
+
+/** Classify the response without writing arbitrary model-generated strings to logs. */
+function candidateMismatchDetail(output: unknown, candidates: readonly AutoLlmRouterCandidate[]) {
+    const modelId = (output as { modelId?: unknown } | null)?.modelId;
+    if (typeof modelId !== "string" || isOfferedAutoLlmRouterModelId(modelId, candidates)) return undefined;
+    return {
+        candidateMismatch: true as const,
+        offeredCandidateCount: candidates.length,
+        returnedCatalogueModelId: knownCatalogueIds.has(modelId) ? modelId : null,
+    };
+}
 
 /**
  * One router call with the given guidance. Shared by the live turn and the
@@ -304,6 +319,7 @@ async function callPreparedAutoLlmRouter(
             candidates,
             rewrite ? input.prompt : null
         );
+        const mismatch = pick ? undefined : candidateMismatchDetail(output, candidates);
         const imageOutput = (output as { imageIntent?: { image?: unknown } } | null)?.imageIntent;
         const imageDecision = input.imageIntent && imageOutput === null
             ? { image: false as const }
@@ -317,8 +333,9 @@ async function callPreparedAutoLlmRouter(
                 failureKind: "invalid_output",
                 outcome: "invalid",
                 modelIdPresent: typeof value?.modelId === "string",
-                modelIdEligible: candidates.some(candidate => candidate.id === value?.modelId),
+                modelIdEligible: isOfferedAutoLlmRouterModelId(value?.modelId, candidates),
                 fileIntentType: typeof value?.requiresFileGeneration,
+                ...mismatch,
             });
         }
         const locationValue = (output as { requiresLocation?: unknown } | null)?.requiresLocation;
@@ -328,6 +345,7 @@ async function callPreparedAutoLlmRouter(
                 searchQueries: parseRouterSearchQueries((output as { searchQueries?: unknown } | null)?.searchQueries),
                 simpleLookup: (output as { simpleLookup?: unknown } | null)?.simpleLookup === true,
             } : {}),
+            ...(mismatch ? { candidateMismatch: true as const } : {}),
             ...(!pick ? { failure: { kind: "invalid_output" as const } } : {}) };
     } catch (error) {
         const structured = NoObjectGeneratedError.isInstance(error);
@@ -352,9 +370,12 @@ async function callPreparedAutoLlmRouter(
             : empty ? "empty_output"
             : APICallError.isInstance(error) ? "provider_error" : "call_error";
         const outcome = failure.kind === "timeout" ? "timeout" : structured || empty ? "invalid" : "error";
+        const mismatch = outcome === "invalid" && structured && finishReason !== "length" &&
+            TypeValidationError.isInstance(error.cause) ? candidateMismatchDetail(error.cause.value, candidates) : undefined;
         logFailure(failureCode, {
             ...autoLlmRouterDiagnosticDetail(error, { timedOut: failure.kind === "timeout", finishReason }),
             outcome,
+            ...mismatch,
             abortSource,
             ...(structured ? { outputChars: error.text?.length ?? 0 } : {}),
             ...(APICallError.isInstance(error) ? {
@@ -366,6 +387,7 @@ async function callPreparedAutoLlmRouter(
             pick: null,
             usage,
             failure,
+            ...(mismatch ? { candidateMismatch: true as const } : {}),
         };
     }
 }
@@ -555,7 +577,7 @@ export async function pickAutoModelWithLlm(input: {
      * refused budget): a null pick from a call that timed out is a failure the
      * caller treats differently from a turn the router never looked at.
      */
-    onCallOutcome?: (outcome: string) => void;
+    onCallOutcome?: (outcome: string, candidateMismatch?: true) => void;
     /** The soft-filtered menu, reused by normal selection and fallback. */
     onCandidatesResolved?: (modelIds: readonly string[]) => void;
     /**
@@ -664,7 +686,7 @@ export async function pickAutoModelWithLlm(input: {
             // The call was made on the first request; its outcome travels with
             // the pick so a failure is still a failure on resume.
             if (input.locationFusion.resume.routerOutcome) {
-                input.onCallOutcome?.(input.locationFusion.resume.routerOutcome);
+                input.onCallOutcome?.(input.locationFusion.resume.routerOutcome, input.locationFusion.resume.candidateMismatch);
             }
             return input.locationFusion.resume.pick;
         }
@@ -692,9 +714,9 @@ export async function pickAutoModelWithLlm(input: {
         await settleRouterCost(routerModel.provider, -worstCase, reservedAt);
         return null;
     }
-    const { outcome, pick, usage, failure, imageDecision, searchQueries, simpleLookup, requiresLocation } = await callPreparedAutoLlmRouter(call, request);
+    const { outcome, pick, usage, failure, candidateMismatch, imageDecision, searchQueries, simpleLookup, requiresLocation } = await callPreparedAutoLlmRouter(call, request);
     if (imageDecision) input.onImageDecision?.(imageDecision);
-    input.onCallOutcome?.(outcome);
+    input.onCallOutcome?.(outcome, candidateMismatch);
     const latencyMs = Date.now() - startedAt;
     if (prices && usage?.inputTokens !== undefined && usage.outputTokens !== undefined) {
         const actual = callCostMicroUsd({
@@ -725,6 +747,7 @@ export async function pickAutoModelWithLlm(input: {
             searchQueryCount: searchQueries?.length ?? 0,
             imageOutcome: imageIntent ? imageDecision ? imageDecision.image ? "image" : "chat" : "fallback" : null,
             outcome,
+            ...(candidateMismatch ? { candidateMismatch } : {}),
             latencyMs,
             timeoutMs: call.timeoutMs,
             // Sizes, never text: what a slow call was asked to read and how
