@@ -27,9 +27,11 @@ function ghEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
   return { ...commandEnv([], source), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_SPINNER_DISABLED: "1", GH_PAGER: "cat", ...ghPassthroughEnv(source) };
 }
 
-/** A runner for the installed `gh`, or null when none is on the PATH. */
-export function createGhRunner(source: NodeJS.ProcessEnv = process.env): GhRunner | null {
-  const file = resolveProgram("gh", source);
+/** Use the installed gh on PATH, or its standard Windows install when Desktop inherited an older PATH. */
+export function createGhRunner(source: NodeJS.ProcessEnv = process.env, avoidFolder?: string): GhRunner | null {
+  const standardInstall = process.platform === "win32" && source.ProgramFiles ? join(source.ProgramFiles, "GitHub CLI") : undefined;
+  const file = resolveProgram("gh", source, avoidFolder) ??
+    (standardInstall ? resolveProgram("gh", { PATH: standardInstall }, avoidFolder) : null);
   if (!file) return null;
   const env = ghEnvironment(source);
   return (args, options) => runProgram(file, args, { cwd: options?.cwd ?? tmpdir(), env, timeoutMs: options?.timeoutMs ?? 30_000, maxBytes: 8 * 1024 * 1024 });
@@ -52,9 +54,13 @@ export function createFixtureGhRunner(file: string): GhRunner | null {
   };
 }
 
-export async function readGhStatus(run: GhRunner | null): Promise<GhStatusResult> {
+export async function readGhStatus(run: GhRunner | null, timeoutMs = 15_000): Promise<GhStatusResult> {
   if (!run) return { state: "missing" };
-  const result = await run(["auth", "status", "--hostname", "github.com"], { timeoutMs: 15_000 });
+  const args = ["auth", "status", "--hostname", "github.com"];
+  const deadline = Date.now() + timeoutMs;
+  let result = await run([...args, "--active"], { timeoutMs });
+  const remaining = deadline - Date.now();
+  if (remaining > 0 && result.code !== 0 && /unknown flag: --active/i.test(result.stderr)) result = await run(args, { timeoutMs: remaining });
   if (result.code === null) return { state: "missing" };
   return result.code === 0 ? { state: "ready" } : { state: "signed-out" };
 }

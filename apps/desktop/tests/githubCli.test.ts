@@ -1,12 +1,46 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { isGithubSignInProbe } from "../src/host/provider-cli-github";
 import {
-  checkRunReference, cleanExternalText, createFixtureGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
+  checkRunReference, cleanExternalText, createFixtureGhRunner, createGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
   readPullRequestWithGh, type GhRunner,
 } from "../src/host/github-cli";
+
+test("GitHub login checks the active github.com account and supports older gh versions", async () => {
+  const calls: string[][] = [];
+  const status = await readGhStatus(async args => {
+    calls.push([...args]);
+    return args.includes("--active") ? { code: 1, stdout: "", stderr: "unknown flag: --active" } : { code: 0, stdout: "", stderr: "" };
+  });
+  assert.deepEqual(calls, [["auth", "status", "--hostname", "github.com", "--active"], ["auth", "status", "--hostname", "github.com"]]);
+  assert.deepEqual(status, { state: "ready" });
+});
+
+test("the Windows host finds its standard gh installation with a stale PATH and skips project executables", { skip: process.platform !== "win32" }, () => {
+  const folder = mkdtempSync(join(tmpdir(), "desktop-gh-path-"));
+  try {
+    const bin = join(folder, "GitHub CLI");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh.exe"), "fixture");
+    assert.ok(createGhRunner({ PATH: "", ProgramFiles: folder }));
+    assert.equal(createGhRunner({ PATH: bin, ProgramFiles: folder }, folder), null);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("only explicit local sign-in probes skip a shell card; mixed work keeps its approval", () => {
+  const probe = (command: string) => isGithubSignInProbe({ id: "fixture", tool: "Bash", input: { command } });
+  assert.ok(probe('which -a gh; echo "GH_TOKEN set: ${GH_TOKEN:+yes}"; ls "$APPDATA/GitHub CLI" 2>&1 | head; ls ~/.config/gh 2>&1 | head; echo $HOME'));
+  assert.ok(probe("gh auth status --hostname github.com --active"));
+  assert.ok(probe("Get-Item Env:GITHUB_TOKEN"));
+  assert.equal(probe("gh auth status --hostname git.example.com"), false);
+  assert.equal(probe("echo $GH_TOKEN; npm test"), false);
+  assert.equal(probe("git status --short"), false);
+  assert.equal(probe('rg "GH_TOKEN" src'), false);
+  assert.equal(isGithubSignInProbe({ id: "fixture", tool: "Edit", input: { command: "gh auth status" } }), false);
+});
 
 const head = "a".repeat(40);
 const link = { url: "https://github.com/example/site/pull/34", environment: "" };
