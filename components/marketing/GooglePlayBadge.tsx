@@ -31,7 +31,6 @@ export function GooglePlayBadge({ lang }: { lang: Language }) {
         width={646}
         height={250}
         unoptimized
-        loading="eager"
         // The English artwork has additional transparent padding.
         className={lang === "en"
           ? "pointer-events-none absolute left-1/2 top-1/2 h-auto w-[114.5%] max-w-none -translate-x-1/2 -translate-y-1/2"
