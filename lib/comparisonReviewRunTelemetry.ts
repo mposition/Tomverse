@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { prisma } from "@/lib/prisma";
 import { isMissingDatabaseSchemaError } from "@/lib/databaseError";
-import type { ReviewGenerationDeadlineMode } from "@/lib/comparisonReviewAttempts";
+import type { ResponseLatencyContext } from "@/lib/responseLatencyCore";
 import {
     buildComparisonReviewRunRecord,
     emptyAttemptRecord,
@@ -67,7 +67,7 @@ let didWarnAboutMissingTable = false;
 
 export const recordComparisonReviewRun = async (
     input: ComparisonReviewRunInput,
-    deadlineMode?: ReviewGenerationDeadlineMode,
+    experiment?: ResponseLatencyContext["reviewExperiment"],
 ): Promise<ComparisonReviewRunRecord> => {
     const record = buildComparisonReviewRunRecord(input);
 
@@ -87,7 +87,7 @@ export const recordComparisonReviewRun = async (
         writerSequence: sequence,
         subjectKind: record.subjectKind,
         outcome: record.outcome,
-        deadlineMode,
+        ...experiment,
         errorCode: record.errorCode,
         reviewMode: record.reviewMode,
         language: record.language,
@@ -247,7 +247,7 @@ export class ComparisonReviewRunRecorder {
             responseCount: number;
             promptVersion: string;
         },
-        private readonly deadlineMode?: ReviewGenerationDeadlineMode,
+        private readonly experiment?: ResponseLatencyContext["reviewExperiment"],
     ) {}
 
     /** Whether a second distinct reviewer candidate existed at all. */
@@ -316,7 +316,7 @@ export class ComparisonReviewRunRecorder {
             groundingTotalQuotes: this.grounding.total,
             groundingMatchedQuotes: this.grounding.matched,
             sourceGroundingLevel: this.grounding.level,
-        }, this.deadlineMode);
+        }, this.experiment);
     }
 }
 

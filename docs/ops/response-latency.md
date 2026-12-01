@@ -181,6 +181,13 @@ usable review, not the duration of the remaining model call. Parallel execution
 can reduce total review processing time when two reservations are admitted;
 actual production savings must be measured after an authorized rollout.
 
+Compare matching inputs and reviewer pairs on the same build. Use the server
+Review groups in response latency evidence to compare `firstReviewMs` and
+`reviewMs` separately by execution mode, with the deadline mode held fixed.
+These are server timestamps through result preparation and review processing.
+Use the `comparison_review_run` event for the reviewer pair and dual completion
+counts. The parallel arm includes local refusals that retry sequentially.
+
 ## Optional shared reviewer deadline
 
 `COMPARISON_REVIEW_SHARED_DEADLINE_ENABLED=true` gives each reviewer 45 seconds
@@ -195,6 +202,8 @@ Join `comparison_review_primary_only` and `comparison_review_attempt_failed` on
 `reviewer_generation` reports provider or SDK generation failure, with the HTTP
 status when available. `local_refusal` and `review_processing` identify failures
 at other stages. Error logs contain no provider messages or response bodies.
+When the outer retry ends in a different failure, `retryTrigger` preserves the
+initial error category and any provider HTTP status alongside the terminal cause.
 
 Use `deadlineMode` on `comparison_review_run` to compare `per_request` and
 `per_reviewer` on the same build, reviewer pair, language, and input set. Keep

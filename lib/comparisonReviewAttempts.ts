@@ -1,6 +1,5 @@
 export const REVIEW_GENERATION_DEADLINE_MS = 45_000;
 export const REVIEW_GENERATION_DEADLINE_ERROR_CODE = "COMPARISON_REVIEW_DEADLINE_EXCEEDED";
-export type ReviewGenerationDeadlineMode = "per_request" | "per_reviewer";
 
 /** Prefetch at most two independent attempts through the existing reservation path. */
 export function createReviewAttemptQueue<Candidate extends { id: string }, Outcome extends { record: { status: string } }>(
