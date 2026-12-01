@@ -187,9 +187,9 @@ test("the TTL outlasts the worst-case run of the default reviewer panel", async 
   // 2 x 45 s. The sequential path can try all N candidates for the primary
   // review and the other N - 1 for the secondary.
   const service = await readFile(resolve(ROOT, "lib/comparisonReviewService.ts"), "utf8");
-  assert.match(service, /AbortSignal\.timeout\(45_000\)/, "the per-request deadline changed; re-derive the claim TTL");
   assert.match(service, /attempt < 2;/, "the per-candidate retry count changed; re-derive the claim TTL");
-  const perCandidateSeconds = 2 * 45;
+  const { REVIEW_GENERATION_DEADLINE_MS } = await import("../../lib/comparisonReviewAttempts");
+  const perCandidateSeconds = 2 * REVIEW_GENERATION_DEADLINE_MS / 1_000;
   const panel = review.COMPARISON_REVIEW_DEFAULT_MODEL_IDS.length;
   const worstCaseSeconds = (2 * panel - 1) * perCandidateSeconds;
   assert.ok(

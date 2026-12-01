@@ -16,6 +16,9 @@ const search = z.object({
   searchStepsAfterResults: count, answerBackendRequests: count, successfulBackendRequests: count,
   returnedSources: count, sourceCards: count.nullable(), mentionedSources: count.nullable(),
   mentionedInjectedSources: count.nullable(),
+  presearchMs: count.nullable().optional(),
+  answerProviderMs: count.nullable().optional(),
+  firstProviderOutputMs: count.nullable().optional(),
 });
 const pairsSchema = z.array(z.object({ caseId: labels, repeat: count, off: z.uuid(), on: z.uuid() })).min(1);
 function validatePairs(value) {
@@ -48,6 +51,7 @@ function distribution(values) {
 }
 function metrics(rows) {
   const keys = ["firstMs", "completionMs", "serverFirstMs", "serverSettlementMs",
+    "presearchMs", "answerProviderMs", "firstProviderOutputMs",
     "modelCalls", "modelCallsWithSearchResults", "finishedSteps", "toolOnlySearchSteps", "searchStepsAfterResults",
     "answerBackendRequests", "sourceCards", "mentionedSources"];
   return Object.fromEntries(keys.map(key => {
@@ -119,11 +123,14 @@ export function comparePresearch(pairsInput, logs, timings) {
   const rows = pairs.map(pair => ({ caseId: pair.caseId, repeat: pair.repeat, off: arm(pair.off, false), on: arm(pair.on, true) }));
   const matched = rows.filter(r => !r.off.issue && !r.on.issue);
   const sameModel = matched.filter(r => r.off.modelId && r.off.modelId === r.on.modelId);
+  const sameModelWithPresearch = sameModel.filter(r => r.on.search.presearchEntered);
   return { pairs: pairs.length, eligibleCompletedPairs: matched.length, sameModelPairs: sameModel.length,
     injectedWithSourcesPairs: matched.filter(r => r.on.search.injectedSources > 0).length,
     fewerModelCallsPairs: matched.filter(r => r.on.search.modelCalls < r.off.search.modelCalls).length,
     byArm: { off: armCompletion(rows.map(row => row.off)), on: armCompletion(rows.map(row => row.on)) },
-    matched: metrics(matched), matchedSameModel: metrics(sameModel), rows };
+    matched: metrics(matched), matchedSameModel: metrics(sameModel),
+    sameModelWithPresearchPairs: sameModelWithPresearch.length,
+    matchedSameModelWithPresearch: metrics(sameModelWithPresearch), rows };
 }
 
 async function readRecords(path) {

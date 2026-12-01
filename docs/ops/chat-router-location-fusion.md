@@ -117,3 +117,24 @@ Standalone location calls fell from ten to zero; both arms made ten router and
 ten answer-model calls. Nine of ten pairs selected the same answer model. Eight
 of ten paired completions improved, but pooled median completion did not. This
 change alone did not meet the 10s completion p95 target for either question.
+
+### Held Refiner and Router preparation timing
+
+On a saved follow-up with a held Refiner decision, compare
+`CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED=false` and `true` with existing
+follow-up fusion enabled in both arms. The default is off. The treatment reads
+the active Chat routing guidance while the server validates the held Refiner
+execution view. The paid Router call still waits for the verified view and
+decides model selection and authored location intent together. The usual Router
+configuration and cost admission steps still apply. Consent resumes
+revalidate the Router inputs and reuse its decision.
+
+Use the same build, Auto mode, matched saved transcripts, model settings,
+Refiner decisions, and permission choices. Alternate arm order. In Router
+optimizer response latency evidence, use the recorded preparation arm on
+paired browser samples that stream from the initial request. Consent resumes
+use the existing continuation format, so capture those trials separately with
+the browser harness from submit through any permission wait and resume.
+Report `firstContentMs` and `completionMs` separately with counts, p50 and
+p95. Keep failed and cancelled turns visible. Use `routingMs` to examine the
+server stage and avoid adding overlapping stages.

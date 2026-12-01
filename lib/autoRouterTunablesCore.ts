@@ -26,9 +26,9 @@ export type TunableSetting = (typeof TUNABLE_SETTINGS)[number];
 
 /** Evidence floors: fewer decisions or answers than these prove nothing. */
 const MIN_ROUTER_DECISIONS = 20;
-/** Raise the deadline only when this share of router calls timed out or errored. */
-const RAISE_WHEN_SHARE = 0.05;
-/** Lower it only when nothing timed out and p90 latency sits this far under it. */
+/** Raise the deadline only when this share of router calls had a recorded timeout. */
+const RAISE_WHEN_TIMEOUT_SHARE = 0.05;
+/** Lower it only in a window without timeouts or unexplained errors and with this p90 margin. */
 const LOWER_MARGIN_MS = 1_500;
 /** Exclude a model only after this many failed answers, and at least half of its tries. */
 const MIN_FAILED_ANSWERS = 2;
@@ -239,7 +239,7 @@ export const admitTunableChanges = (input: {
 }): { admitted: AdmittedTunableChange[]; rejected: { setting: string; reason: TunableRejection }[] } => {
     const admitted: AdmittedTunableChange[] = [];
     const rejected: { setting: string; reason: TunableRejection }[] = [];
-    const shares = routerOutcomeShares(input.evidence.routerStats);
+    const { routerStats } = input.evidence;
     const currentTimeout = effectiveRouterTimeoutMs(input.current, input.codeTimeoutMs);
     const excludedNow = new Set(activeExclusions(input.current, input.now).map((item) => item.modelId));
 
@@ -267,16 +267,15 @@ export const admitTunableChanges = (input: {
                 refuse("recently_reverted");
                 continue;
             }
-            if (!shares || shares.decisions < MIN_ROUTER_DECISIONS) {
+            if (!routerStats || routerStats.decisions < MIN_ROUTER_DECISIONS) {
                 refuse("no_evidence");
                 continue;
             }
-            const raising = value > currentTimeout;
-            const backed = raising
-                ? shares.timeoutOrErrorShare >= RAISE_WHEN_SHARE
-                : (input.evidence.routerStats?.outcomes.timeout ?? 1) === 0 &&
-                  shares.p90LatencyMs !== null &&
-                  shares.p90LatencyMs + LOWER_MARGIN_MS <= value;
+            const { decisions, outcomes, latencyMs: { p90 } } = routerStats;
+            const backed = value > currentTimeout
+                ? outcomes.timeout / decisions >= RAISE_WHEN_TIMEOUT_SHARE
+                : outcomes.timeout === 0 && outcomes.error === 0 &&
+                  p90 !== null && p90 + LOWER_MARGIN_MS <= value;
             if (!backed) {
                 refuse("no_evidence");
                 continue;
@@ -402,7 +401,8 @@ export const revertedTimeout = (current: AutoRouterTunables, now: number): AutoR
 /** The analysis model's instruction for proposing a change, appended to the generator's. */
 export const TUNABLE_GENERATOR_RULE = [
     "You may also propose up to two setting changes in settingChanges, only where the evidence above shows the need; otherwise leave it empty.",
-    `routerTimeoutMs: the router's live deadline in milliseconds, ${ROUTER_TIMEOUT_TUNABLE.min}-${ROUTER_TIMEOUT_TUNABLE.max} in steps of ${ROUTER_TIMEOUT_TUNABLE.step}; propose a change only with evidence of deadline pressure or ample headroom. routerStats timeout counts record actual timeouts; historical errors may include unclassified timeouts, so errors alone or zero recorded timeouts do not justify changing it. Set value; leave modelId and hours null.`,
+    `routerTimeoutMs: the router's live deadline in milliseconds, ${ROUTER_TIMEOUT_TUNABLE.min}-${ROUTER_TIMEOUT_TUNABLE.max} in steps of ${ROUTER_TIMEOUT_TUNABLE.step}. Require at least ${MIN_ROUTER_DECISIONS} router decisions. Set value; leave modelId and hours null.`,
+    `Raise routerTimeoutMs only when at least ${RAISE_WHEN_TIMEOUT_SHARE * 100}% of decisions recorded a timeout. Lower it only with zero recorded timeouts, zero unclassified errors and p90 at least ${LOWER_MARGIN_MS} ms below the proposed deadline. Historical errors may include unclassified timeouts, so leave the deadline unchanged unless these conditions are met.`,
     `excludeModel: leave a candidate out of the router's choices for ${MODEL_EXCLUSION_TUNABLE.minHours}-${MODEL_EXCLUSION_TUNABLE.maxHours} hours when its answers in this cycle kept failing (answerStats). Set modelId to the exact candidate id and hours; leave value null.`,
     "Give each a one-sentence reason in Korean. A change outside these rules is not applied.",
 ].join("\n");

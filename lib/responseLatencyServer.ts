@@ -7,6 +7,7 @@ export function createServerLatency(id: string, now = () => performance.now()) {
   const timings: ResponseLatencyTimings = {};
   const dimensions: ResponseLatencyDimensions = { product: "unknown", mode: "unknown", modelId: null, provider: null };
   let finished = false;
+  let refinerRouterPreparation: ResponseLatencyContext["refinerRouterPreparation"];
   let routingEnded: number | undefined;
   let routerArm: ResponseLatencyContext["trivialRouterArm"];
   // Moments before the response stream exists, for a turn that never reaches one. Not part of the
@@ -17,6 +18,9 @@ export function createServerLatency(id: string, now = () => performance.now()) {
   const duration = (since: number) => Math.max(0, Math.min(3_600_000, Math.round(now() - since)));
   return {
     dimensions,
+    setRefinerRouterPreparation(arm: ResponseLatencyContext["refinerRouterPreparation"]) {
+      refinerRouterPreparation = arm;
+    },
     trivialRouterArm(arm: NonNullable<ResponseLatencyContext["trivialRouterArm"]>) {
       routerArm = arm;
     },
@@ -39,8 +43,10 @@ export function createServerLatency(id: string, now = () => performance.now()) {
       if (key === "routingMs") timings.beforeRoutingMs = duration(started);
       return () => {
         if (openStage?.key === key) openStage = null;
-        timings[key] = duration(since);
+        const elapsedMs = duration(since);
+        timings[key] = elapsedMs;
         if (key === "routingMs") routingEnded = now();
+        return elapsedMs;
       };
     },
     provider() {
@@ -55,9 +61,15 @@ export function createServerLatency(id: string, now = () => performance.now()) {
       if (finished) return;
       finished = true;
       timings.settlementMs = duration(started);
+      const context = refinerRouterPreparation || routerArm
+        ? {
+            ...responseLatencyContext(process.env),
+            ...(refinerRouterPreparation ? { refinerRouterPreparation } : {}),
+            ...(routerArm ? { trivialRouterArm: routerArm } : {}),
+          }
+        : undefined;
       void recordResponseLatency(`${id}:server`, {
-        ...dimensions, modelId, provider, source: "server", outcome, timings,
-        ...(routerArm ? { context: { ...responseLatencyContext(process.env), trivialRouterArm: routerArm } } : {}),
+        ...dimensions, modelId, provider, source: "server", outcome, timings, context,
       });
     },
   };

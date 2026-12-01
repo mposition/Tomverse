@@ -92,6 +92,7 @@ import {
 import { modelReasoningEfforts, modelReasoningEffortSteps, modelWithReasoningEffort, reasoningEffortEnabled, reasoningEffortStepsEnabled } from "@/lib/reasoningEffort";
 import { applyLlmModelPick, selectAutoModel } from "@/lib/autoModelSelection";
 import { pickAutoModelWithLlm } from "@/lib/autoLlmRouter";
+import { readActiveRouterGuidance } from "@/lib/autoLlmRouterGuidance";
 import { chatRouterLocationFusionEnabled, existingChatRouterLocationFusionEnabled } from "@/lib/chatRouterLocationFusionEnabled";
 import { consumeChatLocationIntentLimit } from "@/lib/chatLocationIntentRateLimit";
 import { openRouterLocation, routerLocationDigest, sealRouterLocation, type RouterLocationContinuation } from "@/lib/chatRouterLocationContinuation";
@@ -1792,6 +1793,7 @@ async function handleChatPost(
         type RefinerExecution = { mode: "explicit" | "auto"; applied: boolean };
         let refinerExecution: RefinerExecution | null = null;
         let refinerPreview: Awaited<ReturnType<typeof previewPromptRefinerChatExecution>> | null = null;
+        let preparedRouterGuidance: ReturnType<typeof readActiveRouterGuidance> | undefined;
         const refuseRefinerDecision = (reason: PromptRefinerRefusalReason, status = 409): never => {
             refinerRefusalReasonForLog = reason;
             throw new ChatAccessError(status, "PROMPT_REFINER_DECISION_UNAVAILABLE", "The Prompt Refiner decision is no longer available.");
@@ -1832,6 +1834,12 @@ async function handleChatPost(
             // still-valid decision.
             await consumeApiRateLimit(req, session.user.id, "chat-durable-attempt", { minute: 60, day: 5_000 });
             durableAttemptAdmissionConsumed = true;
+            if (existingFusion && resumeToken === undefined &&
+                process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true") {
+                // Guidance has no turn input. Leave model settings, budget admission,
+                // and provider calls at their ordinary boundaries.
+                preparedRouterGuidance = readActiveRouterGuidance();
+            }
             try {
                 refinerPreview = await previewPromptRefinerChatExecution({
                     userId: session.user.id, conversationId, sourceMessageId: sourceUserMessageId,
@@ -3043,6 +3051,7 @@ async function handleChatPost(
         const allowRouterSearchPlan = !hasContinuation && routerSearchPlanCandidate && presearchFlagEnabled;
         // Set only when the router model was actually asked.
         let routerCallOutcome = null as string | null;
+        let routerCandidateMismatch: true | undefined;
         let routerOfferedModelIds: readonly string[] | undefined;
         // A combined router call slower than this starts the separate image
         // classification beside it (off unless CHAT_ROUTER_IMAGE_HEDGE_MS).
@@ -3080,6 +3089,7 @@ async function handleChatPost(
                       userId: session?.user?.id ?? null,
                       conversationId: conversationId ?? null,
                       traceId,
+                      preparedGuidance: preparedRouterGuidance,
                       // Atomic Refiner consume restores this exact preview
                       // before provider dispatch. A second rewrite would be
                       // discarded, including an explicit keep-original choice.
@@ -3093,7 +3103,10 @@ async function handleChatPost(
                       searchPlan: fusion?.resume?.searchPlan ?? allowRouterSearchPlan,
                       imageIntent: imageRouting.context,
                       onImageDecision: imageRouting.accept,
-                      onCallOutcome: (outcome: string) => { routerCallOutcome = outcome; },
+                      onCallOutcome: (outcome, candidateMismatch) => {
+                          routerCallOutcome = outcome;
+                          routerCandidateMismatch = candidateMismatch;
+                      },
                       onCandidatesResolved: (ids) => { routerOfferedModelIds = ids; },
                       // An image turn is not a routing decision a chat model
                       // answered; its row would teach the router the wrong thing.
@@ -3167,10 +3180,11 @@ async function handleChatPost(
                 required: llmPick?.requiresFileGeneration === true,
                 capableModelIds: fileCapableModelIds,
             },
-            // The router was asked and gave nothing usable: answer with the
-            // requested model (normally the default), not the rule's cheapest
-            // fit, which never saw whether this is a file request.
-            routerCallOutcome !== null && routerCallOutcome !== "picked" ? requestedModelId : null,
+            // A model ID outside this request's menu keeps the rule's choice.
+            // Other router failures prefer the requested model, which can
+            // supply file tools when the rule could not detect a file request.
+            routerCallOutcome !== null && routerCallOutcome !== "picked" &&
+                !(routerCallOutcome === "invalid" && routerCandidateMismatch) ? requestedModelId : null,
             routerOfferedModelIds
         );
         const autoRouted = guestAutoSelection?.routed === true ||
@@ -4030,11 +4044,15 @@ async function handleChatPost(
             } else if (llmPick?.requiresLocation !== false) {
                 const continuation = sealRouterLocation({ requestDigest: fusion.requestDigest, routerDigest: fusionRouterDigest,
                     traceId, searchPlan: allowRouterSearchPlan, searchUtcDate: fusion.searchUtcDate,
-                    pick: llmPick, image: autoImageDecision, expiresAt: fusion.expiresAt,
+                     pick: llmPick, image: autoImageDecision, expiresAt: fusion.expiresAt,
+                     ...(routerCallOutcome === "invalid" && routerCandidateMismatch ? { candidateMismatch: routerCandidateMismatch } : {}),
                     ...(routerCallOutcome === "picked" || routerCallOutcome === "invalid" ||
                         routerCallOutcome === "error" || routerCallOutcome === "timeout"
                         ? { routerOutcome: routerCallOutcome } : {}) }, process.env.NEXTAUTH_SECRET!);
                 return routerLocationResponse(llmPick?.requiresLocation === true ? true : null, traceId, { continuation });
+            } else if (existingFusion && refinerPreview && routerCallOutcome === "picked") {
+                // The paired browser sample and the Router ran on one request.
+                latency.setRefinerRouterPreparation(preparedRouterGuidance ? "overlap" : "sequential");
             }
         }
         if (autoImageDecision.image) {
@@ -6978,7 +6996,10 @@ async function handleChatPost(
                     }
                 }
                 searchObservation?.presearch(injected, Boolean(lookupStep));
-            } finally { finishPresearch(); }
+            } finally {
+                const presearchMs = finishPresearch();
+                searchObservation?.recordPresearchMs(presearchMs);
+            }
             await providerBudgetNotice;
         }
         const { messages: splitSdkMessages, instructions: sdkInstructions } =
@@ -7683,7 +7704,7 @@ async function handleChatPost(
                 turnTimingLogged = true;
                 latency.finish(outcome, dispatched.modelId, dispatched.provider);
                 logChatTurnTiming({
-                    search: searchObservation?.summary(outcome === "completed" ? generatedText : null),
+                    search: searchObservation?.summary(outcome === "completed" && dispatched.attemptIndex === 0 ? generatedText : null),
                     traceId,
                     modelId: dispatched.modelId,
                     provider: dispatched.provider,

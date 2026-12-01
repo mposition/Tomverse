@@ -20,7 +20,41 @@ Each row shows the selected answer model and whether the router offered a plan, 
 
 `sourceCards` counts citations in the normalized response metadata. `mentionedSources` counts distinct returned source URLs literally present in the answer text, including Markdown links. `mentionedInjectedSources` restricts the latter count to injected sources. Numeric markers, paraphrases and source entailment require separate answer review. Whether one search depends on a previous fact also requires a controlled fixture or a review of the paired answers.
 
-The report gives equal-weight paired distributions for authorized, completed and selection-eligible turns and a second view restricted to the same selected model. Each metric includes both arms only when both measurements are present. `firstMs` and `completionMs` use signed browser observations. Server first enqueue and server settlement have their own fields. Negative `onMinusOff` values mean the ON value was smaller. Percentiles use nearest rank. Review the per-arm outcome, missing events, mismatched flags and client coverage alongside the aggregate. An injected result can lead to the same number of model calls in both arms.
+The report gives equal-weight paired distributions for authorized, completed and selection-eligible turns and a second view restricted to the same selected model. `matchedSameModelWithPresearch` also requires the ON turn to have entered presearch. For that comparison, keep the app build, Auto mode, model settings and ordered source results fixed. Review each answer against the fixed sources separately.
+
+| Metric | Interval |
+| --- | --- |
+| `presearchMs` | Elapsed server time in Router presearch, including the backend and evidence assembly. A measured OFF turn has no presearch and records zero. An ON turn with no presearch records null. |
+| `firstProviderOutputMs` | First answer-model call start to its first SDK output. Reasoning or a tool call can arrive before answer text. |
+| `answerProviderMs` | Sum of completed answer-model response times reported by the SDK, through the end of each model response. Application tool execution and prior Router/presearch time are outside those intervals. |
+| `firstMs` and `completionMs` | Signed browser observations from Send to first answer text and client completion. |
+
+Provider metrics require a completed primary answer with timing for every
+started SDK call. A retry or abandoned call can leave the interval unknown.
+Each metric includes a pair only when both measurements are present. Older
+events without the new intervals remain readable. Server first enqueue and
+settlement have their own fields. Negative `onMinusOff` values mean the ON
+value was smaller. Percentiles use nearest rank. Review per-arm outcomes,
+missing events, mismatched flags, and client coverage before interpreting the
+aggregate. The observed sample alone does not establish a slow model.
+
+The route contract tests replay two fixed questions in both arms, alternating
+which flag value runs first by case. The SDK runs the registered search tool
+against local transports with fixed evidence. Voyager launch dates use the
+[NASA Voyager 1](https://science.nasa.gov/mission/voyager/voyager-1/) and
+[Voyager 2](https://science.nasa.gov/mission/voyager/voyager-2/) mission pages.
+HTTP 429 and Retry-After use [RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
+and [RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3).
+Both arms are checked against the same answer fixture and official links.
+This local comparison verifies orchestration and timing attribution.
+
+Run the route fixtures from the repository root in local PowerShell with
+Node 22 and repository dependencies installed. The fixtures use temporary
+in-process state and make no live provider or database requests.
+
+```powershell
+node --conditions=react-server --experimental-test-module-mocks --import tsx --test --test-force-exit --test-name-pattern='matched presearch' tests/server-contract/chat-route-fallback-liveness.test.ts
+```
 
 For each browser metric, `within10s` reports the number of OFF and ON observations
 at or below 10,000 ms and the shared denominator `observedPairs`.

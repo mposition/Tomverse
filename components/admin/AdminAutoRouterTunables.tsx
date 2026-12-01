@@ -9,6 +9,7 @@ import { adminAutoRouterOptimizerMessages } from "@/lib/adminMessages/autoRouter
 export type TunableSettingsState = {
   autoApply: boolean;
   routerTimeoutMs: { value: number; previous: number; setAt: string; cycleId: string; reason: string } | null;
+  effectiveBaseTimeoutMs?: number;
   excluded: { modelId: string; until: string; setAt: string; cycleId: string; reason: string }[];
 };
 
@@ -37,6 +38,12 @@ export function AutoRouterTunables({
   return (
     <div className="mt-5 rounded-2xl border border-zinc-800 p-4" data-testid="admin-auto-router-tunables">
       <h3 className="text-sm font-bold text-zinc-200">{m.tunablesTitle}</h3>
+      {settings?.effectiveBaseTimeoutMs !== undefined && (
+        <p className="mt-2 text-sm text-zinc-300" data-testid="admin-auto-router-base-timeout">
+          {m.effectiveBaseTimeout(settings.effectiveBaseTimeoutMs)}
+          <span className="block text-xs text-zinc-500">{m.effectiveBaseTimeoutNote}</span>
+        </p>
+      )}
       <label className="mt-2 flex min-h-11 items-center gap-2 text-sm text-zinc-300">
         <input
           type="checkbox"
