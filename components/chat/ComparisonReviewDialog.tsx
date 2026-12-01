@@ -901,10 +901,10 @@ export function ComparisonReviewDialog({
               const activeResult = activeEntry.result;
               return (
                 <div className="space-y-4">
-                  {running && (
-                    <p role="status" data-testid="ai-review-secondary-pending" className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-300">
-                      <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-                      {t("chat.aiReviewSecondaryPending")}
+                  {(running || (!review.result.secondary && !runError)) && (
+                    <p role="status" data-testid={running ? "ai-review-secondary-pending" : "ai-review-single-result"} className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-300">
+                      {running && <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />}
+                      {t(running ? "chat.aiReviewSecondaryPending" : "chat.aiReviewSingleResult")}
                     </p>
                   )}
                   <div
@@ -997,7 +997,7 @@ export function ComparisonReviewDialog({
                         be presented as if it were: it is gone on refresh, and
                         saying so here is the difference between an honest
                         trial and a broken feature. */}
-                    {review.persisted === false && (
+                    {isGuestReview && !running && !runError && review.persisted === false && (
                       <span
                         data-testid="ai-review-guest-not-saved"
                         className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800 dark:bg-amber-950/40 dark:text-amber-200"

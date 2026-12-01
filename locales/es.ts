@@ -919,6 +919,7 @@ export const es = {
         aiReviewRun: "Ejecutar revisión cruzada",
         aiReviewRunning: "Revisando las respuestas...",
         aiReviewSecondaryPending: "La primera revisión está lista. Completando la revisión restante...",
+        aiReviewSingleResult: "La revisión ha finalizado con el resultado de un solo revisor.",
         aiReviewPartialInterrupted: "La primera revisión está disponible, pero no se pudo confirmar el resultado final. Comprueba el estado de la revisión antes de iniciar otra ejecución.",
         aiReviewSecondaryReviewer: "Revisor 2",
         aiReviewSourceGrounding: "Respaldo en las fuentes",
