@@ -726,7 +726,7 @@ export const en = {
         // Generated files (docs/policy/generated-artifacts.md section 9).
         artifactRevise: "Make a revision",
         artifactRevisionPreparing: "Preparing file…",
-        artifactRevisionOfficeNotice: "Creates a new file from extracted text. Original formatting, images and slide layout may change.",
+        artifactRevisionOfficeNotice: "A revised copy may differ from this file in formatting, images, and layout.",
         artifactRevisionPrompt: "Create a new file from the attached {filename} with the changes below. Keep the original file.",
         artifactRevisionOfficePrompt: "Create a new file from the extracted text of the attached {filename} with the changes below. Formatting, images and slide layout may change. Keep the original file.",
         artifactRevisionNameConflict: "A file with this name is already attached. Remove it or rename your other input before selecting this file.",

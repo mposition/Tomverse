@@ -28,6 +28,16 @@ test("the terms digest is unchanged by the redesign", () => {
   assert.equal(AMENDED_DOCUMENT_VERIFIERS["/terms"].digest(), AMENDED_DOCUMENT_EVIDENCE["/terms"].contentSha256);
 });
 
+test("English terms identify the contracting operator and distinguish web and in-app purchases", () => {
+  const agreement = infoPages.terms.en.sections[0];
+  assert.equal(agreement.title, "Agreement, operator, and contact");
+  assert.match(agreement.body, /agreement between you and Tomverse/);
+  assert.match(agreement.body, /Tomverse is the seller for subscriptions and credit packs you buy directly on tomverse\.app/);
+  assert.match(agreement.body, /Stripe processes those payments\./);
+  assert.match(agreement.body, /in-app purchases through Google Play or the App Store/);
+  assert.match(agreement.body, /Before confirming an in-app purchase, check the store's order details and the purchase terms for your country to identify the seller/);
+});
+
 test("the document renderer draws every field the policy sections carry", () => {
   // LegalInfoDocument and SafetyPage print title, body (with its bodyLinks),
   // bullets and links. A section with any other field would lose that part

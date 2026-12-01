@@ -97,6 +97,32 @@ test("a rejected timing report leaves one content-free local observation with th
   }
 });
 
+test("a failed browser turn reports how far its stream got, and only a failure carries one", () => {
+  const original = globalThis.fetch;
+  const reports: Array<Record<string, unknown>> = [];
+  globalThis.fetch = async (_url, init) => { reports.push(JSON.parse(String(init?.body))); return new Response(null, { status: 204 }); };
+  let now = 0;
+  const turn = (run: (recorder: ReturnType<typeof createClientLatency>) => void, outcome: "completed" | "cancelled" | "failed" = "failed") => {
+    const recorder = createClientLatency(0, {}, () => now);
+    recorder.dispatched();
+    recorder.headers(new Response(null, { headers: { "X-Response-Latency-Token": "proof" } }));
+    now += 10; run(recorder); now += 10;
+    recorder.finish(outcome);
+    return reports.at(-1)!;
+  };
+  try {
+    assert.equal(turn(() => {}).failure, "stream_broken_before_content");
+    assert.equal(turn(r => r.content("partial")).failure, "stream_broken_after_content");
+    assert.equal(turn(r => r.streamEnded()).failure, "ended_without_content");
+    assert.equal(turn(r => { r.content("partial"); r.streamEnded(); }).failure, "ended_after_content");
+    for (const outcome of ["completed", "cancelled"] as const) assert.equal("failure" in turn(r => r.streamEnded(), outcome), false);
+    for (const report of reports) assert.ok(clientLatencyBodySchema.safeParse(report).success);
+    const failed = reports[0];
+    assert.equal(clientLatencyBodySchema.safeParse({ ...failed, outcome: "completed" }).success, false);
+    assert.equal(clientLatencyBodySchema.safeParse({ ...failed, failure: "private text" }).success, false);
+  } finally { globalThis.fetch = original; }
+});
+
 test("distributions distinguish missing data from zero and separate product/source cohorts", () => {
   assert.deepEqual(latencyDistribution([]), { count: 0, p50Ms: null, p95Ms: null });
   assert.deepEqual(latencyDistribution([30, 0, 10, 20]), { count: 4, p50Ms: 10, p95Ms: 30 });

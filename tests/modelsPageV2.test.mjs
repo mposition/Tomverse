@@ -31,6 +31,14 @@ test("models page copy is complete in every language and keeps its placeholders"
   }
 });
 
+test("the model card image chip names image input, as the filter does", () => {
+  // A bare "Images" chip reads as image generation; the card must say what the filter says.
+  for (const locale of SEO_LOCALES) {
+    const { features, tags } = modelsPageContent[locale].list;
+    assert.equal(tags.image, features.image, `${locale}: card image chip differs from the image input filter`);
+  }
+});
+
 test("models page copy states no provider count and no claim the catalogue cannot back", () => {
   // The provider count is the {n} placeholder, never a literal.
   assert.match(modelsPageContent.ko.hero.title[0], /\{n\}/);
