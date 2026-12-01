@@ -251,7 +251,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await chooseCli("Claude Fixture Opus");
       await send("Create a draft PR [pr-proposal]");
       await expect(page.getByTestId("code-approval-slot")).toBeVisible();
-      await answerCard("Enable Git proposals");
+      await answerCard("Enable for all future tasks");
       await expect.poll(async () => (await state()).taskApproval?.git?.publish?.pullRequest?.title).toBe("Fixture PR");
       const card = await openCard();
       await expect(card.getByText("ci:hold", { exact: true })).toBeVisible();

@@ -22,7 +22,7 @@ const inspect = z.object({
 export type LocalGitInspection = z.infer<typeof inspect>;
 
 export const gitInspectGuidance = 'For local commit statistics and path existence, finish a pass with only a fenced tomverse-git JSON block: {"kind":"inspect","commit":"HEAD","ref":"origin/develop","paths":["src/example.ts"]}. The host returns local evidence in this turn. Use this instead of shell loops.';
-export const gitPrGuidance = 'When the person asks for a PR, prepare and verify their changes. Check the diff against the base; isolate unrelated commits or clarify an ambiguous scope. Once ready, end the pass with only a fenced tomverse-git JSON block: {"kind":"publish","remote":"origin","remoteBranch":"feature-name","pullRequest":{"title":"...","body":"...","base":"develop","draft":true,"labels":["ci:hold"]}}. Use the actual destination, branch and repository instructions; omit labels unless required. For an uncommitted change you can first submit {"kind":"commit","message":"...","paths":["src/example.ts"]} in the same format. Desktop presents the action for approval and returns its result here. Never run git push or gh pr create in the provider shell, or ask the person to operate the Git panel.';
+export const gitPrGuidance = 'When the person asks for a PR, prepare and verify their changes. Check the diff against the base; isolate unrelated commits or clarify an ambiguous scope. Once ready, end the pass with only a fenced tomverse-git JSON block: {"kind":"publish","remote":"origin","remoteBranch":"feature-name","pullRequest":{"title":"...","body":"...","base":"develop","draft":true,"labels":["ci:hold"]}}. Use the actual destination, branch and repository instructions; omit labels unless required. For an uncommitted change use paths relative to the selected project folder and first submit {"kind":"commit","message":"...","paths":["src/example.ts"]} in the same format. Desktop presents the action for approval and returns its result here. Never run git push or gh pr create in the provider shell, or ask the person to operate the Git panel.';
 
 export function describeGitResult(reply: import("../git-actions-contract").AgentGitResult | null) {
   if (!reply) return "Git · outcome unknown";
@@ -30,7 +30,7 @@ export function describeGitResult(reply: import("../git-actions-contract").Agent
   if (reply.status !== "published") return "Git · " + (reply.code ?? reply.status);
   const pr = reply.pullRequest;
   const pushed = "Git push · " + reply.remote + "/" + reply.branch + " · " + reply.sha.slice(0, 12);
-  return pr ? pushed + "\nPR · " + ("url" in pr ? pr.url : pr.state) : pushed;
+  return pr ? pushed + "\nPR · " + ("url" in pr ? pr.url + (pr.missingLabels?.length ? " · missing " + pr.missingLabels.join(", ") : "") : pr.state) : pushed;
 }
 
 export function readCliGitProposal(message: string) {

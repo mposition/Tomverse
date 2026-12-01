@@ -156,6 +156,24 @@ test("Two tasks' pushes are approved on cards of their own: an answer releases t
   assert.equal(remote(one.bare).includes("feature"), false);
 });
 
+test("a CLI opened on a repository subfolder commits only the selected project's paths", async () => {
+  const one = setup("cli-subfolder");
+  const sub = join(one.work, "app");
+  mkdirSync(sub);
+  writeFileSync(join(sub, "a.txt"), "inside");
+  writeFileSync(join(one.work, "a.txt"), "outside");
+  await one.integration.handle({ type: "agent-actions", enabled: true });
+  const target = () => ({ folder: sub, managed: false });
+  const result = await one.integration.agentFor(target, async card => {
+    assert.deepEqual(card.git?.commit?.files.map(file => file.path), ["app/a.txt"]);
+    return "once";
+  }, { kind: "commit", message: "Inside project", paths: ["a.txt"] }, () => true);
+  assert.equal(result.status, "committed");
+  assert.equal(git(one.work, "show", "--pretty=format:", "--name-only", "HEAD"), "app/a.txt");
+  const outside = await one.integration.agentFor(target, async () => assert.fail(), { kind: "commit", message: "Outside", paths: ["../a.txt"] }, () => true);
+  assert.deepEqual(outside, { status: "error", code: "unknown-path" });
+});
+
 test("An interactive provider's opt-in never authorizes the commit and revocation during approval stops it", async () => {
   const one = setup("cli-opt-in");
   writeFileSync(join(one.work, "pending.txt"), "fixture");

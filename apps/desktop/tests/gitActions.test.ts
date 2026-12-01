@@ -352,7 +352,7 @@ test("When creating the pull request has an unknown outcome the branch's open pu
     if (args[1] === "list") return listed === null ? { code: 1, stdout: "", stderr: "" } : { code: 0, stdout: listed, stderr: "" };
     return { code: 1, stdout: "", stderr: "" };
   };
-  for (const [listed, state] of [[JSON.stringify([{ url: "https://github.com/example/site/pull/9" }]), "exists"], ["[]", "unknown"], [null, "unknown"]] as const) {
+  for (const [listed, state] of [[JSON.stringify([{ url: "https://github.com/example/site/pull/9", isCrossRepository: false, labels: [] }]), "exists"], ["[]", "unknown"], [null, "unknown"]] as const) {
     creates = 0;
     const { work, ctx } = await repository({ gh: run(listed), githubRepo: "example/site" });
     await featureCommit(work, ctx);

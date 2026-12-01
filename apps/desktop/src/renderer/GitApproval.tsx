@@ -37,7 +37,7 @@ export function GitApprovalSection({ git, language }: { git: GitApprovalView; la
           {publish.pullRequest.commitsAgainstBase !== undefined && <><dt>{copy.approvalPrCommits}</dt><dd>{publish.pullRequest.commitsAgainstBase}</dd></>}
           <dt>{copy.approvalPrTitle}</dt><dd>{publish.pullRequest.title}</dd>
           <dt>{copy.approvalPrDraft}</dt><dd>{publish.pullRequest.draft ? copy.yes : copy.no}</dd>
-          {publish.pullRequest.labels?.map(label => <dd key={label}><code>{label}</code></dd>)}
+          {publish.pullRequest.labels?.length && <><dt>{copy.prLabels}</dt><dd>{publish.pullRequest.labels.join(", ")}</dd></>}
           <dt>{copy.approvalPrBody}</dt><dd><pre>{publish.pullRequest.body || "—"}</pre></dd>
         </dl>
       </>}

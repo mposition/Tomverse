@@ -3,8 +3,7 @@ import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type {
   AgentGitResult, GitApprovalView, GitErrorCode, GitFailure, GitFileStatus, GitPublishInput, GitPublishResult, GitStatusResult, PullRequestDraft,
 } from "../git-actions-contract";
-import { readGitProject, verifyGitRepository } from "./git-worktree";
-import { bindProjectRoot } from "./project-root";
+import { assertNoWorktreeOverrides } from "./git-worktree";
 import { ApprovalLedger, digestOf } from "./git-approval-ledger";
 import { cleanExternalText, createPullRequest, githubRepoOfRemote, readGhStatus, type GhRunner } from "./github-cli";
 import { resolveProgram, runProgram, type ProcessResult } from "./tool-process";
@@ -67,9 +66,11 @@ export async function openGitContext(folder: string, options: {
     if (config.code !== 0 || keys.some(key => key !== "extensions.worktreeconfig" && unsafeConfig.test(key))) return false;
     if (!keys.includes("extensions.worktreeconfig")) return true;
     try {
-      const repo = await readGitProject(bindProjectRoot(top));
-      if (!repo || repo === "unavailable") return false;
-      await verifyGitRepository(repo);
+      const [common, current] = await Promise.all([
+        run(["rev-parse", "--path-format=absolute", "--git-common-dir"]), run(["rev-parse", "--absolute-git-dir"]),
+      ]);
+      if (common.code !== 0 || current.code !== 0) return false;
+      assertNoWorktreeOverrides(common.stdout.trim(), current.stdout.trim());
       return true;
     } catch { return false; }
   };

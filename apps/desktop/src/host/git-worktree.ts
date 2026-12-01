@@ -116,6 +116,10 @@ export class WorktreeConfigError extends Error {
   constructor() { super("This Git configuration requires a manually prepared worktree."); }
 }
 
+export function assertNoWorktreeOverrides(common: string, current: string) {
+  if ([common, current].some(dir => !isAbsolute(dir) || lstatSync(join(dir, "config.worktree"), { throwIfNoEntry: false }))) throw new WorktreeConfigError();
+}
+
 export async function verifyGitRepository(repo: GitProject) {
   // Query only checkout-sensitive keys. Large repositories can have thousands of unrelated branch settings.
   const keys = await git(repo, ["config", "--local", "--no-includes", "--name-only", "-z", "--get-regexp",
@@ -134,7 +138,7 @@ export async function verifyGitRepository(repo: GitProject) {
     // An enabled extension without a config file supplies no overrides. Refuse any such file,
     // including a symbolic link, in the source or main checkout before Git prepares another one.
     const current = await git(repo, ["rev-parse", "--absolute-git-dir"]);
-    if ([common, current].some(dir => lstatSync(join(dir, "config.worktree"), { throwIfNoEntry: false }))) throw new WorktreeConfigError();
+    assertNoWorktreeOverrides(common, current);
   }
   return common;
 }

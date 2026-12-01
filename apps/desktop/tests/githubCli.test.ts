@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { gitInspectionForShell, isGithubSignInProbe, readCliGitProposal } from "../src/host/provider-cli-github";
 import {
-  checkRunReference, cleanExternalText, createFixtureGhRunner, createGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
+  createPullRequest, checkRunReference, cleanExternalText, createFixtureGhRunner, createGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
   readPullRequestWithGh, type GhRunner,
 } from "../src/host/github-cli";
 
@@ -58,6 +58,20 @@ test("only complete typed Git proposals with a draft PR and supported labels ent
   assert.equal(readCliGitProposal("Example\n" + fenced(action)), null);
   for (const invalid of [{ kind: "publish" }, { ...action, approved: true }, { ...action, pullRequest: { ...pr, draft: false } },
     { ...action, pullRequest: { ...pr, labels: ["auto-merge"] } }]) assert.equal(readCliGitProposal(fenced(invalid)), null);
+});
+
+test("a PR that exists after a label failure is reported with its URL and missing hold", async () => {
+  let created = 0;
+  const result = await createPullRequest(async args => {
+    if (args[1] === "create") { created++; return { code: 1, stdout: "", stderr: "Could not apply label" }; }
+    assert.equal(args.includes("--label"), false);
+    return { code: 0, stderr: "", stdout: JSON.stringify([
+      { isCrossRepository: true, url: "https://github.com/example/site/pull/8", labels: [] },
+      { isCrossRepository: false, url: "https://github.com/example/site/pull/9", labels: [] },
+    ]) };
+  }, "example/site", "feature", { title: "A PR", draft: true, base: "develop", body: "", labels: ["ci:hold"] }, ".");
+  assert.equal(created, 1);
+  assert.deepEqual(result, { state: "exists", url: "https://github.com/example/site/pull/9", missingLabels: ["ci:hold"] });
 });
 
 const head = "a".repeat(40);

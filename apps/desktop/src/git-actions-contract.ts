@@ -74,7 +74,7 @@ export type GitStatusResult =
   };
 export type GhStatusResult = { state: "ready" } | { state: "missing" } | { state: "signed-out" };
 export type GitFailure = { status: "error"; code: GitErrorCode };
-export type PullRequestOutcome = { state: "created" | "exists"; url: string } | { state: "failed" } | { state: "unknown" };
+export type PullRequestOutcome = { state: "created" | "exists"; url: string; missingLabels?: string[] } | { state: "failed" } | { state: "unknown" };
 export type GitPublishResult = {
   status: "ok"; remote: string; branch: string; sha: string; pullRequest?: PullRequestOutcome;
 };
