@@ -1,4 +1,4 @@
-export async function readSignedTimings(pairs) {
+export async function readSignedTimings(pairs, includeServer = false) {
   const { Client } = await import("pg");
   const { resolvePostgresConnectionConfig } = await import("../lib/postgresConnectionConfigCore.mjs");
   const config = resolvePostgresConnectionConfig(process.env.DATABASE_URL);
@@ -7,8 +7,9 @@ export async function readSignedTimings(pairs) {
   await client.connect();
   try {
     await client.query("BEGIN READ ONLY");
-    const ids = pairs.flatMap(pair => [pair.off + ":client", pair.on + ":client"]);
-    const result = await client.query('SELECT id, source, product, mode, outcome, timings FROM "ResponseLatencySample" WHERE id = ANY($1::text[])', [ids]);
+    const suffixes = includeServer ? [":client", ":server"] : [":client"];
+    const ids = pairs.flatMap(({ off, on }) => suffixes.flatMap(suffix => [off + suffix, on + suffix]));
+    const result = await client.query('SELECT id, source, product, mode, "modelId", outcome, timings FROM "ResponseLatencySample" WHERE id = ANY($1::text[])', [ids]);
     await client.query("COMMIT");
     return result.rows;
   } finally { await client.end(); }

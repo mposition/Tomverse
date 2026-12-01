@@ -4741,7 +4741,7 @@ export const RUNTIME_SQL_ALLOWLIST = [
   },
   {
     path: "scripts/read-chat-presearch-timings.mjs",
-    sha256: "f0e00f8dae5b80a8327e33762d376c58f5702101af635f567f00c5514007b6ee",
+    sha256: "63e2d94980436ffd7034af8af6d1d5c18f65c41e2696af77407d5b90a25973c6",
     count: 1,
     reason:
       "Local presearch comparison (--db) reader: one pg import; a single parameterized SELECT over ResponseLatencySample inside BEGIN READ ONLY with a statement timeout. No write. The report's aggregation does not import a database driver.",

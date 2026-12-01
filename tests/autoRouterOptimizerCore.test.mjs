@@ -941,6 +941,49 @@ test("router statistics count outcomes, timeouts, fallbacks and pick shares only
   });
 });
 
+test("a pick of a model retired since is marked as history, not as an unoffered id", async () => {
+  const { autoRouterGeneratorMessage } = await import("../lib/autoRouterOptimizerCore.ts");
+  const rows = ["current", "retired", "retired"].map((pickedModelId) =>
+    ({ outcome: "picked", pickedModelId, ruleModelId: "current", latencyMs: 1 }));
+  const stats = summarizeRouterDecisions(rows, new Set(["current"]));
+  assert.deepEqual(stats.picks, [
+    { modelId: "retired", count: 2, share: 0.667, noLongerOffered: true },
+    { modelId: "current", count: 1, share: 0.333 },
+  ]);
+  assert.equal(stats.outcomes.invalid, 0);
+
+  const candidate = (id) => ({
+    id, name: id, provider: "p", bestFor: "", tier: "standard", reasoning: null, contextWindowTokens: null,
+    acceptsImages: false, canCreateFiles: false, credits: 1, baseCredits: 1,
+  });
+  const decision = (pickedModelId) => ({
+    routerInput: "m", routerContext: null, pickedModelId, reason: null, candidates: [candidate("current"), candidate("other")],
+  });
+  const sent = JSON.parse(autoRouterGeneratorMessage("g", [decision("retired"), decision("current"), decision(null)]));
+  assert.deepEqual(sent.decisions.map((item) => item.pickedNoLongerOffered), [true, undefined, undefined]);
+  assert.match(AUTO_ROUTER_GENERATOR_SYSTEM, /only routerStats.outcomes.invalid counts those/);
+});
+
+test("the generator reads the deadline in force and what was already recommended", async () => {
+  const { seen, deps } = rankedDeps();
+  const routerDeadline = { currentMs: 7_500, codeDefaultMs: 7_000 };
+  const previousRecommendations = [{ kind: "code", text: "Measure presearch stages.", status: "open", recommendedOn: "2026-11-24" }];
+  const input = { decisions: trioDecisions, incumbentGuidance: AUTO_LLM_ROUTER_DEFAULT_GUIDANCE };
+  await runOptimizerCycle({ ...input, routerDeadline, previousRecommendations }, deps);
+  const message = JSON.parse(seen.generated[0]);
+  assert.deepEqual(message.routerDeadline, routerDeadline);
+  assert.deepEqual(message.previousRecommendations, previousRecommendations);
+  assert.match(AUTO_ROUTER_GENERATOR_SYSTEM, /Do not recommend the same change again in other words/);
+  assert.match(AUTO_ROUTER_GENERATOR_SYSTEM, /should stay as it is, or that more observation is needed, is a finding/);
+
+  // Other targets and a first cycle send neither.
+  const bare = rankedDeps();
+  await runOptimizerCycle({ ...input, previousRecommendations: [] }, bare.deps);
+  const bareMessage = JSON.parse(bare.seen.generated[0]);
+  assert.equal("routerDeadline" in bareMessage, false);
+  assert.equal("previousRecommendations" in bareMessage, false);
+});
+
 test("recorded timeouts survive tuning and legacy errors are not guessed from latency", () => {
   const row = { pickedModelId: null, ruleModelId: "light" };
   const summary = summarizeRouterDecisions([

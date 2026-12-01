@@ -41,6 +41,7 @@ test("a diagnostic cycle's run over the real cycle table", { skip: !databaseUrl 
         },
     });
     const PROPOSAL = "Send greetings and small talk to a lower-credit model.\nKeep hard reasoning on a higher tier.";
+    const generatorMessages = [];
     const prompts = { synthesize: 0, generate: 0, answer: 0, quality: 0, legacyJudge: 0 };
     // When on, each answer prompt times out on its first try (as AbortSignal.timeout throws), then answers.
     let timeoutFirstTry = false;
@@ -58,6 +59,7 @@ test("a diagnostic cycle's run over the real cycle table", { skip: !databaseUrl 
                 }
                 if (input.system === core.AUTO_ROUTER_GENERATOR_SYSTEM) {
                     prompts.generate += 1;
+                    generatorMessages.push(JSON.parse(input.prompt));
                     // A setting change the optimizer may apply on its own -- never from a diagnostic.
                     return { output: { findings: [], recommendations: [{ kind: "code", text: "x" }], guidance: PROPOSAL,
                         settingChanges: [{ setting: "router_timeout_ms", value: 5_000, reason: "r" }] }, finishReason: "stop", usage };
@@ -181,6 +183,14 @@ test("a diagnostic cycle's run over the real cycle table", { skip: !databaseUrl 
                     candidates: [candidate("retired-model-for-test", 99), candidate(live[0].id, 3), candidate(live[1].id, 2)],
                     ruleModelId: live[0].id, routerModelId: model.id, pickedModelId: "retired-model-for-test", outcome: "picked", latencyMs: 100,
                 })) });
+                // An earlier routing cycle's recommendations, one of them handled.
+                await prisma.autoRouterOptimizerCycle.create({ data: {
+                    status: "failed", failure: "win_share_below", optimizerModelId: model.id, routerModelId: model.id,
+                    incumbentGuidance: "g", reservedMicroUsd: 0, finishedAt: new Date(), summary: {
+                        report: { findings: [], recommendations: [{ kind: "guidance", text: "A rule." }, { kind: "code", text: "Split the stages." }] },
+                        recommendationStatus: { 1: { status: "done", at: new Date().toISOString(), by: "owner-id" } },
+                    },
+                } });
                 offered.length = 0;
                 const started = await optimizer.startAutoRouterOptimizerCycle(actor, { waitForCompletion: true, objective: "chat_cost_efficiency" });
                 assert.ok("cycleId" in started, JSON.stringify(started));
@@ -190,6 +200,17 @@ test("a diagnostic cycle's run over the real cycle table", { skip: !databaseUrl 
                 const calls = row.summary.costCoverage.calls;
                 assert.equal(calls.filter((call) => call.kind === "answer" && call.state === "no_dispatch").length, 0);
                 assert.ok(calls.every((call) => call.identity?.modelId !== "retired-model-for-test"));
+                // The generator is told the pick is history, what the deadline is, and what was already said.
+                const message = generatorMessages.at(-1);
+                const retired = message.decisions.filter((decision) => decision.picked === "retired-model-for-test");
+                assert.ok(retired.length > 0);
+                assert.ok(retired.every((decision) => decision.pickedNoLongerOffered === true));
+                assert.equal(message.routerStats.picks.find((pick) => pick.modelId === "retired-model-for-test").noLongerOffered, true);
+                assert.equal(message.routerStats.outcomes.invalid, 0);
+                assert.deepEqual(message.routerDeadline, { currentMs: 7_000, codeDefaultMs: 7_000 });
+                assert.deepEqual(message.previousRecommendations.map(({ kind, text, status }) => ({ kind, text, status })),
+                    [{ kind: "code", text: "Split the stages.", status: "done" }]);
+                assert.ok(!JSON.stringify(message.previousRecommendations).includes("owner-id"));
             } finally {
                 await prisma.autoRouterDecision.deleteMany({ where: { userId: user.id } });
                 await prisma.conversation.deleteMany({ where: { userId: user.id } });

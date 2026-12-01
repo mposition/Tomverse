@@ -150,7 +150,23 @@ const pairedSearchCases = [
     repeatsInitialSearch: true,
   },
 ];
-let pairedSearchCase: (typeof pairedSearchCases)[number] | undefined;
+const himejiDecisionCase = {
+  question: "When was Himeji Castle inscribed on the World Heritage List, under which criteria, and what is the link to the individual UNESCO inscription decision?",
+  repeatQuery: "UNESCO Himeji Castle inscription year and criteria",
+  initial: {
+    query: "UNESCO Himeji-jo World Heritage List",
+    title: "Himeji-jo",
+    url: "https://whc.unesco.org/en/list/661/",
+    snippet: "Himeji-jo was inscribed in 1993 under criteria (i) and (iv).",
+  },
+  followUp: {
+    query: "UNESCO Himeji-jo individual inscription decision 17 COM XI",
+    title: "Decision 17 COM XI",
+    url: "https://whc.unesco.org/en/decisions/3337/",
+    snippet: "Decision 17 COM XI records the inscription of Himeji-jo in 1993 under criteria (i) and (iv).",
+  },
+};
+let pairedSearchCase: (typeof pairedSearchCases)[number] | typeof himejiDecisionCase | undefined;
 let forceAppManagedSearch = false;
 let forceNativeSearch = false;
 let refusePresearchAdmission = false;
@@ -192,7 +208,9 @@ mock.module(mod("lib/webSearchBackendAdapter.ts"), { namedExports: {
       return { ok: true, results: [presearchPreparationTrial.source] };
     }
     if (pairedSearchCase) {
-      const result = [pairedSearchCase.initial, pairedSearchCase.followUp].find(source => source.query === request.query);
+      const result = "repeatQuery" in pairedSearchCase && request.query === pairedSearchCase.repeatQuery
+        ? pairedSearchCase.initial
+        : [pairedSearchCase.initial, pairedSearchCase.followUp].find(source => source.query === request.query);
       assert.ok(result, "use the same two official sources in both arms");
       await delay(10);
       return { ok: true, results: [{ title: result.title, url: result.url, snippet: result.snippet }] };
@@ -4452,7 +4470,12 @@ test("Guest Auto provider unknown retains the converted hold and confirms its re
 
 type MatchedSearchBrowser = Awaited<ReturnType<typeof import("./support/matched-presearch-browser").openMatchedPresearchBrowser>>;
 
-async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], repeat = 0, browser?: MatchedSearchBrowser) {
+async function compareSavedSearch(
+  fixture: (typeof pairedSearchCases)[number],
+  repeat = 0,
+  browser?: MatchedSearchBrowser,
+  finishDelayMs = 0,
+) {
   const oldFlag = process.env.CHAT_ROUTER_PRESEARCH_ENABLED;
   const oldBrave = process.env.BRAVE_SEARCH_API_KEY;
   const oldEnv = process.env.APP_ENV;
@@ -4466,6 +4489,13 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], r
   const answer = `${initial.snippet} [Source](${initial.url}) ${followUp.snippet} [Source](${followUp.url})`;
   const outcomes = [];
   const pair = { caseId: fixture.id, repeat, off: "", on: "" };
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const qa = {
+    deployment: "loopback-replay",
+    settingsSha256: hash({ searchMode: "always", finishDelayMs }),
+    switches: {},
+  };
+  const reviews: Record<string, object> = {};
   const events: Record<string, unknown>[] = [];
   const browserTimings: unknown[] = [];
   try {
@@ -4482,7 +4512,7 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], r
         const hasFollowUp = facts.includes(followUp.snippet);
         steps.push({ hasInitial, hasFollowUp, backendCalls: presearchCalls.length });
         await delay(5);
-        return { stream: new ReadableStream({ start(controller) {
+        return { stream: new ReadableStream({ async start(controller) {
           if (!hasFollowUp) {
             controller.enqueue({ type: "tool-call", toolCallId: `search_${steps.length}`, toolName: "web_search",
               input: JSON.stringify({ query: hasInitial && (!repeatsInitialSearch || steps.length > 1)
@@ -4490,6 +4520,7 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], r
           } else {
             controller.enqueue({ type: "text-start", id: "answer" });
             controller.enqueue({ type: "text-delta", id: "answer", delta: answer });
+            if (finishDelayMs) await delay(finishDelayMs);
             controller.enqueue({ type: "text-end", id: "answer" });
           }
           controller.enqueue({ type: "finish", finishReason: { unified: hasFollowUp ? "stop" : "tool-calls", raw: "fixture" },
@@ -4540,12 +4571,19 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], r
         answerBackendRequests: enabled ? 1 : 2, successfulBackendRequests: 2,
         returnedSources: 2, sourceCards: 2, mentionedSources: 2, mentionedInjectedSources: enabled ? 1 : 0,
       });
-      pair[enabled ? "on" : "off"] = String(timingLines[0].traceId);
+      const side = enabled ? "on" : "off";
+      pair[side] = String(timingLines[0].traceId);
+      const evidence = presearchCalls.map(request =>
+        [initial, followUp].find(source => source.query === (request as { query: string }).query));
+      reviews[side] = {
+        ...qa, modelId: attempts[0].modelId, questionSha256: hash(question),
+        sourcesSha256: hash(evidence), answerReview: "pass",
+      };
       events.push(timingLines[0]);
       outcomes.push({ answer: answerText, sources, tools: attempts[0].toolNames.sort() });
     }
     assert.deepEqual(outcomes[0], outcomes[1]);
-    return { pair, events, browserTimings };
+    return { pair, events, browserTimings, qaPair: { ...pair, qa: reviews } };
   } finally {
     pairedSearchCase = undefined; pairedSearchModel = undefined; llmSearchQueries = undefined; llmSearchModelId = undefined; llmSearchFileIntent = undefined;
     if (oldFlag === undefined) delete process.env.CHAT_ROUTER_PRESEARCH_ENABLED; else process.env.CHAT_ROUTER_PRESEARCH_ENABLED = oldFlag;
@@ -4666,16 +4704,32 @@ test("matched Smart Adaptive presearch measures Chromium completion", {
   for (let repeat = 1; repeat <= 3; repeat++) {
     for (const fixture of pairedSearchCases) trials.push(await compareSavedSearch(fixture, repeat, browser));
   }
-  const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
-  const report = comparePresearch(trials.map(trial => trial.pair), trials.flatMap(trial => trial.events),
-    trials.flatMap(trial => trial.browserTimings));
+  const { comparePresearch, comparePresearchQa } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
+  const events = trials.flatMap(trial => trial.events);
+  const browserTimings = trials.flatMap(trial => trial.browserTimings);
+  const report = comparePresearch(trials.map(trial => trial.pair), events, browserTimings);
   assert.equal(report.sameModelPairs, trials.length);
   assert.equal(report.injectedWithSourcesPairs, trials.length);
   for (const arm of [report.byArm.off, report.byArm.on]) {
     assert.equal(arm.browserCompletionMs.count, trials.length);
     assert.equal(arm.failed, 0);
   }
-  console.info(JSON.stringify({ event: "matched_presearch_browser_fixture", byArm: report.byArm }));
+  const delayed = await compareSavedSearch(pairedSearchCases[1], 4, browser, 10_050);
+  const qaReport = comparePresearchQa([...trials.map(trial => trial.qaPair), delayed.qaPair],
+    [...events, ...delayed.events], [...browserTimings, ...delayed.browserTimings]);
+  assert.deepEqual(qaReport.rejectedPairs, []);
+  assert.equal(qaReport.cohorts.length, 2);
+  for (const side of ["off", "on"] as const) {
+    const ordinary = qaReport.cohorts[0].byFlag[side];
+    assert.equal(ordinary.browserFirstMs.count, trials.length);
+    assert.equal(ordinary.answerReview.pass, trials.length);
+    const slow = qaReport.cohorts[1].byFlag[side];
+    assert.equal(slow.browserCompletionMs.count, 1);
+    assert.equal(slow.answerReview.pass, 1);
+    assert.equal(slow.over10s.firstContentWithin10s, 1);
+    assert.equal(slow.over10s.browserContentToEndMs.count, 1);
+  }
+  console.info(JSON.stringify({ event: "matched_presearch_browser_fixture", cohorts: qaReport.cohorts }));
 });
 
 async function replayMatchedAnswerModels(
@@ -5002,6 +5056,84 @@ test("a database blink before anything outside the database ran is still a resen
     assert.equal((JSON.parse(body) as { code?: string }).code, "DATABASE_TEMPORARILY_UNAVAILABLE");
     assert.equal(presearchCalls.length, 0);
   } finally { databaseFailureAtAccess = undefined; conversationSelectionMode = "auto"; }
+});
+
+test("Himeji replay omits a repeated excerpt and keeps the individual UNESCO decision", async t => {
+  const { question, repeatQuery, initial, followUp } = himejiDecisionCase;
+  const settings = {
+    APP_ENV: "dev",
+    CHAT_ROUTER_PRESEARCH_ENABLED: "true",
+    CHAT_GROUNDED_ANSWER_FAST_PATH_ENABLED: "true",
+    BRAVE_SEARCH_API_KEY: "synthetic-never-sent",
+  };
+  const original = { ...process.env };
+  t.after(() => {
+    for (const name of Object.keys(settings)) {
+      if (original[name] === undefined) delete process.env[name]; else process.env[name] = original[name];
+    }
+    pairedSearchCase = undefined;
+    pairedSearchModel = undefined;
+    llmSearchQueries = undefined;
+    llmSearchModelId = undefined;
+    llmSearchFileIntent = undefined;
+    llmSimpleLookup = undefined;
+  });
+  Object.assign(process.env, settings);
+  pairedSearchCase = himejiDecisionCase;
+  llmSearchQueries = [initial.query];
+  llmSearchModelId = "gpt-6-luna";
+  llmSearchFileIntent = false;
+  llmSimpleLookup = false;
+  presearchCalls.length = 0;
+
+  const firstSentence = "Himeji Castle was inscribed in 1993 under criteria (i) and (iv).";
+  const answer = `${firstSentence} [UNESCO Decision 17 COM XI](${followUp.url})`;
+  let step = 0;
+  pairedSearchModel = new MockLanguageModelV4({ doStream: async ({ prompt }) => {
+    const serialized = JSON.stringify(prompt);
+    assert.ok(serialized.includes(question));
+    assert.equal(serialized.split(initial.snippet).length - 1, 1, "the injected excerpt appears exactly once");
+    const query = [repeatQuery, followUp.query][step++];
+    if (step > 1) assert.ok(serialized.includes("All excerpts already appeared unchanged"));
+    if (query) assert.ok(!serialized.includes(followUp.url));
+    else assert.ok(serialized.includes(followUp.url) && serialized.includes(followUp.snippet));
+    return { stream: new ReadableStream({ start(controller) {
+      if (query) {
+        controller.enqueue({ type: "tool-call", toolCallId: `himeji_${step}`, toolName: "web_search",
+          input: JSON.stringify({ query }) });
+      } else {
+        controller.enqueue({ type: "text-start", id: "answer" });
+        controller.enqueue({ type: "text-delta", id: "answer", delta: answer });
+        controller.enqueue({ type: "text-end", id: "answer" });
+      }
+      controller.enqueue({ type: "finish", finishReason: { unified: query ? "tool-calls" : "stop", raw: "fixture" },
+        usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+          outputTokens: { total: 5, text: 5, reasoning: 0 } } });
+      controller.close();
+    } }) };
+  } });
+  let browser: MatchedSearchBrowser | undefined;
+  if (process.env.RUN_MATCHED_PRESEARCH_CHROMIUM === "1") {
+    const { openMatchedPresearchBrowser } = await import("./support/matched-presearch-browser");
+    browser = await openMatchedPresearchBrowser();
+    t.after(() => browser?.close());
+  }
+  const { body, streamError } = await ask("answers", "claimed", 200, false,
+    [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: question }], true, false, undefined, "always", "none",
+    undefined, undefined, browser ? async (post, request) => {
+      const { response, timings } = await browser.run(post, request, firstSentence);
+      assert.ok(timings.firstContentMs !== undefined && timings.firstContentMs <= timings.completionMs);
+      t.diagnostic(JSON.stringify({ scenario: "Himeji official decision replay", ...timings }));
+      return response;
+    } : undefined);
+  assert.equal(streamError, null);
+  assert.equal(step, 3);
+  assert.deepEqual(presearchCalls.map(request => (request as { query: string }).query),
+    [initial.query, repeatQuery, followUp.query]);
+  const { displayText, searchMetadataJson } = splitSearchMetadataTrailer(body);
+  assert.equal(splitStreamKeepaliveSignal(displayText).text, answer);
+  const metadata = parseChatStreamTrailer(searchMetadataJson)?.searchMetadata as { citations: Array<{ url: string }> };
+  assert.ok(metadata.citations.some(source => source.url === followUp.url));
 });
 
 test("grounded answer guidance and Qwen first-step thinking follow independent gates on the same search turn", async t => {
