@@ -516,6 +516,8 @@ test("Windows protects the containing directory of an unreadable Linux credentia
     await writeFile(join(ssl, ".env"), "fixture");
     await writeFile(join(root, "ordinary.ts"), "fixture");
     await symlink(join(root, "missing-target"), join(ssl, "cert.pem"), "junction");
+    if (process.platform === "win32") assert.deepEqual(await credentialPathsIn(root), ["image/ssl/.env", "image/ssl/cert.pem"]);
+    assert.deepEqual(await credentialPathsIn(root, "win32", async () => "\\\\?\\C:\\fixtures\\cert.pem"), ["image/ssl/.env", "image/ssl/cert.pem"]);
     const unreadableLink = async () => { throw Object.assign(new Error("Fixture Linux reparse point"), { code: "EACCES" }); };
     assert.deepEqual(await credentialPathsIn(root, "win32", unreadableLink), ["image/ssl"]);
     assert.deepEqual(await credentialPathsIn(root, "win32", async () => "/etc/ssl/certs/ca-certificates.crt"), ["image/ssl"]);

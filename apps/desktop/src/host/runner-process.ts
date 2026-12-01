@@ -1128,8 +1128,15 @@ function createHandoffJournal(home: string, init: Parameters<typeof createSessio
     writeFileAtomic(join(prepared, "desktop-scope"), basename(ownerHome));
     const target = nativeSessionDirectory(home, id);
     if (existsSync(target)) throw new Error("The API handoff already exists.");
+    const identity = pathIdentity(prepared, "directory");
     renameSync(prepared, target);
-    return Journal.open(home, id);
+    try { return Journal.open(home, id); }
+    catch (error) {
+      // The project and source are locked and this worker has not called the API. Withdraw
+      // only the directory we just published, if nobody else has opened it.
+      if (!existsSync(join(target, "lock")) && pathIdentity(target, "directory") === identity) renameSync(target, prepared);
+      throw error;
+    }
   } finally {
     try { rmdirSync(join(staging, "sessions")); rmdirSync(staging); } catch { /* Keep an uncommitted staging checkpoint for inspection. */ }
   }
@@ -1664,7 +1671,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
     }
   } catch (error) {
-    if (cliBeforeStart && !journal) Object.assign(task, cliBeforeStart);
+    if (cliBeforeStart && cliHandoff && !journal && !existsSync(nativeSessionDirectory(command.scope.home, cliHandoff.id))) Object.assign(task, cliBeforeStart);
+    else if (cliHandoff && !journal && task.id) { task.execution = tomverseApiExecution; task.status = "unknown"; }
     else task.status = resumedInstruction && !resumedInstructionSaved && !journal?.broken
       ? nextTurn && resuming ? command.previous.status : afterClarification ? "clarification" : "blocked"
       : !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";

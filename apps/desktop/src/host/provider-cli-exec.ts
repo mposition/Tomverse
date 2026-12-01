@@ -145,7 +145,8 @@ export async function credentialPathsIn(root: string, platform: NodeJS.Platform 
         try {
           // Inspect only the reparse point. Resolving its target could access a network share.
           const target = await linkTarget([base, relative, entry.name].filter(Boolean).join("/"));
-          if (!target.startsWith("/") && (!target.startsWith("\\\\") || /^\\\\\\\?\\[a-z]:\\/i.test(target))) continue;
+          const localDrive = target.startsWith("\\\\?\\") && /^[a-z]:\\/i.test(target.slice(4));
+          if (!target.startsWith("/") && (!target.startsWith("\\\\") || localDrive)) continue;
         } catch { /* Win32 cannot read the target of an LX_SYMLINK. */ }
         protectDirectory = true;
         break;
