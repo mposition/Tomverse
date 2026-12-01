@@ -4,11 +4,13 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import {
+  PREVIOUS_RECOMMENDATIONS_MAX,
   RECOMMENDATION_FILE_HINTS,
   RECOMMENDATION_STATUSES,
   actionableRecommendations,
   buildRecommendationInstruction,
   openRecommendations,
+  previousRecommendations,
   recommendationStatusEntries,
   reportFindings,
   withRecommendationStatus,
@@ -183,3 +185,29 @@ test("every file hint names something that exists in the repository", () => {
   }
 });
 
+test("earlier recommendations reach the next cycle once each, with status and without who or where", () => {
+  const cycle = (day, recommendations, extra = {}) => ({
+    createdAt: new Date(`2026-11-${day}T03:30:00.000Z`),
+    summary: { report: { findings: [], recommendations }, ...extra },
+  });
+  const code = (text) => ({ kind: "code", text });
+  const sent = previousRecommendations([
+    cycle("28", [code("Split the stages."), { kind: "guidance", text: "A rule." }, { kind: "setting", text: "Lower it." }, code("Daily item.")], {
+      recommendationStatus: {
+        0: { status: "pr_opened", at: "2026-12-01T08:00:00.000Z", by: "agent", prUrl: "https://github.com/mposition/Tomverse/pull/1" },
+        2: { status: "failed", at: "2026-11-30T08:00:00.000Z", by: "agent", reason: "already_satisfied" },
+      },
+      smartAdaptiveDaily: { 3: { source: "smart_adaptive_daily", evidence: "private evidence", day: "2026-11-28" } },
+    }),
+    cycle("24", [code("Split the stages."), code("Check the log.")]),
+    cycle("22", [code("Diagnostic only.")], { objective: { id: "chat_cost_efficiency" } }),
+    { createdAt: new Date("2026-11-20T03:30:00.000Z"), summary: null },
+  ], Date.parse("2026-12-01T13:00:00.000Z"));
+  assert.deepEqual(sent, [
+    { kind: "code", text: "Split the stages.", status: "pr_opened", recommendedOn: "2026-11-28", statusOn: "2026-12-01" },
+    { kind: "setting", text: "Lower it.", status: "failed", reason: "already_satisfied", recommendedOn: "2026-11-28", statusOn: "2026-11-30" },
+    { kind: "code", text: "Check the log.", status: "open", recommendedOn: "2026-11-24" },
+  ]);
+  const many = Array.from({ length: PREVIOUS_RECOMMENDATIONS_MAX + 5 }, (_, index) => code(`Item ${index}.`));
+  assert.equal(previousRecommendations([cycle("28", many)], 0).length, PREVIOUS_RECOMMENDATIONS_MAX);
+});

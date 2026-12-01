@@ -236,6 +236,46 @@ export function recommendationFindings(summary: unknown, index: number): string[
     return daily ? [daily.evidence] : reportFindings(summary);
 }
 
+/** One earlier code or setting recommendation, as the next cycle's generator reads it. */
+export type PreviousRecommendation = {
+    kind: ActionableRecommendationKind;
+    text: string;
+    status: DisplayedRecommendationStatus;
+    /** Why a failed one was not done, when recorded. */
+    reason?: string;
+    /** The cycle's UTC day, and the day its status was set. */
+    recommendedOn: string;
+    statusOn?: string;
+};
+
+export const PREVIOUS_RECOMMENDATIONS_MAX = 32;
+
+/**
+ * What earlier cycles recommended, newest first and bounded, so a cycle does
+ * not recommend the same change again. Who set a status and its links stay
+ * out, as do the daily agent's appended entries: they are another source's.
+ */
+export const previousRecommendations = (
+    cycles: readonly { createdAt: Date; summary: unknown }[],
+    now: number
+): PreviousRecommendation[] => {
+    const seen = new Set<string>();
+    return cycles.flatMap((cycle) =>
+        actionableRecommendations(cycle.summary, now).flatMap((item): PreviousRecommendation[] => {
+            if (dailyRecommendationEvidence(cycle.summary, item.index) || seen.has(item.text)) return [];
+            seen.add(item.text);
+            return [{
+                kind: item.kind,
+                text: item.text,
+                status: item.status,
+                ...(item.reason ? { reason: item.reason } : {}),
+                recommendedOn: cycle.createdAt.toISOString().slice(0, 10),
+                ...(item.at ? { statusOn: item.at.slice(0, 10) } : {}),
+            }];
+        })
+    ).slice(0, PREVIOUS_RECOMMENDATIONS_MAX);
+};
+
 /**
  * The summary with one recommendation's status set. Every other field,
  * including the other recommendations' statuses, is kept as it was.
