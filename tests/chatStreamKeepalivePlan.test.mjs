@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   MAX_KEEPALIVE_INTERVAL_MS,
+  resolveManualApexDelayNoticeMs,
   resolveChatStreamKeepalivePlan,
 } from "../lib/chatStreamKeepalivePlan.ts";
 import {
@@ -87,4 +88,11 @@ test("a millisecond-scale override is honoured, which is what a test needs", () 
     }),
     { intervalMs: 25, firstTokenDeadlineMs: 1_500 }
   );
+});
+
+test("the manual Apex notice is opt-in and must precede the existing deadline", () => {
+  for (const value of [undefined, "0", "broken", "1500", "1600"]) {
+    assert.equal(resolveManualApexDelayNoticeMs(1500, { CHAT_MANUAL_APEX_DELAY_NOTICE_MS: value }), null);
+  }
+  assert.equal(resolveManualApexDelayNoticeMs(1500, { CHAT_MANUAL_APEX_DELAY_NOTICE_MS: "100" }), 100);
 });

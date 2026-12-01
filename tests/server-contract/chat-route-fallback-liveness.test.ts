@@ -361,6 +361,7 @@ mock.module(mod("lib/promptRefinerChatExecutionStore.ts"), { namedExports: {
   },
 } });
 let forceAnthropicPrimary = false;
+let useApexUsageClass = false;
 // Anthropic chat models are file-capable by provider now, and a turn that was
 // offered tools is never retried on another model (`tools_offered`). The
 // forced-Anthropic case is about the location cache across a fallback, so its
@@ -370,6 +371,9 @@ mock.module(mod("lib/modelRegistry.ts"), { namedExports: {
   ...realModelRegistry,
   getRuntimeModels: async (...args: Parameters<typeof realModelRegistry.getRuntimeModels>) => {
     const models = await realModelRegistry.getRuntimeModels(...args);
+    if (useApexUsageClass) {
+      return models.map(model => model.id === REQUESTED_MODEL_ID ? { ...model, usageClass: "apex" as const } : model);
+    }
     return forceAnthropicPrimary
       ? models.map((model) => model.provider === "anthropic" ? { ...model, fileToolsOverride: false } : model)
       : models;
@@ -820,6 +824,7 @@ let fallbackBehaviour:
   | "partial"
   | "completion_wait" = "answers";
 let primaryAnswerChunks: string[] | undefined;
+let primaryAnswerGate: Promise<void> | undefined;
 /** Reasoning parts the answering attempt reports to `onChunk` first. */
 let providerReasoningParts: Array<Record<string, unknown>> | undefined;
 /** Extra request headers for the next `ask`. */
@@ -908,8 +913,9 @@ mock.module("ai", {
 
       return {
         textStream: new ReadableStream<string>({
-          start(controller) {
+          async start(controller) {
             if ((index === 0 && injectPrimaryFault) || silent) return;
+            if (index === 0 && primaryAnswerGate) await primaryAnswerGate;
             // Stream parts the text stream never carries, as the SDK hands
             // them to `onChunk` before the first visible token.
             for (const chunk of providerReasoningParts ?? []) void options.onChunk?.({ chunk } as never);
@@ -1889,10 +1895,15 @@ mock.module(mod("lib/routingDispatchInstrumentation.ts"), {
 
 /* The one timing line per turn (lib/chatTurnTiming.ts). */
 const timingLines: Array<Record<string, unknown>> = [];
+const delayLines: Array<Record<string, unknown>> = [];
 const realInfo = console.info.bind(console);
 console.info = (...args: unknown[]) => {
   if (typeof args[0] === "string" && args[0].includes('"chat_turn_timing"')) {
     timingLines.push(JSON.parse(args[0]) as Record<string, unknown>);
+    return;
+  }
+  if (typeof args[0] === "string" && args[0].includes('"chat_manual_apex_first_response_delayed"')) {
+    delayLines.push(JSON.parse(args[0]) as Record<string, unknown>);
     return;
   }
   realInfo(...args);
@@ -3089,6 +3100,12 @@ test("a stall after the swap cancels the fallback's stream, settles and releases
   assert.ok(attempts[0].cancelledWith, "the primary stream was left open");
   assert.ok(attempts[1].cancelledWith, "the fallback stream was left open");
 
+  const timeoutWarnings = warningEvents("chat_stream_first_token_timeout");
+  assert.equal(timeoutWarnings.length, 1);
+  const timeout = JSON.parse(timeoutWarnings[0]);
+  assert.equal(timeout.modelId, "deepseek-v4-flash");
+  assert.equal(timeout.usageClass, "standard");
+
   assert.equal(ledger.settlements.length, 1);
   assert.equal(ledger.settlements[0].outcome, "failed");
   assert.equal(ledger.releases.length, 1);
@@ -3164,6 +3181,42 @@ test("a decision-free pinned turn preserves the existing dispatch path", async (
     pinnedInputs = null;
     delete process.env.PINNED_DEPLOYMENT_EXECUTION;
     delete process.env.PINNED_DEPLOYMENT_ACCOUNT_ID;
+  }
+});
+
+test("a manual Apex delay is announced without ending a slow successful answer", async () => {
+  const envName = "CHAT_MANUAL_APEX_DELAY_NOTICE_MS";
+  const old = process.env[envName];
+  process.env[envName] = "75";
+  conversationSelectionMode = "manual";
+  useApexUsageClass = true;
+  delayLines.length = 0;
+  let release!: () => void;
+  primaryAnswerGate = new Promise<void>(resolve => { release = resolve; });
+  const completed = ask("answers", "claimed", 200, false, undefined, true, false);
+  try {
+    await Promise.race([
+      until("the Apex delay notice", () => delayLines.length > 0),
+      completed.then(() => assert.fail("the stream finished before the delay notice")),
+    ]);
+    assert.equal(attempts[0].providerAbortedWith, null);
+    assert.equal(ledger.settlements.length, 0);
+    release();
+    const result = await completed;
+    assert.equal(result.streamError, null);
+    assert.ok(result.body.includes('"firstResponseDelayed":true'));
+    assert.equal(splitStreamKeepaliveSignal(splitSearchMetadataTrailer(result.body).displayText).text, ANSWER);
+    assert.equal(delayLines.length, 1);
+    assert.equal(delayLines[0].noticeThresholdMs, 75);
+    assert.equal(delayLines[0].firstTokenDeadlineMs, FIRST_TOKEN_DEADLINE_MS);
+    assert.equal(timingLines[0].outcome, "completed");
+  } finally {
+    release();
+    await completed.catch(() => {});
+    primaryAnswerGate = undefined;
+    useApexUsageClass = false;
+    conversationSelectionMode = "auto";
+    if (old === undefined) delete process.env[envName]; else process.env[envName] = old;
   }
 });
 

@@ -30,6 +30,7 @@ import {
   MermaidDiagram,
 } from "@/components/chat/MermaidDiagram";
 import { chatTurnToolsCopy } from "@/locales/chatTurnTools";
+import { chatAnswerSurfaceCopy } from "@/locales/chatAnswerSurface";
 import { AnswerQuoteButton } from "@/components/chat/AnswerQuoteButton";
 import { AnswerTurnActions } from "@/components/chat/AnswerTurnActions";
 import { AnswerCreditsLabel } from "@/components/chat/AnswerCreditsLabel";
@@ -1682,7 +1683,11 @@ export function ChatMessageList({
                     isActivelyGenerating ? (
                       <div className="flex items-center gap-2">
                         <TypingIndicator />
-                        {!reasoningView && (
+                        {msg.firstResponseDelayed ? (
+                          <span role="status" data-testid="chat-first-response-delayed" className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                            {chatAnswerSurfaceCopy[lang].firstResponseDelayed}
+                          </span>
+                        ) : !reasoningView && (
                           <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
                             {connectingStatusText}
                           </span>

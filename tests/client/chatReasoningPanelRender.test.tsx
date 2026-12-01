@@ -32,6 +32,16 @@ const answer = (extra: Partial<Message>): Message => ({
   ...extra,
 });
 
+test("only a still-running delayed answer shows the localized pending notice", () => {
+  const delayed = answer({ firstResponseDelayed: true });
+  const active = render([question, delayed], true, "ko");
+  assert.match(active, /role="status" data-testid="chat-first-response-delayed"/);
+  assert.match(active, /첫 응답이 평소보다 늦어지고 있습니다/);
+  assert.doesNotMatch(render([question, delayed]), /chat-first-response-delayed/);
+  assert.doesNotMatch(render([question, { ...delayed, status: "error" }], true), /chat-first-response-delayed/);
+  assert.doesNotMatch(render([question, { ...delayed, content: "The answer." }], true), /chat-first-response-delayed/);
+});
+
 test("while the model thinks the summary streams in an open card and no 'connecting' text competes with it", () => {
   const html = render(
     [question, answer({ reasoning: { text: "**Plan**\n\nCompare both options.", done: false, durationMs: null, truncated: false } })],

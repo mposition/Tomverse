@@ -32,6 +32,7 @@ export type ChatAnswerSurfaceCopy = {
   answerCreditsOne: string;
   answerCreditsOther: string;
   answerCreditsTitle: string;
+  firstResponseDelayed: string;
 };
 
 export const chatAnswerSurfaceCopy: Record<Language, ChatAnswerSurfaceCopy> = {
@@ -60,6 +61,7 @@ export const chatAnswerSurfaceCopy: Record<Language, ChatAnswerSurfaceCopy> = {
     answerCreditsOne: "{credits} credit",
     answerCreditsOther: "{credits} credits",
     answerCreditsTitle: "Credits charged for this answer",
+    firstResponseDelayed: "The model is taking longer than usual to respond.",
   },
   ko: {
     chartBar: "막대 차트",
@@ -86,6 +88,7 @@ export const chatAnswerSurfaceCopy: Record<Language, ChatAnswerSurfaceCopy> = {
     answerCreditsOne: "{credits}크레딧",
     answerCreditsOther: "{credits}크레딧",
     answerCreditsTitle: "이 답변에 실제로 차감된 크레딧",
+    firstResponseDelayed: "모델의 첫 응답이 평소보다 늦어지고 있습니다.",
   },
   zh: {
     chartBar: "柱状图",
@@ -112,6 +115,7 @@ export const chatAnswerSurfaceCopy: Record<Language, ChatAnswerSurfaceCopy> = {
     answerCreditsOne: "{credits} 积分",
     answerCreditsOther: "{credits} 积分",
     answerCreditsTitle: "此回答实际扣除的积分",
+    firstResponseDelayed: "模型的首次响应比平时慢。",
   },
   "zh-Hant": {
     chartBar: "長條圖",
@@ -138,6 +142,7 @@ export const chatAnswerSurfaceCopy: Record<Language, ChatAnswerSurfaceCopy> = {
     answerCreditsOne: "{credits} 點數",
     answerCreditsOther: "{credits} 點數",
     answerCreditsTitle: "此回答實際扣除的點數",
+    firstResponseDelayed: "模型的首次回覆比平常慢。",
   },
   fr: {
     chartBar: "Diagramme à barres",
@@ -164,6 +169,7 @@ export const chatAnswerSurfaceCopy: Record<Language, ChatAnswerSurfaceCopy> = {
     answerCreditsOne: "{credits} crédit",
     answerCreditsOther: "{credits} crédits",
     answerCreditsTitle: "Crédits réellement débités pour cette réponse",
+    firstResponseDelayed: "Le modèle met plus de temps que d’habitude à répondre.",
   },
   de: {
     chartBar: "Balkendiagramm",
@@ -190,6 +196,7 @@ export const chatAnswerSurfaceCopy: Record<Language, ChatAnswerSurfaceCopy> = {
     answerCreditsOne: "{credits} Credit",
     answerCreditsOther: "{credits} Credits",
     answerCreditsTitle: "Für diese Antwort tatsächlich abgebuchte Credits",
+    firstResponseDelayed: "Das Modell braucht länger als gewöhnlich für eine Antwort.",
   },
   es: {
     chartBar: "Gráfico de barras",
@@ -216,6 +223,7 @@ export const chatAnswerSurfaceCopy: Record<Language, ChatAnswerSurfaceCopy> = {
     answerCreditsOne: "{credits} crédito",
     answerCreditsOther: "{credits} créditos",
     answerCreditsTitle: "Créditos realmente descontados por esta respuesta",
+    firstResponseDelayed: "El modelo está tardando más de lo habitual en responder.",
   },
   pt: {
     chartBar: "Gráfico de barras",
@@ -242,5 +250,6 @@ export const chatAnswerSurfaceCopy: Record<Language, ChatAnswerSurfaceCopy> = {
     answerCreditsOne: "{credits} crédito",
     answerCreditsOther: "{credits} créditos",
     answerCreditsTitle: "Créditos efetivamente descontados por esta resposta",
+    firstResponseDelayed: "O modelo está demorando mais do que o habitual para responder.",
   },
 };
