@@ -599,7 +599,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     ...liveCliConversation(command.previous, prompt, command.references),
     id: command.history?.id ?? null, root: command.project.path, status: "starting", effort: "default",
     execution: liveCliExecution(command.provider),
-    readOnly: plan.grants === "read_only", savedLocally: !!command.history, liveCli: true,
+    readOnly: plan.grants === "read_only", liveCliPermission: plan.grants, savedLocally: !!command.history, liveCli: true,
     liveCliModel: command.modelName ?? null, liveCliSelection: command.selection, liveCliTests: command.previous?.liveCliTests,
     checks: [], transmission: [],
   };
@@ -653,7 +653,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (signal.aborted) { cancel(); return; }
       signal.addEventListener("abort", cancel, { once: true });
       refresh();
-      send({ type: "approval", runId: control.runId, request });
+      send({ type: "approval", runId: control.runId, request: { ...request, liveCliPermission: task.liveCliPermission } });
     });
     control.approval = undefined;
     refresh();
@@ -843,6 +843,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         assertProjectRoot(command.project);
         preserveTranscript();
         runMode = "auto_review";
+        task.liveCliPermission = cliPermissionPlan(command.provider, runMode).grants;
         task.readOnly = false;
         leading.push(desktopCodeNotice("cliProjectWriteGranted"));
         refresh();

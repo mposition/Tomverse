@@ -46,7 +46,7 @@ import { codeExecutionMode, type CliAccount, type CliLoginOpen, type CliPathChec
   type CodeExecutionMode, type claudeFixtureExecution, type codexFixtureExecution, type kimiFixtureExecution, type qwenFixtureExecution, type vibeFixtureExecution, type zaiClaudeExecution, type miniMaxFixtureExecution, type grokFixtureExecution, type antigravityFixtureExecution,
   type tomverseApiExecution } from "./code-execution";
 import type { CodeCliContinuation, CodeContinuation, CodeFallbackCliModels, CodeFallbackSettings, CodeFallbackUpdate } from "./code-fallback";
-import type { PermissionCommand, PermissionResult, PermissionsView } from "./permission-contract";
+import type { PermissionCommand, PermissionModeId, PermissionResult, PermissionsView } from "./permission-contract";
 import type { LaneKind, ParallelCommand, LaneRow, ParallelView, ScheduleCommand, ScheduleResult, ScheduleView } from "./parallel-contract";
 import type { RemoteControlCommand, RemoteControlView } from "./remote-control-contract";
 
@@ -349,6 +349,8 @@ export type Task = {
   liveCli?: true;
   /** A live CLI model label, or null when the CLI is using its default and has not supplied a model id. */
   liveCliModel?: string | null;
+  /** Effective permissions of the currently running CLI pass. */
+  liveCliPermission?: PermissionModeId;
   liveCliTests?: z.infer<typeof cliTestResult>[];
   liveCliSelection?: string;
   pendingNativeApproval?: { callId: string; turnId: string };
@@ -515,6 +517,8 @@ export type Snapshot = {
 };
 
 export type ApprovalRequest = {
+  /** Effective permissions of the CLI asking, including a background task. */
+  liveCliPermission?: PermissionModeId;
   /** Which task asked, when it is not the open one: set by the main process, never by the task. */
   task?: { title: string; folder: string; kind: LaneKind };
   language?: Language;

@@ -81,7 +81,7 @@ import { PermissionProfileSelect } from "./PermissionProfileSelect";
 import { PermissionSettings } from "./PermissionSettings";
 import { CodeProjectPicker, CodeProjectRunItem, CodeSidebarProject, CreateProjectMenu, savedCodeRows, WorktreeToggle } from "./CodeProjects";
 import type { CodeProjectItem } from "../code-project-contract";
-import { ComposerPermission } from "./ComposerPermission";
+import { ComposerPermission, runningPermissionLabel } from "./ComposerPermission";
 import { CodeModelPicker } from "./CodeModelPicker";
 import { modelsForProviderCli, SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
 import { CodePluginPicker } from "./CodePluginPicker";
@@ -1383,7 +1383,8 @@ ${text}` : text;
                 onRemember={(on) => { const id = snapshot.codeProjects?.selectedId; if (id) void window.desktop.codeProjects({ action: "set-worktree", id, worktree: on }); }} />}
               {snapshot?.projectPermissionProfile && codeMode === "agent" && codeRoute.executionMode === "tomverse_api" &&
                 <PermissionProfileSelect profile={snapshot.projectPermissionProfile} language={language} disabled={busy || pausedForInput} act={act} />}
-              <ComposerPermission view={snapshot?.permissions} language={language} apiRoute={codeRoute.executionMode === "tomverse_api" || liveCli} cliRoute={liveCli}
+              <ComposerPermission view={snapshot?.permissions} language={language} apiRoute={codeRoute.executionMode === "tomverse_api" || liveCli} cliRoute={liveCli} cliProvider={selectedCli ?? undefined}
+                activeCliPermission={snapshot?.busy && task?.liveCli && ["starting", "running", "approval", "stopping"].includes(task.status) ? task.liveCliPermission : undefined}
                 readOnlyOnly={Boolean(cliFixtureModel && !snapshot?.nativeFixtureEdits)}
                 running={Boolean(snapshot?.busy)} disabled={Boolean(requesting)} />
               {codeHistoryControl}
@@ -1647,6 +1648,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
         {desktopParallelCopy[language].approvalFrom.replace("{kind}", kindLabel(desktopParallelCopy[language], request.task.kind)).replace("{title}", request.task.title)}
         <br />{desktopParallelCopy[language].approvalFolder}: <code>{request.task.folder}</code>
       </p>}
+      {request.liveCliPermission && <p className="approval-origin">{runningPermissionLabel(language, request.liveCliPermission)}</p>}
       {!compactCommand && <><p><strong>{request.tool}</strong></p><p><code>{request.root}</code></p></>}
       {request.remote && <RemoteApprovalNote language={language} remote={request.remote} />}
       {request.projectWrite && <p role="note">{native.cliProjectWriteDetail}</p>}

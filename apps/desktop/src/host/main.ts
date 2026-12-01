@@ -1737,9 +1737,10 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   if (recoverySeq !== undefined && (!linkedHome || !apiRecord || !previous || existsSync(linkedHome))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
   if (previous && !before && recoverySeq === undefined) throw new ProviderCliStartError("cliStartHistoryUnavailable");
   const mode = permission === "read_only" && before?.mode !== "agent" ? "ask" : "agent";
+  const liveCliPermission = cliPermissionPlan(provider, permission).grants;
   const task: Task = { ...liveCliConversation(previous, text, references), id, root: project.path, status: "starting",
     worktree: worktree?.info, execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
-    readOnly: cliPermissionPlan(provider, permission).grants === "read_only", savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model, liveCliTests: previous?.liveCliTests };
+    readOnly: liveCliPermission === "read_only", liveCliPermission, savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model, liveCliTests: previous?.liveCliTests };
   const selected = state.task;
   const apiEvidence = linkedHome && previous ? { transmission: previous.transmission, apiUsage: previous.apiUsage, checks: previous.checks } : undefined;
   interactiveCodeRuns.set(run, { source, owner: session, taskId: id, apiEvidence, ...(home ? { history: { home, mode } } : {}) });

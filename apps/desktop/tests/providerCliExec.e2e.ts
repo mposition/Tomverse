@@ -220,9 +220,19 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
       const countBeforeCli = gateway.completions.length;
       await card.getByRole("button", { name: "Continue with Fable 5.2" }).click();
       await expect.poll(async () => (await state()).task?.liveCliModel, { timeout: 30_000 }).toBe("Fable 5.2");
+      const pending = await openCard();
+      await expect(pending.getByText("Current run · Ask each time", { exact: true })).toBeVisible();
+      await setPermission("allow_all");
+      await expect(picker).toHaveText(/Current run · Ask each time · Project · Allow all/);
+      await picker.click();
+      await expect(page.getByTestId("permission-item-allow_all")).toHaveAttribute("aria-checked", "true");
+      await expect(page.getByTestId("permission-popover")).toContainText("next request in this conversation");
+      await picker.click();
+      await expect(pending.getByText("Current run · Ask each time", { exact: true })).toBeVisible();
       await answerCard("Allow once");
       await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
       assert.match((await seen()).prompt, /Recover this failed API request/);
+      assert.equal((await seen()).args.includes("--allowedTools"), false);
       assert.equal(gateway.completions.length, countBeforeCli);
       await newTask();
       await page.evaluate((id) => window.desktop.openHistory(id), recoveryId);
@@ -233,11 +243,18 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
       await expect(page.locator(".code-read-evidence code")).toHaveText(["notes.txt"]);
       assert.equal((await state()).history.filter((row) => row.id === recoveryId).length, 1);
       await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
+      await picker.click();
+      await expect(page.getByTestId("permission-item-auto_review")).toContainText("This CLI asks you to review each approval");
+      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Command requests still need your approval");
+      await picker.click();
       await send("Continue this recovered task");
       await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);
+      await expect((await openCard()).getByText("Current run · Allow all", { exact: true })).toBeVisible();
+      await expect(picker).toHaveText("Allow all is on");
       await answerCard("Allow once");
       await expect.poll(async () => (await state()).busy).toBe(false);
       assert.equal((await state()).task?.id, recoveryId);
+      assert.ok((await seen()).args.includes("--allowedTools"));
       return;
     }
 
