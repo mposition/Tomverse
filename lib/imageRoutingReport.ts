@@ -41,8 +41,19 @@ export async function readImageRoutingReport(days: number, now = new Date()): Pr
         select: { generationId: true, settledCostMicroUsd: true },
     });
     const costByGeneration = new Map(costs.map((row) => [row.generationId, Number(row.settledCostMicroUsd)]));
+    // What each linked decision's group generated, whenever it ran.
+    const groupIds = [...new Set(decisions.flatMap((row) => (row.groupId ? [row.groupId] : [])))];
+    const grouped = groupIds.length
+        ? await prisma.imageGeneration.findMany({ where: { groupId: { in: groupIds } }, select: { groupId: true, modelId: true } })
+        : [];
+    const modelsByGroup = new Map<string, string[]>();
+    for (const row of grouped) modelsByGroup.set(row.groupId, [...(modelsByGroup.get(row.groupId) ?? []), row.modelId]);
     return summarizeImageRouting(
-        decisions.map(({ groupId, ...row }) => ({ ...row, linked: groupId !== null })),
+        decisions.map(({ groupId, ...row }) => ({
+            ...row,
+            linked: groupId !== null,
+            generatedModelIds: groupId ? modelsByGroup.get(groupId) ?? [] : [],
+        })),
         generations.map(({ id, signals, ...row }) => ({
             ...row,
             costMicroUsd: costByGeneration.get(id) ?? null,

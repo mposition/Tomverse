@@ -181,6 +181,40 @@ test("the image routing report counts decisions, outcomes per model and what peo
     assert.equal(report.models[0].modelId, "gpt-image-2", "most generations first");
 });
 
+test("the image routing report joins each linked decision to the models its group generated", () => {
+    const at = (seconds) => new Date(Date.UTC(2026, 10, 20, 0, 0, seconds));
+    const image = (imageModelId, linked, generatedModelIds) => ({
+        source: "auto_chat",
+        outcome: "image",
+        imageModelId,
+        preset: "standard",
+        edit: true,
+        followUp: false,
+        modelFallback: imageModelId === null,
+        linked,
+        ...(generatedModelIds ? { generatedModelIds } : {}),
+    });
+    const report = summarizeImageRouting(
+        [
+            image("grok-image", true, ["grok-image"]),
+            image("dola-seedream", true, ["flux-3-image"]),
+            image("dola-seedream", true, ["flux-3-image", "flux-3-image"]),
+            image("dola-seedream", true, []),
+            image("dola-seedream", false),
+            image(null, true, ["gpt-image-2"]),
+        ],
+        [],
+        { since: at(0), until: at(60) }
+    );
+    assert.deepEqual(report.decisions.linkage, {
+        linked: 5,
+        withGeneration: 4,
+        judged: 3,
+        modelMatched: 1,
+        mismatches: [{ decided: "dola-seedream", generated: "flux-3-image", count: 2 }],
+    });
+});
+
 test("a target that cannot start hands the day to the next one in turn", async () => {
     const { scheduledOptimizerOrder, OPTIMIZER_TARGET_SKIP_REFUSALS } = await import("../lib/autoRewriteOptimizerCore.ts");
     const all = { routingDaily: true, rewriteDaily: true, codingDaily: true, imageDaily: true };
