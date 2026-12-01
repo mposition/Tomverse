@@ -78,6 +78,9 @@ const REFINER_PROMPT = "이 질문에 답해 줘. 사용자가 작성한 질문�
 const REFINER_SCOPE_ID = "44444444-4444-4444-8444-444444444444";
 const REFINER_SUGGESTION_ID = "55555555-5555-4555-8555-555555555555";
 let refinerMode: "explicit" | "auto" | null = null;
+let refinerRoutingOrder: string[] | null = null;
+type LatencyContext = NonNullable<ResponseLatencySample["context"]>;
+const refinerTimingArms: NonNullable<LatencyContext["refinerRouterPreparation"]>[] = [];
 let refinerPreviews = 0;
 let refinerConsumes = 0;
 let invalidateRefinerAfterPreview = false;
@@ -196,18 +199,24 @@ const realLatency = require(resolve(ROOT, "lib/responseLatencyServer.ts")) as ty
 mock.module(mod("lib/responseLatencyServer.ts"), { namedExports: {
   createServerLatency: (id: string) => {
     const trial = trivialRouterTrial;
-    if (!trial) return realLatency.createServerLatency(id);
-    const timing = realLatency.createServerLatency(id, () => trial.clock);
-    let arm: NonNullable<ResponseLatencySample["context"]>["trivialRouterArm"];
+    const timing = realLatency.createServerLatency(id, trial ? () => trial.clock : undefined);
+    if (!trial && !refinerMode) return timing;
+    let arm: LatencyContext["trivialRouterArm"];
+    let refinerArm: LatencyContext["refinerRouterPreparation"];
     return {
       ...timing,
+      setRefinerRouterPreparation(value: typeof refinerArm) {
+        refinerArm = value;
+        timing.setRefinerRouterPreparation(value);
+      },
       trivialRouterArm(value: NonNullable<typeof arm>) {
         arm = value;
         timing.trivialRouterArm(value);
       },
       finish(outcome: ResponseLatencySample["outcome"], modelId: string | null, provider: string | null) {
         timing.finish(outcome, modelId, provider);
-        trial.samples.push({ ...timing.dimensions, modelId, provider, outcome, source: "server",
+        if (refinerArm) refinerTimingArms.push(refinerArm);
+        trial?.samples.push({ ...timing.dimensions, modelId, provider, outcome, source: "server",
           timings: timing.prestream().timings,
           context: { build: "a".repeat(40), routerPresearch: "unset", parallelContextPrecheck: "unset",
             compactSearchMenu: "unset", trivialRouterArm: arm } });
@@ -216,6 +225,14 @@ mock.module(mod("lib/responseLatencyServer.ts"), { namedExports: {
   },
 } });
 const realLlmRouter = require(resolve(ROOT, "lib/autoLlmRouter.ts")) as typeof import("../../lib/autoLlmRouter");
+const realRouterGuidance = require(resolve(ROOT, "lib/autoLlmRouterGuidance.ts")) as typeof import("../../lib/autoLlmRouterGuidance");
+mock.module(mod("lib/autoLlmRouterGuidance.ts"), { namedExports: {
+  ...realRouterGuidance,
+  readActiveRouterGuidance: (...args: Parameters<typeof realRouterGuidance.readActiveRouterGuidance>) => {
+    refinerRoutingOrder?.push("guidance");
+    return realRouterGuidance.readActiveRouterGuidance(...args);
+  },
+} });
 mock.module(mod("lib/autoLlmRouter.ts"), { namedExports: {
   ...realLlmRouter,
   pickAutoModelWithLlm: async (input: Parameters<typeof realLlmRouter.pickAutoModelWithLlm>[0]) => {
@@ -232,6 +249,11 @@ mock.module(mod("lib/autoLlmRouter.ts"), { namedExports: {
     if (input.locationFusion) {
       input.locationFusion.onRouterDigest(fusionRouterDigest);
       if (input.locationFusion.resume) return input.locationFusion.resume.pick;
+      if (refinerRoutingOrder) {
+        await input.preparedGuidance;
+        refinerRoutingOrder.push("router");
+      }
+      input.onCallOutcome?.("picked");
       paidRouterCalls++;
       if (displaceSourceAfterPick) fusionLatestSource = "newer-durable-user";
       return { modelId: input.ruleModelId, rewrite: null, requiresLocation: fusedLocationRequired };
@@ -277,6 +299,7 @@ mock.module(mod("lib/promptRefinerChatExecutionStore.ts"), { namedExports: {
     input: Parameters<typeof import("../../lib/promptRefinerChatExecutionStore").previewPromptRefinerChatExecution>[0]
   ) => {
     assert.ok(refinerMode);
+    refinerRoutingOrder?.push("refiner");
     const view = validatePromptRefinerChatExecution({ ...input,
       held: { id: REFINER_SUGGESTION_ID, userId: USER_ID, conversationId: CONVERSATION_ID,
         surface: "chat", scopeId: REFINER_SCOPE_ID, scopeEpoch: 1, recoveryEpoch: 0,
@@ -4749,14 +4772,22 @@ test("existing Auto fusion binds the saved follow-up, reuses consent once and pr
     assert.equal(paidRouterCalls, 0);
     assert.equal(fusionReceipt, null);
 
-    for (const [mode, choice] of [["explicit", "accepted"], ["explicit", "kept_original"], ["auto", "accepted"]] as const) {
+    let sequentialPick: { modelId: string; prompt: string } | undefined;
+    for (const [mode, choice, overlap] of [
+      ["explicit", "accepted", false], ["explicit", "kept_original", false],
+      ["auto", "accepted", false], ["auto", "accepted", true],
+    ] as const) {
+      process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED = String(overlap);
       refinerMode = mode;
       refinerConsumes = 0;
       fusionReceipt = null;
       fusedLocationRequired = true;
       fusionPayload = { routerLocationFusion: true, routerLocationScope: "existing" };
       const before: number = paidRouterCalls;
+      refinerRoutingOrder = [];
       const pending = await send(200, choice);
+      assert.deepEqual(refinerRoutingOrder, overlap ? ["guidance", "refiner", "router"] : ["refiner", "router"]);
+      refinerRoutingOrder = null;
       const { continuation, requiresLocation } = JSON.parse(pending.body);
       assert.equal(requiresLocation, true);
       assert.ok(continuation);
@@ -4774,15 +4805,37 @@ test("existing Auto fusion binds the saved follow-up, reuses consent once and pr
       await send(409, choice);
       fusionLatestSource = SOURCE_USER_MESSAGE_ID;
       const resumed = await send(200, choice); // Consent declined, no coordinates.
+      const routed = llmRouterInputs.at(-1)!;
+      assert.equal(routed.preparedGuidance, undefined, "consent resumes with fresh guidance");
+      assert.equal(attempts.length, 1);
+      if (mode === "auto") {
+        const modelId = attempts[0].modelId;
+        assert.ok(modelId);
+        const result = { modelId, prompt: routed.prompt };
+        if (overlap) assert.deepEqual(result, sequentialPick);
+        else sequentialPick = result;
+      }
       assert.notEqual(resumed.response.headers.get("X-Chat-Response-Mode"), "router-location");
       assert.equal(resumed.response.headers.get("X-Prompt-Refiner-Execution"), choice === "accepted" ? "applied" : "original");
       assert.equal(refinerConsumes, 1);
-      assert.equal(attempts.length, 1);
       assert.match(JSON.stringify(attempts[0].messages), new RegExp(choice === "accepted" ? REFINER_PROMPT : messages[2].content));
       await send(409, choice);
       assert.equal(paidRouterCalls, before + 1);
       assert.equal(attempts.length, 0);
     }
+
+    refinerTimingArms.length = 0;
+    for (const overlap of [false, true]) {
+      process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED = String(overlap);
+      refinerConsumes = 0;
+      fusedLocationRequired = false;
+      fusionPayload = { routerLocationFusion: true, routerLocationScope: "existing" };
+      fusionReceipt = null;
+      const inline = await send(200, "accepted");
+      assert.equal(inline.streamError, null);
+      assert.equal(attempts[0].modelId, sequentialPick?.modelId);
+    }
+    assert.deepEqual(refinerTimingArms, ["sequential", "overlap"]);
 
     refinerMode = null;
     fusedLocationRequired = false;
@@ -4797,10 +4850,10 @@ test("existing Auto fusion binds the saved follow-up, reuses consent once and pr
     assert.equal(attempts.length, 0, "a displaced inline decision cannot dispatch the answer model");
   } finally {
     for (const key of ["APP_ENV", "CHAT_ROUTER_LOCATION_FUSION_ENABLED", "CHAT_EXISTING_ROUTER_LOCATION_FUSION_ENABLED",
-      "TOMVERSE_CHAT_LOCATION_INTENT_ENABLED","CHAT_FRESH_LOCATION_PREPARATION_ENABLED"]) {
+      "TOMVERSE_CHAT_LOCATION_INTENT_ENABLED", "CHAT_FRESH_LOCATION_PREPARATION_ENABLED", "CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED"]) {
       if (previousEnv[key] === undefined) delete process.env[key]; else process.env[key] = previousEnv[key];
     }
-    refinerMode = null; fusionPayload = undefined; fusionReceipt = null; priorFusionMessage = false;
+    refinerMode = null; refinerRoutingOrder = null; fusionPayload = undefined; fusionReceipt = null; priorFusionMessage = false;
     fusionLatestSource = SOURCE_USER_MESSAGE_ID; fusionAttemptExists = false; fusionAnswerExists = false; displaceSourceAfterPick = false;
     fusedLocationRequired = undefined;
   }

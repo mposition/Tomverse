@@ -976,6 +976,29 @@ test("follow-up location and execution decisions share one request but keep thei
   } finally { generateRouterResult = original; }
 });
 
+test("prepared guidance preserves the fused Router input and budget", async () => {
+  const guidance = { guidance: "Use the existing Chat routing guidance.", cycleId: null };
+  let guidanceReads = 0;
+  readGuidance = async () => { guidanceReads++; return guidance; };
+  const locationFusion = { scope: "existing", authoredText: "Do I need a coat nearby?", searchUtcDate: "2026-11-13",
+    resume: null, onRouterDigest: () => {} };
+  const prompt = "Give clothing advice for the current conditions.";
+  try {
+    const holdOffset = holds.length;
+    const sequential = await pick(undefined, false, { prompt, locationFusion });
+    const request = routerRequests.at(-1)!;
+    const sequentialHolds = holds.slice(holdOffset);
+    assert.equal(sequentialHolds.length, 2);
+    const overlap = await pick(undefined, false, { prompt, locationFusion, preparedGuidance: Promise.resolve(guidance) });
+    assert.ok(overlap);
+    assert.deepEqual(overlap, sequential);
+    assert.deepEqual(routerRequests.at(-1)?.messages, request.messages);
+    assert.equal(routerRequests.at(-1)?.system, request.system);
+    assert.deepEqual(holds.slice(holdOffset + sequentialHolds.length), sequentialHolds);
+    assert.equal(guidanceReads, 1, "no second read when this request already prepared guidance");
+  } finally { readGuidance = async () => ({ guidance: "", cycleId: null }); }
+});
+
 test("the router's outcome reaches the caller, and a resumed location turn replays it instead of hiding a failure", async () => {
   // A failed call means the turn goes to the requested model, not the rule's
   // choice (applyLlmModelPick). A location consent resumes in a second request
