@@ -41,7 +41,7 @@ mock.module(url("lib/apiSecurity.ts"), { namedExports: { ...security,
 
 let loaded: {
   POST: (request: Request) => Promise<Response>;
-  createToken: (id: string, product: "chat", mode: "auto") => string | null;
+  createToken: (id: string, product: "chat", mode: "auto" | "manual") => string | null;
   evidence: () => Promise<{ status: string }>;
 } | undefined;
 async function load() {
@@ -91,6 +91,25 @@ test("a valid proof records one sample; replay cannot overwrite it or choose dim
       event: "response_latency_report_refused", sampleId: `${id}:client`, status: 429,
     })]);
   } finally { limited = false; }
+});
+
+test("only a signed failure report logs its bounded browser observation", async (t) => {
+  const { POST, createToken } = await load();
+  const logs = t.mock.method(console, "info", () => {});
+  const id = randomUUID();
+  const body = { token: createToken(id, "chat", "manual"), outcome: "failed", failure: "client_deadline",
+    prepareMs: 5, firstContentMs: 10, completionMs: 20 };
+  assert.equal((await POST(request({ ...body, token: "forged" }))).status, 403);
+  assert.equal((await POST(request({ ...body, failure: "private browser error" }))).status, 400);
+  assert.equal((await POST(request({ ...body, outcome: "cancelled" }))).status, 400);
+  assert.equal(logs.mock.callCount(), 0);
+  assert.equal((await POST(request(body))).status, 204);
+  assert.equal(logs.mock.callCount(), 1);
+  assert.deepEqual(JSON.parse(String(logs.mock.calls[0].arguments[0])), {
+    event: "chat_client_turn_failed", sampleId: id, product: "chat", mode: "manual",
+    failure: "client_deadline", firstContentSeen: true,
+  });
+  assert.equal((samples.get(`${id}:client`) as { outcome: string }).outcome, "failed");
 });
 
 test("telemetry outages are traceable and do not break responses or produce zero latencies", async (t) => {
