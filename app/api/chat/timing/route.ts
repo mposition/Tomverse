@@ -20,13 +20,13 @@ export async function POST(request: Request) {
     // The stored sample keeps the outcome; the log line keeps why it failed.
     if (body.failure) console.info(JSON.stringify({ event: "chat_client_turn_failed", sampleId: proof.id,
       product: proof.product, mode: proof.mode, failure: body.failure, firstContentSeen: body.firstContentMs !== null }));
-    await recordResponseLatency(sampleId, {
+    const stored = await recordResponseLatency(sampleId, {
       product: proof.product, mode: proof.mode, modelId: null, provider: null,
       source: "client", outcome: body.outcome,
       timings: { ...body.stages, prepareMs: body.prepareMs, completionMs: body.completionMs,
         ...(body.firstContentMs === null ? {} : { firstContentMs: body.firstContentMs }) },
     });
-    return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+    return new Response(null, { status: stored ? 204 : 503, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const response = apiSecurityResponse(error) ?? new Response(null, { status: 400 });
     if (sampleId) console.warn(JSON.stringify({ event: "response_latency_report_refused", sampleId, status: response.status }));
