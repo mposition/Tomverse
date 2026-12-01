@@ -118,6 +118,23 @@ test("policy page text stays at or above the 11px floor and uses the locale font
   assert.doesNotMatch(css, /font-family:\s*["']?Geist/);
 });
 
+test("only the contents list scrolls, so the support card under it is never clipped", () => {
+  const pages = postcss.parse(source("components/marketing/v2/v2-pages.css"));
+  const rule = (selector) => {
+    const decls = {};
+    pages.walkRules((r) => { if (r.parent?.type === "root" && r.selector === selector) r.walkDecls((d) => { decls[d.prop] = d.value; }); });
+    return decls;
+  };
+  const toc = rule(".tv-page .legal-toc");
+  assert.equal(toc.overflow, undefined);
+  assert.equal(toc.display, "flex");
+  const nav = rule(".tv-page .legal-toc nav");
+  assert.equal(nav.overflow, "auto");
+  assert.equal(nav["min-height"], "0");
+  assert.equal(rule(".tv-page .legal-toc .toc-foot").flex, "none");
+  assert.match(source("components/marketing/v2/policy/LegalDocumentPage.tsx"), /<nav aria-label=\{copy\.contents\} lang=\{contentLang\} ref=\{tocRef\}>/);
+});
+
 test("policy pages can be paused, and the clauses never fade with the scroll", () => {
   assert.match(css, /\.tv-page\.tv-policy\[data-motion="paused"\]/);
   assert.match(css, /prefers-reduced-motion: reduce/);

@@ -654,13 +654,14 @@
 .tv-page .toc-grid a span { font: 600 .6875rem/1.7 var(--font-mono); color: var(--brand-hi); flex: none; }
 @keyframes tvp-tocIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 .tv-page .legal-body { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 64px; align-items: start; padding-top: 32px; }
-.tv-page .legal-toc { position: sticky; top: 96px; max-height: calc(100vh - 120px); overflow: auto; padding-right: 8px; scrollbar-width: thin; }
+.tv-page .legal-toc { position: sticky; top: 96px; max-height: calc(100vh - 120px); display: flex; flex-direction: column; }
+.tv-page .legal-toc nav { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 8px; scrollbar-width: thin; }
 .tv-page .legal-toc h2 { font: 600 .6875rem/1 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 14px; }
 .tv-page .legal-toc a { display: block; position: relative; padding: 8px 0 8px 18px; color: var(--ink-3); text-decoration: none; font-size: .8125rem; line-height: 1.45; border-left: 1px solid var(--line); transition: color .2s, border-color .2s; }
 .tv-page .legal-toc a:hover { color: var(--ink); }
 .tv-page .legal-toc a.on { color: var(--ink); border-left-color: var(--brand); font-weight: 600; }
 .tv-page .legal-toc a.on::before { content: ""; position: absolute; left: -4px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 4px rgb(21 93 251 / .25); }
-.tv-page .legal-toc .toc-foot { margin-top: 20px; padding: 14px 16px; border-radius: 14px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); font-size: .8125rem; color: var(--ink-3); }
+.tv-page .legal-toc .toc-foot { flex: none; margin-top: 20px; padding: 14px 16px; border-radius: 14px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); font-size: .8125rem; color: var(--ink-3); }
 .tv-page .legal-toc .toc-foot a { border: 0; padding: 6px 0 0; color: var(--brand-hi); font-weight: 600; }
 .tv-page .legal-doc { max-width: 800px; min-width: 0; }
 .tv-page .legal-sec { padding: 40px 0; border-top: 1px solid var(--line); scroll-margin-top: 90px; }

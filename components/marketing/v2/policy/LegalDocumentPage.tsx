@@ -80,7 +80,8 @@ export function LegalDocumentPage({
     return () => observer.disconnect();
   }, [sectionKey]);
 
-  // Keep the current entry visible in a contents list taller than the screen.
+  // Keep the current entry visible in a contents list taller than the screen. Only the list
+  // scrolls, so the support card under it is never clipped.
   useEffect(() => {
     const toc = tocRef.current;
     const link = active ? toc?.querySelector<HTMLElement>(`a[href="#${CSS.escape(active)}"]`) : null;
@@ -151,9 +152,9 @@ export function LegalDocumentPage({
 
       <div className="chapter legal-chapter">
         <div className="wrap legal-body">
-          <aside className="legal-toc" aria-label={copy.contents} ref={tocRef}>
+          <aside className="legal-toc" aria-label={copy.contents}>
             <h2>{copy.contents}</h2>
-            <nav aria-label={copy.contents} lang={contentLang}>
+            <nav aria-label={copy.contents} lang={contentLang} ref={tocRef}>
               {sections.map((section) => <a key={section.id} href={`#${section.id}`} className={active === section.id ? "on" : undefined}
                 aria-current={active === section.id ? "true" : undefined} onClick={() => setActive(section.id)}>{section.title}</a>)}
             </nav>
