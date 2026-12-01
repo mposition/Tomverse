@@ -401,7 +401,7 @@ import { buildRoutingRetryChunk } from "@/lib/routingRetrySignal";
 import { buildStreamKeepaliveChunk } from "@/lib/chatStreamKeepalive";
 import { CHAT_REASONING_DISPLAY_HEADER, withStoredReasoning } from "@/lib/chatReasoningDisplay";
 import { chatReasoningDisplayEnabled, createChatReasoningRelay } from "@/lib/chatReasoningRelay";
-import { resolveChatStreamKeepalivePlan } from "@/lib/chatStreamKeepalivePlan";
+import { resolveChatStreamKeepalivePlan, resolveManualApexDelayNoticeMs } from "@/lib/chatStreamKeepalivePlan";
 import { buildArtifactProgressChunk } from "@/lib/generatedArtifactProgressSignal";
 import {
     conversationLockedResponse,
@@ -8265,6 +8265,8 @@ async function handleChatPost(
                     provider: dispatched.provider,
                     abortCause: "first_response_timeout",
                     phase: "first_response",
+                    mode: latency.dimensions.mode,
+                    usageClass: modelConfig.usageClass,
                     elapsedMs,
                     timestamp: new Date().toISOString(),
                 })
@@ -8303,6 +8305,10 @@ async function handleChatPost(
             if (firstTokenWatchStarted || visibleTokenEmitted) return;
             firstTokenWatchStarted = true;
             const plan = resolveChatStreamKeepalivePlan();
+            const delayNoticeMs = conversationProductKey === "chat" && conversationRouting?.selectionMode !== "auto" &&
+                latency.dimensions.mode === "manual" && modelConfig.usageClass === "apex"
+                ? resolveManualApexDelayNoticeMs(plan.firstTokenDeadlineMs) : null;
+            let delayNoticeLogged = false;
             keepaliveWriter = setInterval(() => {
                 if (streamState !== "open") {
                     stopFirstTokenWatch();
@@ -8317,14 +8323,23 @@ async function handleChatPost(
                     providerPartsObserved !== providerPartsAtLastTick;
                 providerPartsAtLastTick = providerPartsObserved;
                 if (!visibleTokenEmitted) {
-                    enqueueSafely(
+                    const elapsedMs = Date.now() - firstTokenWatchStartedAt;
+                    const delayed = delayNoticeMs !== null && elapsedMs >= delayNoticeMs;
+                    const written = enqueueSafely(
                         controller,
                         buildStreamKeepaliveChunk({
                             state: "awaiting_first_token",
-                            elapsedMs: Date.now() - firstTokenWatchStartedAt,
+                            elapsedMs,
                             intervalMs: plan.intervalMs,
+                            ...(delayed ? { firstResponseDelayed: true } : {}),
                         })
                     );
+                    if (written && delayed && !delayNoticeLogged) {
+                        delayNoticeLogged = true;
+                        console.info(JSON.stringify({ event: "chat_manual_apex_first_response_delayed",
+                            traceId, modelId: dispatched.modelId, provider: dispatched.provider, elapsedMs,
+                            noticeThresholdMs: delayNoticeMs, firstTokenDeadlineMs: plan.firstTokenDeadlineMs }));
+                    }
                     return;
                 }
                 // After the first token: on evidence, and only into silence.

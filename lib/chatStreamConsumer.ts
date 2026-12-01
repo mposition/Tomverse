@@ -48,6 +48,8 @@ export type ChatStreamProgress = {
   generatingArtifactFormat: string | null;
   /** The provider's reasoning summary so far, or null when none was sent. */
   reasoning: ChatReasoningView | null;
+  /** Pending notice, separate from answer text and terminal failure. */
+  firstResponseDelayed?: true;
 };
 
 export type ChatStreamResult = ChatStreamProgress & {
@@ -106,6 +108,7 @@ export const consumeChatStream = async (input: {
   let generatingArtifactFormat: string | null = null;
   let reasoning: ChatReasoningView | null = null;
   let serverStallCode: ChatTimeoutErrorCode | null = null;
+  let firstResponseDelayed = false;
   // Reads the stream once, remembering where it got to (see streamText.ts).
   const projector = createChatStreamDisplayProjector();
   let mcpProgress: McpProgressState | undefined;
@@ -164,6 +167,7 @@ export const consumeChatStream = async (input: {
     if (keepaliveSignal?.state === "stalled") {
       serverStallCode = keepaliveSignal.code ?? "CHAT_FIRST_RESPONSE_TIMEOUT";
     }
+    if (keepaliveSignal?.firstResponseDelayed) firstResponseDelayed = true;
 
     // Progress as the user would judge it: answer text that grew, or the card
     // saying a file is being built. An out-of-band marker on its own is not
@@ -176,6 +180,7 @@ export const consumeChatStream = async (input: {
     // watchdog asks. It is not progress, so the phase stays where it was.
     else if (!keepaliveArrived) liveness.noteServerSignal?.();
 
+    if (displayText.trim() || artifactSignalSeen || serverStallCode) firstResponseDelayed = false;
     onProgress({
       ...(mcpProgress ? { mcpProgress } : {}),
       displayText,
@@ -183,6 +188,7 @@ export const consumeChatStream = async (input: {
       isGeneratingArtifact,
       generatingArtifactFormat,
       reasoning,
+      ...(firstResponseDelayed ? { firstResponseDelayed: true } : {}),
     });
   }
 

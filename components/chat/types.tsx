@@ -242,6 +242,8 @@ export type Message = {
    * behind either.
    */
   isGeneratingArtifact?: boolean;
+  /** Runtime-only notice before the first answer token. */
+  firstResponseDelayed?: true;
   mcpProgress?: import("@/lib/mcpConnectorProgress").McpProgressState;
   /**
    * Present when this bubble is part of an imported transcript rather than a
