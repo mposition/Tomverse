@@ -763,12 +763,13 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           leading.push({ role: "event", text: label });
           refresh();
           const result = await runProjectScript(plan, AbortSignal.any([signal, scriptLease.signal]));
-          if (!result.cancelled && !result.timedOut && result.exitCode !== null && !result.residualProcesses.length) unconfirmedScripts.delete(id);
-          const state = !result.spawnError && !result.timedOut && !result.cancelled && result.exitCode === 0 ? "done" : "failed";
+          const confirmed = !result.cancelled && !result.timedOut && result.exitCode !== null && result.processTreeChecked && !result.residualProcesses.length;
+          if (confirmed) unconfirmedScripts.delete(id);
+          const state = !confirmed ? "unconfirmed" : !result.spawnError && result.exitCode === 0 ? "done" : "failed";
           reviewChecks.set(id, { command: label, state, exitCode: result.exitCode ?? undefined });
-          leading.push({ role: "event", text: label + " · " + (result.cancelled ? "cancelled" : result.timedOut ? "timed out" : "exit " + (result.exitCode ?? "unknown")) });
+          leading.push({ role: "event", text: label + " · " + (result.cancelled ? "cancelled" : result.timedOut ? "timed out" : !confirmed ? "outcome unknown" : "exit " + result.exitCode) });
           refresh();
-          return JSON.stringify({ script: action.name, folder: action.folder ?? ".", exitCode: result.exitCode, timedOut: result.timedOut, cancelled: result.cancelled, started: !result.spawnError });
+          return JSON.stringify({ script: action.name, folder: action.folder ?? ".", exitCode: result.exitCode, confirmed, timedOut: result.timedOut, cancelled: result.cancelled, started: !result.spawnError });
         }
         const value = action.kind === "git" ? await readLocalGitView(command.project, action.view)
           : action.kind === "search" ? await searchProject(command.project, readWorkspace(), action, signal)

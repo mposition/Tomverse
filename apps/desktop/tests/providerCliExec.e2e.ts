@@ -292,6 +292,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         "}, 30);",
       ].join("\n"));
       await send("Verify through ACP [verify-acp]");
+      await expect((await openCard()).getByTestId("approval-credential-start")).toContainText(".git/**");
+      await answerCard("Allow once");
       await expect(page.getByText(/Received host check\./).first()).toBeVisible({ timeout: 30_000 });
       assert.equal(await readFile(join(root, "acp-verified"), "utf8"), "ok");
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
