@@ -104,7 +104,7 @@ import {
     type ChatImageDecision,
 } from "@/lib/chatImageIntentCore";
 import { CHAT_IMAGE_TURN_CONTENT_PREFIX } from "@/lib/chatImageTurnCore";
-import { autoLlmRouterCandidates, previousAnswerExcerpt, previousAnswerWasCut, withRouterRewrite } from "@/lib/autoLlmRouterCore";
+import { autoLlmRouterCandidates, isTrivialAutoRouterPrompt, previousAnswerExcerpt, previousAnswerWasCut, withRouterRewrite } from "@/lib/autoLlmRouterCore";
 import {
     consumePreviewedPromptRefinerChatExecution,
     previewPromptRefinerChatExecution,
@@ -2289,6 +2289,23 @@ async function handleChatPost(
         // change.
         const fusionHead = { orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }], take: 2,
             select: { id: true as const, role: true as const } };
+        const firstUserMessage = requestMessages.length === 1 && requestMessages[0].role === "user"
+            ? requestMessages[0] : null;
+        const trivialRouterCandidate = Boolean(
+            firstUserMessage && sourceUserMessageId && firstUserMessage.id === sourceUserMessageId &&
+            !firstUserMessage.attachments?.length && isTrivialAutoRouterPrompt(firstUserMessage.content) &&
+            !wantsFusion && !contextBundle && !promptRefinerDecision && !admissionToken &&
+            !isResearchPreview && !deepResearchDepth && modelId !== DEEP_RESEARCH_MODEL_ID &&
+            !currentLocation && !mcpConnectionId && webSearchMode !== "always" && !studyMode &&
+            !omittedEarlierMessages && supersedesMessageIds.length === 0
+        );
+        // The stored first message still identifies this turn if its own
+        // answer has since been saved. A clipped client transcript cannot
+        // turn a follow-up into a fresh prompt.
+        const firstStoredMessage = {
+            orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }], take: 1,
+            select: { id: true as const, role: true as const },
+        };
         const existingAttempt = { where: { OR: [{ assistantMessageId }, { sourceUserMessageId }] },
             take: 1, select: { assistantMessageId: true as const } };
         const conversationRouting =
@@ -2307,6 +2324,7 @@ async function handleChatPost(
                               ...(existingFusion ? { responseAttempts: existingAttempt } : {}),
                               routerLocationPreparations: { where: { sourceUserMessageId, assistantMessageId }, select: { requestDigest: true }, take: 1 },
                           } as const : {}),
+                           ...(trivialRouterCandidate ? { messages: firstStoredMessage, assistantProfileVersionId: true } as const : {}),
                           selectionMode: true,
                           routerModelId: true,
                           routerChallengerTurns: true,
@@ -2964,13 +2982,21 @@ async function handleChatPost(
             const searchUtcDate = resume?.searchUtcDate ?? new Date().toISOString().slice(0, 10);
             fusion = { key, userId, requestDigest, expiresAt, searchUtcDate, resume };
         }
-        const imageRouting = createChatTurnImageRouting(autoImageTurnEligible
+        const trivialRouterTurn = trivialRouterCandidate && autoTextTurnEligible && deterministicAutoSelection.routed &&
+            !conversationRouting?.projectId && !conversationRouting?.assistantProfileVersionId &&
+            conversationRouting?.messages?.[0]?.role === "user" &&
+            conversationRouting.messages[0].id === sourceUserMessageId;
+        const skipTrivialRouter = trivialRouterTurn && process.env.CHAT_TRIVIAL_ROUTER_FAST_PATH_ENABLED !== "false";
+        // These first-turn probes request neither an image nor a file. Use
+        // the ordinary Auto text selection without a standalone image call.
+        const imageRouting = createChatTurnImageRouting(autoImageTurnEligible && !skipTrivialRouter
             ? { userId: session!.user!.id!, conversationId: conversationId!, text: profileTextFor(messages),
                 plan: accountPlan, traceId, request: req, attachedPhoto: latestUserTurnHasAttachments(autoRoutingMessages) }
             : null, deterministicAutoSelection.routed && combinedChatImageIntentEnabled(), fusion?.resume?.image);
         let fusionRouterDigest: string | null = null;
         const finishRoutingTiming = latency.stage("routingMs");
         latency.dimensions.mode = deterministicAutoSelection.routed ? "auto" : "manual";
+        if (trivialRouterTurn) latency.trivialRouterArm(skipTrivialRouter ? "fast_path" : "control");
         const routerSearchPlanCandidate = deterministicAutoSelection.routed &&
             Boolean(session?.user?.id) && webSearchMode === "always" && !currentLocation &&
             !mcpConnectionId && !turnCarriesAttachments(autoRoutingMessages);
@@ -3022,7 +3048,7 @@ async function handleChatPost(
         // classification beside it (off unless CHAT_ROUTER_IMAGE_HEDGE_MS).
         const imageHedgeMs = imageRouting.context ? chatRouterImageHedgeMs() : null;
         const imageHedge = imageHedgeMs ? setTimeout(() => imageRouting.hedge(), imageHedgeMs) : null;
-        let llmPick = deterministicAutoSelection.routed
+        let llmPick = deterministicAutoSelection.routed && !skipTrivialRouter
             ? await pickAutoModelWithLlm({
                       // A client that goes away stops the paid call with it.
                       abortSignal: req.signal,

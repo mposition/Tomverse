@@ -123,6 +123,20 @@ timed-out Router left a two-photo PDF request with a model that had no file
 tools. The reason stays `fallback_order`. A turn the Router never looked at
 (no Router model, too few candidates, budget) keeps the rule's choice.
 
+An authenticated Auto Chat can also use the rule's choice for a standalone test
+message or a single ASCII letter or Hangul jamo. The supplied message must be
+the stored first turn. Search, location, study mode, MCP, attachments, held
+Refiner decisions, priced context, projects, assistant profiles, continuations
+and regenerated turns stay on ordinary routing. The fast path uses ordinary
+text dispatch and skips both the semantic Router and image intent. Set
+`CHAT_TRIVIAL_ROUTER_FAST_PATH_ENABLED=false` to use ordinary routing for the
+same turns. This switch defaults to on.
+
+Server response-latency evidence records the eligible arm alongside
+`routingMs`. Compare both arms on the same build and Auto mode with matching
+prompts and settings. Report selected models and answer quality separately
+from routing time. First content and completion remain separate measurements.
+
 The router's question (4,000 UTF-16 units) and previous answer (600) retain
 both ends when long, with an explicit omitted-middle marker and no split
 surrogate pairs. Short inputs remain unchanged. Live requests, permitted
