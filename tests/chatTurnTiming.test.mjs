@@ -13,6 +13,7 @@ const base = {
     traceId: "trace-1",
     modelId: "gpt-5-6-luna",
     provider: "openai",
+    mode: "manual",
     requestReceivedAt: 1_000,
     endedAt: 4_500,
 };
@@ -42,11 +43,12 @@ test("a clock that stepped backwards never produces a negative duration", () => 
     assert.equal(event.serverMsToSettlement, 0);
 });
 
-test("the event carries only identifiers and durations", () => {
+test("the event carries only operational fields", () => {
     const event = chatTurnTimingEvent({ ...base, outcome: "completed", firstVisibleChunkAt: 1_800 });
     assert.deepEqual(Object.keys(event).sort(), [
         "event",
         "firstVisibleChunkSent",
+        "mode",
         "modelId",
         "outcome",
         "provider",
@@ -55,6 +57,12 @@ test("the event carries only identifiers and durations", () => {
         "timestamp",
         "traceId",
     ]);
+});
+
+test("empty turns retain their routing mode for trace correlation", () => {
+    for (const mode of ["manual", "auto", "unknown"]) {
+        assert.equal(chatTurnTimingEvent({ ...base, mode, outcome: "empty", firstVisibleChunkAt: null }).mode, mode);
+    }
 });
 
 test("an empty or failed turn says which finish reason left it without an answer", () => {

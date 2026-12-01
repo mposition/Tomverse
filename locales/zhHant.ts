@@ -413,7 +413,7 @@ export const zhHant = {
         databaseTemporarilyUnavailable: "服務暫時繁忙，請稍後再試。",
         tooManyRequestsRetry: "請求傳送過快，請在 {seconds} 秒後重試。",
         responseBodyMissing: "無法開啟回應串流。",
-        responseEmpty: "AI 服務供應商已結束要求，但未回傳答案。請稍後重試或選擇其他模型。",
+        responseEmpty: "未收到回答。請稍後重試。",
         responseAttachmentRejected: "模型無法讀取附加的檔案。檔案可能已損壞、設有密碼，或超出模型的大小或頁數限制。請檢查檔案，或直接貼上其文字。",
         modelRetired: "此模型已不再提供。請選擇其他目前可用的模型。",
         modelRetiredWithReplacement: "此模型已不再提供。請選擇 {model} 或其他目前可用的模型。",
