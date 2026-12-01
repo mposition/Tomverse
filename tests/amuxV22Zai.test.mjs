@@ -176,7 +176,9 @@ test("a Z.ai run's file tools may use the checkout and nothing else, its key, pr
   assert.deepEqual(amuxV22PlanDisallowedTools(config), ["--disallowedTools", [
     `Read(/${config.claudeConfigDir}/**)`, `Edit(/${config.claudeConfigDir}/**)`,
     "Read(//proc/**)", "Edit(//proc/**)",
-    `Read(/${config.homePath}/**)`, `Edit(/${config.homePath}/**)`].join(",")]);
+    `Read(/${config.homePath}/**)`, `Edit(/${config.homePath}/**)`,
+    ...[".git", ".git/**", ".claude/settings.json", ".claude/settings.local.json"]
+      .map((path) => `Edit(/${config.worktreePath}/${path})`)].join(",")]);
   // A checkout inside the run home keeps its own reads; the home is then not denied.
   const inside = { ...config, worktreePath: `${config.homePath}/checkout` };
   assert.ok(!amuxV22PlanDisallowedTools(inside)[1].includes(`Read(/${config.homePath}/**)`));

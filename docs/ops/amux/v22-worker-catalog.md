@@ -188,7 +188,8 @@ key. The run passes Claude Code deny rules (`--disallowedTools`) for `Read` and
 `Edit` on the worker's CLI directory (the key's), its home (unless the
 checkout is inside it) and `/proc` (the CLI's environment holds the key). Its
 `--allowedTools` names the checkout's path for the file tools, so any other file
-on the host is a question the run never answers (`--permission-prompts none`);
+on the host is a question the run never answers (`--permission-prompts none`),
+and in the checkout the file tools may not write `.git` or Claude Code's settings;
 Claude Code applies them before a file tool runs, and the jailed shell never
 gets the key.
 
