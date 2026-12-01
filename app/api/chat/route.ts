@@ -92,6 +92,7 @@ import {
 import { modelReasoningEfforts, modelReasoningEffortSteps, modelWithReasoningEffort, reasoningEffortEnabled, reasoningEffortStepsEnabled } from "@/lib/reasoningEffort";
 import { applyLlmModelPick, selectAutoModel } from "@/lib/autoModelSelection";
 import { pickAutoModelWithLlm } from "@/lib/autoLlmRouter";
+import { readActiveRouterGuidance } from "@/lib/autoLlmRouterGuidance";
 import { chatRouterLocationFusionEnabled, existingChatRouterLocationFusionEnabled } from "@/lib/chatRouterLocationFusionEnabled";
 import { consumeChatLocationIntentLimit } from "@/lib/chatLocationIntentRateLimit";
 import { openRouterLocation, routerLocationDigest, sealRouterLocation, type RouterLocationContinuation } from "@/lib/chatRouterLocationContinuation";
@@ -1792,6 +1793,7 @@ async function handleChatPost(
         type RefinerExecution = { mode: "explicit" | "auto"; applied: boolean };
         let refinerExecution: RefinerExecution | null = null;
         let refinerPreview: Awaited<ReturnType<typeof previewPromptRefinerChatExecution>> | null = null;
+        let preparedRouterGuidance: ReturnType<typeof readActiveRouterGuidance> | undefined;
         const refuseRefinerDecision = (reason: PromptRefinerRefusalReason, status = 409): never => {
             refinerRefusalReasonForLog = reason;
             throw new ChatAccessError(status, "PROMPT_REFINER_DECISION_UNAVAILABLE", "The Prompt Refiner decision is no longer available.");
@@ -1832,6 +1834,12 @@ async function handleChatPost(
             // still-valid decision.
             await consumeApiRateLimit(req, session.user.id, "chat-durable-attempt", { minute: 60, day: 5_000 });
             durableAttemptAdmissionConsumed = true;
+            if (existingFusion && resumeToken === undefined &&
+                process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true") {
+                // Guidance has no turn input. Leave model settings, budget admission,
+                // and provider calls at their ordinary boundaries.
+                preparedRouterGuidance = readActiveRouterGuidance();
+            }
             try {
                 refinerPreview = await previewPromptRefinerChatExecution({
                     userId: session.user.id, conversationId, sourceMessageId: sourceUserMessageId,
@@ -3081,6 +3089,7 @@ async function handleChatPost(
                       userId: session?.user?.id ?? null,
                       conversationId: conversationId ?? null,
                       traceId,
+                      preparedGuidance: preparedRouterGuidance,
                       // Atomic Refiner consume restores this exact preview
                       // before provider dispatch. A second rewrite would be
                       // discarded, including an explicit keep-original choice.
@@ -4041,6 +4050,9 @@ async function handleChatPost(
                         routerCallOutcome === "error" || routerCallOutcome === "timeout"
                         ? { routerOutcome: routerCallOutcome } : {}) }, process.env.NEXTAUTH_SECRET!);
                 return routerLocationResponse(llmPick?.requiresLocation === true ? true : null, traceId, { continuation });
+            } else if (existingFusion && refinerPreview && routerCallOutcome === "picked") {
+                // The paired browser sample and the Router ran on one request.
+                latency.setRefinerRouterPreparation(preparedRouterGuidance ? "overlap" : "sequential");
             }
         }
         if (autoImageDecision.image) {
