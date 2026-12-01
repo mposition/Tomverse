@@ -25,6 +25,7 @@ const scope = z.enum(["user", "project"]);
 export const permissionCommand = z.discriminatedUnion("action", [
   /** Allow all is only set with `confirmed: true`, which the screen sends after the person confirms in its own dialog. */
   z.object({ action: z.literal("set-mode"), mode: permissionMode, confirmed: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal("set-script-trust"), key: z.string().regex(/^[a-f0-9]{64}$/), enabled: z.boolean() }).strict(),
   z.object({ action: z.literal("add-rule"), scope, rule: permissionRuleInput }).strict(),
   z.object({ action: z.literal("remove-rule"), scope, rule: permissionRuleInput }).strict(),
   /** Confirms the allow rules this project's repository brought. */
@@ -35,6 +36,7 @@ export type PermissionCommand = z.infer<typeof permissionCommand>;
 export type PermissionResult = { ok: true } | { ok: false; error: string };
 
 export type PermissionsView = {
+  projectScripts?: { key: string; enabled: boolean };
   mode: PermissionModeId;
   rules: {
     user: PermissionRuleInput[];

@@ -433,6 +433,30 @@ test("Allow all is restored for the same local project identity only", async () 
   assert.equal(relocated.permission(), "ask");
 });
 
+test("verification trust is bound to the account and project identity and revocable after restart", async () => {
+  const t = hostWith();
+  const root = folder("project-script-trust");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "node test.js" } }));
+  t.picks.push(root);
+  await t.host.run({ action: "add-existing" });
+  t.setPermission("allow_all");
+  t.host.rememberPermission("allow_all");
+  const setting = t.host.scriptSetting()!;
+  assert.equal(setting.enabled, false);
+  assert.equal(t.host.setScriptTrust("another-project", true), false);
+  assert.equal(t.host.setScriptTrust(setting.key, true), true);
+  const restored = hostWith({ file: () => t.file });
+  await restored.host.restoreLastProject();
+  assert.deepEqual(restored.host.scriptSetting(), { ...setting, enabled: true });
+  assert.ok(restored.host.trustedScripts()?.length);
+  const other = hostWith({ file: () => t.file, currentIdentity: () => "different" });
+  await other.host.restoreLastProject();
+  assert.equal(other.host.scriptSetting(), undefined);
+  assert.equal(other.host.setScriptTrust(setting.key, true), false);
+  assert.equal(restored.host.setScriptTrust(setting.key, false), true);
+  assert.equal(readCodeProjects(t.file).projects[0]!.trustedScripts, undefined);
+});
+
 test("the folders of earlier history move into the register once", async () => {
   const history = [folder("history-a"), folder("history-b")];
   let calls = 0;

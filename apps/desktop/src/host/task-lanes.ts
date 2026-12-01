@@ -23,8 +23,8 @@ export interface LaneProcess {
 type ApiStart = Extract<WorkerCommand, { type: "start" }>;
 type CliStart = Extract<WorkerCommand, { type: "start-provider-cli" }>;
 type StartCommand = ApiStart | CliStart;
-export type LaneWorkspace = Pick<ApiStart, "type" | "project" | "sourceProject" | "scope"> |
-  Pick<CliStart, "type" | "project" | "sourceProject">;
+export type LaneWorkspace = Pick<ApiStart, "type" | "project" | "sourceProject" | "scope" | "projectTrustKey"> |
+  Pick<CliStart, "type" | "project" | "sourceProject" | "projectTrustKey">;
 type PermissionMessage = Extract<WorkerCommand, { type: "permissions" }>;
 
 export type LaneSpec = {
@@ -122,8 +122,9 @@ export class TaskLanes {
     if (start.type === "start-provider-cli" && (this.full() || this.folderBusy(spec.folder))) throw new Error("The CLI workspace is busy.");
     prepare?.();
     const { project, sourceProject } = start;
-    const workspace: LaneWorkspace = start.type === "start" ? { type: start.type, project, sourceProject, scope: start.scope }
-      : { type: start.type, project, sourceProject };
+    const workspace: LaneWorkspace = { project, sourceProject,
+      ...(start.projectTrustKey && { projectTrustKey: start.projectTrustKey }),
+      ...(start.type === "start" ? { type: start.type, scope: start.scope } : { type: start.type }) };
     const interactiveGit = start.type === "start-provider-cli" && !!start.githubSignIn && start.permission !== "read_only" && !start.project.remote;
     const lane: Lane = { key, spec: metadata, start, workspace, interactiveGit, state: "queued", task: initialTask ?? null, approvals: [], order: this.sequence++ };
     this.lanes.set(key, lane);

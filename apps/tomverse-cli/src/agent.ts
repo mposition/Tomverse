@@ -146,6 +146,7 @@ export type RunnerOptions = {
     expandFollowUp?: (text: string) => { prompt: string; notice?: string } | null;
     beforeWrite?: ToolContext["beforeWrite"];
     beforeCommand?: ToolContext["beforeCommand"];
+    trustedVerification?: ToolContext["trustedVerification"];
     /** A background command wrote output or changed state: a host that shows them refreshes. */
     onBackgroundActivity?: () => void;
     /**
@@ -419,6 +420,7 @@ export class Runner {
             redactText: options.redactText,
             beforeWrite: options.beforeWrite,
             beforeCommand: options.beforeCommand,
+            trustedVerification: options.trustedVerification,
             journal: options.journal,
             commandTimeoutMs: options.journal.state.limits.commandTimeoutMs,
             commandEnv: options.commandEnv,

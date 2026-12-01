@@ -109,6 +109,23 @@ export async function inspectLocalGit(project: ProjectRoot, input: import("./pro
   return { stat, ref: input.ref, paths: input.paths.map(path => ({ path, exists: paths.includes(path) })) };
 }
 
+/** Fixed local reads shared by the CLI adapters. Only the selected project's working tree is reported. */
+export async function readLocalGitView(project: ProjectRoot, view: import("./provider-cli-project").LocalGitView) {
+  assertProjectRoot(project);
+  const repo = await readGitProject(project);
+  if (project.remote || !repo || repo === "unavailable") throw new Error("Local Git unavailable.");
+  await verifyGitRepository(repo);
+  const args = {
+    branch: ["branch", "--show-current"],
+    status: ["status", "--short", "--ignore-submodules=all", "--", "."],
+    "diff-stat": ["diff", "--stat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--", "."],
+    log: ["log", "-5", "--oneline", "--no-color", "--no-decorate", "--no-notes", "--no-show-signature", "--", "."],
+  }[view];
+  const output = await git({ executable: repo.executable, root: project.path }, args);
+  assertProjectRoot(project);
+  return { view, output: output.slice(0, 8000), truncated: output.length > 8000 };
+}
+
 export const worktreeBranch = (id: string) => "tomverse-task-" + id;
 export const worktreePath = (home: string, id: string, subdirectory: string) => join(home, id, "checkout", subdirectory);
 

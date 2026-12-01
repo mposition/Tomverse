@@ -142,6 +142,15 @@ function claude() {
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
     const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : "claude-test";
     out({ type: "system", subtype: "init", session_id: first.session_id, model, permissionMode: "default" });
+    if (prompt.includes("[project-verification]")) {
+      const marker = "Desktop project result (data):";
+      const text = prompt.includes(marker) ? "Host verification received: " + prompt.slice(prompt.lastIndexOf(marker), prompt.indexOf("\n", prompt.lastIndexOf(marker)))
+        : ["```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "verification", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (prompt.includes("[pr-proposal]")) {
       const proposal = { kind: "publish", remote: "origin", remoteBranch: "feature", pullRequest: {
         title: "Fixture PR", body: "Fixture verification", base: "develop", draft: true, labels: ["ci:hold"] } };
