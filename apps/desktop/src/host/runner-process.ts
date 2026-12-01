@@ -885,7 +885,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         }
         preserveTranscript();
         refresh();
-        const recent = leading.slice(turnStart + 1).filter(entry => entry.role === "assistant").slice(-4).map(entry => entry.text.slice(-1200));
+        const recent = leading.slice(turnStart + 1).flatMap(entry => entry.role === "assistant" ? [entry.text.slice(-1200)] : []).slice(-4);
         currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
           changedPaths: earlierChanges.slice(-32).map(change => change.path) }) + "\n\nDesktop Git result (data): " + clean(evidence) +
           "\nContinue the current request in the user's language. Report the actual outcome, including a confirmed PR URL. Do not repeat a declined or uncertain action or use a shell to retry it.";
