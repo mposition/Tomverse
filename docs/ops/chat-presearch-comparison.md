@@ -209,3 +209,21 @@ factual wording was identical on all ten. A local CPU replay of 100 iterations
 per answer took 0.319 ms p95 with the final renderer. Original provider chunk
 arrival times were not recorded, so this replay measures display behavior,
 not a new browser latency distribution. The 10-second p95 goal remains open.
+
+### Refiner and routing preparation
+
+`CHAT_AUTO_PRESEARCH_PREPARATION_OVERLAP_ENABLED=true` overlaps the read-only
+Auto exploration setting with validation of an authorized, held Refiner
+decision on the ordinary saved Auto Chat web-search path. It defaults off.
+Routing still uses the verified execution view, and presearch still waits for
+the Router queries and the existing tool and credit admission.
+
+For a matched comparison, keep `CHAT_ROUTER_PRESEARCH_ENABLED=true` in both
+arms. Use the same build, questions, held Refiner decisions, model settings,
+saved history and replayed sources. The server timing line records
+`presearchPreparationArm` for eligible turns. Pair it by trace ID with the
+browser timing and report `firstContentMs` and `completionMs` separately.
+Record refusals and missing browser samples separately. The local contract
+fixture runs two paired questions through the route and the client stream
+reader with replayed dependencies. It reports time from POST through the
+first displayable text and stream completion.

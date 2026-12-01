@@ -50,6 +50,7 @@ export type ChatTurnTimingInput = {
     endedAt: number;
     search?: ChatSearchSummary;
     finishReason?: string | null;
+    presearchPreparationArm?: "sequential" | "overlap";
 };
 
 export const CHAT_TURN_TIMING_EVENT = "chat_turn_timing";
@@ -69,6 +70,7 @@ export const chatTurnTimingEvent = (input: ChatTurnTimingInput) => ({
     outcome: input.outcome,
     ...finishReasonField(input),
     ...(input.search ? { search: input.search } : {}),
+    ...(input.presearchPreparationArm ? { presearchPreparationArm: input.presearchPreparationArm } : {}),
     firstVisibleChunkSent: input.firstVisibleChunkAt !== null,
     serverMsToFirstVisibleChunk:
         input.firstVisibleChunkAt === null
