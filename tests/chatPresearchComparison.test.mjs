@@ -4,7 +4,7 @@ import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { comparePresearch } from "../scripts/compare-chat-presearch.mjs";
+import { comparePresearch, comparePresearchQa } from "../scripts/compare-chat-presearch.mjs";
 
 const ids = Array.from({ length: 8 }, (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`);
 const pairs = Array.from({ length: 4 }, (_, i) => ({ caseId: "search", repeat: i, off: ids[i * 2], on: ids[i * 2 + 1] }));
@@ -23,6 +23,11 @@ function event(i) {
 function timing(i) {
   return { id: ids[i] + ":client", source: "client", mode: "auto", product: "chat", outcome: "completed",
     timings: { firstContentMs: i % 2 ? 500 : 1500, completionMs: 2000 } };
+}
+function qaPair(index, modelId = "same", switches = {}) {
+  const arm = { deployment: "release-a", modelId, questionSha256: "a".repeat(64), sourcesSha256: "b".repeat(64),
+    settingsSha256: "c".repeat(64), switches, answerReview: "pass" };
+  return { ...pairs[index], qa: { off: { ...arm }, on: { ...arm } } };
 }
 test("paired comparisons count actual dispatches, keep missing signed timings and unmatched events out of the denominator", () => {
   const logs = ids.slice(0, 7).map((_, i) => event(i));
@@ -79,6 +84,81 @@ test("CLI joins exported JSONL logs and signed timings without a database", asyn
   assert.equal(report.matched.completionMs.off.count, 1);
   assert.equal(report.fewerModelCallsPairs, 1);
   assert.deepEqual(report.matched.presearchMs.off, { count: 0, p50: null, p95: null });
+  await writeFile(files[0], JSON.stringify([qaPair(0)]));
+  const qa = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "scripts/compare-chat-presearch.mjs",
+    "--qa", "--pairs", files[0], "--logs", files[1], "--timings", files[2]], { encoding: "utf8" }));
+  assert.equal(qa.cohorts[0].byFlag.on.answerReview.pass, 1);
+});
+
+test("QA separates deployment, model and switch states and describes both sides of the first-content threshold", () => {
+  const switches = { CHAT_ROUTER_COMPACT_SEARCH_MENU_ENABLED: "false", CHAT_QWEN_GROUNDED_LOOKUP_ENABLED: "unset" };
+  const baseline = qaPair(0, "same", switches);
+  baseline.qa.on.switches = Object.fromEntries(Object.entries(switches).reverse());
+  const anotherDeployment = qaPair(1, "same", switches);
+  for (const arm of Object.values(anotherDeployment.qa)) arm.deployment = "release-b";
+  const anotherModel = qaPair(2, "other", switches);
+  anotherModel.qa.on.answerReview = "fail";
+  const anotherSwitch = qaPair(3, "same", { ...switches, CHAT_ROUTER_COMPACT_SEARCH_MENU_ENABLED: "true" });
+  const logs = ids.slice(0, 7).map((_, i) => event(i));
+  logs[3].modelId = "same";
+  logs[4].modelId = logs[5].modelId = "other";
+  logs[6].outcome = "failed_before_stream";
+  Object.assign(logs[1].search, { presearchMs: 3000, firstProviderOutputMs: 2000, answerProviderMs: 5000 });
+  const server = { id: ids[1] + ":server", source: "server", product: "chat", mode: "auto", modelId: "same",
+    timings: { routingMs: 1500, presearchMs: 3000, preProviderMs: 5000, providerToContentMs: 7000 } };
+  const browser = ids.slice(0, 6).map((_, i) => timing(i));
+  browser[0].timings.completionMs = 10_000;
+  browser[1].timings = { firstContentMs: 12_000, completionMs: 14_000 };
+  browser[4].timings = { firstContentMs: 1_000, completionMs: 14_000 };
+  browser[5].timings = { firstContentMs: 15_000, completionMs: 14_000 };
+  const report = comparePresearchQa([baseline, anotherDeployment, anotherModel, anotherSwitch], logs, [...browser, server]);
+  assert.deepEqual(report.rejectedPairs, []);
+  assert.equal(report.cohorts.length, 4);
+  const [a, b, other, changedSwitch] = report.cohorts;
+  assert.equal(a.byFlag.off.completedWithin10s.count, 1);
+  assert.equal(a.byFlag.off.over10s.count, 0);
+  assert.equal(a.byFlag.on.over10s.firstContentOver10s, 1);
+  assert.equal(a.byFlag.on.over10s.routingMs.p95, 1500);
+  assert.equal(a.byFlag.on.over10s.presearchMs.p95, 3000);
+  assert.equal(a.byFlag.on.over10s.preProviderMs.p95, 5000);
+  assert.equal(a.byFlag.on.over10s.providerToContentMs.p95, 7000);
+  assert.equal(a.byFlag.on.over10s.firstProviderOutputMs.p95, 2000);
+  assert.equal(a.byFlag.on.over10s.answerProviderMs.p95, 5000);
+  assert.equal(a.byFlag.on.over10s.browserContentToEndMs.p95, 2000);
+  assert.equal(b.deployment, "release-b");
+  assert.equal(other.modelId, "other");
+  assert.equal(other.byFlag.off.over10s.firstContentWithin10s, 1);
+  assert.equal(other.byFlag.on.over10s.firstContentUnknown, 1);
+  assert.equal(other.byFlag.on.over10s.routingMs.count, 0);
+  assert.equal(other.byFlag.on.answerReview.fail, 1);
+  assert.equal(changedSwitch.switches.CHAT_ROUTER_COMPACT_SEARCH_MENU_ENABLED, "true");
+  assert.equal(changedSwitch.byFlag.off.failed, 1);
+  assert.equal(changedSwitch.byFlag.on.unverified, 1);
+  assert.equal(changedSwitch.byFlag.on.answerReview.unreviewed, 1);
+  assert.ok(ids.every(id => !JSON.stringify(report).includes(id)));
+});
+
+test("QA excludes a pair with changed evidence, deployment, model, switch settings or observed flag", () => {
+  const pair = qaPair(0);
+  const logs = [event(0), event(1)];
+  logs[1].search.flagEnabled = false;
+  pair.qa.on = { ...pair.qa.on, deployment: "release-b", sourcesSha256: "d".repeat(64),
+    switches: { CHAT_ROUTER_COMPACT_SEARCH_MENU_ENABLED: "true" } };
+  logs[1].modelId = "other";
+  const report = comparePresearchQa([pair], logs, [timing(0), timing(1)]);
+  assert.deepEqual(report.cohorts, []);
+  assert.deepEqual(report.rejectedPairs, [{ caseId: "search", repeat: 0,
+    issues: ["sourcesSha256", "deployment", "switches", "observedModel", "observedFlag"] }]);
+});
+
+test("QA keeps valid arms from separate deployments even when they cannot form a comparison pair", () => {
+  const pair = qaPair(0);
+  pair.qa.on.deployment = "release-b";
+  const report = comparePresearchQa([pair], [event(0), event(1)], [timing(0), timing(1)]);
+  assert.deepEqual(report.rejectedPairs, [{ caseId: "search", repeat: 0, issues: ["deployment"] }]);
+  assert.deepEqual(report.cohorts.map(({ deployment, byFlag }) =>
+    [deployment, byFlag.off?.attempted ?? 0, byFlag.on?.attempted ?? 0]),
+  [["release-a", 1, 0], ["release-b", 0, 1]]);
 });
 
 test("browser completion percentiles keep successful mates and the 10-second rate counts every attempt", () => {
