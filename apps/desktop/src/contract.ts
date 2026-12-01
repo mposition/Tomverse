@@ -207,7 +207,7 @@ export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDeta
 /** turn: the position of a user message among the turns of a saved task, for rewinding and forking there. */
 export const cliAnswerSource = z.object({ cli: z.string().min(1).max(80), model: z.string().min(1).max(240).optional() });
 export const cliTestResult = z.object({ command: z.string().min(1).max(240), state: z.string().min(1).max(24), exitCode: z.number().int().nullable().optional() });
-export type Entry = { role: "user" | "assistant"; text: string; source?: z.infer<typeof cliAnswerSource>; turn?: number; references?: WorkspaceReference[] } | { role: "plan" } | CodeEventEntry;
+export type Entry = { role: "user" | "assistant"; text: string; source?: z.infer<typeof cliAnswerSource>; readPaths?: string[]; turn?: number; references?: WorkspaceReference[] } | { role: "plan" } | CodeEventEntry;
 export const kimiNativeSessionId = z.string().regex(/^session_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
 export const miniMaxNativeSessionId = z.string().regex(/^mvs_[a-f\d]{32}$/);
 export const codeNativeAssignment = nativeTurn.extend({

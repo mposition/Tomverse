@@ -22,6 +22,11 @@ import { getWebSearchCapability, nativeSearchIsDispatchable } from "@/lib/webSea
 
 export const AUTO_LLM_ROUTER_VERSION = "auto-llm-router-v2-bounded";
 
+/** The caller must establish that this is a standalone, text-only first turn. */
+export function isTrivialAutoRouterPrompt(text: string): boolean {
+    return /^(?:[a-zㄱ-ㅎㅏ-ㅣ]|test(?: message)?|테스트(?: 메시지)?)$/i.test(text.trim());
+}
+
 /** Maximum bounded question length, including its omitted-middle marker. */
 export const AUTO_LLM_ROUTER_MAX_PROMPT_CHARS = 4_000;
 

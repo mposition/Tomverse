@@ -189,6 +189,14 @@ function ProjectSettings({ project, language, onBack, onChanged, setMessage }: {
   </div>;
 }
 
+export function savedCodeRows(history: readonly TaskSummary[], runs: readonly LaneRow[], filter: string, language: Language) {
+  const runningIds = new Set(runs.map((run) => run.taskId));
+  return history.filter((row) => !runningIds.has(row.id))
+    .map((row) => ({ ...row, title: row.unreadable ? desktopNativeCopy[language].unreadableTask : row.title || desktopShellCopy[language].codeTask }))
+    .filter(({ title }) => title.toLowerCase().includes(filter))
+    .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.id.localeCompare(a.id));
+}
+
 export function CodeProjectRunItem({ run, language, current, disabled, onOpen }: {
   run: LaneRow; language: Language; current: boolean; disabled: boolean; onOpen(): void;
 }) {
@@ -252,10 +260,7 @@ export function CodeSidebarProject({ project, language, selected, disabled, runs
     } catch { setMessage(copy.failure.failed); }
   }
 
-  const rows = (preview?.folder === folder ? preview.rows : undefined)
-    ?.map((row) => ({ ...row, title: row.unreadable ? desktopNativeCopy[language].unreadableTask : row.title || shell.codeTask }))
-    .filter(({ title }) => title.toLowerCase().includes(filter))
-    .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.id.localeCompare(a.id));
+  const rows = preview?.folder === folder && preview.rows ? savedCodeRows(preview.rows, runs, filter, language) : undefined;
   const visibleRuns = runs.filter(({ title }) => title.toLowerCase().includes(filter)).toReversed();
   const favoriteLabel = (project.favorite ? copy.unfavorite : copy.favorite).replace("{name}", () => name);
   return <section className="code-sidebar-project" data-testid={`code-sidebar-project-${id}`} aria-label={name}>
@@ -279,7 +284,7 @@ export function CodeSidebarProject({ project, language, selected, disabled, runs
       </HistoryActionMenu>
     </div>
     {message && <p className="project-message" role="alert">{message}</p>}
-    <div id={body} hidden={!expanded}>
+    <div id={body} className="code-project-tasks" hidden={!expanded}>
       {expanded && (selected ? children : <>
         {(visibleRuns.length > 0 || !!rows?.length) && <ul>
           {visibleRuns.map((run) => <CodeProjectRunItem key={run.key} run={run} language={language} current={false} disabled={disabled}
