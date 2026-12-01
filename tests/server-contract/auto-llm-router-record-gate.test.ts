@@ -415,6 +415,8 @@ test("router failures preserve known usage and log content-free causes without r
     { name: "ineligible model", result: () => ({ usage, finishReason: "stop", output: { modelId: secret } }), outcome: "invalid", failure: "invalid_pick", failureKind: "invalid_output", usage, detail: { modelIdPresent: true, modelIdEligible: false } },
     { name: "invalid file intent", result: () => ({ usage, output: { modelId: "gpt-5-6-luna", requiresFileGeneration: "yes" } }), outcome: "invalid", failure: "invalid_pick", failureKind: "invalid_output", usage, detail: { modelIdEligible: true, fileIntentType: "string" } },
     { name: "provider HTTP error", result: () => { throw new APICallError({ message: secret, url: `https://example.com/${secret}`, requestBodyValues: { prompt: secret }, responseBody: secret, statusCode: 429, isRetryable: true }); }, outcome: "error", failure: "provider_error", failureKind: "provider", usage: undefined, detail: { statusCode: 429, retryable: true } },
+    { name: "provider gateway timeout", result: () => { throw new APICallError({ message: secret, url: "https://example.com", requestBodyValues: {}, statusCode: 504 }); },
+      outcome: "error", failure: "provider_error", failureKind: "provider", usage: undefined, detail: { statusCode: 504, statusClass: "server", abortSource: undefined } },
     { name: "unrecognized finish reason", result: () => ({ usage, finishReason: secret, output: { modelId: secret } }), outcome: "invalid", failure: "invalid_pick", failureKind: "invalid_output", usage, detail: { finishReason: undefined } },
     { name: "unknown failure", result: () => { throw new Error(secret); }, outcome: "error", failure: "call_error", failureKind: "unknown", usage: undefined },
   ];
@@ -552,8 +554,9 @@ test("provider and structured-output failures fall back and log content-free dia
   }
 });
 
-test("a fired router deadline is recorded as a timeout even when the SDK throws AbortError", async () => {
+test("a fired router deadline is recorded as a timeout even when the SDK throws AbortError", async (t) => {
   const { callAutoLlmRouter } = await load();
+  const log = t.mock.method(console, "warn", () => {});
   const { AVAILABLE_MODELS } = require(resolve(ROOT, "lib/models.ts")) as {
     AVAILABLE_MODELS: Array<{ id: string }>;
   };
@@ -568,7 +571,40 @@ test("a fired router deadline is recorded as a timeout even when the SDK throws 
     assert.equal(result.pick, null);
     assert.equal(result.usage, undefined);
     assert.deepEqual(result.failure, { kind: "timeout", error: "AbortError" });
+    const entry = JSON.parse(String(log.mock.calls.at(-1)?.arguments[0]));
+    assert.equal(entry.abortSource, "router_deadline");
+    assert.equal(entry.timeoutMs, 1);
   } finally { waitForAbort = false; }
+});
+
+test("a caller abort that wins the race is not a router deadline", async (t) => {
+  const { callAutoLlmRouter } = await load();
+  const { AVAILABLE_MODELS } = require(resolve(ROOT, "lib/models.ts")) as {
+    AVAILABLE_MODELS: Array<{ id: string }>;
+  };
+  const caller = new AbortController();
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const log = t.mock.method(console, "warn", () => {});
+  generateRouterResult = () => {
+    caller.abort(new DOMException("private caller detail", "AbortError"));
+    deadline.abort(new DOMException("deadline", "TimeoutError"));
+    throw new Error("wrapped SDK error");
+  };
+  try {
+    const result = await callAutoLlmRouter({
+      routerModel: AVAILABLE_MODELS.find(model => model.id === "gpt-6-luna"),
+      guidance: "Choose a candidate.", prompt: "private request", previousAnswer: null,
+      candidates: [], session: null, timeoutMs: 7_000, abortSignal: caller.signal,
+    });
+    assert.equal(result.outcome, "error");
+    const line = String(log.mock.calls.at(-1)?.arguments[0]);
+    const entry = JSON.parse(line);
+    assert.equal(entry.abortSource, "caller");
+    assert.equal(entry.outcome, "error");
+    assert.equal(entry.timeoutMs, 7_000);
+    assert.doesNotMatch(line, /private caller detail/);
+  } finally { generateRouterResult = undefined; }
 });
 
 test("an out-of-set model records invalid output and keeps the fallback", async () => {
