@@ -14,9 +14,8 @@ import { amuxV22ChannelPreflight } from "../lib/amux/v22ChannelRun.mjs";
 // One name per line, as in amuxV22Zai.test.mjs (gitleaks).
 import {
   AMUX_V22_PLAN_PROVIDERS,
-  amuxV22ClaudeArgs,
   amuxV22CliEnv,
-  amuxV22PlanDisallowedTools,
+  amuxV22PlanClaudeArgs,
   amuxV22PlanEnv,
   parseAmuxV22OneShotRequest,
   readAmuxV22PlanKey,
@@ -35,8 +34,6 @@ const KEY = `synthetic-kimi-${"e".repeat(24)}`;
 const config = { worker: "kimi-impl", provider: "kimi", worktreePath: "/srv/tomverse/worktrees/kimi-impl",
   homePath: "/var/lib/tomverse-amux-v22-kimi-impl/home",
   claudeConfigDir: "/var/lib/tomverse-amux-v22-kimi-impl/cli" };
-const readdir = (path) => ({ "/": ["etc", "srv"], "/srv": ["tomverse"], "/srv/tomverse": ["worktrees"],
-  "/srv/tomverse/worktrees": ["claude-impl", "kimi-impl"] })[path];
 const request = { version: 1, attemptId: ATTEMPT, worker: "kimi-impl", role: "implement",
   modelId: MODEL, budgetMicrousd: 1_000_000, prompt: "Change a file." };
 
@@ -117,7 +114,7 @@ test("a Kimi receipt is Claude Code's counts under Kimi's name, settled as the s
       JSON.stringify(change));
 });
 
-test("a Kimi run is Claude Code in its jail, with the deny rules and the key only in its environment", async () => {
+test("a Kimi run is Claude Code in its jail, with the plan's rules and the key only in its environment", async () => {
   const calls = [];
   const spawnChild = (binary, args, spawnOptions) => {
     const child = new EventEmitter();
@@ -139,7 +136,7 @@ test("a Kimi run is Claude Code in its jail, with the deny rules and the key onl
     ensureDependencies: async () => ({ ok: true, installed: false }),
     createShellJail: async () => ({ binPath: "/jail/bin", prefixPath: "/jail/prefix",
       cleanup: async () => {} }),
-    managedSettingsPresent: () => false, readHostDir: readdir,
+    managedSettingsPresent: () => false,
     createPlanRunHome: async (value) => ({ config: { ...value, homePath: "/run-home",
       claudeConfigDir: "/run-home/.claude" }, copilotToken: null, cleanup: async () => {} }),
     readPlanKey: async (provider) => { assert.equal(provider, "kimi"); return KEY; } };
@@ -147,8 +144,7 @@ test("a Kimi run is Claude Code in its jail, with the deny rules and the key onl
   const outcome = await runAmuxV22OneShot(read, at, options);
   const [{ binary, args, spawnOptions }] = calls;
   assert.equal(binary, "/opt/claude/bin/claude");
-  assert.deepEqual(args, [...amuxV22ClaudeArgs(read, { flow: true }),
-    ...amuxV22PlanDisallowedTools(config, { readdir })]);
+  assert.deepEqual(args, amuxV22PlanClaudeArgs(read, config));
   assert.ok(!args.includes(KEY));
   assert.equal(spawnOptions.env.ANTHROPIC_API_KEY, KEY);
   assert.equal(spawnOptions.env.ANTHROPIC_BASE_URL, "https://api.kimi.ai/coding/");

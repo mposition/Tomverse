@@ -186,10 +186,9 @@ The key is not staged from the operator's home. The operator puts it in
 worker. The sidecar refuses a link, any other owner or mode, and a malformed
 key. The run passes Claude Code deny rules (`--disallowedTools`) for `Read` and
 `Edit` on the worker's CLI directory (the key's), its home (unless the
-checkout is inside it), `/proc` (the CLI's environment holds the key) and every
-other entry beside the checkout and beside each directory above it, listed
-when the run starts (what these tools read goes to another vendor's model; a
-directory that cannot be listed refuses the run);
+checkout is inside it) and `/proc` (the CLI's environment holds the key). Its
+`--allowedTools` names the checkout's path for the file tools, so any other file
+on the host is a question the run never answers (`--permission-prompts none`);
 Claude Code applies them before a file tool runs, and the jailed shell never
 gets the key.
 
