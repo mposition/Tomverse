@@ -45,6 +45,7 @@ export const responseLatencyContextSchema = z.object({
   parallelContextPrecheck: configuredFlag,
   compactSearchMenu: configuredFlag,
   refinerRouterPreparation: z.enum(["overlap", "sequential"]).optional(),
+  refinerRouterPath: z.literal("text").optional(),
   trivialRouterArm: z.enum(["fast_path", "control"]).optional(),
 }).strict();
 export type ResponseLatencyContext = z.infer<typeof responseLatencyContextSchema>;
@@ -153,7 +154,7 @@ export const RESPONSE_LATENCY_ANALYSIS_RULE =
   "responseLatency is content-free observational timing evidence, not a causal benchmark. " +
   "Compare only the same product, mode, source, model, outcome and recorded deployment/configuration context. Missing historical context is unknown. " +
   "Context records configured environment states, not proof that a request used an experiment. chatPresearchLatency windows are not split by deployment/configuration. " +
-  "refinerRouterPreparation identifies the observed arm on a fused Auto turn that picks a model and answers without a location continuation. " +
+  "refinerRouterPreparation identifies the observed arm. refinerRouterPath=text identifies ordinary Auto text turns; an arm without that field belongs to the location fusion experiment. Compare these paths separately. " +
   "trivialRouterArm identifies eligible standalone probes. Compare fast_path and control within the same build and mode. Control follows ordinary routing. " +
   "Client timings are untrusted browser reports; " +
   "Client firstContentMs ends when text reaches UI state, not actual browser paint; completionMs ends when the client handler finishes. " +

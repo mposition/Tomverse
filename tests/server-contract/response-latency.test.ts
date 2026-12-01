@@ -211,20 +211,26 @@ test("paired browser reports keep the observed Refiner arms and both latency end
   const { createServerLatency } = await import(url("lib/responseLatencyServer.ts"));
   const store = await import(url("lib/responseLatencyStore.ts"));
   const { POST, createToken } = await load();
-  for (const [arm, firstContentMs, completionMs] of [["sequential", 130, 240], ["overlap", 100, 235]] as const) {
+  for (const [path, arm, firstContentMs, completionMs] of [
+    [undefined, "sequential", 130, 240], [undefined, "overlap", 100, 235],
+    ["text", "sequential", 120, 230], ["text", "overlap", 90, 225],
+  ] as const) {
     const id = randomUUID();
     const timing = createServerLatency(id);
     Object.assign(timing.dimensions, { product: "chat", mode: "auto" });
-    timing.setRefinerRouterPreparation(arm);
+    timing.setRefinerRouterPreparation(arm, path);
     timing.finish("completed", "same-refiner-trial-model", "openai");
-    const body = { token: createToken(id, "chat", "auto"), outcome: "completed", prepareMs: 5, firstContentMs, completionMs };
-    assert.equal((await POST(request({ ...body, refinerRouterPreparation: "overlap" }))).status, 400);
+    const body = { token: createToken(id, "chat", "auto"), outcome: "completed", prepareMs: 5,
+      stages: { refinerPrepareMs: 4 }, firstContentMs, completionMs };
+    assert.equal((await POST(request({ ...body, refinerRouterPreparation: "overlap", refinerRouterPath: "text" }))).status, 400);
     assert.equal((await POST(request(body))).status, 204);
   }
   const evidence = await store.readResponseLatencyEvidence();
   const browser = evidence.groups.filter((group: { source: string; modelId: string }) =>
     group.source === "client" && group.modelId === "same-refiner-trial-model");
-  assert.deepEqual(browser.map((group: { context: { refinerRouterPreparation: string }; timings: Record<string, { p50Ms: number }> }) =>
-    [group.context.refinerRouterPreparation, group.timings.firstContentMs.p50Ms, group.timings.completionMs.p50Ms]),
-    [["sequential", 130, 240], ["overlap", 100, 235]]);
+  assert.deepEqual(browser.map((group: { context: { refinerRouterPath?: string; refinerRouterPreparation: string };
+    timings: Record<string, { p50Ms: number }> }) => [group.context.refinerRouterPath, group.context.refinerRouterPreparation,
+    group.timings.refinerPrepareMs.p50Ms, group.timings.firstContentMs.p50Ms, group.timings.completionMs.p50Ms]),
+    [[undefined, "sequential", 4, 130, 240], [undefined, "overlap", 4, 100, 235],
+      ["text", "sequential", 4, 120, 230], ["text", "overlap", 4, 90, 225]]);
 });
