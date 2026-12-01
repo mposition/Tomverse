@@ -81,9 +81,11 @@ export const responseLatencyDimensionsSchema = z.object({
 }).strict();
 export type ResponseLatencyDimensions = z.infer<typeof responseLatencyDimensionsSchema>;
 export const responseLatencyOutcomeSchema = z.enum(["completed", "cancelled", "failed", "empty", "failed_before_stream", "primary_only", "cached"]);
+type ResponseLatencyOutcome = z.infer<typeof responseLatencyOutcomeSchema>;
+type ResponseLatencyOutcomeCounts = Partial<Record<ResponseLatencyOutcome, number>>;
 export type ResponseLatencySample = ResponseLatencyDimensions & {
   source: "server" | "client" | "review";
-  outcome: z.infer<typeof responseLatencyOutcomeSchema>;
+  outcome: ResponseLatencyOutcome;
   timings: ResponseLatencyTimings;
   context?: ResponseLatencyContext;
 };
@@ -100,8 +102,12 @@ export function attributePairedClientLatency(rows: (ResponseLatencySample & { id
     return { ...sample, modelId: server.modelId, provider: server.provider, context: context.data };
   });
 }
-/** Where a failed browser turn stopped. Derived from the recorder's own events, never from content. */
-export const clientLatencyFailureSchema = z.enum(["stream_broken_before_content", "stream_broken_after_content", "ended_without_content", "ended_after_content"]);
+/** Closed labels for what the browser observed. These do not assert a provider cause. */
+export const clientLatencyFailureSchema = z.enum([
+  "stream_broken_before_content", "stream_broken_after_content", "ended_without_content", "ended_after_content",
+  "client_deadline", "server_deadline", "server_reported_failure", "missing_response_body", "response_persistence",
+]);
+export type ClientLatencyFailure = z.infer<typeof clientLatencyFailureSchema>;
 export const clientLatencyBodySchema = z.object({
   token: z.string().min(1).max(2_048),
   outcome: z.enum(["completed", "cancelled", "failed"]),
@@ -127,7 +133,9 @@ export function latencyDistribution(values: number[]) {
 /** Arithmetic only. The existing optimizer LLM interprets the evidence. */
 export function summarizeResponseLatency(samples: ResponseLatencySample[]) {
   const groups = new Map<string, ResponseLatencySample[]>();
+  const outcomeCounts: ResponseLatencyOutcomeCounts = {};
   for (const sample of samples) {
+    outcomeCounts[sample.outcome] = (outcomeCounts[sample.outcome] ?? 0) + 1;
     const parsed = responseLatencyContextSchema.safeParse(sample.context);
     const context = parsed.success ? parsed.data : undefined;
     const key = JSON.stringify([sample.product, sample.mode, sample.source, sample.modelId, sample.outcome, context]);
@@ -136,6 +144,7 @@ export function summarizeResponseLatency(samples: ResponseLatencySample[]) {
   const sorted = [...groups.values()].sort((a, b) => b.length - a.length);
   return {
     sampleCount: samples.length,
+    outcomeCounts,
     omittedGroups: Math.max(0, sorted.length - 24),
     groups: sorted.slice(0, 24).map(rows => ({
       product: rows[0].product, mode: rows[0].mode, source: rows[0].source,
@@ -174,10 +183,12 @@ export const RESPONSE_LATENCY_ANALYSIS_RULE =
   "These aggregates alone cannot identify a slow model, establish answer quality or justify a routing change; propose a matched test with the same questions and official sources. " +
   "contextPrepareMs and draftPrepareMs run together. locationIntentMs may overlap new conversation preparation or refinerPrepareMs. freshLocationOverlapMs measures the portion of a reused new conversation intent request that elapsed before the saved turn needed its result. locationMs includes remaining intent, device and human permission waits. " +
   "Report sample counts; small samples cannot prove a model is faster. Keep failed/cancelled/primary-only outcomes visible. " +
+  "Use outcomeCounts for all observed samples, including outcomes outside the displayed timing groups. " +
   "Recommend concrete code or setting experiments that reduce waiting while preserving selected models, both reviewers, " +
   "grounding, tools, memory, authorization, credits and quality. Distinguish earlier display from faster final completion. " +
   "Do not change live settings or claim measured savings from these observations alone. Use the existing report recommendations.";
 
 export type ResponseLatencyEvidence =
   | { status: "unavailable"; windowDays: number }
-  | ({ status: "available"; windowDays: number; truncated: boolean } & ReturnType<typeof summarizeResponseLatency>);
+  | ({ status: "available"; windowDays: number; truncated: boolean; outcomeCounts?: ResponseLatencyOutcomeCounts } &
+    Omit<ReturnType<typeof summarizeResponseLatency>, "outcomeCounts">);

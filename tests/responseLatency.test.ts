@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHmac, randomUUID } from "node:crypto";
-import { RESPONSE_LATENCY_ANALYSIS_RULE, clientLatencyBodySchema, latencyDistribution, summarizeResponseLatency, responseLatencyContext, storedResponseLatencyTimings, attributePairedClientLatency, type ResponseLatencySample } from "../lib/responseLatencyCore";
+import { RESPONSE_LATENCY_ANALYSIS_RULE, clientLatencyBodySchema, latencyDistribution, summarizeResponseLatency, responseLatencyContext, storedResponseLatencyTimings, attributePairedClientLatency, type ClientLatencyFailure, type ResponseLatencySample } from "../lib/responseLatencyCore";
 import { createResponseLatencyToken, verifyResponseLatencyToken } from "../lib/responseLatencyToken";
 import { createClientLatency } from "../lib/responseLatencyClient";
 import { createLatencyStages } from "../lib/responseLatencyStages";
@@ -102,12 +102,13 @@ test("a failed browser turn reports how far its stream got, and only a failure c
   const reports: Array<Record<string, unknown>> = [];
   globalThis.fetch = async (_url, init) => { reports.push(JSON.parse(String(init?.body))); return new Response(null, { status: 204 }); };
   let now = 0;
-  const turn = (run: (recorder: ReturnType<typeof createClientLatency>) => void, outcome: "completed" | "cancelled" | "failed" = "failed") => {
+  const turn = (run: (recorder: ReturnType<typeof createClientLatency>) => void,
+    outcome: "completed" | "cancelled" | "failed" = "failed", observedFailure?: ClientLatencyFailure) => {
     const recorder = createClientLatency(0, {}, () => now);
     recorder.dispatched();
     recorder.headers(new Response(null, { headers: { "X-Response-Latency-Token": "proof" } }));
     now += 10; run(recorder); now += 10;
-    recorder.finish(outcome);
+    recorder.finish(outcome, observedFailure);
     return reports.at(-1)!;
   };
   try {
@@ -115,7 +116,12 @@ test("a failed browser turn reports how far its stream got, and only a failure c
     assert.equal(turn(r => r.content("partial")).failure, "stream_broken_after_content");
     assert.equal(turn(r => r.streamEnded()).failure, "ended_without_content");
     assert.equal(turn(r => { r.content("partial"); r.streamEnded(); }).failure, "ended_after_content");
-    for (const outcome of ["completed", "cancelled"] as const) assert.equal("failure" in turn(r => r.streamEnded(), outcome), false);
+    for (const reason of ["client_deadline", "server_deadline", "server_reported_failure", "missing_response_body", "response_persistence"] as const) {
+      assert.equal(turn(r => r.streamEnded(), "failed", reason).failure, reason);
+    }
+    for (const outcome of ["completed", "cancelled"] as const) {
+      assert.equal("failure" in turn(r => r.streamEnded(), outcome, "client_deadline"), false);
+    }
     for (const report of reports) assert.ok(clientLatencyBodySchema.safeParse(report).success);
     const failed = reports[0];
     assert.equal(clientLatencyBodySchema.safeParse({ ...failed, outcome: "completed" }).success, false);

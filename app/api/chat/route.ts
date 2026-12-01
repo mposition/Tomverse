@@ -247,7 +247,7 @@ import { parseClientTimeZone } from "@/lib/chatCurrentDatePrompt";
 import { chatTurnSettlement, resolveChatTurnCompletion } from "@/lib/chatTurnCompletion";
 import { ERROR_REPORT_TOKEN_HEADER } from "@/lib/errorReportContract";
 import { issueChatErrorReportGrant } from "@/lib/traceErrorEvidence";
-import { emptyResponseCause, streamFailureGrantInput } from "@/lib/chatStreamErrorReport";
+import { emptyChatObservation, emptyResponseCause, streamFailureGrantInput } from "@/lib/chatStreamErrorReport";
 import {
     consumePerplexityResponseCapture,
     consumePerplexityUsage,
@@ -10120,6 +10120,15 @@ async function handleChatPost(
                                 finishReasonCode,
                                 carriedFiles: nativeFilePartCount > 0,
                             });
+                            if (latency.dimensions.mode === "manual" && latency.dimensions.product === "chat") {
+                                console.info(JSON.stringify({
+                                    event: "chat_manual_empty_response",
+                                    traceId,
+                                    provider: dispatched.provider,
+                                    modelId: dispatched.modelId,
+                                    ...emptyChatObservation({ cause: emptyCause, observedStreamError, finishReason }),
+                                }));
+                            }
                             const diagnosticCode = emptyCause.diagnosticCode;
                             const completionMetadata = safeErrorMetadata(
                                 emptyCause.cause

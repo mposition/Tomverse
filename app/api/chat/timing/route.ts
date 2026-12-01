@@ -19,7 +19,7 @@ export async function POST(request: Request) {
     await consumeApiRateLimit(request, proof.id, "response-latency", { minute: 6, day: 12 }, { skipIpBucket: true });
     // The stored sample keeps the outcome; the log line keeps why it failed.
     if (body.failure) console.info(JSON.stringify({ event: "chat_client_turn_failed", sampleId: proof.id,
-      product: proof.product, mode: proof.mode, failure: body.failure }));
+      product: proof.product, mode: proof.mode, failure: body.failure, firstContentSeen: body.firstContentMs !== null }));
     await recordResponseLatency(sampleId, {
       product: proof.product, mode: proof.mode, modelId: null, provider: null,
       source: "client", outcome: body.outcome,
