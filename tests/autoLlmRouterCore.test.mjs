@@ -147,6 +147,9 @@ test("an answer outside the set, or of the wrong shape, is no pick", () => {
   );
   assert.equal(long.reason.length, AUTO_LLM_ROUTER_MAX_REASON_CHARS);
   assert.equal(parseAutoLlmRouterOutput({ modelId: "gpt-6-sol" }, candidates), null);
+  assert.equal(parseAutoLlmRouterOutput({ modelId: "gpt-5-6-terra" }, candidates), null);
+  assert.equal(parseAutoLlmRouterOutput({ modelId: " GPT-5-6-LUNA " }, candidates), null);
+  assert.equal(parseAutoLlmRouterOutput({ modelId: "gpt-5.6-luna" }, candidates), null);
   assert.equal(parseAutoLlmRouterOutput({ modelId: 3 }, candidates), null);
   assert.equal(parseAutoLlmRouterOutput("deepseek-v4-flash", candidates), null);
   assert.equal(parseAutoLlmRouterOutput(null, candidates), null);
