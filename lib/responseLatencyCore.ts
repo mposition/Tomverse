@@ -94,14 +94,18 @@ export function attributePairedClientLatency(rows: (ResponseLatencySample & { id
     return { ...sample, modelId: server.modelId, provider: server.provider, context: context.data };
   });
 }
+/** Where a failed browser turn stopped. Derived from the recorder's own events, never from content. */
+export const clientLatencyFailureSchema = z.enum(["stream_broken_before_content", "stream_broken_after_content", "ended_without_content", "ended_after_content"]);
 export const clientLatencyBodySchema = z.object({
   token: z.string().min(1).max(2_048),
   outcome: z.enum(["completed", "cancelled", "failed"]),
+  failure: clientLatencyFailureSchema.optional(),
   prepareMs: duration,
   firstContentMs: duration.nullable(),
   completionMs: duration,
   stages: clientLatencyStagesSchema.optional(),
-}).strict().refine(value => value.prepareMs <= value.completionMs &&
+}).strict().refine(value => (value.failure === undefined || value.outcome === "failed") &&
+  value.prepareMs <= value.completionMs &&
   (value.firstContentMs === null || (value.firstContentMs >= value.prepareMs && value.firstContentMs <= value.completionMs)) &&
   Object.values(value.stages ?? {}).every(ms => ms <= value.completionMs) &&
   (value.stages?.freshLocationOverlapMs === undefined ||
