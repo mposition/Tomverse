@@ -23,7 +23,7 @@ The Windows installer declares build 19041 as its minimum. Keep only the rows co
 
 ### Support
 
-For an installation or update issue, record your Desktop version, operating system, architecture, and the installer name. For a Code issue, use **Export diagnostics** or **Copy diagnostics** from the task's event log after the task stops. Review the file before sharing it. Send the version, steps, and diagnostics through Tomverse Support. [Tomverse Support](https://tomverse.app/support)
+For an installation or update issue, record your Desktop version, operating system, architecture, and the installer name. For a Code issue, use **Export diagnostics** or **Copy diagnostics** from the task's event log when a task fails, is blocked, or ends with an unconfirmed outcome. Review the file before sharing it. Send the version, steps, and diagnostics through Tomverse Support. [Tomverse Support](https://tomverse.app/support)
 
 ## Operator verification
 

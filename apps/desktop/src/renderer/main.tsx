@@ -21,6 +21,8 @@ import { desktopNativeCopy } from "../../../../locales/desktopNative";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopReviewCopy } from "../../../../locales/desktopReview";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
+import { desktopNextStepCopy } from "../../../../locales/desktopNextStep";
+import { nextStep } from "./nextStep";
 import { desktopSettingsCopy } from "../../../../locales/desktopSettings";
 import { mobileCopy } from "../../../../locales/mobile";
 import { reviewHandoffCopy } from "../../../../locales/reviewHandoff";
@@ -189,7 +191,7 @@ function TaskConversation({ task, models, language, openSettings }: { task: Task
       <VerificationPanel key={`commands-${task.id}`} checks={task.checks} language={language} />
       {!continued && providerUsage}
       {!continued && apiUsage}
-      {hasDiagnostics && task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport language={language} />}
+      {hasDiagnostics && task.id && ["blocked", "failed", "unknown"].includes(task.status) && <EventLogExport language={language} />}
     </div>}
     <footer className="task-status" aria-live="polite">
       <span>{copy[statusLabels[task.status]]}</span>
@@ -274,6 +276,7 @@ function Desktop() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [dismissedNextStep, setDismissedNextStep] = useState<string | null>(null);
   const [saveHistory, setSaveHistory] = useState(true);
   const [codePlugin, setCodePlugin] = useState<{ id: string; namespace: string }>();
   const [workspaceSelection, setWorkspaceSelection] = useState<{ key: string; choice: CodeWorktreeChoice }>();
@@ -521,6 +524,10 @@ function Desktop() {
   const canFollowUp = followUpTarget && (snapshot?.busy ? task?.status === "running" :
     pausedByQuota ? task.canResumeAfterQuota : waitingForAnswer && task.canAnswerClarification) &&
     !task?.pendingFollowUp && !codeHandoff && !codeReferences.length;
+  const nextStepKey = task && !prompt && !busy && !pausedForInput && !codeHandoff && !codeReferences.length && online &&
+    snapshot?.root && selectedModel ? nextStep(task) : null;
+  const nextStepScope = task && nextStepKey ? `${task.id}:${nextStepKey}` : null;
+  const nextStepText = nextStepKey && nextStepScope !== dismissedNextStep ? desktopNextStepCopy[language][nextStepKey] : "";
   const codeGit = codeMode === "agent" && codeRoute.executionMode === "tomverse_api" ? snapshot?.codeGitWorkspace : undefined;
   const workspaceKey = JSON.stringify([snapshot?.draftNamespace, codeGit?.kind === "git" ? codeGit.id : codeGit?.kind]);
   const workspaceChoice: CodeWorktreeChoice | undefined = !codeGit ? undefined
@@ -930,9 +937,15 @@ function Desktop() {
             <div className="code-composer-body">
               {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
               <textarea ref={composer} aria-label={copy.codeRequest} aria-describedby={online ? "code-readiness" : "desktop-offline"}
-                placeholder={task ? copy.followUp : copy.firstRequest} value={prompt}
+                placeholder={nextStepText ? `${nextStepText}  [${desktopNextStepCopy[language].hint}]` : task ? copy.followUp : copy.firstRequest}
+                value={prompt}
                 onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
                 onKeyDown={(event) => {
+                  const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+                  if (nextStepText && !composing && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+                    if (event.key === "Tab") { event.preventDefault(); changeDraft(nextStepText); return; }
+                    if (event.key === "Escape") { event.preventDefault(); setDismissedNextStep(nextStepScope); return; }
+                  }
                   if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                     event.preventDefault(); event.currentTarget.form?.requestSubmit();
                   }
