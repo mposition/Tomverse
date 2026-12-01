@@ -87,8 +87,8 @@ test("the 7 s code deadline is used without a valid stored timeout and stored tu
   }
 });
 
-test("a timeout is raised only when timeouts or errors were frequent, inside its range and steps", () => {
-  const busy = evidence({ routerStats: stats({ timeout: 4, error: 2 }) });
+test("a timeout is raised only when recorded timeouts reach the threshold, inside its range and steps", () => {
+  const busy = evidence({ routerStats: stats({ timeout: 5, error: 2 }) });
   assert.deepEqual(admit([timeoutChange(6_000)], { evidence: busy }).admitted, [
     { setting: "routerTimeoutMs", value: 6_000, reason: "타임아웃이 잦습니다" },
   ]);
@@ -101,9 +101,11 @@ test("a timeout is raised only when timeouts or errors were frequent, inside its
   assert.equal(admit([timeoutChange(CODE_TIMEOUT)], { evidence: busy }).rejected[0].reason, "unchanged");
   const thin = evidence({ routerStats: stats({ decisions: 10, timeout: 5 }) });
   assert.equal(admit([timeoutChange(6_000)], { evidence: thin }).rejected[0].reason, "no_evidence");
+  const mostlyErrors = evidence({ routerStats: stats({ timeout: 4, error: 8 }) });
+  assert.equal(admit([timeoutChange(6_000)], { evidence: mostlyErrors }).rejected[0].reason, "no_evidence");
 });
 
-test("a timeout is lowered only when nothing timed out and p90 sits well under the new value", () => {
+test("a timeout is lowered only with a clean window and enough p90 headroom", () => {
   assert.equal(admit([timeoutChange(4_000)], { evidence: evidence({ routerStats: stats({ p90: 2_000 }) }) }).admitted.length, 1);
   assert.equal(
     admit([timeoutChange(4_000)], { evidence: evidence({ routerStats: stats({ p90: 3_000 }) }) }).rejected[0].reason,
@@ -113,6 +115,24 @@ test("a timeout is lowered only when nothing timed out and p90 sits well under t
     admit([timeoutChange(4_000)], { evidence: evidence({ routerStats: stats({ timeout: 1, p90: 1_000 }) }) }).rejected[0].reason,
     "no_evidence"
   );
+  assert.equal(
+    admit([timeoutChange(4_000)], { evidence: evidence({ routerStats: stats({ error: 1, p90: 1_000 }) }) }).rejected[0].reason,
+    "no_evidence"
+  );
+});
+
+test("zero recorded timeouts and limited p90 headroom preserve the current deadline", () => {
+  const proposed = [timeoutChange(7_500), timeoutChange(6_500)];
+  for (const error of [0, 7]) {
+    const result = admit(proposed, {
+      codeTimeoutMs: AUTO_LLM_ROUTER_TIMEOUT_MS,
+      evidence: evidence({ routerStats: stats({ decisions: 92, timeout: 0, error, p90: 6_000 }) }),
+    });
+    assert.deepEqual(result, {
+      admitted: [],
+      rejected: proposed.map(change => ({ setting: change.setting, reason: "no_evidence" })),
+    });
+  }
 });
 
 test("a model is excluded only after its answers kept failing, and only while a same-credit choice remains", () => {
