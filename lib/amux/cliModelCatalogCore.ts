@@ -40,6 +40,16 @@ const FALLBACK_VENDOR: Readonly<Partial<Record<AmuxCliModelCli, string>>> = Obje
   codex: "openai",
 });
 
+/**
+ * The CLIs that run another vendor's plan through Claude Code: no CLI lists
+ * the plan's models, so the name is always typed, and a list an earlier CLI of
+ * the class may have sent (kimi-cli, until 2026-12-01) is not read.
+ */
+const TYPED_MODEL_CLIS: readonly string[] = ["zai", "kimi"];
+const listedEntries = (view: AmuxCliModelCatalogAdminView, cli: AmuxCliModelCli) =>
+  TYPED_MODEL_CLIS.includes(cli) ? []
+    : view.entries.filter((entry) => entry.cli === cli && entry.listed === true);
+
 // ---------------------------------------------------------------------------
 // The host's refresh
 
@@ -249,7 +259,7 @@ export function amuxCliModelStatus(
   if (priced === null) issues.push("unpriced");
   else if (priced.availability === "retired") issues.push("retired");
   else if (priced.availability === "disabled") issues.push("disabled");
-  const refreshed = isAmuxCliModelCli(cli) && view.refreshedAt[cli] !== null;
+  const refreshed = isAmuxCliModelCli(cli) && !TYPED_MODEL_CLIS.includes(cli) && view.refreshedAt[cli] !== null;
   if (refreshed && entry?.listed !== true) issues.push("unlisted");
   const replacement = priced !== null && priced.availability !== "available" ? byId(priced.replacementModelId) : null;
   return { issues, priced, replacement, source };
@@ -263,7 +273,7 @@ export type AmuxCliModelOption = { value: string; label: string; issues: AmuxCli
  * keeps a text input, so a name can be typed in full.
  */
 export function amuxCliModelHasChoices(view: AmuxCliModelCatalogAdminView, cli: AmuxCliModelCli): boolean {
-  if (view.entries.some((entry) => entry.cli === cli && entry.listed === true)) return true;
+  if (listedEntries(view, cli).length > 0) return true;
   const vendor = FALLBACK_VENDOR[cli];
   return vendor !== undefined && view.models.some((model) => model.provider === vendor && model.availability === "available");
 }
@@ -279,7 +289,7 @@ export function amuxCliModelOptions(
   cli: AmuxCliModelCli,
   current: string,
 ): AmuxCliModelOption[] {
-  const listed = view.entries.filter((entry) => entry.cli === cli && entry.listed === true);
+  const listed = listedEntries(view, cli);
   const vendor = FALLBACK_VENDOR[cli];
   const names: Array<{ value: string; label: string }> = listed.length > 0
     ? listed.map((entry) => ({ value: entry.cliModel, label: entry.displayName ?? entry.cliModel }))
