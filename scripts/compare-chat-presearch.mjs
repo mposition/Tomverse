@@ -69,6 +69,24 @@ function metrics(rows) {
   }));
 }
 
+function armCompletion(arms) {
+  const completed = arms.filter(arm => !arm.issue && arm.completionMs !== null);
+  const failed = new Set(arms.filter(arm => arm.clientOutcome === "failed" ||
+    ["failed", "failed_before_stream", "empty"].includes(arm.outcome)));
+  const cancelled = arms.filter(arm => !failed.has(arm) &&
+    (arm.clientOutcome === "cancelled" || arm.outcome === "cancelled"));
+  const within10s = completed.filter(arm => arm.firstMs !== null && arm.completionMs <= 10_000).length;
+  return {
+    attempted: arms.length,
+    failed: failed.size,
+    cancelled: cancelled.length,
+    unverified: arms.length - completed.length - failed.size - cancelled.length,
+    missingBrowser: arms.filter(arm => arm.clientOutcome === null).length,
+    browserCompletionMs: distribution(completed.map(arm => arm.completionMs)),
+    completedWithin10s: { count: within10s, rate: within10s / arms.length },
+  };
+}
+
 /** The trace IDs only join local inputs. Output contains operator case labels and whitelisted measurements. */
 export function comparePresearch(pairsInput, logs, timings) {
   const pairs = validatePairs(pairsInput);
@@ -109,6 +127,7 @@ export function comparePresearch(pairsInput, logs, timings) {
   return { pairs: pairs.length, eligibleCompletedPairs: matched.length, sameModelPairs: sameModel.length,
     injectedWithSourcesPairs: matched.filter(r => r.on.search.injectedSources > 0).length,
     fewerModelCallsPairs: matched.filter(r => r.on.search.modelCalls < r.off.search.modelCalls).length,
+    byArm: { off: armCompletion(rows.map(row => row.off)), on: armCompletion(rows.map(row => row.on)) },
     matched: metrics(matched), matchedSameModel: metrics(sameModel),
     sameModelWithPresearchPairs: sameModelWithPresearch.length,
     matchedSameModelWithPresearch: metrics(sameModelWithPresearch), rows };
