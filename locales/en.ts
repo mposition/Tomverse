@@ -959,6 +959,7 @@ export const en = {
         aiReviewRun: "Run cross-review",
         aiReviewRunning: "Reviewing answers...",
         aiReviewSecondaryPending: "The first review is ready. Finishing the remaining review...",
+        aiReviewSingleResult: "The review finished with one reviewer’s result.",
         aiReviewPartialInterrupted: "The first review is available, but the final result could not be confirmed. Check the review status before starting another run.",
         aiReviewPreparing: "Preparing the latest comparable answers...",
         aiReviewPrepareFailed: "The comparison review could not be prepared.",
