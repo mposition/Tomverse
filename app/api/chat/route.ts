@@ -1397,6 +1397,7 @@ async function handleChatPost(
     // The provider's finish reason, once the stream reported one: the timing
     // line uses it to say why an empty or failed turn had no answer.
     let turnFinishReason: string | null = null;
+    let presearchPreparationArm: "sequential" | "overlap" | undefined;
     // Who holds the concurrency slot right now. The failure path at the bottom
     // asks this rather than a boolean, because "the request no longer holds it"
     // covers both a clean handoff to the stream and a stream that was built and
@@ -1793,6 +1794,11 @@ async function handleChatPost(
         type RefinerExecution = { mode: "explicit" | "auto"; applied: boolean };
         let refinerExecution: RefinerExecution | null = null;
         let refinerPreview: Awaited<ReturnType<typeof previewPromptRefinerChatExecution>> | null = null;
+        const refinerPresearchCandidate = promptRefinerDecision !== undefined &&
+            process.env.CHAT_ROUTER_PRESEARCH_ENABLED === "true" &&
+            webSearchMode === "always" && !wantsFusion && !isResearchPreview && !deepResearchDepth &&
+            modelId !== DEEP_RESEARCH_MODEL_ID && !currentLocation && !mcpConnectionId && !turnCarriesAttachments(messages);
+        let preparedExploration: Promise<boolean | undefined> | undefined;
         let preparedRouterGuidance: ReturnType<typeof readActiveRouterGuidance> | undefined;
         const refuseRefinerDecision = (reason: PromptRefinerRefusalReason, status = 409): never => {
             refinerRefusalReasonForLog = reason;
@@ -1834,6 +1840,11 @@ async function handleChatPost(
             // still-valid decision.
             await consumeApiRateLimit(req, session.user.id, "chat-durable-attempt", { minute: 60, day: 5_000 });
             durableAttemptAdmissionConsumed = true;
+            if (release.autoEnabled && refinerPresearchCandidate &&
+                process.env.CHAT_AUTO_PRESEARCH_PREPARATION_OVERLAP_ENABLED === "true") {
+                // This read carries no turn input. A missed read uses the ordinary lookup.
+                preparedExploration = isAutoExplorationEnabled().catch(() => undefined);
+            }
             if (existingFusion && resumeToken === undefined &&
                 process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true") {
                 // Guidance has no turn input. Leave model settings, budget admission,
@@ -2643,9 +2654,16 @@ async function handleChatPost(
                 "router_refused_before_dispatch"
             );
         }
+        const matchedPresearchPreparation = refinerPresearchCandidate && refinerPreview?.mode === "auto" &&
+            autoCohort.eligible && conversationRouting?.productKey === "chat" &&
+            conversationRouting.selectionMode === "auto" && !conversationRouting.continuationBridge;
+        if (matchedPresearchPreparation) {
+            presearchPreparationArm = preparedExploration ? "overlap" : "sequential";
+        }
+        const earlyExploration = matchedPresearchPreparation ? await preparedExploration : undefined;
         const deterministicAutoSelection = selectAutoModel({
             explorationEnabled:
-                !isResearchPreview && (await isAutoExplorationEnabled()),
+                !isResearchPreview && (earlyExploration ?? await isAutoExplorationEnabled()),
             conversationId: conversationId ?? null,
             requestedModelId,
             conversation: isResearchPreview ? null : conversationRouting,
@@ -7706,6 +7724,7 @@ async function handleChatPost(
                 latency.finish(outcome, dispatched.modelId, dispatched.provider);
                 logChatTurnTiming({
                     search: searchObservation?.summary(outcome === "completed" && dispatched.attemptIndex === 0 ? generatedText : null),
+                    presearchPreparationArm,
                     traceId,
                     modelId: dispatched.modelId,
                     provider: dispatched.provider,
@@ -10807,6 +10826,7 @@ async function handleChatPost(
             latency.finish("failed_before_stream", dispatchModelIdForLog ?? null, dispatchProviderForLog ?? null);
             logChatTurnTiming({
                 search: searchObservation?.summary(null),
+                presearchPreparationArm,
                 traceId,
                 modelId: dispatchModelIdForLog ?? null,
                 provider: dispatchProviderForLog ?? null,
