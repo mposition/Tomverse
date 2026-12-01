@@ -70,16 +70,19 @@ test("cohort labels distinguish recorded server configuration from unknown histo
     { ...context, trivialRouterArm: "control" as const },
     { ...context, refinerRouterPreparation: "overlap" as const },
     { ...context, refinerRouterPreparation: "sequential" as const },
+    { ...context, refinerRouterPreparation: "overlap" as const, refinerRouterPath: "text" as const },
     undefined,
   ];
   const grouped: ResponseLatencyEvidence = { status: "available", windowDays: 7, truncated: false,
     ...summarizeResponseLatency(contexts.map(value => ({ product: "chat", mode: "auto", source: "server", modelId: "a", provider: "openai", outcome: "completed", context: value, timings: { firstContentMs: 100 } }))) };
   const html = renderToStaticMarkup(createElement(ResponseLatencyEvidenceView, { evidence: grouped }));
-  assert.equal((html.match(/data-testid="response-latency-context"/g) ?? []).length, 5);
+  assert.equal((html.match(/data-testid="response-latency-context"/g) ?? []).length, 6);
   assert.match(html, /aaaaaaaaaaaa/);
   assert.match(html, /precheck=true/);
   assert.match(html, /preparation overlapped/);
   assert.match(html, /preparation ran in sequence/);
+  assert.match(html, /Text chat/);
+  assert.match(html, /Router with location detection/);
   assert.match(html, /rule-based fast path/);
   assert.match(html, /ordinary routing/);
   assert.match(html, /not recorded/);

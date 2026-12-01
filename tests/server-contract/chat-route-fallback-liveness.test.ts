@@ -87,6 +87,11 @@ const delayFixture = (ms: number) => new Promise<void>((done) => setTimeout(done
 let refinerRoutingOrder: string[] | null = null;
 type LatencyContext = NonNullable<ResponseLatencySample["context"]>;
 const refinerTimingArms: NonNullable<LatencyContext["refinerRouterPreparation"]>[] = [];
+let textRefinerTrial: {
+  order: string[];
+  arm?: LatencyContext["refinerRouterPreparation"];
+  observeResponse: (response: Response) => Promise<void>;
+} | undefined;
 let refinerPreviews = 0;
 let refinerConsumes = 0;
 let invalidateRefinerAfterPreview = false;
@@ -255,9 +260,10 @@ mock.module(mod("lib/responseLatencyServer.ts"), { namedExports: {
     let refinerArm: LatencyContext["refinerRouterPreparation"];
     return {
       ...timing,
-      setRefinerRouterPreparation(value: typeof refinerArm) {
+      setRefinerRouterPreparation(value: typeof refinerArm, path?: LatencyContext["refinerRouterPath"]) {
         refinerArm = value;
-        timing.setRefinerRouterPreparation(value);
+        if (path === "text" && textRefinerTrial) textRefinerTrial.arm = value;
+        timing.setRefinerRouterPreparation(value, path);
       },
       trivialRouterArm(value: NonNullable<typeof arm>) {
         arm = value;
@@ -276,12 +282,18 @@ mock.module(mod("lib/responseLatencyServer.ts"), { namedExports: {
 } });
 const realLlmRouter = require(resolve(ROOT, "lib/autoLlmRouter.ts")) as typeof import("../../lib/autoLlmRouter");
 const realRouterGuidance = require(resolve(ROOT, "lib/autoLlmRouterGuidance.ts")) as typeof import("../../lib/autoLlmRouterGuidance");
+const readRouterGuidance = async (...args: Parameters<typeof realRouterGuidance.readActiveRouterGuidance>) => {
+  refinerRoutingOrder?.push("guidance");
+  if (textRefinerTrial) {
+    textRefinerTrial.order.push("guidance start");
+    await delay(25);
+    textRefinerTrial.order.push("guidance end");
+  }
+  return realRouterGuidance.readActiveRouterGuidance(...args);
+};
 mock.module(mod("lib/autoLlmRouterGuidance.ts"), { namedExports: {
   ...realRouterGuidance,
-  readActiveRouterGuidance: (...args: Parameters<typeof realRouterGuidance.readActiveRouterGuidance>) => {
-    refinerRoutingOrder?.push("guidance");
-    return realRouterGuidance.readActiveRouterGuidance(...args);
-  },
+  readActiveRouterGuidance: readRouterGuidance,
 } });
 mock.module(mod("lib/autoLlmRouter.ts"), { namedExports: {
   ...realLlmRouter,
@@ -319,6 +331,11 @@ mock.module(mod("lib/autoLlmRouter.ts"), { namedExports: {
     }
     if (!llmRouterRewrite && !llmSearchQueries) return null;
     if (input.verifyPreparedContext && !(await input.verifyPreparedContext())) return null;
+    if (textRefinerTrial) {
+      await (input.preparedGuidance ?? readRouterGuidance());
+      textRefinerTrial.order.push("router");
+      input.onCallOutcome?.("picked");
+    }
     presearchPreparationTrial?.order.push("router");
     paidRouterCalls++;
     return { modelId: llmSearchModelId ?? input.ruleModelId,
@@ -357,6 +374,11 @@ mock.module(mod("lib/promptRefinerChatExecutionStore.ts"), { namedExports: {
       order.push("refiner_done");
     }
     refinerRoutingOrder?.push("refiner");
+    if (textRefinerTrial) {
+      textRefinerTrial.order.push("refiner start");
+      await delay(40);
+      textRefinerTrial.order.push("refiner end");
+    }
     const view = validatePromptRefinerChatExecution({ ...input,
       held: { id: REFINER_SUGGESTION_ID, userId: USER_ID, conversationId: CONVERSATION_ID,
         surface: "chat", scopeId: REFINER_SCOPE_ID, scopeEpoch: 1, recoveryEpoch: 0,
@@ -942,6 +964,7 @@ mock.module("ai", {
             // them to `onChunk` before the first visible token.
             for (const chunk of providerReasoningParts ?? []) void options.onChunk?.({ chunk } as never);
             for (const chunk of (index === 0 ? primaryAnswerChunks : undefined) ?? [ANSWER]) controller.enqueue(chunk);
+            if (textRefinerTrial) await delay(25);
             if (!partial) controller.close();
           },
           cancel(reason) {
@@ -2082,6 +2105,7 @@ const ask = async (
   if (response.status !== expectedStatus) {
     throw new Error(`status ${response.status}: ${await response.text()}`);
   }
+  const observedResponse = textRefinerTrial?.observeResponse(response.clone());
   const clientTiming = presearchPreparationTrial && response.ok
     ? (async () => {
         let firstContentMs: number | null = null;
@@ -2153,6 +2177,7 @@ const ask = async (
       () => ledger.releases.length > 0 && ledger.settlements.length > 0
     );
   }
+  await observedResponse;
   return { response, ...read, clientTiming: await clientTiming };
 };
 
@@ -5205,6 +5230,72 @@ test("existing Auto fusion binds the saved follow-up, reuses consent once and pr
     refinerMode = null; refinerRoutingOrder = null; fusionPayload = undefined; fusionReceipt = null; priorFusionMessage = false;
     fusionLatestSource = SOURCE_USER_MESSAGE_ID; fusionAttemptExists = false; fusionAnswerExists = false; displaceSourceAfterPick = false;
     fusedLocationRequired = undefined;
+  }
+});
+
+test("Auto text overlaps guidance with Refiner validation and keeps first content and completion separate", async (t) => {
+  const flag = "CHAT_ROUTER_TEXT_REFINER_PREPARATION_OVERLAP_ENABLED";
+  const oldFlag = process.env[flag];
+  const oldEnv = process.env.APP_ENV;
+  const oldSelectionMode = conversationSelectionMode;
+  const outcomes = [];
+  try {
+    process.env.APP_ENV = "dev";
+    refinerMode = "auto";
+    conversationSelectionMode = "auto";
+    llmRouterRewrite = "Another prompt that a held Refiner decision disallows.";
+    llmSearchModelId = "gpt-6-luna";
+    for (const enabled of [false, true]) {
+      if (enabled) process.env[flag] = "true"; else delete process.env[flag];
+      refinerConsumes = 0;
+      const paidCallsBefore = paidRouterCalls;
+      let firstContentMs: number | undefined;
+      let completionMs: number | undefined;
+      let answer: string | undefined;
+      const started = performance.now();
+      textRefinerTrial = {
+        order: [],
+        async observeResponse(response) {
+          const result = await consumeChatStream({
+            reader: response.body!.getReader(),
+            liveness: { noteKeepalive() {}, noteVisibleChunk() {} },
+            onProgress({ displayText }) {
+              if (displayText.trim()) firstContentMs ??= Math.round(performance.now() - started);
+            },
+          });
+          completionMs = Math.round(performance.now() - started);
+          answer = result.displayText;
+        },
+      };
+      const { response, streamError } = await ask("answers", "claimed", 200, true, undefined, true, false, "accepted");
+      assert.equal(streamError, null);
+      assert.equal(response.headers.get("X-Prompt-Refiner-Execution"), "applied");
+      assert.equal(textRefinerTrial.arm, enabled ? "overlap" : "sequential");
+      assert.deepEqual(textRefinerTrial.order, enabled
+        ? ["guidance start", "refiner start", "guidance end", "refiner end", "router"]
+        : ["refiner start", "refiner end", "guidance start", "guidance end", "router"]);
+      assert.equal(llmRouterInputs.at(-1)?.prompt, REFINER_PROMPT);
+      assert.equal(llmRouterInputs.at(-1)?.rewriteAllowed, false);
+      assert.equal(paidRouterCalls - paidCallsBefore, 1);
+      assert.equal(refinerConsumes, 1);
+      assert.equal(ledger.accessAcquisitions, 1);
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0].modelId, "gpt-6-luna");
+      assert.equal(answer, ANSWER);
+      assert.ok(firstContentMs !== undefined && completionMs !== undefined && firstContentMs < completionMs);
+      t.diagnostic(JSON.stringify({ arm: textRefinerTrial.arm, firstContentMs, completionMs }));
+      outcomes.push({ answer, modelId: attempts[0].modelId, messages: attempts[0].messages,
+        tools: attempts[0].toolNames, budgets: [...ledger.admittedBudgets], settled: ledger.settlements });
+    }
+    assert.deepEqual(outcomes[0], outcomes[1]);
+  } finally {
+    if (oldFlag === undefined) delete process.env[flag]; else process.env[flag] = oldFlag;
+    if (oldEnv === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = oldEnv;
+    textRefinerTrial = undefined;
+    refinerMode = null;
+    conversationSelectionMode = oldSelectionMode;
+    llmRouterRewrite = null;
+    llmSearchModelId = undefined;
   }
 });
 
