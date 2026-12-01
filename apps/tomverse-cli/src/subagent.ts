@@ -302,7 +302,7 @@ export class Subagents {
         const ctx: ToolContext = { ...host.context() };
         for (const name of ["background", "web", "remember", "instructionsFor", "attachImage"] as const) delete ctx[name];
         ctx.signal = () => signal;
-        ctx.onActivity = (line) => host.output.info(`  · [${subtask}] ${line}`);
+        ctx.onActivity = (line) => host.output.info(`  · [${subtask}] ${line}`, "tool");
         const command = createTools(ctx, false).run_command;
         if (!command?.execute) return { status: "not_run", display, reason: "The command tool is not available." };
         const callId = `${subtask}:check-${randomBytes(3).toString("hex")}`;

@@ -154,9 +154,9 @@ export function createTranscript(clean: (text: string) => string, source?: () =>
         // Cleaned before it is cut, so a key at the cut is removed whole rather than left as a piece inside the line.
         const head = `$ ${oneLine(clean(command), 200)} ${mark[event.state]}${event.exitCode ? ` ${event.exitCode}` : ""}`;
         const body = event.output ? `\n${clean(event.output.slice(-LIVE_CLI_LIMITS.commandOutput))}` : "";
-        place(key, { role: "event", text: head + body });
+        place(key, { role: "event", text: head + body, toolActivity: event.state === "failed" || event.state === "declined" ? "failed" : "normal" });
       } else if (event.type === "tool") {
-        place(`tool:${event.id}`, { role: "event", text: `⚙ ${oneLine(clean(`${event.name}${event.detail ? ` ${event.detail}` : ""}`), 200)} ${mark[event.state]}` });
+        place(`tool:${event.id}`, { role: "event", toolActivity: event.state === "failed" ? "failed" : "normal", text: `⚙ ${oneLine(clean(`${event.name}${event.detail ? ` ${event.detail}` : ""}`), 200)} ${mark[event.state]}` });
       } else if (event.type === "files") {
         for (const file of event.files) {
           if (event.state === "running") continue;

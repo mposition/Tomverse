@@ -176,6 +176,12 @@ function claude() {
       hold();
       return;
     }
+    if (prompt.includes("[group-tools]")) {
+      for (const [id, name, failed] of [["g", "Grep", true], ["r", "Read", false]]) {
+        out({ type: "assistant", uuid: id, message: { model, content: [{ type: "tool_use", id, name, input: { file_path: "notes.txt" } }] } });
+        out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: failed ? "failed" : "ok", is_error: failed }] } });
+      }
+    }
     out({ type: "assistant", uuid: "a1", message: { model, content: [{ type: "text", text: "I will run a command." },
       { type: "tool_use", id: "t1", name: "Bash", input: { command: "echo hi" } }] } });
     out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" }, tool_use_id: "t1" } });

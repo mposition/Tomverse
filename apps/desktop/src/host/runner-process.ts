@@ -1154,9 +1154,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       if (active === control) publish();
     }, 400);
   };
-  const addEvent = (event: string | ReturnType<typeof desktopCodeNotice>) => {
+  const addEvent = (event: string | ReturnType<typeof desktopCodeNotice>, toolActivity?: "normal" | "failed") => {
     const entry = typeof event === "string" ? { role: "event" as const, text: event } : event;
-    task.entries.push({ ...entry, text: clean(entry.text).slice(0, 1_200) });
+    task.entries.push({ ...entry, ...(toolActivity && { toolActivity }), text: clean(entry.text).slice(0, 1_200) });
     if (task.entries.length > 96) task.entries.splice(1, 1);
   };
   let journal: ReturnType<typeof createSession> | undefined;
@@ -1177,7 +1177,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   const updateStream = () => {
     clearTimeout(streamTimer);
     streamTimer = undefined;
-    if (outputPreview && !control.cancelled) addEvent(outputPreview);
+    if (outputPreview && !control.cancelled) addEvent(outputPreview, "normal");
     outputPreview = "";
     publish();
   };
@@ -1416,7 +1416,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     };
     const output: Output = {
       json: false,
-      info: (text) => { addEvent(text); publish(); },
+      info: (text, kind) => { addEvent(text, kind === "tool" ? "normal" : undefined); publish(); },
       stream: (text) => {
         const last = task.entries.at(-1);
         if (text === "\n" && last?.role !== "assistant") return;
@@ -1464,7 +1464,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         }
         if (event.type === "tool_result" && typeof event.tool === "string" && event.tool !== "update_task_plan") {
           const state = journal?.state;
-          addEvent(`${event.tool} · ${typeof event.status === "string" ? event.status : "returned"}`);
+          const status = typeof event.status === "string" ? event.status : "returned";
+          addEvent(`${event.tool} · ${status}`, ["failed", "error", "denied", "declined"].includes(status) ? "failed" : "normal");
           if (state) {
             task.changes = journalChanges(state);
             task.checks = journalChecks(state);

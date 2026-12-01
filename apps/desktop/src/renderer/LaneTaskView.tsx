@@ -3,6 +3,7 @@ import { desktopParallelCopy } from "../../../../locales/desktopParallel";
 import type { Task } from "../contract";
 import type { LaneRow } from "../parallel-contract";
 import { codeApiLabel } from "./code-api-label";
+import { groupCodeEntries, ToolActivityGroup } from "./EventLog";
 import { AnswerMessage } from "./AnswerPanel";
 import { fill, kindLabel, rowStatus } from "./parallel-labels";
 import "./parallel.css";
@@ -13,7 +14,7 @@ import "./parallel.css";
  */
 export function LaneTaskView({ task, row, language, onStop }: { task: Task | null; row: LaneRow | null; language: Language; onStop?: () => void }) {
   const copy = desktopParallelCopy[language];
-  const lines = (task?.entries ?? []).flatMap((entry, index) => entry.role === "plan" || !entry.text.trim() ? [] : [{ index, entry }]);
+  const lines = groupCodeEntries(task?.entries ?? []);
   return <article className="lane-view" data-testid="lane-task-view" data-state={row?.state} aria-label={task?.title ?? row?.title}>
     <header>
       <div>
@@ -26,7 +27,8 @@ export function LaneTaskView({ task, row, language, onStop }: { task: Task | nul
     </header>
     {!task && <p role="status">{copy.paneWaiting}</p>}
     <ol className="lane-entries">
-      {lines.map(({ index, entry }) => <li key={index} data-role={entry.role}>
+      {lines.map(({ index, entry, tools }) => entry.role === "plan" || !entry.text.trim() ? null : tools && tools.length > 1
+        ? <li key={index} data-role="event"><ToolActivityGroup tools={tools} language={language} /></li> : <li key={index} data-role={entry.role}>
         <small>{entry.role === "user" ? copy.entryUser : entry.role === "assistant" ? copy.entryAssistant : copy.entryEvent}</small>
         {entry.role === "assistant" ? <AnswerMessage text={entry.text} language={language} /> : <p>{entry.text}</p>}
       </li>)}

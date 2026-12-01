@@ -581,6 +581,9 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
   .code-task-list-row { grid-template-columns: 14px minmax(0, 1fr); }
   .code-task-list-model { grid-column: 2; text-align: start; }
 }
+.tool-activity-group > ol { list-style: none; margin: 4px 0; padding-inline-start: 14px; border-inline-start: 1px solid var(--line); }
+.tool-activity-group summary { cursor: pointer; overflow-wrap: anywhere; }
+.tool-activity-group pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .entry--event, .evidence, .task-status { color: var(--muted); font-size: 12px; }
 .entry--event pre, .approval pre { background: var(--history); border-radius: 8px; padding: 10px; border: 1px solid var(--line); }
 .evidence, .task-status { margin-block: 18px 5px; }

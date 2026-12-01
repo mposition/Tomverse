@@ -44,7 +44,9 @@ test("a refunded request continues through a recommended trusted CLI in the orig
 
 test("a waiting CLI stays visible while a second CLI starts with two images in a linked project", cliFixture, () => exerciseProviderCli("parallel"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel") {
+test("consecutive Claude tools collapse without hiding replies, failures or command output", cliFixture, () => exerciseProviderCli("activity"));
+
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -206,6 +208,42 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
+    if (scenario === "activity") {
+      await chooseCli("Claude Fixture Opus");
+      await send("Inspect the tool activity [group-tools]");
+      await openCard();
+      const group = page.locator(".tool-activity-group");
+      const summary = group.locator(":scope > summary");
+      await expect(summary).toHaveText("Tool activity · 2 · Failed · 1");
+      await expect(group.locator("ol")).toBeHidden();
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      await expect(group.locator("li > details > summary")).toHaveText([/Grep.*✗/, /Read.*✓/]);
+      await answerCard("Allow once");
+      await expect(page.getByText("ran it", { exact: false }).last()).toBeVisible();
+      await expect(group).toHaveAttribute("open", "");
+      await expect(page.getByText("I will run a command.", { exact: true })).toBeVisible();
+      await summary.click();
+      await expect(group.locator("ol")).toBeHidden();
+      await expect(page.locator(".code-thread summary").filter({ hasText: "$ echo hi" })).toBeVisible();
+      await newTask();
+      await chooseCli("GPT 6.2 Astra");
+      await send("Run the checks [test-handoff]");
+      await expect(summary).toHaveText("Tool activity · 2 · Failed · 1");
+      await summary.click();
+      await group.locator("summary").filter({ hasText: "$ npm test" }).click();
+      await expect(group.locator("pre").filter({ hasText: "private tool output" })).toBeVisible();
+      await page.evaluate(() => window.desktop.setLanguage("ko"));
+      await expect(summary).toHaveText("도구 실행 기록 2개 · 실패 1개");
+      if (process.env.DESKTOP_QA_ARTIFACT_DIR) {
+        await mkdir(process.env.DESKTOP_QA_ARTIFACT_DIR, { recursive: true });
+        await group.screenshot({ path: join(process.env.DESKTOP_QA_ARTIFACT_DIR, "tools-expanded.png") });
+      }
+      await summary.click();
+      await expect(group.locator("ol")).toBeHidden();
+      if (process.env.DESKTOP_QA_ARTIFACT_DIR) await group.screenshot({ path: join(process.env.DESKTOP_QA_ARTIFACT_DIR, "tools-collapsed.png") });
+      return;
+    }
     if (scenario === "parallel") {
       const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { windowsHide: true, stdio: "ignore" });
       const source = join(folder, "main-checkout");
