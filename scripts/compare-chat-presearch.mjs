@@ -23,8 +23,25 @@ const search = z.object({
   firstProviderOutputMs: count.nullable().optional(),
 });
 const pairsSchema = z.array(z.object({ caseId: labels, repeat: count, off: z.uuid(), on: z.uuid() })).min(1);
-function validatePairs(value) {
-  const parsed = pairsSchema.safeParse(value);
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+const controlSwitches = z.record(
+  z.string().regex(/^CHAT_[A-Z0-9_]{1,90}$/).refine(key => key !== "CHAT_ROUTER_PRESEARCH_ENABLED"),
+  z.enum(["true", "false", "unset"]),
+).transform(switches => Object.fromEntries(Object.entries(switches).sort(([a], [b]) => a.localeCompare(b))));
+const qaArmSchema = z.object({
+  deployment: labels,
+  modelId: searchModelIdSchema,
+  questionSha256: sha256,
+  sourcesSha256: sha256,
+  settingsSha256: sha256,
+  switches: controlSwitches,
+  answerReview: z.enum(["pass", "fail", "unreviewed"]),
+}).strict();
+const qaPairsSchema = z.array(pairsSchema.element.extend({
+  qa: z.object({ off: qaArmSchema, on: qaArmSchema }).strict(),
+})).min(1);
+function validatePairs(value, qa = false) {
+  const parsed = qa ? qaPairsSchema.safeParse(value) : pairsSchema.safeParse(value);
   if (!parsed.success) throw new Error("Invalid case/repeat/request-ID manifest.");
   const pairs = parsed.data;
   if (new Set(pairs.flatMap(pair => [pair.off, pair.on])).size !== 2 * pairs.length ||
@@ -40,6 +57,10 @@ const eventSchema = z.object({
 const timingSchema = z.object({ id: z.string(), source: z.literal("client"), product: z.literal("chat"),
   mode: z.literal("auto"), outcome: z.enum(["completed", "cancelled", "failed"]),
   timings: z.object({ firstContentMs: count.optional(), completionMs: count }) });
+const serverTimingSchema = z.object({ id: z.string(), source: z.literal("server"), product: z.literal("chat"),
+  mode: z.literal("auto"), modelId: searchModelIdSchema.nullable(),
+  timings: z.object({ routingMs: count.optional(), presearchMs: count.optional(),
+    preProviderMs: count.optional(), providerToContentMs: count.optional() }) });
 
 function indexUnique(map, key, row) {
   if (map.has(key) && JSON.stringify(map.get(key)) !== JSON.stringify(row))
@@ -149,6 +170,79 @@ export function comparePresearch(pairsInput, logs, timings) {
     matchedSameModelWithPresearch: presearchMetrics(sameModelWithPresearch), rows };
 }
 
+function summarizeQaArm(arms) {
+  const completed = arms.filter(arm => !arm.issue && arm.completionMs !== null);
+  const slow = completed.filter(arm => arm.completionMs > 10_000);
+  const first = arm => arm.firstMs !== null && arm.firstMs <= arm.completionMs ? arm.firstMs : null;
+  const stage = get => distribution(slow.map(get));
+  return {
+    ...armCompletion(arms.map(arm => ({ ...arm, firstMs: first(arm) }))),
+    browserFirstMs: distribution(completed.map(first)),
+    enteredPresearch: arms.filter(arm => arm.search?.presearchEntered).length,
+    answerReview: Object.fromEntries(["pass", "fail", "unreviewed"].map(result =>
+      [result, arms.filter(arm => arm.answerReview === result).length])),
+    over10s: {
+      count: slow.length,
+      firstContentOver10s: slow.filter(arm => first(arm) > 10_000).length,
+      firstContentWithin10s: slow.filter(arm => first(arm) !== null && first(arm) <= 10_000).length,
+      firstContentUnknown: slow.filter(arm => first(arm) === null).length,
+      routingMs: stage(arm => arm.server?.routingMs),
+      presearchMs: stage(arm => arm.search?.presearchMs ?? arm.server?.presearchMs),
+      preProviderMs: stage(arm => arm.server?.preProviderMs),
+      providerToContentMs: stage(arm => arm.server?.providerToContentMs),
+      firstProviderOutputMs: stage(arm => arm.search?.firstProviderOutputMs),
+      answerProviderMs: stage(arm => arm.search?.answerProviderMs),
+      browserContentToEndMs: stage(arm => first(arm) === null ? null : arm.completionMs - first(arm)),
+    },
+  };
+}
+
+/** QA uses per-arm controls from the capture and never pools distinct deployments, models or switches. */
+export function comparePresearchQa(input, logs, timings) {
+  const pairs = validatePairs(input, true);
+  const ids = new Set(pairs.flatMap(pair => [pair.off, pair.on]));
+  const readArm = indexMatchedSearch(ids, logs, timings);
+  const servers = new Map();
+  for (const value of timings) {
+    const row = serverTimingSchema.safeParse(value);
+    if (!row.success || !row.data.id.endsWith(":server")) continue;
+    const id = row.data.id.slice(0, -":server".length);
+    if (ids.has(id)) indexUnique(servers, id, row.data);
+  }
+  const cohorts = new Map();
+  const rejectedPairs = [];
+  for (const pair of pairs) {
+    const { off, on } = pair.qa;
+    const offArm = readArm(pair.off, false);
+    const onArm = readArm(pair.on, true);
+    const evidenceIssues = ["questionSha256", "sourcesSha256"].filter(key => off[key] !== on[key]);
+    const issues = [...evidenceIssues,
+      ...["deployment", "modelId", "settingsSha256"].filter(key => off[key] !== on[key])];
+    if (JSON.stringify(off.switches) !== JSON.stringify(on.switches)) issues.push("switches");
+    const observedIssues = new Set();
+    for (const [side, arm] of [["off", offArm], ["on", onArm]]) {
+      const { deployment, modelId, settingsSha256, switches, answerReview } = pair.qa[side];
+      const wrongModel = arm.modelId !== null && arm.modelId !== modelId;
+      const wrongFlag = arm.issue === "flag_mismatch";
+      if (wrongModel) observedIssues.add("observedModel");
+      if (wrongFlag) observedIssues.add("observedFlag");
+      if (evidenceIssues.length || wrongModel || wrongFlag) continue;
+      const key = JSON.stringify([deployment, modelId, settingsSha256, switches]);
+      if (!cohorts.has(key)) cohorts.set(key, { deployment, modelId, settingsSha256, switches, off: [], on: [] });
+      const sample = servers.get(pair[side]);
+      const server = sample?.modelId === modelId ? sample.timings : null;
+      cohorts.get(key)[side].push({ ...arm, server, answerReview: arm.issue ? "unreviewed" : answerReview });
+    }
+    issues.push(...observedIssues);
+    if (issues.length) rejectedPairs.push({ caseId: pair.caseId, repeat: pair.repeat, issues });
+  }
+  return {
+    pairs: pairs.length, rejectedPairs,
+    cohorts: [...cohorts.values()].map(({ off, on, ...labels }) =>
+      ({ ...labels, byFlag: { off: off.length ? summarizeQaArm(off) : null, on: on.length ? summarizeQaArm(on) : null } })),
+  };
+}
+
 export async function readRecords(path) {
   const text = (await readFile(path, "utf8")).replace(/^\uFEFF/, "").trim();
   if (!text) return [];
@@ -158,10 +252,11 @@ export async function readRecords(path) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const { values } = parseArgs({ options: { pairs: { type: "string" }, logs: { type: "string" },
-    timings: { type: "string" }, db: { type: "boolean" } } });
+    timings: { type: "string" }, db: { type: "boolean" }, qa: { type: "boolean" } } });
   if (!values.pairs || !values.logs || Boolean(values.timings) === Boolean(values.db))
     throw new Error("Use --pairs manifest.json --logs logs.jsonl with either --timings timings.json or --db.");
-  const pairs = validatePairs(await readRecords(values.pairs));
-  const timings = values.db ? await readSignedTimings(pairs) : await readRecords(values.timings);
-  console.log(JSON.stringify(comparePresearch(pairs, await readRecords(values.logs), timings), null, 2));
+  const pairs = validatePairs(await readRecords(values.pairs), values.qa);
+  const timings = values.db ? await readSignedTimings(pairs, values.qa) : await readRecords(values.timings);
+  const compare = values.qa ? comparePresearchQa : comparePresearch;
+  console.log(JSON.stringify(compare(pairs, await readRecords(values.logs), timings), null, 2));
 }

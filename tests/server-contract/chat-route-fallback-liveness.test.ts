@@ -4452,7 +4452,12 @@ test("Guest Auto provider unknown retains the converted hold and confirms its re
 
 type MatchedSearchBrowser = Awaited<ReturnType<typeof import("./support/matched-presearch-browser").openMatchedPresearchBrowser>>;
 
-async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], repeat = 0, browser?: MatchedSearchBrowser) {
+async function compareSavedSearch(
+  fixture: (typeof pairedSearchCases)[number],
+  repeat = 0,
+  browser?: MatchedSearchBrowser,
+  finishDelayMs = 0,
+) {
   const oldFlag = process.env.CHAT_ROUTER_PRESEARCH_ENABLED;
   const oldBrave = process.env.BRAVE_SEARCH_API_KEY;
   const oldEnv = process.env.APP_ENV;
@@ -4466,6 +4471,13 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], r
   const answer = `${initial.snippet} [Source](${initial.url}) ${followUp.snippet} [Source](${followUp.url})`;
   const outcomes = [];
   const pair = { caseId: fixture.id, repeat, off: "", on: "" };
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const qa = {
+    deployment: "loopback-replay",
+    settingsSha256: hash({ searchMode: "always", finishDelayMs }),
+    switches: {},
+  };
+  const reviews: Record<string, object> = {};
   const events: Record<string, unknown>[] = [];
   const browserTimings: unknown[] = [];
   try {
@@ -4482,7 +4494,7 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], r
         const hasFollowUp = facts.includes(followUp.snippet);
         steps.push({ hasInitial, hasFollowUp, backendCalls: presearchCalls.length });
         await delay(5);
-        return { stream: new ReadableStream({ start(controller) {
+        return { stream: new ReadableStream({ async start(controller) {
           if (!hasFollowUp) {
             controller.enqueue({ type: "tool-call", toolCallId: `search_${steps.length}`, toolName: "web_search",
               input: JSON.stringify({ query: hasInitial && (!repeatsInitialSearch || steps.length > 1)
@@ -4490,6 +4502,7 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], r
           } else {
             controller.enqueue({ type: "text-start", id: "answer" });
             controller.enqueue({ type: "text-delta", id: "answer", delta: answer });
+            if (finishDelayMs) await delay(finishDelayMs);
             controller.enqueue({ type: "text-end", id: "answer" });
           }
           controller.enqueue({ type: "finish", finishReason: { unified: hasFollowUp ? "stop" : "tool-calls", raw: "fixture" },
@@ -4540,12 +4553,19 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], r
         answerBackendRequests: enabled ? 1 : 2, successfulBackendRequests: 2,
         returnedSources: 2, sourceCards: 2, mentionedSources: 2, mentionedInjectedSources: enabled ? 1 : 0,
       });
-      pair[enabled ? "on" : "off"] = String(timingLines[0].traceId);
+      const side = enabled ? "on" : "off";
+      pair[side] = String(timingLines[0].traceId);
+      const evidence = presearchCalls.map(request =>
+        [initial, followUp].find(source => source.query === (request as { query: string }).query));
+      reviews[side] = {
+        ...qa, modelId: attempts[0].modelId, questionSha256: hash(question),
+        sourcesSha256: hash(evidence), answerReview: "pass",
+      };
       events.push(timingLines[0]);
       outcomes.push({ answer: answerText, sources, tools: attempts[0].toolNames.sort() });
     }
     assert.deepEqual(outcomes[0], outcomes[1]);
-    return { pair, events, browserTimings };
+    return { pair, events, browserTimings, qaPair: { ...pair, qa: reviews } };
   } finally {
     pairedSearchCase = undefined; pairedSearchModel = undefined; llmSearchQueries = undefined; llmSearchModelId = undefined; llmSearchFileIntent = undefined;
     if (oldFlag === undefined) delete process.env.CHAT_ROUTER_PRESEARCH_ENABLED; else process.env.CHAT_ROUTER_PRESEARCH_ENABLED = oldFlag;
@@ -4666,16 +4686,32 @@ test("matched Smart Adaptive presearch measures Chromium completion", {
   for (let repeat = 1; repeat <= 3; repeat++) {
     for (const fixture of pairedSearchCases) trials.push(await compareSavedSearch(fixture, repeat, browser));
   }
-  const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
-  const report = comparePresearch(trials.map(trial => trial.pair), trials.flatMap(trial => trial.events),
-    trials.flatMap(trial => trial.browserTimings));
+  const { comparePresearch, comparePresearchQa } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
+  const events = trials.flatMap(trial => trial.events);
+  const browserTimings = trials.flatMap(trial => trial.browserTimings);
+  const report = comparePresearch(trials.map(trial => trial.pair), events, browserTimings);
   assert.equal(report.sameModelPairs, trials.length);
   assert.equal(report.injectedWithSourcesPairs, trials.length);
   for (const arm of [report.byArm.off, report.byArm.on]) {
     assert.equal(arm.browserCompletionMs.count, trials.length);
     assert.equal(arm.failed, 0);
   }
-  console.info(JSON.stringify({ event: "matched_presearch_browser_fixture", byArm: report.byArm }));
+  const delayed = await compareSavedSearch(pairedSearchCases[1], 4, browser, 10_050);
+  const qaReport = comparePresearchQa([...trials.map(trial => trial.qaPair), delayed.qaPair],
+    [...events, ...delayed.events], [...browserTimings, ...delayed.browserTimings]);
+  assert.deepEqual(qaReport.rejectedPairs, []);
+  assert.equal(qaReport.cohorts.length, 2);
+  for (const side of ["off", "on"] as const) {
+    const ordinary = qaReport.cohorts[0].byFlag[side];
+    assert.equal(ordinary.browserFirstMs.count, trials.length);
+    assert.equal(ordinary.answerReview.pass, trials.length);
+    const slow = qaReport.cohorts[1].byFlag[side];
+    assert.equal(slow.browserCompletionMs.count, 1);
+    assert.equal(slow.answerReview.pass, 1);
+    assert.equal(slow.over10s.firstContentWithin10s, 1);
+    assert.equal(slow.over10s.browserContentToEndMs.count, 1);
+  }
+  console.info(JSON.stringify({ event: "matched_presearch_browser_fixture", cohorts: qaReport.cohorts }));
 });
 
 async function replayMatchedAnswerModels(

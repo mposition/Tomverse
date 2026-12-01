@@ -38,6 +38,45 @@ value was smaller. Percentiles use nearest rank. Review per-arm outcomes,
 missing events, mismatched flags, and client coverage before interpreting the
 aggregate. The observed sample alone does not establish a slow model.
 
+## Diagnose QA turns that finish after 10 seconds
+
+Add a `qa` object with `off` and `on` entries to each pair and pass `--qa`.
+Each entry describes its own capture.
+
+| Field | Capture |
+| --- | --- |
+| `deployment` | Unique deployment identifier, including when two deploys use the same commit |
+| `modelId` | Expected answer model ID, checked against the server timing log |
+| `questionSha256` | SHA-256 of the public question and its saved conversation history |
+| `sourcesSha256` | SHA-256 of the ordered official URLs and excerpts replayed for that run |
+| `settingsSha256` | SHA-256 of the remaining fixed settings, including search and generation settings |
+| `switches` | Relevant `CHAT_*` controls as a map of `"true"`, `"false"`, or `"unset"`. The OFF/ON arms already capture the presearch flag. |
+| `answerReview` | `"pass"` if every requested fact is supported and the answer links to the relevant official references. Use `"fail"` for an error or omission and `"unreviewed"` until checked. |
+
+Run from the repository root in local PowerShell with Node 22 and dependencies
+installed. Append the matched `:server` timing rows to the browser export,
+including `modelId`. With an already configured database connection, `--db`
+reads both sets of rows for the listed request IDs in a read-only transaction.
+
+```powershell
+node --import tsx scripts/compare-chat-presearch.mjs --qa --pairs qa-pairs.json --logs events.jsonl --timings timings.json
+```
+
+The QA report gives browser first-content and completion percentiles, failures
+and citation review totals per deployment, model and switch state. It lists
+mismatched pairs and keeps independently observed arms in their own cohorts
+when a switch requires a separate deployment. It excludes runs with different
+questions or source packets and reports the presearch flag separately from
+whether presearch actually ran. Each over-10-second arm records whether first content
+arrived before the threshold, after it, or at an unknown time. Phase counts
+show coverage for routing, server request to answer-provider start, presearch,
+provider start to visible content, provider output and runtime, and browser
+first content to completion. Several intervals overlap. Read each on its own.
+
+The Chromium replay below also includes one delayed-completion pair.
+It emits first text in both arms before delaying the finish past ten seconds.
+The QA report keeps these scripted runs separate from the ordinary replay.
+
 ## Compare two answer models with fixed evidence
 
 Keep one build, the same saved conversation state and the same search settings
