@@ -5,6 +5,7 @@ import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNo
 import { useLanguage } from "@/components/LanguageProvider";
 import { useModelCatalog } from "@/components/ModelCatalogProvider";
 import { localizedPath } from "@/lib/seo";
+import { marketingDestinationsCopy } from "@/locales/marketingDestinations";
 import { MarketingFooter, MarketingHeader } from "../../MarketingChrome";
 import { useMarketingChatEntry } from "../../MarketingChatAvailability";
 import { chatPageContent, type ChatPageCopy } from "./chatPageContent";
@@ -341,7 +342,7 @@ export function ChatProductPage() {
       <section id="mobile" className="chapter" style={{ paddingTop: 24 }} aria-labelledby="chat-mobile-title">
         <div className="wrap split">
           <div className="copy">
-            <span className="eyebrow">{copy.mobile.eyebrow}</span>
+            <span className="eyebrow">{marketingDestinationsCopy[lang].availability}</span>
             <h2 id="chat-mobile-title"><Title lines={copy.mobile.title} /></h2>
             <p>{copy.mobile.body}</p>
           </div>

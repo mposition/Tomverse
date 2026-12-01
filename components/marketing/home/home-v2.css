@@ -271,9 +271,8 @@
 .tv-home .mobile { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 48px; align-items: center; }
 .tv-home .mobile-copy h2 { font-size: clamp(2.25rem, 5vw, 4.25rem); font-weight: 900; line-height: 1.08; letter-spacing: -.045em; margin-top: 20px; }
 .tv-home .mobile-copy p { color: var(--ink-3); font-size: 1.0625rem; margin-top: 24px; max-width: 44ch; }
-.tv-home .stores { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 32px; }
-.tv-home .store { display: inline-flex; align-items: center; gap: 12px; padding: 12px 20px; border-radius: 14px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); text-decoration: none; }
-.tv-home .store svg { width: 24px; height: 24px; fill: currentColor; }
+.tv-home .stores { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 32px; }
+.tv-home .store { display: inline-flex; align-items: center; min-width: 102px; min-height: 56px; padding: 11px 16px; border-radius: 14px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
 .tv-home .store small { display: block; font-size: .6875rem; color: var(--ink-3); line-height: 1.2; }
 .tv-home .store strong { display: block; font-size: 1rem; line-height: 1.2; }
 .tv-home .phones { position: relative; height: 560px; perspective: 1400px; }

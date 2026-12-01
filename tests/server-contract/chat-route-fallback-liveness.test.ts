@@ -20,6 +20,7 @@ import {
 } from "@/lib/chatResponseAttemptCore";
 import { buildTaskProfile } from "@/lib/taskProfileCore";
 import { DispatchBoundaryError } from "@/lib/routingAttemptStore";
+import type { ResponseLatencySample } from "@/lib/responseLatencyCore";
 
 /**
  * §7's automatic fallback, executed through the route that performs it.
@@ -86,6 +87,7 @@ const routerInputs: Array<Parameters<typeof import("../../lib/autoModelSelection
 const llmRouterInputs: Array<Parameters<typeof import("../../lib/autoLlmRouter").pickAutoModelWithLlm>[0]> = [];
 let llmRouterRewrite: string | null = null;
 let paidRouterCalls = 0;
+let trivialRouterTrial: { text: string; firstMessageId: string; clock: number; samples: ResponseLatencySample[] } | undefined;
 let fusedLocationRequired: boolean | undefined;
 let fusionPayload: Record<string, unknown> | undefined;
 let fusionReceipt: { requestDigest: string; expiresAt: Date; consumedAt?: Date } | null = null;
@@ -208,11 +210,39 @@ const realSettings = require(resolve(ROOT, "lib/appSettings.ts")) as typeof impo
 mock.module(mod("lib/appSettings.ts"), { namedExports: { ...realSettings,
   isExternalContinuationEnabledCached: async () => continuationScenario ? true : realSettings.isExternalContinuationEnabledCached(),
 } });
+const realLatency = require(resolve(ROOT, "lib/responseLatencyServer.ts")) as typeof import("../../lib/responseLatencyServer");
+mock.module(mod("lib/responseLatencyServer.ts"), { namedExports: {
+  createServerLatency: (id: string) => {
+    const trial = trivialRouterTrial;
+    if (!trial) return realLatency.createServerLatency(id);
+    const timing = realLatency.createServerLatency(id, () => trial.clock);
+    let arm: NonNullable<ResponseLatencySample["context"]>["trivialRouterArm"];
+    return {
+      ...timing,
+      trivialRouterArm(value: NonNullable<typeof arm>) {
+        arm = value;
+        timing.trivialRouterArm(value);
+      },
+      finish(outcome: ResponseLatencySample["outcome"], modelId: string | null, provider: string | null) {
+        timing.finish(outcome, modelId, provider);
+        trial.samples.push({ ...timing.dimensions, modelId, provider, outcome, source: "server",
+          timings: timing.prestream().timings,
+          context: { build: "a".repeat(40), routerPresearch: "unset", parallelContextPrecheck: "unset",
+            compactSearchMenu: "unset", trivialRouterArm: arm } });
+      },
+    };
+  },
+} });
 const realLlmRouter = require(resolve(ROOT, "lib/autoLlmRouter.ts")) as typeof import("../../lib/autoLlmRouter");
 mock.module(mod("lib/autoLlmRouter.ts"), { namedExports: {
   ...realLlmRouter,
   pickAutoModelWithLlm: async (input: Parameters<typeof realLlmRouter.pickAutoModelWithLlm>[0]) => {
     llmRouterInputs.push(input);
+    if (trivialRouterTrial) {
+      trivialRouterTrial.clock += 40;
+      input.onCallOutcome?.("picked");
+      return { modelId: input.ruleModelId, rewrite: null, requiresFileGeneration: false };
+    }
     if (input.locationFusion) {
       input.locationFusion.onRouterDigest(fusionRouterDigest);
       if (input.locationFusion.resume) return input.locationFusion.resume.pick;
@@ -988,8 +1018,12 @@ const OVERRIDES: Record<string, Record<string, (args: never) => unknown>> = {
   },
   conversation: {
     findUnique: () => conversationRow(),
-    findFirst: (args: { select?: { continuationBridge?: { select?: { id?: boolean } } } }) =>
-      conversationRow(args.select?.continuationBridge?.select?.id),
+    findFirst: (args: { select?: { continuationBridge?: { select?: { id?: boolean } }; messages?: { orderBy: { createdAt?: string }[] } } }) => {
+      const row = conversationRow(args.select?.continuationBridge?.select?.id);
+      return row && trivialRouterTrial && args.select?.messages?.orderBy[0]?.createdAt === "asc"
+        ? { ...row, messages: [{ id: trivialRouterTrial.firstMessageId, role: "user" }] }
+        : row;
+    },
   },
   message: {
     findUnique: () => fusionAnswerExists ? { role: "assistant", content: "Already answered", conversation: { userId: USER_ID } } : null,
@@ -1015,7 +1049,7 @@ const OVERRIDES: Record<string, Record<string, (args: never) => unknown>> = {
       }
       return {
         id: where?.id ?? SOURCE_USER_MESSAGE_ID,
-        content: matchedSearchCase?.question ?? "이 질문에 답해 줘",
+        content: matchedSearchCase?.question ?? trivialRouterTrial?.text ?? "이 질문에 답해 줘",
         attachments: persistedSourceAttachments,
       };
     },
@@ -3231,6 +3265,40 @@ test("a text turn without a semantic pick preserves the ordinary Auto selection 
   if (!selection.routed || !routed.routed) return;
   assert.equal(routed, selection);
   assert.equal(attempts[0].modelId, selection.modelId);
+});
+
+test("standalone probes keep the ordinary Auto text response and avoid the measured Router wait by default", async t => {
+  const flag = "CHAT_TRIVIAL_ROUTER_FAST_PATH_ENABLED";
+  const previous = process.env[flag];
+  const previousAppEnv = process.env.APP_ENV;
+  t.after(() => {
+    if (previous === undefined) delete process.env[flag]; else process.env[flag] = previous;
+    if (previousAppEnv === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = previousAppEnv;
+    trivialRouterTrial = undefined;
+  });
+  process.env.APP_ENV = "dev";
+  const trial = { text: "테스트 메시지", firstMessageId: SOURCE_USER_MESSAGE_ID, clock: 0, samples: [] as ResponseLatencySample[] };
+  trivialRouterTrial = trial;
+  const messages = [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: trial.text }];
+  process.env[flag] = "false";
+  llmRouterInputs.length = 0;
+  const control = await ask("answers", "claimed", 200, false, messages, true, false);
+  const controlModelId = attempts[0].modelId;
+  assert.equal(llmRouterInputs.length, 1);
+  delete process.env[flag];
+  const fast = await ask("answers", "claimed", 200, false, messages, true, false);
+  assert.equal(llmRouterInputs.length, 1);
+  assert.equal(attempts[0].modelId, controlModelId);
+  assert.equal(attempts.length, 1);
+  assert.equal(fast.streamError, null);
+  assert.ok(fast.body.includes(ANSWER) && control.body.includes(ANSWER));
+  assert.deepEqual(trial.samples.map(sample => [sample.mode, sample.context?.trivialRouterArm, sample.timings.routingMs]),
+    [["auto", "control", 40], ["auto", "fast_path", 0]]);
+
+  trial.firstMessageId = "earlier-stored-question";
+  await ask("answers", "claimed", 200, false, messages, true, false);
+  assert.equal(llmRouterInputs.length, 2, "an omitted stored question must retain ordinary routing");
+  assert.equal(trial.samples.at(-1)?.context?.trivialRouterArm, undefined);
 });
 
 test("a turn the override did not route records no override at all", async () => {

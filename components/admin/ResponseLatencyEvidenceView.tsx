@@ -28,6 +28,9 @@ export function ResponseLatencyEvidenceView({ evidence, current = false, refresh
         <p className="mt-1 break-words text-xs text-zinc-400" data-testid="response-latency-context">{group.context
           ? m.context(group.context.build?.slice(0, 12) ?? m.unknownBuild, group.context.routerPresearch, group.context.parallelContextPrecheck, group.context.compactSearchMenu)
           : m.unknownContext}</p>
+        {group.context?.trivialRouterArm && <p className="mt-1 text-xs text-zinc-400">
+          {m.trivialRouterArm(group.context.trivialRouterArm === "fast_path")}
+        </p>}
         <table className="mt-1 w-full text-left text-xs text-zinc-400">
           <caption className="sr-only">{m.caption(group.product, group.source, group.outcome)}</caption>
           <thead><tr><th scope="col">{m.stage}</th><th scope="col">n</th><th scope="col">p50</th><th scope="col">p95</th></tr></thead>

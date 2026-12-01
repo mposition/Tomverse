@@ -98,7 +98,6 @@ export type HomeV2Copy = {
     caption: string;
   };
   mobile: {
-    eyebrow: string;
     title: [string, string];
     body: string;
     soon: string;
@@ -277,7 +276,6 @@ const ko: HomeV2Copy = {
     caption: "실제 Tomverse Review 화면을 시연용 데이터로 녹화했습니다. 노트북은 가상의 제품이고, 모델 답변과 분석은 예시입니다.",
   },
   mobile: {
-    eyebrow: "Android · iOS · 곧 출시",
     title: ["책상에서 시작한 대화,", "주머니에서 마저."],
     body: "같은 계정, 같은 대화 목록. 출근길에 휴대폰으로 시작한 채팅을 자리에 앉아 웹에서 그대로 이어가세요. 판단이 필요한 질문은 그 자리에서 세 AI의 답을 나란히 비교할 수 있습니다. 사진을 찍어 바로 묻고, 위치가 필요한 질문은 허락한 경우에만 위치를 씁니다.",
     soon: "곧 출시",
@@ -498,7 +496,6 @@ const en: HomeV2Copy = {
     caption: "Recorded on the real Tomverse Review screen with demo data. The laptops are fictional products, and the model answers and analysis are examples.",
   },
   mobile: {
-    eyebrow: "Android · iOS · Coming soon",
     title: ["Start at your desk,", "finish on the go."],
     body: "The same account and the same conversation list. Start a chat on your phone on the way to work and continue it on the web at your desk. When a question needs judgement, compare three AIs’ answers right there. Take a photo and ask about it, and location is used only when you allow it.",
     soon: "Coming soon",

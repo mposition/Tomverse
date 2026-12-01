@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LIVE_CLI_LIMITS } from "../src/provider-cli-exec-contract";
-import { approvalRequestFor, createTranscript, holdsText, liveCliContext, withoutKey } from "../src/host/provider-cli-transcript";
+import { approvalRequestFor, createTranscript, holdsText, liveCliContext, liveCliConversation, withoutKey } from "../src/host/provider-cli-transcript";
+import { reportedTaskList, requestedItems, taskListBlock } from "../src/reported-task-list";
 import type { ExecEvent } from "../src/host/provider-cli-exec";
 
 // A made-up Z.ai key, put together at run time so no credential-shaped literal sits in the source.
@@ -14,6 +15,30 @@ const apply = (events: ExecEvent[]) => {
   for (const event of events) transcript.apply(event);
   return transcript;
 };
+
+test("an API checklist survives a CLI handoff without treating pending work as done", () => {
+  const previous = { title: "Work", entries: [{ role: "user" as const, text: "Read and test" }, { role: "plan" as const }], changes: [],
+    plan: { activeId: "test", items: [{ id: "read", title: "Read", complete: true, cancelled: false, evidence: [] },
+      { id: "test", title: "Test", complete: false, cancelled: false, evidence: [] }] } };
+  const restored = liveCliConversation(previous, "Continue", undefined);
+  const report = restored.entries[1];
+  assert.ok(report?.role === "assistant");
+  const { steps } = reportedTaskList(report.text);
+  assert.deepEqual(steps, [{ title: "Read", status: "completed" }, { title: "Test", status: "in_progress" }]);
+  assert.deepEqual(JSON.parse(liveCliContext({ ...restored, checks: [] }, clean)).lastReportedSteps, steps);
+  assert.deepEqual(JSON.parse(liveCliContext({ ...previous, checks: [] }, clean)).lastReportedSteps, steps);
+});
+
+test("readable checklists preserve ordinary Markdown and never infer completion from prose", () => {
+  const block = taskListBlock([{ title: "Inspect", status: "in_progress" }]);
+  assert.equal(reportedTaskList(block + "\n**Working**").body, "**Working**");
+  for (const body of ["I will inspect the project.", "Example:\n" + block, block.replace("[~]", "[?]")]) {
+    assert.deepEqual(reportedTaskList(body), { body });
+  }
+  assert.deepEqual(reportedTaskList(block.slice(0, -2), true), { body: "" });
+  assert.deepEqual(requestedItems("1. Read it\n2. Test it"), ["Read it", "Test it"]);
+  assert.equal(requestedItems("I will read it."), undefined);
+});
 
 test("handoff carries bounded dialogue, changed files and test outcomes without raw tool output", () => {
   const entries = [{ role: "user", text: "Repair the parser" }, { role: "assistant", text: "The second case fails." },
