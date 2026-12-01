@@ -44,6 +44,7 @@ export const responseLatencyContextSchema = z.object({
   routerPresearch: configuredFlag,
   parallelContextPrecheck: configuredFlag,
   compactSearchMenu: configuredFlag,
+  trivialRouterArm: z.enum(["fast_path", "control"]).optional(),
 }).strict();
 export type ResponseLatencyContext = z.infer<typeof responseLatencyContextSchema>;
 
@@ -151,6 +152,7 @@ export const RESPONSE_LATENCY_ANALYSIS_RULE =
   "responseLatency is content-free observational timing evidence, not a causal benchmark. " +
   "Compare only the same product, mode, source, model, outcome and recorded deployment/configuration context. Missing historical context is unknown. " +
   "Context records configured environment states, not proof that a request used an experiment. chatPresearchLatency windows are not split by deployment/configuration. " +
+  "trivialRouterArm identifies eligible standalone probes. Compare fast_path and control within the same build and mode. Control follows ordinary routing. " +
   "Client timings are untrusted browser reports; " +
   "Client firstContentMs ends when text reaches UI state, not actual browser paint; completionMs ends when the client handler finishes. " +
   "Review firstReviewMs and reviewMs start at service entry and exclude route persistence. Sample count counts measurements, not unique requests. " +
