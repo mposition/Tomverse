@@ -86,6 +86,7 @@ let pinnedInputs: readonly object[] | null = null;
 const routerInputs: Array<Parameters<typeof import("../../lib/autoModelSelection").selectAutoModel>[0]> = [];
 const llmRouterInputs: Array<Parameters<typeof import("../../lib/autoLlmRouter").pickAutoModelWithLlm>[0]> = [];
 let llmRouterRewrite: string | null = null;
+let invalidRouterPick: { candidateMismatch?: true } | undefined;
 let paidRouterCalls = 0;
 let trivialRouterTrial: { text: string; firstMessageId: string; clock: number; samples: ResponseLatencySample[] } | undefined;
 let fusedLocationRequired: boolean | undefined;
@@ -219,6 +220,10 @@ mock.module(mod("lib/autoLlmRouter.ts"), { namedExports: {
   ...realLlmRouter,
   pickAutoModelWithLlm: async (input: Parameters<typeof realLlmRouter.pickAutoModelWithLlm>[0]) => {
     llmRouterInputs.push(input);
+    if (invalidRouterPick) {
+      input.onCallOutcome?.("invalid", invalidRouterPick.candidateMismatch);
+      return null;
+    }
     if (trivialRouterTrial) {
       trivialRouterTrial.clock += 40;
       input.onCallOutcome?.("picked");
@@ -3193,6 +3198,32 @@ test("a text turn without a semantic pick preserves the ordinary Auto selection 
   if (!selection.routed || !routed.routed) return;
   assert.equal(routed, selection);
   assert.equal(attempts[0].modelId, selection.modelId);
+});
+
+test("an unoffered Router ID dispatches the rule model and other invalid outputs use the requested model", async t => {
+  const previousEnv = process.env.APP_ENV;
+  const previousModels = selectedConversationModels;
+  const requested = "gpt-6-luna";
+  process.env.APP_ENV = "dev";
+  selectedConversationModels = [requested];
+  t.after(() => {
+    if (previousEnv === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = previousEnv;
+    selectedConversationModels = previousModels;
+    invalidRouterPick = undefined;
+  });
+  for (const candidateMismatch of [true, undefined] as const) {
+    invalidRouterPick = { candidateMismatch };
+    modelPickInputs.length = 0;
+    const { streamError } = await ask("answers", "claimed", 200, false, undefined, true, false, undefined, "off", "none", requested);
+    assert.equal(streamError, null);
+    const [selection, pick, , recovery] = modelPickInputs[0];
+    assert.equal(pick, null);
+    assert.ok(selection.routed);
+    assert.ok(selection.record.eligibleModelIds.includes(requested));
+    assert.notEqual(selection.modelId, requested, "the fixture must distinguish the two fallbacks");
+    assert.equal(recovery, candidateMismatch ? null : requested);
+    assert.equal(attempts[0].modelId, candidateMismatch ? selection.modelId : requested);
+  }
 });
 
 test("standalone probes keep the ordinary Auto text response and avoid the measured Router wait by default", async t => {

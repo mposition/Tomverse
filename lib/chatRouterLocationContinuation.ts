@@ -21,11 +21,12 @@ const decision = z.object({
   pick: pick.nullable(),
   /**
    * How the router call ended, when it was made. A resumed turn has to know a
-   * null pick came from a failed call -- that turn is answered by the requested
-   * model, not the rule's choice. Optional: a token sealed before this field
-   * existed resumes as a call that was not made.
+   * null pick came from a failed call. Optional: a token sealed before this
+   * field existed resumes as a call that was not made.
    */
   routerOutcome: z.enum(["picked", "invalid", "error", "timeout"]).optional(),
+  /** An invalid ID outside the offered menu uses the rule's choice on resume. */
+  candidateMismatch: z.literal(true).optional(),
   image: z.discriminatedUnion("image", [
     z.object({ image: z.literal(false) }).strict(),
     z.object({ image: z.literal(true), modelId: z.string().max(300).nullable(), preset: z.enum(["draft", "standard", "final"]).nullable(),

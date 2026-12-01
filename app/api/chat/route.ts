@@ -3043,6 +3043,7 @@ async function handleChatPost(
         const allowRouterSearchPlan = !hasContinuation && routerSearchPlanCandidate && presearchFlagEnabled;
         // Set only when the router model was actually asked.
         let routerCallOutcome = null as string | null;
+        let routerCandidateMismatch: true | undefined;
         let routerOfferedModelIds: readonly string[] | undefined;
         // A combined router call slower than this starts the separate image
         // classification beside it (off unless CHAT_ROUTER_IMAGE_HEDGE_MS).
@@ -3093,7 +3094,10 @@ async function handleChatPost(
                       searchPlan: fusion?.resume?.searchPlan ?? allowRouterSearchPlan,
                       imageIntent: imageRouting.context,
                       onImageDecision: imageRouting.accept,
-                      onCallOutcome: (outcome: string) => { routerCallOutcome = outcome; },
+                      onCallOutcome: (outcome, candidateMismatch) => {
+                          routerCallOutcome = outcome;
+                          routerCandidateMismatch = candidateMismatch;
+                      },
                       onCandidatesResolved: (ids) => { routerOfferedModelIds = ids; },
                       // An image turn is not a routing decision a chat model
                       // answered; its row would teach the router the wrong thing.
@@ -3167,10 +3171,11 @@ async function handleChatPost(
                 required: llmPick?.requiresFileGeneration === true,
                 capableModelIds: fileCapableModelIds,
             },
-            // The router was asked and gave nothing usable: answer with the
-            // requested model (normally the default), not the rule's cheapest
-            // fit, which never saw whether this is a file request.
-            routerCallOutcome !== null && routerCallOutcome !== "picked" ? requestedModelId : null,
+            // A model ID outside this request's menu keeps the rule's choice.
+            // Other router failures prefer the requested model, which can
+            // supply file tools when the rule could not detect a file request.
+            routerCallOutcome !== null && routerCallOutcome !== "picked" &&
+                !(routerCallOutcome === "invalid" && routerCandidateMismatch) ? requestedModelId : null,
             routerOfferedModelIds
         );
         const autoRouted = guestAutoSelection?.routed === true ||
@@ -4030,7 +4035,8 @@ async function handleChatPost(
             } else if (llmPick?.requiresLocation !== false) {
                 const continuation = sealRouterLocation({ requestDigest: fusion.requestDigest, routerDigest: fusionRouterDigest,
                     traceId, searchPlan: allowRouterSearchPlan, searchUtcDate: fusion.searchUtcDate,
-                    pick: llmPick, image: autoImageDecision, expiresAt: fusion.expiresAt,
+                     pick: llmPick, image: autoImageDecision, expiresAt: fusion.expiresAt,
+                     ...(routerCallOutcome === "invalid" && routerCandidateMismatch ? { candidateMismatch: routerCandidateMismatch } : {}),
                     ...(routerCallOutcome === "picked" || routerCallOutcome === "invalid" ||
                         routerCallOutcome === "error" || routerCallOutcome === "timeout"
                         ? { routerOutcome: routerCallOutcome } : {}) }, process.env.NEXTAUTH_SECRET!);
