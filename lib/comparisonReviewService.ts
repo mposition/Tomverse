@@ -7,6 +7,7 @@ import {
   REVIEW_GENERATION_DEADLINE_MS,
   shouldRetryReviewGeneration,
 } from "@/lib/comparisonReviewAttempts";
+import { responseLatencyContext, type ResponseLatencyContext } from "@/lib/responseLatencyCore";
 import { recordResponseLatency } from "@/lib/responseLatencyStore";
 import { getComparisonReviewModel } from "@/lib/activeAiModel";
 import { getModelGenerationSettings } from "@/lib/modelGenerationCompatibility";
@@ -228,6 +229,11 @@ export const runComparisonReview = async (
   const { traceId } = options;
   const sharedReviewerDeadline = process.env.COMPARISON_REVIEW_SHARED_DEADLINE_ENABLED === "true";
   const deadlineMode = sharedReviewerDeadline ? "per_reviewer" : "per_request";
+  const parallelReview = process.env.COMPARISON_REVIEW_PARALLEL_ENABLED === "true";
+  const experiment: NonNullable<ResponseLatencyContext["reviewExperiment"]> = {
+    executionMode: parallelReview ? "parallel" : "sequential",
+    deadlineMode,
+  };
   const candidates =
     options.candidates ??
     (await resolveComparisonReviewers(subject, input.responses));
@@ -242,7 +248,7 @@ export const runComparisonReview = async (
         language: input.language || "en",
         responseCount: input.responses.length,
         promptVersion: COMPARISON_REVIEW_PROMPT_VERSION,
-      }, deadlineMode)
+      }, experiment)
     : null;
 
   if (!candidates.length) {
@@ -288,6 +294,7 @@ export const runComparisonReview = async (
     let retryCount = 0;
     let generationFailed = false;
     let deadlineExceeded = false;
+    let retryTrigger: { errorCategory: string; providerStatus?: number } | undefined;
     let reservedCredits = 0;
     let leaseId: string | null = null;
     let reservation: ChatUsageReservation | null = null;
@@ -398,6 +405,10 @@ export const runComparisonReview = async (
           generationError = deadlineExceeded ? abortSignal.reason : error;
           retryCount += 1;
           if (deadlineExceeded || !shouldRetryReviewGeneration(error)) break;
+          if (attempt === 0) {
+            const initial = contentFreeErrorMetadata(RetryError.isInstance(error) ? error.lastError : error);
+            retryTrigger = { errorCategory: initial.name, providerStatus: initial.statusCode };
+          }
         }
       }
       if (!generated) {
@@ -553,6 +564,7 @@ export const runComparisonReview = async (
         errorCode,
         errorCategory: metadata.name,
         providerStatus: generationFailed && !deadlineExceeded ? providerError.statusCode : undefined,
+        retryTrigger,
       }));
       return {
         attempt: null,
@@ -583,8 +595,7 @@ export const runComparisonReview = async (
     }
   };
 
-  const attempts = createReviewAttemptQueue(candidates, attemptReview,
-    process.env.COMPARISON_REVIEW_PARALLEL_ENABLED === "true");
+  const attempts = createReviewAttemptQueue(candidates, attemptReview, parallelReview);
   try {
     let primaryAttempt: ReviewAttempt | null = null;
     // Whether ANY attempt actually sent something. A run where every candidate
@@ -708,6 +719,7 @@ export const runComparisonReview = async (
       source: "server", product: "review", mode: "cross_review",
       modelId: primaryModel?.id ?? null, provider: primaryModel?.provider ?? null,
       outcome: completed ? secondaryCompleted ? "completed" : "primary_only" : "failed",
+      context: { ...responseLatencyContext(process.env), reviewExperiment: experiment },
       timings: { ...(firstReviewMs === undefined ? {} : { firstReviewMs }),
         reviewMs: Math.round(performance.now() - startedAt) },
     });
