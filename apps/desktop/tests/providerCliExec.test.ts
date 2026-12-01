@@ -508,7 +508,7 @@ test("Codex's write modes make the project's credential files read-only, a folde
   }
 });
 
-test("Windows protects the containing directory of an unresolved credential link", async () => {
+test("Windows protects the containing directory of an unreadable Linux credential link without following its target", async () => {
   const root = await mkdtemp(join(tmpdir(), "tv-cred-link-"));
   try {
     const ssl = join(root, "image", "ssl");
@@ -516,9 +516,12 @@ test("Windows protects the containing directory of an unresolved credential link
     await writeFile(join(ssl, ".env"), "fixture");
     await writeFile(join(root, "ordinary.ts"), "fixture");
     await symlink(join(root, "missing-target"), join(ssl, "cert.pem"), "junction");
-    assert.deepEqual(await credentialPathsIn(root, "win32"), ["image/ssl"]);
+    const unreadableLink = async () => { throw Object.assign(new Error("Fixture Linux reparse point"), { code: "EACCES" }); };
+    assert.deepEqual(await credentialPathsIn(root, "win32", unreadableLink), ["image/ssl"]);
+    assert.deepEqual(await credentialPathsIn(root, "win32", async () => "/etc/ssl/certs/ca-certificates.crt"), ["image/ssl"]);
+    assert.deepEqual(await credentialPathsIn(root, "win32", async () => "\\\\server\\share\\cert.pem"), ["image/ssl"]);
     await symlink(join(root, "missing-target"), join(root, "cert.pem"), "junction");
-    await assert.rejects(credentialPathsIn(root, "win32"), /project root/);
+    await assert.rejects(credentialPathsIn(root, "win32", unreadableLink), /project root/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

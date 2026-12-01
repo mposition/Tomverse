@@ -266,6 +266,20 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect.poll(() => gateway.completions.length).toBe(2);
       await expect.poll(async () => (await state()).busy).toBe(false);
       assert.match(JSON.stringify(gateway.completions.at(-1)!.body), /Continue through ACP/);
+      const original = nativeSessionDirectory(legacyHome, legacyId);
+      const firstApi = join(nativeSessionDirectory(join(original, "api-1"), legacyId), "session.json");
+      const secondApi = join(nativeSessionDirectory(join(original, "api-2"), legacyId), "session.json");
+      assert.equal(JSON.parse(await readFile(secondApi, "utf8")).id, legacyId);
+      const originalBytes = await readFile(firstApi, "utf8");
+      await writeFile(firstApi, JSON.stringify({ ...JSON.parse(originalBytes), keyIdentity: "0".repeat(64) }));
+      try {
+        await newTask();
+        await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
+        assert.equal((await state()).task, null, "a different API identity cannot open or branch from the older CLI checkpoint");
+        assert.equal(gateway.completions.length, 2);
+      } finally { await writeFile(firstApi, originalBytes); }
+      await newTask();
+      await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
       assert.equal((await state()).task?.id, legacyId);
       assert.equal((await state()).history.filter(({ id }) => id === legacyId).length, 1);
       return;

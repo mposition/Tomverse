@@ -2,13 +2,13 @@ import { captureTaskReviewBase, readTaskReviewPatch } from "./review-git";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import { checkedReviewCandidate, independentReviewProviders, reviewHasPassedChecks, verificationCommand, type ReviewCheck } from "./independent-review-core";
 import type { IndependentReviewRoute } from "../independent-review-contract";
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, type Dirent } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, type Dirent } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import { TASK_LIST_GUIDANCE } from "../reported-task-list";
 import {
-  ApprovalMemory, GOAL_MAX_CONTINUATIONS, Gateway, GatewayError, normalizeOrchestration, Journal, PermissionGate, PermissionRuleStore, checkBoundaries, RewindError, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, forkSession,
+  ApprovalMemory, GOAL_MAX_CONTINUATIONS, Gateway, GatewayError, normalizeOrchestration, Journal, PermissionGate, PermissionRuleStore, checkBoundaries, RewindError, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, forkSession, writeFileAtomic,
   planRewind, readProjectInstructions, reconcile, renderChange, rewindSession, resolveEndpoint, resolveLimits, same, sessionCost, sha256, undoChange, validateSession, viewChange, withWorkspaceReferences,
   startLocalExtensions, IMAGE_MAX_BYTES, MAX_PERSON_PICTURES, type ApprovalView, type CatalogModel, type ImageAttachment, type LocalExtensionSetup, type Output, type WorkspaceReference,
 } from "../../../tomverse-cli/src/runtime.js";
@@ -1117,6 +1117,24 @@ function requestCodePlugin(control: ActiveRun, action: PluginRequest["action"], 
   });
 }
 
+// Publish the first checkpoint atomically. A stopped process can leave staging files, but a
+// history reader will see either the original CLI conversation or a complete API checkpoint.
+function createHandoffJournal(home: string, init: Parameters<typeof createSession>[1], id: string, ownerHome: string) {
+  const staging = mkdtempSync(join(home, ".starting-"));
+  try {
+    const journal = createSession(staging, { ...init, sessionId: id });
+    journal.release();
+    const prepared = nativeSessionDirectory(staging, id);
+    writeFileAtomic(join(prepared, "desktop-scope"), basename(ownerHome));
+    const target = nativeSessionDirectory(home, id);
+    if (existsSync(target)) throw new Error("The API handoff already exists.");
+    renameSync(prepared, target);
+    return Journal.open(home, id);
+  } finally {
+    try { rmdirSync(join(staging, "sessions")); rmdirSync(staging); } catch { /* Keep an uncommitted staging checkpoint for inspection. */ }
+  }
+}
+
 async function execute(command: Extract<WorkerCommand, { type: "start" | "resume" }>) {
   if (active) return;
   const resuming = command.type === "resume";
@@ -1197,7 +1215,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     unlockProject = lockProject(command.project);
     if (cliHandoff && command.type === "start") {
       if (continuation || command.preference !== "tomverse_api" || !task.savedLocally || usesCodePlugin || !command.scope.ownerHome ||
-          liveApiHome(cliHandoff.home, cliHandoff.id, command.scope.ownerHome) !== command.scope.home ||
+          liveApiHome(cliHandoff.originHome, cliHandoff.id, cliHandoff.sequence) !== command.scope.home ||
+          cliHandoff.home !== (cliHandoff.sequence === 1 ? cliHandoff.originHome : recoveryCliHome(liveApiHome(cliHandoff.originHome, cliHandoff.id, cliHandoff.sequence - 1), cliHandoff.id)) ||
           sha256(command.connection.key) !== command.scope.keyIdentity) throw new Error("The selected API handoff changed.");
       sourceLock = claimNativeHistory({ id: cliHandoff.id, directory: nativeSessionDirectory(cliHandoff.home, cliHandoff.id) });
       const source = readNativeHistory(cliHandoff.home, cliHandoff.id, command.project.path, { liveHome: cliHandoff.provider });
@@ -1340,7 +1359,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     } else {
       const storage = task.savedLocally ? command.scope.home : null;
       if (storage) mkdirSync(storage, { mode: 0o700, recursive: true });
-      journal = createSession(storage, {
+      const init: Parameters<typeof createSession>[1] = {
         root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, keyIdentity: sha256(command.connection.key), model,
         readOnly: command.input.mode !== "agent",
         codeMode: command.input.mode,
@@ -1348,11 +1367,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         limits: resolveLimits(command.input.limits),
         ...(command.input.goal && command.input.mode === "agent" ? { goal: { maxContinuations: GOAL_MAX_CONTINUATIONS } } : {}),
         ...(command.input.orchestrate ? { orchestrate: normalizeOrchestration() } : {}),
-        ...(cliHandoff && { sessionId: cliHandoff.id }),
         ...(continuation && { sessionId: continuation.taskId, codeContinuation: {
           segmentId: continuation.segmentId, maximumKeyCreditCap: continuation.maximumKeyCreditCap,
         } }),
-      });
+      };
+      journal = cliHandoff && storage && command.scope.ownerHome ? createHandoffJournal(storage, init, cliHandoff.id, command.scope.ownerHome) : createSession(storage, init);
     }
     task.execution = execution;
     task.id = journal.state.id;
@@ -1646,7 +1665,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     }
   } catch (error) {
     if (cliBeforeStart && !journal) Object.assign(task, cliBeforeStart);
-    task.status = resumedInstruction && !resumedInstructionSaved && !journal?.broken
+    else task.status = resumedInstruction && !resumedInstructionSaved && !journal?.broken
       ? nextTurn && resuming ? command.previous.status : afterClarification ? "clarification" : "blocked"
       : !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
     addEvent(desktopCodeNotice(error instanceof SessionLockedError ? "workspaceBusy"

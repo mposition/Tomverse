@@ -718,7 +718,7 @@ function Desktop() {
   const pausedForInput = pausedByQuota || waitingForAnswer;
   const chooseCliForApiTask = !!task?.canContinueConversation && !task.unreadable && task.execution?.executionMode === "tomverse_api" && liveCli && !codeHandoff;
   const apiHandoffNeedsChoice = !!task?.liveCli && !!task.id && !codeHandoff && snapshot?.codeExecutionPreference === "tomverse_api" && apiHandoffTask !== task.id;
-  const continueApi = Boolean(!chooseCliForApiTask && task?.canContinueConversation && task.execution?.executionMode === "tomverse_api" && !codeHandoff);
+  const continueApi = Boolean(snapshot?.codeExecutionPreference === "tomverse_api" && task?.canContinueConversation && task.execution?.executionMode === "tomverse_api" && !codeHandoff);
   const taskSelectionLocked = !!task && (snapshot?.busy || pausedForInput || continueApi);
   const composerModelId = (taskSelectionLocked && !hybridAdaptive && task.model) || selectedModel?.id || "";
   const composerModelName = models.find(({ id }) => id === composerModelId)?.name || composerModelId ||

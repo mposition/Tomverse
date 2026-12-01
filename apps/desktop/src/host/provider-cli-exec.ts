@@ -2,7 +2,7 @@ import { validSteps, type ReportedStep } from "../reported-task-list";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { readdir, realpath } from "node:fs/promises";
+import { readdir, readlink } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { killTree, killTreeSync } from "../../../tomverse-cli/src/commands.js";
 import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
@@ -122,7 +122,8 @@ class UnresolvedRootCredential extends Error {}
  * The cost is that packages with such names (an `.npmrc`, test keys such as `*.pem`, `credential-provider-*`) are read-only
  * for the run, so installing or updating one of them from Codex fails on macOS and Linux.
  */
-export async function credentialPathsIn(root: string, platform: NodeJS.Platform = process.platform): Promise<string[]> {
+export async function credentialPathsIn(root: string, platform: NodeJS.Platform = process.platform,
+    linkTarget: (path: string) => Promise<string> = readlink): Promise<string[]> {
   const found: string[] = [];
   const base = root.replaceAll("\\", "/").replace(/\/+$/, "");
   const pending = [""];
@@ -141,8 +142,13 @@ export async function credentialPathsIn(root: string, platform: NodeJS.Platform 
       let protectDirectory = false;
       for (const entry of entries) {
         if (!entry.isSymbolicLink() || !isSecretPath(entry.name)) continue;
-        try { await realpath(`${base}/${relative ? relative + "/" : ""}${entry.name}`); }
-        catch { protectDirectory = true; break; }
+        try {
+          // Inspect only the reparse point. Resolving its target could access a network share.
+          const target = await linkTarget([base, relative, entry.name].filter(Boolean).join("/"));
+          if (!target.startsWith("/") && (!target.startsWith("\\\\") || /^\\\\\\\?\\[a-z]:\\/i.test(target))) continue;
+        } catch { /* Win32 cannot read the target of an LX_SYMLINK. */ }
+        protectDirectory = true;
+        break;
       }
       if (protectDirectory) {
         if (!relative) throw new UnresolvedRootCredential("The project root contains an unresolved protected link.");
@@ -519,7 +525,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   // Codex changes files without asking in the write modes, so the credential files it may read are made read-only first.
   const codexWrite = run.provider === "openai" && plan.grants !== "read_only";
   let readOnlyPaths: string[] = [];
-  try { if (codexWrite) readOnlyPaths = await credentialPathsIn(run.cwd); } catch (error) {
+  try { if (codexWrite) readOnlyPaths = await credentialPathsIn(run.cwd, run.platform); } catch (error) {
     if (error instanceof UnresolvedRootCredential) return result("failed", null, { notice: "cliCredentialLinkAtRoot" });
     return result("failed", null, { error: "The project folder could not be read." });
   }

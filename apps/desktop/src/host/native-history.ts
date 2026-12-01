@@ -96,8 +96,8 @@ export const nativeSessionDirectory = (home: string, id: string) => join(home, "
 /** Live CLI recovery is kept inside the original API session. */
 export const recoveryCliHome = (home: string, id: string) => join(nativeSessionDirectory(home, id), "recovery-cli");
 /** A manually chosen API channel is scoped to its connection and owned by the original local conversation. */
-export const liveApiHome = (cliHome: string, id: string, connectionHome: string) =>
-  join(nativeSessionDirectory(cliHome, id), "api-" + basename(connectionHome));
+export const liveApiHome = (originHome: string, id: string, sequence: number) =>
+  join(nativeSessionDirectory(originHome, id), "api-" + sequence);
 export const apiCliDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "cli");
 export const stagedNativeDirectory = (home: string, id: string) => join(nativeSessionDirectory(home, id), "native-source");
 export const retiredHistoryDirectory = (directory: string, identity: string) =>

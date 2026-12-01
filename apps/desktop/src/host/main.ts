@@ -1702,6 +1702,10 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     assertProjectRoot(source);
   };
   const apiRecord = previous?.id ? historyRecord(previous.id) : null;
+  if (previous?.id && !apiRecord) {
+    const home = historyStorage.get(previous.id);
+    if (!home || existsSync(nativeSessionDirectory(liveApiHome(home, previous.id, 1), previous.id))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
+  }
   const linkedHome = apiRecord && previous?.id && apiRecord.storage === apiRecord.scope.home ? recoveryCliHome(apiRecord.storage, previous.id) : null;
   let worktree: ManagedWorktree | null = null;
   let resolved: Awaited<ReturnType<typeof providerCli.resolveSaved>>;
@@ -1742,11 +1746,12 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   // The checkpoint can keep edits from earlier turns after switching the next turn to Read only.
   // A local checkpoint stores edit/test evidence from earlier channels for the next model. The API
   // journal only owns its own changes and keeps the earlier CLI checkpoint alongside it.
-  const origin = !previous?.liveCli && apiRecord?.cliPrefix ? restoredNativeTask(apiRecord.cliPrefix) : null;
-  const history = previous && origin ? { ...previous, changes: [...origin.changes, ...previous.changes].slice(-200),
-    liveCliTests: [...origin.liveCliTests ?? [], ...previous.liveCliTests ?? []].slice(-12) } : previous;
-  const before = previous && storageProvider && home && id ? readNativeHistory(home, id, project.path, { liveHome: storageProvider }) : null;
   const fromApi = !!previous && !previous.liveCli && previous.execution?.executionMode === "tomverse_api";
+  const origin = fromApi && apiRecord?.cliPrefix ? restoredNativeTask(apiRecord.cliPrefix) : null;
+  const history = fromApi ? { ...previous, changes: [...origin?.changes ?? [], ...previous.changes].slice(-1200), checks: [],
+    liveCliTests: [...origin?.liveCliTests ?? [], ...previous.liveCliTests ?? [], ...previous.checks.map(({ tool, state, exitCode }) =>
+      ({ command: cleanHistory(tool).slice(0, 240), state, exitCode }))].slice(-12) } : previous;
+  const before = previous && storageProvider && home && id ? readNativeHistory(home, id, project.path, { liveHome: storageProvider }) : null;
   if (fromApi && (!previous.canContinueConversation || !linkedHome || existsSync(linkedHome))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
   if (recoverySeq !== undefined && (!linkedHome || !apiRecord || !previous || existsSync(linkedHome))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
   if (previous && !before && !fromApi && recoverySeq === undefined) throw new ProviderCliStartError("cliStartHistoryUnavailable");
@@ -2780,13 +2785,17 @@ async function previewCodeReference(input: z.infer<typeof codeReferencePreview>)
 // Walk the API segments inside this conversation. A journal is usable only under the
 // original account, endpoint and project identity, including when reopening a worktree.
 function liveApiSegment(cliHome: string | undefined, id: string, scope: HistoryScope | null, root: string, initialProvider?: LiveCliProvider) {
-  if (!scope) return null;
+  if (!cliHome) return null;
+  const originHome = cliHome;
   let segment = null;
   try {
-    while (cliHome) {
-      const home = liveApiHome(cliHome, id, scope.home);
+    for (let sequence = 1; ; sequence++) {
+      const home = liveApiHome(originHome, id, sequence);
       const directory = nativeSessionDirectory(home, id);
       if (!existsSync(directory)) break;
+      if (!scope) return "unreadable";
+      const owner = join(directory, "desktop-scope");
+      if (!same(realpathSync(owner), owner) || lstatSync(owner).size !== 64 || readFileSync(owner, "utf8") !== basename(scope.home)) return "unreadable";
       const checkpoint = join(directory, "session.json");
       if (!same(realpathSync(checkpoint), checkpoint) || !lstatSync(checkpoint).isFile()) return "unreadable";
       const source = readNativeHistory(cliHome, id, root, { liveHome: initialProvider ?? null });
@@ -2796,7 +2805,7 @@ function liveApiSegment(cliHome: string | undefined, id: string, scope: HistoryS
       if (!source || journal.id !== id || !matchesHistory(journal, channelScope, home)) return "unreadable";
       cliHome = recoveryCliHome(home, id);
       const next = existsSync(cliHome) ? readNativeHistory(cliHome, id, root, { liveHome: null }) : null;
-      segment = { storage: home, scope: channelScope, cliPrefix: source, status: next?.status ?? journalStatus(journal) };
+      segment = { storage: home, scope: channelScope, originHome, sequence, cliPrefix: source, status: next?.status ?? journalStatus(journal) };
     }
     return segment;
   } catch { return "unreadable"; }
@@ -2818,7 +2827,7 @@ function baseHistoryRecord(id: string | null | undefined) {
 function historyRecord(id: string | null | undefined) {
   const record = baseHistoryRecord(id);
   const scope = currentHistoryScope();
-  if (!id || !scope || !projectRoot) return record && { ...record, cliPrefix: null };
+  if (!id || !scope || !projectRoot) return null;
   const owner = liveHistory.get(id);
   const path = historyWorktreePaths.get(id);
   const worktree = owner && path ? liveCliWorktree(path) : null;
@@ -2827,7 +2836,7 @@ function historyRecord(id: string | null | undefined) {
   const home = record && record.storage === scope.home ? recoveryCliHome(record.storage, id) : owner && liveHistoryHome(owner);
   const segment = liveApiSegment(home, id, scope, project.path, owner);
   if (segment === "unreadable") return null;
-  if (!segment) return record && { ...record, cliPrefix: null };
+  if (!segment) return record && { ...record, originHome: undefined, sequence: 0, cliPrefix: null };
   return { ...segment, project, sessionId: id, sourceProject: record?.sourceProject ?? (worktree ? projectRoot : undefined), worktree: record?.worktree ?? worktree?.info };
 }
 
@@ -2907,8 +2916,7 @@ function readTaskHistory(id: string, apiOnly = false): Task | null {
   const liveStorage = historyStorage.get(id);
   const record = historyRecord(id);
   if (liveProvider && liveStorage && !apiOnly && !record) {
-    const scope = currentHistoryScope();
-    if (scope && existsSync(nativeSessionDirectory(liveApiHome(liveStorage, id, scope.home), id))) return null;
+    if (existsSync(nativeSessionDirectory(liveApiHome(liveStorage, id, 1), id))) return null;
     const path = historyWorktreePaths.get(id);
     const worktree = path ? liveCliWorktree(path) : null;
     if (path && !worktree) return null;
@@ -2997,6 +3005,7 @@ function continueApiConversation(id: string, text: string, referenceIds: string[
   const task = state.task;
   const connection = codeConnection();
   const clarification = task?.status === "clarification";
+  if (state.codeExecutionPreference !== "tomverse_api" && !recovery) return false;
   const references = referenceIds.map((id) => codeReferences.get(id));
   if ((clarification && references.length) || references.some((reference) => !reference)) return false;
   const files = references.flatMap((ref) => ref ? [{ path: ref.path, kind: ref.kind }] : []);
@@ -3449,11 +3458,17 @@ async function deleteLiveHistory(taskId: string, title: string, selection: Task 
     if (owner.isDestroyed() || owner !== mainWindow || closing || signingOut || state.busy || pendingMutation || choosing ||
         state.task !== selection || projectRoot !== project || historyStorage.get(taskId) !== storage) return "unavailable";
     let verified = false;
+    let unlockProject: (() => void) | undefined;
     try {
+      const path = historyWorktreePaths.get(taskId);
+      const target = path ? liveCliWorktree(path, project)?.project : project;
+      if (!target) return "unavailable";
+      unlockProject = claimCodeProject(target, codeProjectLocks());
       deleteSession(storage, taskId, (directory) => {
         assertProjectRoot(project);
         verified = directory === nativeSessionDirectory(storage, taskId) && pathIdentity(directory, "directory") === directoryIdentity &&
-          !!readNativeHistory(storage, taskId, (path) => same(path, project.path) || !!liveCliWorktree(path, project), { liveHome: provider });
+          !!readNativeHistory(storage, taskId, target.path, { liveHome: provider }) &&
+          liveApiSegment(storage, taskId, currentHistoryScope(project), target.path, provider) !== "unreadable";
         return verified;
       });
       if (selection?.id === taskId) state.task = null;
@@ -3464,7 +3479,7 @@ async function deleteLiveHistory(taskId: string, title: string, selection: Task 
       refreshHistory();
       broadcast();
       return verified ? "unconfirmed" : "unavailable";
-    }
+    } finally { unlockProject?.(); }
   } catch {
     return "unavailable";
   } finally {
@@ -5537,6 +5552,7 @@ function registerIpc() {
       const linked = historyRecord(continueLiveCliId);
       const provider = liveHistory.get(continueLiveCliId) ?? (linked && liveCliProviderForModel(previous?.liveCliSelection ?? ""));
       const previousHome = linked && linked.storage === linked.scope.home ? recoveryCliHome(linked.storage, continueLiveCliId) : provider && liveHistoryHome(provider);
+      if (!linked && previousHome && existsSync(nativeSessionDirectory(liveApiHome(previousHome, continueLiveCliId, 1), continueLiveCliId))) throw new ProviderCliStartError("cliStartHistoryUnavailable");
       if (!previous?.liveCli || previous.id !== continueLiveCliId || previous.worktree?.unavailable ||
           !canContinueLiveCliStatus(previous.status) || !provider || !previousHome ||
           (!linked && historyStorage.get(continueLiveCliId) !== previousHome) ||
@@ -5552,7 +5568,8 @@ function registerIpc() {
       const source = readNativeHistory(previousHome, continueLiveCliId, previous.root, { liveHome: provider });
       if (!source || !canContinueLiveCliStatus(source.status)) throw new ProviderCliStartError("cliStartHistoryUnavailable");
       if (preference === "tomverse_api") {
-        cliHandoff = { id: continueLiveCliId, home: previousHome, provider, checkpointHash: sha256(JSON.stringify(source)),
+        cliHandoff = { id: continueLiveCliId, home: previousHome, originHome: linked?.originHome ?? previousHome, sequence: (linked?.sequence ?? 0) + 1,
+          provider, checkpointHash: sha256(JSON.stringify(source)),
           context: liveCliContext(restoredNativeTask(source), cleanHistory) };
       }
     }
@@ -5723,7 +5740,7 @@ function registerIpc() {
       } finally { choosing = false; }
     }
     const project = worktree?.project ?? sourceProject;
-    const taskScope = cliHandoff ? { ...scope, ownerHome: scope.home, root: project.path, home: liveApiHome(cliHandoff.home, cliHandoff.id, scope.home) }
+    const taskScope = cliHandoff ? { ...scope, ownerHome: scope.home, root: project.path, home: liveApiHome(cliHandoff.originHome, cliHandoff.id, cliHandoff.sequence) }
       : worktree ? managedScope(scope, project) : scope;
     assertProjectRoot(project);
     const id = randomUUID();
