@@ -983,13 +983,14 @@ test("prepared guidance preserves the fused Router input and budget", async () =
   const locationFusion = { scope: "existing", authoredText: "Do I need a coat nearby?", searchUtcDate: "2026-11-13",
     resume: null, onRouterDigest: () => {} };
   const prompt = "Give clothing advice for the current conditions.";
+  const turn = { prompt, locationFusion, fileContext: { isAuthenticated: true, canPersist: false, webSearchRequested: false } };
   try {
     const holdOffset = holds.length;
-    const sequential = await pick(undefined, false, { prompt, locationFusion });
+    const sequential = await pick(undefined, turn);
     const request = routerRequests.at(-1)!;
     const sequentialHolds = holds.slice(holdOffset);
     assert.equal(sequentialHolds.length, 2);
-    const overlap = await pick(undefined, false, { prompt, locationFusion, preparedGuidance: Promise.resolve(guidance) });
+    const overlap = await pick(undefined, { ...turn, preparedGuidance: Promise.resolve(guidance) });
     assert.ok(overlap);
     assert.deepEqual(overlap, sequential);
     assert.deepEqual(routerRequests.at(-1)?.messages, request.messages);
@@ -1023,7 +1024,7 @@ test("the router's outcome reaches the caller, and a resumed location turn repla
     assert.equal(routerRequests.length, calls, "a resume makes no second call");
 
     const mismatch: unknown[] = [];
-    await pick(undefined, true, { prompt: "near me?", onCallOutcome: (...outcome: unknown[]) => mismatch.push(outcome),
+    await pick(undefined, { fileContext: { isAuthenticated: true, canPersist: true, webSearchRequested: false }, prompt: "near me?", onCallOutcome: (...outcome: unknown[]) => mismatch.push(outcome),
       locationFusion: { ...locationFusion, resume: { traceId: "first", routerDigest: digest[0],
         pick: null, routerOutcome: "invalid", candidateMismatch: true } } });
     assert.deepEqual(mismatch, [["invalid", true]]);
