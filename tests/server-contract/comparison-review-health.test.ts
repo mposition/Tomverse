@@ -49,7 +49,7 @@ const health: Health = {
 };
 
 /** What `generateText` does when it is reached. Set per test. */
-let generateTextBehaviour: () => unknown = () => {
+let generateTextBehaviour: (options: { abortSignal: AbortSignal }) => unknown = () => {
   throw new Error("PROVIDER_EXPLODED");
 };
 /** What `acquireChatAccess` does. Set per test. */
@@ -134,9 +134,9 @@ mock.module(mod("lib/providerMonitoring.ts"), {
 mock.module("ai", {
   namedExports: {
     ...(require("ai") as Record<string, unknown>),
-    generateText: async () => {
+    generateText: async (options: { abortSignal: AbortSignal }) => {
       health.generateTextCalls += 1;
-      return generateTextBehaviour();
+      return generateTextBehaviour(options);
     },
   },
 });
@@ -303,6 +303,121 @@ test("validated primary is published after settlement while the second reviewer 
   assert.equal(acquireCalls, 2);
   assert.equal(settledCalls, 2);
   assert.equal(releasedCalls, 2);
+});
+
+test("shared deadline bounds a stalled retry without removing either reviewer", async (t) => {
+  const deadlineMode = "COMPARISON_REVIEW_SHARED_DEADLINE_ENABLED";
+  const old = process.env[deadlineMode];
+  const { service, reviewer } = await load();
+  const models = await import(mod("lib/models.ts")) as ModelsModule;
+  const deadlines = new Map<AbortSignal, { at: number; controller: AbortController }>();
+  let clockMs = 0;
+  t.mock.method(AbortSignal, "timeout", (durationMs: number) => {
+    const controller = new AbortController();
+    deadlines.set(controller.signal, { at: clockMs + durationMs, controller });
+    return controller.signal;
+  });
+  const failureLogs = t.mock.method(console, "error", () => {});
+  try {
+    for (const [shared, expectedMs] of [[false, 89_000], [true, 45_000]] as const) {
+      reset();
+      process.env[deadlineMode] = String(shared);
+      clockMs = 0;
+      let firstShown = false;
+      let firstSecondarySignal: AbortSignal;
+      generateTextBehaviour = ({ abortSignal }) => {
+        if (health.generateTextCalls === 1) return generatedReview;
+        assert.ok(firstShown);
+        if (health.generateTextCalls === 2) {
+          firstSecondarySignal = abortSignal;
+          clockMs = 44_000;
+          throw Object.assign(new Error("provider overloaded"), { statusCode: 503 });
+        }
+        assert.equal(abortSignal === firstSecondarySignal, shared);
+        const deadline = deadlines.get(abortSignal)!;
+        clockMs = deadline.at;
+        deadline.controller.abort(new DOMException("Reviewer deadline", "TimeoutError"));
+        throw new Error("wrapped abort with sensitive contents");
+      };
+      const result = await service.runComparisonReview(subject, input, {
+        traceId: "deadline-test", candidates: [reviewer, models.getModel("gpt-5-4-mini")],
+        onPrimary: () => { firstShown = true; },
+      }) as { result: { primary: unknown; secondary: unknown } };
+      assert.ok(result.result.primary);
+      assert.equal(result.result.secondary, null);
+      assert.equal(clockMs, expectedMs);
+      assert.equal(health.generateTextCalls, 3);
+      assert.equal(acquireCalls, 2);
+      assert.equal(settledCalls, 2);
+      assert.equal(releasedCalls, 2);
+      const failure = JSON.parse(String(failureLogs.mock.calls.at(-1)?.arguments[0]));
+      assert.equal(failure.reviewerModelId, "gpt-5-4-mini");
+      assert.equal(failure.failureKind, "deadline");
+      assert.equal(failure.errorCategory, "TimeoutError");
+      assert.equal(failure.errorCode, "COMPARISON_REVIEW_DEADLINE_EXCEEDED");
+      assert.equal(failure.deadlineMode, shared ? "per_reviewer" : "per_request");
+      assert.doesNotMatch(JSON.stringify(failure), /sensitive contents/);
+    }
+  } finally {
+    if (old === undefined) delete process.env[deadlineMode]; else process.env[deadlineMode] = old;
+  }
+});
+
+test("a provider HTTP error before the app deadline stays attributable to the reviewer", async (t) => {
+  reset();
+  const { RetryError } = await import("ai");
+  const failureLogs = t.mock.method(console, "error", () => {});
+  generateTextBehaviour = () => {
+    throw new RetryError({ reason: "maxRetriesExceeded", message: "provider response body",
+      errors: [Object.assign(new Error("provider response body"), { statusCode: 503 })] });
+  };
+  await assert.rejects(run());
+  const failure = JSON.parse(String(failureLogs.mock.calls.at(-1)?.arguments[0]));
+  assert.equal(failure.failureKind, "reviewer_generation");
+  assert.equal(failure.providerStatus, 503);
+  assert.doesNotMatch(JSON.stringify(failure), /provider response body/);
+});
+
+test("a secondary retry within the shared deadline can still complete both reviews", async () => {
+  reset();
+  const name = "COMPARISON_REVIEW_SHARED_DEADLINE_ENABLED";
+  const old = process.env[name];
+  process.env[name] = "true";
+  try {
+    const { service, reviewer } = await load();
+    const models = await import(mod("lib/models.ts")) as ModelsModule;
+    const signals: AbortSignal[] = [];
+    generateTextBehaviour = ({ abortSignal }) => {
+      signals.push(abortSignal);
+      if (signals.length === 2) throw new Error("temporary provider failure");
+      return generatedReview;
+    };
+    const run = await service.runComparisonReview(subject, input, {
+      traceId: "shared-deadline-recovery", candidates: [reviewer, models.getModel("gpt-5-4-mini")],
+    }) as { result: { primary: { reviewerModelId: string }; secondary: { reviewerModelId: string } } };
+    assert.equal(run.result.primary.reviewerModelId, "gpt-5-6-luna");
+    assert.equal(run.result.secondary.reviewerModelId, "gpt-5-4-mini");
+    assert.equal(signals.length, 3);
+    assert.notEqual(signals[0], signals[1]);
+    assert.equal(signals[1], signals[2]);
+    assert.equal(settledCalls, 2);
+  } finally {
+    if (old === undefined) delete process.env[name]; else process.env[name] = old;
+  }
+});
+
+test("an SDK-wrapped timeout on the first request does not restart the reviewer", async (t) => {
+  reset();
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => controller.signal);
+  generateTextBehaviour = () => {
+    controller.abort(new DOMException("Reviewer deadline", "TimeoutError"));
+    throw new Error("provider wrapped the deadline");
+  };
+  await assert.rejects(run());
+  assert.equal(health.generateTextCalls, 1);
+  assert.equal(settledCalls, 1);
+  assert.equal(releasedCalls, 1);
 });
 
 test("parallel mode uses two existing reservation and settlement paths; observer failure cannot stop finalization", async () => {

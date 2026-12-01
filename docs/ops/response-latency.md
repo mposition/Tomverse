@@ -163,6 +163,27 @@ usable review, not the duration of the remaining model call. Parallel execution
 can reduce total review processing time when two reservations are admitted;
 actual production savings must be measured after an authorized rollout.
 
+## Optional shared reviewer deadline
+
+`COMPARISON_REVIEW_SHARED_DEADLINE_ENABLED=true` gives each reviewer 45 seconds
+for generation, including SDK backoff and the existing outer retry. The default
+gives the outer retry a fresh 45-second window. Both reviewers run under their
+existing admission and settlement rules. The validated primary still streams
+as soon as it is ready. A retry that could previously finish after 45 seconds
+can reach the deadline in the treatment arm.
+
+Join `comparison_review_primary_only` and `comparison_review_attempt_failed` on
+`traceId`. A `failureKind` of `deadline` means the app's deadline fired.
+`reviewer_generation` reports provider or SDK generation failure, with the HTTP
+status when available. `local_refusal` and `review_processing` identify failures
+at other stages. Error logs contain no provider messages or response bodies.
+
+Use `deadlineMode` on `comparison_review_run` to compare `per_request` and
+`per_reviewer` on the same build, reviewer pair, language, and input set. Keep
+the parallel-review setting fixed. Record time to primary display, final
+completion, the dual completion rate, and the reason for each primary-only
+outcome.
+
 ## Evidence definitions
 
 | Measurement | Start and end |
