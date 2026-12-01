@@ -40,7 +40,12 @@ export function createClientLatency(startedAt?: number, initialStages: ClientLat
       if (!token) return;
       if (streamEndedAt !== null) stages.timings.clientFinalizeMs = boundedLatencyMs(now() - streamEndedAt);
       const completionMs = elapsed();
-      const body = JSON.stringify({ token, outcome, prepareMs, firstContentMs, completionMs, stages: stages.timings });
+      // A failure says only how far the stream got, so a broken connection and
+      // an answer that ended with nothing to show are not one count.
+      const failure = outcome !== "failed" ? undefined : streamEndedAt === null
+        ? firstContentMs === null ? "stream_broken_before_content" : "stream_broken_after_content"
+        : firstContentMs === null ? "ended_without_content" : "ended_after_content";
+      const body = JSON.stringify({ token, outcome, ...(failure ? { failure } : {}), prepareMs, firstContentMs, completionMs, stages: stages.timings });
       token = null;
       // Keep only the last signed turn in this document, even when the report is rate-limited.
       try {

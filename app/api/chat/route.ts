@@ -1393,6 +1393,9 @@ async function handleChatPost(
     // settlement or the request failure path below. Shared, so a turn that
     // settled and then threw on its way out is not written twice.
     let turnTimingLogged = false;
+    // The provider's finish reason, once the stream reported one: the timing
+    // line uses it to say why an empty or failed turn had no answer.
+    let turnFinishReason: string | null = null;
     // Who holds the concurrency slot right now. The failure path at the bottom
     // asks this rather than a boolean, because "the request no longer holds it"
     // covers both a clean handoff to the stream and a stream that was built and
@@ -7659,6 +7662,7 @@ async function handleChatPost(
                     modelId: dispatched.modelId,
                     provider: dispatched.provider,
                     outcome,
+                    finishReason: turnFinishReason,
                     requestReceivedAt,
                     firstVisibleChunkAt: firstVisibleTokenAt?.getTime() ?? null,
                     endedAt: Date.now(),
@@ -9076,6 +9080,7 @@ async function handleChatPost(
                             rawFinishReasonResult.status === "fulfilled"
                                 ? rawFinishReasonResult.value
                                 : undefined;
+                        turnFinishReason = finishReason;
                         if (responseResult.status === "fulfilled") {
                             try {
                                 const responseHeaders = responseResult.value.headers;
