@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -39,6 +39,9 @@ test("managed Agent worktrees use the selected commit and validate the original 
   mkdirSync(hooks);
   writeFileSync(join(hooks, "post-checkout"), "#!/bin/sh\nexit 9\n", { mode: 0o700 });
   git(root, "config", "core.hooksPath", hooks);
+  git(root, "config", "extensions.worktreeConfig", "true");
+  appendFileSync(join(root, ".git", "config"), Array.from({ length: 5000 }, (_, i) =>
+    `\n[branch "fixture-with-long-tracking-configuration-${i}"]\n\tremote = origin\n`).join(""));
   const source = bindProjectRoot(nested);
   const repo = await readGitProject(source);
   assert.ok(repo && repo !== "unavailable");
@@ -99,6 +102,10 @@ test("managed Agent worktrees use the selected commit and validate the original 
   assert.equal(readManagedWorktree(home, first.project.path)?.info.unavailable, true);
   git(root, "branch", "-f", "candidate", "main");
   await assert.rejects(createManagedWorktree(source, repo, home, randomUUID(), base), /starting branch changed/);
+  const perTree = join(root, ".git", "config.worktree");
+  writeFileSync(perTree, "[core]\n\tsparseCheckout = false\n");
+  await assert.rejects(createManagedWorktree(source, repo, home, randomUUID(), repo.bases[0]!), /manually prepared worktree/);
+  rmSync(perTree);
   git(root, "config", "filter.external.smudge", "unknown-checkout-program");
   await assert.rejects(createManagedWorktree(source, repo, home, randomUUID(), repo.bases[0]!), /manually prepared worktree/);
 });

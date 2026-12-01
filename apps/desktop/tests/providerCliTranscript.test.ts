@@ -68,9 +68,9 @@ test("A run reads as messages and one line per command or tool call, in the orde
   ]);
   assert.deepEqual(transcript.entries, [
     { role: "assistant", text: "I will check the status." },
-    { role: "event", text: "$ git status ✓\nclean\n" },
-    { role: "event", text: "$ npm test ✗ 2\n1 failing [removed]" },
-    { role: "event", text: "⚙ Read src/a.ts ✓" },
+    { role: "event", text: "$ git status ✓\nclean\n", toolActivity: "normal" },
+    { role: "event", text: "$ npm test ✗ 2\n1 failing [removed]", toolActivity: "failed" },
+    { role: "event", text: "⚙ Read src/a.ts ✓", toolActivity: "normal" },
     { role: "assistant", text: "All done." },
   ]);
 });
@@ -80,7 +80,7 @@ test("A command that ends without naming itself (Claude Code) keeps the command 
     { type: "command", id: "c1", command: "ls -la", state: "running" },
     { type: "command", id: "c1", command: "", state: "done", output: "x" },
   ]);
-  assert.deepEqual(transcript.entries, [{ role: "event", text: "$ ls -la ✓\nx" }]);
+  assert.deepEqual(transcript.entries, [{ role: "event", text: "$ ls -la ✓\nx", toolActivity: "normal" }]);
 });
 
 test("The answer being written shows until a message replaces it, and a message repeated by id is one entry", () => {

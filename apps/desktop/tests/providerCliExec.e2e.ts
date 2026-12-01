@@ -42,7 +42,13 @@ const cliFixture = { timeout: 300_000, skip: !authOrigin && "Requires a Desktop 
 test("Code refreshes live CLI models and Smart Adaptive routes to an exact CLI or API model", cliFixture, () => exerciseProviderCli("routing"));
 test("a refunded request continues through a recommended trusted CLI in the original task", cliFixture, () => exerciseProviderCli("recovery"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery") {
+test("a waiting CLI stays visible while a second CLI starts with two images in a linked project", cliFixture, () => exerciseProviderCli("parallel"));
+
+test("consecutive Claude tools collapse without hiding replies, failures or command output", cliFixture, () => exerciseProviderCli("activity"));
+
+test("an existing task switches trusted CLI channels and uses the API only after selection and send", cliFixture, () => exerciseProviderCli("handoff"));
+
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -204,6 +210,181 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
     const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
+    if (scenario === "handoff") {
+      await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
+      await setPermission("ask");
+      await chooseCli("Claude Fixture Opus");
+      await send("Continue with Claude");
+      await openCard();
+      await answerCard("Allow once");
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.equal((await state()).task?.id, legacyId);
+      assert.match((await seen()).prompt, /I inspected the project/);
+      assert.equal(gateway.completions.length, 0);
+      await page.getByRole("button", { name: "Use Tomverse API", exact: true }).click();
+      await chooseCodeModel(page, { model: "fake-coder" });
+      assert.equal(gateway.completions.length, 0);
+      await send("Continue with the selected API model");
+      await expect.poll(() => gateway.completions.length).toBe(1);
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.equal((await state()).task?.id, legacyId);
+      assert.match(JSON.stringify(gateway.completions[0]!.body), /I inspected the project/);
+      assert.match(JSON.stringify(gateway.completions[0]!.body), /docs\/new\.md/);
+      await newTask();
+      await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
+      let saved = (await state()).task!;
+      assert.equal(saved.execution?.executionMode, "tomverse_api");
+      assert.ok(saved.entries.some((entry) => entry.role === "assistant" && entry.text === "I inspected the project."));
+      assert.ok(saved.entries.some((entry) => entry.role === "assistant" && entry.text === "Executed through the API."));
+      assert.equal((await state()).history.filter((row) => row.id === legacyId).length, 1);
+      await page.getByRole("button", { name: "Provider CLI", exact: true }).click();
+      await chooseCli("GPT 6.2 Astra");
+      await send("Return to the local CLI");
+      await expect.poll(async () => (await state()).task?.entries.some((entry) => entry.role === "user" && entry.text === "Return to the local CLI")).toBe(true);
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      saved = (await state()).task!;
+      assert.equal(saved.id, legacyId);
+      assert.equal(saved.execution?.executionMode, "provider_cli");
+      assert.match((await seen()).prompt, /Executed through the API/);
+      assert.match((await seen()).prompt, /docs\/new\.md/);
+      await page.evaluate((path) => window.desktop.trustCliPath({ provider: "mistral", path }), vibe);
+      await expect.poll(async () => (await state()).providerCliModels?.mistral?.map(({ id }) => id)).toContain("vibe/large");
+      await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+      await send("Continue through ACP [simple]");
+      await openCard();
+      await answerCard("Skip action");
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.equal((await state()).task?.id, legacyId);
+      assert.equal((await state()).task?.liveCliSelection, "provider-cli:mistral:local:vibe/large");
+      assert.equal(gateway.completions.length, 1);
+      await newTask();
+      await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
+      assert.equal((await state()).task?.liveCliSelection, "provider-cli:mistral:local:vibe/large");
+      await page.getByRole("button", { name: "Use Tomverse API", exact: true }).click();
+      await chooseCodeModel(page, { model: "fake-coder" });
+      await send("Finish the ACP task in the API");
+      await expect.poll(() => gateway.completions.length).toBe(2);
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      assert.match(JSON.stringify(gateway.completions.at(-1)!.body), /Continue through ACP/);
+      const original = nativeSessionDirectory(legacyHome, legacyId);
+      const firstApi = join(nativeSessionDirectory(join(original, "api-1"), legacyId), "session.json");
+      const secondApi = join(nativeSessionDirectory(join(original, "api-2"), legacyId), "session.json");
+      assert.equal(JSON.parse(await readFile(secondApi, "utf8")).id, legacyId);
+      const originalBytes = await readFile(firstApi, "utf8");
+      await writeFile(firstApi, JSON.stringify({ ...JSON.parse(originalBytes), keyIdentity: "0".repeat(64) }));
+      try {
+        await newTask();
+        await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
+        assert.equal((await state()).task, null, "a different API identity cannot open or branch from the older CLI checkpoint");
+        assert.equal(gateway.completions.length, 2);
+      } finally { await writeFile(firstApi, originalBytes); }
+      await newTask();
+      await page.evaluate((id) => window.desktop.openHistory(id), legacyId);
+      assert.equal((await state()).task?.id, legacyId);
+      assert.equal((await state()).history.filter(({ id }) => id === legacyId).length, 1);
+      return;
+    }
+    if (scenario === "activity") {
+      await chooseCli("Claude Fixture Opus");
+      await send("Inspect the tool activity [group-tools]");
+      await openCard();
+      const group = page.locator(".tool-activity-group");
+      const summary = group.locator(":scope > summary");
+      await expect(summary).toHaveText("Tool activity · 2 · Failed · 1");
+      await expect(group.locator("ol")).toBeHidden();
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      await expect(group.locator("li > details > summary")).toHaveText([/Grep.*✗/, /Read.*✓/]);
+      await answerCard("Allow once");
+      await expect(page.getByText("ran it", { exact: false }).last()).toBeVisible();
+      await expect(group).toHaveAttribute("open", "");
+      await expect(page.getByText("I will run a command.", { exact: true })).toBeVisible();
+      await summary.click();
+      await expect(group.locator("ol")).toBeHidden();
+      await expect(page.locator(".code-thread summary").filter({ hasText: "$ echo hi" })).toBeVisible();
+      await newTask();
+      await chooseCli("GPT 6.2 Astra");
+      await send("Run the checks [test-handoff]");
+      await expect(summary).toHaveText("Tool activity · 2 · Failed · 1");
+      await summary.click();
+      await group.locator("summary").filter({ hasText: "$ npm test" }).click();
+      await expect(group.locator("pre").filter({ hasText: "private tool output" })).toBeVisible();
+      await page.evaluate(() => window.desktop.setLanguage("ko"));
+      await expect(summary).toHaveText("도구 실행 기록 2개 · 실패 1개");
+      if (process.env.DESKTOP_QA_ARTIFACT_DIR) {
+        await mkdir(process.env.DESKTOP_QA_ARTIFACT_DIR, { recursive: true });
+        await group.screenshot({ path: join(process.env.DESKTOP_QA_ARTIFACT_DIR, "tools-expanded.png") });
+      }
+      await summary.click();
+      await expect(group.locator("ol")).toBeHidden();
+      if (process.env.DESKTOP_QA_ARTIFACT_DIR) await group.screenshot({ path: join(process.env.DESKTOP_QA_ARTIFACT_DIR, "tools-collapsed.png") });
+      return;
+    }
+    if (scenario === "parallel") {
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { windowsHide: true, stdio: "ignore" });
+      const source = join(folder, "main-checkout");
+      await mkdir(source);
+      git(source, "init");
+      git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "baseline");
+      git(source, "config", "extensions.worktreeConfig", "true");
+      // The selected project already has fixture files. Attach it to the repository as a linked checkout.
+      const linked = join(folder, "linked-project");
+      git(source, "worktree", "add", "-b", "studio", linked);
+      await rename(join(linked, ".git"), join(root, ".git"));
+      git(source, "worktree", "repair", root);
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      const first = "1. Tomverse Desktop에서 승인 대기 중인 긴 제목의 작업을 이어서 확인해주세요";
+      await send(first);
+      await openCard();
+      await page.getByRole("button", { name: "New task", exact: true }).click();
+      await page.evaluate(() => window.desktop.setLanguage("ko"));
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => !w.getParentWindow())!.setContentSize(728, 550));
+      const row = page.locator(".code-history-title").filter({ hasText: first });
+      const status = row.locator("small");
+      await expect(status).toHaveText("승인 대기 중");
+      await page.evaluate(() => document.fonts.ready.then(() => true));
+      if (process.env.DESKTOP_QA_ARTIFACT_DIR) {
+        await mkdir(process.env.DESKTOP_QA_ARTIFACT_DIR, { recursive: true });
+        await page.locator(".history").screenshot({ path: join(process.env.DESKTOP_QA_ARTIFACT_DIR, "parallel-sidebar.png") });
+      }
+      const layout = await status.evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const label = el.getBoundingClientRect();
+        const button = el.closest("button")!.getBoundingClientRect();
+        return { lines: range.getClientRects().length, inside: label.top >= button.top && label.bottom <= button.bottom };
+      });
+      await page.evaluate(() => window.desktop.setLanguage("en"));
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => !w.getParentWindow())!.setContentSize(1200, 800));
+      await chooseCli("GPT 6.2 Astra");
+      const editor = page.getByRole("textbox", { name: "Code request" });
+      for (const name of ["first.png", "second.png"]) {
+        await editor.evaluate((textarea, name) => {
+          const png = atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+          const transfer = new DataTransfer();
+          transfer.items.add(new File([Uint8Array.from(png, c => c.charCodeAt(0))], name, { type: "image/png" }));
+          textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+        }, name);
+        await expect(page.locator(".attachment-draft .code-reference-thumb")).toHaveCount(name === "first.png" ? 1 : 2);
+      }
+      await send("Inspect these two images [hang]");
+      const issue = page.getByText("The parallel task could not open its Git worktree.", { exact: false });
+      await expect.poll(async () => !!(await state()).task?.worktree || await issue.isVisible()).toBe(true);
+      assert.equal(await issue.isVisible(), false, JSON.stringify(layout));
+      const second = (await state()).task!;
+      assert.ok(second.worktree);
+      assert.equal((await state()).parallel?.rows.find(r => r.title === first)?.state, "approval");
+      await expect.poll(async () => (await state()).task?.status).toBe("running");
+      const user = second.entries.find(e => e.role === "user");
+      const references = (user?.role === "user" && user.references) || second.references;
+      assert.equal(references?.length, 2);
+      for (const ref of references!) {
+        assert.deepEqual(await readFile(join(second.root, ref.path)), await readFile(join(root, ref.path)));
+      }
+      assert.deepEqual(layout, { lines: 1, inside: true });
+      return;
+    }
     if (scenario === "recovery") {
       await page.evaluate(() => window.desktop.setCodeExecutionPreference("tomverse_api"));
       await setPermission("ask");
@@ -220,9 +401,19 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
       const countBeforeCli = gateway.completions.length;
       await card.getByRole("button", { name: "Continue with Fable 5.2" }).click();
       await expect.poll(async () => (await state()).task?.liveCliModel, { timeout: 30_000 }).toBe("Fable 5.2");
+      const pending = await openCard();
+      await expect(pending.getByText("Current run · Ask each time", { exact: true })).toBeVisible();
+      await setPermission("allow_all");
+      await expect(picker).toHaveText(/Current run · Ask each time · Project · Allow all/);
+      await picker.click();
+      await expect(page.getByTestId("permission-item-allow_all")).toHaveAttribute("aria-checked", "true");
+      await expect(page.getByTestId("permission-popover")).toContainText("next request in this conversation");
+      await picker.click();
+      await expect(pending.getByText("Current run · Ask each time", { exact: true })).toBeVisible();
       await answerCard("Allow once");
       await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
       assert.match((await seen()).prompt, /Recover this failed API request/);
+      assert.equal((await seen()).args.includes("--allowedTools"), false);
       assert.equal(gateway.completions.length, countBeforeCli);
       await newTask();
       await page.evaluate((id) => window.desktop.openHistory(id), recoveryId);
@@ -233,11 +424,18 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
       await expect(page.locator(".code-read-evidence code")).toHaveText(["notes.txt"]);
       assert.equal((await state()).history.filter((row) => row.id === recoveryId).length, 1);
       await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
+      await picker.click();
+      await expect(page.getByTestId("permission-item-auto_review")).toContainText("This CLI asks you to review each approval");
+      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Command requests still need your approval");
+      await picker.click();
       await send("Continue this recovered task");
       await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);
+      await expect((await openCard()).getByText("Current run · Allow all", { exact: true })).toBeVisible();
+      await expect(picker).toHaveText("Allow all is on");
       await answerCard("Allow once");
       await expect.poll(async () => (await state()).busy).toBe(false);
       assert.equal((await state()).task?.id, recoveryId);
+      assert.ok((await seen()).args.includes("--allowedTools"));
       return;
     }
 
@@ -571,7 +769,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
     await expect(codeModelControl(page)).toContainText("Z.ai CLI (via Claude Code)");
     await rm(record, { force: true });
     await send("Read the project on Z.ai");
-    await expect.poll(async () => { try { return (await seen()).prompt; } catch { return ""; } }, { timeout: 30_000 }).toBe("Read the project on Z.ai");
+    await expect.poll(async () => { try { return (await seen()).prompt; } catch { return ""; } }, { timeout: 30_000 }).toContain("Current user request:\nRead the project on Z.ai");
     const zaiRun = await seen();
     for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"]) assert.ok(zaiRun.env.includes(name), name);
     assert.ok(!zaiRun.args.some((arg) => arg.includes(sampleZai)));
@@ -581,7 +779,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic"]);
 
     // Stop ends the CLI and its child.
-    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    await newTask();
     await chooseCli("GPT 6.2 Astra");
     await picker.click();
     await page.getByTestId("permission-item-allow_all").click();
@@ -601,7 +799,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
 
     // Mistral Vibe (an ACP CLI): its own installed executable, trusted by the person, runs a task in the project. Ask puts the CLI's
     // request on the same approval card, a denial reaches the CLI, and Read only denies without a card.
-    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+    await newTask();
     assert.deepEqual(await page.evaluate((input) => window.desktop.trustCliPath(input), { provider: "mistral" as const, path: vibe }), { status: "userTrusted" });
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic", "mistral"]);
     await expect.poll(async () => (await state()).providerCliModels?.mistral?.map(({ id }) => id)).toContain("vibe/large");
@@ -686,6 +884,11 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
     await expect(codeModelControl(page)).toHaveText("Smart Adaptive");
     await newTask();
     await send("Route to the API");
+    await expect(page.getByText(/No connected CLI model can run this request/)).toBeVisible();
+    assert.equal(gateway.completions.length, 0);
+    await page.getByRole("button", { name: "Use Tomverse API", exact: true }).click();
+    await chooseCodeModel(page, { model: "fake-coder" });
+    await send("Route to the API");
     await expect(page.getByText("Executed through the API.", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
@@ -694,6 +897,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
     assert.deepEqual(choices[1]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
       localClis: ["openai", "anthropic", "mistral"], nameableOnly: true });
     await newTask();
+    await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
+    await chooseCodeModel(page, { model: "smart-adaptive" });
     await send("Route to a Claude catalogue alias");
     await expect.poll(async () => (await state()).task?.title).toBe("Route to a Claude catalogue alias");
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
@@ -703,9 +908,9 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
     await newTask();
     await send("Route to a model missing from the CLI");
-    await expect.poll(async () => (await state()).task?.title).toBe("Route to a model missing from the CLI");
-    await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
-    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder", absentModel.id]);
+    await expect(page.getByText(/No connected CLI model can run this request/)).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Code request" })).toHaveValue("Route to a model missing from the CLI");
+    assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
 
     // Adding a project rule creates a protected .tomverse directory. Do this after checking the other CLI adapters.
     await newTask();
@@ -806,7 +1011,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery") {
     assert.ok(await dead(open.parent), "the CLI stopped with the app");
     assert.ok(await dead(open.child), "its child stopped with the app");
 
-    assert.equal(gateway.completions.length, 2, "Only the two API paths send completions");
+    assert.equal(gateway.completions.length, 1, "Only the explicitly submitted API request sends a completion");
   } finally {
     releaseParallelRoute();
     if (!closed) await app?.close().catch(() => undefined);
