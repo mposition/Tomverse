@@ -77,7 +77,7 @@
 
 .composer-permission-button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 8px; border-radius: 8px; color: var(--muted); font-size: 12px; }
 .composer-permission-button:hover:not(:disabled), .composer-permission-button[aria-expanded="true"] { background: var(--raised); color: var(--text); }
-.composer-permission-button[data-mode="allow_all"] { color: #b3261e; font-weight: 600; }
+.composer-permission-button[data-effective-mode="allow_all"] { color: #b3261e; font-weight: 600; }
 .composer-permission-list { display: grid; gap: 4px; }
 .composer-permission-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: start; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; text-align: left; }
 .composer-permission-item small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }

@@ -2,13 +2,13 @@ import { captureTaskReviewBase, readTaskReviewPatch } from "./review-git";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import { checkedReviewCandidate, independentReviewProviders, reviewHasPassedChecks, verificationCommand, type ReviewCheck } from "./independent-review-core";
 import type { IndependentReviewRoute } from "../independent-review-contract";
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, type Dirent } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, type Dirent } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import { TASK_LIST_GUIDANCE } from "../reported-task-list";
 import {
-  ApprovalMemory, GOAL_MAX_CONTINUATIONS, Gateway, GatewayError, normalizeOrchestration, Journal, PermissionGate, PermissionRuleStore, checkBoundaries, RewindError, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, forkSession,
+  ApprovalMemory, GOAL_MAX_CONTINUATIONS, Gateway, GatewayError, normalizeOrchestration, Journal, PermissionGate, PermissionRuleStore, checkBoundaries, RewindError, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, forkSession, writeFileAtomic,
   planRewind, readProjectInstructions, reconcile, renderChange, rewindSession, resolveEndpoint, resolveLimits, same, sessionCost, sha256, undoChange, validateSession, viewChange, withWorkspaceReferences,
   startLocalExtensions, IMAGE_MAX_BYTES, MAX_PERSON_PICTURES, type ApprovalView, type CatalogModel, type ImageAttachment, type LocalExtensionSetup, type Output, type WorkspaceReference,
 } from "../../../tomverse-cli/src/runtime.js";
@@ -16,7 +16,7 @@ import { canonicalDigest, claimLock, SessionLockedError } from "../../../tomvers
 import { tomverseHome } from "../../../tomverse-cli/src/config.js";
 import { pathIdentity } from "../../../tomverse-cli/src/patch.js";
 import type { TerminalReadReply, TerminalReadRequest } from "../../../tomverse-cli/src/terminal-read.js";
-import { recoveryCliHome } from "./native-history";
+import { ensureLocalDirectory, liveApiHome, recoveryCliHome } from "./native-history";
 import { SMART_ADAPTIVE_MODEL_ID } from "../code-model-catalog";
 import { carryAttachmentCopies } from "./code-attachments";
 import { discoverForRuntime, slashPromptFor } from "./code-extensions";
@@ -43,7 +43,7 @@ import { createGitDraftWorker } from "./git-draft-worker";
 import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
-import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames } from "../provider-cli-exec-contract";
+import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
 import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sandbox.js";
 import type { RemoteWorkspace } from "../../../tomverse-cli/src/remote-workspace.js";
@@ -599,7 +599,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     ...liveCliConversation(command.previous, prompt, command.references),
     id: command.history?.id ?? null, root: command.project.path, status: "starting", effort: "default",
     execution: liveCliExecution(command.provider),
-    readOnly: plan.grants === "read_only", savedLocally: !!command.history, liveCli: true,
+    readOnly: plan.grants === "read_only", liveCliPermission: plan.grants, savedLocally: !!command.history, liveCli: true,
     liveCliModel: command.modelName ?? null, liveCliSelection: command.selection, liveCliTests: command.previous?.liveCliTests,
     checks: [], transmission: [],
   };
@@ -653,7 +653,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (signal.aborted) { cancel(); return; }
       signal.addEventListener("abort", cancel, { once: true });
       refresh();
-      send({ type: "approval", runId: control.runId, request });
+      send({ type: "approval", runId: control.runId, request: { ...request, liveCliPermission: task.liveCliPermission } });
     });
     control.approval = undefined;
     refresh();
@@ -843,6 +843,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         assertProjectRoot(command.project);
         preserveTranscript();
         runMode = "auto_review";
+        task.liveCliPermission = cliPermissionPlan(command.provider, runMode).grants;
         task.readOnly = false;
         leading.push(desktopCodeNotice("cliProjectWriteGranted"));
         refresh();
@@ -1116,11 +1117,38 @@ function requestCodePlugin(control: ActiveRun, action: PluginRequest["action"], 
   });
 }
 
+// Publish the first checkpoint atomically. A stopped process can leave staging files, but a
+// history reader will see either the original CLI conversation or a complete API checkpoint.
+function createHandoffJournal(home: string, init: Parameters<typeof createSession>[1], id: string, ownerHome: string) {
+  const staging = mkdtempSync(join(home, ".starting-"));
+  try {
+    const journal = createSession(staging, { ...init, sessionId: id });
+    journal.release();
+    const prepared = nativeSessionDirectory(staging, id);
+    writeFileAtomic(join(prepared, "desktop-scope"), basename(ownerHome));
+    const target = nativeSessionDirectory(home, id);
+    if (existsSync(target)) throw new Error("The API handoff already exists.");
+    const identity = pathIdentity(prepared, "directory");
+    renameSync(prepared, target);
+    try { return Journal.open(home, id); }
+    catch (error) {
+      // The project and source are locked and this worker has not called the API. Withdraw
+      // only the directory we just published, if nobody else has opened it.
+      if (!existsSync(join(target, "lock")) && pathIdentity(target, "directory") === identity) renameSync(target, prepared);
+      throw error;
+    }
+  } finally {
+    try { rmdirSync(join(staging, "sessions")); rmdirSync(staging); } catch { /* Keep an uncommitted staging checkpoint for inspection. */ }
+  }
+}
+
 async function execute(command: Extract<WorkerCommand, { type: "start" | "resume" }>) {
   if (active) return;
   const resuming = command.type === "resume";
   const usesCodePlugin = command.type === "start" && Boolean(command.input.pluginConnectionId);
   const continuation = command.type === "start" ? command.continuation : undefined;
+  const cliHandoff = command.type === "start" ? command.cliHandoff : undefined;
+  let cliBeforeStart: Task | undefined;
   const afterQuota = resuming ? command.afterQuota : undefined;
   const afterClarification = resuming ? command.afterClarification : undefined;
   const nextTurn = resuming ? command.nextTurn : undefined;
@@ -1153,9 +1181,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       if (active === control) publish();
     }, 400);
   };
-  const addEvent = (event: string | ReturnType<typeof desktopCodeNotice>) => {
+  const addEvent = (event: string | ReturnType<typeof desktopCodeNotice>, toolActivity?: "normal" | "failed") => {
     const entry = typeof event === "string" ? { role: "event" as const, text: event } : event;
-    task.entries.push({ ...entry, text: clean(entry.text).slice(0, 1_200) });
+    task.entries.push({ ...entry, ...(toolActivity && { toolActivity }), text: clean(entry.text).slice(0, 1_200) });
     if (task.entries.length > 96) task.entries.splice(1, 1);
   };
   let journal: ReturnType<typeof createSession> | undefined;
@@ -1176,7 +1204,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   const updateStream = () => {
     clearTimeout(streamTimer);
     streamTimer = undefined;
-    if (outputPreview && !control.cancelled) addEvent(outputPreview);
+    if (outputPreview && !control.cancelled) addEvent(outputPreview, "normal");
     outputPreview = "";
     publish();
   };
@@ -1192,6 +1220,22 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       throw new Error("Code plugins require an Ask task without local history.");
     }
     unlockProject = lockProject(command.project);
+    if (cliHandoff && command.type === "start") {
+      if (continuation || command.preference !== "tomverse_api" || !task.savedLocally || usesCodePlugin || !command.scope.ownerHome ||
+          liveApiHome(cliHandoff.originHome, cliHandoff.id, cliHandoff.sequence) !== command.scope.home ||
+          cliHandoff.home !== (cliHandoff.sequence === 1 ? cliHandoff.originHome : recoveryCliHome(liveApiHome(cliHandoff.originHome, cliHandoff.id, cliHandoff.sequence - 1), cliHandoff.id)) ||
+          sha256(command.connection.key) !== command.scope.keyIdentity) throw new Error("The selected API handoff changed.");
+      sourceLock = claimNativeHistory({ id: cliHandoff.id, directory: nativeSessionDirectory(cliHandoff.home, cliHandoff.id) });
+      const source = readNativeHistory(cliHandoff.home, cliHandoff.id, command.project.path, { liveHome: cliHandoff.provider });
+      if (!source || sha256(JSON.stringify(source)) !== cliHandoff.checkpointHash) throw new Error("The saved CLI task is unavailable.");
+      const prefix = restoredNativeTask(source);
+      const provider = liveCliProviderForModel(source.liveCliSelection ?? "") ?? cliHandoff.provider;
+      cliBeforeStart = { ...prefix, liveCli: true, execution: liveCliExecution(provider) };
+      task.entries.unshift(...prefix.entries);
+      task.title = prefix.title;
+      task.id = source.id;
+      ensureLocalDirectory(join(command.scope.home, "sessions"));
+    }
     if (reviewRoute && !task.readOnly) reviewBase = await captureTaskReviewBase(command.project);
     if (resuming) {
       if ((command.storage !== null && command.storage !== command.scope.home) ||
@@ -1322,7 +1366,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     } else {
       const storage = task.savedLocally ? command.scope.home : null;
       if (storage) mkdirSync(storage, { mode: 0o700, recursive: true });
-      journal = createSession(storage, {
+      const init: Parameters<typeof createSession>[1] = {
         root: workspace.root, endpoint: gateway.endpoint, keyPrefix: gateway.keyPrefix, keyIdentity: sha256(command.connection.key), model,
         readOnly: command.input.mode !== "agent",
         codeMode: command.input.mode,
@@ -1333,7 +1377,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         ...(continuation && { sessionId: continuation.taskId, codeContinuation: {
           segmentId: continuation.segmentId, maximumKeyCreditCap: continuation.maximumKeyCreditCap,
         } }),
-      });
+      };
+      journal = cliHandoff && storage && command.scope.ownerHome ? createHandoffJournal(storage, init, cliHandoff.id, command.scope.ownerHome) : createSession(storage, init);
     }
     task.execution = execution;
     task.id = journal.state.id;
@@ -1415,7 +1460,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     };
     const output: Output = {
       json: false,
-      info: (text) => { addEvent(text); publish(); },
+      info: (text, kind) => { addEvent(text, kind === "tool" ? "normal" : undefined); publish(); },
       stream: (text) => {
         const last = task.entries.at(-1);
         if (text === "\n" && last?.role !== "assistant") return;
@@ -1463,7 +1508,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         }
         if (event.type === "tool_result" && typeof event.tool === "string" && event.tool !== "update_task_plan") {
           const state = journal?.state;
-          addEvent(`${event.tool} · ${typeof event.status === "string" ? event.status : "returned"}`);
+          const status = typeof event.status === "string" ? event.status : "returned";
+          addEvent(`${event.tool} · ${status}`, ["failed", "error", "denied", "declined"].includes(status) ? "failed" : "normal");
           if (state) {
             task.changes = journalChanges(state);
             task.checks = journalChecks(state);
@@ -1603,12 +1649,13 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       // `/name arguments` of a skill or command stands for its text; the task still shows what the person typed.
       const slash = continuation ? null : slashPromptFor(workspace.root, command.input.prompt);
       if (slash) { addEvent(slash.notice); publish(); }
-      const requested = slash?.prompt ?? command.input.prompt;
+      const request = slash?.prompt ?? command.input.prompt;
+      const requested = cliHandoff ? `Conversation history (context only):\n${cliHandoff.context}\n\nCurrent user request:\n${request}` : request;
       const prompt = continuationPrompt ?? (command.input.mode === "plan"
         ? `Review this request using read-only tools. Return the objective, evidence, assumptions, intended changes, verification and completion criteria as a public plan. Do not make changes.\n\n${requested}`
         : requested);
       if (sourceEdits) verifiedContinuationEdits(sourceEdits);
-      await control.runner.runTask(prompt, command.input.effort, continuation || references.length || slash
+      await control.runner.runTask(prompt, command.input.effort, continuation || cliHandoff || references.length || slash
         ? { visiblePrompt: command.input.prompt, references } : undefined, imagesFrom(command.pictures));
       if (!continuation && command.input.mode === "plan" && !references.length && !slash) {
         const first = journal.state.messages.find((message) => message.role === "user");
@@ -1624,7 +1671,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.entries.push(...finalEntries.filter((entry) => entry.role === "assistant"));
     }
   } catch (error) {
-    task.status = resumedInstruction && !resumedInstructionSaved && !journal?.broken
+    if (cliBeforeStart && cliHandoff && !journal && !existsSync(nativeSessionDirectory(command.scope.home, cliHandoff.id))) Object.assign(task, cliBeforeStart);
+    else if (cliHandoff && !journal && task.id) { task.execution = tomverseApiExecution; task.status = "unknown"; }
+    else task.status = resumedInstruction && !resumedInstructionSaved && !journal?.broken
       ? nextTurn && resuming ? command.previous.status : afterClarification ? "clarification" : "blocked"
       : !journal && (resuming || control.cancelled) ? "stopped" : journal ? "unknown" : "failed";
     addEvent(desktopCodeNotice(error instanceof SessionLockedError ? "workspaceBusy"
