@@ -147,6 +147,12 @@ there is no stored override. Use `timeoutMs` in `chat_auto_llm_router` for
 the deadline used by an individual call. Rewrite and combined image intent
 can use a longer deadline than the base.
 
+Admin › Routing › Stats shows recorded Chat LLM Router timeouts, other errors,
+and call p50/p90 from the same sample. Use the 7-day or 30-day window and
+Refresh for continued observation. At the row limit, the view labels the
+sample as partial. The call records have a different denominator from the
+executed Auto turns elsewhere on the page.
+
 Join `auto_llm_router_call_failed` by `traceId` before interpreting timeout
 counts. `abortSource: router_deadline` means the app timer fired first.
 `abortSource: caller` identifies a caller cancellation. Provider HTTP

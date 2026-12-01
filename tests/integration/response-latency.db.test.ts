@@ -57,8 +57,10 @@ test("daily presearch percentiles pair successful attempts and keep missing or f
       sample("slow", "server", 1, "completed", { presearchMs: 120, providerToContentMs: 4_000 }),
       sample("slow", "client", 1, "completed", { firstContentMs: 13_000, completionMs: 19_000 }),
       sample("no-first", "server", 1), sample("no-first", "client", 1, "completed", { completionMs: 5_000 }),
+      sample("no-total", "server", 1), sample("no-total", "client", 1, "completed", { firstContentMs: 2_200 }),
       sample("cancel", "server", 1), sample("cancel", "client", 1, "cancelled", { completionMs: 10 }),
       sample("failed", "server", 1, "failed_before_stream"),
+      sample("empty", "server", 1, "empty"),
       sample("missing", "server", 1),
       sample("wrong-mode", "server", 1), { ...sample("wrong-mode", "client", 1), mode: "manual" },
       ...pair("week-boundary", 168, 3_000, 1_000), ...pair("expired", 169, 3, 1), ...pair("cutoff", 0, 3, 1),
@@ -71,11 +73,15 @@ test("daily presearch percentiles pair successful attempts and keep missing or f
     const slowStages = { timedSlowCompleted: 1, slowBeforeProviderEstimateP50Ms: 9_000,
       slowProviderToContentP50Ms: 4_000, slowContentToEndP50Ms: 6_000 };
     assert.deepEqual(daily.windows, [
-      { hours: 24, serverAttempts: 7, paired: 4, missingClient: 3, missingClientNoToken: 1, missingClientServerCompleted: 2, failed: 1, cancelled: 1,
-        completed: 3, completedWithFirstContent: 2, withinTenSeconds: 1, withinTenSecondsRate: 1 / 7,
+      { hours: 24, serverAttempts: 9, paired: 5, missingClient: 4, missingClientNoToken: 1, missingClientServerCompleted: 2,
+        missingClientOther: 1, failed: 2, cancelled: 1, completed: 3, completedWithoutBrowserTiming: 3,
+        completedWithFirstContent: 2, completionTimingCoverage: 3 / 6,
+        withinTenSeconds: 1, withinTenSecondsRate: 1 / 9, withinTenSecondsRateUpperBound: 4 / 9,
         firstP50Ms: 3900, firstP95Ms: 13000, completionP50Ms: 10000, completionP95Ms: 19000, ...slowStages },
-      { hours: 168, serverAttempts: 8, paired: 5, missingClient: 3, missingClientNoToken: 1, missingClientServerCompleted: 2, failed: 1, cancelled: 1,
-        completed: 4, completedWithFirstContent: 3, withinTenSeconds: 2, withinTenSecondsRate: 2 / 8,
+      { hours: 168, serverAttempts: 10, paired: 6, missingClient: 4, missingClientNoToken: 1, missingClientServerCompleted: 2,
+        missingClientOther: 1, failed: 2, cancelled: 1, completed: 4, completedWithoutBrowserTiming: 3,
+        completedWithFirstContent: 3, completionTimingCoverage: 4 / 7,
+        withinTenSeconds: 2, withinTenSecondsRate: 2 / 10, withinTenSecondsRateUpperBound: 5 / 10,
         firstP50Ms: 3900, firstP95Ms: 13000, completionP50Ms: 5000, completionP95Ms: 19000, ...slowStages },
     ]);
     // Inconsistent clocks must not give just one stage a different cohort.
@@ -92,6 +98,8 @@ test("daily presearch percentiles pair successful attempts and keep missing or f
     for (const window of empty.windows) {
       assert.equal(window.serverAttempts, 0);
       assert.equal(window.withinTenSecondsRate, null);
+      assert.equal(window.withinTenSecondsRateUpperBound, null);
+      assert.equal(window.completionTimingCoverage, null);
       assert.equal(window.completionP95Ms, null);
       assert.equal(window.timedSlowCompleted, 0);
       assert.equal(window.slowBeforeProviderEstimateP50Ms, null);
