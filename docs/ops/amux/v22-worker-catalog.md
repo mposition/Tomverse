@@ -165,8 +165,13 @@ starts, and again after the base sync. Kimi's stream-json carries no
 usage, so the sidecar reads the session's `wire.jsonl` in the run home
 (StatusUpdate `token_usage`, one step each) before the home is removed; a
 run without exactly one readable session has unknown usage and does not
-settle. No quota reading exists for Kimi yet (`/usage` is interactive only),
-so the office card shows its row without a number.
+settle. Its quota (owner decision 2026-12-01) is the read Moonshot's `kimi-code`
+CLI makes, on its global host: `GET https://api.kimi.ai/coding/v1/usages`, with
+a Kimi Code API key the operator puts in `<worker>/cli/kimi/coding-plan-key`
+(root-owned, `0640`, the same checks as Z.ai's). The key is read for the quota
+only. A run still uses `api.kimi.com`, which `kimi-code` defines as its
+mainland China region, and the archived Python CLI, so no Kimi worker may be
+activated until its run is moved to the global region.
 
 Qwen (`qwen:<worker>`, from `~/.qwen/settings.json` to
 `<worker>/cli/qwen/coding-plan-key`, owner request 2026-11-28) copies only
