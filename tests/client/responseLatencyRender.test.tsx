@@ -84,3 +84,19 @@ test("cohort labels distinguish recorded server configuration from unknown histo
   assert.match(html, /ordinary routing/);
   assert.match(html, /not recorded/);
 });
+
+test("review timings display execution and deadline modes in separate groups", () => {
+  const context = responseLatencyContext({});
+  const reviewEvidence: ResponseLatencyEvidence = { status: "available", windowDays: 7, truncated: false,
+    ...summarizeResponseLatency((["parallel", "sequential"] as const).map(executionMode => ({
+      product: "review", mode: "cross_review", source: "server", modelId: "reviewer", provider: "mistral", outcome: "completed",
+      context: { ...context, reviewExperiment: { executionMode, deadlineMode: "per_request" } },
+      timings: { firstReviewMs: 20, reviewMs: executionMode === "parallel" ? 70 : 90 },
+    }))),
+  };
+  const html = renderToStaticMarkup(createElement(ResponseLatencyEvidenceView, { evidence: reviewEvidence }));
+  assert.match(html, /Parallel reviewers · Separate deadline per generation request/);
+  assert.match(html, /Sequential reviewers · Separate deadline per generation request/);
+  assert.equal((html.match(/>First review</g) ?? []).length, 2);
+  assert.equal((html.match(/>Review processing</g) ?? []).length, 2);
+});

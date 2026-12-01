@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
+import { readReviewProgress, REVIEW_STREAM_TYPE, withReviewProgress } from "@/lib/comparisonReviewProgress";
+import { summarizeResponseLatency, type ResponseLatencySample } from "@/lib/responseLatencyCore";
 
 // What an AI Review failure is evidence *of*.
 //
@@ -67,6 +69,7 @@ let acquireBehaviour: (() => never) | null = null;
 let acquireCalls = 0;
 let settledCalls = 0;
 let releasedCalls = 0;
+const latencySamples: ResponseLatencySample[] = [];
 
 const original = (relativePath: string) =>
   require(resolve(ROOT, relativePath)) as Record<string, unknown>;
@@ -129,6 +132,10 @@ mock.module(mod("lib/providerMonitoring.ts"), {
     recordProviderSuccess: async () => undefined,
     recordModelSuccess: async () => undefined,
   },
+});
+
+mock.module(mod("lib/responseLatencyStore.ts"), {
+  namedExports: { recordResponseLatency: async (_id: string, sample: ResponseLatencySample) => { latencySamples.push(sample); } },
 });
 
 mock.module("ai", {
@@ -331,7 +338,7 @@ test("shared deadline bounds a stalled retry without removing either reviewer", 
         if (health.generateTextCalls === 2) {
           firstSecondarySignal = abortSignal;
           clockMs = 44_000;
-          throw Object.assign(new Error("provider overloaded"), { statusCode: 503 });
+          throw Object.assign(new Error("sensitive provider response"), { statusCode: 503 });
         }
         assert.equal(abortSignal === firstSecondarySignal, shared);
         const deadline = deadlines.get(abortSignal)!;
@@ -356,7 +363,8 @@ test("shared deadline bounds a stalled retry without removing either reviewer", 
       assert.equal(failure.errorCategory, "TimeoutError");
       assert.equal(failure.errorCode, "COMPARISON_REVIEW_DEADLINE_EXCEEDED");
       assert.equal(failure.deadlineMode, shared ? "per_reviewer" : "per_request");
-      assert.doesNotMatch(JSON.stringify(failure), /sensitive contents/);
+      assert.deepEqual(failure.retryTrigger, { errorCategory: "Error", providerStatus: 503 });
+      assert.doesNotMatch(JSON.stringify(failure), /sensitive/);
     }
   } finally {
     if (old === undefined) delete process.env[deadlineMode]; else process.env[deadlineMode] = old;
@@ -447,5 +455,82 @@ test("parallel mode uses two existing reservation and settlement paths; observer
   } finally {
     if (old === undefined) delete process.env.COMPARISON_REVIEW_PARALLEL_ENABLED;
     else process.env.COMPARISON_REVIEW_PARALLEL_ENABLED = old;
+  }
+});
+
+test("matched sequential and early-start reviews stream the first result and measure both finishes", { timeout: 5_000 }, async (t) => {
+  const parallelFlag = "COMPARISON_REVIEW_PARALLEL_ENABLED";
+  const deadlineFlag = "COMPARISON_REVIEW_SHARED_DEADLINE_ENABLED";
+  const previous = { [parallelFlag]: process.env[parallelFlag], [deadlineFlag]: process.env[deadlineFlag] };
+  const { service } = await load();
+  const models = await import(mod("lib/models.ts")) as ModelsModule;
+  const reviewerIds = ["mistral-medium-3-1", "qwen3.7-plus"];
+  const candidates = reviewerIds.map(models.getModel);
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const order = t.mock.method(require("node:crypto") as typeof import("node:crypto"), "randomInt", () => 0);
+  syncBuiltinESMExports();
+  latencySamples.length = 0;
+  const results = [];
+  try {
+    process.env[deadlineFlag] = "false";
+    for (const parallel of [false, true]) {
+      reset();
+      process.env[parallelFlag] = String(parallel);
+      clock = 0;
+      const primary = { started: Promise.withResolvers<void>(), finish: Promise.withResolvers<void>(), duration: 20 };
+      const secondary = { started: Promise.withResolvers<void>(), finish: Promise.withResolvers<void>(), duration: 70 };
+      generateTextBehaviour = async () => {
+        const reviewer = health.generateTextCalls === 1 ? primary : secondary;
+        const begin = clock;
+        reviewer.started.resolve();
+        await reviewer.finish.promise;
+        clock = begin + reviewer.duration;
+        return generatedReview;
+      };
+      const request = new Request("https://tomverse.test/review", { headers: { accept: REVIEW_STREAM_TYPE } });
+      const response = withReviewProgress(request, async publish => Response.json(await service.runComparisonReview(subject, input, {
+        traceId: "matched-review-execution", candidates, onPrimary: publish,
+      })));
+      try {
+        await primary.started.promise;
+        if (parallel) await secondary.started.promise;
+        assert.equal(health.generateTextCalls, parallel ? 2 : 1);
+        primary.finish.resolve();
+        const displayed = Promise.withResolvers<unknown>();
+        const final = readReviewProgress(await response, displayed.resolve);
+        const partial = await displayed.promise as { result: { primary: { reviewerModelId: string }; secondary: unknown } };
+        assert.equal(partial.result.primary.reviewerModelId, reviewerIds[0]);
+        assert.equal(partial.result.secondary, null);
+        assert.equal(clock, primary.duration);
+        assert.equal(settledCalls, 1);
+        assert.equal(releasedCalls, 1);
+        await secondary.started.promise;
+        secondary.finish.resolve();
+        const result = await final as { result: { primary: { reviewerModelId: string }; secondary: { reviewerModelId: string } } };
+        assert.deepEqual(result.result.primary, partial.result.primary);
+        assert.deepEqual([result.result.primary.reviewerModelId, result.result.secondary.reviewerModelId], reviewerIds);
+        assert.equal(health.generateTextCalls, 2);
+        assert.equal(acquireCalls, 2);
+        assert.equal(settledCalls, 2);
+        assert.equal(releasedCalls, 2);
+        results.push(result);
+      } finally {
+        primary.finish.resolve();
+        secondary.finish.resolve();
+      }
+    }
+    assert.deepEqual(results[0], results[1]);
+    const { groups } = summarizeResponseLatency(latencySamples);
+    assert.deepEqual(groups.map(group => [group.context?.reviewExperiment, group.timings.firstReviewMs.p50Ms, group.timings.reviewMs.p50Ms]), [
+      [{ executionMode: "sequential", deadlineMode: "per_request" }, 20, 90],
+      [{ executionMode: "parallel", deadlineMode: "per_request" }, 20, 70],
+    ]);
+  } finally {
+    order.mock.restore();
+    syncBuiltinESMExports();
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
   }
 });

@@ -46,6 +46,10 @@ export const responseLatencyContextSchema = z.object({
   compactSearchMenu: configuredFlag,
   refinerRouterPreparation: z.enum(["overlap", "sequential"]).optional(),
   trivialRouterArm: z.enum(["fast_path", "control"]).optional(),
+  reviewExperiment: z.object({
+    executionMode: z.enum(["parallel", "sequential"]),
+    deadlineMode: z.enum(["per_reviewer", "per_request"]),
+  }).strict().optional(),
 }).strict();
 export type ResponseLatencyContext = z.infer<typeof responseLatencyContextSchema>;
 
@@ -158,6 +162,7 @@ export const RESPONSE_LATENCY_ANALYSIS_RULE =
   "Client timings are untrusted browser reports; " +
   "Client firstContentMs ends when text reaches UI state, not actual browser paint; completionMs ends when the client handler finishes. " +
   "Review firstReviewMs and reviewMs start at service entry and exclude route persistence. Sample count counts measurements, not unique requests. " +
+  "For the Review experiment, match executionMode comparisons on deadlineMode, build, reviewer pair and input set. Review reservation refusals can take the ordinary sequential retry path. " +
   "server firstContentMs starts at API receipt and settlementMs is not completion. " +
   "Parallel timings overlap: never sum them or subtract unrelated percentiles. Missing measurements are unknown. " +
   "chatPresearchLatency covers only Smart Adaptive attempts with an app presearch timer, not all search. Its 24h and 7d windows overlap. " +
