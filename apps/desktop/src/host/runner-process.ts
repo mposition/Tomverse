@@ -4,7 +4,9 @@ import { checkedReviewCandidate, independentReviewProviders, reviewHasPassedChec
 import type { IndependentReviewRoute } from "../independent-review-contract";
 import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, type Dirent } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
+import { TASK_LIST_GUIDANCE } from "../reported-task-list";
 import {
   ApprovalMemory, GOAL_MAX_CONTINUATIONS, Gateway, GatewayError, normalizeOrchestration, Journal, PermissionGate, PermissionRuleStore, checkBoundaries, RewindError, Runner, UndoError, Workspace, canUndoChange, createSession, deleteSession, forkSession,
   planRewind, readProjectInstructions, reconcile, renderChange, rewindSession, resolveEndpoint, resolveLimits, same, sessionCost, sha256, undoChange, validateSession, viewChange, withWorkspaceReferences,
@@ -721,7 +723,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       return runProviderCli({
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
-          ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
+          TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
@@ -754,6 +756,15 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
                 reviewChecks.delete(reviewChecks.keys().next().value!);
               }
               reviewChecks.set(id, { command: label, state: event.state, exitCode: event.exitCode ?? (event.state === "done" ? 0 : undefined) });
+            }
+          }
+          if (event.type === "tool" && event.state === "done" && event.readPath) {
+            const path = relative(task.root, resolve(task.root, event.readPath)).replaceAll("\\", "/");
+            const user = leading[turnStart];
+            if (user?.role === "user" && path && path !== ".." && !path.startsWith("../") && !isAbsolute(path) &&
+                path.length <= 512 && !isSecretPath(path) && !detectSecrets(path).length && clean(path) === path) {
+              const paths = user.readPaths ??= [];
+              if (paths.length < 32 && !paths.includes(path)) paths.push(path);
             }
           }
           transcript.apply(event);
@@ -1501,6 +1512,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       memory: !continuation && savedCap === undefined && task.savedLocally && !usesCodePlugin
         ? codeMemoryFor(process.env.TOMVERSE_DESKTOP_CODE_MEMORY, command.project, clean) : undefined,
       taskPlan: mode === "ask" ? undefined : mode,
+      progressInstructions: mode === "ask" ? TASK_LIST_GUIDANCE : undefined,
       codePlugin: usesCodePlugin ? (action, signal) => requestCodePlugin(control, action, signal) : undefined,
       git: !usesCodePlugin && !remote && readAgentGitSwitch(process.env.TOMVERSE_DESKTOP_GIT_AGENT_SWITCH) ? (action, signal) => requestGitAction(control, action, signal) : undefined,
       // The main process decides which host tools a run gets (the person's settings) and checks every request again; a run that

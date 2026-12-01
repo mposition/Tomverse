@@ -6,6 +6,7 @@ import { commandNamesSecretPath, isSecretPath } from "../../../tomverse-cli/src/
 import type { PermissionModeId } from "../permission-contract";
 import { LIVE_CLI_LIMITS, cliModelArgumentPattern, providerConfigFolders, type CliPermissionPlan, type LiveAcpProvider } from "../provider-cli-exec-contract";
 import type { CliProtocolModel } from "../code-execution";
+import { validSteps } from "../reported-task-list";
 import type { CliApproval, ExecEvent, ExecFile } from "./provider-cli-exec";
 
 /**
@@ -768,7 +769,7 @@ function acpModelState(session: Json) {
   return { configId: config?.id, current: config ? config.currentValue : legacy?.currentModelId, models };
 }
 
-type Tool = { kind: string; title: string; files: ExecFile[]; command?: string };
+type Tool = { kind: string; title: string; files: ExecFile[]; command?: string; readPath?: string };
 
 export function createAcpClient(options: AcpClientOptions) {
   let nextId = 1;
@@ -926,7 +927,8 @@ export function createAcpClient(options: AcpClientOptions) {
       addFile(isRecord(location) ? text(location.path, 2_048) : undefined, false);
     }
     const command = known?.command ?? commandOf(raw) ?? (kind === "execute" ? title : undefined);
-    if (tools.size < 5_000 || known) tools.set(id, { kind, title, files, ...(command ? { command } : {}) });
+    const readPath = kind === "read" ? text(raw?.path, 2048) ?? text(raw?.file_path, 2048) ?? known?.readPath : undefined;
+    if (tools.size < 5_000 || known) tools.set(id, { kind, title, files, readPath, ...(command ? { command } : {}) });
     const status = text(update.status, 20);
     const state = (status && toolStates[status]) || "running";
     if (kind === "execute") {
@@ -935,7 +937,7 @@ export function createAcpClient(options: AcpClientOptions) {
       return [{ type: "command", id, command: command ?? "", state, ...(state !== "running" && printed ? { output: printed.slice(-LIVE_CLI_LIMITS.commandOutput) } : {}) }];
     }
     if (fileKinds[kind] || kind === "delete") return [{ type: "files", id, files, state }];
-    return [{ type: "tool", id, name: title.slice(0, 120), detail: text(raw?.path, 300) ?? text(raw?.file_path, 300) ?? text(raw?.pattern, 300) ?? text(raw?.query, 300) ?? text(raw?.url, 300), state }];
+    return [{ type: "tool", id, name: title.slice(0, 120), ...(state === "done" && readPath && { readPath }), detail: text(raw?.path, 300) ?? text(raw?.file_path, 300) ?? text(raw?.pattern, 300) ?? text(raw?.query, 300) ?? text(raw?.url, 300), state }];
   }
 
   function onUpdate(update: Json) {
@@ -956,6 +958,11 @@ export function createAcpClient(options: AcpClientOptions) {
     }
     if (kind === "agent_thought_chunk" || kind === "user_message_chunk") return;
     flush();
+    if (kind === "plan" && Array.isArray(update.entries) && update.entries.length <= 24) {
+      const rows = update.entries.map(row => isRecord(row) && { title: row.content, status: row.status });
+      if (validSteps(rows)) options.emit({ type: "checklist", steps: rows });
+      return;
+    }
     const id = text(update.toolCallId, 200);
     if ((kind === "tool_call" || kind === "tool_call_update") && id) {
       trackToolCall(calls, id, update);

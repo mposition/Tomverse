@@ -508,6 +508,19 @@ const unsafeSession: Record<LiveAcpProvider, Session> = {
   mistral: { modes: modesOf("mistral", "accept-edits") }, minimax: { modes: modesOf("minimax", "default"), config: { permissionMode: "auto" } }, google: { modes: modesOf("google", "accept-edits") },
 };
 
+test("Kimi reports its current plan and only identifies a read after the tool completes", async () => {
+  await withProject(async directory => {
+    const run = acpRun(directory, { scenario: "progress" }, { provider: "moonshot" });
+    const result = await runProviderCli(run);
+    assert.equal(result.status, "completed");
+    assert.deepEqual(run.events.find(event => event.type === "checklist"), { type: "checklist", steps: [
+      { title: "Review the request", status: "completed" }, { title: "Read the marker", status: "in_progress" },
+    ] });
+    const reads = run.events.flatMap(event => event.type === "tool" && event.readPath ? [[event.state, event.readPath]] : []);
+    assert.deepEqual(reads, [["done", "notes.txt"]]);
+  });
+});
+
 function acpRun(directory: string, scenario: object, overrides: Partial<ExecRun> = {}): ExecRun & { events: ExecEvent[] } {
   const events: ExecEvent[] = [];
   const provider = (overrides.provider ?? "mistral") as LiveAcpProvider;

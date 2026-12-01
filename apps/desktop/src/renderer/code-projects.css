@@ -32,8 +32,11 @@
 .code-sidebar-project-header:has(.code-sidebar-project-title[aria-current]) { background: var(--raised); }
 .code-sidebar-project-header > .icon { flex: none; width: 28px; height: 30px; }
 .code-sidebar-project-header > .code-project-disclosure { width: 21px; }
-.code-sidebar-project-title { min-width: 0; flex: 1; display: flex; align-items: center; gap: 7px; text-align: left; }
+.code-sidebar-project-title { min-width: 0; flex: 1; display: flex; align-items: center; gap: 7px; text-align: left; padding-inline: 0; font-size: 14px; font-weight: 600; }
 .code-sidebar-project-title svg { flex: none; }
+.code-project-tasks { margin-inline-start: 30px; padding-inline-start: 20px; border-inline-start: 1px solid var(--line); }
+.code-sidebar-project .code-project-tasks > ul { margin-inline-start: 0; }
+.code-project-tasks .code-history-title { font-size: 13px; font-weight: 400; }
 .code-sidebar-project-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-sidebar-project-title:hover:not(:disabled), .code-sidebar-project-title:focus-visible { color: var(--focus); }
 .sidebar-project-settings { width: min(270px, calc(100vw - 40px)); padding: 4px; }

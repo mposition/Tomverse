@@ -315,9 +315,31 @@ test("New task keeps an API worker running while another project answers and sta
     assert.deepEqual(new Set(runs.map(({ folder }) => folder)), new Set([w.alpha, w.beta]));
     const beta = (await state(page)).task!.id;
     assert.notEqual(alpha, beta);
+    const alphaProject = page.getByRole("region", { name: "alpha", exact: true });
+    const alphaRow = alphaProject.locator(".code-history-title").filter({ hasText: "Hold alpha" });
+    const betaRow = page.getByRole("region", { name: "beta", exact: true }).locator(".code-history-title").filter({ hasText: "Hold beta" });
+    // Wait for the inactive project's saved history as well as its running row.
+    await expect.poll(async () => (await page.evaluate((id) => window.desktop.codeProjectHistory(id), (await state(page)).codeProjects!.items[0]!.id))?.some((row) => row.id === alpha)).toBe(true);
+    await expect(alphaRow).toHaveCount(1);
+    await expect(alphaRow.locator(".code-running-spinner")).toBeVisible();
+    await alphaRow.click();
+    await expect.poll(async () => (await state(page)).task?.id).toBe(alpha);
+    await expect(betaRow).toHaveCount(1);
+    await betaRow.click();
+    await expect.poll(async () => (await state(page)).task?.id).toBe(beta);
+    await expect(alphaRow).toHaveCount(1);
+    const layout = await alphaProject.evaluate((group) => {
+      const folder = group.querySelector(".code-sidebar-project-title span")!;
+      const task = group.querySelector(".code-history-title span")!;
+      return { indent: task.getBoundingClientRect().left - folder.getBoundingClientRect().left,
+        folderWeight: Number(getComputedStyle(folder).fontWeight), taskWeight: Number(getComputedStyle(task).fontWeight) };
+    });
+    assert.ok(layout.indent >= 12 && layout.folderWeight > layout.taskWeight, JSON.stringify(layout));
     finishAlpha();
     await expect.poll(async () => (await state(page)).parallel!.rows.find((row) => row.taskId === alpha)?.outcome).toBe("completed");
     assert.equal((await state(page)).task?.id, beta);
+    await expect(alphaRow).toHaveCount(1);
+    await expect(alphaRow.locator(".code-running-spinner")).toHaveCount(0);
     assert.equal((await state(page)).busy, true);
     finishBeta();
     await expect(page.getByText("Beta finished", { exact: true }).first()).toBeVisible();
@@ -331,11 +353,18 @@ test("New task keeps an API worker running while another project answers and sta
   }
 });
 
-test("consecutive Code progress messages and Markdown paragraphs have a compact gap", { timeout: 60_000 }, async () => {
+test("read-only task lists update through real reads, survive reopening and keep Markdown progress compact", { timeout: 60_000 }, async () => {
   const w = await workspace("tomverse-code-message-spacing-");
-  const gateway = await new FakeGateway({ script: (_body, index) => index === 0
-    ? { text: "Checking the folder.", toolCalls: [{ name: "list_files", args: { path: "." } }] }
-    : { text: "Found the folder.\n\nReady to continue." } }).start();
+  await writeFile(join(w.alpha, "marker.txt"), "Fixture file");
+  let finish!: () => void;
+  const release = new Promise<void>(resolve => { finish = resolve; });
+  const list = (first: string, second: string) => ["```tomverse-tasks", `[${first}] Read the marker`, `[${second}] Verify the change`, "```"].join("\n");
+  const gateway = await new FakeGateway({ async script(body, index) {
+    assert.match(JSON.stringify(body.messages), /tomverse-tasks/);
+    if (!index) return { text: list("~", " ") + "\nChecking the folder.", toolCalls: [{ name: "read_file", args: { path: "marker.txt" } }] };
+    await release;
+    return { text: list("x", "~") + "\nFound the folder.\n\nReady to continue." };
+  } }).start();
   let app: ElectronApplication | undefined;
   try {
     const descriptor = join(w.directory, "fixture.json");
@@ -348,17 +377,30 @@ test("consecutive Code progress messages and Markdown paragraphs have a compact 
     await selectCodeMode(page, "ask");
     await page.getByRole("textbox", { name: "Code request", exact: true }).fill("Inspect the folder");
     await page.getByRole("button", { name: "Send Code request" }).click();
+    const checklist = page.locator(".reported-task-list");
+    await expect(checklist).toContainText("0/2 complete");
+    await expect(checklist.getByText("Running", { exact: true })).toBeVisible();
+    finish();
     await expect.poll(async () => (await state(page)).task?.status).toBe("completed");
     const id = (await state(page)).task!.id!;
     await page.evaluate(async (id) => { await window.desktop.newTask(); await window.desktop.openHistory(id); }, id);
     const lines = page.locator(".code-thread .entry--assistant p");
     await expect(lines).toHaveText(["Checking the folder.", "Found the folder.", "Ready to continue."]);
+    await expect(checklist).toHaveCount(1);
+    await expect(checklist).toContainText("1/2 complete");
+    await expect(checklist).toContainText("In progress when the run ended");
+    await expect(page.locator(".task-status")).toContainText("Run ended");
+    await expect(page.locator(".code-thread")).not.toContainText("tomverse-tasks");
+    await page.locator(".code-read-evidence summary").click();
+    await expect(page.locator(".code-read-evidence code")).toHaveText(["marker.txt"]);
+    assert.equal(gateway.completions.length, 2);
     const gaps = await lines.evaluateAll((elements) => elements.slice(1).map((el, i) => el.getBoundingClientRect().top - elements[i]!.getBoundingClientRect().bottom));
     assert.ok(gaps.every((gap) => gap >= 0 && gap <= 5), JSON.stringify(gaps));
     const turnGap = await page.locator(".code-thread").evaluate((thread) =>
       thread.querySelector(".entry--assistant")!.getBoundingClientRect().top - thread.querySelector(".entry--user")!.getBoundingClientRect().bottom);
     assert.ok(turnGap >= 12);
   } finally {
+    finish();
     await app?.close().catch(() => undefined);
     await gateway.stop();
     await removeNativeFixtureDirectory(w.directory);
