@@ -887,7 +887,8 @@ test("optimizer distinguishes recorded timeouts and historical errors without in
   assert.match(AUTO_ROUTER_GENERATOR_SYSTEM, /never by one decision's credits/);
   assert.doesNotMatch(AUTO_ROUTER_GENERATOR_SYSTEM, /\d+-credit/);
   assert.match(AUTO_ROUTER_GENERATOR_SYSTEM, /Do not infer parsing or provider causes from aggregate counts/);
-  assert.match(AUTO_ROUTER_GENERATOR_SYSTEM, /errors alone or zero recorded timeouts do not justify changing it/);
+  assert.match(AUTO_ROUTER_GENERATOR_SYSTEM, /Raise routerTimeoutMs only when at least \d+% of decisions recorded a timeout/);
+  assert.match(AUTO_ROUTER_GENERATOR_SYSTEM, /Lower it only with zero recorded timeouts, zero unclassified errors and p90/);
 });
 
 test("a catalogue price set apart from the tier default reaches the generator as deliberate", async () => {

@@ -13,13 +13,14 @@ class Reauthentication extends Error {}
 
 let session, permitted, recentAuthError, rateLimitCalls, setCalls, setResult;
 let latencyReads = 0;
+let routerTimeoutMs = null;
 let latencyEvidence = { status: "available", windowDays: 7, truncated: false, sampleCount: 0, omittedGroups: 0, groups: [] };
 mock.module(mod("lib/responseLatencyStore.ts"), {
   namedExports: { readResponseLatencyEvidence: async () => { latencyReads++; return latencyEvidence; } },
 });
 mock.module(mod("lib/autoRouterTunablesRead.ts"), {
   namedExports: {
-    readAutoRouterTunables: async () => ({ routerTimeoutMs: null, excluded: [], timeoutRevertedAt: null }),
+    readAutoRouterTunables: async () => ({ routerTimeoutMs, excluded: [], timeoutRevertedAt: null }),
     readSettingAutoApply: async () => false,
   },
 });
@@ -99,6 +100,7 @@ test.beforeEach(() => {
   setCalls = [];
   setResult = { ok: true, changed: true };
   latencyReads = 0;
+  routerTimeoutMs = null;
 });
 
 test("reading current measurements needs no optimizer cycle or write permission", async () => {
@@ -109,11 +111,16 @@ test("reading current measurements needs no optimizer cycle or write permission"
   let body = await response.json();
   assert.deepEqual(body.cycles, []);
   assert.deepEqual(body.responseLatency, latencyEvidence);
+  assert.equal(body.settings.effectiveBaseTimeoutMs, 7_000);
+  assert.equal(body.settings.routerTimeoutMs, null);
+  routerTimeoutMs = { value: 8_500, previous: 7_000, setAt: "2026-11-24T00:00:00Z", cycleId: "test", reason: "test" };
   latencyEvidence = { status: "unavailable", windowDays: 7 };
   response = await route.GET(req);
   body = await response.json();
   assert.equal(response.status, 200);
   assert.deepEqual(body.responseLatency, latencyEvidence);
+  assert.equal(body.settings.effectiveBaseTimeoutMs, 8_500);
+  assert.deepEqual(body.settings.routerTimeoutMs, routerTimeoutMs);
   assert.equal(latencyReads, 2, "each refresh reads current evidence");
   assert.equal(setCalls.length, 0);
 });

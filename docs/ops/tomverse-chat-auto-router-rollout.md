@@ -140,6 +140,19 @@ that reason: a silent reshuffle mid-measurement replaces the population under
 the metrics without replacing the metrics. Change it deliberately, and treat
 the figures either side as separate runs.
 
+### Reading the router deadline
+
+Admin › Routing › Optimizer shows the effective base deadline, including when
+there is no stored override. Use `timeoutMs` in `chat_auto_llm_router` for
+the deadline used by an individual call. Rewrite and combined image intent
+can use a longer deadline than the base.
+
+Join `auto_llm_router_call_failed` by `traceId` before interpreting timeout
+counts. `abortSource: router_deadline` means the app timer fired first.
+`abortSource: caller` identifies a caller cancellation. Provider HTTP
+failures retain their own status codes. Match the observed deadline and
+request shape when comparing p90 or considering a setting proposal.
+
 ## 4. Who is excluded, and why
 
 - **Guests.** Structural rather than commercial: Auto's stickiness and
