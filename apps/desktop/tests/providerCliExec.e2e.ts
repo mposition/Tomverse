@@ -997,7 +997,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     assert.ok(await dead(open.parent), "the CLI stopped with the app");
     assert.ok(await dead(open.child), "its child stopped with the app");
 
-    assert.equal(gateway.completions.length, 2, "Only the two API paths send completions");
+    assert.equal(gateway.completions.length, 1, "Only the explicitly submitted API request sends a completion");
   } finally {
     releaseParallelRoute();
     if (!closed) await app?.close().catch(() => undefined);
