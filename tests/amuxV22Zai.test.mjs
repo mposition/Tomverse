@@ -94,11 +94,7 @@ test("the run is Claude Code's environment with Z.ai's endpoint, key and model, 
     assert.equal(amuxV22ChannelPreflight("zai", config,
       { exists: (path) => path.replaceAll("\\", "/").endsWith(`/.claude/${name}`) }),
     "project_cli_config_present", name);
-  assert.equal(amuxV22ChannelPreflight("zai", config, { exists: () => false, ownGitDir: () => true }), null);
-  // A linked worktree (or no repository at all) would read another checkout's settings.
-  assert.equal(amuxV22ChannelPreflight("zai", config, { exists: () => false, ownGitDir: () => false }),
-    "project_cli_config_present");
-  assert.equal(amuxV22ChannelPreflight("zai", config, { exists: () => false }), "project_cli_config_present");
+  assert.equal(amuxV22ChannelPreflight("zai", config, { exists: () => false }), null);
 });
 
 test("the key is read only from a root-owned regular file nobody else may read", async () => {
@@ -166,6 +162,8 @@ test("a Z.ai run's file tools may use the checkout and nothing else, its key, pr
   const claude = amuxV22ClaudeArgs(request, { flow: true });
   assert.deepEqual(args.slice(0, claude.length - 1), claude.slice(0, -1));
   assert.equal(value(args, "--permission-prompts"), "none");
+  // No project or local settings file, whenever it was written.
+  assert.equal(value(args, "--setting-sources"), "user");
   // No bare file tool: every file outside the checkout would be a question,
   // and the run answers none.
   assert.equal(value(args, "--allowedTools"),
@@ -177,8 +175,7 @@ test("a Z.ai run's file tools may use the checkout and nothing else, its key, pr
     `Read(/${config.claudeConfigDir}/**)`, `Edit(/${config.claudeConfigDir}/**)`,
     "Read(//proc/**)", "Edit(//proc/**)",
     `Read(/${config.homePath}/**)`, `Edit(/${config.homePath}/**)`,
-    ...[".git", ".git/**", ".claude/settings.json", ".claude/settings.local.json"]
-      .map((path) => `Edit(/${config.worktreePath}/${path})`)].join(",")]);
+    ...[".git", ".git/**"].map((path) => `Edit(/${config.worktreePath}/${path})`)].join(",")]);
   // A checkout inside the run home keeps its own reads; the home is then not denied.
   const inside = { ...config, worktreePath: `${config.homePath}/checkout` };
   assert.ok(!amuxV22PlanDisallowedTools(inside)[1].includes(`Read(/${config.homePath}/**)`));

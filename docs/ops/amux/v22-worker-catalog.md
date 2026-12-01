@@ -189,7 +189,7 @@ key. The run passes Claude Code deny rules (`--disallowedTools`) for `Read` and
 checkout is inside it) and `/proc` (the CLI's environment holds the key). Its
 `--allowedTools` names the checkout's path for the file tools, so any other file
 on the host is a question the run never answers (`--permission-prompts none`),
-and in the checkout the file tools may not write `.git` or Claude Code's settings;
+and in the checkout the file tools may not write `.git`;
 Claude Code applies them before a file tool runs, and the jailed shell never
 gets the key.
 
@@ -198,8 +198,10 @@ the run), so no profile setting, hook or plugin of the worker's own applies to
 a run that holds the key. A host with Claude Code managed settings
 (`/etc/claude-code/managed-settings.json`) is refused. A checkout that
 contains `.claude/settings.json` or `.claude/settings.local.json` is refused
-too, because either file could point the endpoint elsewhere or add a hook, and
-so is a linked worktree, where Claude Code reads the main checkout's as well.
+too, because either file could point the endpoint elsewhere or add a hook. The
+run also passes `--setting-sources user`, so only its fresh, empty profile's
+settings apply and a file written during the run changes nothing. Whether that
+leaves the repository's `CLAUDE.md` out is a box check before activation.
 
 Receipts are Claude Code's result counts recorded under `zai` (source
 `zai_claude_result`) and settled as the selected model. Its quota is the Coding
