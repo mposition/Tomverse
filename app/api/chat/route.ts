@@ -6949,7 +6949,10 @@ async function handleChatPost(
                     }
                 }
                 searchObservation?.presearch(injected, Boolean(lookupStep));
-            } finally { finishPresearch(); }
+            } finally {
+                const presearchMs = finishPresearch();
+                searchObservation?.recordPresearchMs(presearchMs);
+            }
             await providerBudgetNotice;
         }
         const { messages: splitSdkMessages, instructions: sdkInstructions } =
@@ -7654,7 +7657,7 @@ async function handleChatPost(
                 turnTimingLogged = true;
                 latency.finish(outcome, dispatched.modelId, dispatched.provider);
                 logChatTurnTiming({
-                    search: searchObservation?.summary(outcome === "completed" ? generatedText : null),
+                    search: searchObservation?.summary(outcome === "completed" && dispatched.attemptIndex === 0 ? generatedText : null),
                     traceId,
                     modelId: dispatched.modelId,
                     provider: dispatched.provider,
