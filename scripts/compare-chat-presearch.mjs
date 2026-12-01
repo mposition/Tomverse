@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { latencyDistribution } from "../lib/responseLatencyCore.ts";
+import { readSignedTimings } from "./read-chat-presearch-timings.mjs";
 
 const count = z.number().int().nonnegative();
 const labels = z.string().regex(/^[a-z0-9_.-]{1,100}$/i);
@@ -118,22 +119,6 @@ async function readRecords(path) {
   if (!text) return [];
   try { return text.startsWith("[") ? JSON.parse(text) : text.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)); }
   catch { throw new Error("Expected a JSON array or JSON lines."); }
-}
-
-async function readSignedTimings(pairs) {
-  const { Client } = await import("pg");
-  const { resolvePostgresConnectionConfig } = await import("../lib/postgresConnectionConfigCore.mjs");
-  const config = resolvePostgresConnectionConfig(process.env.DATABASE_URL);
-  const client = new Client({ connectionString: config.connectionString, options: config.poolOptions,
-    connectionTimeoutMillis: 5000, statement_timeout: 10000 });
-  await client.connect();
-  try {
-    await client.query("BEGIN READ ONLY");
-    const ids = pairs.flatMap(pair => [pair.off + ":client", pair.on + ":client"]);
-    const result = await client.query('SELECT id, source, product, mode, outcome, timings FROM "ResponseLatencySample" WHERE id = ANY($1::text[])', [ids]);
-    await client.query("COMMIT");
-    return result.rows;
-  } finally { await client.end(); }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
