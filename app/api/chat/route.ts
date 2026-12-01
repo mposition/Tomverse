@@ -7379,6 +7379,7 @@ async function handleChatPost(
             modelId: modelConfig.id,
             provider: modelConfig.provider,
             reasoning: modelConfig.reasoning,
+            usageClass: modelConfig.usageClass as AiModel["usageClass"],
             abortController: initialAttemptAbortController,
             stream: result,
             reader: faultedReader(
@@ -8266,7 +8267,7 @@ async function handleChatPost(
                     abortCause: "first_response_timeout",
                     phase: "first_response",
                     mode: latency.dimensions.mode,
-                    usageClass: modelConfig.usageClass,
+                    usageClass: dispatched.usageClass,
                     elapsedMs,
                     timestamp: new Date().toISOString(),
                 })
@@ -8306,7 +8307,7 @@ async function handleChatPost(
             firstTokenWatchStarted = true;
             const plan = resolveChatStreamKeepalivePlan();
             const delayNoticeMs = conversationProductKey === "chat" && conversationRouting?.selectionMode !== "auto" &&
-                latency.dimensions.mode === "manual" && modelConfig.usageClass === "apex"
+                latency.dimensions.mode === "manual" && dispatched.usageClass === "apex"
                 ? resolveManualApexDelayNoticeMs(plan.firstTokenDeadlineMs) : null;
             let delayNoticeLogged = false;
             keepaliveWriter = setInterval(() => {
@@ -8870,6 +8871,7 @@ async function handleChatPost(
             dispatched.modelId = plan.modelId;
             dispatched.provider = plan.provider;
             dispatched.reasoning = plan.modelConfig.reasoning;
+            dispatched.usageClass = plan.modelConfig.usageClass;
             appliedEffort = nextEffort;
             dispatched.abortController = nextAttemptAbortController;
             dispatched.stream = nextStream;

@@ -3003,6 +3003,12 @@ test("a stall after the swap cancels the fallback's stream, settles and releases
   assert.ok(attempts[0].cancelledWith, "the primary stream was left open");
   assert.ok(attempts[1].cancelledWith, "the fallback stream was left open");
 
+  const timeoutWarnings = warningEvents("chat_stream_first_token_timeout");
+  assert.equal(timeoutWarnings.length, 1);
+  const timeout = JSON.parse(timeoutWarnings[0]);
+  assert.equal(timeout.modelId, "deepseek-v4-flash");
+  assert.equal(timeout.usageClass, "standard");
+
   assert.equal(ledger.settlements.length, 1);
   assert.equal(ledger.settlements[0].outcome, "failed");
   assert.equal(ledger.releases.length, 1);
