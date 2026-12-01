@@ -81,6 +81,9 @@ const REFINER_PROMPT = "이 질문에 답해 줘. 사용자가 작성한 질문�
 const REFINER_SCOPE_ID = "44444444-4444-4444-8444-444444444444";
 const REFINER_SUGGESTION_ID = "55555555-5555-4555-8555-555555555555";
 let refinerMode: "explicit" | "auto" | null = null;
+let presearchPreparationTrial: { question: string; source: { title: string; url: string; snippet: string }; order: string[] } | undefined;
+const authoredFixtureQuestion = () => presearchPreparationTrial?.question ?? "이 질문에 답해 줘";
+const delayFixture = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 let refinerRoutingOrder: string[] | null = null;
 type LatencyContext = NonNullable<ResponseLatencySample["context"]>;
 const refinerTimingArms: NonNullable<LatencyContext["refinerRouterPreparation"]>[] = [];
@@ -184,6 +187,10 @@ mock.module(mod("lib/webSearchBackendAdapter.ts"), { namedExports: {
   runWebSearchBackendRequest: async (_backend: unknown, request: { query: string }) => {
     assert.equal(ledger.accessAcquisitions, 1, "search cannot precede credit admission");
     presearchCalls.push(request);
+    if (presearchPreparationTrial) {
+      presearchPreparationTrial.order.push("presearch");
+      return { ok: true, results: [presearchPreparationTrial.source] };
+    }
     if (pairedSearchCase) {
       const result = [pairedSearchCase.initial, pairedSearchCase.followUp].find(source => source.query === request.query);
       assert.ok(result, "use the same two official sources in both arms");
@@ -234,6 +241,14 @@ mock.module(mod("lib/externalContinuationService.ts"), { namedExports: { ...real
 const realSettings = require(resolve(ROOT, "lib/appSettings.ts")) as typeof import("../../lib/appSettings");
 mock.module(mod("lib/appSettings.ts"), { namedExports: { ...realSettings,
   isExternalContinuationEnabledCached: async () => continuationScenario ? true : realSettings.isExternalContinuationEnabledCached(),
+  isAutoExplorationEnabled: async () => {
+    if (!presearchPreparationTrial) return realSettings.isAutoExplorationEnabled();
+    const { order } = presearchPreparationTrial;
+    order.push("settings_start");
+    await delayFixture(70);
+    order.push("settings_done");
+    return false;
+  },
 } });
 const realLatency = require(resolve(ROOT, "lib/responseLatencyServer.ts")) as typeof import("../../lib/responseLatencyServer");
 mock.module(mod("lib/responseLatencyServer.ts"), { namedExports: {
@@ -321,6 +336,7 @@ mock.module(mod("lib/autoLlmRouter.ts"), { namedExports: {
       textRefinerTrial.order.push("router");
       input.onCallOutcome?.("picked");
     }
+    presearchPreparationTrial?.order.push("router");
     paidRouterCalls++;
     return { modelId: llmSearchModelId ?? input.ruleModelId,
       rewrite: llmRouterRewrite, searchQueries: llmSearchQueries, requiresFileGeneration: llmSearchFileIntent, simpleLookup: llmSimpleLookup };
@@ -351,6 +367,12 @@ mock.module(mod("lib/promptRefinerChatExecutionStore.ts"), { namedExports: {
     input: Parameters<typeof import("../../lib/promptRefinerChatExecutionStore").previewPromptRefinerChatExecution>[0]
   ) => {
     assert.ok(refinerMode);
+    if (presearchPreparationTrial) {
+      const { order } = presearchPreparationTrial;
+      order.push("refiner_start");
+      await delayFixture(80);
+      order.push("refiner_done");
+    }
     refinerRoutingOrder?.push("refiner");
     if (textRefinerTrial) {
       textRefinerTrial.order.push("refiner start");
@@ -360,12 +382,12 @@ mock.module(mod("lib/promptRefinerChatExecutionStore.ts"), { namedExports: {
     const view = validatePromptRefinerChatExecution({ ...input,
       held: { id: REFINER_SUGGESTION_ID, userId: USER_ID, conversationId: CONVERSATION_ID,
         surface: "chat", scopeId: REFINER_SCOPE_ID, scopeEpoch: 1, recoveryEpoch: 0,
-        sourceMessageId: SOURCE_USER_MESSAGE_ID, sourcePrompt: "이 질문에 답해 줘",
-        refinedPrompt: REFINER_PROMPT, requestId: "66666666-6666-4666-8666-666666666666",
+        sourceMessageId: SOURCE_USER_MESSAGE_ID, sourcePrompt: authoredFixtureQuestion(),
+        refinedPrompt: presearchPreparationTrial ? `${authoredFixtureQuestion()} Cite the source.` : REFINER_PROMPT, requestId: "66666666-6666-4666-8666-666666666666",
         refinerVersion: "suggest-v2", mode: refinerMode, state: "ready",
         expiresAt: new Date("2026-10-10T00:05:00Z") },
       facts: { userId: USER_ID, conversationId: CONVERSATION_ID,
-        sourceMessageId: SOURCE_USER_MESSAGE_ID, persistedSourcePrompt: "이 질문에 답해 줘",
+        sourceMessageId: SOURCE_USER_MESSAGE_ID, persistedSourcePrompt: authoredFixtureQuestion(),
         recoveryEpoch: 0, scope: { id: REFINER_SCOPE_ID, epoch: 1, surface: "chat", conversationId: CONVERSATION_ID },
         dbNow: new Date("2026-10-10T00:00:00Z"), explicitEnabled: refinerMode === "explicit",
         autoEnabled: refinerMode === "auto", autoConversation: conversationSelectionMode === "auto", killSwitch: false },
@@ -384,6 +406,7 @@ mock.module(mod("lib/promptRefinerChatExecutionStore.ts"), { namedExports: {
   },
 } });
 let forceAnthropicPrimary = false;
+let useApexUsageClass = false;
 // Anthropic chat models are file-capable by provider now, and a turn that was
 // offered tools is never retried on another model (`tools_offered`). The
 // forced-Anthropic case is about the location cache across a fallback, so its
@@ -393,6 +416,9 @@ mock.module(mod("lib/modelRegistry.ts"), { namedExports: {
   ...realModelRegistry,
   getRuntimeModels: async (...args: Parameters<typeof realModelRegistry.getRuntimeModels>) => {
     const models = await realModelRegistry.getRuntimeModels(...args);
+    if (useApexUsageClass) {
+      return models.map(model => model.id === REQUESTED_MODEL_ID ? { ...model, usageClass: "apex" as const } : model);
+    }
     return forceAnthropicPrimary
       ? models.map((model) => model.provider === "anthropic" ? { ...model, fileToolsOverride: false } : model)
       : models;
@@ -843,6 +869,7 @@ let fallbackBehaviour:
   | "partial"
   | "completion_wait" = "answers";
 let primaryAnswerChunks: string[] | undefined;
+let primaryAnswerGate: Promise<void> | undefined;
 /** Reasoning parts the answering attempt reports to `onChunk` first. */
 let providerReasoningParts: Array<Record<string, unknown>> | undefined;
 /** Extra request headers for the next `ask`. */
@@ -933,6 +960,7 @@ mock.module("ai", {
         textStream: new ReadableStream<string>({
           async start(controller) {
             if ((index === 0 && injectPrimaryFault) || silent) return;
+            if (index === 0 && primaryAnswerGate) await primaryAnswerGate;
             // Stream parts the text stream never carries, as the SDK hands
             // them to `onChunk` before the first visible token.
             for (const chunk of providerReasoningParts ?? []) void options.onChunk?.({ chunk } as never);
@@ -1116,7 +1144,7 @@ const OVERRIDES: Record<string, Record<string, (args: never) => unknown>> = {
       }
       return {
         id: where?.id ?? SOURCE_USER_MESSAGE_ID,
-        content: pairedSearchCase?.question ?? trivialRouterTrial?.text ?? "이 질문에 답해 줘",
+        content: pairedSearchCase?.question ?? trivialRouterTrial?.text ?? authoredFixtureQuestion(),
         attachments: persistedSourceAttachments,
       };
     },
@@ -1913,10 +1941,15 @@ mock.module(mod("lib/routingDispatchInstrumentation.ts"), {
 
 /* The one timing line per turn (lib/chatTurnTiming.ts). */
 const timingLines: Array<Record<string, unknown>> = [];
+const delayLines: Array<Record<string, unknown>> = [];
 const realInfo = console.info.bind(console);
 console.info = (...args: unknown[]) => {
   if (typeof args[0] === "string" && args[0].includes('"chat_turn_timing"')) {
     timingLines.push(JSON.parse(args[0]) as Record<string, unknown>);
+    return;
+  }
+  if (typeof args[0] === "string" && args[0].includes('"chat_manual_apex_first_response_delayed"')) {
+    delayLines.push(JSON.parse(args[0]) as Record<string, unknown>);
     return;
   }
   realInfo(...args);
@@ -2002,6 +2035,7 @@ const ask = async (
     | "during_primary_reader_cancel" = "none",
   requestedModelId = REQUESTED_MODEL_ID,
   reasoningEffort?: "low" | "medium" | "high",
+  dispatch = (post: RouteModule["POST"], request: Request) => post(request),
 ) => {
   activeSession = {
     user: { id: USER_ID, email: "fallback-qa@tomverse.app" },
@@ -2050,7 +2084,8 @@ const ask = async (
   const requestAbortController = new AbortController();
   abortActiveRequest = () =>
     requestAbortController.abort("client stopped during fallback transition");
-  const response = await POST(
+  const startedAt = performance.now();
+  const response = await dispatch(POST,
     new Request(fusionPayload ? "http://127.0.0.1:3100/api/chat/router-location" : "http://127.0.0.1:3100/api/chat", {
       method: "POST",
       headers: {
@@ -2085,6 +2120,19 @@ const ask = async (
     throw new Error(`status ${response.status}: ${await response.text()}`);
   }
   const observedResponse = textRefinerTrial?.observeResponse(response.clone());
+  const clientTiming = presearchPreparationTrial && response.ok
+    ? (async () => {
+        let firstContentMs: number | null = null;
+        const streamed = await consumeChatStream({
+          reader: response.clone().body!.getReader(),
+          liveness: { noteKeepalive() {}, noteVisibleChunk() {} },
+          onProgress: ({ displayText }) => {
+            if (firstContentMs === null && displayText.trim()) firstContentMs = Math.round(performance.now() - startedAt);
+          },
+        });
+        return { firstContentMs, completionMs: Math.round(performance.now() - startedAt), text: streamed.displayText };
+      })()
+    : null;
   /*
     The body read is allowed to fail, and one case needs it to.
 
@@ -2144,7 +2192,7 @@ const ask = async (
     );
   }
   await observedResponse;
-  return { response, ...read };
+  return { response, ...read, clientTiming: await clientTiming };
 };
 
 const { splitRoutingRetrySignal } = require(
@@ -3114,6 +3162,12 @@ test("a stall after the swap cancels the fallback's stream, settles and releases
   assert.ok(attempts[0].cancelledWith, "the primary stream was left open");
   assert.ok(attempts[1].cancelledWith, "the fallback stream was left open");
 
+  const timeoutWarnings = warningEvents("chat_stream_first_token_timeout");
+  assert.equal(timeoutWarnings.length, 1);
+  const timeout = JSON.parse(timeoutWarnings[0]);
+  assert.equal(timeout.modelId, "deepseek-v4-flash");
+  assert.equal(timeout.usageClass, "standard");
+
   assert.equal(ledger.settlements.length, 1);
   assert.equal(ledger.settlements[0].outcome, "failed");
   assert.equal(ledger.releases.length, 1);
@@ -3189,6 +3243,42 @@ test("a decision-free pinned turn preserves the existing dispatch path", async (
     pinnedInputs = null;
     delete process.env.PINNED_DEPLOYMENT_EXECUTION;
     delete process.env.PINNED_DEPLOYMENT_ACCOUNT_ID;
+  }
+});
+
+test("a manual Apex delay is announced without ending a slow successful answer", async () => {
+  const envName = "CHAT_MANUAL_APEX_DELAY_NOTICE_MS";
+  const old = process.env[envName];
+  process.env[envName] = "75";
+  conversationSelectionMode = "manual";
+  useApexUsageClass = true;
+  delayLines.length = 0;
+  let release!: () => void;
+  primaryAnswerGate = new Promise<void>(resolve => { release = resolve; });
+  const completed = ask("answers", "claimed", 200, false, undefined, true, false);
+  try {
+    await Promise.race([
+      until("the Apex delay notice", () => delayLines.length > 0),
+      completed.then(() => assert.fail("the stream finished before the delay notice")),
+    ]);
+    assert.equal(attempts[0].providerAbortedWith, null);
+    assert.equal(ledger.settlements.length, 0);
+    release();
+    const result = await completed;
+    assert.equal(result.streamError, null);
+    assert.ok(result.body.includes('"firstResponseDelayed":true'));
+    assert.equal(splitStreamKeepaliveSignal(splitSearchMetadataTrailer(result.body).displayText).text, ANSWER);
+    assert.equal(delayLines.length, 1);
+    assert.equal(delayLines[0].noticeThresholdMs, 75);
+    assert.equal(delayLines[0].firstTokenDeadlineMs, FIRST_TOKEN_DEADLINE_MS);
+    assert.equal(timingLines[0].outcome, "completed");
+  } finally {
+    release();
+    await completed.catch(() => {});
+    primaryAnswerGate = undefined;
+    useApexUsageClass = false;
+    conversationSelectionMode = "auto";
+    if (old === undefined) delete process.env[envName]; else process.env[envName] = old;
   }
 });
 
@@ -4320,7 +4410,9 @@ test("Guest Auto provider unknown retains the converted hold and confirms its re
 });
 
 
-async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
+type MatchedSearchBrowser = Awaited<ReturnType<typeof import("./support/matched-presearch-browser").openMatchedPresearchBrowser>>;
+
+async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number], repeat = 0, browser?: MatchedSearchBrowser) {
   const oldFlag = process.env.CHAT_ROUTER_PRESEARCH_ENABLED;
   const oldBrave = process.env.BRAVE_SEARCH_API_KEY;
   const oldEnv = process.env.APP_ENV;
@@ -4333,10 +4425,11 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
   llmSearchFileIntent = false;
   const answer = `${initial.snippet} [Source](${initial.url}) ${followUp.snippet} [Source](${followUp.url})`;
   const outcomes = [];
+  const pair = { caseId: fixture.id, repeat, off: "", on: "" };
   const events: Record<string, unknown>[] = [];
-  const pair = { caseId: fixture.id, repeat: 1, off: "", on: "" };
+  const browserTimings: unknown[] = [];
   try {
-    for (const enabled of repeatsInitialSearch ? [true, false] : [false, true]) {
+    for (const enabled of (repeat + Number(repeatsInitialSearch)) % 2 ? [true, false] : [false, true]) {
       process.env.CHAT_ROUTER_PRESEARCH_ENABLED = String(enabled);
       presearchCalls.length = 0;
       const steps: Array<{ hasInitial: boolean; hasFollowUp: boolean; backendCalls: number }> = [];
@@ -4366,7 +4459,15 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
         } }) };
       } });
       const { body, streamError } = await ask("answers", "claimed", 200, false,
-        [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: question }], true, false, undefined, "always");
+        [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: question }], true, false, undefined, "always", "none",
+        undefined, undefined, browser ? async (post, request) => {
+          const { response, timings } = await browser.run(post, request, initial.snippet);
+          const traceId = response.headers.get("X-Request-ID");
+          assert.ok(traceId);
+          assert.ok(timings.firstContentMs !== undefined && timings.firstContentMs <= timings.completionMs);
+          browserTimings.push({ id: `${traceId}:client`, source: "client", mode: "auto", product: "chat", outcome: "completed", timings });
+          return response;
+        } : undefined);
       assert.equal(streamError, null);
       assert.equal(attempts.length, 1);
       assert.equal(attempts[0].modelId, llmSearchModelId);
@@ -4404,12 +4505,7 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
       outcomes.push({ answer: answerText, sources, tools: attempts[0].toolNames.sort() });
     }
     assert.deepEqual(outcomes[0], outcomes[1]);
-    const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
-    const report = comparePresearch([pair], events, []);
-    assert.equal(report.sameModelWithPresearchPairs, 1);
-    for (const metric of ["presearchMs", "answerProviderMs", "firstProviderOutputMs"]) {
-      assert.equal(report.matchedSameModelWithPresearch[metric].onMinusOff.count, 1, metric);
-    }
+    return { pair, events, browserTimings };
   } finally {
     pairedSearchCase = undefined; pairedSearchModel = undefined; llmSearchQueries = undefined; llmSearchModelId = undefined; llmSearchFileIntent = undefined;
     if (oldFlag === undefined) delete process.env.CHAT_ROUTER_PRESEARCH_ENABLED; else process.env.CHAT_ROUTER_PRESEARCH_ENABLED = oldFlag;
@@ -4418,8 +4514,129 @@ async function compareSavedSearch(fixture: (typeof pairedSearchCases)[number]) {
   }
 }
 for (const fixture of pairedSearchCases) {
-  test(`matched presearch keeps official sources and separates provider time: ${fixture.id}`, () => compareSavedSearch(fixture));
+  test(`matched presearch keeps official sources and separates provider time: ${fixture.id}`, async () => {
+    const { pair, events, browserTimings } = await compareSavedSearch(fixture);
+    const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
+    const report = comparePresearch([pair], events, browserTimings);
+    assert.equal(report.sameModelWithPresearchPairs, 1);
+    for (const metric of ["presearchMs", "answerProviderMs", "firstProviderOutputMs"]) {
+      assert.equal(report.matchedSameModelWithPresearch[metric].onMinusOff.count, 1, metric);
+    }
+  });
 }
+
+test("matched Auto search questions overlap Refiner validation with routing settings before the same admitted presearch", async (t) => {
+  const experiment = "CHAT_AUTO_PRESEARCH_PREPARATION_OVERLAP_ENABLED";
+  const env = { ...process.env };
+  process.env.APP_ENV = "dev";
+  process.env.CHAT_ROUTER_PRESEARCH_ENABLED = "true";
+  process.env.BRAVE_SEARCH_API_KEY = "synthetic-never-sent";
+  llmSearchQueries = ["one fact"];
+  llmSearchModelId = "gpt-6-luna";
+  llmSearchFileIntent = false;
+  refinerMode = "auto";
+  conversationSelectionMode = "auto";
+  const cases = [
+    { name: "count", question: "What is the initial count in the published data?", answer: "The initial count is 17." },
+    { name: "total", question: "What is the verified total in the published data?", answer: "The verified total is 42." },
+  ];
+  try {
+    await loadRoute();
+    // Alternate order across the two pairs. Both arms replay the same search response per question.
+    for (const [index, fixture] of cases.entries()) {
+      const outcomes = [];
+      for (const overlap of index === 0 ? [false, true] : [true, false]) {
+        process.env[experiment] = String(overlap);
+        const order: string[] = [];
+        const source = { title: "Published fixture data", url: `https://example.com/${fixture.name}`, snippet: fixture.answer };
+        presearchPreparationTrial = { question: fixture.question, source, order };
+        presearchCalls.length = 0;
+        refinerConsumes = 0;
+        const routerCallsBefore = paidRouterCalls;
+        pairedSearchModel = new MockLanguageModelV4({
+          doStream: async ({ prompt }) => {
+            assert.ok(JSON.stringify(prompt).includes(source.url));
+            order.push("provider");
+            return { stream: new ReadableStream({
+              async start(controller) {
+                controller.enqueue({ type: "text-start", id: "answer" });
+                controller.enqueue({ type: "text-delta", id: "answer", delta: fixture.answer });
+                await delayFixture(25);
+                controller.enqueue({ type: "text-end", id: "answer" });
+                controller.enqueue({ type: "finish", finishReason: { unified: "stop", raw: "fixture" },
+                  usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: 5, text: 5, reasoning: 0 } } });
+                controller.close();
+              },
+            }) };
+          },
+        });
+        const messages = [{ id: SOURCE_USER_MESSAGE_ID, role: "user", content: fixture.question }];
+        const { response, streamError, clientTiming, body } = await ask("answers", "claimed", 200, false,
+          messages, true, false, "accepted", "always");
+        assert.equal(streamError, null);
+        assert.ok(clientTiming && clientTiming.firstContentMs !== null);
+        assert.ok(clientTiming.completionMs > clientTiming.firstContentMs);
+        assert.equal(clientTiming.text, fixture.answer);
+        assert.deepEqual(order, overlap
+          ? ["settings_start", "refiner_start", "settings_done", "refiner_done", "router", "presearch", "provider"]
+          : ["refiner_start", "refiner_done", "settings_start", "settings_done", "router", "presearch", "provider"]);
+        assert.equal(timingLines[0].presearchPreparationArm, overlap ? "overlap" : "sequential");
+        assert.equal(response.headers.get("X-Prompt-Refiner-Execution"), "applied");
+        assert.equal(refinerConsumes, 1);
+        assert.equal(paidRouterCalls - routerCallsBefore, 1);
+        assert.equal(attempts.length, 1);
+        assert.equal(attempts[0].modelId, llmSearchModelId);
+        assert.equal(ledger.accessAcquisitions, 1);
+        assert.equal(presearchCalls.length, 1);
+        assert.equal(ledger.settlements.length, 1);
+        const { searchMetadataJson } = splitSearchMetadataTrailer(body);
+        const searchMetadata = parseChatStreamTrailer(searchMetadataJson)?.searchMetadata as
+          { citations: Array<{ url: string }> };
+        const sources = searchMetadata.citations.map(({ url }) => url);
+        assert.deepEqual(sources, [source.url]);
+        outcomes.push({ prompt: llmRouterInputs.at(-1)?.prompt, messages: attempts[0].messages,
+          tools: attempts[0].toolNames, budget: ledger.admittedBudgets[0], sources });
+        t.diagnostic(JSON.stringify({ case: fixture.name, arm: overlap ? "overlap" : "sequential",
+          firstContentMs: clientTiming.firstContentMs, completionMs: clientTiming.completionMs }));
+      }
+      assert.deepEqual(outcomes[0], outcomes[1]);
+    }
+  } finally {
+    for (const key of [experiment, "APP_ENV", "CHAT_ROUTER_PRESEARCH_ENABLED", "BRAVE_SEARCH_API_KEY"]) {
+      if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key];
+    }
+    llmSearchQueries = undefined;
+    llmSearchModelId = undefined;
+    llmSearchFileIntent = undefined;
+    pairedSearchModel = undefined;
+    presearchPreparationTrial = undefined;
+    refinerMode = null;
+  }
+});
+
+test("matched Smart Adaptive presearch measures Chromium completion", {
+  skip: process.env.RUN_MATCHED_PRESEARCH_CHROMIUM !== "1",
+}, async t => {
+  const { openMatchedPresearchBrowser } = await import("./support/matched-presearch-browser");
+  const browser = await openMatchedPresearchBrowser();
+  t.after(() => browser.close());
+  await compareSavedSearch(pairedSearchCases[0], 0, browser); // Warm the route and browser in both arms.
+  const trials = [];
+  for (let repeat = 1; repeat <= 3; repeat++) {
+    for (const fixture of pairedSearchCases) trials.push(await compareSavedSearch(fixture, repeat, browser));
+  }
+  const { comparePresearch } = await import(mod("scripts/compare-chat-presearch.mjs")) as typeof import("../../scripts/compare-chat-presearch.mjs");
+  const report = comparePresearch(trials.map(trial => trial.pair), trials.flatMap(trial => trial.events),
+    trials.flatMap(trial => trial.browserTimings));
+  assert.equal(report.sameModelPairs, trials.length);
+  assert.equal(report.injectedWithSourcesPairs, trials.length);
+  for (const arm of [report.byArm.off, report.byArm.on]) {
+    assert.equal(arm.browserCompletionMs.count, trials.length);
+    assert.equal(arm.failed, 0);
+  }
+  console.info(JSON.stringify({ event: "matched_presearch_browser_fixture", byArm: report.byArm }));
+});
 
 test("router presearch stays behind admission, preserves search recovery policy and retains incurred cost on failure", async () => {
   const oldFlag = process.env.CHAT_ROUTER_PRESEARCH_ENABLED;

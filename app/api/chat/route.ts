@@ -402,7 +402,7 @@ import { buildRoutingRetryChunk } from "@/lib/routingRetrySignal";
 import { buildStreamKeepaliveChunk } from "@/lib/chatStreamKeepalive";
 import { CHAT_REASONING_DISPLAY_HEADER, withStoredReasoning } from "@/lib/chatReasoningDisplay";
 import { chatReasoningDisplayEnabled, createChatReasoningRelay } from "@/lib/chatReasoningRelay";
-import { resolveChatStreamKeepalivePlan } from "@/lib/chatStreamKeepalivePlan";
+import { resolveChatStreamKeepalivePlan, resolveManualApexDelayNoticeMs } from "@/lib/chatStreamKeepalivePlan";
 import { buildArtifactProgressChunk } from "@/lib/generatedArtifactProgressSignal";
 import {
     conversationLockedResponse,
@@ -1397,6 +1397,7 @@ async function handleChatPost(
     // The provider's finish reason, once the stream reported one: the timing
     // line uses it to say why an empty or failed turn had no answer.
     let turnFinishReason: string | null = null;
+    let presearchPreparationArm: "sequential" | "overlap" | undefined;
     // Who holds the concurrency slot right now. The failure path at the bottom
     // asks this rather than a boolean, because "the request no longer holds it"
     // covers both a clean handoff to the stream and a stream that was built and
@@ -1793,6 +1794,11 @@ async function handleChatPost(
         type RefinerExecution = { mode: "explicit" | "auto"; applied: boolean };
         let refinerExecution: RefinerExecution | null = null;
         let refinerPreview: Awaited<ReturnType<typeof previewPromptRefinerChatExecution>> | null = null;
+        const refinerPresearchCandidate = promptRefinerDecision !== undefined &&
+            process.env.CHAT_ROUTER_PRESEARCH_ENABLED === "true" &&
+            webSearchMode === "always" && !wantsFusion && !isResearchPreview && !deepResearchDepth &&
+            modelId !== DEEP_RESEARCH_MODEL_ID && !currentLocation && !mcpConnectionId && !turnCarriesAttachments(messages);
+        let preparedExploration: Promise<boolean | undefined> | undefined;
         let preparedRouterGuidance: ReturnType<typeof readActiveRouterGuidance> | undefined;
         const textRefinerTrialCandidate = promptRefinerDecision !== undefined &&
             !desktop && !wantsFusion && !currentLocation &&
@@ -1838,6 +1844,11 @@ async function handleChatPost(
             // still-valid decision.
             await consumeApiRateLimit(req, session.user.id, "chat-durable-attempt", { minute: 60, day: 5_000 });
             durableAttemptAdmissionConsumed = true;
+            if (release.autoEnabled && refinerPresearchCandidate &&
+                process.env.CHAT_AUTO_PRESEARCH_PREPARATION_OVERLAP_ENABLED === "true") {
+                // This read carries no turn input. A missed read uses the ordinary lookup.
+                preparedExploration = isAutoExplorationEnabled().catch(() => undefined);
+            }
             const overlapFused = existingFusion && resumeToken === undefined &&
                 process.env.CHAT_ROUTER_REFINER_PREPARATION_OVERLAP_ENABLED === "true";
             const overlapText = textRefinerTrialCandidate && release.autoEnabled &&
@@ -2650,9 +2661,16 @@ async function handleChatPost(
                 "router_refused_before_dispatch"
             );
         }
+        const matchedPresearchPreparation = refinerPresearchCandidate && refinerPreview?.mode === "auto" &&
+            autoCohort.eligible && conversationRouting?.productKey === "chat" &&
+            conversationRouting.selectionMode === "auto" && !conversationRouting.continuationBridge;
+        if (matchedPresearchPreparation) {
+            presearchPreparationArm = preparedExploration ? "overlap" : "sequential";
+        }
+        const earlyExploration = matchedPresearchPreparation ? await preparedExploration : undefined;
         const deterministicAutoSelection = selectAutoModel({
             explorationEnabled:
-                !isResearchPreview && (await isAutoExplorationEnabled()),
+                !isResearchPreview && (earlyExploration ?? await isAutoExplorationEnabled()),
             conversationId: conversationId ?? null,
             requestedModelId,
             conversation: isResearchPreview ? null : conversationRouting,
@@ -7437,6 +7455,7 @@ async function handleChatPost(
             modelId: modelConfig.id,
             provider: modelConfig.provider,
             reasoning: modelConfig.reasoning,
+            usageClass: modelConfig.usageClass as AiModel["usageClass"],
             abortController: initialAttemptAbortController,
             stream: result,
             reader: faultedReader(
@@ -7716,9 +7735,11 @@ async function handleChatPost(
                 latency.finish(outcome, dispatched.modelId, dispatched.provider);
                 logChatTurnTiming({
                     search: searchObservation?.summary(outcome === "completed" && dispatched.attemptIndex === 0 ? generatedText : null),
+                    presearchPreparationArm,
                     traceId,
                     modelId: dispatched.modelId,
                     provider: dispatched.provider,
+                    mode: latency.dimensions.mode,
                     outcome,
                     finishReason: turnFinishReason,
                     requestReceivedAt,
@@ -8323,6 +8344,8 @@ async function handleChatPost(
                     provider: dispatched.provider,
                     abortCause: "first_response_timeout",
                     phase: "first_response",
+                    mode: latency.dimensions.mode,
+                    usageClass: dispatched.usageClass,
                     elapsedMs,
                     timestamp: new Date().toISOString(),
                 })
@@ -8361,6 +8384,10 @@ async function handleChatPost(
             if (firstTokenWatchStarted || visibleTokenEmitted) return;
             firstTokenWatchStarted = true;
             const plan = resolveChatStreamKeepalivePlan();
+            const delayNoticeMs = conversationProductKey === "chat" && conversationRouting?.selectionMode !== "auto" &&
+                latency.dimensions.mode === "manual" && dispatched.usageClass === "apex"
+                ? resolveManualApexDelayNoticeMs(plan.firstTokenDeadlineMs) : null;
+            let delayNoticeLogged = false;
             keepaliveWriter = setInterval(() => {
                 if (streamState !== "open") {
                     stopFirstTokenWatch();
@@ -8375,14 +8402,23 @@ async function handleChatPost(
                     providerPartsObserved !== providerPartsAtLastTick;
                 providerPartsAtLastTick = providerPartsObserved;
                 if (!visibleTokenEmitted) {
-                    enqueueSafely(
+                    const elapsedMs = Date.now() - firstTokenWatchStartedAt;
+                    const delayed = delayNoticeMs !== null && elapsedMs >= delayNoticeMs;
+                    const written = enqueueSafely(
                         controller,
                         buildStreamKeepaliveChunk({
                             state: "awaiting_first_token",
-                            elapsedMs: Date.now() - firstTokenWatchStartedAt,
+                            elapsedMs,
                             intervalMs: plan.intervalMs,
+                            ...(delayed ? { firstResponseDelayed: true } : {}),
                         })
                     );
+                    if (written && delayed && !delayNoticeLogged) {
+                        delayNoticeLogged = true;
+                        console.info(JSON.stringify({ event: "chat_manual_apex_first_response_delayed",
+                            traceId, modelId: dispatched.modelId, provider: dispatched.provider, elapsedMs,
+                            noticeThresholdMs: delayNoticeMs, firstTokenDeadlineMs: plan.firstTokenDeadlineMs }));
+                    }
                     return;
                 }
                 // After the first token: on evidence, and only into silence.
@@ -8913,6 +8949,7 @@ async function handleChatPost(
             dispatched.modelId = plan.modelId;
             dispatched.provider = plan.provider;
             dispatched.reasoning = plan.modelConfig.reasoning;
+            dispatched.usageClass = plan.modelConfig.usageClass;
             appliedEffort = nextEffort;
             dispatched.abortController = nextAttemptAbortController;
             dispatched.stream = nextStream;
@@ -10800,9 +10837,11 @@ async function handleChatPost(
             latency.finish("failed_before_stream", dispatchModelIdForLog ?? null, dispatchProviderForLog ?? null);
             logChatTurnTiming({
                 search: searchObservation?.summary(null),
+                presearchPreparationArm,
                 traceId,
                 modelId: dispatchModelIdForLog ?? null,
                 provider: dispatchProviderForLog ?? null,
+                mode: latency.dimensions.mode,
                 outcome: "failed_before_stream",
                 requestReceivedAt,
                 firstVisibleChunkAt: null,

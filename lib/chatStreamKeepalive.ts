@@ -77,6 +77,8 @@ export type ChatStreamKeepaliveSignal = {
    * compiled default. Absent from servers that predate it.
    */
   intervalMs?: number;
+  /** The manual Apex experiment's pending notice, carried on an awaiting tick. */
+  firstResponseDelayed?: true;
 };
 
 export const buildStreamKeepaliveChunk = (
@@ -182,6 +184,9 @@ const parseSignal = (payload: string): ChatStreamKeepaliveSignal | null => {
           : 0,
       ...(parsed.code === "CHAT_FIRST_RESPONSE_TIMEOUT"
         ? { code: parsed.code }
+        : {}),
+      ...(parsed.state === "awaiting_first_token" && parsed.firstResponseDelayed === true
+        ? { firstResponseDelayed: true as const }
         : {}),
       ...(typeof parsed.intervalMs === "number" &&
       Number.isSafeInteger(parsed.intervalMs) &&
