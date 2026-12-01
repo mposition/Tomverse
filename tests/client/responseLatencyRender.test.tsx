@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ResponseLatencyEvidenceView } from "@/components/admin/ResponseLatencyEvidenceView";
 import { AutoRouterTunables } from "@/components/admin/AdminAutoRouterTunables";
-import { responseLatencyContext, summarizeResponseLatency, type ResponseLatencyEvidence } from "@/lib/responseLatencyCore";
+import { responseLatencyContext, summarizeResponseLatency, type ResponseLatencyEvidence, type ResponseLatencySample } from "@/lib/responseLatencyCore";
 
 const evidence: ResponseLatencyEvidence = {
   status: "available", windowDays: 7, truncated: false,
@@ -40,6 +40,27 @@ test("historical cycle evidence stays collapsed and unavailable current evidence
   }));
   assert.match(unavailable, /response-latency-refresh/);
   assert.doesNotMatch(unavailable, /<table/);
+});
+
+test("rare failures, cancellations, empty turns and primary-only reviews remain visible beyond the group cap", () => {
+  const sample: ResponseLatencySample = { product: "chat", mode: "manual", modelId: "model", provider: null,
+    source: "server", outcome: "completed", timings: {} };
+  const frequent = Array.from({ length: 24 }, (_, index) => ({ ...sample, modelId: `model-${index}` }));
+  const summary = summarizeResponseLatency([...frequent, ...frequent,
+    { ...sample, source: "client", outcome: "failed" }, { ...sample, source: "client", outcome: "cancelled" },
+    { ...sample, outcome: "empty" }, { ...sample, product: "review", mode: "cross_review", outcome: "primary_only" },
+  ]);
+  assert.equal(summary.omittedGroups, 4);
+  assert.ok(summary.groups.every(group => group.outcome === "completed"));
+  assert.deepEqual(summary.outcomeCounts, { completed: 48, failed: 1, cancelled: 1, empty: 1, primary_only: 1 });
+  const html = renderToStaticMarkup(createElement(ResponseLatencyEvidenceView, {
+    evidence: { status: "available", windowDays: 7, truncated: false, ...summary },
+  }));
+  assert.match(html, /data-testid="response-latency-outcome-counts"[^>]*>Measurements by outcome · completed 48 · failed 1 · cancelled 1 · empty 1 · primary_only 1/);
+  const legacy = renderToStaticMarkup(createElement(ResponseLatencyEvidenceView, {
+    evidence: { status: "available", windowDays: 7, truncated: false, ...summary, outcomeCounts: undefined },
+  }));
+  assert.doesNotMatch(legacy, /response-latency-outcome-counts/);
 });
 
 test("cohort labels distinguish recorded server configuration from unknown historical context", () => {

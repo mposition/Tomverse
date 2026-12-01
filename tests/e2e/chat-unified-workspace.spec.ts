@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { GUEST_BRAND_TRIO_MODEL_IDS } from "../../lib/appDefaults";
+import { buildStreamKeepaliveChunk } from "../../lib/chatStreamKeepalive";
 import { buildRoutingRetryChunk } from "../../lib/routingRetrySignal";
 import { buildChatStreamTrailerChunk } from "../../lib/webSearchStreamTrailer";
 import {
@@ -4923,6 +4924,24 @@ test.describe("Chat unified workspace", { tag: "@ui-risk" }, () => {
       else expect(payload.currentLocation).toBeUndefined();
     });
   }
+
+  test("a server deadline on an empty manual stream is reported as a failure", async ({ page }, testInfo) => {
+    const viewport = testInfo.project.name.startsWith("mobile-") ? MOBILE_VIEWPORT : DESKTOP_VIEWPORT;
+    await openChat(page, { viewport, initialSelectionMode: "manual", timingToken: "manual-timing-proof" });
+    const reports: unknown[] = [];
+    await page.route("**/api/chat/timing", async route => {
+      reports.push(route.request().postDataJSON());
+      await route.fulfill({ status: 204 });
+    });
+    await submitComposer(page, "Manual question with a simulated server deadline.", viewport.width);
+    await drive(page, 0, "push", buildStreamKeepaliveChunk({
+      state: "stalled", elapsedMs: 90_000, code: "CHAT_FIRST_RESPONSE_TIMEOUT",
+    }));
+    await drive(page, 0, "finish");
+    await expect.poll(() => reports).toMatchObject([
+      { token: "manual-timing-proof", outcome: "failed", failure: "server_deadline", firstContentMs: null },
+    ]);
+  });
 
   test("fresh Auto first content and completion include the real browser handoff with controlled endpoint delays", async ({ page }, testInfo) => {
     const viewport = testInfo.project.name.startsWith("mobile-") ? MOBILE_VIEWPORT : DESKTOP_VIEWPORT;

@@ -23,6 +23,9 @@ export function ResponseLatencyEvidenceView({ evidence, current = false, refresh
         {m.measurements(evidence.sampleCount)} · {evidence.truncated ? m.latestOnly : m.withinLimits}
         {evidence.omittedGroups > 0 ? m.omitted(evidence.omittedGroups) : ""}. {m.caveat}
       </p>
+      {evidence.outcomeCounts && evidence.sampleCount > 0 && <p className="mt-2 text-xs text-zinc-400" data-testid="response-latency-outcome-counts">
+        {m.outcomeTotals} · {Object.entries(evidence.outcomeCounts).map(([outcome, count]) => `${outcome} ${count}`).join(" · ")}
+      </p>}
       {evidence.groups.map((group, index) => <div key={index} className="mt-3">
         <p className="text-xs font-bold text-zinc-300">{group.product} · {group.mode} · {group.source} · {group.modelId ?? m.unattributed} · {group.outcome} · n={group.count}</p>
         <p className="mt-1 break-words text-xs text-zinc-400" data-testid="response-latency-context">{group.context

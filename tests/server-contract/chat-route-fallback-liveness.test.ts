@@ -1895,11 +1895,16 @@ mock.module(mod("lib/routingDispatchInstrumentation.ts"), {
 
 /* The one timing line per turn (lib/chatTurnTiming.ts). */
 const timingLines: Array<Record<string, unknown>> = [];
+const emptyResponseLines: Array<Record<string, unknown>> = [];
 const delayLines: Array<Record<string, unknown>> = [];
 const realInfo = console.info.bind(console);
 console.info = (...args: unknown[]) => {
   if (typeof args[0] === "string" && args[0].includes('"chat_turn_timing"')) {
     timingLines.push(JSON.parse(args[0]) as Record<string, unknown>);
+    return;
+  }
+  if (typeof args[0] === "string" && args[0].includes('"chat_manual_empty_response"')) {
+    emptyResponseLines.push(JSON.parse(args[0]) as Record<string, unknown>);
     return;
   }
   if (typeof args[0] === "string" && args[0].includes('"chat_manual_apex_first_response_delayed"')) {
@@ -2014,6 +2019,7 @@ const ask = async (
   instrumentationAttemptRows.clear();
   closedInstrumentationAttempts.length = 0;
   timingLines.length = 0;
+  emptyResponseLines.length = 0;
   world.messages = [];
   world.terminals = [];
   ledger.settlements = [];
@@ -2141,6 +2147,26 @@ const { splitStreamKeepaliveSignal } = require(
 ) as typeof import("../../lib/chatStreamKeepalive");
 
 /* -------------------------------------------------------------------------- */
+
+test("a manual empty answer keeps its outcome and emits a content-free diagnosis keyed to the stream", async () => {
+  const oldMode = conversationSelectionMode;
+  conversationSelectionMode = "manual";
+  primaryAnswerChunks = [];
+  try {
+    const { streamError, response } = await ask("answers", "claimed", 200, false, undefined, true, false);
+    assert.equal(streamError, null);
+    assert.equal(attempts.length, 1);
+    assert.equal(timingLines[0]?.outcome, "empty");
+    assert.deepEqual(emptyResponseLines, [{
+      event: "chat_manual_empty_response", traceId: response.headers.get("X-Request-ID"),
+      modelId: timingLines[0].modelId, provider: timingLines[0].provider,
+      cause: "no_visible_output", providerStatus: null, finishReason: "stop",
+    }]);
+  } finally {
+    primaryAnswerChunks = undefined;
+    conversationSelectionMode = oldMode;
+  }
+});
 
 test("a routed turn whose primary dies pre-token is finished by a second model", async () => {
   const { body } = await ask("answers");

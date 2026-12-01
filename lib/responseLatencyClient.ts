@@ -1,4 +1,4 @@
-import type { ClientLatencyStages } from "./responseLatencyCore";
+import type { ClientLatencyFailure, ClientLatencyStages } from "./responseLatencyCore";
 import { boundedLatencyMs, createLatencyStages } from "./responseLatencyStages";
 
 const localTurnMeasure = "tomverse.chat.turn";
@@ -36,15 +36,14 @@ export function createClientLatency(startedAt?: number, initialStages: ClientLat
       streamEndedAt = now();
       if (firstContentMs !== null) stages.timings.contentToEndMs = boundedLatencyMs(elapsed() - firstContentMs);
     },
-    finish(outcome: "completed" | "cancelled" | "failed") {
+    finish(outcome: "completed" | "cancelled" | "failed", observedFailure?: ClientLatencyFailure) {
       if (!token) return;
       if (streamEndedAt !== null) stages.timings.clientFinalizeMs = boundedLatencyMs(now() - streamEndedAt);
       const completionMs = elapsed();
-      // A failure says only how far the stream got, so a broken connection and
-      // an answer that ended with nothing to show are not one count.
-      const failure = outcome !== "failed" ? undefined : streamEndedAt === null
+      // Prefer an observed failure. Otherwise report how far the stream got.
+      const failure = outcome !== "failed" ? undefined : observedFailure ?? (streamEndedAt === null
         ? firstContentMs === null ? "stream_broken_before_content" : "stream_broken_after_content"
-        : firstContentMs === null ? "ended_without_content" : "ended_after_content";
+        : firstContentMs === null ? "ended_without_content" : "ended_after_content");
       const body = JSON.stringify({ token, outcome, ...(failure ? { failure } : {}), prepareMs, firstContentMs, completionMs, stages: stages.timings });
       token = null;
       // Keep only the last signed turn in this document, even when the report is rate-limited.

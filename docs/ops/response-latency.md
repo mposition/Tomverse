@@ -188,6 +188,19 @@ outcome.
 
 ## Evidence definitions
 
+For a manual Chat turn with an empty answer, use `chat_manual_empty_response`
+to distinguish missing output, a captured HTTP status, an attachment rejection,
+or a stream/completion error. The event carries a normalized finish reason.
+Join its `traceId` to the `sampleId` on the signed `chat_client_turn_failed`
+report. The browser reports what it observed, including its own deadline, a
+server stall notice, an error trailer, or a persistence notice. It cannot report
+without a response timing token. Compare failures by sample ID if a report is
+replayed.
+
+The outcome totals include all measurements loaded for the report, even when
+that outcome falls outside the largest 24 detailed timing groups. Historical
+optimizer snapshots may lack these totals.
+
 | Measurement | Start and end |
 | --- | --- |
 | Browser preparation | Submit handler entry to panel API dispatch, including asynchronous preparation |
