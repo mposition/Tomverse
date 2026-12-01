@@ -276,6 +276,26 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.getByText(/Host verification received:.*needs project trust/).first()).toBeVisible();
       assert.equal(await readFile(join(root, "verified.txt"), "utf8"), "onceonce");
       await newTask();
+      assert.deepEqual(await page.evaluate(path => window.desktop.trustCliPath({ provider: "mistral", path }), vibe), { status: "userTrusted" });
+      await expect.poll(async () => (await state()).providerCliExec).toContain("mistral");
+      await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+      await picker.click();
+      await trust.check();
+      await expect.poll(async () => (await state()).permissions?.projectScripts?.enabled).toBe(true);
+      await page.keyboard.press("Escape");
+      await writeFile(join(root, "verify.cjs"), [
+        "const fs = require('node:fs');",
+        "const deadline = Date.now() + 10000;",
+        "const timer = setInterval(() => {",
+        "  if (fs.existsSync('acp-returned')) { fs.writeFileSync('acp-verified', 'ok'); clearInterval(timer); }",
+        "  else if (Date.now() > deadline) process.exit(1);",
+        "}, 30);",
+      ].join("\n"));
+      await send("Verify through ACP [verify-acp]");
+      await expect(page.getByText(/Received host check\./).first()).toBeVisible({ timeout: 30_000 });
+      assert.equal(await readFile(join(root, "acp-verified"), "utf8"), "ok");
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      await newTask();
       await chooseCli("Claude Fixture Opus");
       await send("Create a draft PR [pr-proposal]");
       await expect(page.getByTestId("code-approval-slot")).toBeVisible();

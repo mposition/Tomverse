@@ -745,7 +745,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     };
     const scriptGrant = () => permissionSetting?.mode === "allow_all" && command.projectTrustKey &&
       command.projectTrustKey === permissionSetting.projectTrustKey && !command.sourceProject ? permissionSetting.trustedScripts : undefined;
-    const checkedScripts = new Set<string>();
+    const unconfirmedScripts = new Set<string>();
     const runLocal = async (action: LocalAction, signal: AbortSignal) => {
       signal.throwIfAborted();
       const redact = (text: string) => detectSecrets(text).length ? "[private output withheld]" : clean(text);
@@ -756,13 +756,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           const plan = trustedScriptPlan(command.project.path, action, scriptGrant() ?? []);
           if (!plan) return "This npm script needs project trust. Review the project script setting in the permission menu.";
           const id = JSON.stringify([plan.cwd, action.name]);
-          if (checkedScripts.has(id)) return "Desktop already ran this script this turn. Inspect its recorded result before retrying.";
+          if (unconfirmedScripts.has(id)) return "This verification is running or its outcome is uncertain. Check the recorded result before retrying.";
           assertProjectRoot(command.project);
-          checkedScripts.add(id);
+          unconfirmedScripts.add(id);
           const label = "npm run " + action.name;
           leading.push({ role: "event", text: label });
           refresh();
           const result = await runProjectScript(plan, AbortSignal.any([signal, scriptLease.signal]));
+          if (!result.cancelled && !result.timedOut && result.exitCode !== null && !result.residualProcesses.length) unconfirmedScripts.delete(id);
           const state = !result.spawnError && !result.timedOut && !result.cancelled && result.exitCode === 0 ? "done" : "failed";
           reviewChecks.set(id, { command: label, state, exitCode: result.exitCode ?? undefined });
           leading.push({ role: "event", text: label + " · " + (result.cancelled ? "cancelled" : result.timedOut ? "timed out" : "exit " + (result.exitCode ?? "unknown")) });
@@ -779,6 +780,9 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: ReturnType<typeof readCliGitProposal> } = { local: null, ssh: null, write: null, git: null };
     let runMode = command.permission;
     const runCli = (prompt: string) => {
+      const passAbort = new AbortController();
+      const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
+      const pendingResults: Promise<void>[] = [];
       acpResults.length = 0;
       proposals.local = null;
       proposals.ssh = null;
@@ -884,7 +888,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
               if (acpResults.length < 4 && !acpResults.some(item => JSON.stringify(item.request) === JSON.stringify(local))) {
                 const receipt = { request: local, result: "Outcome unknown." };
                 acpResults.push(receipt);
-                receipt.result = await runLocal(local, signal);
+                // The protocol reply is immediate even for a long build. The turn waits for the receipt before resuming.
+                pendingResults.push(runLocal(local, hostSignal).then(value => { receipt.result = value; }, () => {}));
               }
               return false;
             }
@@ -906,7 +911,13 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           }
           return decision.action === "once" ? true : decision.note ? { denied: true as const, note: decision.note } : false;
         },
-      });
+      }).then(result => {
+        if (result.status !== "completed") passAbort.abort();
+        return result;
+      }, error => {
+        passAbort.abort();
+        throw error;
+      }).finally(() => Promise.all(pendingResults));
     };
     const originalPrompt = text;
     let currentPrompt = originalPrompt;

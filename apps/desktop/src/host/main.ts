@@ -142,6 +142,7 @@ import { createPullLinker } from "./task-pull-links";
 import { createGitDrafter } from "./git-draft";
 import { gitCommand } from "../git-actions-contract";
 import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code-browser-switch";
+import { permissionForLane } from "./task-lanes";
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
 import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
@@ -1522,7 +1523,7 @@ function projectTrustKeyFor(project: ProjectRoot) {
     ? codeProjectHost.scriptSetting()?.key : undefined;
 }
 
-function currentPermissionMessage() {
+function currentPermissionMessage(): Extract<WorkerCommand, { type: "permissions" }> {
   const message = permissionHost.runtimeMessage();
   const setting = codeProjectHost.scriptSetting();
   return setting?.enabled ? { ...message, projectTrustKey: setting.key, trustedScripts: codeProjectHost.trustedScripts() } : message;
@@ -5131,18 +5132,8 @@ const parallel = createParallelHost({
   origin,
   fastClock: DESKTOP_FIXTURE_ALLOWED && fixture !== null,
   fork: forkRunner,
-  permissionMessage: (start) => {
-    const message = permissionHost.runtimeMessage();
-    const source = start.sourceProject ?? start.project;
-    const sameProject = projectRoot && same(projectRoot.path, source.path) && projectRoot.identity === source.identity;
-    const selected = sameProject && !start.sourceProject && !start.project.remote && start.projectTrustKey &&
-      start.projectTrustKey === codeProjectHost.scriptSetting()?.key;
-    if (start.type === "start-provider-cli") return !sameProject ? { ...message, mode: "read_only" } : selected ? currentPermissionMessage() : message;
-    if ((message.mode === "allow_all" || message.mode === "auto_review") && (!sameProject || !isCurrentHistoryScope(start.scope))) {
-      return { ...message, mode: "ask" };
-    }
-    return selected && isCurrentHistoryScope(start.scope) ? currentPermissionMessage() : message;
-  },
+  permissionMessage: start => permissionForLane(start, permissionHost.runtimeMessage(), projectRoot,
+    start.type === "start-provider-cli" || isCurrentHistoryScope(start.scope), currentPermissionMessage),
   language: () => state.language ?? "en",
   broadcast: () => {
     broadcast();
@@ -5772,7 +5763,7 @@ function registerIpc() {
     if (parallelStart) {
       parallel.submit({ kind: "parallel", title: cleanText(input.prompt, connection.key).slice(0, 80), folder: project.path, isolated: !!worktree,
         ...(worktree ? { worktree: worktree.info } : {}),
-        start: { type: "start", runId: id, project, projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference, ...picturesOf(input.prompt) } });
+        start: { type: "start", runId: id, project, ...(worktree ? { sourceProject } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference, ...picturesOf(input.prompt) } });
       if (handoffId) removeWorkspaceHandoff(handoffId);
       codeReferences.clear();
       ownedCopies.clear();

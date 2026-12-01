@@ -1,3 +1,5 @@
+import { same } from "../../../tomverse-cli/src/runtime.js";
+import type { ProjectRoot } from "./project-root";
 import type { IndependentReviewCandidate } from "../independent-review-contract";
 import type { ApprovalRequest, CodeWorktree, Decision, RunStatus, Task } from "../contract";
 import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
@@ -26,6 +28,22 @@ type StartCommand = ApiStart | CliStart;
 export type LaneWorkspace = Pick<ApiStart, "type" | "project" | "sourceProject" | "scope" | "projectTrustKey"> |
   Pick<CliStart, "type" | "project" | "sourceProject" | "projectTrustKey">;
 type PermissionMessage = Extract<WorkerCommand, { type: "permissions" }>;
+
+/** The source project mode covers its managed checkout. OS-account script trust belongs only to the exact selected folder. */
+export function permissionForLane(start: LaneWorkspace, base: PermissionMessage, selected: ProjectRoot | null, sameAccount: boolean,
+  activeGrant: () => PermissionMessage): PermissionMessage {
+  const source = start.sourceProject ?? start.project;
+  const matches = selected && same(selected.path, source.path) && selected.identity === source.identity;
+  if (!matches || !sameAccount) {
+    if (start.type === "start-provider-cli") return { ...base, mode: "read_only" };
+    return base.mode === "allow_all" || base.mode === "auto_review" ? { ...base, mode: "ask" } : base;
+  }
+  if (base.mode === "allow_all" && !start.sourceProject && !start.project.remote && start.projectTrustKey) {
+    const grant = activeGrant();
+    if (grant.projectTrustKey === start.projectTrustKey) return grant;
+  }
+  return base;
+}
 
 export type LaneSpec = {
   kind: Exclude<LaneKind, "foreground">;

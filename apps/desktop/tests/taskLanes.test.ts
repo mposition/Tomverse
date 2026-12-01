@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ApprovalRequest, Task } from "../src/contract";
-import { STOP_GRACE_MS, TaskLanes, type LaneDeps, type LaneProcess, type LaneResult, type LaneSpec } from "../src/host/task-lanes";
+import { permissionForLane, STOP_GRACE_MS, TaskLanes, type LaneDeps, type LaneProcess, type LaneResult, type LaneSpec } from "../src/host/task-lanes";
 import type { WorkerCommand, WorkerEvent } from "../src/host/messages";
 
 class FakeProcess implements LaneProcess {
@@ -26,6 +26,20 @@ const task = (status: Task["status"], root = "/work"): Task => ({
   id: null, root, title: "task", status, entries: [{ role: "user", text: "do it" }], changes: [], checks: [], transmission: [],
 });
 const approval = (id = uuid(), over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({ id, root: "/work", tool: "run_command", canRemember: false, ...over });
+
+test("an interactive parallel API worktree follows its selected project mode without inheriting account script trust", () => {
+  const root = project("/project");
+  const branch = project("/worktree");
+  const base = { type: "permissions", mode: "allow_all", home: "/user" } as const;
+  const grant = { ...base, projectTrustKey: "person-and-folder", trustedScripts: [] };
+  const start = { type: "start", project: branch, sourceProject: root, scope: {} as never, projectTrustKey: grant.projectTrustKey } as const;
+  assert.deepEqual(permissionForLane(start, base, root, true, () => grant), base);
+  assert.equal(permissionForLane(start, base, root, false, () => grant).mode, "ask");
+  assert.equal(permissionForLane(start, base, branch, true, () => grant).mode, "ask");
+  const local = { ...start, project: root, sourceProject: undefined };
+  assert.deepEqual(permissionForLane(local, base, root, true, () => grant), grant);
+  assert.deepEqual(permissionForLane({ ...local, projectTrustKey: undefined }, base, root, true, () => grant), base);
+});
 
 function setup(options: { limit?: number; external?: Array<{ folder: string }>; permissionMessage?: LaneDeps["permissionMessage"] } = {}) {
   const processes: FakeProcess[] = [];
