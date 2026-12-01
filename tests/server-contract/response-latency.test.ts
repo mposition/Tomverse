@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
+import { createClientLatency } from "../../lib/responseLatencyClient";
 import { responseLatencyContext } from "../../lib/responseLatencyCore";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -23,8 +24,8 @@ const prisma = {
     createMany: async (args: { data: { id: string }[]; skipDuplicates: boolean }) => {
       writes.push(args);
       assert.equal(args.skipDuplicates, true);
-      for (const row of args.data) if (!samples.has(row.id)) samples.set(row.id, row);
       if (unavailable) throw new Error("database unavailable");
+      for (const row of args.data) if (!samples.has(row.id)) samples.set(row.id, row);
     },
     findMany: async () => { if (unavailable) throw new Error("database unavailable"); return [...samples.values()]; },
   },
@@ -116,14 +117,59 @@ test("telemetry outages are traceable and do not break responses or produce zero
   const warnings = t.mock.method(console, "warn", () => {});
   const { POST, createToken, evidence } = await load();
   const id = randomUUID();
+  const body = { token: createToken(id, "chat", "auto"), outcome: "failed",
+    prepareMs: 5, firstContentMs: null, completionMs: 20 };
   unavailable = true;
   try {
-    assert.equal((await POST(request({ token: createToken(id, "chat", "auto"), outcome: "failed", prepareMs: 5, firstContentMs: null, completionMs: 20 }))).status, 204);
+    const response = await POST(request(body));
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(samples.has(`${id}:client`), false);
     assert.deepEqual(warnings.mock.calls[0].arguments, [JSON.stringify({
       event: "response_latency_record_failed", sampleId: `${id}:client`, source: "client",
     })]);
     assert.deepEqual(await evidence(), { status: "unavailable", windowDays: 7 });
   } finally { unavailable = false; }
+  assert.equal((await POST(request(body))).status, 204);
+  assert.equal((await POST(request(body))).status, 204);
+  assert.equal((samples.get(`${id}:client`) as { outcome: string }).outcome, "failed");
+});
+
+test("a presearch browser sample pairs when the timing retry can write after a transient outage", { timeout: 5_000 }, async (t) => {
+  const { POST, createToken } = await load();
+  const store = await import(url("lib/responseLatencyStore.ts")) as typeof import("../../lib/responseLatencyStore");
+  const id = randomUUID();
+  const modelId = "presearch-timing-delivery-model";
+  await store.recordResponseLatency(`${id}:server`, {
+    product: "chat", mode: "auto", source: "server", modelId, provider: "openai", outcome: "completed",
+    timings: { presearchMs: 40, firstContentMs: 140 },
+  });
+  const statuses: number[] = [];
+  const delivered = Promise.withResolvers<void>();
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    unavailable = statuses.length === 0;
+    try {
+      const response = await POST(request(JSON.parse(String(init.body))));
+      statuses.push(response.status);
+      if (statuses.length === 2) delivered.resolve();
+      return response;
+    } finally { unavailable = false; }
+  });
+  let now = 10;
+  const recorder = createClientLatency(0, {}, () => now);
+  recorder.dispatched();
+  recorder.headers(new Response(null, { headers: { "X-Response-Latency-Token": createToken(id, "chat", "auto")! } }));
+  now = 160; recorder.content("answer");
+  now = 230; recorder.finish("completed");
+  await delivered.promise;
+  assert.deepEqual(statuses, [503, 204]);
+  const evidence = await store.readResponseLatencyEvidence();
+  assert.equal(evidence.status, "available");
+  const browser = evidence.groups.find(group => group.source === "client" && group.modelId === modelId);
+  assert.equal(browser?.count, 1);
+  assert.equal(browser?.timings.firstContentMs.p95Ms, 160);
+  assert.equal(browser?.timings.completionMs.p95Ms, 230);
 });
 
 test("bounded optional stages are stored; content and server timing impersonation are refused", async () => {
