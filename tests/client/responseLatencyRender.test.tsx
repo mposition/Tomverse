@@ -3,6 +3,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ResponseLatencyEvidenceView } from "@/components/admin/ResponseLatencyEvidenceView";
+import { AutoRouterTunables } from "@/components/admin/AdminAutoRouterTunables";
 import { responseLatencyContext, summarizeResponseLatency, type ResponseLatencyEvidence } from "@/lib/responseLatencyCore";
 
 const evidence: ResponseLatencyEvidence = {
@@ -12,6 +13,16 @@ const evidence: ResponseLatencyEvidence = {
     source: "client", outcome: "completed", timings: { firstContentMs, completionMs: firstContentMs + 4000 },
   }))),
 };
+
+test("the optimizer shows the current base deadline even with no stored override", () => {
+  const settings = { autoApply: false, routerTimeoutMs: null, excluded: [] };
+  const render = (effectiveBaseTimeoutMs?: number) => renderToStaticMarkup(createElement(AutoRouterTunables, {
+    settings: { ...settings, effectiveBaseTimeoutMs }, busy: false, send: () => {},
+  }));
+  assert.match(render(7_000), /data-testid="admin-auto-router-base-timeout"/);
+  assert.match(render(7_000), /Current base router deadline 7000 ms/);
+  assert.doesNotMatch(render(), /admin-auto-router-base-timeout/);
+});
 
 test("current timing evidence renders independently with distinct first-content and completion percentiles", () => {
   const html = renderToStaticMarkup(createElement(ResponseLatencyEvidenceView, { evidence, current: true, onRefresh: () => {} }));

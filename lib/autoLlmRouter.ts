@@ -337,7 +337,12 @@ async function callPreparedAutoLlmRouter(
             finishReason = error.finishReason ?? finishReason;
             stage = "output";
         }
-        const failure = autoLlmRouterFailureDetail(error, deadline?.aborted === true);
+        // AbortSignal.any preserves the first abort reason even if both signals
+        // have fired by the time the SDK surfaces a wrapped error.
+        const timedOut = deadline?.aborted === true && abortSignal?.reason === deadline.reason;
+        const abortSource = timedOut ? "router_deadline"
+            : abortSignal?.aborted && input.abortSignal?.aborted ? "caller" : undefined;
+        const failure = autoLlmRouterFailureDetail(error, timedOut);
         // A cut-off answer has its own code, so an output ceiling that is too
         // tight shows up in the logs as itself rather than as a malformed answer.
         const failureCode = failure.kind === "timeout" ? "timeout"
@@ -350,6 +355,7 @@ async function callPreparedAutoLlmRouter(
         logFailure(failureCode, {
             ...autoLlmRouterDiagnosticDetail(error, { timedOut: failure.kind === "timeout", finishReason }),
             outcome,
+            abortSource,
             ...(structured ? { outputChars: error.text?.length ?? 0 } : {}),
             ...(APICallError.isInstance(error) ? {
                 retryable: error.isRetryable,

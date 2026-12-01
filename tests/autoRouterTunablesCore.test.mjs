@@ -135,6 +135,15 @@ test("zero recorded timeouts and limited p90 headroom preserve the current deadl
   }
 });
 
+test("five recorded timeouts in 305 decisions with a 5.46 s p90 retain the current deadline", () => {
+  const result = admit([timeoutChange(8_000), timeoutChange(6_500)], {
+    codeTimeoutMs: AUTO_LLM_ROUTER_TIMEOUT_MS,
+    evidence: evidence({ routerStats: stats({ decisions: 305, timeout: 5, p90: 5_460 }) }),
+  });
+  assert.deepEqual(result.admitted, []);
+  assert.deepEqual(result.rejected.map(change => change.reason), ["no_evidence", "no_evidence"]);
+});
+
 test("a model is excluded only after its answers kept failing, and only while a same-credit choice remains", () => {
   // answered counts successes only: mini failed 2 of 4 tries, luna 2 of 6.
   const failing = evidence({ answerStats: { mini: { answered: 2, failed: 2 }, luna: { answered: 4, failed: 2 } } });
