@@ -155,9 +155,15 @@ test("a Z.ai receipt is Claude Code's counts under Z.ai's name, settled as the s
 test("a Z.ai run's file tools may not read the key, the profile, the run home or /proc", () => {
   assert.deepEqual(amuxV22PlanDisallowedTools(config), ["--disallowedTools", [
     `Read(/${config.claudeConfigDir}/**)`, `Edit(/${config.claudeConfigDir}/**)`,
-    "Read(//proc/**)", "Edit(//proc/**)",
+    ...["/boot", "/dev", "/etc", "/home", "/media", "/mnt", "/opt", "/proc", "/root", "/run",
+      "/sys", "/tmp", "/var"].flatMap((root) => [`Read(/${root}/**)`, `Edit(/${root}/**)`]),
     `Read(/${config.homePath}/**)`, `Edit(/${config.homePath}/**)`].join(",")]);
   // A checkout inside the run home keeps its own reads; the home is then not denied.
+  // Every other top directory of the host is denied; the checkout's own is not.
+  const onVar = amuxV22PlanDisallowedTools({ ...config, worktreePath: "/var/lib/tomverse-amux-v22-zai-impl/worktree" })[1];
+  for (const root of ["/etc", "/opt", "/run", "/srv", "/proc"]) assert.ok(onVar.includes(`Read(/${root}/**)`), root);
+  assert.ok(!onVar.includes("Read(//var/**)"));
+  assert.ok(!onVar.includes("/worktree"));
   const inside = { ...config, worktreePath: `${config.homePath}/checkout` };
   assert.ok(!amuxV22PlanDisallowedTools(inside)[1].includes(`Read(/${config.homePath}/**)`));
   // A checkout inside the profile, or an unsafe path, cannot be run at all.
