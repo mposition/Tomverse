@@ -187,8 +187,9 @@ worker. The sidecar refuses a link, any other owner or mode, and a malformed
 key. The run passes Claude Code deny rules (`--disallowedTools`) for `Read` and
 `Edit` on the worker's CLI directory (the key's), its home (unless the
 checkout is inside it), `/proc` (the CLI's environment holds the key) and every
-other top directory of the host but `/usr` and the one the checkout is under
-(what these tools read goes to another vendor's model);
+other entry beside the checkout and beside each directory above it, listed
+when the run starts (what these tools read goes to another vendor's model; a
+directory that cannot be listed refuses the run);
 Claude Code applies them before a file tool runs, and the jailed shell never
 gets the key.
 

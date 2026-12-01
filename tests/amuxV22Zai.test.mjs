@@ -152,24 +152,35 @@ test("a Z.ai receipt is Claude Code's counts under Z.ai's name, settled as the s
       JSON.stringify(change));
 });
 
-test("a Z.ai run's file tools may not read the key, the profile, the run home or /proc", () => {
-  assert.deepEqual(amuxV22PlanDisallowedTools(config), ["--disallowedTools", [
-    `Read(/${config.claudeConfigDir}/**)`, `Edit(/${config.claudeConfigDir}/**)`,
-    ...["/boot", "/dev", "/etc", "/home", "/media", "/mnt", "/opt", "/proc", "/root", "/run",
-      "/sys", "/tmp", "/var"].flatMap((root) => [`Read(/${root}/**)`, `Edit(/${root}/**)`]),
-    `Read(/${config.homePath}/**)`, `Edit(/${config.homePath}/**)`].join(",")]);
-  // A checkout inside the run home keeps its own reads; the home is then not denied.
-  // Every other top directory of the host is denied; the checkout's own is not.
-  const onVar = amuxV22PlanDisallowedTools({ ...config, worktreePath: "/var/lib/tomverse-amux-v22-zai-impl/worktree" })[1];
-  for (const root of ["/etc", "/opt", "/run", "/srv", "/proc"]) assert.ok(onVar.includes(`Read(/${root}/**)`), root);
-  assert.ok(!onVar.includes("Read(//var/**)"));
-  assert.ok(!onVar.includes("/worktree"));
-  const inside = { ...config, worktreePath: `${config.homePath}/checkout` };
-  assert.ok(!amuxV22PlanDisallowedTools(inside)[1].includes(`Read(/${config.homePath}/**)`));
-  // A checkout inside the profile, or an unsafe path, cannot be run at all.
+// The host as the unit shows it: every directory above the checkout.
+const HOST = { "/": ["etc", "opt", "proc", "srv", "data", "lost+found", "swapfile"],
+  "/srv": ["other-project", "tomverse"], "/srv/tomverse": ["keys", "worktrees"],
+  "/srv/tomverse/worktrees": ["claude-impl", "zai-impl"] };
+const hostDir = (path) => { if (!Object.hasOwn(HOST, path)) throw new Error("ENOENT"); return HOST[path]; };
+
+test("a Z.ai run's file tools may read nothing of the host but the checkout", () => {
+  const [flag, list] = amuxV22PlanDisallowedTools(config, { readdir: hostDir });
+  assert.equal(flag, "--disallowedTools");
+  const rules = list.split(",");
+  for (const path of [config.claudeConfigDir, config.homePath, "/proc", "/etc", "/opt", "/data", "/lost+found",
+    "/swapfile", "/srv/other-project", "/srv/tomverse/keys", "/srv/tomverse/worktrees/claude-impl"])
+    for (const tool of ["Read", "Edit"])
+      for (const end of ["", "/**"]) assert.ok(rules.includes(`${tool}(/${path}${end})`), `${tool} ${path}${end}`);
+  // Nothing at or above the checkout is denied: a deny there would hide it.
+  for (const path of ["/", "/srv", "/srv/tomverse", "/srv/tomverse/worktrees", config.worktreePath])
+    assert.ok(!rules.some((rule) => rule === `Read(/${path}/**)` || rule === `Read(/${path})`), path);
+  // A checkout inside the run home: its neighbours are denied, the home itself is not.
+  const inside = { ...config, homePath: "/srv/tomverse", worktreePath: "/srv/tomverse/worktrees/zai-impl" };
+  const insideRules = amuxV22PlanDisallowedTools(inside, { readdir: hostDir })[1].split(",");
+  assert.ok(!insideRules.includes("Read(//srv/tomverse/**)"));
+  assert.ok(insideRules.includes("Read(//srv/tomverse/keys/**)"));
+  // A checkout inside the profile, an unsafe path, a directory that cannot be
+  // listed or a name a rule cannot hold: no run.
   for (const bad of [{ worktreePath: `${config.claudeConfigDir}/w` }, { homePath: "/a b" },
-    { claudeConfigDir: "relative" }, { worktreePath: "/proc/1" }])
-    assert.throws(() => amuxV22PlanDisallowedTools({ ...config, ...bad }));
+    { claudeConfigDir: "relative" }, { worktreePath: "/proc/1" }, { worktreePath: "/srv/missing/w" }])
+    assert.throws(() => amuxV22PlanDisallowedTools({ ...config, ...bad }, { readdir: hostDir }));
+  for (const name of ["a b", "x),Bash(*", "a,b", "a*"])
+    assert.throws(() => amuxV22PlanDisallowedTools(config, { readdir: (path) => [...hostDir(path), name] }), name);
 });
 
 function fakeSpawn(output) {
@@ -201,7 +212,7 @@ test("a Z.ai run is Claude Code with its deny rules, its jail and Z.ai's environ
     ensureDependencies: async () => ({ ok: true, installed: false }),
     createShellJail: async () => ({ binPath: "/jail/bin", prefixPath: "/jail/prefix",
       cleanup: async () => {} }),
-    managedSettingsPresent: () => false,
+    managedSettingsPresent: () => false, readHostDir: hostDir,
     createPlanRunHome: async (value) => ({ config: { ...value, homePath: "/run-home",
       claudeConfigDir: "/run-home/.claude" }, copilotToken: null, cleanup: async () => { cleaned += 1; } }),
     readPlanKey: async (provider, value) => { assert.equal(provider, "zai"); keys.push(value.claudeConfigDir); return KEY; } };
@@ -212,7 +223,7 @@ test("a Z.ai run is Claude Code with its deny rules, its jail and Z.ai's environ
   const { binary, args, spawnOptions } = fake.calls[0];
   assert.equal(binary, "/opt/claude/bin/claude");
   assert.deepEqual(args, [...amuxV22ClaudeArgs(request, { flow: true }),
-    ...amuxV22PlanDisallowedTools(config)]);
+    ...amuxV22PlanDisallowedTools(config, { readdir: hostDir })]);
   assert.ok(!args.includes(KEY));
   assert.equal(spawnOptions.env.ANTHROPIC_AUTH_TOKEN, KEY);
   assert.equal(spawnOptions.env.ANTHROPIC_BASE_URL, AMUX_V22_PLAN_PROVIDERS.zai.baseUrl);
@@ -245,6 +256,11 @@ test("a Z.ai run is Claude Code with its deny rules, its jail and Z.ai's environ
     { ...options, spawnChild: none.spawnChild, managedSettingsPresent: () => true });
   assert.deepEqual([managed.kind, managed.cliStarted, managed.failure],
     ["failed", false, "project_cli_config_present"]);
+  assert.equal(none.calls.length, 0);
+  const unlisted = await runAmuxV22OneShot(request, { ...config, binaryPath: "/opt/claude/bin/claude" },
+    { ...options, spawnChild: none.spawnChild, readHostDir: () => { throw new Error("EACCES"); } });
+  assert.deepEqual([unlisted.kind, unlisted.cliStarted, unlisted.failure],
+    ["failed", false, "run_home_unavailable"]);
   assert.equal(none.calls.length, 0);
   // A Claude worker's arguments carry no Z.ai rule.
   assert.ok(!amuxV22ClaudeArgs({ ...request, modelId: "claude-opus-5-5" }, { flow: true })
