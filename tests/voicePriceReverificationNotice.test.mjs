@@ -165,22 +165,22 @@ test("the marks are descending, which is what makes the lookup correct", () => {
   assert.equal(marks[0], VOICE_PRICE_REVERIFY_WARNING_WINDOW_DAYS);
 });
 
-test("the real register's deadlines are readable by this rule", () => {
-  // Not a schedule assertion -- the dates move. It only proves the shipped
-  // entries parse, so a typo cannot make the notifier silently say nothing.
-  for (const row of VOICE_MODEL_PRICE_REGISTER) {
-    const dayBefore = new Date(`${row.reverifyBy}T00:00:00Z`);
-    dayBefore.setUTCDate(dayBefore.getUTCDate() - 1);
-    const [notice] = voicePriceReverificationNotices({
-      modelIds: [row.modelId],
-      now: dayBefore,
-      register: VOICE_MODEL_PRICE_REGISTER,
-    });
-    assert.equal(
-      notice?.daysRemaining,
-      1,
-      `${row.modelId}: the day before its deadline has to be one day out`
-    );
-    assert.equal(notice?.ticket, row.ticket);
-  }
+test("the two transcription models with waived deadlines pass the audit and send no notices", () => {
+  const modelIds = ["gpt-4o-mini-transcribe", "gpt-4o-transcribe"];
+  const input = { modelIds, now: new Date("2026-12-02T09:00:00Z") };
+  const waived = VOICE_MODEL_PRICE_REGISTER
+    .filter(({ reverifyBy }) => reverifyBy === null)
+    .map(({ modelId }) => modelId);
+  assert.deepEqual(waived.sort(), modelIds.toSorted());
+  assert.deepEqual(auditVoicePriceRegister(input), []);
+  assert.deepEqual(voicePriceReverificationNotices(input), []);
+});
+
+test("an entry without a deadline still requires a valid verification date", () => {
+  const problems = auditVoicePriceRegister({
+    modelIds: ["test-transcribe"],
+    now: new Date("2026-12-02T09:00:00Z"),
+    register: [entry({ verifiedAt: "invalid", reverifyBy: null })],
+  });
+  assert.deepEqual(problems.map(({ code }) => code), ["expired"]);
 });

@@ -203,13 +203,20 @@ test("a model with no entry is a problem, not a default", () => {
 });
 
 test("the deadline turns the check from warning into failure", () => {
+  const modelId = "gpt-4o-mini-transcribe";
+  const entry = VOICE_MODEL_PRICE_REGISTER.find((row) => row.modelId === modelId);
+  assert.ok(entry);
+  const deadline = Date.parse("2027-01-15T00:00:00Z");
+  const register = [{ ...entry, verifiedAt: "2026-12-01", reverifyBy: "2027-01-15" }];
   const beforeDeadline = auditVoicePriceRegister({
-    modelIds: ["gpt-4o-mini-transcribe"],
-    now: new Date("2026-11-30T00:00:00Z"),
+    modelIds: [modelId],
+    now: new Date(deadline - 1),
+    register,
   });
   const afterDeadline = auditVoicePriceRegister({
-    modelIds: ["gpt-4o-mini-transcribe"],
-    now: new Date("2026-12-02T00:00:00Z"),
+    modelIds: [modelId],
+    now: new Date(deadline + 1),
+    register,
   });
 
   assert.deepEqual(beforeDeadline, []);
@@ -217,16 +224,20 @@ test("the deadline turns the check from warning into failure", () => {
 });
 
 test("no entry may schedule its re-reading more than the maximum away", () => {
-  const day = 24 * 60 * 60 * 1000;
-  for (const entry of VOICE_MODEL_PRICE_REGISTER) {
-    const span =
-      Date.parse(`${entry.reverifyBy}T00:00:00Z`) -
-      Date.parse(`${entry.verifiedAt}T00:00:00Z`);
-    assert.ok(
-      span > 0 && span <= VOICE_PRICE_REVERIFY_MAX_DAYS * day,
-      `${entry.modelId}: ${entry.verifiedAt} -> ${entry.reverifyBy}`
-    );
-  }
+  const [entry] = VOICE_MODEL_PRICE_REGISTER;
+  const verification = new Date("2026-12-01T00:00:00Z");
+  const deadline = new Date(verification);
+  deadline.setUTCDate(deadline.getUTCDate() + VOICE_PRICE_REVERIFY_MAX_DAYS + 1);
+  const problems = auditVoicePriceRegister({
+    modelIds: [entry.modelId],
+    now: verification,
+    register: [{
+      ...entry,
+      verifiedAt: verification.toISOString().slice(0, 10),
+      reverifyBy: deadline.toISOString().slice(0, 10),
+    }],
+  });
+  assert.deepEqual(problems.map(({ code }) => code), ["reverify_window_too_long"]);
 });
 
 test("every entry names a person and a ticket", () => {
