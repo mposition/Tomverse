@@ -136,7 +136,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "使用演示数据录制的真实 Tomverse Review 画面。笔记本电脑是虚构产品，模型回答和分析均为示例。",
     },
     mobile: {
-      eyebrow: "Android · iOS · 即将推出",
       title: ["在桌前开始的对话，", "在口袋里继续。"],
       body: "同一个账户，同一份对话列表。上班路上用手机开始的聊天，坐到座位上可以在网页上直接接着聊。需要判断的问题，当场就能并排比较三个 AI 的回答。拍张照片就能直接提问；需要位置的问题，只有在你允许时才会使用位置。",
       soon: "即将推出",
@@ -356,7 +355,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "以示範資料錄製的實際 Tomverse Review 畫面。筆電是虛構產品，模型回答和分析均為範例。",
     },
     mobile: {
-      eyebrow: "Android · iOS · 即將推出",
       title: ["在桌前開始的對話，", "在口袋裡接著聊完。"],
       body: "同一個帳戶，同一份對話清單。通勤路上用手機開始的聊天，坐到位子上可以在網頁上直接接著聊。需要判斷的問題，當下就能並排比較三個 AI 的回答。拍張照片就能直接提問；需要位置的問題，只有在你允許時才會使用位置。",
       soon: "即將推出",
@@ -576,7 +574,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "Enregistré sur le véritable écran de Tomverse Review avec des données de démonstration. Les ordinateurs portables sont des produits fictifs, et les réponses des modèles comme l’analyse sont des exemples.",
     },
     mobile: {
-      eyebrow: "Android · iOS · Bientôt disponible",
       title: ["Commencée au bureau,", "terminée depuis votre poche."],
       body: "Le même compte, la même liste de conversations. Commencez un chat sur votre téléphone en allant au travail et poursuivez-le sur le web une fois à votre bureau. Pour une question qui demande réflexion, comparez sur place les réponses de trois IA côte à côte. Prenez une photo pour poser votre question aussitôt ; la localisation n’est utilisée que si vous l’autorisez.",
       soon: "Bientôt disponible",
@@ -796,7 +793,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "Aufgenommen in der echten Tomverse-Review-Ansicht mit Demodaten. Die Laptops sind fiktive Produkte, Modellantworten und Analyse sind Beispiele.",
     },
     mobile: {
-      eyebrow: "Android · iOS · Demnächst",
       title: ["Am Schreibtisch begonnen,", "unterwegs weitergeführt."],
       body: "Dasselbe Konto, dieselbe Liste von Unterhaltungen. Beginnen Sie einen Chat auf dem Weg zur Arbeit am Handy und führen Sie ihn am Schreibtisch im Web nahtlos fort. Bei Fragen, die eine Abwägung erfordern, vergleichen Sie die Antworten von drei KIs direkt vor Ort nebeneinander. Fotografieren Sie etwas und fragen Sie sofort; Ihr Standort wird nur verwendet, wenn Sie es erlauben.",
       soon: "Demnächst",
@@ -1016,7 +1012,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "Grabado en la pantalla real de Tomverse Review con datos de demostración. Los portátiles son productos ficticios, y las respuestas de los modelos y el análisis son ejemplos.",
     },
     mobile: {
-      eyebrow: "Android · iOS · Próximamente",
       title: ["Lo que empiezas en el escritorio,", "lo terminas desde el bolsillo."],
       body: "La misma cuenta, la misma lista de conversaciones. Empieza un chat en el móvil camino al trabajo y continúalo en la web al sentarte en tu sitio. Cuando una pregunta requiera criterio, compara allí mismo las respuestas de tres IA una al lado de otra. Haz una foto y pregunta al momento; la ubicación solo se usa si tú lo permites.",
       soon: "Próximamente",
@@ -1236,7 +1231,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "Gravado na tela real do Tomverse Review com dados de demonstração. Os notebooks são produtos fictícios, e as respostas dos modelos e a análise são exemplos.",
     },
     mobile: {
-      eyebrow: "Android · iOS · Em breve",
       title: ["A conversa que começou na mesa,", "termine no bolso."],
       body: "A mesma conta, a mesma lista de conversas. Comece um chat no celular a caminho do trabalho e continue na web quando chegar à sua mesa. Quando a pergunta exigir uma decisão, compare ali mesmo as respostas de três IAs lado a lado. Tire uma foto e pergunte na hora; a localização só é usada quando você permitir.",
       soon: "Em breve",
