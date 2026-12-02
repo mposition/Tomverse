@@ -20,7 +20,7 @@ for (const theme of ["light", "dark"] as const) {
     const privacy = notice.getByRole("link", { name: "개인정보 처리방침" });
     const accept = notice.getByRole("button", { name: "사용 통계 허용", exact: true });
     const decline = notice.getByRole("button", { name: "거부", exact: true });
-    await expect(body).toContainText("기능 사용·유입 경로 통계를 수집해 제품을 개선합니다");
+    await expect(body).toContainText("동의하면 사용 통계를 수집합니다");
     expect(await body.evaluate(node => parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(14);
     const bodyBox = (await body.boundingBox())!;
     expect((await accept.boundingBox())!.y).toBeGreaterThan(bodyBox.y + bodyBox.height);
