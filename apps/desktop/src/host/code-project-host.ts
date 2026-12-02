@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { same } from "../../../tomverse-cli/src/runtime.js";
+import { captureProjectScripts } from "./project-scripts";
+import { same, sha256 } from "../../../tomverse-cli/src/runtime.js";
 import {
   codeProjectInput, parseWslList,
   type CodeProjectFailure, type CodeProjectInput, type CodeProjectPermission, type CodeProjectReply, type CodeProjectResult,
@@ -127,6 +128,7 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
     if (switching && project.permissionMode === "allow_all" && deps.permission() !== "allow_all" && remember) {
       project.permissionMode = "ask";
       delete project.allowAllIdentity;
+      delete project.trustedScripts;
     }
     if (remember) {
       updateProject(entry.data, project.id, { folder: bound.folder, lastUsedAt: deps.now() });
@@ -135,9 +137,32 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
     return done({ ok: true, id: project.id, changed: switching });
   }
 
+  function scriptScope() {
+    if (deps.permission() !== "allow_all") return null;
+    const entry = load();
+    const folder = deps.current(true);
+    const project = entry && folder ? entry.data.projects.find(item => same(item.folder, folder)) : undefined;
+    if (!entry || !project?.allowAllIdentity || project.allowAllIdentity !== deps.currentIdentity()) return null;
+    return { entry, project, key: sha256(JSON.stringify([entry.file, project.id, project.folder, project.allowAllIdentity])) };
+  }
+
   return {
     view,
     migrate,
+    scriptSetting() {
+      const bound = scriptScope();
+      return bound ? { key: bound.key, enabled: !!bound.project.trustedScripts?.length } : undefined;
+    },
+    trustedScripts() { return scriptScope()?.project.trustedScripts; },
+    setScriptTrust(key: string, enabled: boolean) {
+      const bound = scriptScope();
+      if (!bound || bound.key !== key) return false;
+      const scripts = enabled ? captureProjectScripts(bound.project.folder) : undefined;
+      save({ ...bound.entry, data: { ...bound.entry.data, projects: bound.entry.data.projects.map(item =>
+        item === bound.project ? { ...item, trustedScripts: scripts } : item) } });
+      bound.project.trustedScripts = scripts;
+      return true;
+    },
     async restoreLastProject() {
       if (working || deps.current() || !deps.canChange()) return;
       const entry = load();
@@ -162,6 +187,7 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
       const identity = mode === "allow_all" ? deps.currentIdentity() : null;
       const stored: CodeProjectPermission = mode === "allow_all" && !identity ? "ask" : mode;
       if (project.permissionMode === stored && project.allowAllIdentity === (identity ?? undefined)) return;
+      delete project.trustedScripts;
       project.permissionMode = stored;
       if (identity) project.allowAllIdentity = identity;
       else delete project.allowAllIdentity;
@@ -228,6 +254,7 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
             if (project.permissionMode === "allow_all" && !same(project.folder, bound.folder)) {
               project.permissionMode = "ask";
               delete project.allowAllIdentity;
+              delete project.trustedScripts;
             }
             updateProject(entry.data, project.id, { folder: bound.folder });
             break;

@@ -3,6 +3,7 @@ import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type {
   AgentGitResult, GitApprovalView, GitErrorCode, GitFailure, GitFileStatus, GitPublishInput, GitPublishResult, GitStatusResult, PullRequestDraft,
 } from "../git-actions-contract";
+import { assertNoWorktreeOverrides } from "./git-worktree";
 import { ApprovalLedger, digestOf } from "./git-approval-ledger";
 import { cleanExternalText, createPullRequest, githubRepoOfRemote, readGhStatus, type GhRunner } from "./github-cli";
 import { resolveProgram, runProgram, type ProcessResult } from "./tool-process";
@@ -16,13 +17,14 @@ export type GitContext = {
   managed: boolean;
   /** The repository's own configuration can start programs or redirect the push; commits and pushes are refused. */
   blocked: boolean;
+  checkConfig(): Promise<boolean>;
   gh: GhRunner | null;
   /** The GitHub repository an address names. Replaceable so tests can use a local bare remote as "GitHub". */
   githubRepo: (url: string) => string | null;
 };
 /** Opens the card for a ticket the main process issued and resolves true only when the person approved it. */
 export type ApprovalRequester = (view: GitApprovalView, ticket: string) => Promise<boolean>;
-export type GitApprovals = { ledger: ApprovalLedger; request: ApprovalRequester };
+export type GitApprovals = { ledger: ApprovalLedger; request: ApprovalRequester; stillAllowed?(): boolean };
 
 const MAX_FILES = 500;
 const MAX_COMMITS = 100;
@@ -58,9 +60,22 @@ export async function openGitContext(folder: string, options: {
   if (probe.code !== 0 || !probe.stdout.trim()) return null;
   const top = resolve(probe.stdout.trim());
   const run = runIn(top);
-  const config = await run(["config", "--local", "--no-includes", "--name-only", "--list", "-z"]);
-  const blocked = config.code !== 0 || config.stdout.split("\0").some((key) => unsafeConfig.test(key));
-  return { top, run, managed: options.managed, blocked, gh: options.gh, githubRepo: options.githubRepo ?? githubRepoOfRemote };
+  const checkConfig = async () => {
+    const config = await run(["config", "--local", "--no-includes", "--name-only", "--list", "-z"]);
+    const keys = config.stdout.split("\0");
+    if (config.code !== 0 || keys.some(key => key !== "extensions.worktreeconfig" && unsafeConfig.test(key))) return false;
+    if (!keys.includes("extensions.worktreeconfig")) return true;
+    try {
+      const [common, current] = await Promise.all([
+        run(["rev-parse", "--path-format=absolute", "--git-common-dir"]), run(["rev-parse", "--absolute-git-dir"]),
+      ]);
+      if (common.code !== 0 || current.code !== 0) return false;
+      assertNoWorktreeOverrides(common.stdout.trim(), current.stdout.trim());
+      return true;
+    } catch { return false; }
+  };
+  const blocked = !await checkConfig();
+  return { top, run, managed: options.managed, blocked, checkConfig, gh: options.gh, githubRepo: options.githubRepo ?? githubRepoOfRemote };
 }
 
 const text = async (ctx: GitContext, args: string[]) => {
@@ -171,6 +186,7 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
     if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
     const again = await commitPlan(ctx, input);
     if ("status" in again) { approvals.ledger.revoke(ticket); return again; }
+    if (!await ctx.checkConfig() || approvals.stillAllowed?.() === false) { approvals.ledger.revoke(ticket); return fail("denied"); }
     if (!approvals.ledger.redeem(ticket, again.digest)) return fail("changed");
   }
   const added = await ctx.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: input.paths.join("\0") + "\0", timeoutMs: 60_000 });
@@ -208,6 +224,8 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput): Promise<Pub
   const rows = log.stdout.split("\n").filter(Boolean).map((line) => line.split("\x1f"));
   const commits = rows.slice(0, MAX_COMMITS).map(([sha = "", author = "", subject = ""]) => ({ sha, author: cleanExternalText(author, 100), subject: cleanExternalText(subject, 200) }));
   if (!commits.length && !input.pullRequest) return fail("nothing-to-publish");
+  const total = rows.length > MAX_COMMITS ? await text(ctx, ["rev-list", "--count", head, "--not", "--remotes=" + chosen.name]) : String(rows.length);
+  if (!total || !/^\d+$/.test(total)) return fail("unavailable");
   const files = await changedFiles(ctx);
   let pullRequest: NonNullable<GitApprovalView["publish"]>["pullRequest"];
   let repo: string | undefined;
@@ -217,12 +235,13 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput): Promise<Pub
     if (input.pullRequest.base === remoteBranch) return fail("pr-same-branch");
     const status = await readGhStatus(ctx.gh);
     if (status.state !== "ready") return fail(status.state === "missing" ? "gh-missing" : "gh-signed-out");
-    const { title, body, base, draft } = input.pullRequest;
-    pullRequest = { repo, head: remoteBranch, base, title, body, draft };
+    const range = "refs/remotes/" + chosen.name + "/" + input.pullRequest.base + ".." + head;
+    const count = await text(ctx, ["rev-list", "--count", range, "--"]);
+    pullRequest = { ...input.pullRequest, repo, head: remoteBranch, ...(count && /^\d+$/.test(count) ? { commitsAgainstBase: Number(count) } : {}) };
   }
   const view: PublishPlan["view"] = {
     remote: { name: chosen.name, url: displayRemote(chosen.url) }, localBranch: branch, remoteBranch, head, commits,
-    moreCommits: Math.max(0, rows.length - MAX_COMMITS), uncommitted: files?.length ?? 0, ...(pullRequest ? { pullRequest } : {}),
+    moreCommits: Math.max(0, Number(total) - commits.length), uncommitted: files?.length ?? 0, ...(pullRequest ? { pullRequest } : {}),
   };
   // The raw address binds the digest, so a changed remote is caught even when its masked display is the same.
   return { view, digest: digestOf({ repository: ctx.top, view, rawRemote: chosen.url }), ...(input.pullRequest ? { draft: input.pullRequest } : {}), ...(repo ? { repo } : {}) };
@@ -246,6 +265,7 @@ export async function publishBranch(ctx: GitContext, input: GitPublishInput, ori
   if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
   const second = await publishPlan(ctx, input);
   if ("status" in second) { approvals.ledger.revoke(ticket); return second; }
+  if (!await ctx.checkConfig() || approvals.stillAllowed?.() === false) { approvals.ledger.revoke(ticket); return fail("denied"); }
   if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");
   const { view } = second;
   const pushed = await ctx.run(["push", "--porcelain", "--no-verify", "--no-recurse-submodules", view.remote.name, view.head + ":refs/heads/" + view.remoteBranch],
@@ -254,7 +274,10 @@ export async function publishBranch(ctx: GitContext, input: GitPublishInput, ori
   // Track the remote branch when Git has it; the push itself already succeeded.
   await ctx.run(["branch", "--set-upstream-to=" + view.remote.name + "/" + view.remoteBranch, view.localBranch]);
   const result: GitPublishResult = { status: "ok", remote: view.remote.name, branch: view.remoteBranch, sha: view.head };
-  if (second.draft && second.repo && ctx.gh) result.pullRequest = await createPullRequest(ctx.gh, second.repo, view.remoteBranch, second.draft, ctx.top);
+  if (second.draft && second.repo && ctx.gh) {
+    result.pullRequest = approvals.stillAllowed?.() === false ? { state: "failed" }
+      : await createPullRequest(ctx.gh, second.repo, view.remoteBranch, second.draft, ctx.top);
+  }
   return result;
 }
 

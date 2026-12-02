@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { isGithubSignInProbe } from "../src/host/provider-cli-github";
+import { gitInspectionForShell, isGithubSignInProbe, readCliGitProposal } from "../src/host/provider-cli-github";
 import {
-  checkRunReference, cleanExternalText, createFixtureGhRunner, createGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
+  createPullRequest, checkRunReference, cleanExternalText, createFixtureGhRunner, createGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
   readPullRequestWithGh, type GhRunner,
 } from "../src/host/github-cli";
 
@@ -40,6 +40,38 @@ test("only explicit local sign-in probes skip a shell card; mixed work keeps its
   assert.equal(probe("git status --short"), false);
   assert.equal(probe('rg "GH_TOKEN" src'), false);
   assert.equal(isGithubSignInProbe({ id: "fixture", tool: "Edit", input: { command: "gh auth status" } }), false);
+});
+
+test("the metadata shortcut accepts the reported loop and never interprets additional commands", () => {
+  const parse = (command: string) => gitInspectionForShell({ id: "fixture", tool: "Bash", input: { command } });
+  const sample = 'git show --stat --format=%h d31443a273 | cat; for f in apps/desktop/src/renderer/main.tsx apps/desktop/RELEASE.md apps/desktop/tests/desktop.e2e.ts; do git cat-file -e origin/develop:$f 2>/dev/null && echo "develop has $f" || echo "develop lacks $f"; done';
+  const paths = ["apps/desktop/src/renderer/main.tsx", "apps/desktop/RELEASE.md", "apps/desktop/tests/desktop.e2e.ts"];
+  assert.deepEqual(parse(sample), { kind: "inspect", commit: "d31443a273", ref: "origin/develop", paths });
+  for (const other of [sample + "; npm test", "git cat-file -e HEAD:../outside", "git cat-file -e HEAD:.git/config", "git show --stat --format=%h --all"]) assert.equal(parse(other), null);
+});
+
+test("only complete typed Git proposals with a draft PR and supported labels enter the publish flow", () => {
+  const fenced = (value: unknown) => ["```tomverse-git", JSON.stringify(value), "```"].join("\n");
+  const pr = { title: "Fixture", body: "Changes", draft: true, base: "develop", labels: ["ci:hold"] };
+  const action = { kind: "publish", remoteBranch: "feature/test", pullRequest: pr };
+  assert.deepEqual(readCliGitProposal(fenced(action)), action);
+  assert.equal(readCliGitProposal("Example\n" + fenced(action)), null);
+  for (const invalid of [{ kind: "publish" }, { ...action, approved: true }, { ...action, pullRequest: { ...pr, draft: false } },
+    { ...action, pullRequest: { ...pr, labels: ["auto-merge"] } }]) assert.equal(readCliGitProposal(fenced(invalid)), null);
+});
+
+test("a PR that exists after a label failure is reported with its URL and missing hold", async () => {
+  let created = 0;
+  const result = await createPullRequest(async args => {
+    if (args[1] === "create") { created++; return { code: 1, stdout: "", stderr: "Could not apply label" }; }
+    assert.equal(args.includes("--label"), false);
+    return { code: 0, stderr: "", stdout: JSON.stringify([
+      { isCrossRepository: true, url: "https://github.com/example/site/pull/8", labels: [] },
+      { isCrossRepository: false, url: "https://github.com/example/site/pull/9", labels: [] },
+    ]) };
+  }, "example/site", "feature", { title: "A PR", draft: true, base: "develop", body: "", labels: ["ci:hold"] }, ".");
+  assert.equal(created, 1);
+  assert.deepEqual(result, { state: "exists", url: "https://github.com/example/site/pull/9", missingLabels: ["ci:hold"] });
 });
 
 const head = "a".repeat(40);

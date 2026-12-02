@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import { githubPullUrl, type PullLink } from "../github-pr-contract";
-import type { GhStatusResult, PrCheck, PrComment, PrDetails, PullRequestDraft } from "../git-actions-contract";
+import type { GhStatusResult, PrCheck, PrComment, PrDetails, PullRequestDraft, PullRequestOutcome } from "../git-actions-contract";
 import { resolveProgram, runProgram } from "./tool-process";
 
 /**
@@ -195,7 +195,7 @@ export function githubRepoOfRemote(url: string): string | null {
   return name && name !== "." && name !== ".." ? match[1] + "/" + name : null;
 }
 
-export type CreatePullRequestResult = { state: "created"; url: string } | { state: "exists"; url: string } | { state: "failed" } | { state: "unknown" };
+export type CreatePullRequestResult = PullRequestOutcome;
 
 /**
  * Opens the pull request that was approved. Called once. When the outcome is not known (timeout, unreadable output) the pull requests of
@@ -203,14 +203,19 @@ export type CreatePullRequestResult = { state: "created"; url: string } | { stat
  */
 export async function createPullRequest(run: GhRunner, repo: string, head: string, draft: PullRequestDraft, cwd: string): Promise<CreatePullRequestResult> {
   const created = await run(["pr", "create", "--repo", repo, "--head", head, "--base", draft.base, "--title", draft.title, "--body", draft.body,
-    ...(draft.draft ? ["--draft"] : [])], { cwd, timeoutMs: 60_000 });
+    ...(draft.draft ? ["--draft"] : []), ...(draft.labels ?? []).flatMap(label => ["--label", label])], { cwd, timeoutMs: 60_000 });
   const url = created.stdout.split("\n").map((line) => line.trim()).findLast((line) => githubPullUrl(line)?.repo.toLowerCase() === repo.toLowerCase());
   if (created.code === 0 && url) return { state: "created", url: githubPullUrl(url)!.url };
-  const listed = await run(["pr", "list", "--repo", repo, "--head", head, "--state", "open", "--json", "url", "--limit", "5"], { cwd, timeoutMs: 30_000 });
-  const rows = listed.code === 0 ? items(z.object({ url: z.string() }), parseJson(listed.stdout), 5) : null;
-  const existing = rows?.map((row) => githubPullUrl(row.url)).find((row) => row?.repo.toLowerCase() === repo.toLowerCase());
-  if (existing) return { state: "exists", url: existing.url };
-  return created.code === null || created.code === 0 || !rows ? { state: "unknown" } : { state: "failed" };
+  const listed = await run(["pr", "list", "--repo", repo, "--head", head, "--base", draft.base, "--state", "open", "--json", "url,isCrossRepository,labels", "--limit", "100"], { cwd, timeoutMs: 30_000 });
+  const rows = z.array(z.object({ url: z.string(), isCrossRepository: z.boolean(), labels: z.array(z.object({ name: z.string() })) })).safeParse(parseJson(listed.stdout));
+  if (listed.code !== 0 || !rows.success) return { state: "unknown" };
+  for (const row of rows.data) {
+    const url = githubPullUrl(row.url);
+    if (row.isCrossRepository || url?.repo.toLowerCase() !== repo.toLowerCase()) continue;
+    const missingLabels = draft.labels?.filter(label => !row.labels.some(item => item.name === label));
+    return { state: "exists", url: url.url, ...(missingLabels?.length && { missingLabels }) };
+  }
+  return created.code === null || created.code === 0 || rows.data.length >= 100 ? { state: "unknown" } : { state: "failed" };
 }
 
 export const ghFixtureFile = (profile: string) => join(profile, "gh-fixture.json");

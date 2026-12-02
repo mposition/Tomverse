@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { tool, type ModelMessage, type ToolSet } from "ai";
 import { z } from "zod";
-import { commandEnv, planCommand, runCommand, CommandError, type CommandLaunch, type CommandPlan } from "./commands.js";
+import { commandEnv, planCommand, runCommand, CommandError, type CommandLaunch, type CommandPlan, type CommandResult } from "./commands.js";
 import { BACKGROUND_READ_BYTES, type BackgroundCommands, type BackgroundInfo } from "./background.js";
 import { assertBoundFile, currentDigest, pathIdentity, planPatch, PatchError, removeFile, writeFileReplacing, type PatchEdit, type PlannedEdit } from "./patch.js";
 import { canonicalDigest, JournalError, sha256, type Journal } from "./session.js";
@@ -43,6 +43,8 @@ export type ToolContext = {
     commandTimeoutMs: number;
     commandEnv: string[];
     launchCommand?: CommandLaunch;
+    /** An explicitly trusted local verification script, resolved by the host after this exact command passed the normal gate. */
+    trustedVerification?: (plan: CommandPlan, signal: AbortSignal) => Promise<CommandResult> | undefined;
     /** The instruction files of the subfolders above a file, given once per folder; null when there are none or the host does not give them. */
     instructionsFor?: (path: string) => { files: string[]; text: string } | null;
     /** Keeps one short note about the project for later tasks; without it remember_fact does not exist (memory is off, or the session is read-only). */
@@ -670,7 +672,12 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                 }
             }
             ctx.onActivity(`run ${plan.display}`);
-            const execution = runCommand(plan, ctx.signal(), ctx.onCommandOutput, ctx.commandEnv, ctx.launchCommand).then((result) => {
+            const execution = Promise.resolve().then(() => {
+                const signal = ctx.signal();
+                signal.throwIfAborted();
+                ctx.assertAllowed?.();
+                return ctx.trustedVerification?.(plan, signal) ?? runCommand(plan, signal, ctx.onCommandOutput, ctx.commandEnv, ctx.launchCommand);
+            }).then((result) => {
                 const output = {
                     status: result.spawnError ? "error" : result.cancelled ? "cancelled" : result.timedOut ? "timeout" : "ok",
                     exitCode: result.exitCode,
@@ -684,7 +691,7 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                     ...(result.spawnError ? { error: result.spawnError } : {}),
                 };
                 return endTool(ctx, toolCallId, result.spawnError ? "failed" : "completed", output);
-            });
+            }, error => endTool(ctx, toolCallId, "failed", toolError(error)));
             ctx.trackExecution?.(execution);
             return execution;
         },

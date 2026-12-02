@@ -137,6 +137,18 @@ test("A repository configuration that runs a program or redirects Git blocks com
   assert.equal((await openGitContext(work, { managed: false, gh: null, hooksOff, env }))?.blocked, false);
 });
 
+test("the worktree config flag without override files permits Git actions, and overrides appearing during approval stop the push", async () => {
+  const { work, bare } = await repository();
+  git(work, "config", "extensions.worktreeConfig", "true");
+  const ctx = await openGitContext(work, { managed: false, gh: null, hooksOff, env });
+  assert.equal(ctx?.blocked, false);
+  await featureCommit(work, ctx!);
+  const ask = approvals(() => writeFileSync(join(work, ".git", "config.worktree"), "[fixture]\n\tvalue = true\n"));
+  assert.equal((await publishBranch(ctx!, {}, "agent", ask)).status, "error");
+  assert.equal(remoteRefs(bare).includes("feature"), false);
+  assert.equal((await openGitContext(work, { managed: false, gh: null, hooksOff, env }))?.blocked, true);
+});
+
 async function featureCommit(work: string, ctx: GitContext, file = "feature.txt") {
   if (git(work, "branch", "--show-current") === "main") await createBranch(ctx, "feature");
   writeFileSync(join(work, file), "feature\n");
@@ -297,13 +309,13 @@ test("The approved pull request is created with gh using the approved text, once
   const { work, bare, ctx } = await repository({ gh, githubRepo: "example/site" });
   const sha = await featureCommit(work, ctx);
   const ask = approvals();
-  const result = await publishBranch(ctx, { pullRequest: { ...draft, draft: true } }, "agent", ask);
+  const result = await publishBranch(ctx, { pullRequest: { ...draft, draft: true, labels: ["ci:hold"] } }, "agent", ask);
   assert.deepEqual(result, { status: "ok", remote: "origin", branch: "feature", sha, pullRequest: { state: "created", url: "https://github.com/example/site/pull/7" } });
-  assert.deepEqual(ask.views[0]?.publish?.pullRequest, { repo: "example/site", head: "feature", base: "main", title: "Add feature", body: "Why and how", draft: true });
+  assert.deepEqual(ask.views[0]?.publish?.pullRequest, { repo: "example/site", head: "feature", base: "main", title: "Add feature", body: "Why and how", draft: true, labels: ["ci:hold"], commitsAgainstBase: 1 });
   assert.equal(ask.views[0]?.origin, "agent");
   const creates = calls.filter((call) => call[0] === "pr" && call[1] === "create");
   assert.equal(creates.length, 1);
-  assert.deepEqual(creates[0], ["pr", "create", "--repo", "example/site", "--head", "feature", "--base", "main", "--title", "Add feature", "--body", "Why and how", "--draft"]);
+  assert.deepEqual(creates[0], ["pr", "create", "--repo", "example/site", "--head", "feature", "--base", "main", "--title", "Add feature", "--body", "Why and how", "--draft", "--label", "ci:hold"]);
   assert.match(remoteRefs(bare), /refs\/heads\/feature/);
 });
 
@@ -340,7 +352,7 @@ test("When creating the pull request has an unknown outcome the branch's open pu
     if (args[1] === "list") return listed === null ? { code: 1, stdout: "", stderr: "" } : { code: 0, stdout: listed, stderr: "" };
     return { code: 1, stdout: "", stderr: "" };
   };
-  for (const [listed, state] of [[JSON.stringify([{ url: "https://github.com/example/site/pull/9" }]), "exists"], ["[]", "unknown"], [null, "unknown"]] as const) {
+  for (const [listed, state] of [[JSON.stringify([{ url: "https://github.com/example/site/pull/9", isCrossRepository: false, labels: [] }]), "exists"], ["[]", "unknown"], [null, "unknown"]] as const) {
     creates = 0;
     const { work, ctx } = await repository({ gh: run(listed), githubRepo: "example/site" });
     await featureCommit(work, ctx);

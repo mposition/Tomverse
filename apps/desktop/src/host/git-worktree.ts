@@ -88,11 +88,53 @@ export async function readGitProject(project: ProjectRoot): Promise<GitProject |
   } catch { return "unavailable"; }
 }
 
+/** Local metadata only. No provider-supplied command, object content, helper program or network request is executed. */
+export async function inspectLocalGit(project: ProjectRoot, input: import("./provider-cli-github").LocalGitInspection) {
+  assertProjectRoot(project);
+  const repo = await readGitProject(project);
+  if (!repo || repo === "unavailable" || project.remote) throw new Error("Local Git metadata is unavailable.");
+  await verifyGitRepository(repo);
+  const cwd = { executable: repo.executable, root: project.path };
+  const oid = async (ref: string) => {
+    const value = await git(cwd, ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]);
+    if (!/^[a-f0-9]{40,64}$/.test(value)) throw new Error("Invalid commit.");
+    return value;
+  };
+  const commit = input.commit ? await oid(input.commit) : undefined;
+  const stat = commit ? await git(cwd, ["show", "--format=%h", "--shortstat", "--no-color", "--no-ext-diff", "--no-textconv",
+    "--no-renames", "--no-notes", "--no-show-signature", commit, "--", "."]) : undefined;
+  const ref = input.paths.length ? await oid(input.ref) : undefined;
+  const paths = ref ? (await git(cwd, ["--literal-pathspecs", "ls-tree", "--name-only", "-z", ref, "--", ...input.paths])).split("\0") : [];
+  assertProjectRoot(project);
+  return { stat, ref: input.ref, paths: input.paths.map(path => ({ path, exists: paths.includes(path) })) };
+}
+
+/** Fixed local reads shared by the CLI adapters. Only the selected project's working tree is reported. */
+export async function readLocalGitView(project: ProjectRoot, view: import("./provider-cli-project").LocalGitView) {
+  assertProjectRoot(project);
+  const repo = await readGitProject(project);
+  if (project.remote || !repo || repo === "unavailable") throw new Error("Local Git unavailable.");
+  await verifyGitRepository(repo);
+  const args = {
+    branch: ["branch", "--show-current"],
+    status: ["status", "--short", "--ignore-submodules=all", "--", "."],
+    "diff-stat": ["diff", "--stat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--", "."],
+    log: ["log", "-5", "--oneline", "--no-color", "--no-decorate", "--no-notes", "--no-show-signature", "--", "."],
+  }[view];
+  const output = await git({ executable: repo.executable, root: project.path }, args);
+  assertProjectRoot(project);
+  return { view, output: output.slice(0, 8000), truncated: output.length > 8000 };
+}
+
 export const worktreeBranch = (id: string) => "tomverse-task-" + id;
 export const worktreePath = (home: string, id: string, subdirectory: string) => join(home, id, "checkout", subdirectory);
 
 export class WorktreeConfigError extends Error {
   constructor() { super("This Git configuration requires a manually prepared worktree."); }
+}
+
+export function assertNoWorktreeOverrides(common: string, current: string) {
+  if ([common, current].some(dir => !isAbsolute(dir) || lstatSync(join(dir, "config.worktree"), { throwIfNoEntry: false }))) throw new WorktreeConfigError();
 }
 
 export async function verifyGitRepository(repo: GitProject) {
@@ -113,7 +155,7 @@ export async function verifyGitRepository(repo: GitProject) {
     // An enabled extension without a config file supplies no overrides. Refuse any such file,
     // including a symbolic link, in the source or main checkout before Git prepares another one.
     const current = await git(repo, ["rev-parse", "--absolute-git-dir"]);
-    if ([common, current].some(dir => lstatSync(join(dir, "config.worktree"), { throwIfNoEntry: false }))) throw new WorktreeConfigError();
+    assertNoWorktreeOverrides(common, current);
   }
   return common;
 }

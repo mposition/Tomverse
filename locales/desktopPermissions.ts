@@ -40,6 +40,8 @@ type Copy = {
   scopeProject: string;
   exact: string;
   add: string;
+  scriptTrust: string;
+  scriptTrustDetail: string;
   trustTitle: string;
   trustBody: string;
   trustChanged: string;
@@ -86,6 +88,8 @@ export const desktopPermissionsCopy = {
     toolEdit: "File edits", toolCommand: "Commands", toolWeb: "Web pages", toolMcp: "MCP tool",
     patternEdit: "Path, for example src/**", patternCommand: "Start of the command, for example npm test", patternWeb: "Site, for example docs.python.org", mcpName: "mcp__server__tool",
     scopeUser: "All projects", scopeProject: "This project", exact: "This exact command only", add: "Add rule",
+    scriptTrust: "Trust this project’s npm verification scripts",
+    scriptTrustDetail: "Tests and builds can use the network and access files outside this folder as your computer account. This includes code edited by the model and installed dependencies. Re-enable trust after script definitions change.",
     trustTitle: "This project brought its own allow rules",
     trustBody: "They are not applied until you confirm them. Read them first:",
     trustChanged: "These rules changed since you confirmed them, so they are not applied.",
@@ -121,6 +125,8 @@ export const desktopPermissionsCopy = {
     toolEdit: "파일 편집", toolCommand: "명령", toolWeb: "웹 페이지", toolMcp: "MCP 도구",
     patternEdit: "경로, 예: src/**", patternCommand: "명령의 시작, 예: npm test", patternWeb: "사이트, 예: docs.python.org", mcpName: "mcp__server__tool",
     scopeUser: "모든 프로젝트", scopeProject: "이 프로젝트", exact: "이 명령만 정확히", add: "규칙 추가",
+    scriptTrust: "이 프로젝트의 npm 검증 스크립트 신뢰",
+    scriptTrustDetail: "테스트와 빌드는 내 컴퓨터 계정으로 이 폴더 밖의 파일과 네트워크에 접근할 수 있습니다. 모델이 수정한 코드와 설치된 의존성도 이 권한으로 실행됩니다. 스크립트 정의가 바뀌면 신뢰를 껐다 켜세요.",
     trustTitle: "이 프로젝트가 자체 허용 규칙을 가져왔습니다",
     trustBody: "확인하기 전에는 적용되지 않습니다. 먼저 내용을 읽어 보세요.",
     trustChanged: "확인한 뒤 규칙이 바뀌어 적용되지 않습니다.",
@@ -156,6 +162,8 @@ export const desktopPermissionsCopy = {
     toolEdit: "文件编辑", toolCommand: "命令", toolWeb: "网页", toolMcp: "MCP 工具",
     patternEdit: "路径，例如 src/**", patternCommand: "命令开头，例如 npm test", patternWeb: "网站，例如 docs.python.org", mcpName: "mcp__server__tool",
     scopeUser: "所有项目", scopeProject: "此项目", exact: "仅限这条完全相同的命令", add: "添加规则",
+    scriptTrust: "信任此项目的 npm 验证脚本",
+    scriptTrustDetail: "测试和构建可使用你的电脑账户访问网络和此文件夹外的文件，包括模型修改的代码和已安装的依赖。脚本定义更改后请重新启用信任。",
     trustTitle: "此项目自带允许规则",
     trustBody: "在你确认之前不会生效。请先阅读：",
     trustChanged: "这些规则在你确认之后发生了变化，因此不会生效。",
@@ -191,6 +199,8 @@ export const desktopPermissionsCopy = {
     toolEdit: "檔案編輯", toolCommand: "指令", toolWeb: "網頁", toolMcp: "MCP 工具",
     patternEdit: "路徑，例如 src/**", patternCommand: "指令開頭，例如 npm test", patternWeb: "網站，例如 docs.python.org", mcpName: "mcp__server__tool",
     scopeUser: "所有專案", scopeProject: "此專案", exact: "僅限這條完全相同的指令", add: "新增規則",
+    scriptTrust: "信任此專案的 npm 驗證指令碼",
+    scriptTrustDetail: "測試及建置可使用你的電腦帳戶存取網路和此資料夾外的檔案，包括模型修改的程式碼及已安裝的相依套件。指令碼定義變更後請重新啟用信任。",
     trustTitle: "此專案自帶允許規則",
     trustBody: "在你確認之前不會生效。請先閱讀：",
     trustChanged: "這些規則在你確認之後發生了變化，因此不會生效。",
@@ -226,6 +236,8 @@ export const desktopPermissionsCopy = {
     toolEdit: "Modifications de fichiers", toolCommand: "Commandes", toolWeb: "Pages web", toolMcp: "Outil MCP",
     patternEdit: "Chemin, par exemple src/**", patternCommand: "Début de la commande, par exemple npm test", patternWeb: "Site, par exemple docs.python.org", mcpName: "mcp__server__tool",
     scopeUser: "Tous les projets", scopeProject: "Ce projet", exact: "Cette commande exacte seulement", add: "Ajouter la règle",
+    scriptTrust: "Faire confiance aux scripts npm de vérification du projet",
+    scriptTrustDetail: "Les tests et compilations accèdent au réseau et aux fichiers hors de ce dossier avec les droits de votre compte. Cela inclut le code modifié par le modèle et les dépendances installées. Renouvelez votre accord si les scripts changent.",
     trustTitle: "Ce projet apporte ses propres règles d'autorisation",
     trustBody: "Elles ne s'appliquent qu'après votre confirmation. Lisez-les d'abord :",
     trustChanged: "Ces règles ont changé depuis votre confirmation : elles ne sont pas appliquées.",
@@ -261,6 +273,8 @@ export const desktopPermissionsCopy = {
     toolEdit: "Dateiänderungen", toolCommand: "Befehle", toolWeb: "Webseiten", toolMcp: "MCP-Werkzeug",
     patternEdit: "Pfad, zum Beispiel src/**", patternCommand: "Anfang des Befehls, zum Beispiel npm test", patternWeb: "Website, zum Beispiel docs.python.org", mcpName: "mcp__server__tool",
     scopeUser: "Alle Projekte", scopeProject: "Dieses Projekt", exact: "Nur genau dieser Befehl", add: "Regel hinzufügen",
+    scriptTrust: "Den npm-Prüfskripten dieses Projekts vertrauen",
+    scriptTrustDetail: "Tests und Builds können mit deinem Konto auf das Netzwerk und Dateien außerhalb dieses Ordners zugreifen. Das gilt auch für vom Modell geänderten Code und installierte Abhängigkeiten. Bestätige dein Vertrauen erneut, wenn sich die Skriptdefinitionen ändern.",
     trustTitle: "Dieses Projekt bringt eigene Erlauben-Regeln mit",
     trustBody: "Sie gelten erst nach Ihrer Bestätigung. Lesen Sie sie zuerst:",
     trustChanged: "Diese Regeln haben sich seit Ihrer Bestätigung geändert und werden nicht angewendet.",
@@ -296,6 +310,8 @@ export const desktopPermissionsCopy = {
     toolEdit: "Ediciones de archivos", toolCommand: "Comandos", toolWeb: "Páginas web", toolMcp: "Herramienta MCP",
     patternEdit: "Ruta, por ejemplo src/**", patternCommand: "Inicio del comando, por ejemplo npm test", patternWeb: "Sitio, por ejemplo docs.python.org", mcpName: "mcp__server__tool",
     scopeUser: "Todos los proyectos", scopeProject: "Este proyecto", exact: "Solo este comando exacto", add: "Añadir regla",
+    scriptTrust: "Confiar en los scripts de verificación npm del proyecto",
+    scriptTrustDetail: "Las pruebas y compilaciones pueden acceder a la red y a archivos fuera de esta carpeta con tu cuenta. Esto incluye el código editado por el modelo y las dependencias instaladas. Vuelve a activar la confianza si cambian los scripts.",
     trustTitle: "Este proyecto trae sus propias reglas de permitir",
     trustBody: "No se aplican hasta que usted las confirme. Léalas primero:",
     trustChanged: "Estas reglas cambiaron desde que las confirmó, así que no se aplican.",
@@ -331,6 +347,8 @@ export const desktopPermissionsCopy = {
     toolEdit: "Edições de arquivos", toolCommand: "Comandos", toolWeb: "Páginas da web", toolMcp: "Ferramenta MCP",
     patternEdit: "Caminho, por exemplo src/**", patternCommand: "Início do comando, por exemplo npm test", patternWeb: "Site, por exemplo docs.python.org", mcpName: "mcp__server__tool",
     scopeUser: "Todos os projetos", scopeProject: "Este projeto", exact: "Somente este comando exato", add: "Adicionar regra",
+    scriptTrust: "Confiar nos scripts de verificação npm do projeto",
+    scriptTrustDetail: "Os testes e compilações podem aceder à rede e a ficheiros fora desta pasta com a sua conta. Isto inclui código editado pelo modelo e dependências instaladas. Volte a ativar a confiança se as definições dos scripts mudarem.",
     trustTitle: "Este projeto trouxe suas próprias regras de permitir",
     trustBody: "Elas só valem depois que você confirmar. Leia-as primeiro:",
     trustChanged: "Estas regras mudaram desde que você as confirmou, então não são aplicadas.",

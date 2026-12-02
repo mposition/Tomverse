@@ -40,6 +40,7 @@ import { CodeHistoryRow } from "./CodeHistoryRow";
 import { CodeSharedLinks } from "./CodeSharedLinks";
 import { desktopCodeShareCopy } from "../../../../locales/desktopCodeShare";
 import { GitPanel } from "./GitPanel";
+import { desktopGitCopy } from "../../../../locales/desktopGit";
 import { GitApprovalSection } from "./GitApproval";
 import { PromptAttachmentChips } from "./PromptAttachments";
 import { clearPromptAttachments, promptAttachmentsFor, withPromptAttachments } from "./prompt-attachments";
@@ -1716,6 +1717,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
         </dl>
         <p role="note">{extensionsCopy.approvalNote}</p>
       </section>}
+      {request.gitEnable && <p>{desktopGitCopy[language].agentToggle}</p>}
       {request.git && <GitApprovalSection git={request.git} language={language} />}
       {request.command && <section aria-label={copy.commandDetails}>
         <h2>{copy.exactCommand}</h2>
@@ -1753,7 +1755,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
           {request.inlineCodeApproval ? (request.codeReply && note.trim() ? copy.skipWithNote : copy.skipAction) : copy.deny}
         </button>
         {request.canRemember && <button className="soft" disabled={answering || settling} onClick={() => void decide("run")}>{request.inlineCodeApproval ? copy.allowSameFileForRun : copy.allowRun}</button>}
-        <button className="primary" disabled={answering || settling} onClick={() => void decide("once")}>{copy.allowOnce}</button>
+        <button className="primary" disabled={answering || settling} onClick={() => void decide("once")}>{request.gitEnable ? desktopGitCopy[language].enableProposals : copy.allowOnce}</button>
       </>}
     </footer>
   </section>;

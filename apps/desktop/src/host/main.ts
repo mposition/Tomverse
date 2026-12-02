@@ -142,6 +142,7 @@ import { createPullLinker } from "./task-pull-links";
 import { createGitDrafter } from "./git-draft";
 import { gitCommand } from "../git-actions-contract";
 import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code-browser-switch";
+import { permissionForLane } from "./task-lanes";
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
 import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
@@ -1032,7 +1033,7 @@ function broadcast() {
     }) : [];
   state.handoff = currentHandoff();
   state.projectPermissionProfile = readProjectPermissionProfile();
-  state.permissions = permissionHost.view();
+  state.permissions = { ...permissionHost.view(), projectScripts: codeProjectHost.scriptSetting() };
   if (accountWindowsReady && DESKTOP_LOGIN_WINDOW_REQUIRED) syncAccountWindow();
   if (loginWindow && !loginWindow.isDestroyed() && !loginWindow.webContents.isDestroyed()) {
     loginWindow.webContents.send("login:changed", { account: state.account, language: state.language });
@@ -1517,8 +1518,25 @@ function newWindow(options: Electron.BrowserWindowConstructorOptions) {
   return window;
 }
 
+function projectTrustKeyFor(project: ProjectRoot) {
+  return projectRoot && !project.remote && same(projectRoot.path, project.path) && projectRoot.identity === project.identity
+    ? codeProjectHost.scriptSetting()?.key : undefined;
+}
+
+function currentPermissionMessage(): Extract<WorkerCommand, { type: "permissions" }> {
+  const message = permissionHost.runtimeMessage();
+  const setting = codeProjectHost.scriptSetting();
+  return setting?.enabled ? { ...message, projectTrustKey: setting.key, trustedScripts: codeProjectHost.trustedScripts() } : message;
+}
+
 function send(command: WorkerCommand) {
   if (!worker) throw new Error("The Code runtime is unavailable.");
+  if (command.type === "start" || command.type === "resume") {
+    if (!command.sourceProject && !command.project.remote && isCurrentHistoryScope(command.scope)) {
+      command = { ...command, projectTrustKey: projectTrustKeyFor(command.project) };
+    }
+    worker.postMessage(currentPermissionMessage());
+  }
   const delegation = "project" in command && command.project && activeRemoteDelegation(command.project);
   worker.postMessage(delegation ? { ...command, delegation } : command);
 }
@@ -1775,7 +1793,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
-        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, selection: draft.model, independentReview: draft.independentReview,
+        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
@@ -2325,7 +2343,7 @@ function codeProjectOwner() {
 
 function setProjectPermissionMode(mode: PermissionModeId) {
   permissionHost.applyProjectMode(mode);
-  worker?.postMessage(permissionHost.runtimeMessage());
+  worker?.postMessage(currentPermissionMessage());
   parallel.permissionChanged();
 }
 
@@ -5114,16 +5132,8 @@ const parallel = createParallelHost({
   origin,
   fastClock: DESKTOP_FIXTURE_ALLOWED && fixture !== null,
   fork: forkRunner,
-  permissionMessage: (start) => {
-    const message = permissionHost.runtimeMessage();
-    const source = start.sourceProject ?? start.project;
-    const sameProject = projectRoot && same(projectRoot.path, source.path) && projectRoot.identity === source.identity;
-    if (start.type === "start-provider-cli") return sameProject ? message : { ...message, mode: "read_only" };
-    if ((message.mode === "allow_all" || message.mode === "auto_review") && (!sameProject || !isCurrentHistoryScope(start.scope))) {
-      return { ...message, mode: "ask" };
-    }
-    return message;
-  },
+  permissionMessage: start => permissionForLane(start, permissionHost.runtimeMessage(), projectRoot,
+    start.type === "start-provider-cli" || isCurrentHistoryScope(start.scope), currentPermissionMessage),
   language: () => state.language ?? "en",
   broadcast: () => {
     broadcast();
@@ -5174,7 +5184,7 @@ const parallel = createParallelHost({
   gitAction: (lane, action, ask) => gitIntegration.agentFor(() => {
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
-  }, ask, action),
+  }, ask, action, lane.canUseCliGit),
   schedule: {
     openProject: () => projectRoot?.path ?? null,
     gitProject: () => codeGitProject !== null && codeGitProject !== "unavailable",
@@ -5753,7 +5763,7 @@ function registerIpc() {
     if (parallelStart) {
       parallel.submit({ kind: "parallel", title: cleanText(input.prompt, connection.key).slice(0, 80), folder: project.path, isolated: !!worktree,
         ...(worktree ? { worktree: worktree.info } : {}),
-        start: { type: "start", runId: id, project, scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference, ...picturesOf(input.prompt) } });
+        start: { type: "start", runId: id, project, ...(worktree ? { sourceProject } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, scope: taskScope, protectedRoot: app.getPath("userData"), connection, input, references, preference, ...picturesOf(input.prompt) } });
       if (handoffId) removeWorkspaceHandoff(handoffId);
       codeReferences.clear();
       ownedCopies.clear();
@@ -5802,11 +5812,20 @@ function registerIpc() {
   main("desktop:permissions", (value) => {
     if (signingOut || closing) return { ok: false, error: "The app is closing." };
     const command = permissionCommand.parse(value);
+    if (command.action === "set-script-trust") {
+      try {
+        if (!codeProjectHost.setScriptTrust(command.key, command.enabled)) return { ok: false, error: "The selected project changed." };
+        worker?.postMessage(currentPermissionMessage());
+        parallel.permissionChanged();
+        broadcast();
+        return { ok: true };
+      } catch { return { ok: false, error: "The project scripts could not be trusted." }; }
+    }
     const result = permissionHost.run(command);
     if (result.ok) {
-      worker?.postMessage(permissionHost.runtimeMessage());
-      parallel.permissionChanged();
       if (command.action === "set-mode") codeProjectHost.rememberPermission(command.mode);
+      worker?.postMessage(currentPermissionMessage());
+      parallel.permissionChanged();
       broadcast();
     }
     return result;
