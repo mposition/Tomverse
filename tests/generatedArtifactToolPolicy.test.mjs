@@ -254,6 +254,16 @@ test("the generate prompt asks for a lean file and a narrower scope over a doome
   assert.match(prompt, /Do not begin a call you cannot finish/);
 });
 
+test("the generate prompt keeps the file's own text in one language", () => {
+  // A generated workbook title mixed Korean with an English assumption label.
+  // The file is written by the model, so the fix is an instruction, not a
+  // post-hoc translation pass.
+  const prompt = plan().systemPrompt;
+  assert.match(prompt, /title, sheet names, headers, labels, captions/);
+  assert.match(prompt, /Do not mix in words from\s+another language/);
+  assert.match(prompt, /exactly as given/);
+});
+
 test("the generate prompt says which extensions are refused outright", () => {
   const prompt = plan().systemPrompt;
   // A refusal the model can state is what keeps it from inventing a link
