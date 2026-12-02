@@ -246,3 +246,58 @@ test("the model comparison names the pair from the shared reference list", () =>
   assert.doesNotMatch(page, /GPT[ -]?\d|Claude (?:Haiku|Sonnet|Opus|Fable)/);
   assert.doesNotMatch(read("components/marketing/v2/guides/GuideVisuals.tsx"), /GPT[ -]?\d|Claude (?:Haiku|Sonnet|Opus|Fable)/);
 });
+
+// ---- Phone layout fixes (320px review) ----
+test("the figure caption does not reuse the capability-index card class", () => {
+  // `.cap` carries padding and a 196px min-height; the caption under the example cards
+  // picked it up and left a large empty block on every width.
+  const visuals = read("components/marketing/v2/guides/GuideVisuals.tsx");
+  assert.doesNotMatch(visuals, /className="cap"/);
+  assert.match(visuals, /className="gd-cap"/);
+  assert.match(read("components/marketing/v2/v2-pages.css"), /\.tv-page \.gd-vis \.gd-cap \{/);
+});
+
+test("the guide tabs become one sideways scrolling row on phones", () => {
+  let tabs = null;
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*639px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      if (rule.selector !== ".tv-page .gd-tabs") return;
+      tabs = Object.fromEntries(rule.nodes.filter((node) => node.type === "decl").map((node) => [node.prop, node.value]));
+    });
+  });
+  assert.ok(tabs, "a phone rule for .gd-tabs exists");
+  assert.equal(tabs["flex-wrap"], "nowrap");
+  assert.equal(tabs["overflow-x"], "auto");
+  assert.match(read("components/marketing/v2/guides/GuidePage.tsx"), /ref=\{tabsRef\} className="gd-tabs"/);
+});
+
+test("the demo video keeps its poster visible until a frame is decoded", () => {
+  const visuals = read("components/marketing/v2/guides/GuideVisuals.tsx");
+  assert.match(visuals, /className="gd-demo-poster"/);
+  assert.match(visuals, /data-testid="guide-demo-play"/);
+  let hidden = null;
+  let shown = null;
+  root.walkRules((rule) => {
+    if (rule.selector === ".tv-page .gd-demo .gd-demo-stage video") rule.walkDecls("opacity", (decl) => { hidden = decl.value; });
+    if (rule.selector === '.tv-page .gd-demo[data-status="ready"] .gd-demo-stage video') rule.walkDecls("opacity", (decl) => { shown = decl.value; });
+  });
+  assert.equal(hidden, "0");
+  assert.equal(shown, "1");
+  for (const lang of Object.keys(guidesUiCopy)) {
+    assert.ok(guidesUiCopy[lang].demoLoading && guidesUiCopy[lang].demoPlay, `${lang} demo labels`);
+  }
+});
+
+test("the Review workspace keeps the per-provider hint visible in the phone chip list", () => {
+  // The "model selected for each prompt" line used to be display:none under 768px, so phones
+  // only saw provider names while desktop showed the hint.
+  const studio = postcss.parse(read("components/chat/review-studio.css"));
+  const display = [];
+  studio.walkRules(".review-participant-list small", (rule) => {
+    if (rule.parent?.type !== "atrule" || !/max-width/.test(rule.parent.params)) return;
+    rule.walkDecls("display", (decl) => display.push(decl.value));
+  });
+  assert.ok(display.length > 0, "a phone rule exists");
+  assert.ok(display.every((value) => value !== "none"), `display ${display}`);
+});

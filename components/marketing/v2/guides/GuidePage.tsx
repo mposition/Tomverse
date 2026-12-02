@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSession } from "next-auth/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { guideCopy, type GuideCopy } from "@/components/marketing/ChatGptVsClaudeGuide";
 import { MarketingFooter, MarketingHeader } from "@/components/marketing/MarketingChrome";
@@ -229,6 +229,15 @@ export function GuidePage({ slug }: { slug: SearchIntentSlug }) {
   const prefersReducedMotion = usePrefersReducedMotion();
   const [motionPaused, setMotionPaused] = useState(false);
   const reduce = prefersReducedMotion || motionPaused;
+  // On a phone the guide tabs scroll sideways: bring the current guide into the middle of the row.
+  const tabsRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = tabsRef.current;
+    const current = nav?.querySelector<HTMLElement>('a[aria-current="page"]');
+    if (!nav || !current || nav.scrollWidth <= nav.clientWidth) return;
+    const left = current.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft;
+    nav.scrollLeft = left - (nav.clientWidth - current.offsetWidth) / 2;
+  }, [slug, lang]);
 
   const page = searchIntentPages[slug][lang];
   const ui = guidesUiCopy[lang];
@@ -273,7 +282,7 @@ export function GuidePage({ slug }: { slug: SearchIntentSlug }) {
       <section className="gd-hero" aria-labelledby="guide-title">
         <div className="wrap">
           <p className="crumb"><Link href={localizedPath(lang, "/")}>Tomverse</Link> / <span>{ui.guides}</span> / <b>{ui.tabs[slug]}</b></p>
-          <nav className="gd-tabs" aria-label={ui.guides}>
+          <nav ref={tabsRef} className="gd-tabs" aria-label={ui.guides}>
             {SEARCH_INTENT_SLUGS.map((tab) => <Link key={tab} href={localizedPath(lang, GUIDE_PATH[tab])} aria-current={tab === slug ? "page" : undefined}>{ui.tabs[tab]}</Link>)}
           </nav>
           <div className={`gd-top${visual ? "" : " solo"}`}>
