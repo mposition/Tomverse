@@ -532,6 +532,53 @@ test("a Korean contract with one stray emoji is a PDF, not an error", async () =
   assert.ok((await textOf(result.bytes)).includes("甲(㈜톰버스)과 乙(홍길동)"));
 });
 
+const KOREAN_SENTENCE = "시장 개요에서 자료가 경쟁 구도를 차별화한다. 외부 도구를 활용합니다.";
+// pdfjs reports spaces inconsistently, so compare without them: every line
+// must end exactly where an eojeol ends.
+const squash = (value) => value.replace(/\s/gu, "");
+const KOREAN_WORD_ENDS = (() => {
+  const ends = new Set();
+  let total = 0;
+  for (let copy = 0; copy < 24; copy += 1) {
+    for (const word of KOREAN_SENTENCE.split(" ")) {
+      total += squash(word).length;
+      ends.add(total);
+    }
+  }
+  return ends;
+})();
+
+for (const kind of ["paragraph", "table"]) {
+  test(`${kind} breaks Korean between eojeol, never inside one`, async () => {
+    const text = Array.from({ length: 24 }, () => KOREAN_SENTENCE).join(" ");
+    const block = kind === "table"
+      ? { type: "table", columns: ["Note", "Value", "Other"], rows: [[text, "", ""]] }
+      : { type: "paragraph", text };
+    const document = await readPdf(build({ filename: "eojeol.pdf", format: "pdf", blocks: [block] }));
+    const content = await (await document.getPage(1)).getTextContent();
+    const lines = content.items.map(item => item.str?.trim()).filter(line => line && /[가-힣]/u.test(line));
+    assert.ok(lines.length > 3, JSON.stringify(lines));
+    let offset = 0;
+    for (const line of lines) {
+      offset += squash(line).length;
+      assert.ok(KOREAN_WORD_ENDS.has(offset), `a line ends inside an eojeol: "${line}"`);
+    }
+    assert.equal(offset, squash(text).length);
+    await document.cleanup();
+  });
+}
+
+test("a Korean word wider than the column still splits instead of overflowing", async () => {
+  const word = "가".repeat(120);
+  const document = await readPdf(build(paragraphs(word)));
+  const content = await (await document.getPage(1)).getTextContent();
+  const lines = content.items.filter(item => item.str?.trim());
+  assert.ok(lines.length >= 2);
+  assert.equal(lines.map(line => line.str).join(""), word);
+  for (const line of lines) assert.ok(line.transform[4] + line.width <= 595.28 - 56 + 0.1);
+  await document.cleanup();
+});
+
 test("Japanese and Chinese paragraphs wrap inside the column", async () => {
   const japanese = "これは日本語の長い文章です。".repeat(30);
   const chinese = "这是一个关于经济发展的报告，内容包括市场、价格和数据。".repeat(20);
