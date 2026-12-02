@@ -21,10 +21,9 @@ const cli = fileURLToPath(new URL(
   "../scripts/prompt-refiner-vnext-one-shot-owner-runner.mjs", import.meta.url));
 const keyHex = "42".repeat(32);
 const confirmation = "I_AM_MPOSITION_AND_VERIFIED_EVERY_LABEL_AND_PRIVACY_EXCLUSION";
-// The CLI checks the seal against the real clock and a seal is valid for 60
-// days, so the fixture seals relative to now instead of a fixed date.
-const at = new Date();
-const sealedAt = new Date(at.getTime() - 24 * 60 * 60 * 1000);
+// The CLI reads the real clock and a seal expires after 60 days, so seal relative to now.
+const sealedAt = new Date(Date.now() - 24 * 60 * 60 * 1000);
+const at = new Date(sealedAt.getTime() + 24 * 60 * 60 * 1000);
 
 function fixture(t) {
   const folder = mkdtempSync(join(tmpdir(), "prvnext-owner-runner-"));
