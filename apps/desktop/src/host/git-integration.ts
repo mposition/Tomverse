@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { ApprovalRequest, Decision } from "../contract";
-import type { GitApprovalView } from "../git-actions-contract";
+import { agentGitAction, type AgentGitResult, type GitApprovalView } from "../git-actions-contract";
 import type { PullEvidence, PullLink } from "../github-pr-contract";
 import { ApprovalLedger } from "./git-approval-ledger";
 import { readAgentGitSwitch, writeAgentGitSwitch } from "./git-agent-switch";
@@ -63,12 +63,30 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
    * An agent's commit or push from a task that runs next to the open one: the same host and the same ticket ledger, but on that task's own
    * folder, and its approval card goes to the shared queue (`ask`) under that task's name. A ticket is granted only by that card's answer.
    */
-  function agentFor(target: () => { folder: string; managed: boolean } | null, ask: (request: ApprovalRequest) => Promise<Decision["action"]>, value: unknown) {
+  async function agentFor(target: () => { folder: string; managed: boolean } | null, ask: (request: ApprovalRequest) => Promise<Decision["action"]>, value: unknown, canUseCliGit?: () => boolean): Promise<AgentGitResult> {
+    const selected = target();
+    if (!selected) return { status: "error", code: "no-project" };
+    const boundTarget = () => {
+      const current = target();
+      return current && current.managed === selected.managed && relative(selected.folder, current.folder) === "" ? current : null;
+    };
+    if (canUseCliGit) {
+      const parsed = agentGitAction.safeParse(value);
+      if (!canUseCliGit() || !parsed.success || (parsed.data.kind === "publish" && !parsed.data.pullRequest?.draft)) return { status: "denied" };
+      if (!readAgentGitSwitch(switchFile)) {
+        const answer = await ask({ id: randomUUID(), root: selected.folder, tool: "Git", gitEnable: true,
+          canRemember: false, atPcOnly: true, inlineCodeApproval: true });
+        if (answer !== "once" || !canUseCliGit() || !boundTarget()) return { status: "disabled" };
+        writeAgentGitSwitch(switchFile, true);
+      }
+    }
     const laneHost = createGitHost({
-      target, busy: () => false, ledger,
+      target: boundTarget, busy: () => false, ledger, canAct: canUseCliGit,
       requestApproval: async (view, ticket) => {
-        const answer = await ask({ id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit", canRemember: false, git: view });
-        if (answer !== "once") return false;
+        if (canUseCliGit && !canUseCliGit()) return false;
+        const answer = await ask({ id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit",
+          canRemember: false, git: view, ...(canUseCliGit && { atPcOnly: true, inlineCodeApproval: true }) });
+        if (answer !== "once" || !readAgentGitSwitch(switchFile) || !boundTarget() || (canUseCliGit && !canUseCliGit())) return false;
         return ledger.grant(ticket);
       },
       hooksOff: join(environment.userData, "disabled-git-hooks"),

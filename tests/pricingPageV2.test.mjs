@@ -91,6 +91,20 @@ test("Free's limits are stated from data and the contract's wording", () => {
   assert.match(ko.points.note, /고비용 모델은 월 사용 횟수 한도가 있습니다/);
   assert.match(ko.plans.ticks.free[1], /월 사용 횟수 한도/);
   assert.match(ko.plans.lockedNote, /Pro 이상 전용 모델은 쓸 수 없습니다/);
+  // "No per-model limits" is a Pro/Max claim: the hero and the first point name those plans
+  // and state Free's model access and higher-cost limit next to it.
+  for (const sentence of [ko.hero.body, ko.points.items[0].join(" ")]) {
+    assert.match(sentence, /Pro[와·]\s?Max/);
+    assert.match(sentence, /Free는 선별된 모델만 쓸 수 있고,? 고비용 모델에는 월 사용 횟수 한도가 있습니다/);
+    assert.doesNotMatch(sentence, /어떤 모델이든/);
+  }
+  for (const locale of SEO_LOCALES) {
+    const copy = pricingPageContent[locale];
+    for (const sentence of [copy.hero.body, copy.points.items[0].join(" ")]) {
+      assert.match(sentence, /Pro.*Max/, `${locale}: per-model claim is not scoped to Pro and Max: ${sentence}`);
+      assert.match(sentence, /Free/, `${locale}: Free's exception missing: ${sentence}`);
+    }
+  }
   const page = source("PricingPage.tsx");
   assert.doesNotMatch(page, /FREE_HIGHER_COST|premiumCount|premiumLimit/);
   assert.doesNotMatch(source("PlanModelsDialog.tsx"), /premium/);

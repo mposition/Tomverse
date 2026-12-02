@@ -940,7 +940,7 @@ function LaunchMarketingFooter({ maxWidth = "max-w-7xl" }: MarketingFooterProps)
               <ul className="space-y-1">
                 {column.items.map((item) => <li key={item.href}>
                   <Link href={localizedHref(lang, item.href)} target={item.href === "/status" ? "_blank" : undefined} rel={item.href === "/status" ? "noopener noreferrer" : undefined} prefetch={item.href === "/status" ? false : undefined} aria-label={item.href === "/status" ? statusLinkLabel(item.label, lang) : undefined} title={item.href === "/status" ? statusNewTabCopy[lang] : undefined} data-testid={item.href === "/status" ? "footer-status-link" : undefined} className={`inline-flex min-h-[36px] max-w-full items-center gap-1.5 py-1 text-sm leading-5 transition hover:text-white ${launchFocus}`}>
-                    <span className="min-w-0 break-words">{item.label}</span>{item.href === "/status" && <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                    <span className="min-w-0 break-keep">{item.label}</span>{item.href === "/status" && <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />}
                   </Link>
                 </li>)}
               </ul>

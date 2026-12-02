@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtemp, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -14,7 +14,8 @@ import test from "node:test";
 
 import { amuxCliPricedModelId, amuxCliUsageReceiptSchema, makeAmuxCliUsageReceipt } from
   "../lib/amux/cliUsageLedgerCore.ts";
-import { AmuxV22ChannelAuthRefused, amuxV22ChannelArgs, amuxV22ChannelEnv, amuxV22CliSandboxArgs,
+import { AmuxV22ChannelAuthRefused, amuxV22ChannelArgs, amuxV22ChannelEnv,
+  amuxV22CheckoutSymlinkOutside, amuxV22CliSandboxArgs,
   amuxV22ChannelPreflight, amuxV22ChannelStdin, createAmuxV22ChannelRunHome,
   parseAmuxV22ChannelOutput } from "../lib/amux/v22ChannelRun.mjs";
 import { parseAmuxV22OneShotRequest, runAmuxV22OneShot } from "../lib/amux/v22OneShotSidecar.mjs";
@@ -165,7 +166,7 @@ test("the stream settles from its result, with Copilot's cache-read semantics", 
       projectedApiCostMicrousd: 10n, cli: "qwen", source: "qwen_stream", actualModelId: null,
       selectedModelId: MODEL }], outcome: "succeeded", reservedCostMicrousd: 1_000_000n,
     resultStored: true, expectedExecutionSource: "qwen_stream", budgetBound: false }), true);
-  for (const change of [{ inputTokensIncludeCacheRead: false }, { source: "kimi_wire" },
+  for (const change of [{ inputTokensIncludeCacheRead: false }, { source: "kimi_claude_result" },
     { provider: "kimi" }])
     assert.equal(amuxCliUsageReceiptSchema.safeParse({ ...receipt, ...change }).success, false,
       JSON.stringify(change));
@@ -306,4 +307,38 @@ test("Qwen runs only inside a bubblewrap view, the checkout writable for impleme
   // Qwen's own install only, never another CLI's or the whole install root.
   assert.throws(() => amuxV22CliSandboxArgs({ worktreePath: WORKTREE, runHomePath: "/run-home",
     binaryPath: "/usr/local/bin/qwen" }), /root-owned install/);
+});
+
+test("a checkout that links outside itself is found before a Qwen run starts", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "amux-v22-qwen-links-")));
+  const checkout = join(root, "checkout");
+  await mkdir(join(checkout, "lib", "deep"), { recursive: true });
+  await mkdir(join(checkout, ".git"));
+  await mkdir(join(root, "outside"));
+  await writeFile(join(checkout, "lib", "a.ts"), "x");
+  assert.equal(amuxV22CheckoutSymlinkOutside(checkout), null);
+  let linked = true;
+  try { await symlink(join(checkout, "lib"), join(checkout, "lib-link"), "junction"); }
+  catch { linked = false; }
+  if (linked) {
+    // A link that stays inside is fine.
+    assert.equal(amuxV22CheckoutSymlinkOutside(checkout), null);
+    await symlink(join(root, "outside"), join(checkout, "lib", "deep", "escape"), "junction");
+    assert.equal(amuxV22CheckoutSymlinkOutside(checkout), "lib/deep/escape");
+  }
+  // A fake tree: a dangling link is refused, inside .git too; an unreadable checkout is "?".
+  const dirent = (name, kind) => ({ name, isSymbolicLink: () => kind === "link",
+    isDirectory: () => kind === "dir" });
+  const tree = { "/w": [dirent(".git", "dir"), dirent("src", "dir")],
+    "/w/src": [dirent("gone", "link")], "/w/.git": [dirent("hooks", "dir")],
+    "/w/.git/hooks": [dirent("escape", "link")] };
+  const fsOps = { readdirSync: (dir) => tree[dir.replaceAll("\\", "/")] ?? [],
+    realpathSync: (path) => { const p = path.replaceAll("\\", "/");
+      if (p === "/w") return p; throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); } };
+  assert.equal(amuxV22CheckoutSymlinkOutside("/w", { fsOps }), "src/gone");
+  assert.equal(amuxV22CheckoutSymlinkOutside("/w", { fsOps: { ...fsOps,
+    readdirSync: (dir) => dir.replaceAll("\\", "/") === "/w/src" ? [] : fsOps.readdirSync(dir) } }),
+  ".git/hooks/escape");
+  assert.equal(amuxV22CheckoutSymlinkOutside("/w", { fsOps: { ...fsOps,
+    readdirSync: () => { throw new Error("EACCES"); } } }), "?");
 });

@@ -34,8 +34,10 @@ export function GitApprovalSection({ git, language }: { git: GitApprovalView; la
         <dl>
           <dt>{copy.approvalPrRepository}</dt><dd><code>{publish.pullRequest.repo}</code></dd>
           <dt>{copy.approvalPrBase}</dt><dd><code>{publish.pullRequest.base}</code> ← <code>{publish.pullRequest.head}</code></dd>
+          {publish.pullRequest.commitsAgainstBase !== undefined && <><dt>{copy.approvalPrCommits}</dt><dd>{publish.pullRequest.commitsAgainstBase}</dd></>}
           <dt>{copy.approvalPrTitle}</dt><dd>{publish.pullRequest.title}</dd>
           <dt>{copy.approvalPrDraft}</dt><dd>{publish.pullRequest.draft ? copy.yes : copy.no}</dd>
+          {publish.pullRequest.labels?.length && <><dt>{copy.prLabels}</dt><dd>{publish.pullRequest.labels.join(", ")}</dd></>}
           <dt>{copy.approvalPrBody}</dt><dd><pre>{publish.pullRequest.body || "—"}</pre></dd>
         </dl>
       </>}

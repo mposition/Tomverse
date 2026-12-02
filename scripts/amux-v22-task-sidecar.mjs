@@ -26,7 +26,7 @@ for (const name of ["DATABASE_URL", "DIRECT_URL", "TOMVERSE_AMUX_SYNC_SECRET",
 const provider = process.env.TOMVERSE_AMUX_V22_PROVIDER ?? "anthropic";
 if (!["anthropic", "openai", "github-copilot", "cursor", "antigravity", "kimi", "qwen", "zai"].includes(provider))
   throw new Error("invalid sidecar provider");
-// Kimi Code CLI and Qwen Code CLI (owner request 2026-11-28) stay off until
+// Kimi, Qwen and Z.ai (owner direction 2026-11-28 and 12-01) stay off until
 // the operator sets their switch on the worker's sidecar unit, after the box
 // procedure in their PR.
 if (provider === "kimi" && process.env.TOMVERSE_AMUX_V22_KIMI !== "enabled")

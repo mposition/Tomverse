@@ -38,7 +38,7 @@ export type ParallelEnv = {
   /** Shows the next waiting card in the approval window when nothing else is shown. */
   pumpApprovals(): void;
   newWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow;
-  gitAction(lane: { key: string; folder: string; title: string; isolated: boolean; project: LaneSpec["start"]["project"] }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
+  gitAction(lane: { key: string; folder: string; title: string; isolated: boolean; project: LaneSpec["start"]["project"]; canUseCliGit?: () => boolean }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
   schedule: {
     openProject(): string | null;
     gitProject(): boolean;

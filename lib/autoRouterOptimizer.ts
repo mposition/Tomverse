@@ -16,7 +16,12 @@ import { readChatPresearchLatency } from "@/lib/chatPresearchLatency";
 import { readSmartAdaptiveDaily } from "@/lib/dailyProductAgentSmartAdaptive";
 import { readDailyImplementations } from "@/lib/dailyProductImplementation";
 import { taskImplementation, type DailyTaskImplementation } from "@/lib/dailyProductImplementationCore";
-import { actionableRecommendations, recommendationStatusEntries } from "@/lib/autoRouterRecommendationsCore";
+import {
+    actionableRecommendations,
+    previousRecommendations,
+    recommendationStatusEntries,
+    type PreviousRecommendation,
+} from "@/lib/autoRouterRecommendationsCore";
 
 import { generateText, jsonSchema, Output } from "ai";
 import type { JSONSchema7 } from "@ai-sdk/provider";
@@ -28,6 +33,7 @@ import { writeAutoRouterOptimizerSystemAudit } from "@/lib/autoRouterOptimizerSy
 import { callAutoLlmRouter } from "@/lib/autoLlmRouter";
 import {
     AUTO_LLM_ROUTER_REPLAY_TIMEOUT_MS,
+    AUTO_LLM_ROUTER_TIMEOUT_MS,
     AUTO_LLM_ROUTER_UNREPLAYABLE_CONTEXT,
     resolveAutoLlmRouterModel,
     type AutoLlmRouterCandidate,
@@ -90,6 +96,8 @@ import { resolveModelPricing } from "@/lib/modelPricing";
 import { AVAILABLE_MODELS, DEFAULT_MODEL_ID, type AiModel, type ModelTier } from "@/lib/models";
 import { OPTIMIZER_LOCK } from "@/lib/autoRouterOptimizerLock";
 import { applyCycleTunableChanges, revertTunedTimeoutIfWorse } from "@/lib/autoRouterTunables";
+import { effectiveRouterTimeoutMs } from "@/lib/autoRouterTunablesCore";
+import { readAutoRouterTunables } from "@/lib/autoRouterTunablesRead";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -413,7 +421,7 @@ export async function readUnreliableAnswerModels(): Promise<string[]> {
     }
 }
 
-async function readRouterStats(now: Date): Promise<RouterStats | null> {
+async function readRouterStats(now: Date, answerable: ReadonlySet<string>): Promise<RouterStats | null> {
     try {
         const since = new Date(now.getTime() - ROUTER_STATS_DAYS * 24 * 60 * 60_000);
         const rows = await prisma.autoRouterDecision.findMany({
@@ -422,9 +430,27 @@ async function readRouterStats(now: Date): Promise<RouterStats | null> {
             take: ROUTER_STATS_MAX_ROWS,
             select: { outcome: true, pickedModelId: true, ruleModelId: true, latencyMs: true },
         });
-        return { ...summarizeRouterDecisions(rows), window: { source: "AutoRouterDecision", since: since.toISOString(), until: now.toISOString() } };
+        return { ...summarizeRouterDecisions(rows, answerable), window: { source: "AutoRouterDecision", since: since.toISOString(), until: now.toISOString() } };
     } catch {
         return null;
+    }
+}
+
+/** Cycles read back for what they recommended. */
+const PREVIOUS_RECOMMENDATION_CYCLES = 8;
+
+/** Earlier routing cycles' recommendations; empty when the read fails, and the cycle goes on. */
+export async function readPreviousRecommendations(cycleId: string, now: Date): Promise<PreviousRecommendation[]> {
+    try {
+        const cycles = await prisma.autoRouterOptimizerCycle.findMany({
+            where: { target: "routing", status: { in: ["passed", "failed"] }, id: { not: cycleId } },
+            orderBy: { createdAt: "desc" },
+            take: PREVIOUS_RECOMMENDATION_CYCLES,
+            select: { createdAt: true, summary: true },
+        });
+        return previousRecommendations(cycles, now.getTime());
+    } catch {
+        return [];
     }
 }
 
@@ -859,13 +885,16 @@ async function runInBackground(input: {
     let proposedSettingChanges: unknown[] = [];
     try {
         const measuredAt = new Date();
-        const [candidatesFor, routerStats, catalogueIds, unreliableModels, latency, chatPresearchLatency] = await Promise.all([
+        const [candidatesFor, routerStats, catalogueIds, unreliableModels, latency, chatPresearchLatency, tunables, recommended] = await Promise.all([
             autoCandidateMenu(input.models),
-            readRouterStats(measuredAt),
+            readRouterStats(measuredAt, answerableModelIds(input.models)),
             optimizerCatalogueIds(),
             readUnreliableAnswerModels(),
             readResponseLatencyEvidence(measuredAt),
             readChatPresearchLatency(measuredAt).catch(() => ({ status: "unavailable" as const })),
+            // After revertTunedTimeoutIfWorse above: the deadline actually in force.
+            readAutoRouterTunables(),
+            readPreviousRecommendations(input.cycleId, measuredAt),
         ]);
         const responseLatency = { ...latency, chatPresearchLatency };
         // The diagnostic's plan, fixed before its first call and stored with its result.
@@ -880,6 +909,11 @@ async function runInBackground(input: {
                 catalogueIds,
                 unreliableModels,
                 responseLatency,
+                routerDeadline: {
+                    currentMs: effectiveRouterTimeoutMs(tunables, AUTO_LLM_ROUTER_TIMEOUT_MS),
+                    codeDefaultMs: AUTO_LLM_ROUTER_TIMEOUT_MS,
+                },
+                previousRecommendations: recommended,
                 ...(costMode ? {
                     objective: input.objective,
                     criteria: COST_EFFICIENCY_CRITERIA,

@@ -1470,6 +1470,14 @@ export const RAW_SQL_ALLOWLIST = [
       " The migration only replaces the same five CHECK constraints as the antigravity one (registry class, the two CLI model tables' CLI, and the usage ledger's source and shape); its write verbs are the DROP/ADD CONSTRAINT clauses and words of comments. It writes no row.",
   })),
   {
+    path: "prisma/migrations/20261201130000_amux_kimi_claude_result/migration.sql",
+    table: "AmuxCliUsageEvent",
+    tableMentions: 1,
+    writeVerbs: 2,
+    reason:
+      "Owner decision 2026-12-01: replaces the usage ledger's shape CHECK so Kimi's source is kimi_claude_result, Claude Code's result JSON. Its write verbs are the DROP/ADD CONSTRAINT clauses. It writes no row.",
+  },
+  {
     path: "prisma/migrations/20261106200000_amux_cli_usage_failure_kind/migration.sql",
     table: "AmuxCliUsageEvent",
     tableMentions: 3,
@@ -4638,7 +4646,7 @@ export const RUNTIME_SQL_ALLOWLIST = [
   },
   {
     path: "scripts/read-chat-presearch-timings.mjs",
-    sha256: "f0e00f8dae5b80a8327e33762d376c58f5702101af635f567f00c5514007b6ee",
+    sha256: "63e2d94980436ffd7034af8af6d1d5c18f65c41e2696af77407d5b90a25973c6",
     count: 1,
     reason:
       "Local presearch comparison (--db) reader: one pg import; a single parameterized SELECT over ResponseLatencySample inside BEGIN READ ONLY with a statement timeout. No write. The report's aggregation does not import a database driver.",

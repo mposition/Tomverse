@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ProjectScriptTrust } from "./ProjectScriptTrust";
 import type { Language } from "../../../../lib/language";
 import { desktopPermissionsCopy } from "../../../../locales/desktopPermissions";
 import { permissionModes, type PermissionModeId, type PermissionRuleInput, type PermissionsView } from "../permission-contract";
@@ -96,6 +97,7 @@ export function PermissionSettings({ view, language, act }: {
         </label>;
       })}
     </div>
+    {view.mode === "allow_all" && view.projectScripts && <ProjectScriptTrust key={view.projectScripts.key} setting={view.projectScripts} language={language} />}
     {view.mode === "auto_review" && <p className="permission-muted" role="note">{copy.autoReviewCost}</p>}
     {confirming && <div className="permission-confirm" role="alertdialog" aria-labelledby="permission-allow-all-title" aria-describedby="permission-allow-all-body">
       <strong id="permission-allow-all-title">{copy.allowAllConfirmTitle}</strong>

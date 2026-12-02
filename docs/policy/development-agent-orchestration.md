@@ -1490,7 +1490,7 @@ v27의 여섯 세션은 이 일곱 곳이 모두 걸려 아직 제품 배정에 
 | `cursor` | Cursor CLI | 미검증 | `implementation`(v27 절 1과 같음) |
 | `copilot` | GitHub Copilot CLI | 미검증 | `implementation`(v27 절 1과 같음) |
 | `antigravity` | Antigravity CLI (Google) | 미검증 | `implementation`(운영자 결정 2026-11-10) |
-| `kimi` | Kimi Code CLI (Moonshot) | 미검증 | `implementation`(운영자 요청 2026-11-28) |
+| `kimi` | Claude Code(Moonshot Kimi Code 플랜, 국제판) | 미검증 | `implementation`(운영자 요청 2026-11-28, Claude Code 실행 결정 2026-12-01) |
 | `qwen` | Qwen Code CLI (Alibaba) | 미검증 | `implementation`(운영자 요청 2026-11-28) |
 | `zai` | Claude Code (Z.ai GLM Coding Plan) | 미검증 | `implementation`(운영자 결정 2026-11-28) |
 

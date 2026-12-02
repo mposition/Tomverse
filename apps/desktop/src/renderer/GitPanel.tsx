@@ -158,7 +158,9 @@ export function GitPanel({ language, onVisibilityChange, disabled, models = [], 
             const outcome = result.pullRequest;
             const base = fill(copy.pushed, { sha: result.sha.slice(0, 10), remote: result.remote, branch: result.branch });
             const extra = !outcome ? "" : outcome.state === "created" ? copy.prCreated : outcome.state === "exists" ? copy.prExists : outcome.state === "failed" ? copy.prFailed : copy.prUnknown;
-            setNotice({ text: extra ? base + " " + extra : base, alert: outcome?.state === "failed" });
+            const missing = outcome && "missingLabels" in outcome && outcome.missingLabels?.length;
+            setNotice({ text: [base, extra, missing ? copy.prMissingLabel + " " + outcome.missingLabels!.join(", ") : ""].filter(Boolean).join(" "),
+              alert: outcome?.state === "failed" || !!missing });
           })}>{copy.publish}</button>
           {working === "publish" && <p role="status" className="git-notice">{copy.waitingApproval}</p>}
           {working === "draft" && <p role="status" className="git-notice">{copy.drafting}</p>}

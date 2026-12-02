@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Check, ChevronDown, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ProjectScriptTrust } from "./ProjectScriptTrust";
 import type { Language } from "../../../../lib/language";
 import { desktopPermissionsCopy } from "../../../../locales/desktopPermissions";
 import { desktopNativeCopy } from "../../../../locales/desktopNative";
@@ -115,6 +116,7 @@ export function ComposerPermission({ view, language, apiRoute, cliRoute, cliProv
           </button>;
         })}
       </div>
+    {mode === "allow_all" && view.projectScripts && <ProjectScriptTrust key={view.projectScripts.key} setting={view.projectScripts} language={language} />}
       {mode === "auto_review" && !cliRoute && <p className="project-note" role="note">{copy.autoReviewCost}</p>}
       {confirming && <div className="permission-confirm project-confirm" role="alertdialog" aria-labelledby="composer-allow-all-title" aria-describedby="composer-allow-all-body" data-testid="permission-allow-all-confirm">
         <strong id="composer-allow-all-title">{allowAllDetail ? copy.allowAll : copy.allowAllConfirmTitle}</strong>

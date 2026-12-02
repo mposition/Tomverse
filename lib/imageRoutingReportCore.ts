@@ -16,6 +16,8 @@ export type ImageDecisionRow = {
     followUp: boolean;
     modelFallback: boolean;
     linked: boolean;
+    /** Models generated in the linked group, whenever they ran; empty when none or unlinked. */
+    generatedModelIds?: readonly string[];
 };
 
 export type ImageGenerationRow = {
@@ -60,6 +62,19 @@ export type ImageRoutingReport = {
         editShare: number;
         /** Image decisions whose group was linked (the turn was sent). */
         linkedShare: number;
+        /**
+         * Image decisions joined to what their group generated: a linked
+         * decision without a generation points at a lost write, a decided
+         * model absent from its group at a broken model hand-off.
+         */
+        linkage: {
+            linked: number;
+            withGeneration: number;
+            /** Decisions that named a model and had a generation. */
+            judged: number;
+            modelMatched: number;
+            mismatches: { decided: string; generated: string; count: number }[];
+        };
     };
     models: ImageModelReport[];
     /** wanted_text signals: images people said should have been text answers. */
@@ -92,6 +107,24 @@ export const summarizeImageRouting = (
         if (decision.outcome === "image") count(chosen, decision.imageModelId ?? "(default)");
     }
     const images = decisions.filter((decision) => decision.outcome === "image");
+    const linkedImages = images.filter((decision) => decision.linked);
+    const generatedImages = linkedImages.filter((decision) => (decision.generatedModelIds ?? []).length > 0);
+    const judged = generatedImages.filter((decision) => decision.imageModelId !== null);
+    const mismatched = new Map<string, { decided: string; generated: string; count: number }>();
+    let modelMatched = 0;
+    for (const decision of judged) {
+        const decided = decision.imageModelId as string;
+        const models = [...new Set(decision.generatedModelIds)].sort();
+        if (models.includes(decided)) {
+            modelMatched += 1;
+            continue;
+        }
+        const generated = models.join("+");
+        const key = `${decided}\n${generated}`;
+        const entry = mismatched.get(key) ?? { decided, generated, count: 0 };
+        entry.count += 1;
+        mismatched.set(key, entry);
+    }
 
     const models = new Map<string, ImageGenerationRow[]>();
     for (const row of generations) models.set(row.modelId, [...(models.get(row.modelId) ?? []), row]);
@@ -138,7 +171,16 @@ export const summarizeImageRouting = (
             fallbackShare: share(images.filter((decision) => decision.modelFallback).length, images.length),
             followUpShare: share(images.filter((decision) => decision.followUp).length, images.length),
             editShare: share(images.filter((decision) => decision.edit).length, images.length),
-            linkedShare: share(images.filter((decision) => decision.linked).length, images.length),
+            linkedShare: share(linkedImages.length, images.length),
+            linkage: {
+                linked: linkedImages.length,
+                withGeneration: generatedImages.length,
+                judged: judged.length,
+                modelMatched,
+                mismatches: [...mismatched.values()].sort(
+                    (a, b) => b.count - a.count || a.decided.localeCompare(b.decided) || a.generated.localeCompare(b.generated)
+                ),
+            },
         },
         models: reports,
         wantedText,
