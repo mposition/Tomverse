@@ -14,6 +14,7 @@ import {
 import { PROVIDER_API_KEY_ENV } from "@/lib/providerMonitoring";
 import { calculateProviderUsageCost } from "@/lib/providerUsageCost";
 import { recordInternalProviderUsage } from "@/lib/providerUsageAccounting";
+import { cutTitleAtWordBoundary } from "@/lib/conversationTitleText";
 
 export type TitleGenerationResult =
   | {
@@ -85,13 +86,9 @@ export function sanitizeGeneratedTitle(raw: string): string | null {
 
   candidate = candidate.replace(TRAILING_PUNCTUATION_PATTERN, "").trim();
 
-  if (candidate.length > MAX_TITLE_LENGTH) {
-    candidate = candidate
-      .slice(0, MAX_TITLE_LENGTH)
-      .trim()
-      .replace(TRAILING_PUNCTUATION_PATTERN, "")
-      .trim();
-  }
+  // A title cut at the cap must not stop inside a bracket ("... PowerPoint(")
+  // or in the middle of a word; it ends on a word boundary with an ellipsis.
+  candidate = cutTitleAtWordBoundary(candidate, MAX_TITLE_LENGTH);
 
   return candidate.length > 0 ? candidate : null;
 }
