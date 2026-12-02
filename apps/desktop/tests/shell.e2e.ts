@@ -747,7 +747,7 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     await expect(editor.getByRole("status")).toHaveText("Saved.");
     await editor.getByLabel("Custom instructions").fill("Cite the most relevant source.");
     await editor.getByLabel("Reference.txt").check();
-    await editor.getByRole("button", { name: "Save instructions and models" }).click();
+    await editor.getByRole("button", { name: "Save as new revision" }).click();
     await expect(editor.getByText("Revision 2 · current", { exact: true })).toBeVisible();
     await expect(editor.getByText("Revision 1", { exact: true })).toBeVisible();
     await expect(editor.getByLabel("Custom instructions")).toHaveValue("Cite the most relevant source.");
