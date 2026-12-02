@@ -67,15 +67,46 @@ function Marked({ text, marks, render }: { text: string; marks: readonly string[
 export function GuideVideo({ reduce }: { reduce: boolean }) {
   const { lang } = useLanguage();
   const review = homeV2Content[lang].review;
+  const ui = guidesUiCopy[lang];
+  const { src, poster } = reviewDemoVideo(lang);
   const ref = useRef<HTMLVideoElement>(null);
+  // "ready": a frame is decoded; "failed": the file cannot be played. Until a frame exists the
+  // poster <img> underneath stays visible, so a phone that blocks autoplay or cannot decode the
+  // file never shows an empty black box.
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    const video = ref.current;
+    if (!video) return;
+    const sync = () => {
+      if (video.error) setStatus("failed");
+      else if (video.readyState >= 2) setStatus("ready");
+      setPlaying(!video.paused && !video.ended && video.readyState >= 2);
+    };
+    const events = ["loadeddata", "playing", "pause", "error", "emptied"] as const;
+    events.forEach((name) => video.addEventListener(name, sync));
+    sync();
+    return () => events.forEach((name) => video.removeEventListener(name, sync));
+  }, []);
   useEffect(() => {
     const video = ref.current;
     if (!video) return;
     if (reduce) { video.pause(); return; }
-    video.play().catch(() => {});
+    // A blocked autoplay leaves the poster up and offers the play button instead of a "loading" note.
+    video.play().catch(() => setStatus((current) => (current === "ready" ? current : "failed")));
   }, [reduce]);
-  return <figure className="demo-frame">
-    <video ref={ref} src={reviewDemoVideo(lang).src} poster={reviewDemoVideo(lang).poster} autoPlay={!reduce} muted loop playsInline preload="metadata" aria-label={review.videoLabel} />
+  const showOverlay = !reduce && !playing;
+  return <figure className="demo-frame gd-demo" data-status={status} data-playing={playing ? "true" : "false"}>
+    <div className="gd-demo-stage">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img className="gd-demo-poster" src={poster} alt="" />
+      <video ref={ref} src={src} poster={poster} autoPlay={!reduce} muted loop playsInline preload="metadata" aria-label={review.videoLabel} />
+      {showOverlay ? status === "loading"
+        ? <span className="gd-demo-status" role="status">{ui.demoLoading}</span>
+        : <button type="button" className="gd-demo-play" data-testid="guide-demo-play" onClick={() => { void ref.current?.play().catch(() => {}); }}>
+          <span aria-hidden="true">▶</span>{ui.demoPlay}
+        </button> : null}
+    </div>
     <figcaption>{review.caption}</figcaption>
   </figure>;
 }
@@ -175,7 +206,7 @@ export function FactPair({ copy, gpt, claude, caption }: { copy: GuideCopy; gpt:
         {facts.legend.map((fact) => <span key={fact}>✓ {fact}</span>)}
       </div>
     </div>
-    <p className="cap">{caption}</p>
+    <p className="gd-cap">{caption}</p>
   </>;
 }
 

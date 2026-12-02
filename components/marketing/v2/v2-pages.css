@@ -742,7 +742,8 @@
 .tv-page .gd-tabs a:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--brand); }
 .tv-page .gd-tabs a[aria-current="page"] { background: var(--brand); color: #fff; box-shadow: none; }
 .tv-page .gd-vis { position: relative; min-width: 0; }
-.tv-page .gd-vis .cap { margin-top: 10px; font-size: .75rem; color: var(--ink-3); }
+/* Not ".cap": that class is the capability-index card (padding, min-height 196px). */
+.tv-page .gd-vis .gd-cap { margin-top: 10px; font-size: .75rem; color: var(--ink-3); }
 /* chapters */
 .tv-page .gd-row { display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); gap: 56px; padding: 56px 0; border-top: 1px solid var(--line); }
 .tv-page .gd-row:first-child { border-top: 0; }
