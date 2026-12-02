@@ -98,6 +98,14 @@ test("Korean homepage action buttons name products like the header menu", () => 
   assert.match(final.review, /^답변 비교/);
 });
 
+test("Korean homepage tagline and section eyebrow are in Korean, keeping only the brand name", () => {
+  const { hero, index } = homeV2Content.ko;
+  for (const text of [hero.threadsMany, hero.threadsOne, index.eyebrow]) {
+    assert.match(text, /[가-힣]/, text);
+    assert.doesNotMatch(text.replace(/Tomverse|AI/g, ""), /[A-Za-z]/, text);
+  }
+});
+
 test("Korean public copy and help centre name the product 스마트 자동(Smart Adaptive), never a bare English name", () => {
   const surfaces = {
     home: homeV2Content.ko,
