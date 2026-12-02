@@ -2399,7 +2399,7 @@ export const fr = {
             },
             scheduled_tasks: {
                 title: "Tâches planifiées",
-                description: "Quand une tâche planifiée répond ou se met en pause.",
+                description: "Quand le résultat d’une tâche planifiée est prêt ou que la tâche est mise en pause.",
             },
             product_updates: {
                 title: "Nouveautés produit",

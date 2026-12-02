@@ -2415,7 +2415,7 @@ export const en = {
             },
             scheduled_tasks: {
                 title: "Scheduled tasks",
-                description: "When a scheduled task answers or pauses.",
+                description: "When a scheduled task has a result ready or is paused.",
             },
             product_updates: {
                 title: "Product updates",

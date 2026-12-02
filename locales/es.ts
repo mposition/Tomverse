@@ -2400,7 +2400,7 @@ export const es = {
             },
             scheduled_tasks: {
                 title: "Tareas programadas",
-                description: "Cuando una tarea programada responde o se pausa.",
+                description: "Cuando el resultado de una tarea programada está listo o la tarea se pausa.",
             },
             product_updates: {
                 title: "Novedades del producto",

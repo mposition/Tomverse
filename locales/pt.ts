@@ -2399,7 +2399,7 @@ export const pt = {
             },
             scheduled_tasks: {
                 title: "Tarefas agendadas",
-                description: "Quando uma tarefa agendada responde ou é pausada.",
+                description: "Quando o resultado de uma tarefa agendada está pronto ou a tarefa é pausada.",
             },
             product_updates: {
                 title: "Novidades do produto",

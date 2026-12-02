@@ -2377,7 +2377,7 @@ export const zhHant = {
             },
             scheduled_tasks: {
                 title: "定時任務",
-                description: "定時任務完成回答或暫停時。",
+                description: "定時任務的結果準備好或任務暫停時。",
             },
             product_updates: {
                 title: "產品更新",
