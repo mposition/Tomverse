@@ -76,3 +76,11 @@
 @media (max-width: 767px) {
   .shell:lang(ko) .mobileTabs button { word-break: keep-all; overflow-wrap: normal; }
 }
+
+/* 320px: five bottom-navigation items share ~250px. Let their labels wrap at word boundaries and give the row less margin and padding, so neighbouring labels never touch and the selected item keeps room around its text. */
+@media (max-width: 360px) {
+  .shell :global(.review-navigation) { margin-inline: 8px; gap: 2px; padding: 5px; }
+  .shell :global(.review-navigation>button),.shell :global(.review-navigation>a) { padding: 2px; gap: 3px; font-size: .6875rem; line-height: 1.15; text-align: center; }
+  .shell :global(.review-navigation>button>span),.shell :global(.review-navigation>a>span) { max-width: 100%; white-space: normal; overflow-wrap: break-word; word-break: keep-all; }
+  .shell :global(.review-navigation .review-product-caption) { display: none; }
+}
