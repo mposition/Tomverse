@@ -844,8 +844,8 @@
 .tv-page .fx-arrow { text-align: center; color: var(--brand-hi); font-size: 1.25rem; animation: tvp-fxNudge 1.6s ease-in-out infinite; }
 @keyframes tvp-fxNudge { 50% { transform: translateX(4px); } }
 .tv-page .fx-out { display: grid; gap: 8px; }
-.tv-page .fx-item { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 10px; padding: 11px 13px; border-radius: 14px; background: var(--panel-2); font-size: .8125rem; line-height: 1.5; opacity: 0; transform: translateX(10px); transition: opacity .45s, transform .45s; }
-.tv-page .fx.lit .fx-item { opacity: 1; transform: none; }
+.tv-page .fx-item { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 10px; padding: 11px 13px; border-radius: 14px; background: var(--panel-2); font-size: .8125rem; line-height: 1.5; transform: translateX(10px); transition: transform .45s; }
+.tv-page .fx.lit .fx-item { transform: none; }
 .tv-page .fx.lit .fx-item:nth-child(2) { transition-delay: .35s; } .tv-page .fx.lit .fx-item:nth-child(3) { transition-delay: .7s; } .tv-page .fx.lit .fx-item:nth-child(4) { transition-delay: 1.05s; }
 .tv-page .fx-item dt { color: var(--ink-3); font-weight: 700; }
 .tv-page .fx-item dd { margin: 0; color: var(--ink); font-weight: 700; }

@@ -89,6 +89,20 @@ test("the scroll reveal of guide rows never dims their text", () => {
   assert.ok(found, "tvp-secIn keyframes exist");
 });
 
+test("the file analysis result cards stay visible before the scroll reveal fires", () => {
+  // A full-page capture or the stacked mobile layout may never trip the observer, which
+  // left an empty box under the PDF card; the reveal may slide the cards but not hide them.
+  const shared = postcss.parse(read("components/marketing/v2/v2-pages.css"));
+  let found = false;
+  shared.walkRules((rule) => {
+    if (!rule.selector.includes(".fx-item")) return;
+    found = true;
+    rule.walkDecls("opacity", (decl) => assert.equal(Number(decl.value), 1, `${rule.selector} { opacity: ${decl.value} }`));
+    rule.walkDecls(/^(visibility|display)$/, (decl) => assert.ok(!/hidden|none/.test(decl.value), `${rule.selector} { ${decl.prop}: ${decl.value} }`));
+  });
+  assert.ok(found, ".fx-item rules exist");
+});
+
 test("the guides can be paused from the page root", () => {
   assert.match(css, /\.tv-page\[data-motion="paused"\]/);
   const page = read("components/marketing/v2/guides/GuidePage.tsx");
