@@ -29,20 +29,13 @@ type UsageMeterProps = {
   className?: string;
   inline?: boolean;
   basisLabel?: string;
+  showCount?: boolean;
+  countClassName?: string;
 };
 
-/**
- * How heavy a model is on the user's credits, without the credit number: five
- * bars on one scale for chat and image models, and how many uses the credits
- * they have left cover. The exact cost stays where it is spent -- the image
- * generate button and the chat's estimated-usage summary.
- */
-export function UsageMeter({ credits, kind, testId = "usage-meter", className = "", inline = false, basisLabel }: UsageMeterProps) {
+function useUsesLabel(credits: number, kind: UsageMeterProps["kind"]) {
   const { t, lang } = useLanguage();
-  const available = useAvailableCredits();
-  const level = usageMeterLevel(credits);
-  const uses = remainingUses(available, credits);
-  const levelLabel = fill(t("chat.usageMeterLevel"), { level, levels: USAGE_METER_LEVELS });
+  const uses = remainingUses(useAvailableCredits(), credits);
   const usesLabel =
     uses === null
       ? null
@@ -51,6 +44,47 @@ export function UsageMeter({ credits, kind, testId = "usage-meter", className = 
         : fill(t(kind === "image" ? "chat.usageMeterImages" : "chat.usageMeterAnswers"), {
             count: approximateUses(uses).toLocaleString(lang),
           });
+  return { uses, usesLabel };
+}
+
+function UsageMeterCountText({ label, className }: { label: string | null; className: string }) {
+  if (!label) return null;
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="usage-meter-count"
+      className={`text-[11px] leading-4 text-zinc-500 dark:text-zinc-400 ${className}`}
+    >
+      {label}
+    </span>
+  );
+}
+
+export function UsageMeterCount({ credits, kind, className = "" }: Pick<UsageMeterProps, "credits" | "kind" | "className">) {
+  const { usesLabel } = useUsesLabel(credits, kind);
+  return <UsageMeterCountText label={usesLabel} className={className} />;
+}
+
+/**
+ * How heavy a model is on the user's credits, without the credit number: five
+ * bars on one scale for chat and image models, and how many uses the credits
+ * they have left cover. The exact cost stays where it is spent -- the image
+ * generate button and the chat's estimated-usage summary.
+ */
+export function UsageMeter({
+  credits,
+  kind,
+  testId = "usage-meter",
+  className = "",
+  inline = false,
+  basisLabel,
+  showCount = true,
+  countClassName = "",
+}: UsageMeterProps) {
+  const { t } = useLanguage();
+  const level = usageMeterLevel(credits);
+  const { uses, usesLabel } = useUsesLabel(credits, kind);
+  const levelLabel = fill(t("chat.usageMeterLevel"), { level, levels: USAGE_METER_LEVELS });
   const remainingLabel =
     usesLabel === null ? null : uses === 0 ? usesLabel : fill(t("chat.usageMeterRemaining"), { uses: usesLabel });
   const label = [levelLabel, remainingLabel].filter(Boolean).join(" · ");
@@ -75,15 +109,7 @@ export function UsageMeter({ credits, kind, testId = "usage-meter", className = 
           />
         ))}
       </span>
-      {usesLabel && (
-        <span
-          aria-hidden="true"
-          data-testid="usage-meter-count"
-          className="whitespace-nowrap text-[11px] leading-4 text-zinc-500 dark:text-zinc-400"
-        >
-          {usesLabel}
-        </span>
-      )}
+      {showCount && <UsageMeterCountText label={usesLabel} className={`whitespace-nowrap ${countClassName}`} />}
     </span>
   );
 }

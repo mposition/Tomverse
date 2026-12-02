@@ -12,7 +12,7 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { UsageMeter } from "@/components/credits/UsageMeter";
+import { UsageMeter, UsageMeterCount } from "@/components/credits/UsageMeter";
 import { ModelLogo } from "@/components/chat/ModelLogo";
 import { ModelSelectionBadge } from "@/components/chat/ModelSelectionBadge";
 import { useHasCoarsePointer } from "@/components/chat/useHasCoarsePointer";
@@ -571,12 +571,21 @@ export function ModelCatalogue({
                             })}
                           </span>
                         )}
+                        {!creditFreeModelIds.includes(model.id) && (
+                          <UsageMeterCount credits={usageProfile.credits} kind="chat" className="mt-1 block @[680px]/list:hidden" />
+                        )}
                         </span>
                       </span>
                       <span className="flex shrink-0 flex-col items-end gap-1 @[680px]/list:flex-row @[680px]/list:gap-2">
                         <span className="text-left @[680px]/list:w-40">
                           {!creditFreeModelIds.includes(model.id) && (
-                            <UsageMeter credits={usageProfile.credits} kind="chat" inline testId="model-credit-badge" />
+                            <UsageMeter
+                              credits={usageProfile.credits}
+                              kind="chat"
+                              inline
+                              testId="model-credit-badge"
+                              countClassName="hidden @[680px]/list:inline"
+                            />
                           )}
                         </span>
                         <ModelSelectionBadge isSelected={isSelected} isLocked={isPlanLocked} single={singleModelSelection} />
