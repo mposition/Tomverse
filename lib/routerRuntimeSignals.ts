@@ -43,7 +43,9 @@ import { AVAILABLE_MODELS } from "@/lib/models";
 import {
     PROBE_FRESHNESS_WINDOW_MS,
     rollUpModelHealth,
+    routableHealthExclusions,
 } from "@/lib/modelHealthRollup";
+import { getRuntimeModels } from "@/lib/modelRegistry";
 import { prisma } from "@/lib/prisma";
 import { evaluateProviderFailureHealth } from "@/lib/providerHealthPolicyCore";
 import {
@@ -117,10 +119,12 @@ const readProbeHealth = async (now: Date) => {
     });
 
     const probesByProvider = new Map<string, { success: boolean }[]>();
+    const lastProbeByProvider = new Map<string, number>();
     for (const probe of probes) {
         const rows = probesByProvider.get(probe.provider) ?? [];
         rows.push({ success: probe.success });
         probesByProvider.set(probe.provider, rows);
+        lastProbeByProvider.set(probe.provider, probe.completedAt.getTime());
     }
     const verdictByProvider = new Map<string, { outage: boolean; limited: boolean }>();
     for (const [provider, rows] of probesByProvider) {
@@ -187,9 +191,15 @@ const readProbeHealth = async (now: Date) => {
         if (rollup.status === "degraded") degradedModelIds.push(modelId);
     }
 
+    // The same freshness rule as a model's verdict, at the provider grain.
+    const outageProviders = [...verdictByProvider].flatMap(([provider, verdict]) =>
+        verdict.outage && now.getTime() - (lastProbeByProvider.get(provider) ?? 0) <= PROBE_FRESHNESS_WINDOW_MS
+            ? [provider] : []);
+
     return {
         unhealthyModelIds,
         degradedModelIds,
+        outageProviders,
         probedModels: observationsByModel.size,
     };
 };
@@ -224,24 +234,31 @@ const readDispatchSignals = async (now: Date) => {
 };
 
 const compute = async (now: Date): Promise<RouterRuntimeSignals> => {
-    const [health, dispatch] = await Promise.all([
+    const [health, dispatch, models] = await Promise.all([
         readProbeHealth(now),
         readDispatchSignals(now),
+        // The registry, not only the static list: most routable models are
+        // catalogue rows, and deleted ones are left out. A failed read keeps the static list.
+        getRuntimeModels().catch((): readonly { id: string; provider: string }[] => AVAILABLE_MODELS),
     ]);
 
-    const knownModelIds = new Set<string>(AVAILABLE_MODELS.map((model) => model.id));
     // A model id the catalogue no longer has cannot be routed to, so it cannot
     // usefully be excluded or ranked either. Dropping it here keeps a retired
     // id out of a decision record that would then name a model nothing can
-    // resolve.
-    const keep = (ids: readonly string[]) => ids.filter((id) => knownModelIds.has(id));
+    // resolve. A provider outage excludes every routable model of it.
+    const exclusions = routableHealthExclusions({
+        unhealthyModelIds: health.unhealthyModelIds,
+        degradedModelIds: health.degradedModelIds,
+        outageProviders: health.outageProviders,
+        models,
+    });
 
     return {
-        unhealthyModelIds: keep(health.unhealthyModelIds),
+        unhealthyModelIds: exclusions.unhealthyModelIds,
         signals: {
             recentSuccessRateByModelId: dispatch.recentSuccessRateByModelId,
             ttftP95MsByModelId: dispatch.ttftP95MsByModelId,
-            degradedModelIds: keep(health.degradedModelIds),
+            degradedModelIds: exclusions.degradedModelIds,
         },
         computedAt: now,
         coverage: {

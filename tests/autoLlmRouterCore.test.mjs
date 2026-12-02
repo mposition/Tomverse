@@ -471,3 +471,8 @@ test("the router output cap leaves room for the kept reason and topic in any scr
   });
   assert.equal(hold, Math.ceil(8_192 * 0.5));
 });
+
+test("the router knows its candidates answer in text and cannot make or edit an image", () => {
+  assert.match(AUTO_LLM_ROUTER_SYSTEM, /none can generate an image or edit an attached photo/);
+  assert.match(AUTO_LLM_ROUTER_SYSTEM, /choose a low-credit candidate \(acceptsImages=true if a photo is attached\)/);
+});

@@ -323,6 +323,7 @@ const AUTO_LLM_ROUTER_SYSTEM_HEAD = [
     "Set requiresFileGeneration to true when this message asks you to create, edit or deliver a downloadable file (spreadsheet, document, PDF, slides, text/source file or archive). Use previousAnswer for follow-ups such as 'download that as Excel'. Reading an attachment, explaining code, inline text and image generation alone do not require file generation.",
     "When requiresFileGeneration is true, choose only a candidate with canCreateFiles=true. This capability is supplied by the application; never infer or invent it from a model name or guidance.",
     "If no candidate can create files, keep requiresFileGeneration=true and choose an eligible candidate to explain that file generation is unavailable.",
+    "Every candidate answers in text: none can generate an image or edit an attached photo. An image turn the application can run is taken apart from this choice. When the message only asks to create or edit an image, choose a low-credit candidate (acceptsImages=true if a photo is attached) to explain that; a question about the image's content is ordinary work.",
     AUTO_LLM_ROUTER_CREDITS_RULE,
     CHAT_RESEARCH_ROUTING_CRITERIA,
 ].join("\n");
