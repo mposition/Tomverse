@@ -67,7 +67,10 @@ test("the run's environment is the global endpoint, the plan key and the route's
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1",
     CLAUDE_CODE_AUTO_COMPACT_WINDOW: "262144", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "262144" });
   // kimi.com is the mainland China region.
-  assert.ok(!JSON.stringify([env, AMUX_V22_PLAN_PROVIDERS]).includes("kimi.com"));
+  for (const url of [env.ANTHROPIC_BASE_URL, ...Object.values(AMUX_V22_PLAN_PROVIDERS).map(plan => plan.baseUrl)]) {
+    const host = new URL(url).hostname;
+    assert.ok(host !== "kimi.com" && !host.endsWith(".kimi.com"), url);
+  }
   for (const [provider, key, modelId] of [["kimi", null, MODEL], ["kimi", "short", MODEL],
     ["kimi", KEY, "glm-5.4"], ["kimi", KEY, "claude-opus-5-5"], ["zai", KEY, MODEL],
     ["anthropic", KEY, MODEL], ["toString", KEY, MODEL]])

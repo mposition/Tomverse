@@ -11,7 +11,9 @@ import { inProjectFolder } from "./project-root";
 import { resolveProgram } from "./tool-process";
 
 const folderName = /^[\w@.-]+(?:\/[\w@.-]+)*$/;
-const checkName = /^(?:test|build|lint|typecheck|check|format)(?:[:_-][a-z0-9_-]+)*$/i;
+// Same names as `(?:[:_-][a-z0-9_-]+)*` without its ambiguity: `_` and `-` already
+// belong to a segment body, so only `:` starts a new segment (CodeQL js/redos).
+const checkName = /^(?:test|build|lint|typecheck|check|format)(?:[:_-][a-z0-9_-]+(?::[a-z0-9_-]+)*)?$/i;
 const eligible = (name: string) => checkName.test(name) && !/(?:^|[:_-])(?:publish|push|release|deploy|upload|install|migrate|reset)(?:$|[:_-])/i.test(name);
 const manifest = z.object({ name: z.string().optional(), scripts: z.record(z.string(), z.string()).optional(),
   workspaces: z.union([z.array(z.string()), z.object({ packages: z.array(z.string()) })]).optional() });
