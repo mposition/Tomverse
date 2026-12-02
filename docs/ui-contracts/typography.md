@@ -155,6 +155,24 @@ Two constraints on changing it:
   confirmation**, and until they have it the Korean CLS result is
   environment-scoped evidence.
 
+### Korean line breaking
+
+`app/globals.css` sets `:where(:lang(ko)) { word-break: keep-all;
+overflow-wrap: break-word; }`, so a line breaks between 어절 (stem plus
+particles, separated by spaces) and never inside one. Rules for changing it:
+
+- **Korean only.** Chinese has no spaces; `keep-all` there makes a sentence one
+  unbreakable token (the `/pricing` heading measured 367px in 320px). A global
+  `:lang(zh)` variant was reverted twice.
+- **`break-word`, never `anywhere`.** `anywhere` also applies while min-content
+  is computed, so a narrow or 200%-zoomed container splits 비교하세요 instead of
+  growing. `break-word` still breaks a chunk that cannot fit a line (URL,
+  identifier), so code and tables stay in their box.
+- **Zero specificity** (`:where`), so a component's own `word-break` wins.
+- Generated PDFs follow the same rule: `lib/generatedArtifactPdf.ts` breaks
+  Korean at spaces and splits inside a word only when it is wider than the
+  column. Kana and ideographs still break between characters.
+
 ### Preload policy
 
 Only the Latin UI face is preloaded. `Geist_Mono`, `Noto_Sans_KR`,

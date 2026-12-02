@@ -191,6 +191,22 @@ test("globals.css routes every family through the locale-aware tokens", () => {
   }
 });
 
+test("Korean keeps 어절 whole globally, scoped to ko and without overflow-wrap: anywhere", () => {
+  const css = readFileSync(join(ROOT, "app", "globals.css"), "utf8");
+  // Strip comments first: the rationale above the rule names the forbidden values.
+  const code = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = code.match(/:where\(:lang\(ko\)\)\s*\{([^}]*)\}/);
+  assert.ok(rule, "a zero-specificity :where(:lang(ko)) rule must exist");
+  assert.match(rule[1], /word-break:\s*keep-all/);
+  // `break-word` is the overflow escape hatch. `anywhere` also applies while
+  // min-content is computed and splits 어절 at 200% zoom.
+  assert.match(rule[1], /overflow-wrap:\s*break-word/);
+  assert.doesNotMatch(rule[1], /anywhere/);
+  // Chinese has no spaces: keep-all there makes a sentence one unbreakable token.
+  assert.doesNotMatch(code, /:lang\(zh[^)]*\)[^{]*\{[^}]*word-break:\s*keep-all/);
+  assert.doesNotMatch(code, /:where\(:lang\(ko\),\s*:lang\(zh/);
+});
+
 test("only the Latin UI face is preloaded", () => {
   const fonts = readFileSync(join(ROOT, "lib", "fonts.ts"), "utf8");
   const declaration = (name) =>
