@@ -35,7 +35,33 @@ const safeReferenceNumber = (value: unknown) =>
     ? value
     : undefined;
 
-// Drops unsafe schemes, de-duplicates by exact URL (first occurrence wins,
+const TRACKING_PARAM = /^(utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid)$/i;
+
+/**
+ * The key two spellings of the same page share: scheme, a leading "www.",
+ * a trailing slash, tracking parameters and a text-fragment hash do not make
+ * a different source. A `#page=N` fragment does (it selects a PDF page), and
+ * every other query parameter is kept because it may select the document.
+ */
+export const citationDedupKey = (url: string): string => {
+  try {
+    const parsed = new URL(url);
+    const params = [...parsed.searchParams.entries()]
+      .filter(([name]) => !TRACKING_PARAM.test(name))
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const query = params.length
+      ? `?${params.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`).join("&")}`
+      : "";
+    const path = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : "";
+    const hash = /^#page=\d+$/i.test(parsed.hash) ? parsed.hash.toLowerCase() : "";
+    return `${parsed.host.toLowerCase().replace(/^www\./, "")}${path}${query}${hash}`;
+  } catch {
+    return url;
+  }
+};
+
+// Drops unsafe schemes, de-duplicates by normalized URL (see
+// `citationDedupKey`; first occurrence wins,
 // merging any start/end index range so multiple citations of the same
 // source don't become multiple list entries), and never touches title/url
 // text beyond that -- rendering as raw HTML is the caller's responsibility
@@ -50,9 +76,10 @@ export const sanitizeWebSearchCitations = (
   const byUrl = new Map<string, WebSearchCitation>();
   for (const raw of citations) {
     if (!isSafeHttpUrl(raw.url)) continue;
-    const existing = byUrl.get(raw.url);
+    const key = citationDedupKey(raw.url);
+    const existing = byUrl.get(key);
     if (!existing) {
-      byUrl.set(raw.url, {
+      byUrl.set(key, {
         url: raw.url,
         title: typeof raw.title === "string" ? raw.title : undefined,
         startIndex: typeof raw.startIndex === "number" ? raw.startIndex : undefined,
