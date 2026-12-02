@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { WebSearchCitation } from "@/lib/webSearchCitations";
+import { sanitizeWebSearchCitations, type WebSearchCitation } from "@/lib/webSearchCitations";
 import { CitationListDisclosure } from "./CitationListDisclosure";
 
 /** Set by the save_memory tool when this answer saved something to memory (lib/chatMemoryTool.ts). */
@@ -19,7 +19,8 @@ export function SearchCitationList({
 }) {
   const saved = memorySaved && allCitations.some((citation) => citation.sourceProvider === MEMORY_SAVED_PROVIDER);
   // The saved-memory entry is a note with a link to the memory screen, not a source of the answer.
-  const citations = saved ? allCitations.filter((citation) => citation.sourceProvider !== MEMORY_SAVED_PROVIDER) : allCitations;
+  // Stored answers can still carry two spellings of one source (www, a trailing slash, utm parameters); list it once.
+  const citations = sanitizeWebSearchCitations(saved ? allCitations.filter((citation) => citation.sourceProvider !== MEMORY_SAVED_PROVIDER) : allCitations);
   if (citations.length === 0 && !saved) return null;
   return (
     <>

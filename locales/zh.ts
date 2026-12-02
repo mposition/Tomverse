@@ -2382,7 +2382,7 @@ export const zh = {
             },
             scheduled_tasks: {
                 title: "定时任务",
-                description: "定时任务完成回答或暂停时。",
+                description: "定时任务的结果准备好或任务暂停时。",
             },
             product_updates: {
                 title: "产品更新",

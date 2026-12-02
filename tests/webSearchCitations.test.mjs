@@ -50,3 +50,25 @@ test("sourceProvider is carried through for provider-qualified display", () => {
   ]);
   assert.equal(result[0].sourceProvider, "anthropic");
 });
+
+test("spellings of one page that differ only in scheme, www, slash, tracking or fragment are one entry", () => {
+  const result = sanitizeWebSearchCitations([
+    { url: "https://example.com/rank/", title: "Ranking" },
+    { url: "http://www.example.com/rank?utm_source=x&fbclid=y#:~:text=abc" },
+    { url: "https://EXAMPLE.com/rank#section" },
+  ]);
+  assert.equal(result.length, 1);
+  assert.equal(result[0].url, "https://example.com/rank/");
+  assert.equal(result[0].title, "Ranking");
+});
+
+test("pages that differ in a meaningful query parameter, path or PDF page stay separate", () => {
+  const result = sanitizeWebSearchCitations([
+    { url: "https://example.com/view?id=1" },
+    { url: "https://example.com/view?id=2" },
+    { url: "https://example.com/other" },
+    { url: "https://example.com/doc.pdf#page=2" },
+    { url: "https://example.com/doc.pdf#page=3" },
+  ]);
+  assert.equal(result.length, 5);
+});

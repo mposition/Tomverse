@@ -33,6 +33,8 @@ export const zhHant: HelpLocaleCopy = {
       "回答中途停住了",
     ],
     searchPlaceholder: "搜尋指南：例如 點數、圖片編輯、刪除帳號",
+    searchLabel: "搜尋指南",
+    askLabel: "提出問題",
     searchEmpty: "找不到符合的指南。請換個詞搜尋，或聯絡支援團隊。",
     commonTasks: "常用操作",
     allGuides: "所有指南",

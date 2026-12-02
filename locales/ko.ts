@@ -2399,7 +2399,7 @@ export const ko = {
             },
             scheduled_tasks: {
                 title: "예약 작업",
-                description: "예약 작업이 답변하거나 일시정지됐을 때.",
+                description: "예약 작업의 결과가 준비되거나 작업이 일시 정지될 때.",
             },
             product_updates: {
                 title: "제품 업데이트",

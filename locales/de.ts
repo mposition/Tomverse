@@ -2403,7 +2403,7 @@ export const de = {
             },
             scheduled_tasks: {
                 title: "Geplante Aufgaben",
-                description: "Wenn eine geplante Aufgabe antwortet oder pausiert.",
+                description: "Wenn das Ergebnis einer geplanten Aufgabe bereit ist oder die Aufgabe pausiert wird.",
             },
             product_updates: {
                 title: "Produkt-Updates",

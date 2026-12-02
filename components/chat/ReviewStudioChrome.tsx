@@ -25,6 +25,7 @@ import { WorkspaceAccountPanel } from "./WorkspaceAccountPanel";
 import { reviewProviderPreferencesCopy } from "@/lib/reviewProviderPreferencesCopy";
 import type { VisibleStarterCard } from "@/lib/chatStarterAvailability";
 import { reviewProviderName } from "@/lib/reviewProviderName";
+import { displayConversationTitle } from "@/lib/conversationTitleText";
 
 export { reviewProviderName };
 function Icon({ file }: { file: string }) {
@@ -50,7 +51,7 @@ export function ReviewModeSwitcher({ review, locked = false, composer = false, c
 function CommandBarConversationTitle({ title, fallback }: { title?: string | null; fallback: string }) {
   const name = title?.trim();
   return <span className="review-conversation-title" data-testid="command-bar-conversation-title" data-has-title={name ? "true" : "false"} title={name || undefined}>
-    <span aria-hidden="true">/ </span>{name ? <span className="review-conversation-name">{name}</span> : fallback}
+    <span aria-hidden="true">/ </span>{name ? <span className="review-conversation-name">{displayConversationTitle(name)}</span> : fallback}
   </span>;
 }
 
