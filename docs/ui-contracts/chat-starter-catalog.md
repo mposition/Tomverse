@@ -357,11 +357,11 @@ composer · AI 고지 · 동의 안내            하단 dock (대화 중과 같
   없음, 문구는 칩 안에서도 잘리지 않고 줄바꿈한다(`nowrap`·`truncate` 금지).
 - **카드 문구는 한국어 어절을 통째로 둔다** (2026-09-30 개정). 2열 타일이 "PDF
   붙여 여러 모 / 델에 질문"처럼 단어 가운데서 끊었다(staging 2026-09-16 발견 7).
-  카드 문구에만 `lib/displayHeading.ts`의 `displayHeadingClass(lang)`를 준다 —
+  카드 문구에는 `lib/displayHeading.ts`의 `displayHeadingClass(lang)`를 준다 —
   ko일 때만 `keep-all`, 그리고 한 줄에 들어가지 않는 단어가 잘리는 대신 줄바꿈하는
-  `break-words` 탈출구. **적용 범위는 카드 문구 하나다.** 페이지 전체, 안내 문장,
-  composer(사람이 쓰는 글), 답변에는 주지 않는다 — 전역 `keep-all`이 두 번 시도되고
-  두 번 되돌려진 이유가 `lib/displayHeading.ts`에 있다.
+  `break-words` 탈출구. #4452(2026-12-02)부터는 한국어 화면 전체가 같은 규칙을
+  따른다(`docs/ui-contracts/typography.md`의 "Korean line breaking"). 그래서 안내
+  문장과 composer도 `keep-all`을 상속하고, 영어 화면은 기본 줄바꿈을 유지한다.
 - **글자 크기는 타이포그래피 계약을 따른다.** 카드 문구 14px, 잠금 배지 12px,
   미리보기 줄 13px.
 - **accent는 역할 token만.** 기능별 카드는 그 기능이 이미 가진 역할을 쓰고

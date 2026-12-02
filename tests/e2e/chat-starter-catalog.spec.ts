@@ -575,12 +575,13 @@ test.describe("Chat starter catalogue", () => {
     });
   }
 
-  test("keep-all is on the starter labels and nowhere else on the screen", { tag: "@ui-risk" }, async ({
+  test("keep-all is on the starter labels and on the rest of the Korean screen", { tag: "@ui-risk" }, async ({
     page,
   }) => {
-    // Scoped to the card label: the page, the guidance line and the composer
-    // -- where a person types, and so where line breaks in their own words
-    // come from -- keep the default wrapping.
+    // The card label carries displayHeadingClass(lang). Since #4452 the Korean
+    // page itself breaks between 어절 (docs/ui-contracts/typography.md, "Korean
+    // line breaking"), so the guidance line and the composer inherit keep-all
+    // too. English keeps the default wrapping; the next test pins that.
     await page.setViewportSize({ width: 390, height: 844 });
     await useKorean(page);
     await enableStarterFlag(page);
@@ -603,10 +604,7 @@ test.describe("Chat starter catalogue", () => {
         composer: of('[data-testid="chat-textarea"]'),
       };
     });
-    expect(wordBreak.label).toBe("keep-all");
-    expect(wordBreak.body).not.toBe("keep-all");
-    expect(wordBreak.guidance).not.toBe("keep-all");
-    expect(wordBreak.composer).not.toBe("keep-all");
+    expect(wordBreak).toEqual({ label: "keep-all", body: "keep-all", guidance: "keep-all", composer: "keep-all" });
   });
 
   test("starter labels in English keep the default wrapping", { tag: "@ui-risk" }, async ({
