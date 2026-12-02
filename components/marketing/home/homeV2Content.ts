@@ -163,8 +163,8 @@ const ko: HomeV2Copy = {
   },
   index: {
     eyebrow: "Tomverse로 할 수 있는 일",
-    title: ["하나의 계정,", "일곱 가지 방법."],
-    body: "질문하고, 비교하고, 이어가고, 연결하고, 들고 다니고, 코드까지 맡기세요. 지금 Tomverse에서 쓸 수 있는 기능을 한 화면에 모았습니다.",
+    title: ["하나의 계정,", "여러 가지 방법."],
+    body: "질문하고, 비교하고, 이어가고, 연결하고, 들고 다니고, 코드까지 맡기세요. 지금 Tomverse에서 쓸 수 있는 기능을 한 화면에 모았습니다. 아직 출시 전인 모바일 앱은 ‘곧 출시’로 표시했고, 마지막 카드는 요금제 안내입니다.",
     cards: [
       { k: "채팅 · 스마트 자동(Smart Adaptive)", h: "질문에 맞는 모델", p: "질문을 자동으로 다듬고, 기능·품질·비용을 보고 모델을 고릅니다. 직접 골라도 됩니다." },
       { k: "채팅 · 대화 이어가기", h: "하던 대화 그대로", p: "ChatGPT · Claude · Gemini에서 내보낸 대화를 이어갑니다. Perplexity는 스레드 Markdown 파일로 가져옵니다." },
@@ -383,8 +383,8 @@ const en: HomeV2Copy = {
   },
   index: {
     eyebrow: "What Tomverse does",
-    title: ["One account,", "seven ways to use it."],
-    body: "Ask, compare, continue, connect, take it with you, and hand it code. Everything you can do in Tomverse today, on one screen.",
+    title: ["One account,", "many ways to use it."],
+    body: "Ask, compare, continue, connect, take it with you, and hand it code. Everything you can do in Tomverse today, on one screen. The mobile apps are not out yet, so that card is marked Coming soon, and the last card is the plans guide.",
     cards: [
       { k: "Chat · Smart Adaptive", h: "The right model for the question", p: "Refines your question, then picks a model by capability, quality and cost. Or pick one yourself." },
       { k: "Chat · Continue a conversation", h: "Pick up where you left off", p: "Continue conversations exported from ChatGPT, Claude and Gemini. Perplexity threads come in as Markdown files." },

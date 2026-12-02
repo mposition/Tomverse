@@ -506,7 +506,7 @@ export default function LaunchHomepage({ reviewInfoHref, variantCopy }: LaunchHo
             <p>{t.index.body}</p>
           </div>
           <div className="index-grid rise">
-            {t.index.cards.map((card, i) => <a key={indexAnchors[i]} href={`#${indexAnchors[i]}`} className={`cap${indexAnchors[i] === "review" ? " lead sig" : ""}`}>
+            {t.index.cards.map((card, i) => <a key={indexAnchors[i]} href={`#${indexAnchors[i]}`} className={`cap${indexAnchors[i] === "review" ? " lead sig" : ""}${indexAnchors[i] === "mobile" ? " soon" : ""}`}>
               <span className="k">{card.k}</span><h3>{card.h}</h3><p>{card.p}</p><span className="arrow">↗</span>
             </a>)}
           </div>
