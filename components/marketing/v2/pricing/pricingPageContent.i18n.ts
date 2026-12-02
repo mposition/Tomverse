@@ -13,7 +13,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "价格",
     hero: {
       title: ["先免费试用，", "用得越多再升级。"],
-      body: "不按模型单独设限额。每月一份 AI 积分即可使用任何模型，也没有每 5 小时或每周重置的限制。轻量模型每次请求 {standard} 起，越高级的模型消耗越多。",
+      body: "Pro 和 Max 不按模型单独设限额。每月一份 AI 积分即可使用方案内的所有模型，也没有每 5 小时或每周重置的限制。Free 只能使用精选模型，高费用模型每月有使用次数限制。轻量模型每次请求 {standard} 起，越高级的模型消耗越多。",
       primary: "免费开始",
       secondary: "计算我的用量",
       motionOff: "暂停动画",
@@ -21,7 +21,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     },
     points: {
       items: [
-        ["不按模型限制次数", "无论 GPT、Claude 还是 Gemini，只要积分还有剩余，就没有各模型单独规定的次数。Free 对高费用模型的限制见下方说明。"],
+        ["Pro 和 Max 不按模型限制次数", "无论 GPT、Claude 还是 Gemini，只要积分还有剩余，就没有各模型单独规定的次数。Free 只能使用精选模型，高费用模型每月有使用次数限制。"],
         ["没有 5 小时或每周重置", "不必每隔几小时或每周等待。依据是每月积分，每日使用上限显示在各方案中。"],
         ["一份积分涵盖所有功能", "对话、回答比较和编程工具连接都从同一份积分中扣除。"],
       ],
@@ -147,7 +147,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "價格",
     hero: {
       title: ["先免費試用，", "用得越多再升級。"],
-      body: "不按模型單獨設定額度。每月一份 AI 點數即可使用任何模型，也沒有每 5 小時或每週重置的限制。輕量模型每次請求 {standard} 起，越高階的模型消耗越多。",
+      body: "Pro 和 Max 不按模型單獨設定額度。每月一份 AI 點數即可使用方案內的所有模型，也沒有每 5 小時或每週重置的限制。Free 只能使用精選模型，高費用模型每月有使用次數限制。輕量模型每次請求 {standard} 起，越高階的模型消耗越多。",
       primary: "免費開始",
       secondary: "計算我的用量",
       motionOff: "暫停動畫",
@@ -155,7 +155,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     },
     points: {
       items: [
-        ["不按模型限制次數", "無論 GPT、Claude 還是 Gemini，只要點數還有剩餘，就沒有各模型單獨規定的次數。Free 對高費用模型的限制請見下方說明。"],
+        ["Pro 和 Max 不按模型限制次數", "無論 GPT、Claude 還是 Gemini，只要點數還有剩餘，就沒有各模型單獨規定的次數。Free 只能使用精選模型，高費用模型每月有使用次數限制。"],
         ["沒有 5 小時或每週重置", "不必每隔幾小時或每週等待。依據是每月點數，每日使用上限顯示在各方案中。"],
         ["一份點數涵蓋所有功能", "對話、回答比較和程式工具連接都從同一份點數中扣除。"],
       ],
@@ -281,7 +281,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "Tarifs",
     hero: {
       title: ["Essayez gratuitement,", "montez en puissance à votre rythme."],
-      body: "Il n’y a pas de quota par modèle. Une seule enveloppe mensuelle de crédits IA couvre tous les modèles, sans coupure toutes les 5 heures ni chaque semaine. Les modèles légers démarrent à {standard} par requête ; les modèles plus avancés coûtent davantage.",
+      body: "Pro et Max n’ont pas de quota par modèle. Une seule enveloppe mensuelle de crédits IA couvre tous les modèles du forfait, sans coupure toutes les 5 heures ni chaque semaine. Free donne accès à une sélection de modèles, avec une limite mensuelle sur les modèles à coût élevé. Les modèles légers démarrent à {standard} par requête ; les modèles plus avancés coûtent davantage.",
       primary: "Commencer gratuitement",
       secondary: "Calculer mon usage",
       motionOff: "Mettre l’animation en pause",
@@ -290,8 +290,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     points: {
       items: [
         [
-          "Pas de plafond par modèle",
-          "GPT, Claude ou Gemini : tant qu’il vous reste des crédits, aucun nombre de requêtes n’est fixé modèle par modèle. La limite de Free sur les modèles à coût élevé est expliquée plus bas.",
+          "Pas de plafond par modèle sur Pro et Max",
+          "GPT, Claude ou Gemini : tant qu’il vous reste des crédits, aucun nombre de requêtes n’est fixé modèle par modèle. Free donne accès à une sélection de modèles, avec une limite mensuelle sur les modèles à coût élevé.",
         ],
         [
           "Pas de remise à zéro toutes les 5 heures ni chaque semaine",
@@ -483,7 +483,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "Preise",
     hero: {
       title: ["Erst kostenlos testen,", "dann nach Bedarf erweitern."],
-      body: "Es gibt keine Kontingente pro Modell. Ein monatlicher KI-Credit-Pool gilt für jedes Modell, und es gibt keine Sperren nach 5 Stunden oder pro Woche. Leichte Modelle beginnen bei {standard} pro Anfrage, fortgeschrittene Modelle kosten mehr.",
+      body: "Pro und Max haben keine Kontingente pro Modell. Ein monatlicher KI-Credit-Pool gilt für jedes Modell des Plans, und es gibt keine Sperren nach 5 Stunden oder pro Woche. Free umfasst ausgewählte Modelle, mit einem monatlichen Nutzungslimit für kostenintensive Modelle. Leichte Modelle beginnen bei {standard} pro Anfrage, fortgeschrittene Modelle kosten mehr.",
       primary: "Kostenlos starten",
       secondary: "Meine Nutzung berechnen",
       motionOff: "Animation anhalten",
@@ -492,8 +492,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     points: {
       items: [
         [
-          "Keine Obergrenze pro Modell",
-          "GPT, Claude oder Gemini: Solange Credits übrig sind, gibt es keine eigene Anzahl pro Modell. Das Limit von Free für kostenintensive Modelle wird unten erklärt.",
+          "Keine Obergrenze pro Modell bei Pro und Max",
+          "GPT, Claude oder Gemini: Solange Credits übrig sind, gibt es keine eigene Anzahl pro Modell. Free umfasst ausgewählte Modelle, mit einem monatlichen Nutzungslimit für kostenintensive Modelle.",
         ],
         [
           "Keine Zurücksetzung nach 5 Stunden oder wöchentlich",
@@ -690,7 +690,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "Precios",
     hero: {
       title: ["Pruébalo gratis,", "y sube según lo que uses."],
-      body: "No hay cuotas por modelo. Un único fondo mensual de créditos de IA sirve para cualquier modelo, sin cortes cada 5 horas ni cada semana. Los modelos ligeros parten de {standard} por solicitud; los más avanzados cuestan más.",
+      body: "Pro y Max no tienen cuotas por modelo. Un único fondo mensual de créditos de IA sirve para todos los modelos del plan, sin cortes cada 5 horas ni cada semana. Free incluye una selección de modelos, con un límite mensual de uso en los modelos de mayor coste. Los modelos ligeros parten de {standard} por solicitud; los más avanzados cuestan más.",
       primary: "Empezar gratis",
       secondary: "Calcular mi uso",
       motionOff: "Pausar la animación",
@@ -699,8 +699,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     points: {
       items: [
         [
-          "Sin tope por modelo",
-          "GPT, Claude o Gemini: mientras te queden créditos, no hay un número fijo para cada modelo. El límite de Free en modelos de mayor coste se explica más abajo.",
+          "Sin tope por modelo en Pro y Max",
+          "GPT, Claude o Gemini: mientras te queden créditos, no hay un número fijo para cada modelo. Free incluye una selección de modelos, con un límite mensual de uso en los modelos de mayor coste.",
         ],
         [
           "Sin reinicios cada 5 horas ni cada semana",
@@ -892,7 +892,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "Preços",
     hero: {
       title: ["Experimente de graça,", "e suba conforme o uso."],
-      body: "Não há cotas por modelo. Um único conjunto mensal de créditos de IA vale para qualquer modelo, sem cortes a cada 5 horas nem por semana. Modelos leves começam em {standard} por pedido; modelos mais avançados custam mais.",
+      body: "Pro e Max não têm cotas por modelo. Um único conjunto mensal de créditos de IA vale para todos os modelos do plano, sem cortes a cada 5 horas nem por semana. O Free inclui uma seleção de modelos, com um limite mensal de uso nos modelos de maior custo. Modelos leves começam em {standard} por pedido; modelos mais avançados custam mais.",
       primary: "Começar grátis",
       secondary: "Calcular meu uso",
       motionOff: "Pausar animação",
@@ -901,8 +901,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     points: {
       items: [
         [
-          "Sem limite por modelo",
-          "GPT, Claude ou Gemini: enquanto houver créditos, não existe um número fixo para cada modelo. O limite do Free em modelos de maior custo é explicado abaixo.",
+          "Sem limite por modelo no Pro e no Max",
+          "GPT, Claude ou Gemini: enquanto houver créditos, não existe um número fixo para cada modelo. O Free inclui uma seleção de modelos, com um limite mensal de uso nos modelos de maior custo.",
         ],
         [
           "Sem reinício a cada 5 horas nem por semana",

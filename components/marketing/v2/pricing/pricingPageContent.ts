@@ -158,7 +158,7 @@ const ko: PricingPageCopy = {
   crumb: "요금제",
   hero: {
     title: ["무료로 써 보고,", "쓰는 만큼 올리세요."],
-    body: "모델별 할당량은 따로 없습니다. 매달 받는 AI 크레딧 하나로 어떤 모델이든 쓰고, 5시간이나 일주일 단위로 끊기는 사용 제한도 없습니다. 가벼운 모델은 요청당 {standard}부터, 고급 모델일수록 더 많이 듭니다.",
+    body: "Pro와 Max에는 모델별 할당량이 따로 없습니다. 매달 받는 AI 크레딧 하나로 플랜의 모든 모델을 쓰고, 5시간이나 일주일 단위로 끊기는 사용 제한도 없습니다. Free는 선별된 모델만 쓸 수 있고 고비용 모델에는 월 사용 횟수 한도가 있습니다. 가벼운 모델은 요청당 {standard}부터, 고급 모델일수록 더 많이 듭니다.",
     primary: "무료로 시작하기",
     secondary: "내 사용량 계산해 보기",
     motionOff: "애니메이션 멈추기",
@@ -166,7 +166,7 @@ const ko: PricingPageCopy = {
   },
   points: {
     items: [
-      ["모델별 횟수 제한 없음", "GPT든 Claude든 Gemini든, 크레딧이 남아 있으면 모델마다 따로 정해진 횟수 없이 씁니다. Free의 고비용 모델 한도는 아래 안내를 확인하세요."],
+      ["Pro·Max는 모델별 횟수 제한 없음", "GPT든 Claude든 Gemini든, 크레딧이 남아 있으면 모델마다 따로 정해진 횟수 없이 씁니다. Free는 선별된 모델만 쓸 수 있고, 고비용 모델에는 월 사용 횟수 한도가 있습니다."],
       ["5시간 · 주간 초기화 없음", "몇 시간마다, 일주일마다 기다릴 필요가 없습니다. 기준은 월 크레딧이고, 하루 사용 한도는 각 플랜에 표시됩니다."],
       ["크레딧 하나로 모든 기능", "채팅, 답변 비교, 코딩 도구 연결이 같은 크레딧에서 차감됩니다."],
     ],
@@ -311,7 +311,7 @@ const en: PricingPageCopy = {
   crumb: "Pricing",
   hero: {
     title: ["Try it free,", "move up as you use more."],
-    body: "There are no per-model quotas. One monthly pool of AI credits covers any model, and there are no 5-hour or weekly cut-offs. Light models start at {standard} per request; more advanced models cost more.",
+    body: "Pro and Max have no per-model quotas. One monthly pool of AI credits covers every model in the plan, and there are no 5-hour or weekly cut-offs. Free includes selected models only, with a monthly usage limit on higher-cost models. Light models start at {standard} per request; more advanced models cost more.",
     primary: "Start free",
     secondary: "Calculate my usage",
     motionOff: "Pause animation",
@@ -320,8 +320,8 @@ const en: PricingPageCopy = {
   points: {
     items: [
       [
-        "No per-model caps",
-        "GPT, Claude or Gemini: while you have credits left, there is no separate count for each model. Free’s limit on higher-cost models is explained below.",
+        "No per-model caps on Pro and Max",
+        "GPT, Claude or Gemini: while you have credits left, there is no separate count for each model. Free includes selected models only, with a monthly usage limit on higher-cost models.",
       ],
       [
         "No 5-hour or weekly resets",
