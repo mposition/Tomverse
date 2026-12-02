@@ -21,6 +21,18 @@
 .tv-page .gd-tabs a { display: inline-flex; align-items: center; min-height: 40px; }
 .tv-page .gd-hero .hero-actions .btn { max-width: 100%; }
 
+/* Demo video (/compare-ai-models): the poster picture sits under the <video>, which stays
+   transparent until a frame is decoded, so a blocked autoplay or an undecodable file never
+   leaves an empty black box on a phone. */
+.tv-page .gd-demo-stage { position: relative; aspect-ratio: 1440 / 900; background: #0b0d14; overflow: hidden; }
+.tv-page .gd-demo-poster, .tv-page .gd-demo .gd-demo-stage video { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
+.tv-page .gd-demo .gd-demo-stage video { aspect-ratio: auto; opacity: 0; }
+.tv-page .gd-demo[data-status="ready"] .gd-demo-stage video { opacity: 1; }
+.tv-page .gd-demo-status, .tv-page .gd-demo-play { position: absolute; left: 12px; bottom: 12px; max-width: calc(100% - 24px); padding: 8px 14px; border-radius: 100px; background: rgb(11 13 20 / .82); color: var(--ink); font: 600 .8125rem/1.3 var(--font-body); }
+.tv-page .gd-demo-play { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; border: 0; cursor: pointer; box-shadow: inset 0 0 0 1px var(--ghost-line); }
+.tv-page .gd-demo-play:hover { background: var(--brand); }
+.tv-page .gd-demo-play:focus-visible { outline: 2px solid var(--brand-hi); outline-offset: 2px; }
+
 /* Row headings and model outputs: the generator that built the shared sheet skips every
    selector that names a <header>, so these rules live here. */
 .tv-page .gd-row > header { position: sticky; top: 96px; align-self: start; }
@@ -78,7 +90,11 @@
   .tv-page .gd-hero h1, .tv-page .gd-top:not(.solo) h1 { font-size: clamp(1.875rem, 9.5vw, 2.5rem); }
   .tv-page .gd-hero .lead { font-size: 1rem; line-height: 1.7; margin-top: 16px; }
   .tv-page .gd-hero .hero-actions { margin-top: 22px; }
-  .tv-page .gd-tabs { margin-bottom: 18px; }
+  /* Four guide links would take one line each at 320px and push the title off screen:
+     one horizontally scrolling chip row that bleeds to the screen edges instead. */
+  .tv-page .gd-tabs { flex-wrap: nowrap; overflow-x: auto; margin: -4px -16px 14px; padding: 4px 16px; scroll-padding-inline: 16px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .tv-page .gd-tabs::-webkit-scrollbar { display: none; }
+  .tv-page .gd-tabs a { flex: none; white-space: nowrap; }
   .tv-page .gd-row { padding: 36px 0; }
   .tv-page .gd-formats .fmt-list { display: none; }
   .tv-page .gd-formats .fmt-details { display: grid; }
