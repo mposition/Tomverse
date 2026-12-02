@@ -154,6 +154,16 @@ async function prompt(id, params) {
     out({ id, result: { stopReason: "end_turn" } });
     return;
   }
+  if (text.includes("[verify-acp]")) {
+    const receipt = text.includes("Desktop project result (data):");
+    if (!receipt) {
+      const reply = await permission(sessionId, { toolCallId: "verify", kind: "execute", title: "npm test", rawInput: { command: "npm test" } });
+      if (reply.result?.outcome?.optionId === "reject") fs.writeFileSync(path.join(process.cwd(), "acp-returned"), "yes");
+    }
+    notify(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: receipt ? "Received host check." : "Requested check." } });
+    out({ id, result: { stopReason: "end_turn" } });
+    return;
+  }
   if (tag === "simple") {
     const reply = await permission(sessionId, { toolCallId: "t-echo", kind: "execute", title: "echo hi", rawInput: { command: "echo hi" } });
     state.outcomes.push({ name: "run-echo", outcome: reply.result?.outcome ?? reply.error });

@@ -1076,9 +1076,24 @@ test("A command that names a credential file through shell quoting, escapes, bra
     }
     // Quoting, braces and wildcards that reach no credential file still go to the card.
     for (const command of ["cat \"notes.txt\"", "ls *.txt", "ls docs/*", "echo {a,b}", "git log --format='%h %s'", "cat no?es.txt",
-      "echo $HOME", "ls \"$HOME/docs\"", "echo $env:PATH", "echo ${HOME}"]) {
+      "echo $HOME", "ls \"$HOME/docs\"", "echo ${HOME}"]) {
       assert.equal(commandNamesCredential(command, cwd), false, command);
       assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan: cliPermissionPlan("qwen", "ask") }).verdict, "ask", command);
+    }
+  });
+});
+
+test("PowerShell PATH inspection accounts for the actual directories in the environment", async () => {
+  await withProject(async cwd => {
+    const path = process.env.PATH;
+    try {
+      process.env.PATH = join(cwd, "tools");
+      assert.equal(commandNamesCredential("echo $env:PATH", cwd), false);
+      process.env.PATH = join(cwd, ".qwen", "bin");
+      assert.equal(commandNamesCredential("echo $env:PATH", cwd), true);
+    } finally {
+      if (path === undefined) delete process.env.PATH;
+      else process.env.PATH = path;
     }
   });
 });

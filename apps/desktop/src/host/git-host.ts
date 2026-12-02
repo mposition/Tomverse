@@ -1,3 +1,5 @@
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { inProjectFolder } from "./project-root";
 import { agentGitAction, gitCommand, type AgentGitResult, type GitCommand, type GitFailure, type GitResultMap } from "../git-actions-contract";
 import { githubPullUrl, type PullEvidence, type PullLink } from "../github-pr-contract";
 import type { ApprovalLedger } from "./git-approval-ledger";
@@ -21,6 +23,7 @@ export type GitHostDeps = {
   linkPull(url: string): Promise<void>;
   readPublic(link: PullLink): Promise<PullEvidence | null>;
   agentSwitch: { read(): boolean; write(enabled: boolean): void };
+  canAct?(): boolean;
   afterBranchChange?(): void;
   env?: NodeJS.ProcessEnv;
 };
@@ -92,8 +95,17 @@ export function createGitHost(deps: GitHostDeps) {
     const ctx = await context();
     if (!ctx) return { status: "error", code: "no-git" };
     const action = parsed.data;
-    if (action.kind === "commit") return agentResult(await commitChanges(ctx, { message: action.message, paths: action.paths }, "agent", approvals));
-    const result = await publishBranch(ctx, { remote: action.remote, remoteBranch: action.remoteBranch, pullRequest: action.pullRequest }, "agent", approvals);
+    const agentApprovals = { ...approvals, stillAllowed: () => deps.agentSwitch.read() && (deps.canAct?.() ?? true) && !!deps.target() };
+    if (action.kind === "commit") {
+      let paths = action.paths;
+      if (deps.canAct) {
+        const folder = deps.target()?.folder;
+        if (!folder || !inProjectFolder(ctx.top, folder) || paths.some(path => isAbsolute(path) || !inProjectFolder(folder, resolve(folder, path)))) return fail("unknown-path");
+        paths = paths.map(path => relative(ctx.top, resolve(folder, path)).split(sep).join("/"));
+      }
+      return agentResult(await commitChanges(ctx, { message: action.message, paths }, "agent", agentApprovals));
+    }
+    const result = await publishBranch(ctx, { remote: action.remote, remoteBranch: action.remoteBranch, pullRequest: action.pullRequest }, "agent", agentApprovals);
     if (result.status === "ok" && result.pullRequest && "url" in result.pullRequest) await deps.linkPull(result.pullRequest.url).catch(() => undefined);
     return agentResult(result);
   }

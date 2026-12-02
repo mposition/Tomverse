@@ -235,6 +235,79 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       assert.doesNotMatch(command.wirePrompt, /private-gh-/);
       assert.equal(command.response?.response.response.behavior, "deny");
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { windowsHide: true, stdio: "ignore" });
+      git("init", "-b", "feature");
+      git("add", "notes.txt");
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Fixture");
+      git("update-ref", "refs/remotes/origin/develop", "HEAD");
+      git("remote", "add", "origin", "https://github.com/example/fixture.git");
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Inspect this commit [git-metadata]");
+      await expect.poll(async () => (await seen()).response?.response.response.message).toContain('"path":"missing.txt","exists":false');
+      assert.match(String((await seen()).response?.response.response.message), /"path":"notes.txt","exists":true/);
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await writeFile(join(root, "package.json"), JSON.stringify({ name: "desktop-trust-fixture", scripts: { test: "node verify.cjs" } }));
+      await writeFile(join(root, "verify.cjs"), "require('node:fs').appendFileSync('verified.txt', 'once');");
+      await picker.click();
+      const trust = page.getByRole("checkbox", { name: /Trust this project.*npm verification scripts/ });
+      await expect(trust).not.toBeChecked();
+      await trust.check();
+      await expect.poll(async () => (await state()).permissions?.projectScripts?.enabled).toBe(true);
+      await page.keyboard.press("Escape");
+      await send("Run the trusted test [project-verification]");
+      await expect(page.getByText(/Host verification received:/).first()).toBeVisible();
+      assert.equal(await readFile(join(root, "verified.txt"), "utf8"), "once");
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      await newTask();
+      await chooseCli("GPT 6.2 Astra");
+      await send("Verify via Codex [project-verification]");
+      await expect(page.getByText(/Host verification received:/).first()).toBeVisible();
+      assert.equal(await readFile(join(root, "verified.txt"), "utf8"), "onceonce");
+      await newTask();
+      await picker.click();
+      await trust.uncheck();
+      await expect.poll(async () => (await state()).permissions?.projectScripts?.enabled).toBe(false);
+      await page.keyboard.press("Escape");
+      await chooseCli("GPT 6.2 Astra");
+      await send("Verify after revocation [project-verification]");
+      await expect(page.getByText(/Host verification received:.*needs project trust/).first()).toBeVisible();
+      assert.equal(await readFile(join(root, "verified.txt"), "utf8"), "onceonce");
+      await newTask();
+      assert.deepEqual(await page.evaluate(path => window.desktop.trustCliPath({ provider: "mistral", path }), vibe), { status: "userTrusted" });
+      await expect.poll(async () => (await state()).providerCliExec).toContain("mistral");
+      await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+      await picker.click();
+      await trust.check();
+      await expect.poll(async () => (await state()).permissions?.projectScripts?.enabled).toBe(true);
+      await page.keyboard.press("Escape");
+      await writeFile(join(root, "verify.cjs"), [
+        "const fs = require('node:fs');",
+        "const deadline = Date.now() + 10000;",
+        "const timer = setInterval(() => {",
+        "  if (fs.existsSync('acp-returned')) { fs.writeFileSync('acp-verified', 'ok'); clearInterval(timer); }",
+        "  else if (Date.now() > deadline) process.exit(1);",
+        "}, 30);",
+      ].join("\n"));
+      await send("Verify through ACP [verify-acp]");
+      await expect((await openCard()).getByTestId("approval-credential-start")).toContainText(".git/**");
+      await answerCard("Allow once");
+      await expect(page.getByText(/Received host check\./).first()).toBeVisible({ timeout: 30_000 });
+      assert.equal(await readFile(join(root, "acp-verified"), "utf8"), "ok");
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Create a draft PR [pr-proposal]");
+      await expect(page.getByTestId("code-approval-slot")).toBeVisible();
+      await answerCard("Enable for all future tasks");
+      await expect.poll(async () => (await state()).taskApproval?.git?.publish?.pullRequest?.title).toBe("Fixture PR");
+      const card = await openCard();
+      await expect(card.getByText("ci:hold", { exact: true })).toBeVisible();
+      await answerCard("Skip action");
+      await expect(page.getByText("Desktop reported the PR was declined.", { exact: true })).toBeVisible();
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
       await chooseCli("GPT 6.2 Astra");
       await send("Check the gh sign-in");
@@ -458,7 +531,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
       await picker.click();
       await expect(page.getByTestId("permission-item-auto_review")).toContainText("This CLI asks you to review each approval");
-      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Command requests still need your approval");
+      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Other shell commands may need approval");
       await picker.click();
       await send("Continue this recovered task");
       await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);
@@ -820,7 +893,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await send("Wait for a long time [hang]");
     await expect.poll(async () => { try { return JSON.parse(await readFile(pidFile, "utf8")).child as number; } catch { return 0; } }, { timeout: 30_000 }).toBeGreaterThan(0);
     await expect(page.locator(".task-status")).toContainText("Codex · GPT 6.2 Astra");
-    await expect(page.locator("summary", { hasText: /^Allow all runs in the project sandbox\./ })).toBeVisible();
+    await expect(page.locator("summary", { hasText: /^The CLI runs in the project sandbox/ })).toBeVisible();
     const pids = JSON.parse(await readFile(pidFile, "utf8")) as { parent: number; child: number };
     assert.ok(alive(pids.parent) && alive(pids.child));
     await page.getByRole("button", { name: "Stop Code task", exact: true }).click();

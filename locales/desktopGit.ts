@@ -51,6 +51,9 @@ type Copy = {
   prFailed: string;
   prUnknown: string;
   agentHeading: string;
+  enableProposals: string;
+  prLabels: string;
+  prMissingLabel: string;
   agentToggle: string;
   ghMissing: string;
   ghSignedOut: string;
@@ -116,6 +119,7 @@ type Copy = {
   approvalLocalBranch: string;
   approvalRemoteBranch: string;
   approvalHead: string;
+  approvalPrCommits: string;
   approvalCommits: string;
   approvalMoreCommits: string;
   approvalUncommitted: string;
@@ -184,6 +188,9 @@ export const desktopGitCopy = {
     prFailed: "Pushed, but the pull request could not be created.",
     prUnknown: "Pushed. Whether the pull request was created is not known: check GitHub before trying again.",
     agentHeading: "Agent",
+    enableProposals: "Enable for all future tasks",
+    prLabels: "PR labels",
+    prMissingLabel: "The PR is missing the requested label.",
     agentToggle: "Let the agent propose commits and pushes. Each one still needs your approval card, which the agent cannot answer.",
     ghMissing: "The GitHub CLI (gh) is not installed. Install it from cli.github.com and refresh.",
     ghSignedOut: "The GitHub CLI is not signed in. Run “gh auth login” in a terminal and refresh.",
@@ -249,6 +256,7 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Local branch",
     approvalRemoteBranch: "Branch on the remote",
     approvalHead: "Pushed commit",
+    approvalPrCommits: "PR commits relative to the locally recorded base",
     approvalCommits: "Commits that will be uploaded ({count})",
     approvalMoreCommits: "and {count} more",
     approvalUncommitted: "{count} uncommitted file(s) are not included.",
@@ -315,6 +323,9 @@ export const desktopGitCopy = {
     prFailed: "푸시는 했지만 PR을 만들지 못했습니다.",
     prUnknown: "푸시했습니다. PR이 만들어졌는지 알 수 없으니 다시 시도하기 전에 GitHub에서 확인하세요.",
     agentHeading: "에이전트",
+    enableProposals: "이후 모든 작업에서 Git 제안 켜기",
+    prLabels: "PR 라벨",
+    prMissingLabel: "PR에 요청한 라벨이 없습니다.",
     agentToggle: "에이전트가 커밋과 푸시를 제안하게 합니다. 모든 제안은 에이전트가 답할 수 없는 승인 카드를 거칩니다.",
     ghMissing: "GitHub CLI(gh)가 설치되어 있지 않습니다. cli.github.com에서 설치한 뒤 새로고침하세요.",
     ghSignedOut: "GitHub CLI에 로그인되어 있지 않습니다. 터미널에서 “gh auth login”을 실행한 뒤 새로고침하세요.",
@@ -380,6 +391,7 @@ export const desktopGitCopy = {
     approvalLocalBranch: "로컬 브랜치",
     approvalRemoteBranch: "원격의 브랜치",
     approvalHead: "푸시할 커밋",
+    approvalPrCommits: "로컬에 기록된 기준 브랜치 대비 PR 커밋 수",
     approvalCommits: "업로드될 커밋 ({count})",
     approvalMoreCommits: "그 외 {count}개",
     approvalUncommitted: "커밋하지 않은 파일 {count}개는 포함되지 않습니다.",
@@ -446,6 +458,9 @@ export const desktopGitCopy = {
     prFailed: "已推送，但无法创建拉取请求。",
     prUnknown: "已推送。无法确定拉取请求是否已创建：请在再次尝试前到 GitHub 检查。",
     agentHeading: "代理",
+    enableProposals: "为所有后续任务启用",
+    prLabels: "PR 标签",
+    prMissingLabel: "PR 缺少请求的标签。",
     agentToggle: "允许代理提议提交和推送。每项仍需你的批准卡片确认，代理无法代为批准。",
     ghMissing: "未安装 GitHub CLI（gh）。请从 cli.github.com 安装后刷新。",
     ghSignedOut: "GitHub CLI 未登录。请在终端中运行 “gh auth login” 后刷新。",
@@ -511,6 +526,7 @@ export const desktopGitCopy = {
     approvalLocalBranch: "本地分支",
     approvalRemoteBranch: "远程分支",
     approvalHead: "推送的提交",
+    approvalPrCommits: "相对本地记录的目标分支的 PR 提交数",
     approvalCommits: "将上传的提交（{count}）",
     approvalMoreCommits: "以及另外 {count} 个",
     approvalUncommitted: "{count} 个未提交的文件不会包含在内。",
@@ -577,6 +593,9 @@ export const desktopGitCopy = {
     prFailed: "已推送，但無法建立拉取請求。",
     prUnknown: "已推送。無法確定拉取請求是否已建立：請在再次嘗試前到 GitHub 確認。",
     agentHeading: "代理",
+    enableProposals: "為所有後續工作啟用",
+    prLabels: "PR 標籤",
+    prMissingLabel: "PR 缺少要求的標籤。",
     agentToggle: "允許代理提議提交與推送。每項仍需你的核准卡片，代理無法代為核准。",
     ghMissing: "未安裝 GitHub CLI（gh）。請從 cli.github.com 安裝後重新整理。",
     ghSignedOut: "GitHub CLI 尚未登入。請在終端機中執行「gh auth login」後重新整理。",
@@ -642,6 +661,7 @@ export const desktopGitCopy = {
     approvalLocalBranch: "本機分支",
     approvalRemoteBranch: "遠端分支",
     approvalHead: "推送的提交",
+    approvalPrCommits: "相對本機記錄的目標分支的 PR 提交數",
     approvalCommits: "將上傳的提交（{count}）",
     approvalMoreCommits: "以及另外 {count} 個",
     approvalUncommitted: "{count} 個未提交的檔案不會包含在內。",
@@ -708,6 +728,9 @@ export const desktopGitCopy = {
     prFailed: "Push effectué, mais la pull request n’a pas pu être créée.",
     prUnknown: "Push effectué. On ignore si la pull request a été créée : vérifiez sur GitHub avant de réessayer.",
     agentHeading: "Agent",
+    enableProposals: "Activer pour toutes les prochaines tâches",
+    prLabels: "Libellés de la PR",
+    prMissingLabel: "Le libellé demandé manque sur la PR.",
     agentToggle: "Laisser l’agent proposer des commits et des push. Chacun exige toujours votre carte d’approbation, que l’agent ne peut pas valider.",
     ghMissing: "La CLI GitHub (gh) n’est pas installée. Installez-la depuis cli.github.com puis actualisez.",
     ghSignedOut: "La CLI GitHub n’est pas connectée. Exécutez « gh auth login » dans un terminal puis actualisez.",
@@ -773,6 +796,7 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Branche locale",
     approvalRemoteBranch: "Branche distante",
     approvalHead: "Commit poussé",
+    approvalPrCommits: "Commits de la PR par rapport à la base locale",
     approvalCommits: "Commits qui seront envoyés ({count})",
     approvalMoreCommits: "et {count} de plus",
     approvalUncommitted: "{count} fichier(s) non validé(s) ne sont pas inclus.",
@@ -839,6 +863,9 @@ export const desktopGitCopy = {
     prFailed: "Gepusht, aber der Pull Request konnte nicht erstellt werden.",
     prUnknown: "Gepusht. Ob der Pull Request erstellt wurde, ist unbekannt: prüfe es auf GitHub, bevor du es erneut versuchst.",
     agentHeading: "Agent",
+    enableProposals: "Für alle künftigen Aufgaben aktivieren",
+    prLabels: "PR-Labels",
+    prMissingLabel: "Das angeforderte Label fehlt am PR.",
     agentToggle: "Den Agenten Commits und Pushes vorschlagen lassen. Jeder Vorschlag braucht weiterhin deine Freigabekarte, die der Agent nicht beantworten kann.",
     ghMissing: "Die GitHub CLI (gh) ist nicht installiert. Installiere sie über cli.github.com und aktualisiere dann.",
     ghSignedOut: "Die GitHub CLI ist nicht angemeldet. Führe „gh auth login“ in einem Terminal aus und aktualisiere dann.",
@@ -904,6 +931,7 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Lokaler Branch",
     approvalRemoteBranch: "Branch auf dem Remote",
     approvalHead: "Gepushter Commit",
+    approvalPrCommits: "PR-Commits gegenüber dem lokalen Basisstand",
     approvalCommits: "Commits, die hochgeladen werden ({count})",
     approvalMoreCommits: "und {count} weitere",
     approvalUncommitted: "{count} nicht committete Datei(en) sind nicht enthalten.",
@@ -970,6 +998,9 @@ export const desktopGitCopy = {
     prFailed: "Se hizo push, pero no se pudo crear el pull request.",
     prUnknown: "Se hizo push. No se sabe si el pull request se creó: revísalo en GitHub antes de volver a intentarlo.",
     agentHeading: "Agente",
+    enableProposals: "Activar para todas las tareas futuras",
+    prLabels: "Etiquetas del PR",
+    prMissingLabel: "El PR carece de la etiqueta solicitada.",
     agentToggle: "Deja que el agente proponga commits y push. Cada uno sigue necesitando tu tarjeta de aprobación, que el agente no puede responder.",
     ghMissing: "La CLI de GitHub (gh) no está instalada. Instálala desde cli.github.com y actualiza.",
     ghSignedOut: "La CLI de GitHub no ha iniciado sesión. Ejecuta «gh auth login» en una terminal y actualiza.",
@@ -1035,6 +1066,7 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Rama local",
     approvalRemoteBranch: "Rama en el remoto",
     approvalHead: "Commit enviado",
+    approvalPrCommits: "Commits del PR respecto a la base local",
     approvalCommits: "Commits que se subirán ({count})",
     approvalMoreCommits: "y {count} más",
     approvalUncommitted: "No se incluyen {count} archivo(s) sin confirmar.",
@@ -1101,6 +1133,9 @@ export const desktopGitCopy = {
     prFailed: "Push feito, mas o pull request não pôde ser criado.",
     prUnknown: "Push feito. Não é possível saber se o pull request foi criado: verifique no GitHub antes de tentar de novo.",
     agentHeading: "Agente",
+    enableProposals: "Ativar para todas as próximas tarefas",
+    prLabels: "Rótulos do PR",
+    prMissingLabel: "O PR não tem o rótulo solicitado.",
     agentToggle: "Deixar o agente propor commits e pushes. Cada um ainda precisa do seu cartão de aprovação, que o agente não pode responder.",
     ghMissing: "A CLI do GitHub (gh) não está instalada. Instale-a em cli.github.com e atualize.",
     ghSignedOut: "A CLI do GitHub não está conectada. Execute “gh auth login” em um terminal e atualize.",
@@ -1166,6 +1201,7 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Branch local",
     approvalRemoteBranch: "Branch no remoto",
     approvalHead: "Commit enviado",
+    approvalPrCommits: "Commits do PR em relação à base local",
     approvalCommits: "Commits que serão enviados ({count})",
     approvalMoreCommits: "e mais {count}",
     approvalUncommitted: "{count} arquivo(s) sem commit não estão incluídos.",

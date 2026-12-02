@@ -156,6 +156,43 @@ test("Two tasks' pushes are approved on cards of their own: an answer releases t
   assert.equal(remote(one.bare).includes("feature"), false);
 });
 
+test("a CLI opened on a repository subfolder commits only the selected project's paths", async () => {
+  const one = setup("cli-subfolder");
+  const sub = join(one.work, "app");
+  mkdirSync(sub);
+  writeFileSync(join(sub, "a.txt"), "inside");
+  writeFileSync(join(one.work, "a.txt"), "outside");
+  await one.integration.handle({ type: "agent-actions", enabled: true });
+  const target = () => ({ folder: sub, managed: false });
+  const result = await one.integration.agentFor(target, async card => {
+    assert.deepEqual(card.git?.commit?.files.map(file => file.path), ["app/a.txt"]);
+    return "once";
+  }, { kind: "commit", message: "Inside project", paths: ["a.txt"] }, () => true);
+  assert.equal(result.status, "committed");
+  assert.equal(git(one.work, "show", "--pretty=format:", "--name-only", "HEAD"), "app/a.txt");
+  const outside = await one.integration.agentFor(target, async () => assert.fail(), { kind: "commit", message: "Outside", paths: ["../a.txt"] }, () => true);
+  assert.deepEqual(outside, { status: "error", code: "unknown-path" });
+});
+
+test("An interactive provider's opt-in never authorizes the commit and revocation during approval stops it", async () => {
+  const one = setup("cli-opt-in");
+  writeFileSync(join(one.work, "pending.txt"), "fixture");
+  const before = git(one.work, "rev-parse", "HEAD");
+  const target = () => ({ folder: one.work, managed: false });
+  const action = { kind: "commit", message: "Fixture", paths: ["pending.txt"] };
+  const cards: ApprovalRequest[] = [];
+  let active = true;
+  const result = await one.integration.agentFor(target, async card => {
+    cards.push(card);
+    if (card.git) active = false;
+    return "once";
+  }, action, () => active);
+  assert.equal(result.status, "denied");
+  assert.deepEqual(cards.map(card => [!!card.gitEnable, card.git?.kind, card.inlineCodeApproval, card.atPcOnly]),
+    [[true, undefined, true, true], [false, "commit", true, true]]);
+  assert.equal(git(one.work, "rev-parse", "HEAD"), before);
+});
+
 test("A task's agent git tool stays off until the person switches it on", async () => {
   const one = setup("lane-off");
   assert.deepEqual(await one.integration.agentFor(() => ({ folder: one.work, managed: true }), async () => "once", { kind: "publish" }), { status: "disabled" });

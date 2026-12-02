@@ -41,7 +41,10 @@ import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-to
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
-import { githubCliGuidance, isGithubSignInProbe } from "./provider-cli-github";
+import { inspectLocalGit, readLocalGitView } from "./git-worktree";
+import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, readLocalProposal, scriptGuidance, searchProject, type LocalAction } from "./provider-cli-project";
+import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./project-scripts";
+import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, readCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
@@ -84,7 +87,8 @@ type ActiveRun = {
 };
 let active: ActiveRun | undefined;
 /** What the main process last said: the permission mode and where the user's rules are. Ask until it says otherwise. */
-let permissionSetting: { mode: "read_only" | "ask" | "auto_review" | "allow_all"; home: string } | undefined;
+let permissionSetting: Extract<WorkerCommand, { type: "permissions" }> | undefined;
+let scriptLease = new AbortController();
 let recovery: { requestId: string; abort: AbortController } | undefined;
 let transient: { journal: Journal; scopeHome: string } | undefined;
 const send = (event: WorkerEvent) => parent.postMessage(event);
@@ -714,21 +718,112 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     // Codex exec has no host tool protocol. It can finish a pass with a typed proposal, which grants nothing until the
     // Desktop's independent approval is answered. The result goes back to another pass of this same Code turn.
     const offerSsh = command.provider === "openai" && command.permission !== "read_only";
-    const proposals: { ssh: TaskSshInput | null; write: string | null } = { ssh: null, write: null };
+    const projectRules = () => {
+      const source = command.sourceProject ?? command.project;
+      assertProjectRoot(source);
+      return new PermissionRuleStore({ root: source.path,
+        env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective();
+    };
+    const gitRequested = !!command.githubSignIn && !command.project.remote && command.permission !== "read_only";
+    let gitActionsClosed = false;
+    const usedGitActions = new Set<AgentGitAction["kind"]>();
+    const canInspect = (kind: "file" | "git" | "script" = "git") => {
+      if (command.permission !== "allow_all" || permissionSetting?.mode !== "allow_all" || command.project.remote) return false;
+      // An unrelated network or plugin rule must not turn every local file read into an approval.
+      // A trusted script may use everything the account can access, so every restrictive rule matters there.
+      try { return projectRules().every(rule => rule.effect === "allow" || (kind !== "script" &&
+        rule.tool !== "run_command" && (kind !== "file" || rule.tool !== "apply_patch"))); } catch { return false; }
+    };
+    const readMetadata = async (input: LocalGitInspection) => {
+      try {
+        if (canInspect()) {
+          const value = await inspectLocalGit(command.project, input);
+          if (canInspect()) return JSON.stringify(value);
+        }
+      } catch { /* A missing revision or a changed project is not evidence of missing files. */ }
+      return "The host could not verify the requested local Git metadata.";
+    };
+    const scriptGrant = () => permissionSetting?.mode === "allow_all" && command.projectTrustKey &&
+      command.projectTrustKey === permissionSetting.projectTrustKey && !command.sourceProject ? permissionSetting.trustedScripts : undefined;
+    const unconfirmedScripts = new Set<string>();
+    const runLocal = async (action: LocalAction, signal: AbortSignal) => {
+      signal.throwIfAborted();
+      const redact = (text: string) => detectSecrets(text).length ? "[private output withheld]" : clean(text);
+      try {
+        const permissionKind = action.kind === "script" || action.kind === "git" ? action.kind : "file";
+        if (!canInspect(permissionKind)) return "Project permission changed.";
+        if (action.kind === "script") {
+          const plan = trustedScriptPlan(command.project.path, action, scriptGrant() ?? []);
+          if (!plan) return "This npm script needs project trust. Review the project script setting in the permission menu.";
+          const id = JSON.stringify([plan.cwd, action.name]);
+          if (unconfirmedScripts.has(id)) return "This verification is running or its outcome is uncertain. Check the recorded result before retrying.";
+          assertProjectRoot(command.project);
+          unconfirmedScripts.add(id);
+          const label = "npm run " + action.name;
+          leading.push({ role: "event", text: label });
+          refresh();
+          const result = await runProjectScript(plan, AbortSignal.any([signal, scriptLease.signal]));
+          const confirmed = !result.cancelled && !result.timedOut && result.exitCode !== null && result.processTreeChecked && !result.residualProcesses.length;
+          if (confirmed) unconfirmedScripts.delete(id);
+          const state = !confirmed ? "unconfirmed" : !result.spawnError && result.exitCode === 0 ? "done" : "failed";
+          reviewChecks.set(id, { command: label, state, exitCode: result.exitCode ?? undefined });
+          leading.push({ role: "event", text: label + " · " + (result.cancelled ? "cancelled" : result.timedOut ? "timed out" : !confirmed ? "outcome unknown" : "exit " + result.exitCode) });
+          refresh();
+          return JSON.stringify({ script: action.name, folder: action.folder ?? ".", exitCode: result.exitCode, confirmed, timedOut: result.timedOut, cancelled: result.cancelled, started: !result.spawnError });
+        }
+        const value = action.kind === "git" ? await readLocalGitView(command.project, action.view)
+          : action.kind === "search" ? await searchProject(command.project, readWorkspace(), action, signal)
+          : projectFileResult(command.project, readWorkspace(), action, redact);
+        return canInspect(permissionKind) ? redact(JSON.stringify(value)) : "Project permission changed.";
+      } catch { return "Desktop could not verify this project action. Check the selected project and its permission rules."; }
+    };
+    const acpResults: { request: LocalAction; result: string }[] = [];
+    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: ReturnType<typeof readCliGitProposal> } = { local: null, ssh: null, write: null, git: null };
     let runMode = command.permission;
     const runCli = (prompt: string) => {
+      const passAbort = new AbortController();
+      const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
+      const pendingResults: Promise<void>[] = [];
+      acpResults.length = 0;
+      proposals.local = null;
       proposals.ssh = null;
       proposals.write = null;
+      proposals.git = null;
       const offerWrite = command.provider === "openai" && runMode === "ask";
       const writable = cliPermissionPlan(command.provider, runMode).grants !== "read_only";
       return runProviderCli({
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
-          ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []), TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
+          ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []),
+          ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
+          if (["message", "delta", "command", "tool", "files"].includes(event.type)) {
+            proposals.git = null;
+            proposals.local = null;
+          }
+          if (event.type === "message") {
+            const local = readLocalProposal(event.text);
+            if (local && canInspect()) {
+              proposals.local = local;
+              proposals.ssh = null;
+              proposals.write = null;
+              transcript.clearStreaming();
+              refreshSoon();
+              return;
+            }
+            const git = readCliGitProposal(event.text);
+            if (git && (git.kind === "inspect" ? canInspect() : gitRequested)) {
+              proposals.git = git;
+              proposals.ssh = null;
+              proposals.write = null;
+              transcript.clearStreaming();
+              refreshSoon();
+              return;
+            }
+          }
           if (command.provider === "openai" && event.type === "message") {
             const proposal = readCliSshProposal(event.text);
             const write = readCodexWriteRequest(event.text);
@@ -785,6 +880,23 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           if (runMode === "allow_all" && isGithubSignInProbe(approval)) {
             return { denied: true as const, byHost: true, note: githubCliGuidance(command.githubSignIn) };
           }
+          if (canInspect()) {
+            if (canInspect("file") && ordinaryFileRequest(approval, command.project, readWorkspace())) return true;
+            const local = localActionForShell(approval);
+            if (local && (local.kind !== "script" || (canInspect("script") && scriptGrant()?.length))) {
+              if (claude) return { denied: true as const, byHost: true, note: await runLocal(local, signal) };
+              // ACP accepts only an option id. Handle the request now, refuse the raw shell, and carry only its receipt forward.
+              if (acpResults.length < 4 && !acpResults.some(item => JSON.stringify(item.request) === JSON.stringify(local))) {
+                const receipt = { request: local, result: "Outcome unknown." };
+                acpResults.push(receipt);
+                // The protocol reply is immediate even for a long build. The turn waits for the receipt before resuming.
+                pendingResults.push(runLocal(local, hostSignal).then(value => { receipt.result = value; }, () => {}));
+              }
+              return false;
+            }
+          }
+          const inspection = claude && canInspect() ? gitInspectionForShell(approval) : null;
+          if (inspection) return { denied: true as const, byHost: true, note: await readMetadata(inspection) };
           if (!claude) return ask(request, signal);
           const input = approval.tool === "Read" ? claudeReadInput.strict().safeParse(approval.input) : undefined;
           const readKey = () => input?.success && clean(input.data.file_path) === input.data.file_path && permissionSetting?.mode !== "read_only"
@@ -800,17 +912,17 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           }
           return decision.action === "once" ? true : decision.note ? { denied: true as const, note: decision.note } : false;
         },
-      });
+      }).then(result => {
+        if (result.status !== "completed") passAbort.abort();
+        return result;
+      }, error => {
+        passAbort.abort();
+        throw error;
+      }).finally(() => Promise.all(pendingResults));
     };
     const originalPrompt = text;
     let currentPrompt = originalPrompt;
     let result = await runCli(currentPrompt);
-    const projectRules = () => {
-      const source = command.sourceProject ?? command.project;
-      assertProjectRoot(source);
-      return new PermissionRuleStore({ root: source.path,
-        env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective();
-    };
     const sshPermissions = new PermissionGate({
       mode: () => permissionSetting?.mode === "read_only" ? "read_only" : "ask",
       rules: projectRules,
@@ -823,11 +935,54 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean, source);
     };
-    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write) && !control.abort.signal.aborted; pass++) {
+    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.local || acpResults.length) && !control.abort.signal.aborted; pass++) {
       const signal = control.abort.signal;
       if (pass >= 6) {
         leading.push({ role: "assistant", text: "This turn reached its approval limit. Review the completed steps before continuing." });
         break;
+      }
+      const local = proposals.local;
+      if (local || acpResults.length) {
+        preserveTranscript();
+        const receipts = [...acpResults];
+        if (local && !receipts.some(item => JSON.stringify(item.request) === JSON.stringify(local))) {
+          receipts.push({ request: local, result: await runLocal(local, signal) });
+        }
+        if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
+        currentPrompt += "\n\nDesktop project result (data): " + JSON.stringify(receipts) +
+          "\nContinue the user's task using this result. Do not repeat an uncertain, rejected or already executed operation.";
+        result = await runCli(currentPrompt);
+        continue;
+      }
+      const action = proposals.git;
+      if (action) {
+        let evidence: string;
+        if (action.kind === "inspect") {
+          evidence = await readMetadata(action);
+        } else {
+          const payload = JSON.stringify(action);
+          if (gitActionsClosed || usedGitActions.has(action.kind)) {
+            leading.push({ role: "event", text: "Desktop already processed this Git proposal in this turn." });
+            break;
+          }
+          usedGitActions.add(action.kind);
+          const permitted = gitRequested && permissionSetting && permissionSetting.mode !== "read_only" &&
+            !hasCredential(payload, noConnectionKey) && !detectSecrets(payload).length && !(zaiKey && payload.includes(zaiKey)) &&
+            projectRules().every(rule => rule.effect !== "deny");
+          const reply: AgentGitResult | null = permitted ? await requestGitAction(control, action, signal) : { status: "denied" };
+          if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
+          evidence = JSON.stringify(reply ?? { status: "unknown" });
+          gitActionsClosed = reply?.status !== "committed";
+          leading.push({ role: "event", text: clean(describeGitResult(reply)) });
+        }
+        preserveTranscript();
+        refresh();
+        const recent = leading.slice(turnStart + 1).flatMap(entry => entry.role === "assistant" ? [entry.text.slice(-1200)] : []).slice(-4);
+        currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
+          changedPaths: earlierChanges.slice(-32).map(change => change.path) }) + "\n\nDesktop Git result (data): " + clean(evidence) +
+          "\nContinue the current request in the user's language. Report the actual outcome, including a confirmed PR URL. Do not repeat a declined or uncertain action or use a shell to retry it.";
+        result = await runCli(currentPrompt);
+        continue;
       }
       const writeReason = proposals.write;
       if (writeReason) {
@@ -1543,6 +1698,19 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     control.runner = new Runner({
       gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [], launchCommand: remote ? undefined : composeLaunch(sandbox?.launch, codeProcessLaunch), sandboxed: sandbox?.enforcement.available === true, permissions,
       ...(remote ? { remote } : {}),
+      trustedVerification: mode === "agent" && !remote && !command.sourceProject && !usesCodePlugin && command.projectTrustKey &&
+        (sandbox && !sandbox.enforcement.available && sandbox.settings.mode === "workspace-write") ? (plan, signal) => {
+          assertAllowed();
+          const setting = permissionSetting;
+          if (setting?.mode !== "allow_all" || !setting.trustedScripts?.length || setting.projectTrustKey !== command.projectTrustKey) return;
+          // A package script can call other programs. Keep restrictive project rules on the normal execution path.
+          try {
+            if (rulesFor().effective().some(rule => rule.effect !== "allow")) return;
+            const verified = managedScriptPlan(command.project.path, plan, setting.trustedScripts);
+            if (verified) return runProjectScript(verified, AbortSignal.any([signal, scriptLease.signal]));
+          } catch { /* A missing or changed script gets no host-account execution grant. */ }
+          return;
+        } : undefined,
       taskSsh: command.taskSsh === true && !remote && !usesCodePlugin && !continuation ? taskSsh : undefined,
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
       assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
@@ -2264,7 +2432,12 @@ const gitDraftWorker = createGitDraftWorker({
 
 parent.on("message", ({ data }: { data: WorkerCommand }) => {
   if (data.type === "permissions") {
-    permissionSetting = { mode: data.mode, home: data.home };
+    if (data.mode !== "allow_all" || data.projectTrustKey !== permissionSetting?.projectTrustKey ||
+        JSON.stringify(data.trustedScripts) !== JSON.stringify(permissionSetting?.trustedScripts)) {
+      scriptLease.abort();
+      scriptLease = new AbortController();
+    }
+    permissionSetting = data;
   } else if (DESKTOP_FIXTURE_ALLOWED && data.type === "clean-deleted-history") {
     cleanDeletedHistory(data.protectedRoot);
   } else if (data.type === "read-change" && data.project.remote) {

@@ -1,3 +1,4 @@
+import { scriptGrant, type ScriptGrant } from "./project-scripts";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
@@ -18,7 +19,7 @@ export type CodeProjectFile = {
   version: 1;
   /** The folders this account opened before the register existed were moved in once. */
   migratedHistory: boolean;
-  projects: (CodeProject & { allowAllIdentity?: string })[];
+  projects: (CodeProject & { allowAllIdentity?: string; trustedScripts?: ScriptGrant })[];
 };
 
 export const emptyCodeProjectFile = (): CodeProjectFile => ({ version: 1, migratedHistory: false, projects: [] });
@@ -48,7 +49,7 @@ export function readCodeProjects(file: string): CodeProjectFile {
           id, name, folder, favorite: raw.favorite === true, createdAt: timestamp(raw.createdAt) ?? 0, lastUsedAt: timestamp(raw.lastUsedAt),
           defaultLocation: location.success ? location.data : "local",
           permissionMode: permission.data === "allow_all" && !allowAllIdentity ? null : permission.data ?? null,
-          ...(allowAllIdentity ? { allowAllIdentity } : {}),
+          ...(allowAllIdentity ? { allowAllIdentity, trustedScripts: scriptGrant.safeParse(raw.trustedScripts).data } : {}),
           worktree: typeof raw.worktree === "boolean" ? raw.worktree : null,
         });
       }

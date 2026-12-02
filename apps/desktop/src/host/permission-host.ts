@@ -67,7 +67,7 @@ export class DesktopPermissions {
     return view;
   }
 
-  run(command: PermissionCommand): PermissionResult {
+  run(command: Exclude<PermissionCommand, { action: "set-script-trust" }>): PermissionResult {
     try {
       if (command.action === "set-mode") {
         if (command.mode === "allow_all" && command.confirmed !== true) return { ok: false, error: "Allow all needs your confirmation." };

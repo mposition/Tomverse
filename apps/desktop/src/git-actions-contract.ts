@@ -14,6 +14,7 @@ export const pullRequestDraft = z.object({
   body: z.string().max(8_000).refine((text) => !text.includes("\0"), "Invalid body"),
   base: gitBranchName,
   draft: z.boolean(),
+  labels: z.array(z.literal("ci:hold")).length(1).optional(),
 }).strict();
 export type PullRequestDraft = z.infer<typeof pullRequestDraft>;
 
@@ -73,7 +74,7 @@ export type GitStatusResult =
   };
 export type GhStatusResult = { state: "ready" } | { state: "missing" } | { state: "signed-out" };
 export type GitFailure = { status: "error"; code: GitErrorCode };
-export type PullRequestOutcome = { state: "created" | "exists"; url: string } | { state: "failed" } | { state: "unknown" };
+export type PullRequestOutcome = { state: "created" | "exists"; url: string; missingLabels?: string[] } | { state: "failed" } | { state: "unknown" };
 export type GitPublishResult = {
   status: "ok"; remote: string; branch: string; sha: string; pullRequest?: PullRequestOutcome;
 };
@@ -128,6 +129,6 @@ export type GitApprovalView = {
     remote: { name: string; url: string };
     localBranch: string; remoteBranch: string; head: string;
     commits: Array<{ sha: string; subject: string; author: string }>; moreCommits: number; uncommitted: number;
-    pullRequest?: { repo: string; head: string; base: string; title: string; body: string; draft: boolean };
+    pullRequest?: { repo: string; head: string; base: string; title: string; body: string; draft: boolean; labels?: string[]; commitsAgainstBase?: number };
   };
 };
