@@ -156,13 +156,13 @@ const ko: HomeV2Copy = {
     primary: "세 AI에 물어보기",
     secondary: "채팅 시작하기",
     note: "가입 없이 바로 비교해 볼 수 있습니다.",
-    threadsMany: "Many AIs.",
-    threadsOne: "One Tomverse.",
+    threadsMany: "여러 AI를,",
+    threadsOne: "Tomverse 하나로.",
     motionOff: "애니메이션 멈추기",
     motionOn: "애니메이션 다시 재생",
   },
   index: {
-    eyebrow: "What Tomverse does",
+    eyebrow: "Tomverse로 할 수 있는 일",
     title: ["하나의 계정,", "일곱 가지 방법."],
     body: "질문하고, 비교하고, 이어가고, 연결하고, 들고 다니고, 코드까지 맡기세요. 지금 Tomverse에서 쓸 수 있는 기능을 한 화면에 모았습니다.",
     cards: [
