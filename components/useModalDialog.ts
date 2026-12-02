@@ -150,6 +150,34 @@ const focusableWithin = (panel: HTMLElement) =>
     // what a collapsed section inside an open dialog looks like.
   ).filter((element) => element.offsetParent !== null);
 
+/**
+ * Where the Tab trap sends focus, as a pure decision so it can be tested
+ * without a DOM.
+ *
+ * - `undefined`: native Tab stays inside the panel; do not intercept.
+ * - `null`: nothing to cycle to; swallow the key so focus cannot leave.
+ * - an element: the key is intercepted and focus goes there.
+ */
+export const tabTrapTarget = <T>({
+  focusable,
+  active,
+  panelHasActive,
+  shiftKey,
+}: {
+  focusable: readonly T[];
+  active: T | null;
+  panelHasActive: boolean;
+  shiftKey: boolean;
+}): T | null | undefined => {
+  if (focusable.length === 0) return null;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (!panelHasActive) return shiftKey ? last : first;
+  if (shiftKey && active === first) return last;
+  if (!shiftKey && active === last) return first;
+  return undefined;
+};
+
 export function useModalDialog({
   open,
   onClose,
@@ -271,26 +299,18 @@ export function useModalDialog({
       )
         return;
 
-      const focusable = focusableWithin(panel);
-      if (focusable.length === 0) {
-        // Nothing to cycle to; swallowing Tab keeps focus from escaping into
-        // the inert background.
-        event.preventDefault();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
       const active = document.activeElement;
-      if (!panel.contains(active)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && active === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
+      const target = tabTrapTarget({
+        focusable: focusableWithin(panel),
+        active: active instanceof HTMLElement ? active : null,
+        panelHasActive: panel.contains(active),
+        shiftKey: event.shiftKey,
+      });
+      if (target === undefined) return;
+      event.preventDefault();
+      // `null` is the empty panel: swallowing Tab keeps focus from escaping
+      // into the inert background.
+      target?.focus();
     };
 
     document.addEventListener("keydown", handleKeyDown, true);

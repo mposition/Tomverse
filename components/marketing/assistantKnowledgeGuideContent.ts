@@ -122,7 +122,7 @@ export const assistantKnowledgeGuideContent: Record<Language, AssistantKnowledge
         "body": "답변 방식과 파일을 정한 뒤 새 버전으로 저장합니다.",
         "screenTitle": "AI 어시스턴트 편집",
         "screenHint": "예: 원문에 있는 일정과 준비물만 정리하고, 없는 정보는 미정으로 표시하며 근거 문장을 붙여 주세요.",
-        "targetLabel": "파일 추가 → 지시문·모델·지식 파일 저장",
+        "targetLabel": "파일 추가 → 새 개정으로 저장 (지식 파일 포함)",
         "result": "처리가 끝난 파일이 현재 버전의 Knowledge로 선택됩니다."
       },
       {
@@ -214,7 +214,7 @@ export const assistantKnowledgeGuideContent: Record<Language, AssistantKnowledge
       },
       {
         "title": "대화에서 어시스턴트가 안 보여요",
-        "body": "지시문과 모델 저장을 완료했는지 확인하세요. 초안만 만든 구성은 대화에서 사용할 수 없습니다."
+        "body": "새 개정으로 저장을 완료했는지 확인하세요. 초안만 만든 구성은 대화에서 사용할 수 없습니다."
       },
       {
         "title": "자료 내용이 답변에 없어요",
@@ -274,7 +274,7 @@ export const assistantKnowledgeGuideContent: Record<Language, AssistantKnowledge
         "body": "Set the response style, choose a file, and save a new version.",
         "screenTitle": "Edit AI Assistant",
         "screenHint": "Example: list only dates and items in the source, mark missing information as unknown and quote supporting sentences.",
-        "targetLabel": "Add a file → Save instructions, models and files",
+        "targetLabel": "Add a file → Save as new revision, with files",
         "result": "A processed file is selected as Knowledge for the current version."
       },
       {
