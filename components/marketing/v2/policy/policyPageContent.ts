@@ -106,7 +106,7 @@ const ko: PolicyPageCopy = {
       rows: [
         ["PDF", "분기 보고서.pdf", "읽을 수 있는 형식", "첨부됨"],
         ["DOCX", "계약서 초안.docx", "읽을 수 있는 형식", "첨부됨"],
-        ["?", "설계도.xyz", "지원되지 않는 형식 · 읽을 수 있는 형식으로 다시 준비하세요", "지원 안 됨"],
+        ["?", "설계도.xyz", "지원되지 않는 형식(.xyz) · PDF 같은 읽을 수 있는 형식으로 다시 준비하세요", "지원 안 됨"],
       ],
     },
     lock: {
@@ -178,7 +178,7 @@ const en: PolicyPageCopy = {
       rows: [
         ["PDF", "Quarterly report.pdf", "Readable format", "Attached"],
         ["DOCX", "Contract draft.docx", "Readable format", "Attached"],
-        ["?", "Blueprint.xyz", "Not supported · prepare a readable version", "Not supported"],
+        ["?", "Blueprint.xyz", "The .xyz format isn't supported · prepare a readable version such as PDF", "Not supported"],
       ],
     },
     lock: {
