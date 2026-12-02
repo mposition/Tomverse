@@ -9,8 +9,8 @@ import { mockModelsCatalog, modelsCatalogFixture, modelsCatalogProviderCount } f
 test.setTimeout(90_000);
 
 const pages = [
-  { lang: "en", path: "/models", grade: "Apex", unit: ["credit", "credits"] },
-  { lang: "ko", path: "/ko/models", grade: "에이펙스", unit: ["크레딧", "크레딧"] },
+  { lang: "en", path: "/models", grade: "Apex", unit: ["credit / request", "credits / request"] },
+  { lang: "ko", path: "/ko/models", grade: "에이펙스", unit: ["크레딧/요청", "크레딧/요청"] },
 ] as const;
 const total = modelsCatalogFixture.length;
 const countText = (lang: "en" | "ko", shown: number) =>

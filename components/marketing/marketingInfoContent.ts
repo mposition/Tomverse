@@ -44,7 +44,7 @@ export const infoPages = {
       },
       {
         "title": "질문 다듬기는 어떻게 작동하나요?",
-        "body": "스마트 자동을 켠 채팅에서는 Tomverse가 질문을 더 분명한 문장으로 다듬어 답할 모델에 보냅니다. 화면과 대화 기록에는 직접 쓰신 메시지가 그대로 남습니다. 모든 메시지를 다듬지는 않으며, 모델을 직접 고르면 자동으로 다듬지 않습니다."
+        "body": "스마트 자동을 켠 채팅에서는 Tomverse가 질문을 더 분명한 문장으로 다듬어 답할 모델에 보냅니다. 화면과 대화 기록에는 직접 쓰신 메시지가 그대로 남습니다. 모든 메시지를 다듬지는 않으며, 모델을 직접 고르면 자동으로 다듬지 않습니다. 문장이 다듬어진 답변에는 ‘자동’ 표시 아래 접힌 ‘Auto가 이해한 메시지’에서 답변이 기준으로 삼은 문장을 볼 수 있습니다. 답변을 받은 직후 화면에서만 보이며, 대화를 다시 열면 표시되지 않습니다."
       },
       {
         "title": "AI 교차검토가 정답을 골라주나요?",
@@ -52,7 +52,7 @@ export const infoPages = {
       },
       {
         "title": "모델을 여러 개 쓰면 크레딧도 늘어나나요?",
-        "body": "고른 모델마다 크레딧이 듭니다. 긴 대화와 첨부파일은 입력 길이에 포함돼 1.5배·2배·3배가 붙을 수 있고, 웹 검색이 실행된 모델은 모델당 8크레딧이 더해집니다. AI 교차검토는 한 번에 보통 8크레딧 안팎이 들고, 완료하지 못하면 돌려받습니다.",
+        "body": "고른 모델마다 크레딧이 듭니다. 질문, 이전 대화, 첨부파일 내용을 합친 입력이 16,000토큰을 넘으면 1.5배, 50,000토큰을 넘으면 2배, 100,000토큰을 넘으면 3배가 붙고, 웹 검색이 실행된 모델은 모델당 8크레딧이 더해집니다. AI 교차검토는 한 번에 보통 8크레딧 안팎이 들고, 완료하지 못하면 돌려받습니다.",
         "link": { "label": "요금제의 크레딧 안내 보기", "href": "/pricing" }
       },
       {
@@ -136,7 +136,7 @@ export const infoPages = {
       },
       {
         "title": "How does question refinement work?",
-        "body": "In Chat with Smart Adaptive on, Tomverse refines your question into a clearer one before sending it to the model that answers. The screen and conversation history keep the message exactly as you wrote it. Not every message is refined, and choosing a model yourself turns off automatic refinement."
+        "body": "In Chat with Smart Adaptive on, Tomverse refines your question into a clearer one before sending it to the model that answers. The screen and conversation history keep the message exactly as you wrote it. Not every message is refined, and choosing a model yourself turns off automatic refinement. When the question was refined, the reply carries an Auto label with a collapsed “How Auto read your message” under it, showing the sentence the answer was based on. It shows only on screen right after the answer arrives, not when you reopen the conversation."
       },
       {
         "title": "Does AI Review choose the correct answer?",
@@ -144,7 +144,7 @@ export const infoPages = {
       },
       {
         "title": "Does using more models use more credits?",
-        "body": "Each model you select uses credits. Long conversations and attachments count toward input length and can multiply usage by 1.5, 2 or 3, and each model that runs a web search adds 8 credits. AI Review usually takes around 8 credits per run, and the credits are returned if it cannot finish."
+        "body": "Each model you select uses credits. Your question, earlier conversation and attached file content together count as input length: over 16,000 tokens multiplies a model’s credits by 1.5, over 50,000 by 2 and over 100,000 by 3, and each model that runs a web search adds 8 credits. AI Review usually takes around 8 credits per run, and the credits are returned if it cannot finish."
       },
       {
         "title": "Where are attached files processed?",
@@ -217,7 +217,7 @@ export const infoPages = {
       },
       {
         "title": "提问优化是如何工作的？",
-        "body": "在开启 Smart Adaptive 的 Chat 中，Tomverse 会把你的问题整理得更清晰，再发送给负责回答的模型。界面和对话记录中保留的仍是你写的原始消息。不会优化每一条消息；自己选择模型时不会自动优化。"
+        "body": "在开启 Smart Adaptive 的 Chat 中，Tomverse 会把你的问题整理得更清晰，再发送给负责回答的模型。界面和对话记录中保留的仍是你写的原始消息。不会优化每一条消息；自己选择模型时不会自动优化。如果问题被优化过，回答下方的“自动”标记旁有一个折叠的“Auto 对你消息的理解”，可查看回答所依据的语句。它只在刚收到回答时的画面中显示，重新打开对话后不再显示。"
       },
       {
         "title": "AI Review 会选出正确答案吗？",
@@ -225,7 +225,7 @@ export const infoPages = {
       },
       {
         "title": "使用多个模型会消耗更多积分吗？",
-        "body": "每个所选模型都会消耗积分。较长的对话和附件会计入输入长度，可能按 1.5 倍、2 倍或 3 倍计算；运行了网页搜索的模型每个额外增加 8 积分。AI Review 每次运行通常约 8 积分，若未能完成会退还。"
+        "body": "每个所选模型都会消耗积分。当前问题、之前的对话和附件内容合计为输入长度：超过 16,000 token 按 1.5 倍、超过 50,000 token 按 2 倍、超过 100,000 token 按 3 倍计算；运行了网页搜索的模型每个额外增加 8 积分。AI Review 每次运行通常约 8 积分，若未能完成会退还。"
       },
       {
         "title": "附加文件会在哪里处理？",
@@ -297,7 +297,7 @@ export const infoPages = {
       },
       {
         "title": "提問優化是如何運作的？",
-        "body": "在開啟 Smart Adaptive 的 Chat 中，Tomverse 會把你的問題整理得更清楚，再傳送給負責回答的模型。畫面與對話紀錄中保留的仍是你寫的原始訊息。並非每則訊息都會優化；自行選擇模型時不會自動優化。"
+        "body": "在開啟 Smart Adaptive 的 Chat 中，Tomverse 會把你的問題整理得更清楚，再傳送給負責回答的模型。畫面與對話紀錄中保留的仍是你寫的原始訊息。並非每則訊息都會優化；自行選擇模型時不會自動優化。如果問題經過優化，回答下方的「自動」標記旁有一個可收合的「Auto 對你訊息的理解」，可查看回答所依據的語句。它只在剛收到回答時的畫面中顯示，重新開啟對話後不再顯示。"
       },
       {
         "title": "AI Review 會選出正確答案嗎？",
@@ -305,7 +305,7 @@ export const infoPages = {
       },
       {
         "title": "使用多個模型會消耗更多點數嗎？",
-        "body": "每個所選模型都會使用點數。較長的對話與附件會計入輸入長度，可能依 1.5 倍、2 倍或 3 倍計算；實際執行網路搜尋的模型每個額外增加 8 點數。AI Review 每次執行通常約 8 點數，若未能完成會退還。"
+        "body": "每個所選模型都會使用點數。目前的問題、先前的對話與附件內容合計為輸入長度：超過 16,000 token 依 1.5 倍、超過 50,000 token 依 2 倍、超過 100,000 token 依 3 倍計算；實際執行網路搜尋的模型每個額外增加 8 點數。AI Review 每次執行通常約 8 點數，若未能完成會退還。"
       },
       {
         "title": "附加檔案會在哪裡處理？",
@@ -377,7 +377,7 @@ export const infoPages = {
       },
       {
         "title": "Comment fonctionne la reformulation des questions ?",
-        "body": "Dans Chat avec Smart Adaptive activé, Tomverse reformule votre question de façon plus claire avant de l’envoyer au modèle qui répond. L’écran et l’historique conservent votre message tel que vous l’avez écrit. Tous les messages ne sont pas reformulés, et choisir vous-même un modèle désactive la reformulation automatique."
+        "body": "Dans Chat avec Smart Adaptive activé, Tomverse reformule votre question de façon plus claire avant de l’envoyer au modèle qui répond. L’écran et l’historique conservent votre message tel que vous l’avez écrit. Tous les messages ne sont pas reformulés, et choisir vous-même un modèle désactive la reformulation automatique. Lorsque la question a été reformulée, la réponse porte la mention « Automatique » avec, dessous, un volet replié « Comment Auto a lu votre message » qui montre la phrase sur laquelle la réponse s’appuie. Il n’apparaît à l’écran que juste après l’arrivée de la réponse, pas quand vous rouvrez la conversation."
       },
       {
         "title": "AI Review choisit-il la bonne réponse ?",
@@ -385,7 +385,7 @@ export const infoPages = {
       },
       {
         "title": "Plusieurs modèles consomment-ils plus de crédits ?",
-        "body": "Chaque modèle sélectionné consomme des crédits. Les longues conversations et les pièces jointes comptent dans la longueur d’entrée et peuvent multiplier l’usage par 1,5, 2 ou 3, et chaque modèle qui effectue une recherche web ajoute 8 crédits. Une exécution d’AI Review coûte en général environ 8 crédits, restitués si elle ne peut pas aboutir."
+        "body": "Chaque modèle sélectionné consomme des crédits. Votre question, la conversation précédente et le contenu des pièces jointes comptent ensemble dans la longueur d’entrée : au-delà de 16 000 tokens, l’usage est multiplié par 1,5, au-delà de 50 000 par 2 et au-delà de 100 000 par 3, et chaque modèle qui effectue une recherche web ajoute 8 crédits. Une exécution d’AI Review coûte en général environ 8 crédits, restitués si elle ne peut pas aboutir."
       },
       {
         "title": "Où sont traités les fichiers joints ?",
@@ -457,7 +457,7 @@ export const infoPages = {
       },
       {
         "title": "Wie funktioniert die Optimierung von Fragen?",
-        "body": "In Chat mit aktiviertem Smart Adaptive formuliert Tomverse Ihre Frage klarer, bevor sie an das antwortende Modell geht. Bildschirm und Unterhaltungsverlauf behalten Ihre Nachricht unverändert. Nicht jede Nachricht wird umformuliert; wenn Sie ein Modell selbst wählen, entfällt die automatische Umformulierung."
+        "body": "In Chat mit aktiviertem Smart Adaptive formuliert Tomverse Ihre Frage klarer, bevor sie an das antwortende Modell geht. Bildschirm und Unterhaltungsverlauf behalten Ihre Nachricht unverändert. Nicht jede Nachricht wird umformuliert; wenn Sie ein Modell selbst wählen, entfällt die automatische Umformulierung. Wurde die Frage umformuliert, trägt die Antwort die Kennzeichnung „Automatisch“ mit einem eingeklappten „So hat Auto Ihre Nachricht gelesen“, das den Satz zeigt, auf den sich die Antwort stützt. Das erscheint nur direkt nach dem Eintreffen der Antwort, nicht beim erneuten Öffnen der Unterhaltung."
       },
       {
         "title": "Wählt AI Review die richtige Antwort?",
@@ -465,7 +465,7 @@ export const infoPages = {
       },
       {
         "title": "Verbrauchen mehrere Modelle mehr Credits?",
-        "body": "Jedes gewählte Modell verbraucht Credits. Lange Unterhaltungen und Anhänge zählen zur Eingabelänge und können den Verbrauch mit 1,5, 2 oder 3 multiplizieren; jedes Modell, das eine Websuche ausführt, kostet zusätzlich 8 Credits. Ein AI-Review-Lauf kostet meist etwa 8 Credits und wird zurückerstattet, wenn er nicht abgeschlossen werden kann."
+        "body": "Jedes gewählte Modell verbraucht Credits. Ihre Frage, der bisherige Verlauf und der Inhalt von Anhängen zählen zusammen zur Eingabelänge: Über 16.000 Tokens wird der Verbrauch mit 1,5, über 50.000 mit 2 und über 100.000 mit 3 multipliziert; jedes Modell, das eine Websuche ausführt, kostet zusätzlich 8 Credits. Ein AI-Review-Lauf kostet meist etwa 8 Credits und wird zurückerstattet, wenn er nicht abgeschlossen werden kann."
       },
       {
         "title": "Wo werden Anhänge verarbeitet?",
@@ -537,7 +537,7 @@ export const infoPages = {
       },
       {
         "title": "¿Cómo funciona la mejora de preguntas?",
-        "body": "En Chat con Smart Adaptive activado, Tomverse reformula tu pregunta de forma más clara antes de enviarla al modelo que responde. La pantalla y el historial conservan tu mensaje tal como lo escribiste. No se reformulan todos los mensajes, y si eliges un modelo tú mismo no se reformula automáticamente."
+        "body": "En Chat con Smart Adaptive activado, Tomverse reformula tu pregunta de forma más clara antes de enviarla al modelo que responde. La pantalla y el historial conservan tu mensaje tal como lo escribiste. No se reformulan todos los mensajes, y si eliges un modelo tú mismo no se reformula automáticamente. Si la pregunta se reformuló, la respuesta lleva la etiqueta «Automático» con un apartado plegado «Cómo leyó Auto tu mensaje» que muestra la frase en la que se basó la respuesta. Solo se ve en pantalla justo después de recibir la respuesta, no al reabrir la conversación."
       },
       {
         "title": "¿AI Review elige la respuesta correcta?",
@@ -545,7 +545,7 @@ export const infoPages = {
       },
       {
         "title": "¿Usar más modelos consume más créditos?",
-        "body": "Cada modelo seleccionado consume créditos. Las conversaciones largas y los archivos adjuntos cuentan en la longitud de entrada y pueden multiplicar el uso por 1,5, 2 o 3, y cada modelo que ejecuta una búsqueda web suma 8 créditos. Una ejecución de AI Review suele costar unos 8 créditos, que se devuelven si no se puede completar."
+        "body": "Cada modelo seleccionado consume créditos. Tu pregunta, la conversación anterior y el contenido de los adjuntos cuentan juntos en la longitud de entrada: por encima de 16 000 tokens el uso se multiplica por 1,5, por encima de 50 000 por 2 y por encima de 100 000 por 3, y cada modelo que ejecuta una búsqueda web suma 8 créditos. Una ejecución de AI Review suele costar unos 8 créditos, que se devuelven si no se puede completar."
       },
       {
         "title": "¿Dónde se procesan los archivos adjuntos?",
@@ -617,7 +617,7 @@ export const infoPages = {
       },
       {
         "title": "Como funciona a melhoria de perguntas?",
-        "body": "No Chat com o Smart Adaptive ativado, o Tomverse reformula sua pergunta de forma mais clara antes de enviá-la ao modelo que responde. A tela e o histórico mantêm sua mensagem exatamente como você a escreveu. Nem todas as mensagens são reformuladas, e escolher um modelo por conta própria desativa a reformulação automática."
+        "body": "No Chat com o Smart Adaptive ativado, o Tomverse reformula sua pergunta de forma mais clara antes de enviá-la ao modelo que responde. A tela e o histórico mantêm sua mensagem exatamente como você a escreveu. Nem todas as mensagens são reformuladas, e escolher um modelo por conta própria desativa a reformulação automática. Se a pergunta foi reformulada, a resposta traz o rótulo «Automático» com um trecho recolhido «Como o Auto leu sua mensagem», que mostra a frase em que a resposta se baseou. Ele só aparece na tela logo após a resposta chegar, não ao reabrir a conversa."
       },
       {
         "title": "O AI Review escolhe a resposta correta?",
@@ -625,7 +625,7 @@ export const infoPages = {
       },
       {
         "title": "Usar mais modelos consome mais créditos?",
-        "body": "Cada modelo selecionado consome créditos. Conversas longas e anexos entram no tamanho da entrada e podem multiplicar o uso por 1,5, 2 ou 3, e cada modelo que executa uma busca na web soma 8 créditos. Uma execução do AI Review costuma custar cerca de 8 créditos, devolvidos se ela não puder ser concluída."
+        "body": "Cada modelo selecionado consome créditos. Sua pergunta, a conversa anterior e o conteúdo dos anexos entram juntos no tamanho da entrada: acima de 16.000 tokens o uso é multiplicado por 1,5, acima de 50.000 por 2 e acima de 100.000 por 3, e cada modelo que executa uma busca na web soma 8 créditos. Uma execução do AI Review costuma custar cerca de 8 créditos, devolvidos se ela não puder ser concluída."
       },
       {
         "title": "Onde os anexos são processados?",

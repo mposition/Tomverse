@@ -107,6 +107,8 @@
 .tv-home .cap:hover .arrow { transform: translate(4px, -4px); color: #fff; }
 .tv-home .cap.lead { background: var(--brand); color: #fff; }
 .tv-home .cap.lead .k, .tv-home .cap.lead p, .tv-home .cap.lead .arrow { color: #fff; }
+/* Not released yet: the tag is muted so the card reads as an announcement, not a feature. */
+.tv-home .cap.soon .k { color: var(--ink-3); }
 
 /* Continue conversations */
 .tv-home .continue-stage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 32px; align-items: stretch; }
