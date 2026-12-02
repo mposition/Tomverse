@@ -331,6 +331,11 @@
   html:has([data-tv-site]) { scroll-padding-top: 88px; }
 }
 
+/* While the fixed analytics consent bar shows, AnalyticsProvider publishes its
+   height here. Keyboard focus and in-page anchors scroll clear of the bar
+   instead of landing underneath it. Unset (0px) when the bar is not shown. */
+html { scroll-padding-bottom: var(--analytics-consent-bar-height, 0px); }
+
 body {
   background: var(--background);
   color: var(--foreground);

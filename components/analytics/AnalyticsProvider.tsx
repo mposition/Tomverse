@@ -195,7 +195,7 @@ export const consentCopy: Record<
   en: {
     title: "Privacy-safe product analytics",
     body: "With your permission, Tomverse measures product usage and campaign attribution. Prompts, responses, filenames, and file contents are never included.",
-    mobileBody: "Usage analytics excludes prompts and file content.",
+    mobileBody: "With your permission, we measure usage, never prompts or file content.",
     accept: "Allow analytics",
     acceptShort: "Allow",
     decline: "Decline",
@@ -214,7 +214,7 @@ export const consentCopy: Record<
   ko: {
     title: "개인정보를 보호하는 제품 분석",
     body: "동의하면 기능 사용·유입 경로 통계를 수집해 Tomverse를 개선합니다. 프롬프트, 응답, 파일명 및 파일 내용은 포함하지 않습니다.",
-    mobileBody: "기능 사용·유입 경로 통계를 수집해 제품을 개선합니다. 프롬프트·응답·파일명·파일 내용은 제외합니다.",
+    mobileBody: "동의하면 사용 통계를 수집합니다. 프롬프트·파일 내용은 제외합니다.",
     accept: "사용 통계 허용",
     acceptShort: "통계 허용",
     decline: "거부",
@@ -233,7 +233,7 @@ export const consentCopy: Record<
   zh: {
     title: "保护隐私的产品分析",
     body: "经您同意，Tomverse 会衡量产品使用和活动归因。绝不会收集提示词、回复、文件名或文件内容。",
-    mobileBody: "帮助改进 Tomverse。绝不收集提示词和文件内容。",
+    mobileBody: "经您同意，才会统计使用情况。绝不收集提示词和文件内容。",
     accept: "允许分析",
     acceptShort: "允许",
     decline: "拒绝",
@@ -252,7 +252,7 @@ export const consentCopy: Record<
   "zh-Hant": {
     title: "保護隱私的產品分析",
     body: "經您同意，Tomverse 會衡量產品使用與活動歸因。絕不會收集提示詞、回覆、檔案名稱或檔案內容。",
-    mobileBody: "協助改進 Tomverse。絕不收集提示詞和檔案內容。",
+    mobileBody: "經您同意，才會統計使用情況。絕不收集提示詞和檔案內容。",
     accept: "允許分析",
     acceptShort: "允許",
     decline: "拒絕",
@@ -271,7 +271,7 @@ export const consentCopy: Record<
   fr: {
     title: "Analyse produit respectueuse de la vie privée",
     body: "Avec votre accord, Tomverse mesure l’usage du produit et l’attribution des campagnes. Les prompts, réponses, noms et contenus de fichiers ne sont jamais inclus.",
-    mobileBody: "Aidez à améliorer Tomverse. Prompts et fichiers ne sont jamais collectés.",
+    mobileBody: "Avec votre accord, nous mesurons l’usage. Prompts et fichiers jamais collectés.",
     accept: "Autoriser",
     acceptShort: "Autoriser",
     decline: "Refuser",
@@ -290,7 +290,7 @@ export const consentCopy: Record<
   de: {
     title: "Datenschutzfreundliche Produktanalyse",
     body: "Mit Ihrer Zustimmung misst Tomverse Produktnutzung und Kampagnenzuordnung. Prompts, Antworten, Dateinamen und Dateiinhalte werden niemals erfasst.",
-    mobileBody: "Tomverse verbessern. Prompts und Dateiinhalte werden nie erfasst.",
+    mobileBody: "Mit Ihrer Zustimmung messen wir die Nutzung. Nie Prompts oder Dateiinhalte.",
     accept: "Analyse erlauben",
     acceptShort: "Erlauben",
     decline: "Ablehnen",
@@ -309,7 +309,7 @@ export const consentCopy: Record<
   es: {
     title: "Analítica de producto con privacidad",
     body: "Con tu permiso, Tomverse mide el uso del producto y la atribución de campañas. Nunca se incluyen prompts, respuestas, nombres ni contenidos de archivos.",
-    mobileBody: "Ayuda a mejorar Tomverse. Nunca recogemos prompts ni archivos.",
+    mobileBody: "Con tu permiso, medimos el uso. Nunca recogemos prompts ni archivos.",
     accept: "Permitir analítica",
     acceptShort: "Permitir",
     decline: "Rechazar",
@@ -328,7 +328,7 @@ export const consentCopy: Record<
   pt: {
     title: "Análise de produto com privacidade",
     body: "Com a sua permissão, o Tomverse mede a utilização do produto e a atribuição de campanhas. Prompts, respostas, nomes e conteúdos de ficheiros nunca são incluídos.",
-    mobileBody: "Ajude a melhorar o Tomverse. Nunca recolhemos prompts nem ficheiros.",
+    mobileBody: "Com a sua permissão, medimos a utilização. Nunca recolhemos prompts nem ficheiros.",
     accept: "Permitir análise",
     acceptShort: "Permitir",
     decline: "Recusar",
@@ -496,13 +496,18 @@ export function AnalyticsProvider({
 
   // The bar is fixed over the page, so the page keeps its own last content
   // reachable by growing a matching bottom padding for as long as it shows.
+  // The height is also published on <html> (not <body>) so that global CSS can
+  // read it: `scroll-padding-bottom` keeps keyboard-focused and anchored
+  // elements out from under the bar (app/globals.css), and sticky or fixed
+  // page chrome subtracts it from its own height.
   useEffect(() => {
     if (!consentBar) return;
+    const root = document.documentElement;
     const body = document.body;
     const sync = () => {
-      const height = `${consentBar.offsetHeight}px`;
+      const height = `${Math.ceil(consentBar.getBoundingClientRect().height)}px`;
       body.style.paddingBottom = height;
-      body.style.setProperty("--analytics-consent-bar-height", height);
+      root.style.setProperty("--analytics-consent-bar-height", height);
     };
     sync();
     const observer = new ResizeObserver(sync);
@@ -510,7 +515,7 @@ export function AnalyticsProvider({
     return () => {
       observer.disconnect();
       body.style.paddingBottom = "";
-      body.style.removeProperty("--analytics-consent-bar-height");
+      root.style.removeProperty("--analytics-consent-bar-height");
     };
   }, [consentBar]);
 
@@ -1007,7 +1012,7 @@ export function AnalyticsProvider({
             // the taps meant for Apply and Continue.
             className="fixed inset-x-0 bottom-0 z-30 max-h-[50vh] overflow-y-auto border-t border-zinc-200 bg-white/95 pb-[env(safe-area-inset-bottom)] text-zinc-700 shadow-[0_-4px_16px_rgba(24,24,27,0.08)] backdrop-blur dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200 dark:shadow-[0_-4px_16px_rgba(0,0,0,0.35)]"
           >
-            <div className="@container/notice mx-auto max-w-7xl py-1.5 pl-3 pr-1 sm:px-6">
+            <div className="@container/notice mx-auto max-w-7xl py-1 pl-3 pr-1 sm:px-6">
               {/*
                 Narrow: the sentence across the full width, then one row with
                 the policy link and the actions (X last). A single row would
@@ -1018,7 +1023,7 @@ export function AnalyticsProvider({
                 the policy link.
               */}
               <div className="flex flex-col gap-1 @md/notice:flex-row @md/notice:items-center @md/notice:gap-3 @2xl/notice:gap-4">
-                <p className="min-w-0 pr-2 pt-1 text-sm leading-5 text-zinc-600 dark:text-zinc-300 @md/notice:flex-1 @md/notice:pr-0 @md/notice:pt-0 @2xl/notice:text-[13px]">
+                <p className="min-w-0 pr-2 text-sm leading-5 text-zinc-600 dark:text-zinc-300 @md/notice:flex-1 @md/notice:pr-0 @2xl/notice:text-[13px]">
                   <span className="hidden font-bold text-zinc-900 dark:text-zinc-50 @2xl/notice:inline">
                     {promptCopy.title}.{" "}
                   </span>

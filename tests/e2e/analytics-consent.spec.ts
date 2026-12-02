@@ -63,7 +63,7 @@ test("English consent scopes excluded content to product analytics", async ({ pa
   const notice = page.getByRole("region", { name: "Privacy-safe product analytics" });
   await expect(notice).toBeVisible({ timeout: 15_000 });
   if (isMobile) {
-    await expect(notice).toContainText("Usage analytics excludes prompts and file content.", { useInnerText: true });
+    await expect(notice).toContainText("With your permission, we measure usage, never prompts or file content.", { useInnerText: true });
   } else {
     await expect(notice).toContainText("Tomverse measures product usage and campaign attribution.", { useInnerText: true });
     await expect(notice).toContainText("Prompts, responses, filenames, and file contents are never included.", { useInnerText: true });
@@ -92,8 +92,10 @@ test("Korean consent identifies the collected statistics and their purpose", asy
   await page.goto("/plugins?lang=ko");
   const notice = page.getByRole("region", { name: "개인정보를 보호하는 제품 분석" });
   await expect(notice).toBeVisible();
-  await expect(notice).toContainText("기능 사용·유입 경로 통계");
-  await expect(notice).toContainText("개선합니다");
+  // A phone gets the short sentence, which still states that collection
+  // depends on consent; the wider notice names the statistics and purpose.
+  await expect(notice).toContainText(isMobile ? "동의하면 사용 통계를 수집합니다" : "기능 사용·유입 경로 통계");
+  await expect(notice).toContainText(isMobile ? "프롬프트·파일 내용은 제외합니다" : "개선합니다");
   const accept = notice.getByRole("button", { name: "사용 통계 허용", exact: true });
   await expect(accept).toBeVisible();
   if (!isMobile) await expect(accept).toHaveText("사용 통계 허용", { useInnerText: true });
@@ -134,7 +136,7 @@ test("mobile analytics consent stays compact with one-row actions", async ({
   // A phone gets the short sentence plus the privacy-policy link; the full
   // body is for a desktop-width bar.
   await expect(banner).toContainText(
-    "Usage analytics excludes prompts and file content.",
+    "With your permission, we measure usage, never prompts or file content.",
     { useInnerText: true }
   );
 
@@ -150,7 +152,9 @@ test("mobile analytics consent stays compact with one-row actions", async ({
   expect(declineBox).not.toBeNull();
   expect(acceptBox).not.toBeNull();
   // The bottom bar puts the actions on their own row under the sentence.
-  expect(bannerBox!.height).toBeLessThanOrEqual(96);
+  // Two sentence lines (the sentence now says collection needs consent) plus
+  // the 44px action row; the bar stays slim so it covers as little as possible.
+  expect(bannerBox!.height).toBeLessThanOrEqual(100);
   expect(Math.abs(declineBox!.y - acceptBox!.y)).toBeLessThanOrEqual(1);
   expect(declineBox!.x + declineBox!.width).toBeLessThan(acceptBox!.x);
 
