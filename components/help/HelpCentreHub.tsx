@@ -70,8 +70,9 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
 
           <form onSubmit={submit} className="mt-8 w-full rounded-[22px] bg-gradient-to-r from-cyan-400 via-blue-400 to-purple-400 p-[1.5px]" data-testid="help-ask-form">
             <div className="rounded-[21px] bg-white px-4 pb-3 pt-4 text-left dark:bg-zinc-900 sm:px-5">
+              {/* A visible label: the placeholder alone vanishes as soon as the user types. */}
+              <label htmlFor="help-question" data-testid="help-question-label" className="mb-1 block text-sm font-bold text-zinc-800 dark:text-zinc-200">{canAsk ? ui.askLabel : ui.searchLabel}</label>
               <div className="flex items-end gap-3">
-                <label htmlFor="help-question" className="sr-only">{canAsk ? ui.askPlaceholder : ui.searchPlaceholder}</label>
                 <textarea
                   id="help-question"
                   value={query}
@@ -85,7 +86,7 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
                   rows={2}
                   maxLength={2000}
                   placeholder={canAsk ? ui.askPlaceholder : ui.searchPlaceholder}
-                  className="min-h-14 flex-1 resize-none bg-transparent text-base leading-7 outline-none placeholder:text-zinc-400 sm:text-[17px]"
+                  className="min-h-14 flex-1 resize-none bg-transparent text-base leading-7 outline-none placeholder:text-zinc-500 dark:placeholder:text-zinc-400 sm:text-[17px]"
                 />
                 {canAsk ? (
                   <button type="submit" disabled={conversation.pending || !query.trim()} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-2xl bg-blue-600 px-4 text-sm font-bold text-white hover:bg-blue-500 disabled:opacity-50 sm:px-5">

@@ -33,6 +33,8 @@ export const fr: HelpLocaleCopy = {
       "La réponse s’est arrêtée en cours de route",
     ],
     searchPlaceholder: "Rechercher un guide : crédits, retouche d’image, suppression du compte",
+    searchLabel: "Rechercher un guide",
+    askLabel: "Poser une question",
     searchEmpty: "Aucun guide correspondant. Essayez d’autres mots ou contactez le support.",
     commonTasks: "Tâches courantes",
     allGuides: "Tous les guides",

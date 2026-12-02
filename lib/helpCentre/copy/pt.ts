@@ -32,6 +32,8 @@ export const pt: HelpLocaleCopy = {
       "A resposta parou no meio",
     ],
     searchPlaceholder: "Buscar guias: ex. créditos, editar imagem, excluir conta",
+    searchLabel: "Buscar guias",
+    askLabel: "Faça uma pergunta",
     searchEmpty: "Nenhum guia encontrado. Tente outras palavras ou fale com o suporte.",
     commonTasks: "Tarefas comuns",
     allGuides: "Todos os guias",

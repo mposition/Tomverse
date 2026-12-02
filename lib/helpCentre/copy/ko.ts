@@ -32,6 +32,8 @@ export const ko: HelpLocaleCopy = {
       "답변이 중간에 멈췄어요",
     ],
     searchPlaceholder: "가이드 검색: 예) 크레딧, 이미지 편집, 계정 삭제",
+    searchLabel: "가이드 검색",
+    askLabel: "궁금한 점 물어보기",
     searchEmpty: "맞는 가이드를 찾지 못했습니다. 다른 단어로 검색하거나 지원팀에 문의하세요.",
     commonTasks: "자주 하는 작업",
     allGuides: "모든 가이드",
