@@ -214,7 +214,7 @@ export const consentCopy: Record<
   ko: {
     title: "개인정보를 보호하는 제품 분석",
     body: "동의하면 기능 사용·유입 경로 통계를 수집해 Tomverse를 개선합니다. 프롬프트, 응답, 파일명 및 파일 내용은 포함하지 않습니다.",
-    mobileBody: "동의하면 사용 통계를 수집합니다. 프롬프트·파일 내용은 제외합니다.",
+    mobileBody: "동의하면 사용 통계를 수집합니다. 프롬프트·응답·파일명·파일 내용은 제외합니다.",
     accept: "사용 통계 허용",
     acceptShort: "통계 허용",
     decline: "거부",

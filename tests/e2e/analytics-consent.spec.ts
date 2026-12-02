@@ -95,7 +95,7 @@ test("Korean consent identifies the collected statistics and their purpose", asy
   // A phone gets the short sentence, which still states that collection
   // depends on consent; the wider notice names the statistics and purpose.
   await expect(notice).toContainText(isMobile ? "동의하면 사용 통계를 수집합니다" : "기능 사용·유입 경로 통계");
-  await expect(notice).toContainText(isMobile ? "프롬프트·파일 내용은 제외합니다" : "개선합니다");
+  await expect(notice).toContainText(isMobile ? "프롬프트·응답·파일명·파일 내용은 제외합니다" : "개선합니다");
   const accept = notice.getByRole("button", { name: "사용 통계 허용", exact: true });
   await expect(accept).toBeVisible();
   if (!isMobile) await expect(accept).toHaveText("사용 통계 허용", { useInnerText: true });
