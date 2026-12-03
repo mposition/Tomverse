@@ -70,3 +70,12 @@ test("on phones the hero tag sits on its own dark chip and point titles read as 
   assert.equal(title?.["text-transform"], "none");
   assert.match(title?.font ?? "", /^700 1rem\/1\.\d+ var\(--font-body\)$/);
 });
+
+test("capability card tags keep readable line spacing when they wrap on narrow phones", () => {
+  let font = null;
+  root.walkRules((rule) => {
+    if (rule.selector === ".tv-home .cap .k") rule.walkDecls("font", (decl) => { font = decl.value; });
+  });
+  const lineHeight = Number(/\/(\d*\.?\d+)\s/.exec(font ?? "")?.[1]);
+  assert.ok(lineHeight >= 1.4, `cap tag font ${font}`);
+});
