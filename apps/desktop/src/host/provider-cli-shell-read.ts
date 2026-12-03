@@ -28,7 +28,7 @@ export type ShellReadPlan = { items: ShellReadItem[] };
 type Token = { word: string } | { op: "&&" | ";" | "|" } | { quiet: true } | { merge: true };
 
 const MAX_COMMAND = 2_000;
-const MAX_STEPS = 12;
+const MAX_STEPS = 16;
 const MAX_LINES = 400;
 
 /** Splits a POSIX shell line into words and the few operators this reader serves; null for anything else. */
@@ -313,12 +313,13 @@ export type ShellReadHost = {
   redact: (text: string) => string;
 };
 
-function applyFilters(text: string, filters: readonly ShellReadFilter[]) {
+/** `open`: the text came from a file whose last line has no newline, so wc -l does not count that line. */
+function applyFilters(text: string, filters: readonly ShellReadFilter[], open = false) {
   let lines = text === "" ? [] : text.replace(/\n$/, "").split("\n");
   for (const filter of filters) {
-    if (filter.kind === "head") lines = lines.slice(0, filter.lines);
+    if (filter.kind === "head") { if (filter.lines < lines.length) open = false; lines = lines.slice(0, filter.lines); }
     else if (filter.kind === "tail") lines = lines.slice(Math.max(0, lines.length - filter.lines));
-    else lines = [String(lines.length)];
+    else { lines = [String(Math.max(0, lines.length - (open ? 1 : 0)))]; open = false; }
   }
   return lines.join("\n");
 }
@@ -358,6 +359,7 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
     }
     let output = "";
     let code = 0;
+    let open = false;
     const step = item.step;
     try {
       if (step.kind === "cd") {
@@ -378,6 +380,7 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
       } else if (step.kind === "read") {
         output = step.paths.map(path => {
           const file = readFile(host, path, step);
+          open = !step.count && step.head === undefined && file.lines !== file.newlines;
           if (step.count) return file.newlines + " " + path;
           return file.text + (file.truncated ? "\n[file continues]" : "");
         }).join("\n");
@@ -391,7 +394,7 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
       output = item.quiet ? "" : message.slice(0, 600);
     }
     if (step.kind === "cd" && code !== 0) stopped = true;
-    if (item.filters.length) { output = applyFilters(output, item.filters); code = 0; }
+    if (item.filters.length) { output = applyFilters(output, item.filters, open); code = 0; }
     last = code;
     output = host.redact(output);
     if (output.length > Math.min(8_000, budget)) output = output.slice(0, Math.max(0, Math.min(8_000, budget))) + "\n[output truncated]";
