@@ -398,6 +398,10 @@ const GENERATE_PROMPT_LINES = [
   "  heading count. Put a table caption in a paragraph block inside an existing",
   "  section, not an extra heading. Before calling create_document, check the",
   "  heading blocks against that outline; describe only the structure actually created.",
+  "- **A title is a promise the body keeps.** Whatever a slide, section or",
+  "  sheet title names, its body covers in full: a title with two topics (\"plan",
+  "  and risks\") has content for both, never one of them. Either write the",
+  "  missing half or narrow the title to what the body actually holds.",
   "- Use the spreadsheet tool's column totals for sums. Formula-like strings",
   "  are stored as text.",
   `- Limits: ${ARTIFACT_LIMITS.maxWorksheets} worksheets, ` +
