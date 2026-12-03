@@ -310,8 +310,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
       await chooseCli("Claude Fixture Opus");
-      await send("Push the base branch [push-only]");
-      await expect(page.getByText(/Git · invalid-proposal · A push is accepted only together with its draft pull request/)).toBeVisible();
+      await send("Push the base branch for a PR [push-only]");
+      await expect(page.locator("summary").filter({ hasText: /^Git · invalid-proposal · A push is accepted only/ })).toBeVisible();
       await expect(page.getByText("Desktop needs a draft PR, so nothing was pushed.", { exact: true })).toBeVisible();
       await expect(page.getByText("Pushing the base branch first.", { exact: true })).toBeVisible();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
@@ -422,7 +422,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await send("Run the checks [test-handoff]");
       await expect(counts).toHaveText("Commands · 2 · Failed · 1");
       await summary.click();
-      await group.locator("summary").filter({ hasText: "$ npm test" }).click();
+      await group.locator("summary").filter({ hasText: /^[$] npm test/ }).click();
       await expect(group.locator("pre").filter({ hasText: "private tool output" })).toBeVisible();
       await page.evaluate(() => window.desktop.setLanguage("ko"));
       await expect(counts).toHaveText("명령 2개 · 실패 1개");
