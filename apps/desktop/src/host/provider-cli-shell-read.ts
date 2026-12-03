@@ -170,8 +170,11 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
     if (spec.positional === "list") { if (!listing || !refPattern.test(arg)) return null; continue; }
     if (spec.positional === "none" || !refPattern.test(arg) || acpSecretPath(arg)) return null;
   }
+  // git show prints a blob or tree object as it is: every object it is given is peeled to a commit first.
+  if (sub === "show" && positional.some(arg => arg.includes(".."))) return null;
+  const peeled = sub === "show" ? rest.map(arg => positional.includes(arg) ? arg + "^{commit}" : arg) : rest;
   // Pathspec magic such as :(top) is off, and no repository setting turns on signature checks.
-  return { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", sub, ...(spec.noHelpers ? ["--no-ext-diff", "--no-textconv"] : []), ...rest] };
+  return { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", sub, ...(spec.noHelpers ? ["--no-ext-diff", "--no-textconv"] : []), ...peeled] };
 }
 
 /** Maps a Git Bash or Windows spelling of a folder to an absolute path, or null when it cannot be one. */
@@ -330,10 +333,16 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
   let folder = ".";
   let last = 0;
   let budget = 16_000;
+  // Paths after a cd were resolved from its folder: once a cd fails or is skipped, nothing after it is run.
+  let stopped = false;
   for (const item of plan.items) {
     signal.throwIfAborted();
     assertProjectRoot(host.project);
-    if (item.join === "and" && last !== 0) { results.push({ command: item.text, exitCode: null, output: "", skipped: true }); continue; }
+    if (stopped || (item.join === "and" && last !== 0)) {
+      if (item.step.kind === "cd") stopped = true;
+      results.push({ command: item.text, exitCode: null, output: "", skipped: true });
+      continue;
+    }
     let output = "";
     let code = 0;
     const step = item.step;
@@ -368,6 +377,7 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
         : step.kind === "git" ? "git: the read failed." : "No such project file or folder, or it cannot be read here.";
       output = item.quiet ? "" : message.slice(0, 600);
     }
+    if (step.kind === "cd" && code !== 0) stopped = true;
     if (item.filters.length) { output = applyFilters(output, item.filters); code = 0; }
     last = code;
     output = host.redact(output);

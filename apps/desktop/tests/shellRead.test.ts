@@ -111,6 +111,22 @@ test("a missing folder fails cd, and a nested repository is never read with its 
   assert.equal(nested!.exitCode, 128);
   const [, outer] = await run("cd locales && git status --short");
   assert.equal(outer!.exitCode, 0);
+  // The shell would read notes.txt from the old folder; the host stops instead of reading missing/notes.txt.
+  const after = await run("cd missing; cat notes.txt");
+  assert.deepEqual(after.map(row => [row.exitCode, row.skipped ?? false]), [[1, false], [null, true]]);
+});
+
+test("git show never prints a blob: every object is peeled to a commit", async () => {
+  const root = project();
+  const proj = bindProjectRoot(root);
+  const blob = execFileSync("git", ["rev-parse", "HEAD:notes.txt"], { cwd: root, encoding: "utf8" }).trim();
+  const plan = readOnlyShellPlan(bash("git show --stat " + blob), root);
+  assert.ok(plan);
+  const [row] = await runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
+    git: (folder, args) => readGitInFolder(proj, folder, args) }, new AbortController().signal);
+  assert.equal(row!.exitCode, 128);
+  assert.doesNotMatch(row!.output, /line 1/);
+  assert.equal(readOnlyShellPlan(bash("git show --stat HEAD~1..HEAD"), root), null);
 });
 
 test("the CLI's view of a host-answered line is a done command with its results, not a failure", () => {
