@@ -58,6 +58,7 @@ import type {
 import {
   PDF_FONT_NAME,
   glyphFor,
+  glyphWithSubstitute,
   loadPdfFont,
   subsetPdfFont,
   type LoadedFont,
@@ -141,12 +142,13 @@ const isWhitespace = (codePoint: number): boolean =>
   /^\s$/u.test(String.fromCodePoint(codePoint));
 
 /**
- * The glyph a character is drawn with: its own, the replacement box, or null
+ * The glyph a character is drawn with: its own (or a same-meaning substitute
+ * the font has, such as "~" for "∼"), the replacement box, or null
  * when it is invisible and nothing is drawn.
  */
 const glyphForCharacter = (font: LoadedFont, codePoint: number): number | null => {
-  const own = glyphFor(font, codePoint);
-  if (own !== null) return own;
+  const own = glyphWithSubstitute(font, codePoint);
+  if (own !== null) return own.glyph;
   return isInvisible(codePoint) ? null : replacementGlyph(font);
 };
 
@@ -691,9 +693,9 @@ export const renderDocumentPdfWithReport = (
   const record = (value: string, counted = true) => {
     for (const character of value.replace(/\t/g, "    ")) {
       const codePoint = character.codePointAt(0)!;
-      const glyph = glyphFor(font, codePoint);
-      if (glyph !== null) {
-        used.set(glyph, codePoint);
+      const drawn = glyphWithSubstitute(font, codePoint);
+      if (drawn !== null) {
+        used.set(drawn.glyph, drawn.codePoint);
         if (counted && !isWhitespace(codePoint)) visible += 1;
       } else if (!isInvisible(codePoint)) {
         used.set(replacementGlyph(font), REPLACEMENT_CODE_POINT);

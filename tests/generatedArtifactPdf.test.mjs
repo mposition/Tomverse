@@ -454,6 +454,44 @@ test("invisible characters are dropped without a box and without being counted",
   assert.ok(!text.includes("□"));
 });
 
+test("characters the font lacks but another glyph covers are drawn, not boxed", async () => {
+  const font = loadPdfFont();
+  const at = (code) => String.fromCodePoint(code);
+  const tildeOperator = at(0x223c);
+  const thinSpace = at(0x2009);
+  const fractionSlash = at(0x2044);
+  const reversedQuote = at(0x201b);
+  // The cases below only mean something while the font really lacks these.
+  for (const code of [0x223c, 0x2009, 0x2044, 0x201b]) assert.equal(glyphFor(font, code), null);
+
+  const result = report(
+    paragraphs(`source: 70${tildeOperator}400% outlook | 1${thinSpace}2 | 3${fractionSlash}4 | a${reversedQuote}b`)
+  );
+  assert.equal(result.replacedCount, 0, JSON.stringify(result.replaced));
+  assert.deepEqual(result.replaced, []);
+  const text = await textOf(result.bytes);
+  assert.ok(!text.includes("□"), text);
+  assert.ok(text.includes("70~400%"), text);
+  assert.ok(text.includes("3/4"), text);
+  assert.ok(text.replace(/\s/gu, "").includes("12"), text);
+
+  // The same substitution applies to a title, which is measured and drawn separately.
+  const titled = report({ ...paragraphs("body"), title: `70${tildeOperator}400% growth` });
+  assert.equal(titled.replacedCount, 0);
+  const titledText = await textOf(titled.bytes);
+  assert.ok(!titledText.includes("□") && titledText.includes("70~400%"), titledText);
+});
+
+test("a character with no glyph and no substitute is still boxed", async () => {
+  const heavyCheck = String.fromCodePoint(0x2714);
+  const vulgarThird = String.fromCodePoint(0x2153);
+  const result = report(paragraphs(`all of the items were completed normally ${heavyCheck} ${vulgarThird}`));
+  assert.deepEqual(
+    result.replaced.map(({ codePoint }) => codePoint).sort((a, b) => a - b),
+    [0x2153, 0x2714]
+  );
+});
+
 test("a document that is mostly unsupported is refused, naming the characters", () => {
   const arabic = "مرحبا بكم في تقرير الربع الأول. ".repeat(6);
   assert.throws(
