@@ -118,6 +118,20 @@ test("policy page text stays at or above the 11px floor and uses the locale font
   assert.doesNotMatch(css, /font-family:\s*["']?Geist/);
 });
 
+test("on a phone the effective date sits above the title, clear of the consent bar", () => {
+  const phone = {};
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*640px/.test(at.params)) return;
+    at.walkRules((rule) => rule.walkDecls((decl) => { (phone[rule.selector] ??= {})[decl.prop] = decl.value; }));
+  });
+  assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap"]?.display, "flex");
+  assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap"]?.["flex-direction"], "column");
+  // Everything but the crumb, tabs and date line moves after them.
+  assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap > :not(.crumb, .pol-tabs, .legal-meta)"]?.order, "1");
+  const frame = source("components/marketing/v2/policy/LegalDocumentPage.tsx");
+  assert.match(frame, /<div className="legal-meta">\s*\{date \? <span className="live"/);
+});
+
 test("only the contents list scrolls, so the support card under it is never clipped", () => {
   const pages = postcss.parse(source("components/marketing/v2/v2-pages.css"));
   const rule = (selector) => {
