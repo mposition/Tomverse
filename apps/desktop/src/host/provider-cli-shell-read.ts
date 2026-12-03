@@ -143,13 +143,14 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
   const spec = sub ? gitReads[sub] : undefined;
   if (!sub || !spec) return null;
   let paths = false;
+  let pathCount = 0;
   let listing = false;
   let expectValue = false;
   const used = new Set<string>();
   const positional: string[] = [];
   for (const arg of rest) {
     if (expectValue) { if (!optionValue.test(arg)) return null; expectValue = false; continue; }
-    if (paths) { if (!checkPath(arg)) return null; continue; }
+    if (paths) { if (!checkPath(arg)) return null; pathCount++; continue; }
     if (arg === "--") { if (spec.positional === "none") return null; paths = true; continue; }
     if (arg.startsWith("-")) {
       const name = optionName(arg);
@@ -176,9 +177,11 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
   }
   // git show prints a blob or tree object as it is: every object it is given is peeled to a commit first.
   if (sub === "show" && positional.some(arg => arg.includes(".."))) return null;
-  const peeled = sub === "show" ? rest.map(arg => positional.includes(arg) ? arg + "^{commit}" : arg) : rest;
+  // A bare trailing -- names no path: it is dropped, so the read is limited to the project like one without it.
+  const given = paths && !pathCount ? rest.slice(0, rest.lastIndexOf("--")) : rest;
+  const peeled = sub === "show" ? given.map(arg => positional.includes(arg) ? arg + "^{commit}" : arg) : given;
   // Pathspec magic such as :(top) is off, and no repository setting turns on signature checks.
-  const scoped = pathScoped.has(sub) && !paths && !(spec.positional === "paths" && positional.length);
+  const scoped = pathScoped.has(sub) && !pathCount && !(spec.positional === "paths" && positional.length);
   return { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", sub, ...(spec.noHelpers ? ["--no-ext-diff", "--no-textconv"] : []), ...peeled],
     ...(scoped && { scoped: true as const }) };
 }

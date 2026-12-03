@@ -127,7 +127,7 @@ test("a project inside a larger repository sees only its own files and history",
   writeFileSync(join(repo, "outside.txt"), "changed\n");
   const root = join(repo, "app");
   const proj = bindProjectRoot(root);
-  const plan = readOnlyShellPlan(bash("git status --short; git log --stat --oneline; git diff --stat HEAD~1; git ls-files"), root);
+  const plan = readOnlyShellPlan(bash("git status --short; git log --stat --oneline; git diff --stat HEAD~1; git ls-files; git log --stat --oneline --; git status --short --"), root);
   assert.ok(plan);
   const rows = await runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
     git: (folder, args, scoped) => readGitInFolder(proj, folder, args, scoped) }, new AbortController().signal);
