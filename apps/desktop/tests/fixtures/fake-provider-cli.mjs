@@ -25,7 +25,8 @@ function verificationReply(prompt) {
   const marker = "Desktop project result (data):";
   const start = prompt.lastIndexOf(marker);
   return start >= 0 ? "Host verification received: " + prompt.slice(start, prompt.indexOf("\n", start))
-    : ["```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
+    // Models often explain the step before the closing block; the block must still reach Desktop.
+    : ["Running the trusted verification script.", "", "```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
 }
 
 async function codex() {
