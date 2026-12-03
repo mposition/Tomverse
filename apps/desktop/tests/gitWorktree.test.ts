@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch } from "../src/host/git-worktree";
+import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreeRoot } from "../src/host/git-worktree";
 import { assertProjectRoot, bindProjectRoot } from "../src/host/project-root";
 
 const git = (root: string, ...args: string[]) => execFileSync("git",
@@ -108,4 +108,37 @@ test("managed Agent worktrees use the selected commit and validate the original 
   rmSync(perTree);
   git(root, "config", "filter.external.smudge", "unknown-checkout-program");
   await assert.rejects(createManagedWorktree(source, repo, home, randomUUID(), repo.bases[0]!), /manually prepared worktree/);
+});
+
+test("a worktree folder that the system redirects (packaged Desktop) is used under its final path", { skip: !gitAvailable }, async (t) => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "tomverse-git-redirect-")));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const root = join(temp, "repo");
+  mkdirSync(root);
+  git(root, "init", "-b", "main");
+  writeFileSync(join(root, "tracked.txt"), "main");
+  git(root, "add", ".");
+  git(root, "commit", "-m", "baseline");
+  // A packaged app writes a new %APPDATA% folder to its package cache: the folder it names resolves somewhere else.
+  const appData = join(temp, "appdata");
+  const cache = join(temp, "package-cache");
+  mkdirSync(appData);
+  mkdirSync(join(cache, "Tomverse Worktrees"), { recursive: true });
+  symlinkSync(join(cache, "Tomverse Worktrees"), join(appData, "Tomverse Worktrees"), process.platform === "win32" ? "junction" : "dir");
+  const source = bindProjectRoot(root);
+  const repo = await readGitProject(source);
+  assert.ok(repo && repo !== "unavailable");
+  await assert.rejects(createManagedWorktree(source, repo, join(appData, "Tomverse Worktrees", "cli-named"), randomUUID(), repo.bases[0]!),
+    /worktree directory changed/);
+  const home = join(worktreeRoot(appData), "cli-final");
+  assert.equal(home, join(realpathSync.native(join(cache, "Tomverse Worktrees")), "cli-final"));
+  const created = await createManagedWorktree(source, repo, home, randomUUID(), repo.bases[0]!);
+  assertProjectRoot(created.project);
+  assert.equal(readManagedWorktree(home, created.info.path)?.info.branch, created.info.branch);
+  assert.equal(readFileSync(join(created.project.path, "tracked.txt"), "utf8"), "main");
+  // A first run creates the folder itself, under the final path.
+  const fresh = join(temp, "fresh");
+  mkdirSync(fresh);
+  assert.equal(worktreeRoot(fresh), join(realpathSync.native(fresh), "Tomverse Worktrees"));
+  assert.ok(existsSync(join(fresh, "Tomverse Worktrees")));
 });
