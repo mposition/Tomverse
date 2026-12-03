@@ -4,7 +4,7 @@ import { z } from "zod";
 import { same, sha256, writeFileAtomic, type SessionState } from "../../../tomverse-cli/src/runtime.js";
 import { taskAnalysisSchema } from "../../../tomverse-cli/src/task-plan.js";
 import { liveCliFile, liveCliProviderForModel, type LiveCliProvider } from "../provider-cli-exec-contract";
-import { cliAnswerSource, cliTestResult, acpUsageSources, asProposedCodePlan, codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, codeReferenceKind, codeReferencePath,
+import { cliAnswerSource, codeTaskProposal, MAX_CODE_TASK_PROPOSALS, cliTestResult, acpUsageSources, asProposedCodePlan, codeNativeAssignment as assignment, codeNativeQuota, codeNativeRunEvidence, codeReferenceKind, codeReferencePath,
   kimiNativeSessionId, miniMaxNativeSessionId, MAX_CODE_NATIVE_RUNS, MAX_CODE_REFERENCES, sessionId, startInput,
   type CodeNativeRunEvidence, type CodeNativeUsage, type Task } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecution, kimiFixtureExecution, nativeFixtureProvider, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, type NativeFixtureProvider } from "../code-execution";
@@ -36,7 +36,8 @@ const plan = z.object({ activeId: z.null(), analysis: taskAnalysisSchema.optiona
 })).max(24) });
 const references = z.array(z.object({ path: codeReferencePath, kind: codeReferenceKind }).strict()).max(MAX_CODE_REFERENCES);
 const entry = z.union([
-  z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000), source: cliAnswerSource.optional(), readPaths: z.array(z.string().min(1).max(512)).max(32).optional(), references: references.optional() }),
+  z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(24_000), source: cliAnswerSource.optional(), readPaths: z.array(z.string().min(1).max(512)).max(32).optional(), references: references.optional(),
+    newTasks: z.array(codeTaskProposal).max(MAX_CODE_TASK_PROPOSALS).optional() }),
   z.object({ role: z.literal("plan") }),
 ]);
 const checkpoint = z.object({
