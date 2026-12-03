@@ -418,3 +418,39 @@ export const subsetPdfFont = (
  */
 export const glyphFor = (font: LoadedFont, codePoint: number): number | null =>
   font.cmap.get(codePoint) ?? null;
+
+/**
+ * Characters the subset font lacks but whose meaning another character it does
+ * have carries exactly. Tried only after the font's own cmap misses, so a font
+ * that does cover the character always draws it as written.
+ *
+ * Deliberately small: look-alikes whose meaning differs (a check mark, a
+ * fraction glyph) are not here and still draw the replacement box.
+ */
+const SUBSTITUTE_CODE_POINTS: ReadonlyMap<number, number> = new Map([
+  [0x223c, 0x7e], // TILDE OPERATOR, how a range such as 70∼400% is often written
+  [0x02dc, 0x7e], // SMALL TILDE
+  [0x2053, 0x7e], // SWUNG DASH
+  [0x201b, 0x2019], // SINGLE HIGH-REVERSED-9 QUOTATION MARK
+  [0x2023, 0x2022], // TRIANGULAR BULLET
+  [0x2044, 0x2f], // FRACTION SLASH
+]);
+
+/**
+ * The glyph a code point is drawn with, and the code point that glyph stands
+ * for: its own, or a same-meaning substitute when the font has no glyph for it
+ * (any other space separator becomes a plain space). Null when neither exists.
+ */
+export const glyphWithSubstitute = (
+  font: LoadedFont,
+  codePoint: number
+): { glyph: number; codePoint: number } | null => {
+  const own = glyphFor(font, codePoint);
+  if (own !== null) return { glyph: own, codePoint };
+  const substitute =
+    SUBSTITUTE_CODE_POINTS.get(codePoint) ??
+    (/^\p{Zs}$/u.test(String.fromCodePoint(codePoint)) ? 0x20 : null);
+  if (substitute === null) return null;
+  const glyph = glyphFor(font, substitute);
+  return glyph === null ? null : { glyph, codePoint: substitute };
+};
