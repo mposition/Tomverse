@@ -345,6 +345,20 @@ test("A pull request is checked against the freshly fetched base: an agent's con
   // The base was fetched into a private ref per attempt and removed: the person's remote-tracking branch is untouched.
   assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
   assert.equal(git(work, "rev-parse", "refs/remotes/origin/main"), git(work, "rev-parse", "main"));
+  // The base comes from the address the branch is pushed to, not from a different fetch address of the same remote.
+  const mirror = folder("mirror");
+  git(mirror, "clone", "-q", "--bare", bare, ".");
+  git(mirror, "update-ref", "refs/heads/main", git(work, "rev-parse", "main"));
+  git(work, "remote", "set-url", "origin", mirror);
+  git(work, "remote", "set-url", "--push", "origin", bare);
+  assert.deepEqual(await publishBranch(ctx, { pullRequest: { ...draft, draft: true } }, "agent", approvals()), { status: "error", code: "pr-conflicts" });
+  // When the base cannot be fetched, a conflict with the last fetched base is a warning on the agent's card, not a refusal.
+  git(work, "fetch", "-q", bare, "main:refs/remotes/origin/main");
+  git(work, "remote", "set-url", "--push", "origin", join(scratch, "gone-" + counter++));
+  const stale = approvals(false);
+  assert.deepEqual(await publishBranch(ctx, { pullRequest: { ...draft, draft: true } }, "agent", stale), { status: "error", code: "denied" });
+  const warned = stale.views[0]?.publish?.pullRequest;
+  assert.deepEqual([warned?.baseStale, warned?.conflictCount], [true, 1]);
 });
 
 test("The trial merge never runs a configured merge driver, and a base that cannot be fetched is named on the card", async () => {

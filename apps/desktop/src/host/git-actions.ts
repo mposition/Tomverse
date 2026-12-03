@@ -272,8 +272,9 @@ async function fetchBase(ctx: GitContext, input: GitPublishInput): Promise<strin
   const base = input.pullRequest.base;
   if ((await ctx.run(["check-ref-format", "refs/heads/" + base])).code !== 0) return null;
   const ref = "refs/tomverse/pr-base/" + randomUUID();
-  // An empty --refmap stops Git from also moving the configured remote-tracking branch on the side.
-  const fetched = await ctx.run(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", chosen.name,
+  // From the address the branch is pushed to, which is also the PR's repository (a remote's fetch address may differ). An empty
+  // --refmap keeps Git from moving any remote-tracking branch on the side.
+  const fetched = await ctx.run(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", chosen.url,
     "refs/heads/" + base + ":" + ref], { timeoutMs: 60_000 });
   return fetched.code === 0 && await text(ctx, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]) ? ref : null;
 }
@@ -296,8 +297,9 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   Promise<GitPublishResult | GitFailure> {
   const first = await publishPlan(ctx, input, freshBase);
   if ("status" in first) return first;
-  // An agent's pull request that cannot merge goes back to the agent before any card: it rebuilds the branch from the base.
-  if (origin === "agent" && first.view.pullRequest?.conflictCount) return fail("pr-conflicts");
+  // An agent's pull request that conflicts with the base just fetched goes back to the agent before any card: it rebuilds the
+  // branch from the base. Against a base that could not be fetched the conflict is only a warning on the card.
+  if (origin === "agent" && first.view.pullRequest?.conflictCount && !first.view.pullRequest.baseStale) return fail("pr-conflicts");
   const ticket = approvals.ledger.issue(first.digest);
   let approved = false;
   try { approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket); }
