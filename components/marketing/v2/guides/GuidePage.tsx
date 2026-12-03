@@ -238,6 +238,23 @@ export function GuidePage({ slug }: { slug: SearchIntentSlug }) {
     const left = current.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft;
     nav.scrollLeft = left - (nav.clientWidth - current.offsetWidth) / 2;
   }, [slug, lang]);
+  // Mark which ends of the scrolling tab row hide more guides, so the CSS can fade that edge.
+  useEffect(() => {
+    const nav = tabsRef.current;
+    if (!nav) return;
+    const update = () => {
+      const start = nav.scrollLeft > 1;
+      const end = nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 1;
+      nav.dataset.more = start && end ? "both" : start ? "start" : end ? "end" : "none";
+    };
+    update();
+    nav.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => {
+      nav.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, [slug, lang]);
 
   const page = searchIntentPages[slug][lang];
   const ui = guidesUiCopy[lang];

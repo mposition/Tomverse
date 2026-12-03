@@ -95,6 +95,10 @@
   .tv-page .gd-tabs { flex-wrap: nowrap; overflow-x: auto; margin: -4px -16px 14px; padding: 4px 16px; scroll-padding-inline: 16px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   .tv-page .gd-tabs::-webkit-scrollbar { display: none; }
   .tv-page .gd-tabs a { flex: none; white-space: nowrap; }
+  /* The scrollbar is hidden, so fade the edge that hides more guides to show the row continues. */
+  .tv-page .gd-tabs[data-more="end"] { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); }
+  .tv-page .gd-tabs[data-more="start"] { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); }
+  .tv-page .gd-tabs[data-more="both"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
   .tv-page .gd-row { padding: 36px 0; }
   .tv-page .gd-formats .fmt-list { display: none; }
   .tv-page .gd-formats .fmt-details { display: grid; }
