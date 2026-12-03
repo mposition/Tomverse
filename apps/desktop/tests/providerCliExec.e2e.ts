@@ -395,7 +395,10 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await openCard();
       const group = page.locator(".tool-activity-group");
       const summary = group.locator(":scope > summary");
-      await expect(summary).toHaveText("Tool activity · 2 · Failed · 1");
+      const counts = summary.locator(".tool-activity-count");
+      await expect(counts).toHaveText("Tools · 2 · Failed · 1");
+      // Collapsed, the group still names its latest step.
+      await expect(summary.locator(".tool-activity-latest")).toHaveText(/Read.*✓/);
       await expect(group.locator("ol")).toBeHidden();
       await summary.focus();
       await page.keyboard.press("Enter");
@@ -410,12 +413,12 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await newTask();
       await chooseCli("GPT 6.2 Astra");
       await send("Run the checks [test-handoff]");
-      await expect(summary).toHaveText("Tool activity · 2 · Failed · 1");
+      await expect(counts).toHaveText("Commands · 2 · Failed · 1");
       await summary.click();
       await group.locator("summary").filter({ hasText: "$ npm test" }).click();
       await expect(group.locator("pre").filter({ hasText: "private tool output" })).toBeVisible();
       await page.evaluate(() => window.desktop.setLanguage("ko"));
-      await expect(summary).toHaveText("도구 실행 기록 2개 · 실패 1개");
+      await expect(counts).toHaveText("명령 2개 · 실패 1개");
       if (process.env.DESKTOP_QA_ARTIFACT_DIR) {
         await mkdir(process.env.DESKTOP_QA_ARTIFACT_DIR, { recursive: true });
         await group.screenshot({ path: join(process.env.DESKTOP_QA_ARTIFACT_DIR, "tools-expanded.png") });
@@ -821,7 +824,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     // The model runs by its provider's own id, read from the catalogue by the host.
     assert.equal(run.args[run.args.indexOf("--model") + 1], "claude-fixture-opus-upstream");
     assert.ok(run.args.includes("--restricted") && run.args.includes("--no-session-persistence"));
-    assert.equal(run.args[run.args.indexOf("--tools") + 1], "Read,Glob,Edit,Write,Bash,PowerShell".split(",").filter((tool) => tool !== "PowerShell" || process.platform === "win32").join(","));
+    assert.equal(run.args[run.args.indexOf("--tools") + 1], "Read,Glob,TodoWrite,Edit,Write,Bash,PowerShell".split(",").filter((tool) => tool !== "PowerShell" || process.platform === "win32").join(","));
     const allowed = run.args[run.args.indexOf("--allowedTools") + 1]?.split(",") ?? [];
     assert.ok(allowed.includes("Edit") && !allowed.includes("Bash") && !allowed.includes("PowerShell"));
     await expect.poll(async () => (await state()).busy).toBe(false);
@@ -852,7 +855,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await expect.poll(async () => { try { return (await seen()).prompt; } catch { return ""; } }, { timeout: 30_000 }).toBe("Read the project with Claude");
     const readOnly = await seen();
     assert.equal(readOnly.args[readOnly.args.indexOf("--model") + 1], "claude-fable-5-2[1m]");
-    assert.equal(readOnly.args[readOnly.args.indexOf("--tools") + 1], "Read,Glob");
+    assert.equal(readOnly.args[readOnly.args.indexOf("--tools") + 1], "Read,Glob,TodoWrite");
     assert.equal(readOnly.args[readOnly.args.indexOf("--permission-prompts") + 1], "none");
     // The fake still asks; with no approver and no prompts allowed, the answer is a denial.
     assert.equal(readOnly.response?.response.response.behavior, "deny");
@@ -878,7 +881,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     const zaiRun = await seen();
     for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"]) assert.ok(zaiRun.env.includes(name), name);
     assert.ok(!zaiRun.args.some((arg) => arg.includes(sampleZai)));
-    assert.equal(zaiRun.args[zaiRun.args.indexOf("--tools") + 1], "Read,Glob");
+    assert.equal(zaiRun.args[zaiRun.args.indexOf("--tools") + 1], "Read,Glob,TodoWrite");
     await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
     await page.evaluate(() => window.desktop.removeZaiKey());
     await expect.poll(async () => (await state()).providerCliExec).toEqual(["openai", "anthropic"]);
