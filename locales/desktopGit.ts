@@ -79,6 +79,7 @@ type Copy = {
   errorNothingToPublish: string;
   errorPrNeedsGithub: string;
   errorPrSameBranch: string;
+  errorPrConflicts: string;
   errorDenied: string;
   errorChanged: string;
   errorPushRejected: string;
@@ -120,6 +121,8 @@ type Copy = {
   approvalRemoteBranch: string;
   approvalHead: string;
   approvalPrCommits: string;
+  approvalPrConflicts: string;
+  approvalPrBehind: string;
   approvalCommits: string;
   approvalMoreCommits: string;
   approvalUncommitted: string;
@@ -216,6 +219,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "There are no new commits to push.",
     errorPrNeedsGithub: "Pull requests are only created for GitHub remotes.",
     errorPrSameBranch: "The pull request target must differ from the pushed branch.",
+    errorPrConflicts: "The branch conflicts with the latest base. Create a new branch from the base with only this task's commits.",
     errorDenied: "Not approved. Nothing was sent.",
     errorChanged: "The repository changed while you were reviewing. Nothing was sent; review it again.",
     errorPushRejected: "The remote rejected the push because its branch has other commits. Nothing was overwritten.",
@@ -257,6 +261,8 @@ export const desktopGitCopy = {
     approvalRemoteBranch: "Branch on the remote",
     approvalHead: "Pushed commit",
     approvalPrCommits: "PR commits relative to the locally recorded base",
+    approvalPrConflicts: "{count} files conflict with the latest {base}. This pull request cannot merge until they are resolved.",
+    approvalPrBehind: "The branch is {count} commits behind the latest {base}.",
     approvalCommits: "Commits that will be uploaded ({count})",
     approvalMoreCommits: "and {count} more",
     approvalUncommitted: "{count} uncommitted file(s) are not included.",
@@ -351,6 +357,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "푸시할 새 커밋이 없습니다.",
     errorPrNeedsGithub: "PR은 GitHub 원격에만 만들 수 있습니다.",
     errorPrSameBranch: "PR 대상 브랜치는 푸시하는 브랜치와 달라야 합니다.",
+    errorPrConflicts: "브랜치가 최신 기준 브랜치와 충돌합니다. 기준 브랜치에서 새 브랜치를 만들고 이 작업의 커밋만 옮겨 주세요.",
     errorDenied: "승인되지 않았습니다. 아무것도 전송하지 않았습니다.",
     errorChanged: "검토하는 동안 저장소가 바뀌었습니다. 아무것도 전송하지 않았으니 다시 검토하세요.",
     errorPushRejected: "원격 브랜치에 다른 커밋이 있어 푸시가 거부되었습니다. 아무것도 덮어쓰지 않았습니다.",
@@ -392,6 +399,8 @@ export const desktopGitCopy = {
     approvalRemoteBranch: "원격의 브랜치",
     approvalHead: "푸시할 커밋",
     approvalPrCommits: "로컬에 기록된 기준 브랜치 대비 PR 커밋 수",
+    approvalPrConflicts: "최신 {base}와 충돌하는 파일이 {count}개 있습니다. 해결하기 전에는 이 PR을 병합할 수 없습니다.",
+    approvalPrBehind: "이 브랜치는 최신 {base}보다 커밋 {count}개 뒤처져 있습니다.",
     approvalCommits: "업로드될 커밋 ({count})",
     approvalMoreCommits: "그 외 {count}개",
     approvalUncommitted: "커밋하지 않은 파일 {count}개는 포함되지 않습니다.",
@@ -486,6 +495,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "没有需要推送的新提交。",
     errorPrNeedsGithub: "只能为 GitHub 远程仓库创建拉取请求。",
     errorPrSameBranch: "拉取请求的目标分支必须与推送的分支不同。",
+    errorPrConflicts: "该分支与最新的目标分支冲突。请从目标分支新建分支，只带上本任务的提交。",
     errorDenied: "未批准，未发送任何内容。",
     errorChanged: "你在审核期间仓库发生了变化。未发送任何内容，请重新审核。",
     errorPushRejected: "远程拒绝了推送，因为其分支上有其他提交。未覆盖任何内容。",
@@ -527,6 +537,8 @@ export const desktopGitCopy = {
     approvalRemoteBranch: "远程分支",
     approvalHead: "推送的提交",
     approvalPrCommits: "相对本地记录的目标分支的 PR 提交数",
+    approvalPrConflicts: "有 {count} 个文件与最新的 {base} 冲突。解决之前无法合并此拉取请求。",
+    approvalPrBehind: "该分支落后最新的 {base} {count} 个提交。",
     approvalCommits: "将上传的提交（{count}）",
     approvalMoreCommits: "以及另外 {count} 个",
     approvalUncommitted: "{count} 个未提交的文件不会包含在内。",
@@ -621,6 +633,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "沒有需要推送的新提交。",
     errorPrNeedsGithub: "只能為 GitHub 遠端建立拉取請求。",
     errorPrSameBranch: "拉取請求的目標分支必須與推送的分支不同。",
+    errorPrConflicts: "此分支與最新的目標分支衝突。請從目標分支建立新分支，只帶上本工作的提交。",
     errorDenied: "未核准。未傳送任何內容。",
     errorChanged: "你審核期間儲存庫已變更。未傳送任何內容，請重新審核。",
     errorPushRejected: "遠端因其分支上有其他提交而拒絕推送。未覆寫任何內容。",
@@ -662,6 +675,8 @@ export const desktopGitCopy = {
     approvalRemoteBranch: "遠端分支",
     approvalHead: "推送的提交",
     approvalPrCommits: "相對本機記錄的目標分支的 PR 提交數",
+    approvalPrConflicts: "有 {count} 個檔案與最新的 {base} 衝突。解決之前無法合併此拉取請求。",
+    approvalPrBehind: "此分支落後最新的 {base} {count} 個提交。",
     approvalCommits: "將上傳的提交（{count}）",
     approvalMoreCommits: "以及另外 {count} 個",
     approvalUncommitted: "{count} 個未提交的檔案不會包含在內。",
@@ -756,6 +771,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "Il n’y a aucun nouveau commit à pousser.",
     errorPrNeedsGithub: "Les pull requests ne sont créées que pour les dépôts distants GitHub.",
     errorPrSameBranch: "La branche cible de la pull request doit être différente de la branche poussée.",
+    errorPrConflicts: "La branche est en conflit avec la base à jour. Créez une branche depuis la base avec uniquement les commits de cette tâche.",
     errorDenied: "Non approuvé. Rien n’a été envoyé.",
     errorChanged: "Le dépôt a changé pendant votre vérification. Rien n’a été envoyé ; vérifiez à nouveau.",
     errorPushRejected: "Le dépôt distant a refusé le push, car sa branche contient d’autres commits. Rien n’a été écrasé.",
@@ -797,6 +813,8 @@ export const desktopGitCopy = {
     approvalRemoteBranch: "Branche distante",
     approvalHead: "Commit poussé",
     approvalPrCommits: "Commits de la PR par rapport à la base locale",
+    approvalPrConflicts: "{count} fichiers sont en conflit avec {base} à jour. Cette pull request ne peut pas être fusionnée avant leur résolution.",
+    approvalPrBehind: "La branche a {count} commits de retard sur {base} à jour.",
     approvalCommits: "Commits qui seront envoyés ({count})",
     approvalMoreCommits: "et {count} de plus",
     approvalUncommitted: "{count} fichier(s) non validé(s) ne sont pas inclus.",
@@ -891,6 +909,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "Es gibt keine neuen Commits zum Pushen.",
     errorPrNeedsGithub: "Pull Requests werden nur für GitHub-Remotes erstellt.",
     errorPrSameBranch: "Das Ziel des Pull Requests muss sich vom gepushten Branch unterscheiden.",
+    errorPrConflicts: "Der Branch steht im Konflikt mit der aktuellen Basis. Erstellen Sie einen neuen Branch von der Basis mit nur den Commits dieser Aufgabe.",
     errorDenied: "Nicht freigegeben. Es wurde nichts gesendet.",
     errorChanged: "Das Repository hat sich während deiner Prüfung geändert. Es wurde nichts gesendet; prüfe es erneut.",
     errorPushRejected: "Der Remote hat den Push abgelehnt, weil sein Branch weitere Commits hat. Nichts wurde überschrieben.",
@@ -932,6 +951,8 @@ export const desktopGitCopy = {
     approvalRemoteBranch: "Branch auf dem Remote",
     approvalHead: "Gepushter Commit",
     approvalPrCommits: "PR-Commits gegenüber dem lokalen Basisstand",
+    approvalPrConflicts: "{count} Dateien stehen im Konflikt mit dem aktuellen {base}. Dieser Pull Request kann erst nach ihrer Auflösung zusammengeführt werden.",
+    approvalPrBehind: "Der Branch liegt {count} Commits hinter dem aktuellen {base}.",
     approvalCommits: "Commits, die hochgeladen werden ({count})",
     approvalMoreCommits: "und {count} weitere",
     approvalUncommitted: "{count} nicht committete Datei(en) sind nicht enthalten.",
@@ -1026,6 +1047,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "No hay commits nuevos para hacer push.",
     errorPrNeedsGithub: "Los pull requests solo se crean para remotos de GitHub.",
     errorPrSameBranch: "La rama de destino del pull request debe ser distinta de la rama enviada.",
+    errorPrConflicts: "La rama entra en conflicto con la base actual. Crea una rama nueva desde la base solo con los commits de esta tarea.",
     errorDenied: "No aprobado. No se envió nada.",
     errorChanged: "El repositorio cambió mientras lo revisabas. No se envió nada; revísalo de nuevo.",
     errorPushRejected: "El remoto rechazó el push porque su rama tiene otros commits. No se sobrescribió nada.",
@@ -1067,6 +1089,8 @@ export const desktopGitCopy = {
     approvalRemoteBranch: "Rama en el remoto",
     approvalHead: "Commit enviado",
     approvalPrCommits: "Commits del PR respecto a la base local",
+    approvalPrConflicts: "{count} archivos entran en conflicto con {base} actual. Este pull request no se puede fusionar hasta resolverlos.",
+    approvalPrBehind: "La rama va {count} commits por detrás de {base} actual.",
     approvalCommits: "Commits que se subirán ({count})",
     approvalMoreCommits: "y {count} más",
     approvalUncommitted: "No se incluyen {count} archivo(s) sin confirmar.",
@@ -1161,6 +1185,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "Não há commits novos para enviar.",
     errorPrNeedsGithub: "Pull requests só são criados para remotos do GitHub.",
     errorPrSameBranch: "A branch de destino do pull request precisa ser diferente da branch enviada.",
+    errorPrConflicts: "A branch conflita com a base atual. Crie uma branch nova a partir da base só com os commits desta tarefa.",
     errorDenied: "Não aprovado. Nada foi enviado.",
     errorChanged: "O repositório mudou enquanto você revisava. Nada foi enviado; revise novamente.",
     errorPushRejected: "O remoto recusou o push porque a branch dele tem outros commits. Nada foi sobrescrito.",
@@ -1202,6 +1227,8 @@ export const desktopGitCopy = {
     approvalRemoteBranch: "Branch no remoto",
     approvalHead: "Commit enviado",
     approvalPrCommits: "Commits do PR em relação à base local",
+    approvalPrConflicts: "{count} arquivos conflitam com {base} atual. Este pull request não pode ser mesclado até que sejam resolvidos.",
+    approvalPrBehind: "A branch está {count} commits atrás de {base} atual.",
     approvalCommits: "Commits que serão enviados ({count})",
     approvalMoreCommits: "e mais {count}",
     approvalUncommitted: "{count} arquivo(s) sem commit não estão incluídos.",

@@ -237,7 +237,15 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput): Promise<Pub
     if (status.state !== "ready") return fail(status.state === "missing" ? "gh-missing" : "gh-signed-out");
     const range = "refs/remotes/" + chosen.name + "/" + input.pullRequest.base + ".." + head;
     const count = await text(ctx, ["rev-list", "--count", range, "--"]);
-    pullRequest = { ...input.pullRequest, repo, head: remoteBranch, ...(count && /^\d+$/.test(count) ? { commitsAgainstBase: Number(count) } : {}) };
+    // A trial merge against the base, as GitHub would do it: a stale branch shows how far behind it is and what would conflict.
+    const baseRef = "refs/remotes/" + chosen.name + "/" + input.pullRequest.base;
+    const behind = await text(ctx, ["rev-list", "--count", head + ".." + baseRef, "--"]);
+    const trial = await ctx.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", baseRef, head], { timeoutMs: 60_000 });
+    // Exit 1 is a merge with conflicts: the tree id, then one conflicted path per line. Any other failure leaves the check out.
+    const conflicts = trial.code === 1 ? trial.stdout.split("\n").slice(1).map((line) => line.trim()).filter(Boolean) : [];
+    pullRequest = { ...input.pullRequest, repo, head: remoteBranch, ...(count && /^\d+$/.test(count) ? { commitsAgainstBase: Number(count) } : {}),
+      ...(behind && /^[1-9]\d*$/.test(behind) ? { behindBase: Number(behind) } : {}),
+      ...(conflicts.length ? { conflicts: conflicts.slice(0, 20).map((path) => cleanExternalText(path, 300)), conflictCount: conflicts.length } : {}) };
   }
   const view: PublishPlan["view"] = {
     remote: { name: chosen.name, url: displayRemote(chosen.url) }, localBranch: branch, remoteBranch, head, commits,
@@ -245,6 +253,21 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput): Promise<Pub
   };
   // The raw address binds the digest, so a changed remote is caught even when its masked display is the same.
   return { view, digest: digestOf({ repository: ctx.top, view, rawRemote: chosen.url }), ...(input.pullRequest ? { draft: input.pullRequest } : {}), ...(repo ? { repo } : {}) };
+}
+
+/**
+ * Brings the pull request's base up to date before the plan, so the card's trial merge sees what GitHub will. Only the base branch is
+ * fetched, never under a repository configuration that can start programs; if the fetch fails the last fetched base is used.
+ */
+async function fetchBase(ctx: GitContext, input: GitPublishInput) {
+  if (!input.pullRequest || ctx.blocked) return;
+  const branch = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  const chosen = branch ? (await remoteChoice(ctx, branch, input.remote)).chosen : null;
+  if (!chosen || chosen.addresses !== 1 || !supportedRemote(chosen.url)) return;
+  const base = input.pullRequest.base;
+  if ((await ctx.run(["check-ref-format", "refs/heads/" + base])).code !== 0) return;
+  await ctx.run(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", chosen.name,
+    "refs/heads/" + base + ":refs/remotes/" + chosen.name + "/" + base], { timeoutMs: 60_000 });
 }
 
 const rejected = /rejected|non-fast-forward|fetch first|stale info|protected branch|denied/i;
@@ -256,8 +279,11 @@ const rejected = /rejected|non-fast-forward|fetch first|stale info|protected bra
  */
 export async function publishBranch(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals):
   Promise<GitPublishResult | GitFailure> {
+  await fetchBase(ctx, input);
   const first = await publishPlan(ctx, input);
   if ("status" in first) return first;
+  // An agent's pull request that cannot merge goes back to the agent before any card: it rebuilds the branch from the base.
+  if (origin === "agent" && first.view.pullRequest?.conflictCount) return fail("pr-conflicts");
   const ticket = approvals.ledger.issue(first.digest);
   let approved = false;
   try { approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket); }

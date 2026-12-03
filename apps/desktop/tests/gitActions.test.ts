@@ -8,6 +8,7 @@ import { agentGitAction, gitBranchName, gitCommand, type GitApprovalView } from 
 import { commitChanges, createBranch, openGitContext, publishBranch, readGitStatus, type GitApprovals, type GitContext } from "../src/host/git-actions";
 import { ApprovalLedger } from "../src/host/git-approval-ledger";
 import type { GhRunner } from "../src/host/github-cli";
+import { describeGitResult } from "../src/host/provider-cli-github";
 
 const scratch = mkdtempSync(join(tmpdir(), "tomverse-git-actions-"));
 after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
@@ -317,6 +318,30 @@ test("The approved pull request is created with gh using the approved text, once
   assert.equal(creates.length, 1);
   assert.deepEqual(creates[0], ["pr", "create", "--repo", "example/site", "--head", "feature", "--base", "main", "--title", "Add feature", "--body", "Why and how", "--draft", "--label", "ci:hold"]);
   assert.match(remoteRefs(bare), /refs\/heads\/feature/);
+});
+
+test("A pull request is checked against the freshly fetched base: an agent's conflicting branch goes back before any card", async () => {
+  const gh: GhRunner = async (args) => args[0] === "auth" ? { code: 0, stdout: "", stderr: "" } : { code: 1, stdout: "", stderr: "" };
+  const { work, bare, ctx } = await repository({ gh, githubRepo: "example/site" });
+  // Someone else changes a.txt on main after this clone last fetched; the feature branch changes the same line.
+  const other = folder("other");
+  git(other, "clone", "-q", bare, ".");
+  writeFileSync(join(other, "a.txt"), "theirs\n");
+  git(other, "commit", "-q", "-am", "Change a on main");
+  git(other, "push", "-q", "origin", "main");
+  await featureCommit(work, ctx, "a.txt");
+  const before = remoteRefs(bare);
+  const agent = approvals();
+  assert.deepEqual(await publishBranch(ctx, { pullRequest: { ...draft, draft: true } }, "agent", agent), { status: "error", code: "pr-conflicts" });
+  assert.equal(agent.views.length, 0);
+  assert.equal(remoteRefs(bare), before);
+  assert.match(describeGitResult({ status: "error", code: "pr-conflicts" }), /new branch from the latest base/);
+  // The person's own pull request names the conflict and how far behind the branch is before they decide.
+  const person = approvals(false);
+  assert.deepEqual(await publishBranch(ctx, { pullRequest: draft }, "user", person), { status: "error", code: "denied" });
+  const shown = person.views[0]?.publish?.pullRequest;
+  assert.deepEqual([shown?.conflicts, shown?.conflictCount, shown?.behindBase], [["a.txt"], 1, 1]);
+  assert.equal(remoteRefs(bare), before);
 });
 
 test("An agent's push and pull request never run on anything but a granted card: denied, closed, thrown and unanswered cards all leave the remote and gh untouched", async () => {

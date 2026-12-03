@@ -60,7 +60,7 @@ export type AgentGitAction = z.infer<typeof agentGitAction>;
 export type GitErrorCode =
   | "busy" | "no-project" | "no-git" | "unavailable" | "managed-worktree" | "invalid-name" | "branch-exists" | "nothing-to-commit"
   | "staged-elsewhere" | "unknown-path" | "identity" | "commit-failed" | "detached" | "no-commits" | "no-remote" | "remote-unsupported"
-  | "default-branch" | "config-blocked" | "nothing-to-publish" | "gh-missing" | "gh-signed-out" | "pr-needs-github" | "pr-same-branch"
+  | "default-branch" | "config-blocked" | "nothing-to-publish" | "gh-missing" | "gh-signed-out" | "pr-needs-github" | "pr-same-branch" | "pr-conflicts"
   | "denied" | "changed" | "push-rejected" | "push-failed" | "disabled" | "not-linked" | "no-failed-check" | "log-unavailable"
   | "draft-failed" | "draft-empty" | "model-unavailable";
 
@@ -129,6 +129,8 @@ export type GitApprovalView = {
     remote: { name: string; url: string };
     localBranch: string; remoteBranch: string; head: string;
     commits: Array<{ sha: string; subject: string; author: string }>; moreCommits: number; uncommitted: number;
-    pullRequest?: { repo: string; head: string; base: string; title: string; body: string; draft: boolean; labels?: string[]; commitsAgainstBase?: number };
+    pullRequest?: { repo: string; head: string; base: string; title: string; body: string; draft: boolean; labels?: string[]; commitsAgainstBase?: number;
+      /** Against the base as just fetched: how far the branch is behind it, and the files a merge would conflict on (first 20). */
+      behindBase?: number; conflicts?: string[]; conflictCount?: number };
   };
 };
