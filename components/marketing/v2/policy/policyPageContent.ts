@@ -14,7 +14,10 @@ import { policyPageTranslations } from "./policyPageContent.i18n";
  * conversation needs its password to open, share or download, and locking does
  * not encrypt it or close an existing share link; a share link shows the text as
  * it was created, expires automatically and is deleted when sharing is turned
- * off -- and add no claim of their own.
+ * off -- and add no claim of their own. The one addition is that the shared page
+ * shows its expiry date (components/share/SharedConversationView.tsx); the
+ * length of the period is a deployment setting (SHARE_LINK_TTL_DAYS), so no
+ * number of days is written here.
  *
  * Korean is the source wording; English and the six other locales follow its
  * meaning. `{n}` is a number the page computes and `{privacy}` is replaced with
@@ -124,7 +127,7 @@ const ko: PolicyPageCopy = {
       on: "공유 링크 만들기",
       off: "공유 끄기",
       linkTag: "만든 시점의 텍스트",
-      note: "공유 링크는 일정 기간 뒤 자동으로 만료되고, 공유를 끄면 삭제됩니다.",
+      note: "공유 링크는 일정 기간 뒤 자동으로 만료되며, 만료일은 공유된 페이지에 표시됩니다. 공유를 끄면 삭제됩니다.",
     },
     sampleNote: "설명을 위한 예시 화면입니다.",
     docsEyebrow: "정책 문서",
@@ -196,7 +199,7 @@ const en: PolicyPageCopy = {
       on: "Create a share link",
       off: "Turn sharing off",
       linkTag: "Text as created",
-      note: "A share link expires automatically and is deleted when you turn sharing off.",
+      note: "A share link expires automatically, and the shared page shows its expiry date. It is deleted when you turn sharing off.",
     },
     sampleNote: "Example screens for illustration.",
     docsEyebrow: "Policy documents",

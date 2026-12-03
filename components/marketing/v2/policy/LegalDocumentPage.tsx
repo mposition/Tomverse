@@ -91,6 +91,28 @@ export function LegalDocumentPage({
     }
   }, [active]);
 
+  // Tell the reader when the contents list has more entries above or below the visible part, so a
+  // list cut by the viewport reads as scrollable instead of as the whole list. The edges fade out.
+  useEffect(() => {
+    const toc = tocRef.current;
+    if (!toc) return;
+    const update = () => {
+      const more = toc.scrollHeight - toc.clientHeight > 1;
+      toc.dataset.moreAbove = String(more && toc.scrollTop > 1);
+      toc.dataset.moreBelow = String(more && toc.scrollTop + toc.clientHeight < toc.scrollHeight - 1);
+    };
+    update();
+    toc.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(toc);
+    return () => {
+      toc.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      observer?.disconnect();
+    };
+  }, [sectionKey]);
+
   // Reading progress follows the scroll position; it never moves on its own.
   useEffect(() => {
     let frame = 0;
