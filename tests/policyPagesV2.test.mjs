@@ -118,6 +118,14 @@ test("policy page text stays at or above the 11px floor and uses the locale font
   assert.doesNotMatch(css, /font-family:\s*["']?Geist/);
 });
 
+test("clause numbers use larger near-white digits on a stronger chip", () => {
+  const decls = {};
+  root.walkRules((r) => { if (r.selector === ".tv-page.tv-policy .legal-sec > h2 span") r.walkDecls((d) => { decls[d.prop] = d.value; }); });
+  assert.equal(decls.color, "var(--ink)");
+  assert.ok(parseFloat(decls["font-size"]) * 16 >= 14, decls["font-size"]);
+  assert.match(decls.background, /rgb\(21 93 251 \/ \.32\)/);
+});
+
 test("only the contents list scrolls, so the support card under it is never clipped", () => {
   const pages = postcss.parse(source("components/marketing/v2/v2-pages.css"));
   const rule = (selector) => {
