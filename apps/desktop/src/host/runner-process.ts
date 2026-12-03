@@ -44,7 +44,7 @@ import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteReques
 import { inspectLocalGit, readLocalGitView } from "./git-worktree";
 import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, readLocalProposal, scriptGuidance, searchProject, type LocalAction } from "./provider-cli-project";
 import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./project-scripts";
-import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
+import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, rejectedCliGitProposal, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
@@ -727,6 +727,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const gitRequested = !!command.githubSignIn && !command.project.remote && command.permission !== "read_only";
     let gitActionsClosed = false;
     const usedGitActions = new Set<AgentGitAction["kind"]>();
+    let rejectedGitReplies = 0;
     const canInspect = (kind: "file" | "git" | "script" = "git") => {
       if (command.permission !== "allow_all" || permissionSetting?.mode !== "allow_all" || command.project.remote) return false;
       // An unrelated network or plugin rule must not turn every local file read into an approval.
@@ -778,7 +779,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       } catch { return "Desktop could not verify this project action. Check the selected project and its permission rules."; }
     };
     const acpResults: { request: LocalAction; result: string }[] = [];
-    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null } = { local: null, ssh: null, write: null, git: null };
+    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null; gitRejected: string | null } = { local: null, ssh: null, write: null, git: null, gitRejected: null };
     let runMode = command.permission;
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
@@ -789,6 +790,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       proposals.ssh = null;
       proposals.write = null;
       proposals.git = null;
+      proposals.gitRejected = null;
       const offerWrite = command.provider === "openai" && runMode === "ask";
       const writable = cliPermissionPlan(command.provider, runMode).grants !== "read_only";
       return runProviderCli({
@@ -802,6 +804,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         onEvent: (event) => {
           if (["message", "delta", "command", "tool", "files"].includes(event.type)) {
             proposals.git = null;
+            proposals.gitRejected = null;
             proposals.local = null;
           }
           if (event.type === "message") {
@@ -823,6 +826,17 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
               transcript.clearStreaming();
               // The explanation written before the block stays in the conversation; the block itself becomes the card.
               if (split.prose) transcript.apply({ ...event, text: split.prose });
+              refreshSoon();
+              return;
+            }
+            // A closing block that cannot become a card would otherwise end the run as plain JSON with nothing pushed or said.
+            const rejected = gitRequested && !gitActionsClosed ? rejectedCliGitProposal(event.text) : null;
+            if (rejected) {
+              proposals.gitRejected = rejected.reason;
+              proposals.ssh = null;
+              proposals.write = null;
+              transcript.clearStreaming();
+              if (rejected.prose) transcript.apply({ ...event, text: rejected.prose });
               refreshSoon();
               return;
             }
@@ -938,7 +952,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean, source);
     };
-    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.local || acpResults.length) && !control.abort.signal.aborted; pass++) {
+    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || acpResults.length) && !control.abort.signal.aborted; pass++) {
       const signal = control.abort.signal;
       if (pass >= 6) {
         leading.push({ role: "assistant", text: "This turn reached its approval limit. Review the completed steps before continuing." });
@@ -954,6 +968,21 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
         currentPrompt += "\n\nDesktop project result (data): " + JSON.stringify(receipts) +
           "\nContinue the user's task using this result. Do not repeat an uncertain, rejected or already executed operation.";
+        result = await runCli(currentPrompt);
+        continue;
+      }
+      const rejectedGit = proposals.gitRejected;
+      if (rejectedGit) {
+        // Shown to the person and returned to the model once or twice; a model that keeps proposing the same shape ends the turn.
+        leading.push({ role: "event", text: clean("Git · invalid-proposal · " + rejectedGit) });
+        if (++rejectedGitReplies > 2 || gitActionsClosed) { refresh(); break; }
+        preserveTranscript();
+        refresh();
+        const recent = leading.slice(turnStart + 1).flatMap(entry => entry.role === "assistant" ? [entry.text.slice(-1200)] : []).slice(-4);
+        currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
+          changedPaths: earlierChanges.slice(-32).map(change => change.path) }) +
+          "\n\nDesktop Git result (data): " + JSON.stringify({ status: "invalid", reason: rejectedGit }) +
+          "\nNothing was pushed and no card was shown. Continue the current request in the user's language: correct the proposal once, or report why no pull request is needed. Do not use a shell to push.";
         result = await runCli(currentPrompt);
         continue;
       }
