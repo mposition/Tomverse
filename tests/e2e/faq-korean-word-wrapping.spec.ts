@@ -22,7 +22,9 @@ for (const theme of ["light", "dark"] as const) {
       await expectNoHorizontalOverflow(page);
     }
     await body.evaluate(node => { node.textContent += " " + "LongEnglishIdentifier".repeat(20); });
-    await expect(body).toHaveCSS("overflow-wrap", "anywhere");
+    // #4452: Korean text uses `break-word`, never `anywhere` (docs/ui-contracts/typography.md,
+    // "Korean line breaking"); the overflow check below still proves the identifier wraps.
+    await expect(body).toHaveCSS("overflow-wrap", "break-word");
     await expectNoHorizontalOverflow(page);
   });
 }
