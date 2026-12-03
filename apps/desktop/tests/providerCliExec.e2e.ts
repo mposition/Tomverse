@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -526,6 +526,45 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       for (const ref of references!) {
         assert.deepEqual(await readFile(join(second.root, ref.path)), await readFile(join(root, ref.path)));
       }
+      // An image pasted on a new task stays in the draft when a running task is opened from the sidebar, and can be taken off there.
+      await page.evaluate(() => window.desktop.newTask());
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      await editor.evaluate((textarea) => {
+        const png = atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([Uint8Array.from(png, c => c.charCodeAt(0))], "later.png", { type: "image/png" }));
+        textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+      });
+      await expect(page.locator(".attachment-draft .code-reference-thumb")).toHaveCount(1);
+      const running = (await state()).parallel?.rows.find(r => r.state === "running");
+      assert.ok(running);
+      await page.evaluate((key) => window.desktop.openCodeRun(key), running.key);
+      await expect.poll(async () => (await state()).busy).toBe(true);
+      const draft = page.locator(".attachment-draft");
+      await expect(draft.locator(".code-reference-thumb")).toHaveCount(1);
+      // The generated name is not printed under the picture; clicking it opens a larger view that copies and saves the image.
+      await expect(draft).not.toContainText(".tomverse-attachments/");
+      const openImage = draft.getByRole("button", { name: /^Open \.tomverse-attachments\/\d{8}-\d{6}-later\.png$/ });
+      await openImage.click();
+      const viewer = page.getByTestId("code-image-viewer");
+      await expect(viewer).toBeVisible();
+      await expect.poll(() => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+      await app.evaluate(({ clipboard }) => clipboard.clear());
+      await viewer.getByRole("button", { name: "Copy image", exact: true }).click();
+      await expect(viewer.getByRole("status")).toHaveText("Image copied.");
+      assert.equal(await app.evaluate(({ clipboard }) => clipboard.has("image/png")), true);
+      const savedImage = join(await mkdtemp(join(tmpdir(), "tomverse-saved-image-")), "later-copy.png");
+      await app.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }); }, savedImage);
+      await viewer.getByRole("button", { name: "Save image", exact: true }).click();
+      await expect(viewer.getByRole("status")).toHaveText("Image saved.");
+      const pasted = (await readdir(join(root, ".tomverse-attachments"))).find(name => name.endsWith("-later.png"))!;
+      assert.deepEqual(await readFile(savedImage), await readFile(join(root, ".tomverse-attachments", pasted)));
+      await page.keyboard.press("Escape");
+      await expect(viewer).toBeHidden();
+      await expect(openImage).toBeFocused();
+      await draft.getByRole("button", { name: /^Remove \.tomverse-attachments\// }).click();
+      await expect(page.locator(".attachment-draft .code-reference-thumb")).toHaveCount(0);
+      assert.equal((await state()).task?.status, "running");
       assert.deepEqual(layout, { lines: 1, inside: true });
       return;
     }

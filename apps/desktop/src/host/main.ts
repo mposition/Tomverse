@@ -1,7 +1,7 @@
 import { DriveSelectionTimeout, selectDriveFiles } from "./drive-picker";
 import { desktopResearchAnswerId } from "../../../../lib/desktopResearchAnswerId";
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess, WebContentsView } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, nativeImage, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess, WebContentsView } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { readCodeHistoryDisplay, writeCodeHistoryDisplay } from "./code-history-display";
 import { snapshotCodeTask } from "./code-history-share";
@@ -76,7 +76,7 @@ import { Gateway, GatewayError } from "../../../tomverse-cli/src/gateway.js";
 import { resolveEndpoint } from "../../../tomverse-cli/src/config.js";
 import { subagentStopInput } from "../orchestrate-contract";
 import { DesktopPermissions } from "./permission-host";
-import { codeHistoryAction, codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
+import { codeHistoryAction, codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferenceImageAction, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, backgroundInput, codeExtensionsInput, codeMemoryInput, followUpInput, recoverCodeInput, historyTurnInput, queueInput, sessionId, startInput, workspaceHandoffInput,
   type ApprovalRequest, type CodeReference, type CodeStartIssue, type CompactHistoryResult, type DeleteHistoryResult,
   type Decision, type ForkTurnResult, type RecoveryResult, type RewindTurnResult, type Snapshot, type Task, type TaskSummary, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
@@ -2832,6 +2832,28 @@ async function previewCodeReference(input: z.infer<typeof codeReferencePreview>)
   }
 }
 
+/** Copies or saves an attached image the person opened in the viewer. The bytes are read again through the preview checks. */
+async function codeReferenceImage(input: z.infer<typeof codeReferenceImageAction>) {
+  const owner = mainWindow;
+  const image = await previewCodeReference(input.reference);
+  if (!image || !owner || owner.isDestroyed()) return false;
+  if (input.action === "copy") {
+    const picture = nativeImage.createFromBuffer(Buffer.from(image.bytes));
+    if (picture.isEmpty()) return false;
+    const png = picture.toPNG();
+    await clipboard.write([new ClipboardItem({ "image/png": new Blob([new Uint8Array(png)], { type: "image/png" }) })]);
+    return true;
+  }
+  const extension = ({ "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" } as Record<string, string>)[image.mimeType];
+  if (!extension) return false;
+  const name = input.reference.source === "task" ? basename(input.reference.path) : "image." + extension;
+  const session = chatSession.signal;
+  const result = await dialog.showSaveDialog(owner, { defaultPath: name, filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
+  if (result.canceled || !result.filePath || !isAbsolute(result.filePath) || owner !== mainWindow || owner.isDestroyed() || session.aborted || signingOut || closing) return false;
+  writeFileAtomic(result.filePath, Buffer.from(image.bytes));
+  return true;
+}
+
 // Walk the API segments inside this conversation. A journal is usable only under the
 // original account, endpoint and project identity, including when reopening a worktree.
 function liveApiSegment(cliHome: string | undefined, id: string, scope: HistoryScope | null, root: string, initialProvider?: LiveCliProvider) {
@@ -5509,6 +5531,8 @@ function registerIpc() {
   main("desktop:choose-code-references", (value) => chooseCodeReferences(codeReferenceKind.parse(value)));
   main("desktop:remove-code-reference", async (value) => {
     const id = z.uuid().parse(value);
+    // While a run is being started it may still be reading the draft's copies; the draft stays as it is until then.
+    if (choosing) throw new Error("A Code run is starting.");
     const reference = codeReferences.get(id);
     codeReferences.delete(id);
     // A copy this app made for the draft goes with it; any other file, the attachment folder's included, is never touched.
@@ -5517,6 +5541,7 @@ function registerIpc() {
   });
   main("desktop:paste-code-image", (value) => pasteCodeImage(codePastedImage.parse(value)));
   main("desktop:preview-code-reference", (value) => previewCodeReference(codeReferencePreview.parse(value)));
+  main("desktop:code-reference-image", (value) => codeReferenceImage(codeReferenceImageAction.parse(value)));
   main("desktop:open-code-run", (value) => { openLiveCodeRun(z.uuid().parse(value)); });
   main("desktop:new-task", async () => {
     if (pendingMutation || choosing || !leaveCodeConversation()) throw new Error("The current task cannot be left yet.");

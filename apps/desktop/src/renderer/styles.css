@@ -319,6 +319,13 @@ pre, code { font-family: var(--font-code); }
 .saved-attachments li.has-preview span { padding-inline: 2px; }
 .code-reference-thumb { display: block; width: 100%; height: 64px; object-fit: contain; border-radius: 6px; background: var(--surface); }
 .saved-attachments .code-reference-thumb { height: 114px; }
+.code-reference-open { display: block; width: 100%; padding: 0; border: 0; border-radius: 6px; background: none; cursor: zoom-in; }
+.code-reference-open:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
+.code-image-viewer { max-width: 92vw; max-height: 92vh; padding: 12px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+.code-image-viewer::backdrop { background: #0a1020b3; }
+.code-image-viewer img { display: block; max-width: calc(92vw - 26px); max-height: calc(92vh - 90px); margin: 0 auto; object-fit: contain; border-radius: 8px; }
+.code-image-viewer footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.code-image-viewer footer p { margin: 0 auto 0 0; color: var(--muted); font-size: 13px; }
 .generated-files { display: grid; gap: 6px; padding: 0; margin: 8px 0 0; list-style: none; }
 .generated-file { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px;
   border: 1px solid var(--line); border-radius: 9px; }
