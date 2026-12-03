@@ -17,7 +17,7 @@ function errorText(copy: Copy, code: GitErrorCode): string {
     "commit-failed": copy.errorCommitFailed, detached: copy.errorDetached, "no-commits": copy.errorNoCommits, "no-remote": copy.errorNoRemote,
     "remote-unsupported": copy.errorRemoteUnsupported, "default-branch": copy.errorDefaultBranch, "config-blocked": copy.errorConfigBlocked,
     "nothing-to-publish": copy.errorNothingToPublish, "gh-missing": copy.ghMissing, "gh-signed-out": copy.ghSignedOut,
-    "pr-needs-github": copy.errorPrNeedsGithub, "pr-same-branch": copy.errorPrSameBranch, denied: copy.errorDenied, changed: copy.errorChanged,
+    "pr-needs-github": copy.errorPrNeedsGithub, "pr-same-branch": copy.errorPrSameBranch, "pr-conflicts": copy.errorPrConflicts, denied: copy.errorDenied, changed: copy.errorChanged,
     "push-rejected": copy.errorPushRejected, "push-failed": copy.errorPushFailed,
     "draft-failed": copy.draftFailed, "draft-empty": copy.draftEmpty, "model-unavailable": copy.draftNoModel,
   };
