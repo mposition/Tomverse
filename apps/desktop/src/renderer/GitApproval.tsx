@@ -31,13 +31,15 @@ export function GitApprovalSection({ git, language }: { git: GitApprovalView; la
       {publish.uncommitted > 0 && <p role="note">{fill(copy.approvalUncommitted, { count: publish.uncommitted })}</p>}
       {publish.pullRequest && <>
         <h3>{copy.approvalPrHeading}</h3>
-        {/* A trial merge with the latest base: a stale or conflicting branch is named before the person approves. */}
+        {/* A trial merge with the base: a stale or conflicting branch is named before the person approves. Which base it used (just
+            fetched or the last fetched one) and whether the trial ran at all come first, so no line overstates what was checked. */}
+        {publish.pullRequest.baseStale && <p role="note">{fill(copy.approvalPrBaseStale, { base: publish.pullRequest.base })}</p>}
+        {publish.pullRequest.conflictsUnchecked && <p role="note">{fill(copy.approvalPrConflictsUnchecked, { base: publish.pullRequest.base })}</p>}
         {!!publish.pullRequest.conflictCount && <div role="alert" className="git-approval-conflicts" data-testid="git-approval-conflicts">
           <p>{fill(copy.approvalPrConflicts, { count: publish.pullRequest.conflictCount, base: publish.pullRequest.base })}</p>
           <ul>{publish.pullRequest.conflicts?.map((path) => <li key={path}><code>{path}</code></li>)}</ul>
         </div>}
         {!!publish.pullRequest.behindBase && <p role="note">{fill(copy.approvalPrBehind, { count: publish.pullRequest.behindBase, base: publish.pullRequest.base })}</p>}
-        {publish.pullRequest.baseStale && <p role="note">{fill(copy.approvalPrBaseStale, { base: publish.pullRequest.base })}</p>}
         <dl>
           <dt>{copy.approvalPrRepository}</dt><dd><code>{publish.pullRequest.repo}</code></dd>
           <dt>{copy.approvalPrBase}</dt><dd><code>{publish.pullRequest.base}</code> ← <code>{publish.pullRequest.head}</code></dd>

@@ -240,16 +240,19 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
     const baseRef = freshBase ?? "refs/remotes/" + chosen.name + "/" + input.pullRequest.base;
     const count = await text(ctx, ["rev-list", "--count", baseRef + ".." + head, "--"]);
     const behind = await text(ctx, ["rev-list", "--count", head + ".." + baseRef, "--"]);
-    // A trial merge as GitHub would do it. A merge driver in the configuration is a program, so with one configured (exit 0) the
-    // trial is left out: nothing of the repository runs before the person approves.
+    // A trial merge as GitHub would do it. A merge driver in the configuration is a program, so with one configured (exit 0), a
+    // failed lookup or a configuration that turned unsafe, the trial is left out and the card says so: nothing of the repository
+    // runs before the person approves.
     const drivers = await ctx.run(["config", "--get-regexp", "^merge\\..+\\.driver$"]);
-    const trial = drivers.code === 1 ? await ctx.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", baseRef, head], { timeoutMs: 60_000 }) : null;
-    // Exit 1 is a merge with conflicts: the tree id, then one conflicted path per line. Any other outcome leaves the check out.
+    const trial = drivers.code === 1 && await ctx.checkConfig()
+      ? await ctx.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", baseRef, head], { timeoutMs: 60_000 }) : null;
+    // Exit 0 is a clean merge; exit 1 has conflicts: the tree id, then one conflicted path per line. Anything else is unchecked.
     const conflicts = trial?.code === 1 ? trial.stdout.split("\n").slice(1).map((line) => line.trim()).filter(Boolean) : [];
+    const checked = trial?.code === 0 || (trial?.code === 1 && conflicts.length > 0);
     pullRequest = { ...input.pullRequest, repo, head: remoteBranch, ...(count && /^\d+$/.test(count) ? { commitsAgainstBase: Number(count) } : {}),
       ...(behind && /^[1-9]\d*$/.test(behind) ? { behindBase: Number(behind) } : {}),
       ...(conflicts.length ? { conflicts: conflicts.slice(0, 20).map((path) => cleanExternalText(path, 300)), conflictCount: conflicts.length } : {}),
-      ...(freshBase ? {} : { baseStale: true as const }) };
+      ...(checked ? {} : { conflictsUnchecked: true as const }), ...(freshBase ? {} : { baseStale: true as const }) };
   }
   const view: PublishPlan["view"] = {
     remote: { name: chosen.name, url: displayRemote(chosen.url) }, localBranch: branch, remoteBranch, head, commits,
@@ -265,7 +268,8 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
  * last fetched base and says so. Never under a repository configuration that can start programs.
  */
 async function fetchBase(ctx: GitContext, input: GitPublishInput): Promise<string | null> {
-  if (!input.pullRequest || ctx.blocked) return null;
+  // The configuration is read again now: the fetch runs before any card, so a program added to it since must not start.
+  if (!input.pullRequest || ctx.blocked || !await ctx.checkConfig()) return null;
   const branch = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const chosen = branch ? (await remoteChoice(ctx, branch, input.remote)).chosen : null;
   if (!chosen || chosen.addresses !== 1 || !supportedRemote(chosen.url)) return null;

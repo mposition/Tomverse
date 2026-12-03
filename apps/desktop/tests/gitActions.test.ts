@@ -377,7 +377,20 @@ test("The trial merge never runs a configured merge driver, and a base that cann
   const person = approvals(false);
   await publishBranch(ctx, { pullRequest: draft }, "user", person);
   assert.equal(existsSync(marker), false);
-  assert.equal(person.views[0]?.publish?.pullRequest?.conflictCount, undefined);
+  // Skipped is not clean: the card says the conflicts were not checked, and an agent is not refused on a check that never ran.
+  assert.deepEqual([person.views[0]?.publish?.pullRequest?.conflictCount, person.views[0]?.publish?.pullRequest?.conflictsUnchecked], [undefined, true]);
+  const agent = approvals(false);
+  assert.deepEqual(await publishBranch(ctx, { pullRequest: { ...draft, draft: true } }, "agent", agent), { status: "error", code: "denied" });
+  assert.equal(agent.views.length, 1);
+  git(work, "config", "--unset", "merge.probe.driver");
+  // A program added to the configuration after the context opened stops the fetch before any card.
+  const helper = join(work, "..", "helper-ran-" + counter++);
+  git(work, "config", "credential.helper", "!echo ran > '" + helper.replace(/\\/g, "/") + "'");
+  const late = approvals(false);
+  await publishBranch(ctx, { pullRequest: draft }, "user", late);
+  assert.equal(existsSync(helper), false);
+  assert.deepEqual([late.views[0]?.publish?.pullRequest?.baseStale, late.views[0]?.publish?.pullRequest?.conflictsUnchecked], [true, true]);
+  git(work, "config", "--unset", "credential.helper");
   // A base the remote does not have cannot be fetched: the card says the figures use the last fetched base.
   const missing = approvals(false);
   await publishBranch(ctx, { pullRequest: { ...draft, base: "release" } }, "user", missing);

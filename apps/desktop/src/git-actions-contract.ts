@@ -133,6 +133,8 @@ export type GitApprovalView = {
       /** Against the base as just fetched: how far the branch is behind it, and the files a merge would conflict on (first 20). */
       behindBase?: number; conflicts?: string[]; conflictCount?: number;
       /** The base could not be fetched for this check: the figures are against the last fetched base. */
-      baseStale?: true };
+      baseStale?: true;
+      /** The trial merge did not run (a merge driver is configured, or it failed): conflicts are unknown, not absent. */
+      conflictsUnchecked?: true };
   };
 };
