@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type {
@@ -204,7 +205,7 @@ type PublishPlan = { view: NonNullable<GitApprovalView["publish"]>; digest: stri
 
 const protectedBranches = new Set(["main", "master"]);
 
-async function publishPlan(ctx: GitContext, input: GitPublishInput): Promise<PublishPlan | GitFailure> {
+async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: string | null = null): Promise<PublishPlan | GitFailure> {
   if (ctx.blocked) return fail("config-blocked");
   const branch = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (!branch) return fail("detached");
@@ -235,17 +236,20 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput): Promise<Pub
     if (input.pullRequest.base === remoteBranch) return fail("pr-same-branch");
     const status = await readGhStatus(ctx.gh);
     if (status.state !== "ready") return fail(status.state === "missing" ? "gh-missing" : "gh-signed-out");
-    const range = "refs/remotes/" + chosen.name + "/" + input.pullRequest.base + ".." + head;
-    const count = await text(ctx, ["rev-list", "--count", range, "--"]);
-    // A trial merge against the base, as GitHub would do it: a stale branch shows how far behind it is and what would conflict.
-    const baseRef = "refs/remotes/" + chosen.name + "/" + input.pullRequest.base;
+    // The base fetched for this attempt; if that fetch failed, the last fetched base, and the card says so.
+    const baseRef = freshBase ?? "refs/remotes/" + chosen.name + "/" + input.pullRequest.base;
+    const count = await text(ctx, ["rev-list", "--count", baseRef + ".." + head, "--"]);
     const behind = await text(ctx, ["rev-list", "--count", head + ".." + baseRef, "--"]);
-    const trial = await ctx.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", baseRef, head], { timeoutMs: 60_000 });
-    // Exit 1 is a merge with conflicts: the tree id, then one conflicted path per line. Any other failure leaves the check out.
-    const conflicts = trial.code === 1 ? trial.stdout.split("\n").slice(1).map((line) => line.trim()).filter(Boolean) : [];
+    // A trial merge as GitHub would do it. A merge driver in the configuration is a program, so with one configured (exit 0) the
+    // trial is left out: nothing of the repository runs before the person approves.
+    const drivers = await ctx.run(["config", "--get-regexp", "^merge\\..+\\.driver$"]);
+    const trial = drivers.code === 1 ? await ctx.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", baseRef, head], { timeoutMs: 60_000 }) : null;
+    // Exit 1 is a merge with conflicts: the tree id, then one conflicted path per line. Any other outcome leaves the check out.
+    const conflicts = trial?.code === 1 ? trial.stdout.split("\n").slice(1).map((line) => line.trim()).filter(Boolean) : [];
     pullRequest = { ...input.pullRequest, repo, head: remoteBranch, ...(count && /^\d+$/.test(count) ? { commitsAgainstBase: Number(count) } : {}),
       ...(behind && /^[1-9]\d*$/.test(behind) ? { behindBase: Number(behind) } : {}),
-      ...(conflicts.length ? { conflicts: conflicts.slice(0, 20).map((path) => cleanExternalText(path, 300)), conflictCount: conflicts.length } : {}) };
+      ...(conflicts.length ? { conflicts: conflicts.slice(0, 20).map((path) => cleanExternalText(path, 300)), conflictCount: conflicts.length } : {}),
+      ...(freshBase ? {} : { baseStale: true as const }) };
   }
   const view: PublishPlan["view"] = {
     remote: { name: chosen.name, url: displayRemote(chosen.url) }, localBranch: branch, remoteBranch, head, commits,
@@ -256,18 +260,22 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput): Promise<Pub
 }
 
 /**
- * Brings the pull request's base up to date before the plan, so the card's trial merge sees what GitHub will. Only the base branch is
- * fetched, never under a repository configuration that can start programs; if the fetch fails the last fetched base is used.
+ * Fetches only the pull request's base into a new private ref for this attempt, so the card's trial merge sees what GitHub will and
+ * the person's own remote-tracking branches are left alone. The ref exists only if the fetch succeeded: null means the plan uses the
+ * last fetched base and says so. Never under a repository configuration that can start programs.
  */
-async function fetchBase(ctx: GitContext, input: GitPublishInput) {
-  if (!input.pullRequest || ctx.blocked) return;
+async function fetchBase(ctx: GitContext, input: GitPublishInput): Promise<string | null> {
+  if (!input.pullRequest || ctx.blocked) return null;
   const branch = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const chosen = branch ? (await remoteChoice(ctx, branch, input.remote)).chosen : null;
-  if (!chosen || chosen.addresses !== 1 || !supportedRemote(chosen.url)) return;
+  if (!chosen || chosen.addresses !== 1 || !supportedRemote(chosen.url)) return null;
   const base = input.pullRequest.base;
-  if ((await ctx.run(["check-ref-format", "refs/heads/" + base])).code !== 0) return;
-  await ctx.run(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", chosen.name,
-    "refs/heads/" + base + ":refs/remotes/" + chosen.name + "/" + base], { timeoutMs: 60_000 });
+  if ((await ctx.run(["check-ref-format", "refs/heads/" + base])).code !== 0) return null;
+  const ref = "refs/tomverse/pr-base/" + randomUUID();
+  // An empty --refmap stops Git from also moving the configured remote-tracking branch on the side.
+  const fetched = await ctx.run(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", chosen.name,
+    "refs/heads/" + base + ":" + ref], { timeoutMs: 60_000 });
+  return fetched.code === 0 && await text(ctx, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]) ? ref : null;
 }
 
 const rejected = /rejected|non-fast-forward|fetch first|stale info|protected branch|denied/i;
@@ -279,8 +287,14 @@ const rejected = /rejected|non-fast-forward|fetch first|stale info|protected bra
  */
 export async function publishBranch(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals):
   Promise<GitPublishResult | GitFailure> {
-  await fetchBase(ctx, input);
-  const first = await publishPlan(ctx, input);
+  const freshBase = await fetchBase(ctx, input);
+  try { return await publishWithBase(ctx, input, origin, approvals, freshBase); }
+  finally { if (freshBase) await ctx.run(["update-ref", "--stdin"], { input: "delete " + freshBase + "\n" }); }
+}
+
+async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals, freshBase: string | null):
+  Promise<GitPublishResult | GitFailure> {
+  const first = await publishPlan(ctx, input, freshBase);
   if ("status" in first) return first;
   // An agent's pull request that cannot merge goes back to the agent before any card: it rebuilds the branch from the base.
   if (origin === "agent" && first.view.pullRequest?.conflictCount) return fail("pr-conflicts");
@@ -289,7 +303,7 @@ export async function publishBranch(ctx: GitContext, input: GitPublishInput, ori
   try { approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket); }
   catch { approved = false; }
   if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
-  const second = await publishPlan(ctx, input);
+  const second = await publishPlan(ctx, input, freshBase);
   if ("status" in second) { approvals.ledger.revoke(ticket); return second; }
   if (!await ctx.checkConfig() || approvals.stillAllowed?.() === false) { approvals.ledger.revoke(ticket); return fail("denied"); }
   if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");

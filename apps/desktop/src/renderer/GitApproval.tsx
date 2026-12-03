@@ -37,6 +37,7 @@ export function GitApprovalSection({ git, language }: { git: GitApprovalView; la
           <ul>{publish.pullRequest.conflicts?.map((path) => <li key={path}><code>{path}</code></li>)}</ul>
         </div>}
         {!!publish.pullRequest.behindBase && <p role="note">{fill(copy.approvalPrBehind, { count: publish.pullRequest.behindBase, base: publish.pullRequest.base })}</p>}
+        {publish.pullRequest.baseStale && <p role="note">{fill(copy.approvalPrBaseStale, { base: publish.pullRequest.base })}</p>}
         <dl>
           <dt>{copy.approvalPrRepository}</dt><dd><code>{publish.pullRequest.repo}</code></dd>
           <dt>{copy.approvalPrBase}</dt><dd><code>{publish.pullRequest.base}</code> ← <code>{publish.pullRequest.head}</code></dd>

@@ -123,6 +123,7 @@ type Copy = {
   approvalPrCommits: string;
   approvalPrConflicts: string;
   approvalPrBehind: string;
+  approvalPrBaseStale: string;
   approvalCommits: string;
   approvalMoreCommits: string;
   approvalUncommitted: string;
@@ -263,6 +264,7 @@ export const desktopGitCopy = {
     approvalPrCommits: "PR commits relative to the locally recorded base",
     approvalPrConflicts: "{count} files conflict with the latest {base}. This pull request cannot merge until they are resolved.",
     approvalPrBehind: "The branch is {count} commits behind the latest {base}.",
+    approvalPrBaseStale: "The latest {base} could not be fetched, so these figures use the last fetched {base}.",
     approvalCommits: "Commits that will be uploaded ({count})",
     approvalMoreCommits: "and {count} more",
     approvalUncommitted: "{count} uncommitted file(s) are not included.",
@@ -401,6 +403,7 @@ export const desktopGitCopy = {
     approvalPrCommits: "로컬에 기록된 기준 브랜치 대비 PR 커밋 수",
     approvalPrConflicts: "최신 {base}와 충돌하는 파일이 {count}개 있습니다. 해결하기 전에는 이 PR을 병합할 수 없습니다.",
     approvalPrBehind: "이 브랜치는 최신 {base}보다 커밋 {count}개 뒤처져 있습니다.",
+    approvalPrBaseStale: "최신 {base}를 가져오지 못해 마지막으로 가져온 {base} 기준으로 확인했습니다.",
     approvalCommits: "업로드될 커밋 ({count})",
     approvalMoreCommits: "그 외 {count}개",
     approvalUncommitted: "커밋하지 않은 파일 {count}개는 포함되지 않습니다.",
@@ -539,6 +542,7 @@ export const desktopGitCopy = {
     approvalPrCommits: "相对本地记录的目标分支的 PR 提交数",
     approvalPrConflicts: "有 {count} 个文件与最新的 {base} 冲突。解决之前无法合并此拉取请求。",
     approvalPrBehind: "该分支落后最新的 {base} {count} 个提交。",
+    approvalPrBaseStale: "无法获取最新的 {base}，以上数据基于上次获取的 {base}。",
     approvalCommits: "将上传的提交（{count}）",
     approvalMoreCommits: "以及另外 {count} 个",
     approvalUncommitted: "{count} 个未提交的文件不会包含在内。",
@@ -677,6 +681,7 @@ export const desktopGitCopy = {
     approvalPrCommits: "相對本機記錄的目標分支的 PR 提交數",
     approvalPrConflicts: "有 {count} 個檔案與最新的 {base} 衝突。解決之前無法合併此拉取請求。",
     approvalPrBehind: "此分支落後最新的 {base} {count} 個提交。",
+    approvalPrBaseStale: "無法取得最新的 {base}，以上資料以上次取得的 {base} 為準。",
     approvalCommits: "將上傳的提交（{count}）",
     approvalMoreCommits: "以及另外 {count} 個",
     approvalUncommitted: "{count} 個未提交的檔案不會包含在內。",
@@ -815,6 +820,7 @@ export const desktopGitCopy = {
     approvalPrCommits: "Commits de la PR par rapport à la base locale",
     approvalPrConflicts: "{count} fichiers sont en conflit avec {base} à jour. Cette pull request ne peut pas être fusionnée avant leur résolution.",
     approvalPrBehind: "La branche a {count} commits de retard sur {base} à jour.",
+    approvalPrBaseStale: "Impossible de récupérer {base} à jour : ces chiffres utilisent le dernier {base} récupéré.",
     approvalCommits: "Commits qui seront envoyés ({count})",
     approvalMoreCommits: "et {count} de plus",
     approvalUncommitted: "{count} fichier(s) non validé(s) ne sont pas inclus.",
@@ -953,6 +959,7 @@ export const desktopGitCopy = {
     approvalPrCommits: "PR-Commits gegenüber dem lokalen Basisstand",
     approvalPrConflicts: "{count} Dateien stehen im Konflikt mit dem aktuellen {base}. Dieser Pull Request kann erst nach ihrer Auflösung zusammengeführt werden.",
     approvalPrBehind: "Der Branch liegt {count} Commits hinter dem aktuellen {base}.",
+    approvalPrBaseStale: "Der aktuelle {base} konnte nicht abgerufen werden; diese Angaben beruhen auf dem zuletzt abgerufenen {base}.",
     approvalCommits: "Commits, die hochgeladen werden ({count})",
     approvalMoreCommits: "und {count} weitere",
     approvalUncommitted: "{count} nicht committete Datei(en) sind nicht enthalten.",
@@ -1091,6 +1098,7 @@ export const desktopGitCopy = {
     approvalPrCommits: "Commits del PR respecto a la base local",
     approvalPrConflicts: "{count} archivos entran en conflicto con {base} actual. Este pull request no se puede fusionar hasta resolverlos.",
     approvalPrBehind: "La rama va {count} commits por detrás de {base} actual.",
+    approvalPrBaseStale: "No se pudo obtener {base} actual; estas cifras usan el último {base} obtenido.",
     approvalCommits: "Commits que se subirán ({count})",
     approvalMoreCommits: "y {count} más",
     approvalUncommitted: "No se incluyen {count} archivo(s) sin confirmar.",
@@ -1229,6 +1237,7 @@ export const desktopGitCopy = {
     approvalPrCommits: "Commits do PR em relação à base local",
     approvalPrConflicts: "{count} arquivos conflitam com {base} atual. Este pull request não pode ser mesclado até que sejam resolvidos.",
     approvalPrBehind: "A branch está {count} commits atrás de {base} atual.",
+    approvalPrBaseStale: "Não foi possível buscar {base} atual; estes números usam o último {base} obtido.",
     approvalCommits: "Commits que serão enviados ({count})",
     approvalMoreCommits: "e mais {count}",
     approvalUncommitted: "{count} arquivo(s) sem commit não estão incluídos.",

@@ -131,6 +131,8 @@ export type GitApprovalView = {
     commits: Array<{ sha: string; subject: string; author: string }>; moreCommits: number; uncommitted: number;
     pullRequest?: { repo: string; head: string; base: string; title: string; body: string; draft: boolean; labels?: string[]; commitsAgainstBase?: number;
       /** Against the base as just fetched: how far the branch is behind it, and the files a merge would conflict on (first 20). */
-      behindBase?: number; conflicts?: string[]; conflictCount?: number };
+      behindBase?: number; conflicts?: string[]; conflictCount?: number;
+      /** The base could not be fetched for this check: the figures are against the last fetched base. */
+      baseStale?: true };
   };
 };

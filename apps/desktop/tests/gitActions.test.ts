@@ -340,8 +340,34 @@ test("A pull request is checked against the freshly fetched base: an agent's con
   const person = approvals(false);
   assert.deepEqual(await publishBranch(ctx, { pullRequest: draft }, "user", person), { status: "error", code: "denied" });
   const shown = person.views[0]?.publish?.pullRequest;
-  assert.deepEqual([shown?.conflicts, shown?.conflictCount, shown?.behindBase], [["a.txt"], 1, 1]);
+  assert.deepEqual([shown?.conflicts, shown?.conflictCount, shown?.behindBase, shown?.baseStale], [["a.txt"], 1, 1, undefined]);
   assert.equal(remoteRefs(bare), before);
+  // The base was fetched into a private ref per attempt and removed: the person's remote-tracking branch is untouched.
+  assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
+  assert.equal(git(work, "rev-parse", "refs/remotes/origin/main"), git(work, "rev-parse", "main"));
+});
+
+test("The trial merge never runs a configured merge driver, and a base that cannot be fetched is named on the card", async () => {
+  const gh: GhRunner = async (args) => args[0] === "auth" ? { code: 0, stdout: "", stderr: "" } : { code: 1, stdout: "", stderr: "" };
+  const { work, bare, ctx } = await repository({ gh, githubRepo: "example/site" });
+  // Both sides change a.txt, so a merge would hand it to the configured driver (git merge-tree does run one).
+  const other = folder("other");
+  git(other, "clone", "-q", bare, ".");
+  writeFileSync(join(other, "a.txt"), "theirs\n");
+  git(other, "commit", "-q", "-am", "Change a on main");
+  git(other, "push", "-q", "origin", "main");
+  await featureCommit(work, ctx, "a.txt");
+  const marker = join(work, "..", "driver-ran-" + counter++);
+  git(work, "config", "merge.probe.driver", "echo ran > '" + marker.replace(/\\/g, "/") + "'");
+  writeFileSync(join(work, ".git", "info", "attributes"), "* merge=probe\n");
+  const person = approvals(false);
+  await publishBranch(ctx, { pullRequest: draft }, "user", person);
+  assert.equal(existsSync(marker), false);
+  assert.equal(person.views[0]?.publish?.pullRequest?.conflictCount, undefined);
+  // A base the remote does not have cannot be fetched: the card says the figures use the last fetched base.
+  const missing = approvals(false);
+  await publishBranch(ctx, { pullRequest: { ...draft, base: "release" } }, "user", missing);
+  assert.equal(missing.views[0]?.publish?.pullRequest?.baseStale, true);
 });
 
 test("An agent's push and pull request never run on anything but a granted card: denied, closed, thrown and unanswered cards all leave the remote and gh untouched", async () => {
