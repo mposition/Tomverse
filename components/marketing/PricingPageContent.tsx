@@ -1437,7 +1437,7 @@ export function PricingPageContent() {
   const mobileSummary = pricingMobilePlanSummaryCopy[lang];
 
   return (
-    <main className="min-h-screen bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
+    <main className="min-h-page bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <MarketingHeader />
 
       <section lang={lang} className={`mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20 ${lang === "ko" ? "break-keep break-words" : ""}`}>
