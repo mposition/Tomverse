@@ -44,7 +44,7 @@ import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteReques
 import { inspectLocalGit, readLocalGitView } from "./git-worktree";
 import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, readLocalProposal, scriptGuidance, searchProject, type LocalAction } from "./provider-cli-project";
 import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./project-scripts";
-import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, readCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
+import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
@@ -778,7 +778,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       } catch { return "Desktop could not verify this project action. Check the selected project and its permission rules."; }
     };
     const acpResults: { request: LocalAction; result: string }[] = [];
-    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: ReturnType<typeof readCliGitProposal> } = { local: null, ssh: null, write: null, git: null };
+    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null } = { local: null, ssh: null, write: null, git: null };
     let runMode = command.permission;
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
@@ -814,12 +814,15 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
               refreshSoon();
               return;
             }
-            const git = readCliGitProposal(event.text);
+            const split = splitCliGitProposal(event.text);
+            const git = split?.proposal;
             if (git && (git.kind === "inspect" ? canInspect() : gitRequested)) {
               proposals.git = git;
               proposals.ssh = null;
               proposals.write = null;
               transcript.clearStreaming();
+              // The explanation written before the block stays in the conversation; the block itself becomes the card.
+              if (split.prose) transcript.apply({ ...event, text: split.prose });
               refreshSoon();
               return;
             }

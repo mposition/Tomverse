@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { gitInspectionForShell, isGithubSignInProbe, readCliGitProposal } from "../src/host/provider-cli-github";
+import { gitInspectionForShell, isGithubSignInProbe, readCliGitProposal, splitCliGitProposal } from "../src/host/provider-cli-github";
 import {
   createPullRequest, checkRunReference, cleanExternalText, createFixtureGhRunner, createGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
   readPullRequestWithGh, type GhRunner,
@@ -55,7 +55,12 @@ test("only complete typed Git proposals with a draft PR and supported labels ent
   const pr = { title: "Fixture", body: "Changes", draft: true, base: "develop", labels: ["ci:hold"] };
   const action = { kind: "publish", remoteBranch: "feature/test", pullRequest: pr };
   assert.deepEqual(readCliGitProposal(fenced(action)), action);
-  assert.equal(readCliGitProposal("Example\n" + fenced(action)), null);
+  // A model's explanation before the block keeps the proposal, as prose; the block must end the message.
+  assert.deepEqual(splitCliGitProposal("Pushing the whole branch.\n\n" + fenced(action)), { proposal: action, prose: "Pushing the whole branch." });
+  assert.deepEqual(readCliGitProposal("Example\r\n" + fenced(action).replaceAll("\n", "\r\n") + "\r\n"), action);
+  assert.equal(readCliGitProposal(fenced(action) + "\nThen I will continue."), null);
+  assert.equal(readCliGitProposal("Example: " + fenced(action)), null);
+  assert.equal(readCliGitProposal(fenced(action) + "\n" + fenced(action)), null);
   for (const invalid of [{ kind: "publish" }, { ...action, approved: true }, { ...action, pullRequest: { ...pr, draft: false } },
     { ...action, pullRequest: { ...pr, labels: ["auto-merge"] } }]) assert.equal(readCliGitProposal(fenced(invalid)), null);
 });
