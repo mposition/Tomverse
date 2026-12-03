@@ -1,5 +1,6 @@
 import { reportedTaskList, taskListBlock, type ReportedStep } from "../reported-task-list";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
+import { splitTaskProposals } from "./provider-cli-task";
 import { CODE_GITHUB_PROMPT_CONTEXT } from "../../../../lib/codeTaskTitleContract";
 import { AMUX_DELEGATION_CONTEXT } from "../../../../lib/desktopAmuxDelegation";
 import { createHash, randomUUID } from "node:crypto";
@@ -144,7 +145,9 @@ export function createTranscript(clean: (text: string) => string, source?: () =>
         streaming = (streaming + event.text).slice(-LIVE_CLI_LIMITS.message);
       } else if (event.type === "message") {
         streaming = "";
-        place(`message:${event.id}`, { role: "assistant", text: clean(event.text), ...(source && { source: source() }) });
+        const { text, newTasks } = splitTaskProposals(event.text);
+        const tasks = newTasks.map(({ title, prompt }) => ({ title: clean(title), prompt: clean(prompt) }));
+        place(`message:${event.id}`, { role: "assistant", text: clean(text), ...(source && { source: source() }), ...(tasks.length ? { newTasks: tasks } : {}) });
       } else if (event.type === "command") {
         const key = `tool:${event.id}`;
         const at = positions.get(key);
