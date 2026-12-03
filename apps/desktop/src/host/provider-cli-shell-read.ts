@@ -96,27 +96,33 @@ function lineCount(args: string[]): { lines: number; rest: string[] } | null {
 }
 
 const plainPath = /^[\w@.,+=:\\/ -]{1,512}$/;
-const refPattern = /^[\w][\w./@^~:-]{0,240}$/;
+// No `rev:path`: Git reads that path from the repository root, which can be outside the selected project folder.
+const refPattern = /^[\w][\w./@^~-]{0,240}$/;
 
-// Option names each Git read accepts. Anything that names an output file, runs a helper program, reaches the network or
-// writes refs is absent, so it is never served (for example --output, --ext-diff, --textconv, --exec, --upload-pack).
+// Option names each Git read accepts. Anything that names an output file, runs a helper program, reaches the network,
+// writes refs or prints file contents (patches, -v) is absent, so it is never served (for example --output, --ext-diff,
+// --textconv, --exec, --upload-pack, -p). Output is names, counts and history only: a credential file's contents never
+// reach the CLI through these reads.
 const historyOptions = ["oneline", "max-count", "n", "format", "pretty", "stat", "shortstat", "numstat", "name-only", "name-status",
   "graph", "decorate", "no-decorate", "all", "branches", "remotes", "tags", "no-merges", "merges", "first-parent", "reverse", "since",
   "until", "after", "before", "author", "committer", "grep", "date", "abbrev-commit", "abbrev", "no-abbrev", "left-right", "cherry-pick",
-  "cherry-mark", "follow", "p", "patch", "no-patch", "s", "u", "unified", "w", "ignore-all-space", "ignore-space-change", "diff-filter",
+  "cherry-mark", "follow", "no-patch", "s", "diff-filter",
   "relative-date", "count", "no-color", "color", "summary", "topo-order", "date-order", "full-history", "simplify-by-decoration", "boundary"];
-const gitReads: Record<string, { options: readonly string[]; positional: "refs" | "none" | "paths" | "list"; noHelpers?: true; takesValue?: readonly string[] }> = {
+// show and diff print a patch unless one of these replaces it.
+const patchFree = ["stat", "shortstat", "numstat", "name-only", "name-status", "no-patch", "s"];
+const gitReads: Record<string, { options: readonly string[]; positional: "refs" | "none" | "paths" | "list"; noHelpers?: true;
+  takesValue?: readonly string[]; needsOne?: readonly string[] }> = {
   log: { options: historyOptions, positional: "refs", noHelpers: true, takesValue: ["n", "max-count", "author", "committer", "grep", "since", "until", "after", "before", "date", "format", "pretty"] },
-  show: { options: historyOptions, positional: "refs", noHelpers: true, takesValue: ["format", "pretty"] },
-  diff: { options: ["stat", "shortstat", "numstat", "name-only", "name-status", "cached", "staged", "check", "u", "unified", "w", "ignore-all-space",
-    "ignore-space-change", "diff-filter", "merge-base", "no-color", "color", "summary", "patch", "p", "relative"], positional: "refs", noHelpers: true },
+  show: { options: historyOptions, positional: "refs", noHelpers: true, takesValue: ["format", "pretty"], needsOne: patchFree },
+  diff: { options: ["stat", "shortstat", "numstat", "name-only", "name-status", "cached", "staged", "diff-filter", "merge-base", "no-color",
+    "color", "summary", "relative"], positional: "refs", noHelpers: true, needsOne: patchFree },
   "rev-list": { options: ["count", "max-count", "n", "left-right", "first-parent", "no-merges", "merges", "reverse", "all", "oneline", "cherry-pick", "since", "until", "abbrev-commit"],
     positional: "refs", takesValue: ["n", "max-count", "since", "until"] },
   "rev-parse": { options: ["abbrev-ref", "short", "verify", "show-toplevel", "is-inside-work-tree", "symbolic-full-name", "git-dir", "show-prefix", "show-cdup", "quiet", "q"], positional: "refs" },
   "merge-base": { options: ["is-ancestor", "all", "octopus", "fork-point"], positional: "refs" },
-  status: { options: ["s", "short", "b", "branch", "porcelain", "untracked-files", "uno", "ignored", "ahead-behind", "no-ahead-behind", "no-renames", "v", "verbose"], positional: "paths" },
-  branch: { options: ["show-current", "a", "all", "r", "remotes", "v", "vv", "verbose", "list", "l", "contains", "no-contains", "merged", "no-merged", "points-at", "sort", "format", "no-color", "color"],
-    positional: "list", takesValue: ["contains", "no-contains", "merged", "no-merged", "points-at", "sort", "format"] },
+  status: { options: ["s", "short", "b", "branch", "porcelain", "untracked-files", "uno", "ignored", "ahead-behind", "no-ahead-behind", "no-renames"], positional: "paths" },
+  branch: { options: ["show-current", "a", "all", "r", "remotes", "v", "vv", "verbose", "list", "l", "contains", "no-contains", "merged", "no-merged", "points-at", "sort", "no-color", "color"],
+    positional: "list", takesValue: ["contains", "no-contains", "merged", "no-merged", "points-at", "sort"] },
   "ls-files": { options: ["cached", "c", "deleted", "d", "modified", "m", "others", "o", "exclude-standard", "full-name"], positional: "paths" },
   describe: { options: ["tags", "always", "abbrev", "long", "dirty", "exact-match", "contains"], positional: "refs" },
   "cat-file": { options: ["e", "t", "s"], positional: "refs" },
@@ -124,7 +130,8 @@ const gitReads: Record<string, { options: readonly string[]; positional: "refs" 
 };
 
 const optionName = (arg: string) => /^--?([a-z][\w-]*|\d+)(?:=|$)/.exec(arg)?.[1];
-const optionValue = /^[\w%:.,@/ +<>()[\]|'"=-]{0,240}$/;
+// %G placeholders verify signatures, which runs the configured GPG program.
+const optionValue = /^(?![\s\S]*%G)[\w%:.,@/ +<>()[\]|'"=-]{0,240}$/;
 
 function gitStep(input: string[], checkPath: (path: string) => boolean): ShellReadStep | null {
   const args = input[0] === "--no-pager" ? input.slice(1) : input;
@@ -134,6 +141,7 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
   let paths = false;
   let listing = false;
   let expectValue = false;
+  const used = new Set<string>();
   const positional: string[] = [];
   for (const arg of rest) {
     if (expectValue) { if (!optionValue.test(arg)) return null; expectValue = false; continue; }
@@ -148,6 +156,7 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
       if (value !== undefined && !optionValue.test(value)) return null;
       const flags = !arg.startsWith("--") && name.length > 1 && !spec.options.includes(name) ? [...name] : [name];
       if (!flags.every(flag => spec.options.includes(flag))) return null;
+      flags.forEach(flag => used.add(flag));
       if (value === undefined && flags.length === 1 && spec.takesValue?.includes(name)) expectValue = true;
       if (name === "list" || name === "l") listing = true;
       if (sub === "branch" && spec.takesValue?.includes(name)) listing = true;
@@ -155,16 +164,14 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
     }
     positional.push(arg);
   }
-  if (expectValue) return null;
+  if (expectValue || (spec.needsOne && !spec.needsOne.some(flag => used.has(flag)))) return null;
   for (const arg of positional) {
     if (spec.positional === "paths") { if (!checkPath(arg)) return null; continue; }
     if (spec.positional === "list") { if (!listing || !refPattern.test(arg)) return null; continue; }
-    if (spec.positional === "none" || !refPattern.test(arg) || acpSecretPath(arg.split(":")[0]!)) return null;
-    // rev:path shows file content: the path must be an ordinary project file, never a credential.
-    const colon = arg.indexOf(":");
-    if (colon >= 0 && !checkPath(arg.slice(colon + 1))) return null;
+    if (spec.positional === "none" || !refPattern.test(arg) || acpSecretPath(arg)) return null;
   }
-  return { kind: "git", args: [sub, ...(spec.noHelpers ? ["--no-ext-diff", "--no-textconv"] : []), ...rest] };
+  // Pathspec magic such as :(top) is off, and no repository setting turns on signature checks.
+  return { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", sub, ...(spec.noHelpers ? ["--no-ext-diff", "--no-textconv"] : []), ...rest] };
 }
 
 /** Maps a Git Bash or Windows spelling of a folder to an absolute path, or null when it cannot be one. */
@@ -331,7 +338,11 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
     let code = 0;
     const step = item.step;
     try {
-      if (step.kind === "cd") folder = step.dir;
+      if (step.kind === "cd") {
+        // As in the shell, a folder that does not exist fails the step, and && skips what follows.
+        if (!lstatSync(host.workspace().resolve(step.dir, "write").absolute).isDirectory()) throw new Error("not a folder");
+        folder = step.dir;
+      }
       else if (step.kind === "pwd") output = join(host.project.path, folder === "." ? "" : folder);
       else if (step.kind === "list") {
         output = step.paths.map(path => {

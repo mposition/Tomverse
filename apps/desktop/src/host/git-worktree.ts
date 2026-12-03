@@ -120,7 +120,13 @@ export async function readGitInFolder(project: ProjectRoot, folder: string, args
   await verifyGitRepository(repo);
   const cwd = realpathSync.native(join(project.path, folder));
   if (!inProjectFolder(realpathSync.native(project.path), cwd)) throw new Error("The folder is outside the project.");
-  const output = await git({ executable: repo.executable, root: cwd }, args, 10_000);
+  // A nested repository has its own settings, which were not verified: the folder must belong to the checked repository.
+  const at = { executable: repo.executable, root: cwd };
+  const [top, common] = await Promise.all([git(at, ["rev-parse", "--show-toplevel"]), gitCommonDirectory(at)]);
+  if (!same(realpathSync.native(top), realpathSync.native(repo.root)) || !same(common, repo.commonDirectory.path)) {
+    throw new Error("The folder belongs to another Git repository.");
+  }
+  const output = await git(at, args, 10_000);
   assertProjectRoot(project);
   return output;
 }

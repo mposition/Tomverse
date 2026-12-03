@@ -34,7 +34,7 @@ test("the reported compound read is one host plan, and its steps are fixed reads
   assert.ok(plan);
   assert.deepEqual(plan.items.map(item => [item.join, item.step.kind, item.quiet]), [
     ["first", "cd", false], ["and", "list", true], ["then", "git", false], ["then", "git", false], ["then", "git", true]]);
-  assert.deepEqual(plan.items[2]!.step, { kind: "git", args: ["log", "--no-ext-diff", "--no-textconv", "--oneline", "-3", "origin/develop"] });
+  assert.deepEqual(plan.items[2]!.step, { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", "log", "--no-ext-diff", "--no-textconv", "--oneline", "-3", "origin/develop"] });
   assert.deepEqual(plan.items[3]!.filters, [{ kind: "head", lines: 1 }]);
   // Git Bash spells the same folder /h/Project/...
   assert.ok(readOnlyShellPlan(bash("cd /h/Project/ai-chat-hub-desktop-studio-v2 && git status --short"), root, "win32"));
@@ -50,10 +50,20 @@ test("anything that could write, run a program, expand or leave the project keep
     "git show HEAD:.env", "git log -- .env", "ls *.ts", "ls && sleep 100 &", "ls || rm x", "find . -delete", "npm test", "grep -r x .",
     "cd src", "head -n 5", "ls | sh", "ls | tee out.txt", "git log | xargs rm", "git status 1>/dev/null", "cat notes.txt # c",
     'cat "a$b"', "ls ;; ls", "&& ls",
+    // Output that carries file contents, paths read from the repository root, and signature checks.
+    "git show HEAD:private.txt", "git cat-file -e HEAD:notes.txt", "git show HEAD", "git show --format=%h HEAD", "git diff", "git diff HEAD~1",
+    "git status -v", "git log -p", "git log --patch", "git log -u", "git log --format=%GG", "git log --pretty=format:%G?", "git branch --format=x",
   ]) assert.equal(readOnlyShellPlan(bash(command), root, "linux"), null, command);
   assert.equal(readOnlyShellPlan({ id: "r", tool: "PowerShell", input: { command: "git status" } }, root, "win32"), null);
   assert.equal(readOnlyShellPlan(bash("git status", { run_in_background: true }), root, "linux"), null);
   assert.equal(readOnlyShellPlan(bash("git status", { unexpected: 1 }), root, "linux"), null);
+});
+
+test("patch-free history reads stay served", () => {
+  for (const command of ["git show --stat HEAD", "git show -s --format=%h HEAD", "git diff --stat", "git diff --name-only HEAD~1",
+    "git log --oneline -- src", "git status -sb", "git branch --show-current", "git branch --contains HEAD", "git --no-pager log -3"]) {
+    assert.ok(readOnlyShellPlan(bash(command), "/work/project", "linux"), command);
+  }
 });
 
 test("the tokenizer keeps quoted words and refuses expansion", () => {
@@ -82,6 +92,25 @@ test("the host runs the plan with project reads and Git, in shell order", async 
   assert.deepEqual([byCommand["git rev-parse --verify nope"]!.exitCode, byCommand["git rev-parse --verify nope"]!.output], [128, ""]);
   assert.equal(byCommand["ls"]!.skipped, true);
   assert.equal(byCommand["pwd"]!.output, root);
+});
+
+test("a missing folder fails cd, and a nested repository is never read with its own settings", async () => {
+  const root = project();
+  const proj = bindProjectRoot(root);
+  mkdirSync(join(root, "nested"));
+  execFileSync("git", ["init", "-q"], { cwd: join(root, "nested"), stdio: "pipe" });
+  const run = async (command: string) => {
+    const plan = readOnlyShellPlan(bash(command), root);
+    assert.ok(plan, command);
+    return runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
+      git: (folder, args) => readGitInFolder(proj, folder, args) }, new AbortController().signal);
+  };
+  const missing = await run("cd missing && pwd");
+  assert.deepEqual(missing.map(row => [row.exitCode, row.skipped ?? false]), [[1, false], [null, true]]);
+  const [, nested] = await run("cd nested && git status --short");
+  assert.equal(nested!.exitCode, 128);
+  const [, outer] = await run("cd locales && git status --short");
+  assert.equal(outer!.exitCode, 0);
 });
 
 test("the CLI's view of a host-answered line is a done command with its results, not a failure", () => {
