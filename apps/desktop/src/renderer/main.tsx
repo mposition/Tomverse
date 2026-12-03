@@ -174,13 +174,44 @@ function CodeReferenceItem({ reference, copy, source, id, children }: {
 
   const Icon = reference.kind === "folder" ? Folder : File;
   const path = filePath === "." ? copy.rootFolder : filePath;
+  const viewer = useRef<HTMLDialogElement>(null);
+  const [viewing, setViewing] = useState(false);
+  const [imageNotice, setImageNotice] = useState<string | null>(null);
+  useEffect(() => { if (viewing && !viewer.current?.open) viewer.current?.showModal(); }, [viewing]);
+  // A pasted image is saved under a generated name; the picture says what it is, so that name is not shown under it.
+  const temporary = !!preview && filePath.startsWith(".tomverse-attachments/");
+  const label = copy.openImage.replace("{path}", () => filePath);
+  const imageAction = (action: "copy" | "save") => {
+    const input = source === "task" ? { source, id, path: filePath } as const : id ? { source, id } as const : null;
+    if (!input) return;
+    setImageNotice(null);
+    void window.desktop.codeReferenceImage({ reference: input, action }).then((done) => {
+      if (done) setImageNotice(action === "copy" ? copy.imageCopied : copy.imageSaved);
+      else if (action === "copy") setImageNotice(copy.imageActionFailed);
+    }, () => setImageNotice(copy.imageActionFailed));
+  };
   return <li className={preview ? "has-preview" : undefined}>
-    {preview ? <img className="code-reference-thumb" src={preview} alt="" draggable={false} onError={() => {
-      URL.revokeObjectURL(preview);
-      setPreview(undefined);
-    }} />
+    {preview ? <>
+      <button type="button" className="code-reference-open" aria-label={label} title={filePath} data-testid="code-reference-open"
+        onClick={() => { setImageNotice(null); setViewing(true); }}>
+        <img className="code-reference-thumb" src={preview} alt="" draggable={false} onError={() => {
+          URL.revokeObjectURL(preview);
+          setPreview(undefined);
+        }} />
+      </button>
+      {viewing && <dialog ref={viewer} className="code-image-viewer" aria-label={label} data-testid="code-image-viewer" onClose={() => setViewing(false)}
+        onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
+        <img src={preview} alt={temporary ? "" : filePath} draggable={false} />
+        <footer>
+          {imageNotice && <p role="status">{imageNotice}</p>}
+          <button className="soft" type="button" data-testid="code-image-copy" onClick={() => imageAction("copy")}>{copy.copyImage}</button>
+          <button className="soft" type="button" data-testid="code-image-save" onClick={() => imageAction("save")}>{copy.saveImage}</button>
+          <button className="primary" type="button" data-testid="code-image-close" onClick={() => viewer.current?.close()}>{copy.closeImage}</button>
+        </footer>
+      </dialog>}
+    </>
       : <Icon size={14} aria-hidden="true" />}
-    <span title={filePath}>{path}</span>
+    {!temporary && <span title={filePath}>{path}</span>}
     {children}
   </li>;
 }
@@ -1398,7 +1429,7 @@ ${text}` : text;
                 }} />
               {!dispatchingCode && !!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
                 {codeReferences.map((reference) => <CodeReferenceItem key={reference.id} reference={reference} copy={copy} source="draft" id={reference.id}>
-                  <button className="icon" type="button" disabled={busy} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
+                  <button className="icon" type="button" disabled={requesting} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
                     onClick={() => void act(async () => {
                       await window.desktop.removeCodeReference(reference.id);
                       setCodeReferences((current) => current.filter(({ id }) => id !== reference.id));

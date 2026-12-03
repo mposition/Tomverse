@@ -62,6 +62,8 @@ export const codeReferencePreview = z.discriminatedUnion("source", [
   z.object({ source: z.literal("draft"), id: z.uuid() }).strict(),
   z.object({ source: z.literal("task"), id: z.string().min(1).max(80).nullable(), path: codeReferencePath }).strict(),
 ]);
+/** Copy or save of an attached image opened in the viewer; the host reads it again through the same preview checks. */
+export const codeReferenceImageAction = z.object({ reference: codeReferencePreview, action: z.enum(["copy", "save"]) }).strict();
 /** A clipboard image for Code: the types the agents' image tools read, at most 3 MB, what view_image reads (code-attachments.ts). */
 export const codePastedImage = z.object({
   name: z.string().max(200),
@@ -629,6 +631,7 @@ export type DesktopApi = {
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;
   removeCodeReference(id: string): Promise<void>;
   previewCodeReference(input: z.input<typeof codeReferencePreview>): Promise<ImageBytes | null>;
+  codeReferenceImage(input: z.input<typeof codeReferenceImageAction>): Promise<boolean>;
   /** An image pasted into the Code composer, saved in the project's attachment folder and attached as a project file. */
   pasteCodeImage(input: z.input<typeof codePastedImage>): Promise<{ references: CodeReference[]; rejected: number }>;
   newTask(): Promise<void>;
