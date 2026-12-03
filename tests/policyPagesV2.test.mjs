@@ -168,5 +168,9 @@ test("the safety page tells where a share link's expiry date is shown, and the s
   assert.match(policyPageContent.en.safety.share.note, /expiry date/);
   // The period itself is a deployment setting, so the copy names no number of days.
   for (const locale of SEO_LOCALES) assert.doesNotMatch(policyPageContent[locale].safety.share.note, /\d/, locale);
+  // The document's security section says the same, not only "expires automatically".
+  const securityBody = (locale) => infoPages.safety[locale].sections[1].body;
+  assert.match(securityBody("en"), /expires automatically on the expiry date shown on the shared page/);
+  assert.match(securityBody("ko"), /공유된 페이지에 표시된 만료일에 자동으로 만료/);
   assert.match(source("components/share/SharedConversationView.tsx"), /t\("share\.expires"\)[\s\S]{0,40}formatDate\(expiresAt, lang\)/);
 });
