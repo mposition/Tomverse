@@ -128,6 +128,7 @@ if (trustedWindow) {
     removeCodeReference: (id: string) => ipcRenderer.invoke("desktop:remove-code-reference", id),
     pasteCodeImage: (input: Parameters<DesktopApi["pasteCodeImage"]>[0]) => ipcRenderer.invoke("desktop:paste-code-image", input),
     previewCodeReference: (input: Parameters<DesktopApi["previewCodeReference"]>[0]) => ipcRenderer.invoke("desktop:preview-code-reference", input),
+    codeReferenceImage: (input: Parameters<DesktopApi["codeReferenceImage"]>[0]) => ipcRenderer.invoke("desktop:code-reference-image", input),
     newTask: () => ipcRenderer.invoke("desktop:new-task"),
     openCodeRun: (key) => ipcRenderer.invoke("desktop:open-code-run", key),
     confirmHandoff: (input: Parameters<DesktopApi["confirmHandoff"]>[0]) => ipcRenderer.invoke("desktop:confirm-handoff", input),
