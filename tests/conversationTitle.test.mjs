@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { displayConversationTitle } from "../lib/conversationTitleText.ts";
 import { readFileSync } from "node:fs";
 import {
   sanitizeGeneratedTitle,
@@ -316,4 +317,29 @@ test("lib/conversationTitle.ts never references credit-charging functions", () =
       `lib/conversationTitle.ts must never reference ${forbidden}`
     );
   }
+});
+
+test("sanitizeGeneratedTitle cuts an over-long title on a word boundary, outside brackets, with an ellipsis", () => {
+  const result = sanitizeGeneratedTitle("월별 매출과 비용 예시 데이터 12개월치를 Excel(XLSX) 형식으로 만들어 주는 방법 안내");
+  assert.ok(result.length <= 50);
+  assert.ok(result.endsWith("…"));
+  assert.doesNotMatch(result, /\([^)]*…$/);
+  assert.equal(result, result.replace(/\s…$/, "…"));
+  const bracket = sanitizeGeneratedTitle("작은 카페 창업 계획 발표 자료를 만들기 위한 PowerPoint(PPT) 템플릿과 예시 슬라이드 구성안");
+  assert.ok(bracket.length <= 50);
+  assert.equal((bracket.match(/\(/g) ?? []).length, (bracket.match(/\)/g) ?? []).length);
+});
+
+test("sanitizeGeneratedTitle leaves titles within the cap untouched", () => {
+  assert.equal(sanitizeGeneratedTitle("Weekend Trip Planning (Sydney)"), "Weekend Trip Planning (Sydney)");
+});
+
+test("displayConversationTitle hides a bracket the stored 30-character cut left open", () => {
+  assert.equal(
+    displayConversationTitle("작은 카페 창업 계획 발표 자료를 PowerPoint("),
+    "작은 카페 창업 계획 발표 자료를 PowerPoint…",
+  );
+  assert.equal(displayConversationTitle("월별 매출과 비용 예시 데이터 12개월치를 Excel("), "월별 매출과 비용 예시 데이터 12개월치를 Excel…");
+  assert.equal(displayConversationTitle("Plan (draft) for May"), "Plan (draft) for May");
+  assert.equal(displayConversationTitle("A plain title"), "A plain title");
 });

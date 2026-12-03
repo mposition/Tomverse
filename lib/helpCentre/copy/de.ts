@@ -33,6 +33,8 @@ export const de: HelpLocaleCopy = {
       "Die Antwort bricht mittendrin ab",
     ],
     searchPlaceholder: "Anleitungen durchsuchen, z. B. Credits, Bildbearbeitung, Konto löschen",
+    searchLabel: "Anleitungen durchsuchen",
+    askLabel: "Stelle eine Frage",
     searchEmpty: "Es wurde keine passende Anleitung gefunden. Suchen Sie mit anderen Wörtern oder wenden Sie sich an den Support.",
     commonTasks: "Häufige Aufgaben",
     allGuides: "Alle Anleitungen",

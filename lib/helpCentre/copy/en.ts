@@ -32,6 +32,8 @@ export const en: HelpLocaleCopy = {
       "The answer stopped partway",
     ],
     searchPlaceholder: "Search guides, e.g. credits, image editing, delete account",
+    searchLabel: "Search guides",
+    askLabel: "Ask a question",
     searchEmpty: "No matching guides found. Try different words, or contact support.",
     commonTasks: "Common tasks",
     allGuides: "All guides",

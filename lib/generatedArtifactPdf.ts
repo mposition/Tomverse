@@ -18,10 +18,11 @@
  *
  * Line breaking measures every glyph against the embedded font's own advance
  * widths, so a line fits because it was measured rather than because a
- * character count guessed. Korean breaks between any two syllables, which is
- * how Korean body text wraps; the document title prefers whole words.
- * Latin breaks at spaces and falls back to mid-word only when a single word
- * is wider than the column.
+ * character count guessed. Korean breaks at spaces, so an eojeol (a stem plus
+ * its particles, "활용합니다.") is never split across two lines. Chinese and
+ * Japanese have no spaces and break between characters. Latin breaks at
+ * spaces too. All of them fall back to mid-word only when a single word is
+ * wider than the column.
  *
  * ## A character the font cannot draw
  *
@@ -175,11 +176,9 @@ const glyphsWidth = (glyphs: readonly Glyph[], size: number, unitsPerEm: number)
 
 /** Whether a line may break *before* this character. */
 const breaksBefore = (codePoint: number): boolean =>
-  // Hangul syllables and jamo, kana and ideographs: Korean, Japanese and
-  // Chinese wrap between characters rather than at spaces.
-  (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
-  (codePoint >= 0x1100 && codePoint <= 0x11ff) ||
-  (codePoint >= 0x3130 && codePoint <= 0x318f) ||
+  // Kana and ideographs: Japanese and Chinese wrap between characters because
+  // they have no spaces. Hangul is deliberately absent -- Korean is spaced, and
+  // a break inside an eojeol ("활용합니 / 다.") reads as a defect.
   (codePoint >= 0x3040 && codePoint <= 0x30ff) ||
   (codePoint >= 0x4e00 && codePoint <= 0x9fff) ||
   (codePoint >= 0xf900 && codePoint <= 0xfaff);

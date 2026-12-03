@@ -14,3 +14,11 @@ test("mobile plugin navigation sits in its own bottom row instead of floating ov
   assert.match(mobile, /\.shell \{[^}]*display:flex;[^}]*flex-direction:column;[^}]*height:100dvh/);
   assert.match(mobile, /\.main \{[^}]*min-height:0;[^}]*overflow-y:auto/);
 });
+
+test("at 360px and below the bottom navigation labels wrap instead of running into each other", () => {
+  const narrow = css.match(/@media \(max-width: 360px\) \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  assert.ok(narrow, "a 360px block exists");
+  assert.match(narrow, /review-navigation>button>span[^}]*white-space: normal/);
+  assert.match(narrow, /review-navigation>button[^}]*font-size: \.6875rem/);
+  assert.match(narrow, /review-navigation\)\s*\{[^}]*margin-inline: 8px/);
+});

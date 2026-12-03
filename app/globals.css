@@ -131,6 +131,28 @@
 }
 
 /*
+ * Korean writes in 어절 (a stem plus its particles, separated by spaces), and
+ * `word-break: normal` treats every Hangul syllable as a break opportunity, so
+ * body copy printed "활용합니 / 다." on narrow cards. `keep-all` makes the 어절
+ * the unit of a line break.
+ *
+ * Scoped to ko on purpose: Chinese has no spaces, so `keep-all` there turns a
+ * sentence into one unbreakable token (the /pricing heading measured 367px in
+ * a 320px viewport). Zero specificity (`:where`) so a component's own
+ * `word-break` still wins.
+ *
+ * The overflow escape hatch is `break-word`, never `anywhere`: `anywhere` also
+ * applies while min-content width is computed, so a narrow or 200%-zoomed
+ * container splits 비교하세요 instead of growing -- the reason the first global
+ * attempt was reverted. `break-word` only breaks a chunk that cannot fit a
+ * line of its own (long URL, identifier), so code and tables stay in their box.
+ */
+:where(:lang(ko)) {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+/*
  * A subtree that declares a language other than the document's -- the Admin
  * Console root carries its own `lang` (docs/ui-contracts/admin-console-ia.md).
  * The tokens above are inherited from <html>, and `font-family` is inherited as
@@ -330,6 +352,11 @@
 @media (min-width: 1024px) {
   html:has([data-tv-site]) { scroll-padding-top: 88px; }
 }
+
+/* While the fixed analytics consent bar shows, AnalyticsProvider publishes its
+   height here. Keyboard focus and in-page anchors scroll clear of the bar
+   instead of landing underneath it. Unset (0px) when the bar is not shown. */
+html { scroll-padding-bottom: var(--analytics-consent-bar-height, 0px); }
 
 body {
   background: var(--background);

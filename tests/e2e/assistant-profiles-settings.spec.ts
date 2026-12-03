@@ -718,16 +718,22 @@ test.describe("assistant profile settings", () => {
         expect(createRequests[0].modelIds).toEqual(["gpt-5-6-luna"]);
     });
 
-    test("the edit screen says save, not publish a revision", async ({
+    test("the publishing control names the creation of a new revision", async ({
         page,
     }) => {
+        // #881: this control cuts a revision, which the label must say. The
+        // product has no public/draft state, so "publish" would read as making
+        // something public and stays out of the label.
         await prepareGuestPage(page);
         await mockProfileApis(page);
         await page.goto("/settings/assistants/p-published");
 
         const save = page.getByTestId("assistant-publish");
         await expect(save).toBeVisible();
-        await expect(save).not.toContainText(/revision|개정/i);
+        await expect(save).toContainText(/개정/);
+        await expect(save).not.toContainText(/publish|게시|발행/i);
+        // The rename control is the one that creates no revision.
+        await expect(page.getByTestId("assistant-save-identity")).not.toContainText(/개정/);
         // Revisions are still tracked, and still shown to whoever wants them.
         await expect(page.getByTestId("assistant-version-history")).toBeVisible();
     });

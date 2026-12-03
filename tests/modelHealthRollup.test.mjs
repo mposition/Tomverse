@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PROBE_FRESHNESS_WINDOW_MS, rollUpModelHealth } from "../lib/modelHealthRollup.ts";
+import { PROBE_FRESHNESS_WINDOW_MS, rollUpModelHealth, routableHealthExclusions } from "../lib/modelHealthRollup.ts";
 
 const NOW = new Date("2026-08-05T12:00:00Z");
 const minutesAgo = (minutes) => new Date(NOW.getTime() - minutes * 60_000);
@@ -123,4 +123,26 @@ test("observations arrive in any order and are still read newest-last", () => {
     rollUp({ observations: shuffled }).lastProbeAt,
     rollUp({ observations: ordered }).lastProbeAt
   );
+});
+
+test("a provider outage excludes every routable model of it, probed or not", () => {
+  const models = [
+    { id: "glm-5.2", provider: "zhipu" },
+    { id: "glm-5-3-flash", provider: "zhipu" },
+    { id: "qwen3-8-flash", provider: "alibaba" },
+    { id: "gpt-6-luna", provider: "openai" },
+  ];
+  assert.deepEqual(routableHealthExclusions({
+    unhealthyModelIds: ["glm-5.2", "retired-model"],
+    degradedModelIds: ["glm-5-3-flash", "gpt-6-luna", "retired-model"],
+    outageProviders: ["zhipu"],
+    models,
+  }), {
+    unhealthyModelIds: ["glm-5.2", "glm-5-3-flash"],
+    degradedModelIds: ["gpt-6-luna"],
+  });
+  // No outage: only what was itself judged, and only among routable models.
+  assert.deepEqual(routableHealthExclusions({
+    unhealthyModelIds: ["glm-5.2"], degradedModelIds: [], outageProviders: [], models,
+  }), { unhealthyModelIds: ["glm-5.2"], degradedModelIds: [] });
 });

@@ -366,7 +366,7 @@ export function GeneratedArtifactCard({
       <div className="min-w-0 flex-1 @md/artifacts:min-w-[10rem]">
         <p
           data-testid="generated-artifact-filename"
-          className="truncate text-sm font-bold text-zinc-800 dark:text-zinc-100"
+          className="line-clamp-2 [overflow-wrap:anywhere] text-sm font-bold text-zinc-800 dark:text-zinc-100"
           title={artifact.filename}
         >
           {isBlocked ? t("chat.artifactSignInTitle") : artifact.filename}

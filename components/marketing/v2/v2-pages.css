@@ -654,7 +654,7 @@
 .tv-page .toc-grid a span { font: 600 .6875rem/1.7 var(--font-mono); color: var(--brand-hi); flex: none; }
 @keyframes tvp-tocIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 .tv-page .legal-body { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 64px; align-items: start; padding-top: 32px; }
-.tv-page .legal-toc { position: sticky; top: 96px; max-height: calc(100vh - 120px); display: flex; flex-direction: column; }
+.tv-page .legal-toc { position: sticky; top: 96px; max-height: calc(100vh - 120px - var(--analytics-consent-bar-height, 0px)); display: flex; flex-direction: column; }
 .tv-page .legal-toc nav { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 8px; scrollbar-width: thin; }
 .tv-page .legal-toc h2 { font: 600 .6875rem/1 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 14px; }
 .tv-page .legal-toc a { display: block; position: relative; padding: 8px 0 8px 18px; color: var(--ink-3); text-decoration: none; font-size: .8125rem; line-height: 1.45; border-left: 1px solid var(--line); transition: color .2s, border-color .2s; }
@@ -742,7 +742,8 @@
 .tv-page .gd-tabs a:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--brand); }
 .tv-page .gd-tabs a[aria-current="page"] { background: var(--brand); color: #fff; box-shadow: none; }
 .tv-page .gd-vis { position: relative; min-width: 0; }
-.tv-page .gd-vis .cap { margin-top: 10px; font-size: .75rem; color: var(--ink-3); }
+/* Not ".cap": that class is the capability-index card (padding, min-height 196px). */
+.tv-page .gd-vis .gd-cap { margin-top: 10px; font-size: .75rem; color: var(--ink-3); }
 /* chapters */
 .tv-page .gd-row { display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); gap: 56px; padding: 56px 0; border-top: 1px solid var(--line); }
 .tv-page .gd-row:first-child { border-top: 0; }

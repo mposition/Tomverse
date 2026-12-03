@@ -31,6 +31,8 @@ export const es: HelpLocaleCopy = {
       "La respuesta se detuvo a la mitad",
     ],
     searchPlaceholder: "Buscar guías: por ejemplo, créditos, editar imagen, eliminar cuenta",
+    searchLabel: "Buscar guías",
+    askLabel: "Haz una pregunta",
     searchEmpty: "No encontramos ninguna guía que coincida. Prueba con otras palabras o escribe al soporte.",
     commonTasks: "Tareas habituales",
     allGuides: "Todas las guías",

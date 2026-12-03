@@ -209,3 +209,29 @@ export const rollUpModelHealth = ({
     eligibleForAutoRouting: true,
   };
 };
+
+/**
+ * The router's health exclusions over the models it can actually route to.
+ *
+ * Probes check one model per provider, so a provider outage is seen through
+ * that one model. It still takes every model of the provider with it, as
+ * `rollUpModelHealth` says: on 2026-12-02 an empty Z.ai balance failed the
+ * probed GLM 5.2 for four days while Auto kept choosing GLM 5.3 Flash, which
+ * no probe covers. A verdict about a model that is not routable is dropped.
+ */
+export const routableHealthExclusions = (input: {
+  unhealthyModelIds: readonly string[];
+  degradedModelIds: readonly string[];
+  /** Providers in outage on fresh probe evidence. */
+  outageProviders: readonly string[];
+  models: readonly { id: string; provider: string }[];
+}): { unhealthyModelIds: string[]; degradedModelIds: string[] } => {
+  const routable = new Set(input.models.map((model) => model.id));
+  const down = new Set(input.outageProviders);
+  const unhealthy = new Set(input.unhealthyModelIds.filter((id) => routable.has(id)));
+  for (const model of input.models) if (down.has(model.provider)) unhealthy.add(model.id);
+  return {
+    unhealthyModelIds: [...unhealthy],
+    degradedModelIds: input.degradedModelIds.filter((id) => routable.has(id) && !unhealthy.has(id)),
+  };
+};

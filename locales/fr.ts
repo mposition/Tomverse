@@ -2075,7 +2075,7 @@ export const fr = {
         chatWithoutFiles: "Discuter sans fichiers",
         startChat: "Discuter avec cet assistant",
         saveBeforeChat: "Enregistrez vos modifications avant de démarrer une discussion.",
-        saveWithFiles: "Enregistrer les instructions, les modèles et les fichiers",
+        saveWithFiles: "Enregistrer comme nouvelle révision, avec les fichiers",
         saveToConnect: "Enregistrer pour associer",
         saveToDisconnect: "Enregistrer pour dissocier",
         fileConnected: "Associé",
@@ -2121,7 +2121,7 @@ export const fr = {
         advancedHeading: "Paramètres avancés",
         advancedHint: "Rien de tout cela n'est obligatoire. Vous pourrez le modifier ensuite dans l'écran d'édition.",
         createAndUseAction: "Créer et utiliser dans cette conversation",
-        saveChanges: "Enregistrer les instructions et les modèles",
+        saveChanges: "Enregistrer comme nouvelle révision",
         publishConsequence: "Enregistré comme nouvelle révision. Les conversations en cours conservent celle sur laquelle elles ont démarré.",
         startersLabel: "Amorces de conversation (une par ligne)",
         toolsLabel: "Outils",
@@ -2399,7 +2399,7 @@ export const fr = {
             },
             scheduled_tasks: {
                 title: "Tâches planifiées",
-                description: "Quand une tâche planifiée répond ou se met en pause.",
+                description: "Quand le résultat d’une tâche planifiée est prêt ou que la tâche est mise en pause.",
             },
             product_updates: {
                 title: "Nouveautés produit",

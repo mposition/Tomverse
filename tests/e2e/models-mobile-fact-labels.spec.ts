@@ -14,7 +14,7 @@ test("English mobile model facts are concise and readable", async ({ page }) => 
   const credit = card.getByTestId("model-page-credit-cost");
   await expect(credit).toHaveAccessibleName(new RegExp(copy.list.creditLabel), { timeout: 30_000 });
   // The visible figure is the number and its unit, not the long label.
-  await expect(credit).toHaveText(/^\d+\s*credits?$/);
+  await expect(credit).toHaveText(/^\d+\s*credits? \/ request$/);
   for (const label of [credit.locator("b"), credit.locator("small"), ...await card.locator(".chip").all()]) {
     expect(await label.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(11);
   }

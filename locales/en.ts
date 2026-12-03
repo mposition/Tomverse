@@ -2092,7 +2092,7 @@ export const en = {
         chatWithoutFiles: "Chat without files",
         startChat: "Chat with this assistant",
         saveBeforeChat: "Save changes before starting a chat.",
-        saveWithFiles: "Save instructions, models and files",
+        saveWithFiles: "Save as new revision, with files",
         saveToConnect: "Save to connect",
         saveToDisconnect: "Save to disconnect",
         fileConnected: "Connected",
@@ -2138,7 +2138,7 @@ export const en = {
         advancedHeading: "Advanced settings",
         advancedHint: "None of this is required. You can change it later on the edit screen.",
         createAndUseAction: "Create and use in this chat",
-        saveChanges: "Save instructions and models",
+        saveChanges: "Save as new revision",
         publishConsequence: "Saved as a new revision. Conversations already running keep the one they started on.",
         startersLabel: "Conversation starters (one per line)",
         toolsLabel: "Tools",
@@ -2415,7 +2415,7 @@ export const en = {
             },
             scheduled_tasks: {
                 title: "Scheduled tasks",
-                description: "When a scheduled task answers or pauses.",
+                description: "When a scheduled task has a result ready or is paused.",
             },
             product_updates: {
                 title: "Product updates",

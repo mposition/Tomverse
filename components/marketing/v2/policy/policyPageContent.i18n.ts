@@ -47,7 +47,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "季度报告.pdf", "可读取的格式", "已附加"],
           ["DOCX", "合同草稿.docx", "可读取的格式", "已附加"],
-          ["?", "设计图.xyz", "不支持的格式 · 请准备可读取的版本", "不支持"],
+          ["?", "设计图.xyz", "不支持 .xyz 格式 · 请准备 PDF 等可读取的版本", "不支持"],
         ],
       },
       lock: {
@@ -113,7 +113,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "季度報告.pdf", "可讀取的格式", "已附加"],
           ["DOCX", "合約草稿.docx", "可讀取的格式", "已附加"],
-          ["?", "設計圖.xyz", "不支援的格式 · 請準備可讀取的版本", "不支援"],
+          ["?", "設計圖.xyz", "不支援 .xyz 格式 · 請準備 PDF 等可讀取的版本", "不支援"],
         ],
       },
       lock: {
@@ -179,7 +179,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "Rapport trimestriel.pdf", "Format lisible", "Joint"],
           ["DOCX", "Projet de contrat.docx", "Format lisible", "Joint"],
-          ["?", "Plan.xyz", "Format non pris en charge · préparez une version lisible", "Non pris en charge"],
+          ["?", "Plan.xyz", "Le format .xyz n’est pas pris en charge · préparez une version lisible, comme un PDF", "Non pris en charge"],
         ],
       },
       lock: {
@@ -245,7 +245,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "Quartalsbericht.pdf", "Lesbares Format", "Angehängt"],
           ["DOCX", "Vertragsentwurf.docx", "Lesbares Format", "Angehängt"],
-          ["?", "Bauplan.xyz", "Nicht unterstütztes Format · erstellen Sie eine lesbare Fassung", "Nicht unterstützt"],
+          ["?", "Bauplan.xyz", "Das Format .xyz wird nicht unterstützt · erstellen Sie eine lesbare Fassung, z. B. als PDF", "Nicht unterstützt"],
         ],
       },
       lock: {
@@ -311,7 +311,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "Informe trimestral.pdf", "Formato legible", "Adjunto"],
           ["DOCX", "Borrador de contrato.docx", "Formato legible", "Adjunto"],
-          ["?", "Plano.xyz", "Formato no admitido · prepara una versión legible", "No admitido"],
+          ["?", "Plano.xyz", "El formato .xyz no se admite · prepara una versión legible, como un PDF", "No admitido"],
         ],
       },
       lock: {
@@ -377,7 +377,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "Relatório trimestral.pdf", "Formato legível", "Anexado"],
           ["DOCX", "Minuta de contrato.docx", "Formato legível", "Anexado"],
-          ["?", "Planta.xyz", "Formato não compatível · prepare uma versão legível", "Não compatível"],
+          ["?", "Planta.xyz", "O formato .xyz não é compatível · prepare uma versão legível, como um PDF", "Não compatível"],
         ],
       },
       lock: {
