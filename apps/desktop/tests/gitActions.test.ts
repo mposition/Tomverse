@@ -352,9 +352,17 @@ test("A pull request is checked against the freshly fetched base: an agent's con
   git(work, "remote", "set-url", "origin", mirror);
   git(work, "remote", "set-url", "--push", "origin", bare);
   assert.deepEqual(await publishBranch(ctx, { pullRequest: { ...draft, draft: true } }, "agent", approvals()), { status: "error", code: "pr-conflicts" });
-  // When the base cannot be fetched, a conflict with the last fetched base is a warning on the agent's card, not a refusal.
+  // A push address whose base cannot be fetched, while the remote fetches elsewhere: nothing is compared against the other repository.
   git(work, "fetch", "-q", bare, "main:refs/remotes/origin/main");
-  git(work, "remote", "set-url", "--push", "origin", join(scratch, "gone-" + counter++));
+  const gone = join(scratch, "gone-" + counter++);
+  git(work, "remote", "set-url", "--push", "origin", gone);
+  const elsewhere = approvals(false);
+  await publishBranch(ctx, { pullRequest: { ...draft, draft: true } }, "agent", elsewhere);
+  const unchecked = elsewhere.views[0]?.publish?.pullRequest;
+  assert.deepEqual([unchecked?.baseStale, unchecked?.conflictCount, unchecked?.commitsAgainstBase, unchecked?.conflictsUnchecked], [undefined, undefined, undefined, true]);
+  // One address that cannot be fetched: a conflict with its last fetched base is a warning on the agent's card, not a refusal.
+  git(work, "config", "--unset", "remote.origin.pushurl");
+  git(work, "remote", "set-url", "origin", gone);
   const stale = approvals(false);
   assert.deepEqual(await publishBranch(ctx, { pullRequest: { ...draft, draft: true } }, "agent", stale), { status: "error", code: "denied" });
   const warned = stale.views[0]?.publish?.pullRequest;

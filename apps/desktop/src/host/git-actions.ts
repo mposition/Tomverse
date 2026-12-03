@@ -236,15 +236,17 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
     if (input.pullRequest.base === remoteBranch) return fail("pr-same-branch");
     const status = await readGhStatus(ctx.gh);
     if (status.state !== "ready") return fail(status.state === "missing" ? "gh-missing" : "gh-signed-out");
-    // The base fetched for this attempt; if that fetch failed, the last fetched base, and the card says so.
-    const baseRef = freshBase ?? "refs/remotes/" + chosen.name + "/" + input.pullRequest.base;
-    const count = await text(ctx, ["rev-list", "--count", baseRef + ".." + head, "--"]);
-    const behind = await text(ctx, ["rev-list", "--count", head + ".." + baseRef, "--"]);
+    // The base fetched for this attempt from the push address. If that fetch failed, the last fetched base stands in only when the
+    // remote fetches from that same address (the card says it is the last fetched one); otherwise nothing is compared.
+    const sameAddress = !freshBase && await text(ctx, ["remote", "get-url", chosen.name]) === chosen.url;
+    const baseRef = freshBase ?? (sameAddress ? "refs/remotes/" + chosen.name + "/" + input.pullRequest.base : null);
+    const count = baseRef ? await text(ctx, ["rev-list", "--count", baseRef + ".." + head, "--"]) : null;
+    const behind = baseRef ? await text(ctx, ["rev-list", "--count", head + ".." + baseRef, "--"]) : null;
     // A trial merge as GitHub would do it. A merge driver in the configuration is a program, so with one configured (exit 0), a
     // failed lookup or a configuration that turned unsafe, the trial is left out and the card says so: nothing of the repository
     // runs before the person approves.
-    const drivers = await ctx.run(["config", "--get-regexp", "^merge\\..+\\.driver$"]);
-    const trial = drivers.code === 1 && await ctx.checkConfig()
+    const drivers = baseRef ? await ctx.run(["config", "--get-regexp", "^merge\\..+\\.driver$"]) : null;
+    const trial = baseRef && drivers?.code === 1 && await ctx.checkConfig()
       ? await ctx.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", baseRef, head], { timeoutMs: 60_000 }) : null;
     // Exit 0 is a clean merge; exit 1 has conflicts: the tree id, then one conflicted path per line. Anything else is unchecked.
     const conflicts = trial?.code === 1 ? trial.stdout.split("\n").slice(1).map((line) => line.trim()).filter(Boolean) : [];
@@ -252,7 +254,7 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
     pullRequest = { ...input.pullRequest, repo, head: remoteBranch, ...(count && /^\d+$/.test(count) ? { commitsAgainstBase: Number(count) } : {}),
       ...(behind && /^[1-9]\d*$/.test(behind) ? { behindBase: Number(behind) } : {}),
       ...(conflicts.length ? { conflicts: conflicts.slice(0, 20).map((path) => cleanExternalText(path, 300)), conflictCount: conflicts.length } : {}),
-      ...(checked ? {} : { conflictsUnchecked: true as const }), ...(freshBase ? {} : { baseStale: true as const }) };
+      ...(checked ? {} : { conflictsUnchecked: true as const }), ...(!freshBase && baseRef ? { baseStale: true as const } : {}) };
   }
   const view: PublishPlan["view"] = {
     remote: { name: chosen.name, url: displayRemote(chosen.url) }, localBranch: branch, remoteBranch, head, commits,
