@@ -150,7 +150,8 @@ export type CliPermissionPlan = {
  * stays the person's to approve.
  * Claude Code runs the stream protocol, which sends each approval to the host, so Ask and Auto review use the card. Its shell
  * cannot be confined on every system, so Allow all pre-approves its file edits only (never a credential file): commands
- * still come to the card, which keeps "actions that leave this app still ask you" true.
+ * still come to the card, which keeps "actions that leave this app still ask you" true. A read-only inspection line
+ * (provider-cli-shell-read.ts) is answered with host reads instead, so the shell never runs it and no card is needed.
  */
 export const cliPermissionPlans: Record<LiveCliProvider, Record<PermissionModeId, CliPermissionPlan>> = {
   openai: {

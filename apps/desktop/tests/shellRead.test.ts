@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { Workspace } from "../../tomverse-cli/src/workspace.js";
+import { readGitInFolder } from "../src/host/git-worktree";
+import { bindProjectRoot } from "../src/host/project-root";
+import { claudeParser } from "../src/host/provider-cli-exec";
+import { readOnlyShellPlan, runReadOnlyShell, shellReadNote, tokenizeShell } from "../src/host/provider-cli-shell-read";
+
+const bash = (command: string, extra: Record<string, unknown> = {}) => ({ id: "r1", tool: "Bash", input: { command, ...extra } });
+
+function project() {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "tv-shell-read-")));
+  mkdirSync(join(root, "locales"));
+  writeFileSync(join(root, "locales", "desktopCodeProjects.ts"), "export const a = 1;\n");
+  writeFileSync(join(root, "notes.txt"), Array.from({ length: 30 }, (_, i) => "line " + (i + 1)).join("\n") + "\n");
+  writeFileSync(join(root, ".env"), "TOKEN=abc\n");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@example.test", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: root, stdio: "pipe" });
+  git("init", "-q", "-b", "main");
+  git("add", "locales", "notes.txt");
+  git("commit", "-q", "-m", "first");
+  git("commit", "-q", "--allow-empty", "-m", "second");
+  return root;
+}
+
+test("the reported compound read is one host plan, and its steps are fixed reads", () => {
+  const root = "H:\\Project\\ai-chat-hub-desktop-studio-v2";
+  const command = 'cd "H:\\Project\\ai-chat-hub-desktop-studio-v2" && ls locales/desktopCodeProjects.ts 2>/dev/null; git log --oneline -3 origin/develop; ' +
+    "git merge-base HEAD origin/develop | head -1; git rev-list --count HEAD..origin/develop 2>/dev/null";
+  const plan = readOnlyShellPlan(bash(command, { description: "Check branch state" }), root, "win32");
+  assert.ok(plan);
+  assert.deepEqual(plan.items.map(item => [item.join, item.step.kind, item.quiet]), [
+    ["first", "cd", false], ["and", "list", true], ["then", "git", false], ["then", "git", false], ["then", "git", true]]);
+  assert.deepEqual(plan.items[2]!.step, { kind: "git", args: ["log", "--no-ext-diff", "--no-textconv", "--oneline", "-3", "origin/develop"] });
+  assert.deepEqual(plan.items[3]!.filters, [{ kind: "head", lines: 1 }]);
+  // Git Bash spells the same folder /h/Project/...
+  assert.ok(readOnlyShellPlan(bash("cd /h/Project/ai-chat-hub-desktop-studio-v2 && git status --short"), root, "win32"));
+});
+
+test("anything that could write, run a program, expand or leave the project keeps the card", () => {
+  const root = "/work/project";
+  for (const command of [
+    "git push origin main", "git fetch origin", "git -c core.pager=sh log", "git log --output=/tmp/x", "git diff --ext-diff",
+    "git log --textconv", "git branch new-name", "git branch -D main", "git remote -v", "git config --list", "git diff --no-index a b",
+    "git checkout main", "git stash", "git status && rm -rf .", "ls > out.txt", "cat notes.txt > copy.txt", "ls $(pwd)", "ls `pwd`",
+    "echo $HOME", "cat ~/.ssh/id_rsa", "cat /etc/passwd", "cat ../other/file", "cd .. && ls", "cd /tmp && ls", "cat .env",
+    "git show HEAD:.env", "git log -- .env", "ls *.ts", "ls && sleep 100 &", "ls || rm x", "find . -delete", "npm test", "grep -r x .",
+    "cd src", "head -n 5", "ls | sh", "ls | tee out.txt", "git log | xargs rm", "git status 1>/dev/null", "cat notes.txt # c",
+    'cat "a$b"', "ls ;; ls", "&& ls",
+  ]) assert.equal(readOnlyShellPlan(bash(command), root, "linux"), null, command);
+  assert.equal(readOnlyShellPlan({ id: "r", tool: "PowerShell", input: { command: "git status" } }, root, "win32"), null);
+  assert.equal(readOnlyShellPlan(bash("git status", { run_in_background: true }), root, "linux"), null);
+  assert.equal(readOnlyShellPlan(bash("git status", { unexpected: 1 }), root, "linux"), null);
+});
+
+test("the tokenizer keeps quoted words and refuses expansion", () => {
+  assert.deepEqual(tokenizeShell(`git log --format='%h %s' -2`), [{ word: "git" }, { word: "log" }, { word: "--format=%h %s" }, { word: "-2" }]);
+  assert.equal(tokenizeShell(`echo "$HOME"`), null);
+  assert.equal(tokenizeShell("ls 2>err.txt"), null);
+});
+
+test("the host runs the plan with project reads and Git, in shell order", async () => {
+  const root = project();
+  const proj = bindProjectRoot(root);
+  const command = `cd "${root}" && ls locales/desktopCodeProjects.ts 2>/dev/null; git log --oneline -3; git rev-list --count HEAD 2>/dev/null; ` +
+    "head -2 notes.txt; tail -n 1 notes.txt; wc -l notes.txt; git log --oneline | wc -l; git rev-parse --verify nope 2>/dev/null && ls; pwd";
+  const plan = readOnlyShellPlan(bash(command), root);
+  assert.ok(plan);
+  const results = await runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
+    git: (folder, args) => readGitInFolder(proj, folder, args) }, new AbortController().signal);
+  const byCommand = Object.fromEntries(results.map(row => [row.command, row]));
+  assert.equal(byCommand["ls locales/desktopCodeProjects.ts"]!.output, "locales/desktopCodeProjects.ts");
+  assert.match(byCommand["git log --oneline -3"]!.output, /second\n[0-9a-f]+ first$/);
+  assert.equal(byCommand["git rev-list --count HEAD"]!.output, "2");
+  assert.equal(byCommand["head -2 notes.txt"]!.output, "line 1\nline 2");
+  assert.equal(byCommand["tail -n 1 notes.txt"]!.output.trim(), "line 30");
+  assert.equal(byCommand["wc -l notes.txt"]!.output, "30 notes.txt");
+  assert.equal(byCommand["git log --oneline | wc -l"]!.output, "2");
+  assert.deepEqual([byCommand["git rev-parse --verify nope"]!.exitCode, byCommand["git rev-parse --verify nope"]!.output], [128, ""]);
+  assert.equal(byCommand["ls"]!.skipped, true);
+  assert.equal(byCommand["pwd"]!.output, root);
+});
+
+test("the CLI's view of a host-answered line is a done command with its results, not a failure", () => {
+  const parse = claudeParser();
+  parse({ type: "assistant", uuid: "u", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git status" } }] } });
+  const note = "Desktop skipped this shell command.\n" + shellReadNote([{ command: "git status --short", exitCode: 0, output: " M a.ts" }]);
+  const [event] = parse({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: note }] } });
+  assert.deepEqual(event, { type: "command", id: "t1", command: "", state: "done", output: "$ git status --short\n M a.ts" });
+  // A real command that fails stays failed even if it prints the same words.
+  parse({ type: "assistant", uuid: "v", message: { content: [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "npm test" } }] } });
+  const [failed] = parse({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", is_error: true,
+    content: "FAIL\n" + shellReadNote([]) }] } });
+  assert.equal((failed as { state: string }).state, "failed");
+});

@@ -41,7 +41,8 @@ import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-to
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
-import { inspectLocalGit, readLocalGitView } from "./git-worktree";
+import { inspectLocalGit, readGitInFolder, readLocalGitView } from "./git-worktree";
+import { readOnlyShellPlan, runReadOnlyShell, shellReadNote } from "./provider-cli-shell-read";
 import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, readLocalProposal, scriptGuidance, searchProject, type LocalAction } from "./provider-cli-project";
 import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./project-scripts";
 import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, rejectedCliGitProposal, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
@@ -914,6 +915,17 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           }
           const inspection = claude && canInspect() ? gitInspectionForShell(approval) : null;
           if (inspection) return { denied: true as const, byHost: true, note: await readMetadata(inspection) };
+          // Allow all: a read-only inspection line (cd into the project, ls, cat, head, Git history and status reads) is answered
+          // with host reads instead of the card. The shell string itself never runs.
+          const shellRead = claude && canInspect() && canInspect("file") ? readOnlyShellPlan(approval, command.project.path) : null;
+          if (shellRead) {
+            const redact = (value: string) => detectSecrets(value).length ? "[private output withheld]" : clean(value);
+            try {
+              const results = await runReadOnlyShell(shellRead, { project: command.project, workspace: readWorkspace, redact,
+                git: (folder, args) => readGitInFolder(command.project, folder, args) }, signal);
+              if (canInspect() && canInspect("file")) return { denied: true as const, byHost: true, note: shellReadNote(results) };
+            } catch { /* A changed project or permission falls back to the card. */ }
+          }
           if (!claude) return ask(request, signal);
           const input = approval.tool === "Read" ? claudeReadInput.strict().safeParse(approval.input) : undefined;
           const readKey = () => input?.success && clean(input.data.file_path) === input.data.file_path && permissionSetting?.mode !== "read_only"
