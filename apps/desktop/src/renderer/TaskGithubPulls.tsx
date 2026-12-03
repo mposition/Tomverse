@@ -28,6 +28,12 @@ const copy = {
 };
 const evidenceLifetime = 120_000;
 
+/** "GitHub PR · <state>" for a sidebar row: the last state the Git dialog saved, which may be older than the dialog's fresh check. */
+export function pullStateLabel(language: Language, state: PullEvidence["state"]) {
+  const text = language === "ko" ? copy.ko : copy.en;
+  return "GitHub PR · " + text[state];
+}
+
 export function TaskGithubPulls({ language, onVisibilityChange, scope }: { language: Language; onVisibilityChange: (open: boolean) => void; scope: string }) {
   const git = desktopGitCopy[language];
   const [expanded, setExpanded] = useState<string | null>(null);

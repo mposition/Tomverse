@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { Download, Lock, Pencil, Pin, Share2, Trash2 } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { Download, GitPullRequest, Lock, Pencil, Pin, Share2, Trash2 } from "lucide-react";
 import { CONVERSATION_TITLE_MAX_LENGTH } from "../../../../lib/conversationRename";
 import type { Language } from "../../../../lib/language";
 import { desktopChatCopy } from "../../../../locales/desktopChat";
@@ -9,6 +9,7 @@ import { desktopShellCopy } from "../../../../locales/desktopShell";
 import type { DesktopApi, TaskSummary } from "../contract";
 import { sidebarCopy } from "./ChatWorkspace";
 import { HistoryActionMenu, openHistoryActionMenu } from "./HistoryActionMenu";
+import { pullStateLabel } from "./TaskGithubPulls";
 
 const pinTask = {
   en: "Pin task", ko: "작업 고정", zh: "固定任务", "zh-Hant": "釘選工作",
@@ -20,6 +21,7 @@ export function CodeHistoryRow({ row, language, current, busy, canOpen, canShare
   onDelete(): Promise<void>;
 }) {
   const menu = useRef<HTMLDivElement>(null);
+  const pullId = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -56,8 +58,12 @@ export function CodeHistoryRow({ row, language, current, busy, canOpen, canShare
   }
 
   return <li className="code-history-row" onContextMenu={openHistoryActionMenu}>
+    {/* The linked PR's state describes the row; the title alone stays its name. */}
     <button type="button" className="code-history-title" disabled={!canOpen} aria-current={current ? "page" : undefined}
-      title={row.title} onClick={onOpen}><span>{row.title}</span>{row.pinnedAt && <Pin size={12} aria-hidden="true" />}</button>
+      title={row.title} aria-describedby={row.pull ? pullId : undefined} onClick={onOpen}><span>{row.title}</span>
+      {row.pinnedAt && <Pin size={12} aria-hidden="true" />}
+      {row.pull && <><GitPullRequest size={13} className="code-history-pull" data-state={row.pull} aria-hidden="true" />
+        <span id={pullId} hidden>{pullStateLabel(language, row.pull)}</span></>}</button>
     <HistoryActionMenu row panel={menu} label={`${copy.conversationActions} · ${row.title}`} onClose={() => {
       setDraft(null);
       setFailed(false);
