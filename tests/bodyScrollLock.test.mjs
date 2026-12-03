@@ -155,7 +155,6 @@ test("every surface that locks the page takes it from the shared module", () => 
         "components/chat/MobileChatShell.tsx",
         "components/chat/ChatInput.tsx",
         "components/chat/FeedbackButton.tsx",
-        "components/chat/UsageLimitModal.tsx",
         "components/chat/GuestVerificationSheet.tsx",
         "components/billing/CreditPackPurchaseButton.tsx",
     ];

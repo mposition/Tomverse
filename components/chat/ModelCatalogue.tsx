@@ -16,6 +16,7 @@ import { UsageMeter, UsageMeterCount } from "@/components/credits/UsageMeter";
 import { ModelLogo } from "@/components/chat/ModelLogo";
 import { ModelSelectionBadge } from "@/components/chat/ModelSelectionBadge";
 import { useHasCoarsePointer } from "@/components/chat/useHasCoarsePointer";
+import { useRegisterOpenModal } from "@/components/useModalDialog";
 import { useWebSearchBackendReadiness } from "@/components/chat/WebSearchBackendReadinessProvider";
 import { getModelUsageProfile } from "@/components/chat/types";
 import { getModelExperienceStatus } from "@/lib/modelExperience";
@@ -148,6 +149,11 @@ export function ModelCatalogue({
   const hasCoarsePointer = useHasCoarsePointer();
   const touchTarget = isMobileShell || hasCoarsePointer;
   const filterSheetRef = useRef<HTMLDivElement | null>(null);
+  // The filter sheet claims `aria-modal`, and keeps it: the effect below traps
+  // Tab inside the sheet and returns focus to its trigger, and the picker shell
+  // closes the sheet on Escape. Registering puts it in the open order, so the
+  // picker dialog around it knows it is covered (#838).
+  useRegisterOpenModal(isFilterSheetOpen, filterSheetRef);
   const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
   // The search badge and the "Web search" filter both read this, so a row the
   // filter admits is a row the badge marks. On a deployment with no credential

@@ -55,6 +55,7 @@ import { AdminStateBlock } from "@/components/admin/ui/AdminStateBlock";
 import { AdminTechInfo } from "@/components/admin/ui/AdminTechInfo";
 import { adminModelsBoardMessages } from "@/lib/adminMessages/modelsBoard";
 import { adminFetch } from "@/lib/adminFetch";
+import { useRegisterOpenModal } from "@/components/useModalDialog";
 
 type EnvironmentStatus = {
   compatible: boolean;
@@ -470,6 +471,8 @@ export function AdminModelRegistryPanel() {
     normalizeModelLifecycleFilter(searchParams.get("lifecycle"))
   );
   const [editingId, setEditingId] = useState<string | "new" | null>(null);
+  const editDialogRef = useRef<HTMLDivElement | null>(null);
+  useRegisterOpenModal(editingId !== null, editDialogRef);
   const [copySourceId, setCopySourceId] = useState<string | null>(null);
   // The discovery queue item this form is answering, from `?adopt=`. Held in
   // state rather than read on each render because the save has to name it, and
@@ -1488,7 +1491,7 @@ export function AdminModelRegistryPanel() {
       />
 
       {editingId ? (
-        <div className="fixed inset-0 z-[120] flex items-start justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm md:p-8" role="dialog" aria-modal="true" aria-label={editingId === "new" ? m.dialog.addModel : m.dialog.editModel(form.name)}>
+        <div ref={editDialogRef} className="fixed inset-0 z-[120] flex items-start justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm md:p-8" role="dialog" aria-modal="true" aria-label={editingId === "new" ? m.dialog.addModel : m.dialog.editModel(form.name)}>
           <div className="my-auto w-full max-w-5xl overflow-hidden rounded-3xl border border-zinc-700 bg-zinc-950 shadow-2xl">
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-zinc-800 bg-zinc-950/95 p-5 backdrop-blur">
               <div>
