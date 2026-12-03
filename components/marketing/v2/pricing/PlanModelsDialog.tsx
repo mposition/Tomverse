@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef } from "react";
 import { canUseModelWithPlan, getModelUsageCredits, type AiModel, type ModelTier } from "@/lib/models";
 import { getModelBrand } from "@/lib/modelBranding";
+import { countsTowardFreeMonthlyLimit } from "./freeModelLimit";
 import type { PricingPageCopy } from "./pricingPageContent";
 
 // Provider names are brand names, so they are not part of the translated copy.
@@ -26,7 +27,12 @@ const PROVIDER_NAME: Record<string, string> = {
 const fill = (text: string, values: Record<string, string | number>) =>
   text.replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? String(values[key]) : match));
 
-function ModelGroups({ models, locked }: { models: readonly AiModel[]; locked: boolean }) {
+function ModelGroups({ models, locked, plan, limitedLabel }: {
+  models: readonly AiModel[];
+  locked: boolean;
+  plan: ModelTier;
+  limitedLabel: string;
+}) {
   const groups = new Map<string, AiModel[]>();
   for (const model of models) groups.set(model.provider, [...(groups.get(model.provider) ?? []), model]);
   return <>{[...groups].map(([provider, list]) => {
@@ -38,7 +44,10 @@ function ModelGroups({ models, locked }: { models: readonly AiModel[]; locked: b
       </h3>
       <ul className="pd-list">
         {list.map((model) => <li key={model.id} className={`pd-item${locked ? " locked" : ""}`} data-model-id={model.id}>
-          {model.name}<b>{getModelUsageCredits(model)}</b>
+          {model.name}
+          {!locked && countsTowardFreeMonthlyLimit(plan, model)
+            ? <small className="pd-limited" data-testid="pricing-model-monthly-limit">{limitedLabel}</small> : null}
+          <b>{getModelUsageCredits(model)}</b>
         </li>)}
       </ul>
     </div>;
@@ -83,10 +92,10 @@ export function PlanModelsDialog({ plan, planIndex, copy, models, dailyLabel, ca
       <button type="button" className="pd-close" aria-label={copy.close} onClick={() => ref.current?.close()}>✕</button>
     </div>
     <div className="pd-body">
-      <ModelGroups models={usable} locked={false} />
+      <ModelGroups models={usable} locked={false} plan={plan} limitedLabel={copy.limited} />
       {locked.length > 0 ? <>
         <p className="pd-divider">{fill(copy.locked, { n: locked.length })}</p>
-        <ModelGroups models={locked} locked />
+        <ModelGroups models={locked} locked plan={plan} limitedLabel={copy.limited} />
       </> : null}
     </div>
     <p className="note pd-note">{fill(copy.notes[planIndex], values)}</p>
