@@ -330,8 +330,10 @@ test("New task keeps an API worker running while another project answers and sta
     await expect(alphaRow).toHaveCount(1);
     const layout = await alphaProject.evaluate((group) => {
       const folder = group.querySelector(".code-sidebar-project-title span")!;
+      const icon = group.querySelector(".code-sidebar-project-title svg")!;
       const task = group.querySelector(".code-history-title span")!;
-      return { indent: task.getBoundingClientRect().left - folder.getBoundingClientRect().left,
+      // Tasks start just past the folder icon (not the project name) so the title keeps most of the sidebar width.
+      return { indent: task.getBoundingClientRect().left - icon.getBoundingClientRect().left,
         folderWeight: Number(getComputedStyle(folder).fontWeight), taskWeight: Number(getComputedStyle(task).fontWeight) };
     });
     assert.ok(layout.indent >= 12 && layout.folderWeight > layout.taskWeight, JSON.stringify(layout));

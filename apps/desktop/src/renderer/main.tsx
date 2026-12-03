@@ -397,7 +397,7 @@ function Desktop() {
   const [pluginsLane, setPluginsLane] = useState<HTMLElement | null>(null);
   const [imagesOpen, setImagesOpen] = useState(false);
   const [reviewReference, setReviewReference] = useState("");
-  const [defaultHistoryWidth, setDefaultHistoryWidth] = useState(252);
+  const [defaultHistoryWidth, setDefaultHistoryWidth] = useState(300);
   const [chatHistoryWidth, setChatHistoryWidth] = useState(318);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
