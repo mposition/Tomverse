@@ -227,7 +227,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
     task.entries.findLastIndex(({ role }) => role === "user") + 1) : -1;
   return <>
     <ol className={task.entries.length > 40 ? "thread code-thread long-thread" : "thread code-thread"} aria-label={copy.taskConversation}>
-      {groupCodeEntries(task.entries).map(({ entry, index, tools }) => {
+      {groupCodeEntries(task.entries).map(({ entry, index, tools }, row, rows) => {
       const references = entry.role === "user" ? entry.references ?? (index === 0 ? task.references : undefined) : undefined;
       const current = index === progress.latestUser;
       const body = progress.answers.get(index);
@@ -237,7 +237,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
         {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort}
           models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
           : entry.role === "event"
-          ? tools && tools.length > 1 ? <ToolActivityGroup tools={tools} language={language} /> : <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
+          ? tools && tools.length > 1 ? <ToolActivityGroup tools={tools} language={language} live={task.status === "running" && row === rows.length - 1} /> : <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
           : entry.role === "assistant" ? <div>{entry.source && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
             <div data-handoff-content="code"><AnswerMessage text={body ?? entry.text} language={language} /></div></div> : <div>
             <div data-handoff-content="code">{entry.text}</div>

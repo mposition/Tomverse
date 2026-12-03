@@ -32,7 +32,11 @@ test("an API checklist survives a CLI handoff without treating pending work as d
 test("readable checklists preserve ordinary Markdown and never infer completion from prose", () => {
   const block = taskListBlock([{ title: "Inspect", status: "in_progress" }]);
   assert.equal(reportedTaskList(block + "\n**Working**").body, "**Working**");
-  for (const body of ["I will inspect the project.", "Example:\n" + block, block.replace("[~]", "[?]")]) {
+  // A sentence that introduces the list stays as the answer; the block still becomes the list.
+  assert.deepEqual(reportedTaskList("작업 목록입니다.\n\n" + block + "\nStarting now."),
+    { body: "작업 목록입니다.\n\nStarting now.", steps: [{ title: "Inspect", status: "in_progress" }] });
+  assert.deepEqual(reportedTaskList("Plan:\n" + block.slice(0, -2), true), { body: "Plan:" });
+  for (const body of ["I will inspect the project.", "Inline " + block, block.replace("[~]", "[?]")]) {
     assert.deepEqual(reportedTaskList(body), { body });
   }
   assert.deepEqual(reportedTaskList(block.slice(0, -2), true), { body: "" });

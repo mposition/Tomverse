@@ -35,13 +35,22 @@ export function requestedItems(text: string): string[] | undefined {
   return items.length > 1 ? items : undefined;
 }
 
+/**
+ * The task list a CLI wrote as a tomverse-tasks block, and the rest of the message. Models often introduce the list with a
+ * sentence ("Here is the plan:"), so the block may start any line, not only the first; the text around it stays the answer.
+ */
 export function reportedTaskList(text: string, streaming = false): { body: string; steps?: ReportedStep[] } {
-  if (!text.trimStart().startsWith(header)) return { body: text };
-  const match = /^`{3}tomverse-tasks\r?\n([\s\S]*?)\r?\n`{3}(?=\s|$)/.exec(text.trimStart());
-  if (!match) return { body: streaming && text.length < 7_000 ? "" : text };
+  const trimmed = text.trimStart();
+  const start = trimmed.startsWith(header) ? 0 : trimmed.indexOf("\n" + header) + 1;
+  if (start === 0 && !trimmed.startsWith(header)) return { body: text };
+  const before = trimmed.slice(0, start).trimEnd();
+  const match = /^`{3}tomverse-tasks\r?\n([\s\S]*?)\r?\n`{3}(?=\s|$)/.exec(trimmed.slice(start));
+  // While the block is still arriving, show only what came before it.
+  if (!match) return { body: streaming && text.length < 7_000 ? before : text };
   const rows = match[1]!.split(/\r?\n/).map(line => {
     const row = /^(?:- )?\[([ x~])\]\s+(.+)$/.exec(line.trim());
     return row && { title: row[2]!.trim(), status: row[1] === "x" ? "completed" : row[1] === "~" ? "in_progress" : "pending" };
   });
-  return validSteps(rows) ? { body: text.trimStart().slice(match[0].length).trimStart(), steps: rows } : { body: text };
+  const after = trimmed.slice(start + match[0].length).trimStart();
+  return validSteps(rows) ? { body: [before, after].filter(Boolean).join("\n\n"), steps: rows } : { body: text };
 }

@@ -73,7 +73,8 @@ export const claudeSecretRules = ["Read", "Edit", "Write", "MultiEdit", "Noteboo
 export function claudeTools(grants: PermissionModeId, platform: NodeJS.Platform = process.platform): string[] {
   // No Grep: a search over a folder returns file contents without passing the Read deny rules for credential files (Claude Code applies
   // them to Grep only best-effort), so reading goes through Read, which they cover, and Glob lists names only.
-  const read = ["Read", "Glob"];
+  // TodoWrite only records the task list Desktop shows; it reads and changes nothing.
+  const read = ["Read", "Glob", "TodoWrite"];
   if (grants === "read_only") return read;
   return [...read, "Edit", "Write", "Bash", ...(platform === "win32" ? ["PowerShell"] : [])];
 }
@@ -253,6 +254,10 @@ export function cliExecEnvironment(env: NodeJS.ProcessEnv, provider: LiveCliProv
   if (provider === "anthropic" || provider === "zai") {
     result.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
     result.DISABLE_AUTOUPDATER = "1";
+    // Claude Code offers its task list on newer models only with this switch, and as TodoWrite (one whole list per update,
+    // which Desktop shows as the task list) only while its separate Task tools are off.
+    result.CLAUDE_CODE_ENABLE_TODO_TOOLS = "1";
+    result.CLAUDE_CODE_ENABLE_TASKS = "false";
   }
   // Antigravity: its own update switch (the fixture sets it too), so a run never replaces the person's file.
   if (provider === "google") result.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
@@ -360,7 +365,12 @@ export function claudeParser() {
         } else if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
           const input = isRecord(block.input) ? block.input : {};
           const id = block.id.slice(0, 200);
-          if (claudeShellTools.has(block.name)) {
+          if (block.name === "TodoWrite") {
+            uses.set(id, { tool: block.name });
+            const rows = Array.isArray(input.todos) && input.todos.length <= 24 ? input.todos.map(row => isRecord(row) && {
+              title: typeof row.content === "string" ? row.content.trim() : row.content, status: row.status }) : null;
+            if (validSteps(rows)) events.push({ type: "checklist", steps: rows });
+          } else if (claudeShellTools.has(block.name)) {
             uses.set(id, { tool: "shell" });
             events.push({ type: "command", id, command: text(input.command, 2_000) ?? "", state: "running" });
           } else if (claudeEditTools.has(block.name)) {
@@ -384,6 +394,7 @@ export function claudeParser() {
         const use = uses.get(id);
         if (!use) continue;
         uses.delete(id);
+        if (use.tool === "TodoWrite") continue;
         const failed = block.is_error === true;
         if (use.tool === "shell") {
           events.push({ type: "command", id, command: "", state: failed ? "failed" : "done",
