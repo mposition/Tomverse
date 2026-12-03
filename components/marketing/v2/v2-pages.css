@@ -444,6 +444,8 @@
 }
 @media (max-width: 640px) {
   .tv-page .wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  /* Point titles are sentences, not tags: set them in the reading face at a readable size on a phone. */
+  .tv-page .sig-points b { font: 700 1rem/1.35 var(--font-body); letter-spacing: 0; text-transform: none; }
   .tv-page .chapter { padding-block: 64px; }
 
   .tv-page .vsc-extensions { padding-block: 34px 52px; }
@@ -655,7 +657,10 @@
 @keyframes tvp-tocIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 .tv-page .legal-body { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 64px; align-items: start; padding-top: 32px; }
 .tv-page .legal-toc { position: sticky; top: 96px; max-height: calc(100vh - 120px - var(--analytics-consent-bar-height, 0px)); display: flex; flex-direction: column; }
-.tv-page .legal-toc nav { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 8px; scrollbar-width: thin; }
+.tv-page .legal-toc nav { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 8px; padding-bottom: 12px; scrollbar-width: thin; --toc-fade-top: 0px; --toc-fade-bottom: 0px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--toc-fade-top), #000 calc(100% - var(--toc-fade-bottom)), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 var(--toc-fade-top), #000 calc(100% - var(--toc-fade-bottom)), transparent 100%); }
+/* The list scrolls inside the sticky card: fade the edge that still has entries so a cut-off entry reads as "more below". */
+.tv-page .legal-toc nav[data-more-above="true"] { --toc-fade-top: 28px; }
+.tv-page .legal-toc nav[data-more-below="true"] { --toc-fade-bottom: 56px; }
 .tv-page .legal-toc h2 { font: 600 .6875rem/1 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 14px; }
 .tv-page .legal-toc a { display: block; position: relative; padding: 8px 0 8px 18px; color: var(--ink-3); text-decoration: none; font-size: .8125rem; line-height: 1.45; border-left: 1px solid var(--line); transition: color .2s, border-color .2s; }
 .tv-page .legal-toc a:hover { color: var(--ink); }

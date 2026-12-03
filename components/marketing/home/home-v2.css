@@ -372,6 +372,11 @@
 @media (max-width: 640px) {
   .tv-home .wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
   .tv-home .chapter { padding-block: 64px; }
+  /* Point titles are sentences, not tags: set them in the reading face at a readable size on a phone. */
+  .tv-home .sig-points b { font: 700 1rem/1.35 var(--font-body); letter-spacing: 0; text-transform: none; }
+  /* The hero tag can wrap to two lines over the picture: give it its own dark chip, the stage colour behind
+     brand-hi text, and a line height that keeps the two lines apart. */
+  .tv-home .hero .eyebrow-stack { padding: 8px 14px 8px 8px; border-radius: 18px; background: rgb(17 19 24 / .88); line-height: 1.5; letter-spacing: .04em; }
   .tv-home .hero { min-height: 0; }
   .tv-home .hero .wrap { padding-block: 72px 32px; }
   /* The headline sits on the bright orb here: dim the picture and darken the top so the blue text keeps AA contrast. */

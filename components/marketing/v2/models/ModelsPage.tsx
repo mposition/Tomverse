@@ -189,11 +189,15 @@ export function ModelsPage() {
         <div className="wrap">
           <h2 id="models-list-title" className="m-sr">{copy.list.sectionLabel}</h2>
           <div className="m-filters" role="search" aria-label={copy.list.searchLabel}>
-            <label className="m-search">
-              <span aria-hidden="true">⌕</span>
-              <input type="search" value={query} placeholder={copy.list.searchPlaceholder} aria-label={copy.list.searchLabel}
-                onChange={(event) => setQuery(event.target.value)} />
-            </label>
+            <div className="m-search-field">
+              {/* A visible label outside the input: the placeholder disappears as soon as the visitor types. */}
+              <label className="m-field-label" htmlFor="models-search-input" data-testid="models-search-label">{copy.list.searchLabel}</label>
+              <div className="m-search">
+                <span aria-hidden="true">⌕</span>
+                <input id="models-search-input" type="search" value={query} placeholder={copy.list.searchPlaceholder}
+                  onChange={(event) => setQuery(event.target.value)} />
+              </div>
+            </div>
             <button type="button" className="m-toggle" data-testid="models-mobile-filters-toggle" aria-expanded={filtersOpen}
               aria-controls="models-catalog-filters" onClick={() => setFiltersOpen((open) => !open)}>
               {copy.list.filtersToggle}<span aria-hidden="true">{filtersOpen ? "▴" : "▾"}</span>
