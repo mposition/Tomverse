@@ -87,6 +87,7 @@ import {
     type ConversationProjectChangedDetail,
 } from "@/lib/projectWorkspaceUi";
 import { webProjectWorkspaceClient } from "@/lib/projectWorkspaceWeb";
+import { useRegisterOpenModal } from "@/components/useModalDialog";
 
 /** A search answer resting on unlock grants is dropped this long before they lapse. */
 const SEARCH_GRANT_MARGIN_MS = 5_000;
@@ -456,6 +457,12 @@ export function ChatSidebar({
         : null;
     const [renameValue, setRenameValue] = useState("");
     const [lockTarget, setLockTarget] = useState<Conversation | null>(null);
+    // The share and lock dialogs keep their own handling; registering lets the
+    // dialogs they open over see them in the open order (#838).
+    const shareDialogRef = useRef<HTMLDivElement | null>(null);
+    const lockDialogRef = useRef<HTMLFormElement | null>(null);
+    useRegisterOpenModal(Boolean(shareTarget), shareDialogRef);
+    useRegisterOpenModal(Boolean(lockTarget), lockDialogRef);
     const [lockPassword, setLockPassword] = useState("");
     const [lockError, setLockError] = useState("");
     const conversationMenuAnchorRef = useRef<HTMLButtonElement | null>(null);
@@ -3206,6 +3213,7 @@ export function ChatSidebar({
                 }}
             >
                 <div
+                    ref={shareDialogRef}
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="conversation-share-title"
@@ -3279,6 +3287,7 @@ export function ChatSidebar({
         {lockTarget && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
                 <form
+                    ref={lockDialogRef}
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="conversation-lock-title"

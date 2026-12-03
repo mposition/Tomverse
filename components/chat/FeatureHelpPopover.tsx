@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { trackProductEvent } from "@/lib/productAnalyticsClient";
+import { useRegisterOpenModal } from "@/components/useModalDialog";
 
 export type UiHelpTopic =
   | "project"
@@ -66,10 +67,13 @@ export function FeatureHelpPopover({
   const id = useId();
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const popoverRef = useRef<HTMLSpanElement | null>(null);
+  const sheetRef = useRef<HTMLSpanElement | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const openedForInteractionRef = useRef(false);
 
   const renderAsSheet = mobile || narrowViewport;
+  // Only the sheet variant declares aria-modal; the anchored popover does not.
+  useRegisterOpenModal(open && renderAsSheet, sheetRef);
 
   const openPopover = useCallback(() => {
     if (closeTimerRef.current) {
@@ -255,6 +259,7 @@ export function FeatureHelpPopover({
               }}
             >
               <span
+                ref={sheetRef}
                 id={id}
                 role="dialog"
                 aria-modal="true"

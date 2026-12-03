@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { CreditPackPurchaseButton } from "@/components/billing/CreditPackPurchaseButton";
 import { UpgradeCtaLink } from "@/components/billing/UpgradeCtaLink";
 import type { UserPlan } from "@/components/chat/useUserUsage";
 import { writePendingGuestImportIntent } from "@/lib/guestImport";
-import { lockBodyScroll } from "@/components/useBodyScrollLock";
+import { useModalDialog } from "@/components/useModalDialog";
 import {
   chatProductUiCopy,
   localizedProductHref,
@@ -67,99 +67,18 @@ export function UsageLimitModal({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  // Opening and closing: body scroll lock, initial focus, focus return.
-  //
-  // Keyed on `open` alone, deliberately. This used to live in one effect with
-  // the key handler below, whose dependency list has to include `onClose` --
-  // and the caller passes `onClose={() => setIsUsageLimitModalOpen(false)}`,
-  // a new function on every `ChatInput` render. So every re-render while this
-  // dialog was open tore the effect down and rebuilt it, and each cycle fired
-  // two focus moves: the cleanup returned focus to whatever opened the dialog,
-  // and the re-run pulled it back to this close button.
-  //
-  // Harmless while nothing sat on top. The credit-pack purchase dialog opens
-  // from inside this one, and `ChatInput` re-renders constantly -- typing,
-  // streaming, model-status polling -- so a keyboard visitor who opened the
-  // purchase dialog could have focus yanked out of it and back down into the
-  // dialog underneath, on no input of their own. It also made the nightly
-  // visual regression flip on identical commits: run 6 passed and run 7 failed
-  // on 18d1e891, on `expect(purchaseDialog.locator("button").first())
-  // .toBeFocused()`, decided by which requestAnimationFrame landed last.
-  useEffect(() => {
-    if (!open) return;
-
-    const returnTarget =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const releaseScrollLock = lockBodyScroll();
-    const focusFrame = requestAnimationFrame(() => {
-      closeButtonRef.current?.focus();
-    });
-    return () => {
-      cancelAnimationFrame(focusFrame);
-      releaseScrollLock();
-      requestAnimationFrame(() => {
-        if (returnTarget?.isConnected) returnTarget.focus({ preventScroll: true });
-      });
-    };
-  }, [open]);
-
-  // Escape and the Tab cycle. This one has to see the current `onClose`, so it
-  // re-subscribes whenever the caller re-renders -- which costs nothing,
-  // because adding and removing a listener moves no focus.
-  useEffect(() => {
-    if (!open) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const dialog = dialogRef.current;
-      const panel = panelRef.current;
-      if (!dialog || !panel) return;
-      const eventOwner =
-        event.target instanceof Element
-          ? event.target.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')
-          : null;
-      // A nested portal can be earlier or later than this dialog in the body
-      // depending on the caller's render order. The event target is the stable
-      // ownership boundary: Escape and Tab from the purchase dialog must never
-      // close or cycle focus in the usage-limit dialog underneath it.
-      if (eventOwner && eventOwner !== dialog) return;
-      const modalDialogs = Array.from(
-        document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')
-      );
-      if (modalDialogs.at(-1) !== dialog) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const focusable = Array.from(
-        panel.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        )
-      ).filter((element) => element.offsetParent !== null);
-      if (focusable.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement;
-      if (!panel.contains(active)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && active === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [open, onClose]);
+  // Focus, scroll lock, Tab cycle and Escape all come from the shared hook.
+  // This dialog used to carry its own copy of the trap, and two copies of one
+  // contract is how they drift (#838). The credit-pack purchase dialog opens on
+  // top of this one; the hook decides which of the two owns a key by open
+  // order, so Escape and Tab inside the purchase dialog never reach this one.
+  useModalDialog({
+    open,
+    onClose,
+    dialogRef,
+    panelRef,
+    initialFocusRef: closeButtonRef,
+  });
 
   if (!open) return null;
 

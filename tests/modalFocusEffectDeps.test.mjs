@@ -207,7 +207,6 @@ test("the dialogs that had it still keep focus and keys apart", () => {
   // last place that should be safe only because no caller happens to pass that
   // prop.
   for (const file of [
-    "components/chat/UsageLimitModal.tsx",
     "components/chat/DeepResearchSetupSheet.tsx",
     "components/billing/CreditPackPurchaseButton.tsx",
   ]) {
@@ -224,4 +223,22 @@ test("the dialogs that had it still keep focus and keys apart", () => {
       );
     }
   }
+});
+
+test("UsageLimitModal takes its focus and keys from the shared hook, not a copy", () => {
+  // It carried its own copy of the trap until #838. Two implementations of one
+  // contract is how they drift, so the file may not grow focus or key effects
+  // of its own again; the hook's split is pinned above.
+  const source = readFileSync(
+    join(root, "components/chat/UsageLimitModal.tsx"),
+    "utf8"
+  );
+  assert.ok(source.includes("useModalDialog({"));
+  assert.equal(
+    effects(source).length,
+    0,
+    "UsageLimitModal should have no effects of its own"
+  );
+  assert.equal(source.includes('addEventListener("keydown"'), false);
+  assert.equal(/lockBodyScroll/.test(source), false);
 });

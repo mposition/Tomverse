@@ -8,6 +8,7 @@ import { fr } from "../locales/fr.ts";
 import { ko } from "../locales/ko.ts";
 import { pt } from "../locales/pt.ts";
 import { zh } from "../locales/zh.ts";
+import { zhHant } from "../locales/zhHant.ts";
 
 /**
  * docs/policy/external-conversation-import-and-memory.md §16, Release C row.
@@ -149,5 +150,80 @@ test("the copy makes no claim §17 forbids", () => {
                 `${name} must not claim a profile replicates anything (§17)`
             );
         }
+    }
+});
+
+/**
+ * docs/policy/external-conversation-import-and-memory.md §14.4 (#882).
+ *
+ * Deleting an assistant leaves one thing on each conversation that used it:
+ * the time of the deletion, so the conversation can say its assistant was
+ * deleted. The name, revision and instructions are not kept. Copy that only
+ * said the conversations "stay readable" left a retained fact undisclosed and
+ * a reader unable to tell what a deletion had and had not removed.
+ *
+ * Needles are phrases of the sentence itself rather than a loose keyword, so
+ * a locale that drops one half of the statement fails here.
+ */
+const DELETION_MARKER = {
+    en: {
+        kept: "only the time the assistant was deleted",
+        notKept: "name, revision and instructions are not kept",
+    },
+    ko: {
+        kept: "삭제된 시각만",
+        notKept: "이름·개정·지시문은 대화에 남지 않습니다",
+    },
+    zh: {
+        kept: "只保留该配置被删除的时间",
+        notKept: "名称、修订和指令不会随对话保留",
+    },
+    fr: {
+        kept: "ne conserve que le moment",
+        notKept: "ne sont pas conservés avec elle",
+    },
+    de: {
+        kept: "behält nur den Zeitpunkt",
+        notKept: "werden nicht mit ihm aufbewahrt",
+    },
+    es: {
+        kept: "conserva solo el momento",
+        notKept: "no se conservan con ella",
+    },
+    pt: {
+        kept: "guarda apenas o momento",
+        notKept: "não são guardados com ela",
+    },
+};
+
+test("the copy says only the deletion time survives an assistant deletion (§14.4)", () => {
+    for (const [name, bundle] of Object.entries(LOCALES)) {
+        const body = bundle.privacyPolicy.assistantProfiles;
+        const { kept, notKept } = DELETION_MARKER[name];
+        assert.ok(body.includes(kept), `${name} must say what a deleted assistant leaves behind`);
+        assert.ok(body.includes(notKept), `${name} must say the name, revision and instructions are not kept`);
+    }
+});
+
+test("the delete confirmation tells the user the conversations will show it", () => {
+    // `assistantProfiles.deleteHint` is what the user reads before pressing
+    // delete; "stay readable" alone does not say they come back changed.
+    const DELETED = {
+        en: "deleted",
+        ko: "삭제되었",
+        zh: "已被删除",
+        zhHant: "已被刪除",
+        fr: "supprimé",
+        de: "gelöscht",
+        es: "eliminado",
+        pt: "excluído",
+    };
+    for (const [name, bundle] of Object.entries({ ...LOCALES, zhHant })) {
+        const hint = bundle.assistantProfiles.deleteHint;
+        assert.equal(typeof hint, "string", `${name}.assistantProfiles.deleteHint must exist`);
+        assert.ok(
+            hint.includes(DELETED[name]),
+            `${name} deleteHint must say the conversations show their assistant was deleted`
+        );
     }
 });
