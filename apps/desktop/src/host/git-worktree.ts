@@ -113,7 +113,7 @@ export async function inspectLocalGit(project: ProjectRoot, input: import("./pro
  * A Git read parsed from a shell command (provider-cli-shell-read.ts), run in a project folder with the fixed options above,
  * Git's environment without global or system config, and no pager. The arguments come from that parser's allowlist only.
  */
-export async function readGitInFolder(project: ProjectRoot, folder: string, args: string[]) {
+export async function readGitInFolder(project: ProjectRoot, folder: string, args: string[], scoped = false) {
   assertProjectRoot(project);
   const repo = await readGitProject(project);
   if (project.remote || !repo || repo === "unavailable") throw new Error("Local Git unavailable.");
@@ -126,7 +126,10 @@ export async function readGitInFolder(project: ProjectRoot, folder: string, args
   if (!same(realpathSync.native(top), realpathSync.native(repo.root)) || !same(common, repo.commonDirectory.path)) {
     throw new Error("The folder belongs to another Git repository.");
   }
-  const output = await git(at, args, 10_000);
+  // A project that is a subfolder of its repository sees only its own files and history, as readLocalGitView does.
+  // Pathspecs are relative to the folder: the project root is the way up from it.
+  const up = relative(cwd, realpathSync.native(project.path)).split(sep).join("/") || ".";
+  const output = await git(at, scoped && repo.subdirectory ? [...args, "--", up] : args, 10_000);
   assertProjectRoot(project);
   return output;
 }

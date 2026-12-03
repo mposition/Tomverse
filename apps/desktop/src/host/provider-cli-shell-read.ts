@@ -19,7 +19,8 @@ export type ShellReadStep =
   | { kind: "pwd" }
   | { kind: "list"; paths: string[] }
   | { kind: "read"; paths: string[]; head?: number; tail?: number; count?: true }
-  | { kind: "git"; args: string[] };
+  /** `scoped`: no path was given, so the host limits the read to the selected project folder, as readLocalGitView does. */
+  | { kind: "git"; args: string[]; scoped?: true };
 export type ShellReadFilter = { kind: "head" | "tail"; lines: number } | { kind: "count" };
 export type ShellReadItem = { join: "first" | "and" | "then"; text: string; step: ShellReadStep; filters: ShellReadFilter[]; quiet: boolean };
 export type ShellReadPlan = { items: ShellReadItem[] };
@@ -129,6 +130,9 @@ const gitReads: Record<string, { options: readonly string[]; positional: "refs" 
   shortlog: { options: ["s", "summary", "n", "numbered", "e", "email", "no-merges", "since", "until"], positional: "refs", takesValue: ["since", "until"] },
 };
 
+// Reads that list files or history: in a project that is a subfolder of its repository they must not report the rest of it.
+const pathScoped = new Set(["log", "show", "diff", "status", "ls-files", "shortlog", "rev-list"]);
+
 const optionName = (arg: string) => /^--?([a-z][\w-]*|\d+)(?:=|$)/.exec(arg)?.[1];
 // %G placeholders verify signatures, which runs the configured GPG program.
 const optionValue = /^(?![\s\S]*%G)[\w%:.,@/ +<>()[\]|'"=-]{0,240}$/;
@@ -174,7 +178,9 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
   if (sub === "show" && positional.some(arg => arg.includes(".."))) return null;
   const peeled = sub === "show" ? rest.map(arg => positional.includes(arg) ? arg + "^{commit}" : arg) : rest;
   // Pathspec magic such as :(top) is off, and no repository setting turns on signature checks.
-  return { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", sub, ...(spec.noHelpers ? ["--no-ext-diff", "--no-textconv"] : []), ...peeled] };
+  const scoped = pathScoped.has(sub) && !paths && !(spec.positional === "paths" && positional.length);
+  return { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", sub, ...(spec.noHelpers ? ["--no-ext-diff", "--no-textconv"] : []), ...peeled],
+    ...(scoped && { scoped: true as const }) };
 }
 
 /** Maps a Git Bash or Windows spelling of a folder to an absolute path, or null when it cannot be one. */
@@ -297,8 +303,8 @@ export type ShellReadResult = { command: string; exitCode: number | null; output
 export type ShellReadHost = {
   project: ProjectRoot;
   workspace: () => Workspace;
-  /** Runs a fixed Git read in a project folder; rejects with the Git error text. */
-  git: (folder: string, args: string[]) => Promise<string>;
+  /** Runs a fixed Git read in a project folder; rejects with the Git error text. `scoped` limits it to the project folder. */
+  git: (folder: string, args: string[], scoped: boolean) => Promise<string>;
   redact: (text: string) => string;
 };
 
@@ -369,7 +375,7 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
           return file.text + (file.truncated ? "\n[file continues]" : "");
         }).join("\n");
       } else {
-        output = await host.git(folder, step.args);
+        output = await host.git(folder, step.args, step.scoped === true);
       }
     } catch (error) {
       code = step.kind === "git" ? 128 : 1;

@@ -34,7 +34,7 @@ test("the reported compound read is one host plan, and its steps are fixed reads
   assert.ok(plan);
   assert.deepEqual(plan.items.map(item => [item.join, item.step.kind, item.quiet]), [
     ["first", "cd", false], ["and", "list", true], ["then", "git", false], ["then", "git", false], ["then", "git", true]]);
-  assert.deepEqual(plan.items[2]!.step, { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", "log", "--no-ext-diff", "--no-textconv", "--oneline", "-3", "origin/develop"] });
+  assert.deepEqual(plan.items[2]!.step, { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", "log", "--no-ext-diff", "--no-textconv", "--oneline", "-3", "origin/develop"], scoped: true });
   assert.deepEqual(plan.items[3]!.filters, [{ kind: "head", lines: 1 }]);
   // Git Bash spells the same folder /h/Project/...
   assert.ok(readOnlyShellPlan(bash("cd /h/Project/ai-chat-hub-desktop-studio-v2 && git status --short"), root, "win32"));
@@ -80,7 +80,7 @@ test("the host runs the plan with project reads and Git, in shell order", async 
   const plan = readOnlyShellPlan(bash(command), root);
   assert.ok(plan);
   const results = await runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
-    git: (folder, args) => readGitInFolder(proj, folder, args) }, new AbortController().signal);
+    git: (folder, args, scoped) => readGitInFolder(proj, folder, args, scoped) }, new AbortController().signal);
   const byCommand = Object.fromEntries(results.map(row => [row.command, row]));
   assert.equal(byCommand["ls locales/desktopCodeProjects.ts"]!.output, "locales/desktopCodeProjects.ts");
   assert.match(byCommand["git log --oneline -3"]!.output, /second\n[0-9a-f]+ first$/);
@@ -103,7 +103,7 @@ test("a missing folder fails cd, and a nested repository is never read with its 
     const plan = readOnlyShellPlan(bash(command), root);
     assert.ok(plan, command);
     return runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
-      git: (folder, args) => readGitInFolder(proj, folder, args) }, new AbortController().signal);
+      git: (folder, args, scoped) => readGitInFolder(proj, folder, args, scoped) }, new AbortController().signal);
   };
   const missing = await run("cd missing && pwd");
   assert.deepEqual(missing.map(row => [row.exitCode, row.skipped ?? false]), [[1, false], [null, true]]);
@@ -116,6 +116,28 @@ test("a missing folder fails cd, and a nested repository is never read with its 
   assert.deepEqual(after.map(row => [row.exitCode, row.skipped ?? false]), [[1, false], [null, true]]);
 });
 
+test("a project inside a larger repository sees only its own files and history", async () => {
+  const repo = project();
+  mkdirSync(join(repo, "app"));
+  writeFileSync(join(repo, "app", "inside.txt"), "x\n");
+  writeFileSync(join(repo, "outside.txt"), "y\n");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@example.test", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "pipe" });
+  git("add", "app", "outside.txt");
+  git("commit", "-q", "-m", "both");
+  writeFileSync(join(repo, "outside.txt"), "changed\n");
+  const root = join(repo, "app");
+  const proj = bindProjectRoot(root);
+  const plan = readOnlyShellPlan(bash("git status --short; git log --stat --oneline; git diff --stat HEAD~1; git ls-files"), root);
+  assert.ok(plan);
+  const rows = await runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
+    git: (folder, args, scoped) => readGitInFolder(proj, folder, args, scoped) }, new AbortController().signal);
+  for (const row of rows) {
+    assert.equal(row.exitCode, 0, row.command + ": " + row.output);
+    assert.doesNotMatch(row.output, /outside\.txt|notes\.txt|desktopCodeProjects/, row.command);
+  }
+  assert.match(rows[3]!.output, /^inside\.txt$/);
+});
+
 test("git show never prints a blob: every object is peeled to a commit", async () => {
   const root = project();
   const proj = bindProjectRoot(root);
@@ -123,7 +145,7 @@ test("git show never prints a blob: every object is peeled to a commit", async (
   const plan = readOnlyShellPlan(bash("git show --stat " + blob), root);
   assert.ok(plan);
   const [row] = await runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
-    git: (folder, args) => readGitInFolder(proj, folder, args) }, new AbortController().signal);
+    git: (folder, args, scoped) => readGitInFolder(proj, folder, args, scoped) }, new AbortController().signal);
   assert.equal(row!.exitCode, 128);
   assert.doesNotMatch(row!.output, /line 1/);
   assert.equal(readOnlyShellPlan(bash("git show --stat HEAD~1..HEAD"), root), null);

@@ -922,7 +922,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             const redact = (value: string) => detectSecrets(value).length ? "[private output withheld]" : clean(value);
             try {
               const results = await runReadOnlyShell(shellRead, { project: command.project, workspace: readWorkspace, redact,
-                git: (folder, args) => readGitInFolder(command.project, folder, args) }, signal);
+                git: (folder, args, scoped) => readGitInFolder(command.project, folder, args, scoped) }, signal);
               if (canInspect() && canInspect("file")) return { denied: true as const, byHost: true, note: shellReadNote(results) };
             } catch { /* A changed project or permission falls back to the card. */ }
           }
