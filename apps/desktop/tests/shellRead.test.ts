@@ -53,7 +53,7 @@ test("anything that could write, run a program, expand or leave the project keep
     // Output that carries file contents, paths read from the repository root, and signature checks.
     "git show HEAD:private.txt", "git cat-file -e HEAD:notes.txt", "git show HEAD", "git show --format=%h HEAD", "git diff", "git diff HEAD~1",
     "git status -v", "git log -p", "git log --patch", "git log -u", "git log --format=%GG", "git log --pretty=format:%G?", "git branch --format=x",
-    "git branch --sort=refname new-branch", "git branch -v new-branch",
+    "git branch --sort=refname new-branch", "git branch -v new-branch", "git log --follow -- notes.txt",
   ]) assert.equal(readOnlyShellPlan(bash(command), root, "linux"), null, command);
   assert.equal(readOnlyShellPlan({ id: "r", tool: "PowerShell", input: { command: "git status" } }, root, "win32"), null);
   assert.equal(readOnlyShellPlan(bash("git status", { run_in_background: true }), root, "linux"), null);
@@ -81,8 +81,9 @@ test("the tokenizer keeps quoted words and refuses expansion", () => {
 test("the host runs the plan with project reads and Git, in shell order", async () => {
   const root = project();
   const proj = bindProjectRoot(root);
+  writeFileSync(join(root, "partial.txt"), "one\ntwo");
   const command = `cd "${root}" && ls locales/desktopCodeProjects.ts 2>/dev/null; git log --oneline -3; git rev-list --count HEAD 2>/dev/null; ` +
-    "head -2 notes.txt; tail -n 1 notes.txt; wc -l notes.txt; git log --oneline | wc -l; git rev-parse --verify nope 2>/dev/null && ls; pwd";
+    "head -2 notes.txt; tail -n 1 notes.txt; wc -l notes.txt; wc -l partial.txt; git log --oneline | wc -l; git rev-parse --verify nope 2>/dev/null && ls; pwd";
   const plan = readOnlyShellPlan(bash(command), root);
   assert.ok(plan);
   const results = await runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
@@ -94,6 +95,7 @@ test("the host runs the plan with project reads and Git, in shell order", async 
   assert.equal(byCommand["head -2 notes.txt"]!.output, "line 1\nline 2");
   assert.equal(byCommand["tail -n 1 notes.txt"]!.output.trim(), "line 30");
   assert.equal(byCommand["wc -l notes.txt"]!.output, "30 notes.txt");
+  assert.equal(byCommand["wc -l partial.txt"]!.output, "1 partial.txt");
   assert.equal(byCommand["git log --oneline | wc -l"]!.output, "2");
   assert.deepEqual([byCommand["git rev-parse --verify nope"]!.exitCode, byCommand["git rev-parse --verify nope"]!.output], [128, ""]);
   assert.equal(byCommand["ls"]!.skipped, true);

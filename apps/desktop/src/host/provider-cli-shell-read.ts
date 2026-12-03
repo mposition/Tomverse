@@ -107,7 +107,7 @@ const refPattern = /^[\w][\w./@^~-]{0,240}$/;
 const historyOptions = ["oneline", "max-count", "n", "format", "pretty", "stat", "shortstat", "numstat", "name-only", "name-status",
   "graph", "decorate", "no-decorate", "all", "branches", "remotes", "tags", "no-merges", "merges", "first-parent", "reverse", "since",
   "until", "after", "before", "author", "committer", "grep", "date", "abbrev-commit", "abbrev", "no-abbrev", "left-right", "cherry-pick",
-  "cherry-mark", "follow", "no-patch", "s", "diff-filter",
+  "cherry-mark", "no-patch", "s", "diff-filter",
   "relative-date", "count", "no-color", "color", "summary", "topo-order", "date-order", "full-history", "simplify-by-decoration", "boundary"];
 // show and diff print a patch unless one of these replaces it.
 const patchFree = ["stat", "shortstat", "numstat", "name-only", "name-status", "no-patch", "s"];
@@ -127,11 +127,10 @@ const gitReads: Record<string, { options: readonly string[]; positional: "refs" 
   "ls-files": { options: ["cached", "c", "deleted", "d", "modified", "m", "others", "o", "exclude-standard", "full-name"], positional: "paths" },
   describe: { options: ["tags", "always", "abbrev", "long", "dirty", "exact-match", "contains"], positional: "refs" },
   "cat-file": { options: ["e", "t", "s"], positional: "refs" },
-  shortlog: { options: ["s", "summary", "n", "numbered", "e", "email", "no-merges", "since", "until"], positional: "refs", takesValue: ["since", "until"] },
 };
 
 // Reads that list files or history: in a project that is a subfolder of its repository they must not report the rest of it.
-const pathScoped = new Set(["log", "show", "diff", "status", "ls-files", "shortlog", "rev-list"]);
+const pathScoped = new Set(["log", "show", "diff", "status", "ls-files", "rev-list"]);
 
 const optionName = (arg: string) => /^--?([a-z][\w-]*|\d+)(?:=|$)/.exec(arg)?.[1];
 // %G placeholders verify signatures, which runs the configured GPG program.
@@ -156,7 +155,7 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
       const name = optionName(arg);
       if (!name) return null;
       // A digit count such as -5, or a short flag group such as -sb.
-      if (/^\d+$/.test(name)) { if (!["log", "rev-list", "shortlog"].includes(sub) || arg.length > 6) return null; continue; }
+      if (/^\d+$/.test(name)) { if (!["log", "rev-list"].includes(sub) || arg.length > 6) return null; continue; }
       const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : undefined;
       if (value !== undefined && !optionValue.test(value)) return null;
       const flags = !arg.startsWith("--") && name.length > 1 && !spec.options.includes(name) ? [...name] : [name];
@@ -332,11 +331,13 @@ function readFile(host: ShellReadHost, path: string, options: { head?: number; t
   // The shell counts newlines: a file that ends with one has an empty last "line" in the split.
   const last = total > 0 ? read(total, total) : null;
   const lines = last && "text" in last && last.text === "" ? total - 1 : total;
+  // wc -l reports newline characters, which is one less than the parts of the split.
+  const newlines = Math.max(0, total - 1);
   if (options.tail !== undefined && lines > options.tail) {
     value = read(Math.max(1, lines - options.tail + 1), lines);
     if (!("text" in value) || typeof value.text !== "string") throw new Error("unavailable");
   }
-  return { text: value.text, lines, truncated: value.truncated === true && options.head === undefined && options.tail === undefined };
+  return { text: value.text, lines, newlines, truncated: value.truncated === true && options.head === undefined && options.tail === undefined };
 }
 
 /** Runs the plan's steps with host reads only, in shell order: `&&` skips after a failure, `;` continues. */
@@ -377,7 +378,7 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
       } else if (step.kind === "read") {
         output = step.paths.map(path => {
           const file = readFile(host, path, step);
-          if (step.count) return file.lines + " " + path;
+          if (step.count) return file.newlines + " " + path;
           return file.text + (file.truncated ? "\n[file continues]" : "");
         }).join("\n");
       } else {
