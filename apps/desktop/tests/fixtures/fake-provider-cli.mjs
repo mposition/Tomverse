@@ -162,6 +162,14 @@ function claude() {
       out({ type: "result", subtype: "success", is_error: false });
       return;
     }
+    if (prompt.includes("[new-task]")) {
+      const proposal = { title: "Fixture follow-up", prompt: "Fix the fixture sidebar width and add its test." };
+      const text = ["Done here. One follow-up can run on its own.", "", "```tomverse-task", JSON.stringify(proposal), "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "new-task", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (prompt.includes("[push-only]")) {
       const text = prompt.includes('Desktop Git result (data): {"status":"invalid"') ? "Desktop needs a draft PR, so nothing was pushed."
         : ["Pushing the base branch first.", "", "```tomverse-git", JSON.stringify({ kind: "publish", remote: "origin", remoteBranch: "base" }), "```"].join(String.fromCharCode(10));

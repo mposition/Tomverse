@@ -818,3 +818,10 @@ button.review-chip[aria-pressed="false"]:hover:not(:disabled) { opacity: 1; }
 .desktop-dictation .desktop-voice-menu span { font-size: 13px; color: inherit; }
 .desktop-dictation .desktop-voice-menu small { font-size: 11px; color: var(--muted); }
 .desktop-dictation [data-voice-busy] { color: var(--action); }
+.proposed-tasks { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.proposed-tasks li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+.proposed-tasks li > div { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.proposed-tasks small { color: var(--muted); font-size: 12px; }
+.proposed-tasks strong { font-size: 14px; }
+.proposed-tasks p { margin: 0; color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.proposed-tasks button { flex: none; }

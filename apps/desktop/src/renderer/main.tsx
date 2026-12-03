@@ -201,7 +201,16 @@ function CodePlanAnalysis({ analysis, language }: {
   </li>;
 }
 
-function TaskConversation({ task, models, language, openSettings, engine, onRewound, insertReview }: { task: Task; models: Model[]; language: Language; openSettings: () => void; engine?: ReactNode; onRewound?: (text: string) => void; insertReview?: (text: string) => boolean }) {
+function ProposedTasks({ tasks, copy, onOpen }: { tasks: readonly { title: string; prompt: string }[]; copy: ShellCopy; onOpen?: (prompt: string) => void }) {
+  return <ul className="proposed-tasks" aria-label={copy.proposedTask}>
+    {tasks.map((proposal, index) => <li key={index} data-testid="proposed-task">
+      <div><small>{copy.proposedTask}</small><strong>{proposal.title}</strong><p>{proposal.prompt}</p></div>
+      {onOpen && <button type="button" className="soft" data-testid="proposed-task-open" onClick={() => onOpen(proposal.prompt)}>{copy.openProposedTask}</button>}
+    </li>)}
+  </ul>;
+}
+
+function TaskConversation({ task, models, language, openSettings, engine, onRewound, insertReview, openProposedTask }: { task: Task; models: Model[]; language: Language; openSettings: () => void; engine?: ReactNode; onRewound?: (text: string) => void; insertReview?: (text: string) => boolean; openProposedTask?: (prompt: string) => void }) {
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
   const taskCli = task.execution?.executionMode === "provider_cli" ? cliName(task.execution.cli, language) : undefined;
@@ -235,13 +244,14 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       const body = progress.answers.get(index);
       return <Fragment key={index}>
       {analysis && index === analysisPosition && <CodePlanAnalysis analysis={analysis} language={language} />}
-      {(entry.role !== "plan" || nativeList) && body !== "" && <li className={`entry entry--${entry.role}`}>
+      {(entry.role !== "plan" || nativeList) && (body !== "" || (entry.role === "assistant" && !!entry.newTasks?.length)) && <li className={`entry entry--${entry.role}`}>
         {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort}
           models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
           : entry.role === "event"
           ? tools && tools.length > 1 ? <ToolActivityGroup tools={tools} language={language} live={task.status === "running" && row === rows.length - 1} /> : <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
           : entry.role === "assistant" ? <div>{entry.source && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
-            <div data-handoff-content="code"><AnswerMessage text={body ?? entry.text} language={language} /></div></div> : <div>
+            {(body ?? entry.text) !== "" && <div data-handoff-content="code"><AnswerMessage text={body ?? entry.text} language={language} /></div>}
+            {!!entry.newTasks?.length && <ProposedTasks tasks={entry.newTasks} copy={copy} onOpen={openProposedTask} />}</div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
             {entry.turn !== undefined && onRewound && <TurnMenu task={task} turn={entry.turn} language={language} onRewound={onRewound} notify={(text) => setTurnNotice(text ? { key: turnKey, text } : null)} />}
             {!!references?.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
@@ -867,6 +877,18 @@ function Desktop() {
     } finally { setRequesting(false); }
   }
 
+  /** A task the agent suggested opens as a new task with its brief in the instruction box; the person sends it. */
+  async function openProposedTask(text: string) {
+    if (requesting) return;
+    await act(async () => {
+      await window.desktop.newTask();
+      setModelId("");
+      setHistoryDraft(false);
+      if (!insertIntoDraft(text)) changeDraft(text.slice(0, MAX_CODE_PROMPT_CHARACTERS));
+      requestAnimationFrame(() => composer.current?.focus());
+    });
+  }
+
   function changeDraft(value: string) {
     promptValue.current = value;
     setPrompt(value);
@@ -1296,7 +1318,7 @@ ${text}` : text;
         }}>
           <div className="content">
             {task ? <TaskConversation task={task} models={task.execution?.executionMode === "tomverse_api" || task.continuation?.stage === "started" ? snapshot?.models ?? [] : models}
-              language={language} openSettings={() => openSettings("execution")} onRewound={surface === "code" ? changeDraft : undefined} insertReview={surface === "code" && !snapshot?.remote ? insertIntoDraft : undefined}
+              language={language} openSettings={() => openSettings("execution")} onRewound={surface === "code" ? changeDraft : undefined} insertReview={surface === "code" && !snapshot?.remote ? insertIntoDraft : undefined} openProposedTask={surface === "code" ? (text) => void openProposedTask(text) : undefined}
               engine={surface === "code" ? <CodeEngineBar task={task} language={language} idle={!busy && online} /> : null} /> : !pendingCode && <section className="welcome">
               <h2>{copy.build}</h2>
               <div className="project-picker">
