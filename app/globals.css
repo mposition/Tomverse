@@ -358,6 +358,17 @@
    instead of landing underneath it. Unset (0px) when the bar is not shown. */
 html { scroll-padding-bottom: var(--analytics-consent-bar-height, 0px); }
 
+/* Page-root height for public pages. The consent bar is fixed to the bottom and
+   the body reserves its height as padding-bottom, so a root that is a full 100vh
+   tall (min-h-screen) made every short page scroll by the bar's height and left
+   its footer under the bar. This root is the visible area above the bar: with
+   the body padding it adds up to exactly one screen, and a short page's footer
+   ends at the bar's top edge. With no bar the variable is 0px and this is
+   exactly min-h-screen. */
+@utility min-h-page {
+  min-height: calc(100vh - var(--analytics-consent-bar-height, 0px));
+}
+
 body {
   background: var(--background);
   color: var(--foreground);

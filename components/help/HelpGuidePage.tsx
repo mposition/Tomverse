@@ -89,7 +89,7 @@ export function HelpGuidePage({ lang, copy, guideId }: { lang: Language; copy: H
   const next = siblings[siblings.findIndex((entry) => entry.id === guideId) + 1];
 
   return (
-    <main className="min-h-screen bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
+    <main className="min-h-page bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <MarketingHeader maxWidth="max-w-7xl" />
       <div className="mx-auto grid max-w-7xl gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[240px_minmax(0,1fr)_300px] lg:py-10">
         <nav aria-label={ui.byFeature} className="order-3 lg:order-1">

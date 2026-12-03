@@ -93,7 +93,7 @@ export function MarketingInfoPage({
   };
 
   return (
-    <main className="min-h-screen bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
+    <main className="min-h-page bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <MarketingHeader
         maxWidth="max-w-6xl"
         localizedContentAvailable={Boolean(localizedPage)}

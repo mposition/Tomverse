@@ -1010,9 +1010,15 @@ export function AnalyticsProvider({
             // header and its menu (z-40) and every dialog (checkout is z-90):
             // at z-100 it sat on top of the checkout modal on phones and took
             // the taps meant for Apply and Continue.
+            // Height budget (the page reserves exactly this, so every pixel is
+            // a pixel of content the bar covers at scroll 0): a phone is two
+            // 18px sentence lines + the 44px action row + 5px of padding
+            // (about 87px); a desktop row is the 44px actions + 5px (about
+            // 49px). The 44px action floor is the pointer-target contract and
+            // is not traded for height.
             className="fixed inset-x-0 bottom-0 z-30 max-h-[50vh] overflow-y-auto border-t border-zinc-200 bg-white/95 pb-[env(safe-area-inset-bottom)] text-zinc-700 shadow-[0_-4px_16px_rgba(24,24,27,0.08)] backdrop-blur dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200 dark:shadow-[0_-4px_16px_rgba(0,0,0,0.35)]"
           >
-            <div className="@container/notice mx-auto max-w-7xl py-1 pl-3 pr-1 sm:px-6">
+            <div className="@container/notice mx-auto max-w-7xl py-0.5 pl-3 pr-1 sm:px-6">
               {/*
                 Narrow: the sentence across the full width, then one row with
                 the policy link and the actions (X last). A single row would
@@ -1022,8 +1028,8 @@ export function AnalyticsProvider({
                 measured and why; a phone gets that from the short sentence plus
                 the policy link.
               */}
-              <div className="flex flex-col gap-1 @md/notice:flex-row @md/notice:items-center @md/notice:gap-3 @2xl/notice:gap-4">
-                <p className="min-w-0 pr-2 text-sm leading-5 text-zinc-600 dark:text-zinc-300 @md/notice:flex-1 @md/notice:pr-0 @2xl/notice:text-[13px]">
+              <div className="flex flex-col gap-0.5 @md/notice:flex-row @md/notice:items-center @md/notice:gap-3 @2xl/notice:gap-4">
+                <p className="min-w-0 pr-2 text-sm leading-[18px] text-zinc-600 dark:text-zinc-300 @md/notice:flex-1 @md/notice:pr-0 @md/notice:leading-5 @2xl/notice:text-[13px]">
                   <span className="hidden font-bold text-zinc-900 dark:text-zinc-50 @2xl/notice:inline">
                     {promptCopy.title}.{" "}
                   </span>

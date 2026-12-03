@@ -55,7 +55,7 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
   };
 
   return (
-    <main data-testid="help-centre-hub" className="min-h-screen bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
+    <main data-testid="help-centre-hub" className="min-h-page bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <MarketingHeader maxWidth="max-w-6xl" />
 
       <section className="relative overflow-hidden px-4 pb-10 pt-14 sm:px-6 sm:pt-20">
