@@ -163,6 +163,17 @@ function claude() {
       out({ type: "result", subtype: "success", is_error: false });
       return;
     }
+    if (prompt.includes("[commit-proposal]")) {
+      const answered = /Desktop Git result \(data\): (\{"status":"\w+"[^\n]*)/.exec(prompt);
+      // As real models do: a sentence asking for approval, then the closing block.
+      const text = answered ? "Commit outcome: " + answered[1]
+        : ["Verified. Please approve the commit below.", "", "```tomverse-git",
+          JSON.stringify({ kind: "commit", message: "Add fixture note", paths: ["commit-note.txt"] }), "```"].join("\n");
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "commit-proposal", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (prompt.includes("[new-task]")) {
       const proposal = { title: "Fixture follow-up", prompt: "Fix the fixture sidebar width and add its test." };
       const text = ["Done here. One follow-up can run on its own.", "", "```tomverse-task", JSON.stringify(proposal), "```"].join(String.fromCharCode(10));

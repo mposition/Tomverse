@@ -29,13 +29,18 @@ export type LaneWorkspace = Pick<ApiStart, "type" | "project" | "sourceProject" 
   Pick<CliStart, "type" | "project" | "sourceProject" | "projectTrustKey">;
 type PermissionMessage = Extract<WorkerCommand, { type: "permissions" }>;
 
-/** The source project mode covers its managed checkout. OS-account script trust belongs only to the exact selected folder. */
+/**
+ * The source project mode covers its managed checkout. OS-account script trust belongs only to the exact selected folder.
+ * `kept` is what a running CLI task last received. Opening another project changes `base` to that project's mode, which says
+ * nothing about this task's own project: the task keeps its own grant (never more than it was given) instead of dropping to
+ * read only mid-run, which refused its commit with no card. Another account, or a task that never had a grant, stays read only.
+ */
 export function permissionForLane(start: LaneWorkspace, base: PermissionMessage, selected: ProjectRoot | null, sameAccount: boolean,
-  activeGrant: () => PermissionMessage): PermissionMessage {
+  activeGrant: () => PermissionMessage, kept?: PermissionMessage): PermissionMessage {
   const source = start.sourceProject ?? start.project;
   const matches = selected && same(selected.path, source.path) && selected.identity === source.identity;
   if (!matches || !sameAccount) {
-    if (start.type === "start-provider-cli") return { ...base, mode: "read_only" };
+    if (start.type === "start-provider-cli") return sameAccount && kept ? kept : { ...base, mode: "read_only" };
     return base.mode === "allow_all" || base.mode === "auto_review" ? { ...base, mode: "ask" } : base;
   }
   if (base.mode === "allow_all" && !start.sourceProject && !start.project.remote && start.projectTrustKey) {
@@ -78,6 +83,8 @@ type Approval = {
 type Lane = {
   key: string; spec: Omit<LaneSpec, "start" | "initialTask">; start?: StartCommand; workspace: LaneWorkspace; state: "queued" | "running" | "done"; process?: LaneProcess; task: Task | null;
   interactiveGit?: boolean;
+  /** The last permission message this task's runtime received. */
+  permission?: PermissionMessage;
   approvals: Approval[]; startedAt?: number; finishedAt?: number; outcome?: LaneOutcome;
   stopRequestedAt?: number; expired?: boolean; waitingSince?: number; order: number;
 };
@@ -89,7 +96,8 @@ export type LaneDeps = {
   /** Runs the open task (not a lane) holds: they count toward the limit and hold their folder. */
   external(): Array<{ folder: string }>;
   /** The permission message for lanes that follow the person's mode, or undefined when the runtime has none yet. */
-  permissionMessage(workspace: LaneWorkspace): PermissionMessage | undefined;
+  /** `kept` is the message the task last received; a task whose project is not the open one keeps it. */
+  permissionMessage(workspace: LaneWorkspace, kept?: PermissionMessage): PermissionMessage | undefined;
   changed(): void;
   settled?(result: LaneResult): void;
   /** An agent's commit or push from a lane: `ask` puts the approval card in the shared queue under this lane's name. */
@@ -201,6 +209,7 @@ export class TaskLanes {
       const start = lane.start!;
       lane.start = undefined;
       const permission = lane.spec.permission ?? this.deps.permissionMessage(lane.workspace);
+      lane.permission = permission;
       if (permission) child.postMessage(permission);
       child.postMessage(start);
     } catch {
@@ -239,7 +248,7 @@ export class TaskLanes {
     let result: AgentGitResult = { status: "error" };
     const cli = lane.workspace.type === "start-provider-cli";
     const canUseCliGit = () => {
-      const permission = this.deps.permissionMessage(lane.workspace);
+      const permission = this.deps.permissionMessage(lane.workspace, lane.permission);
       return !!lane.interactiveGit && lane.state === "running" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted &&
         !!permission && permission.mode !== "read_only";
     };
@@ -348,8 +357,9 @@ export class TaskLanes {
   permissionChanged() {
     for (const lane of this.running()) {
       if (lane.spec.permission) continue;
-      const message = this.deps.permissionMessage(lane.workspace);
+      const message = this.deps.permissionMessage(lane.workspace, lane.permission);
       if (!message) continue;
+      lane.permission = message;
       try { lane.process?.postMessage(message); } catch { /* The runtime ended. */ }
     }
   }

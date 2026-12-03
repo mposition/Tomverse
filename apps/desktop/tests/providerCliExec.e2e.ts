@@ -330,6 +330,15 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       const resultY = (await page.locator("summary").filter({ hasText: /^Git · invalid-proposal/ }).boundingBox())!.y;
       assert.ok(resultY > explanationY, `Git result at ${resultY} should follow its proposal at ${explanationY}`);
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // A commit asked for in a later turn of the same task opens its card; it is never answered without one.
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await writeFile(join(root, "commit-note.txt"), "note");
+      await send("Commit this change [commit-proposal]");
+      await expect.poll(async () => (await state()).taskApproval?.git?.commit?.message, { timeout: 30_000 }).toBe("Add fixture note");
+      await expect(page.getByText("Verified. Please approve the commit below.", { exact: true })).toBeVisible();
+      await answerCard("Skip action");
+      await expect(page.getByText(/^Commit outcome: \{"status":"denied"/)).toBeVisible();
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await send("Finish and suggest a follow-up [new-task]");

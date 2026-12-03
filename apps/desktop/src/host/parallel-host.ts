@@ -27,7 +27,7 @@ export type ParallelEnv = {
   /** A test or QA build: schedules are checked every few hundred milliseconds instead of every few seconds. */
   fastClock: boolean;
   fork(): Electron.UtilityProcess;
-  permissionMessage(start: LaneWorkspace): Extract<WorkerCommand, { type: "permissions" }>;
+  permissionMessage(start: LaneWorkspace, kept?: Extract<WorkerCommand, { type: "permissions" }>): Extract<WorkerCommand, { type: "permissions" }>;
   language(): Language;
   broadcast(): void;
   /** The task the open window runs, when it runs one: it counts toward the limit and holds its folder. */

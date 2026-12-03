@@ -5187,8 +5187,8 @@ const parallel = createParallelHost({
   origin,
   fastClock: DESKTOP_FIXTURE_ALLOWED && fixture !== null,
   fork: forkRunner,
-  permissionMessage: start => permissionForLane(start, permissionHost.runtimeMessage(), projectRoot,
-    start.type === "start-provider-cli" || isCurrentHistoryScope(start.scope), currentPermissionMessage),
+  permissionMessage: (start, kept) => permissionForLane(start, permissionHost.runtimeMessage(), projectRoot,
+    start.type === "start-provider-cli" || isCurrentHistoryScope(start.scope), currentPermissionMessage, kept),
   language: () => state.language ?? "en",
   broadcast: () => {
     broadcast();
