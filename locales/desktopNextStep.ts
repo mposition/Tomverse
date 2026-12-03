@@ -1,0 +1,78 @@
+import type { Language } from "../lib/language";
+
+const en = {
+  retry: "Check the recorded events, find why the last step did not finish, and try again.",
+  continueStopped: "Continue from where the last run stopped.",
+  fixChecks: "Fix the failing checks and run them again.",
+  runChecks: "Run the project's tests and report the result.",
+  reviewChanges: "Review these changes for bugs and edge cases I should double-check.",
+  planNext: "Based on this answer, propose the next concrete steps.",
+  hint: "Tab to accept",
+};
+
+export const desktopNextStepCopy: Record<Language, typeof en> = {
+  en,
+  ko: {
+    retry: "기록된 이벤트를 확인해 마지막 단계가 끝나지 못한 원인을 찾고 다시 시도해 줘.",
+    continueStopped: "마지막 실행이 멈춘 지점부터 이어서 진행해 줘.",
+    fixChecks: "실패한 검증을 고치고 다시 실행해 줘.",
+    runChecks: "프로젝트 테스트를 실행하고 결과를 알려줘.",
+    reviewChanges: "이번 변경 사항에서 버그나 놓치기 쉬운 경계 사례가 있는지 검토해 줘.",
+    planNext: "이 답변을 바탕으로 다음에 할 구체적인 작업을 제안해 줘.",
+    hint: "Tab으로 입력",
+  },
+  zh: {
+    retry: "查看已记录的事件，找出上一步未能完成的原因，然后重试。",
+    continueStopped: "从上次运行停止的位置继续。",
+    fixChecks: "修复未通过的检查并重新运行。",
+    runChecks: "运行项目测试并告诉我结果。",
+    reviewChanges: "检查这些更改，看看是否有需要我再确认的缺陷或边界情况。",
+    planNext: "根据这个回答，提出接下来的具体步骤。",
+    hint: "按 Tab 采用",
+  },
+  "zh-Hant": {
+    retry: "查看已記錄的事件，找出上一步未能完成的原因，然後重試。",
+    continueStopped: "從上次執行停止的位置繼續。",
+    fixChecks: "修正未通過的檢查並重新執行。",
+    runChecks: "執行專案測試並告訴我結果。",
+    reviewChanges: "檢查這些變更，看看是否有需要我再確認的錯誤或邊界情況。",
+    planNext: "根據這個回答，提出接下來的具體步驟。",
+    hint: "按 Tab 採用",
+  },
+  fr: {
+    retry: "Consulte les événements enregistrés, trouve pourquoi la dernière étape ne s'est pas terminée, puis réessaie.",
+    continueStopped: "Reprends là où la dernière exécution s'est arrêtée.",
+    fixChecks: "Corrige les vérifications en échec et relance-les.",
+    runChecks: "Lance les tests du projet et donne-moi le résultat.",
+    reviewChanges: "Relis ces modifications : y a-t-il des bogues ou des cas limites à revérifier ?",
+    planNext: "À partir de cette réponse, propose les prochaines étapes concrètes.",
+    hint: "Tab pour accepter",
+  },
+  de: {
+    retry: "Sieh dir die aufgezeichneten Ereignisse an, finde heraus, warum der letzte Schritt nicht abgeschlossen wurde, und versuche es erneut.",
+    continueStopped: "Mach dort weiter, wo der letzte Lauf angehalten hat.",
+    fixChecks: "Behebe die fehlgeschlagenen Prüfungen und führe sie erneut aus.",
+    runChecks: "Führe die Tests des Projekts aus und nenne mir das Ergebnis.",
+    reviewChanges: "Prüfe diese Änderungen auf Fehler und Grenzfälle, die ich noch einmal kontrollieren sollte.",
+    planNext: "Schlage auf Basis dieser Antwort die nächsten konkreten Schritte vor.",
+    hint: "Mit Tab übernehmen",
+  },
+  es: {
+    retry: "Revisa los eventos registrados, averigua por qué no terminó el último paso y vuelve a intentarlo.",
+    continueStopped: "Continúa desde donde se detuvo la última ejecución.",
+    fixChecks: "Corrige las comprobaciones que fallan y vuelve a ejecutarlas.",
+    runChecks: "Ejecuta las pruebas del proyecto e infórmame del resultado.",
+    reviewChanges: "Revisa estos cambios en busca de errores y casos límite que deba comprobar de nuevo.",
+    planNext: "A partir de esta respuesta, propón los siguientes pasos concretos.",
+    hint: "Tab para aceptar",
+  },
+  pt: {
+    retry: "Verifica os eventos registados, descobre porque é que o último passo não terminou e tenta de novo.",
+    continueStopped: "Continua a partir de onde a última execução parou.",
+    fixChecks: "Corrige as verificações que falham e executa-as novamente.",
+    runChecks: "Executa os testes do projeto e diz-me o resultado.",
+    reviewChanges: "Revê estas alterações à procura de erros e casos limite que eu deva confirmar.",
+    planNext: "Com base nesta resposta, propõe os próximos passos concretos.",
+    hint: "Tab para aceitar",
+  },
+};

@@ -24,6 +24,8 @@ import { desktopNativeCopy } from "../../../../locales/desktopNative";
 import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopReviewCopy } from "../../../../locales/desktopReview";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
+import { desktopNextStepCopy } from "../../../../locales/desktopNextStep";
+import { nextStep } from "./nextStep";
 import { desktopSettingsCopy } from "../../../../locales/desktopSettings";
 import { mobileCopy } from "../../../../locales/mobile";
 import { desktopCodeBrowserCopy } from "../../../../locales/desktopCodeBrowser";
@@ -295,7 +297,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       <VerificationPanel key={`commands-${task.id}`} checks={task.checks} language={language} />
       {!continued && providerUsage}
       {!continued && apiUsage}
-      {hasDiagnostics && task.id && ["completed", "blocked", "failed", "unknown", "stopped"].includes(task.status) && <EventLogExport language={language} />}
+      {hasDiagnostics && task.id && ["blocked", "failed", "unknown"].includes(task.status) && <EventLogExport language={language} />}
     </div>}
     {task.id && task.independentReview && <IndependentReviewPanel key={`independent-review-${task.id}`} taskId={task.id} view={task.independentReview} language={language} />}
     {insertReview && canReview(task) && <ReviewPanel key={`review-${task.id}`} task={task} models={models} language={language} insert={insertReview} />}
@@ -400,6 +402,7 @@ function Desktop() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [dismissedNextStep, setDismissedNextStep] = useState<string | null>(null);
   const [codePlugin, setCodePlugin] = useState<{ id: string; namespace: string }>();
   const [workspaceSelection, setWorkspaceSelection] = useState<{ key: string; choice: CodeWorktreeChoice }>();
   const [saveNativeHistory, setSaveNativeHistory] = useState(false);
@@ -743,6 +746,11 @@ function Desktop() {
   const queueTarget = task?.id && snapshot?.busy && (task.status === "running" || task.status === "approval") &&
     task.execution?.executionMode === "tomverse_api" && !codeHandoff && !codeReferences.length ? task.id : undefined;
   const canQueue = !!queueTarget && online && !requesting && !!prompt.trim();
+  // After a task ends, the empty composer suggests a fixed next step for its outcome: Tab fills it in, Esc hides it.
+  const nextStepKey = task && !prompt && !busy && !pausedForInput && !codeHandoff && !codeReferences.length && online &&
+    snapshot?.root && selectedModel ? nextStep(task) : null;
+  const nextStepScope = task && nextStepKey ? `${task.id}:${nextStepKey}` : null;
+  const nextStepText = nextStepKey && nextStepScope !== dismissedNextStep ? desktopNextStepCopy[language][nextStepKey] : "";
   const codeGit = codeMode === "agent" && codeRoute.executionMode === "tomverse_api" ? snapshot?.codeGitWorkspace : undefined;
   const workspaceKey = JSON.stringify([snapshot?.draftNamespace, codeGit?.kind === "git" ? codeGit.id : codeGit?.kind]);
   const openProjectEntry = snapshot?.codeProjects?.items.find(({ id }) => id === snapshot.codeProjects?.selectedId);
@@ -1365,7 +1373,8 @@ ${text}` : text;
             <div className="code-composer-body">
               {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
               <textarea ref={composer} aria-label={copy.codeRequest} aria-describedby={online ? "code-readiness" : "desktop-offline"}
-                placeholder={task ? copy.followUp : copy.firstRequest} value={dispatchingCode ? "" : prompt} readOnly={dispatchingCode}
+                placeholder={nextStepText && !dispatchingCode ? `${nextStepText}  [${desktopNextStepCopy[language].hint}]` : task ? copy.followUp : copy.firstRequest}
+                value={dispatchingCode ? "" : prompt} readOnly={dispatchingCode}
                 onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
                 onPaste={(event) => {
                   if (dispatchingCode) return;
@@ -1378,6 +1387,11 @@ ${text}` : text;
                 }}
                 onKeyDown={(event) => {
                   if (slashMenu.onKeyDown(event)) return;
+                  const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+                  if (nextStepText && !dispatchingCode && !composing && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+                    if (event.key === "Tab") { event.preventDefault(); changeDraft(nextStepText); return; }
+                    if (event.key === "Escape") { event.preventDefault(); setDismissedNextStep(nextStepScope); return; }
+                  }
                   if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                     event.preventDefault(); event.currentTarget.form?.requestSubmit();
                   }
