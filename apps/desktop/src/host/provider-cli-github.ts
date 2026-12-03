@@ -33,16 +33,31 @@ export function describeGitResult(reply: import("../git-actions-contract").Agent
   return pr ? pushed + "\nPR · " + ("url" in pr ? pr.url + (pr.missingLabels?.length ? " · missing " + pr.missingLabels.join(", ") : "") : pr.state) : pushed;
 }
 
-export function readCliGitProposal(message: string) {
-  const block = /^\x60{3}tomverse-git\s*\n([\s\S]+?)\n\x60{3}$/.exec(message.trim());
+/**
+ * A typed Git block that ends a CLI message, and the explanation written before it. Models often explain a proposal first,
+ * so a message is still a proposal when it ends with exactly one tomverse-git block on its own lines. Nothing runs before
+ * the person approves the card. A message with a second tomverse-git block is ambiguous and is not a proposal.
+ */
+export function splitCliGitProposal(message: string) {
+  const text = message.trim();
+  const fence = "\x60\x60\x60tomverse-git";
+  const start = text.lastIndexOf(fence);
+  if (start < 0 || (start > 0 && text[start - 1] !== "\n") || text.slice(0, start).includes(fence)) return null;
+  const block = /^\x60{3}tomverse-git[ \t]*\r?\n([\s\S]+?)\r?\n\x60{3}$/.exec(text.slice(start));
   if (!block || block[1]!.length > 16_000) return null;
+  const prose = text.slice(0, start).trim();
   try {
     const json: unknown = JSON.parse(block[1]!);
     const read = inspect.safeParse(json);
-    if (read.success) return read.data;
+    if (read.success) return { proposal: read.data, prose };
     const proposal = agentGitAction.safeParse(json);
-    return proposal.success && (proposal.data.kind === "commit" || proposal.data.pullRequest?.draft === true) ? proposal.data : null;
+    return proposal.success && (proposal.data.kind === "commit" || proposal.data.pullRequest?.draft === true)
+      ? { proposal: proposal.data, prose } : null;
   } catch { return null; }
+}
+
+export function readCliGitProposal(message: string) {
+  return splitCliGitProposal(message)?.proposal ?? null;
 }
 
 /** Translate the common commit-and-paths probe into fixed host reads. Never run any part of the supplied shell string. */

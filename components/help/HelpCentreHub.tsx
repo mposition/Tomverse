@@ -55,10 +55,11 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
   };
 
   return (
-    <main data-testid="help-centre-hub" className="min-h-screen bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
+    <main data-testid="help-centre-hub" className="min-h-page bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <MarketingHeader maxWidth="max-w-6xl" />
 
-      <section className="relative overflow-hidden px-4 pb-10 pt-14 sm:px-6 sm:pt-20">
+      {/* first-screen: the header above is at least 72px tall. */}
+      <section data-testid="help-centre-first-screen" className="first-screen relative overflow-hidden px-4 pb-10 pt-14 [--first-screen-above:72px] sm:px-6 sm:pt-20">
         <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,rgba(96,165,250,0.18),transparent_65%)]" />
         <div className="relative mx-auto flex max-w-3xl flex-col items-center text-center">
           <p className="text-sm font-bold tracking-wide text-blue-600 dark:text-blue-400">{ui.eyebrow}</p>

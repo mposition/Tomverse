@@ -86,7 +86,7 @@ export function AssistantKnowledgeGuide({
   };
 
   return (
-    <main className="min-h-screen bg-zinc-50 text-zinc-950 dark:bg-zinc-950 dark:text-white">
+    <main className="min-h-page bg-zinc-50 text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <MarketingHeader
         maxWidth="max-w-6xl"
         localizedContentAvailable

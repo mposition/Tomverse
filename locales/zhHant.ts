@@ -2140,7 +2140,7 @@ export const zhHant = {
         skillExportHint: "將此配置已發布的指令下載為 SKILL.md（其他 AI 工具也能讀取的 Agent Skills 格式）。文件、模型與工具設定不包含在內。",
         skillExportAction: "下載 SKILL.md",
         deleteHeading: "刪除此配置",
-        deleteHint: "其修訂與知識檔案會一併刪除。使用過它的對話仍可閱讀。",
+        deleteHint: "其修訂與知識檔案會一併刪除。使用過它的對話仍可閱讀，並會顯示其助理已被刪除。",
         deleteAction: "刪除配置",
         noticeSaved: "已儲存。",
         noticePublished: "已更新助理。",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { lockBodyScroll } from "./useBodyScrollLock";
 
 /**
@@ -92,9 +92,10 @@ const openModals: HTMLElement[] = [];
 
 /**
  * Records `dialog` as open and returns the matching removal. Exported for the
- * one modal surface that predates this hook and still runs its own focus frame,
- * the mobile drawer in `MobileChatShell`: a surface that does not register is
- * invisible to every other surface's guard.
+ * surfaces that predate this hook and still run their own focus handling, the
+ * mobile drawer in `MobileChatShell` first: a surface that does not register is
+ * invisible to every other surface's guard. Components should call
+ * `useRegisterOpenModal` below rather than this directly.
  */
 export const registerOpenModal = (dialog: HTMLElement) => {
   openModals.push(dialog);
@@ -102,6 +103,24 @@ export const registerOpenModal = (dialog: HTMLElement) => {
     const index = openModals.lastIndexOf(dialog);
     if (index >= 0) openModals.splice(index, 1);
   };
+};
+
+type HeldRegistration = { element: HTMLElement; release: () => void } | null;
+
+/**
+ * Brings a registration in line with the element that is open now.
+ *
+ * The same element keeps its place in the open order: re-registering it on
+ * every render would move it to the top and make it cover whatever opened
+ * after it. A different element (or none) releases the old entry first.
+ */
+export const syncOpenModal = (
+  held: HeldRegistration,
+  element: HTMLElement | null
+): HeldRegistration => {
+  if (held?.element === element) return held;
+  held?.release();
+  return element ? { element, release: registerOpenModal(element) } : null;
 };
 
 /** Whether a modal opened after `dialog` and is still open. */
@@ -320,4 +339,30 @@ export function useModalDialog({
       document.removeEventListener("keydown", handleEscape);
     };
   }, [open, onClose, dialogRef, panelRef]);
+}
+
+/**
+ * For a surface that keeps its own focus handling but must still be seen in
+ * the open order (#838). A dialog that does not register is invisible to the
+ * ones that do: with it open on top, the dialog underneath still believes it is
+ * topmost and claims Escape.
+ *
+ * It looks at the ref on every render rather than once on `open`, because a
+ * portal or a conditionally rendered panel can mount after the render that
+ * flipped `open`. It moves no focus and listens to no key.
+ */
+export function useRegisterOpenModal(
+  open: boolean,
+  dialogRef: RefObject<HTMLElement | null>
+) {
+  const held = useRef<HeldRegistration>(null);
+  useEffect(() => {
+    held.current = syncOpenModal(held.current, open ? dialogRef.current : null);
+  });
+  useEffect(
+    () => () => {
+      held.current = syncOpenModal(held.current, null);
+    },
+    []
+  );
 }

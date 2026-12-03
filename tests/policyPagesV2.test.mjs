@@ -140,3 +140,33 @@ test("policy pages can be paused, and the clauses never fade with the scroll", (
   assert.match(css, /prefers-reduced-motion: reduce/);
   assert.match(css, /\.tv-page\.tv-policy \.legal-sec \{ animation: none; \}/);
 });
+
+test("a contents list taller than its card fades the edge that still has entries", () => {
+  const pages = source("components/marketing/v2/v2-pages.css");
+  assert.match(pages, /\.tv-page \.legal-toc nav\[data-more-below="true"\] \{ --toc-fade-bottom: \d+px; \}/);
+  assert.match(pages, /\.tv-page \.legal-toc nav\[data-more-above="true"\] \{ --toc-fade-top: \d+px; \}/);
+  assert.match(pages, /\.tv-page \.legal-toc nav \{[^}]*mask-image: linear-gradient\([^}]*var\(--toc-fade-bottom\)/);
+  const frame = source("components/marketing/v2/policy/LegalDocumentPage.tsx");
+  assert.match(frame, /toc\.dataset\.moreBelow = /);
+  assert.match(frame, /toc\.dataset\.moreAbove = /);
+});
+
+test("phone point titles are set as readable sentences, not as small uppercase tags", () => {
+  const pages = postcss.parse(source("components/marketing/v2/v2-pages.css"));
+  let title = null;
+  pages.walkAtRules("media", (at) => {
+    if (!/max-width:\s*640px/.test(at.params)) return;
+    at.walkRules((rule) => { if (rule.selector === ".tv-page .sig-points b") rule.walkDecls((decl) => { (title ??= {})[decl.prop] = decl.value; }); });
+  });
+  assert.ok(title, "no phone rule for .sig-points b");
+  assert.equal(title["text-transform"], "none");
+  assert.equal(title["letter-spacing"], "0");
+  assert.match(title.font, /^700 1rem\/1\.\d+ var\(--font-body\)$/);
+});
+
+test("the safety page tells where a share link's expiry date is shown, and the shared page shows it", () => {
+  assert.match(policyPageContent.en.safety.share.note, /expiry date/);
+  // The period itself is a deployment setting, so the copy names no number of days.
+  for (const locale of SEO_LOCALES) assert.doesNotMatch(policyPageContent[locale].safety.share.note, /\d/, locale);
+  assert.match(source("components/share/SharedConversationView.tsx"), /t\("share\.expires"\)[\s\S]{0,40}formatDate\(expiresAt, lang\)/);
+});

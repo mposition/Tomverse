@@ -110,7 +110,7 @@ function LandingPageContentForIdentity({
   const isGuestChatTrial = !isAuthenticated && guestTrialAvailable;
 
   return (
-    <main className="min-h-screen overflow-x-hidden bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
+    <main className="min-h-page overflow-x-hidden bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <MarketingHeader variant="launch" />
 
       <section

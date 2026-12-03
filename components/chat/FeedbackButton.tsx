@@ -44,6 +44,7 @@ import {
   FEEDBACK_TRACE_ID_MAX_LENGTH,
 } from "@/lib/feedbackPolicy";
 import { useBodyScrollLock } from "@/components/useBodyScrollLock";
+import { useRegisterOpenModal } from "@/components/useModalDialog";
 
 /**
  * The chat feedback modal.
@@ -333,6 +334,7 @@ export function FeedbackButton({
   }, [open]);
 
   useBodyScrollLock(open);
+  useRegisterOpenModal(open, dialogRef);
 
   const getFocusableElements = useCallback(() => {
     const dialog = dialogRef.current;

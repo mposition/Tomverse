@@ -17,6 +17,7 @@ import { useAdminLocale, useAdminMessages } from "@/components/admin/AdminLocale
 import { adminNavIcon } from "@/components/admin/adminNavigationIcons";
 import { useAdminConsolePreferences } from "@/components/admin/AdminConsolePreferences";
 import { adminFetch } from "@/lib/adminFetch";
+import { useRegisterOpenModal } from "@/components/useModalDialog";
 
 type SearchResult = {
   type: string;
@@ -93,6 +94,9 @@ export function AdminCommandPalette({
    */
   const [selection, setSelection] = useState({ key: "", index: 0 });
   const listRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  // Mounted only while open, so it is always open here (#838).
+  useRegisterOpenModal(true, dialogRef);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const normalized = query.trim();
@@ -280,6 +284,7 @@ export function AdminCommandPalette({
 
   return (
     <div
+      ref={dialogRef}
       /*
         `w-screen` rather than relying on `inset-0` alone. A fixed element is
         sized by its containing block, and the admin shell's own filtered and
