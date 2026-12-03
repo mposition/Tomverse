@@ -73,12 +73,12 @@ test("The permission table, as the CLI's own options", () => {
   assert.ok(codexWriteProfile(['a "b"/.env']).at(-1)!.includes('"a \\"b\\"/.env"="read"'));
 
   // Claude Code: the tool list is the hard limit; approvals come back over the stream except in Read only.
-  assert.deepEqual(claudeTools("read_only"), ["Read", "Glob"]);
-  assert.equal(pair(claude("read_only"), "--tools"), "Read,Glob");
+  assert.deepEqual(claudeTools("read_only"), ["Read", "Glob", "TodoWrite"]);
+  assert.equal(pair(claude("read_only"), "--tools"), "Read,Glob,TodoWrite");
   assert.equal(pair(claude("read_only"), "--permission-prompts"), "none");
   assert.equal(pair(claude("read_only"), "--permission-mode"), "dontAsk");
   for (const mode of ["ask", "auto_review", "allow_all"] as const) {
-    assert.deepEqual(claudeTools(mode, "linux"), ["Read", "Glob", "Edit", "Write", "Bash"]);
+    assert.deepEqual(claudeTools(mode, "linux"), ["Read", "Glob", "TodoWrite", "Edit", "Write", "Bash"]);
     // No tool that returns file contents without the Read deny rules (credential files) applying to it.
     assert.ok(!claudeTools(mode, "linux").includes("Grep"), mode);
     assert.equal(pair(claude(mode), "--permission-prompts"), "host", mode);
@@ -92,8 +92,8 @@ test("The permission table, as the CLI's own options", () => {
   assert.ok(!claude("auto_review").includes("auto"));
   assert.ok(!claude("ask").includes("--allowedTools"), "Ask never pre-approves a tool");
   // Allow all pre-approves file edits; a command is still the person's to approve.
-  assert.equal(pair(claude("allow_all"), "--allowedTools"), "Read,Glob,Edit,Write");
-  assert.equal(pair(claude("allow_all", "win32"), "--allowedTools"), "Read,Glob,Edit,Write");
+  assert.equal(pair(claude("allow_all"), "--allowedTools"), "Read,Glob,TodoWrite,Edit,Write");
+  assert.equal(pair(claude("allow_all", "win32"), "--allowedTools"), "Read,Glob,TodoWrite,Edit,Write");
   assert.equal(cliPermissionPlan("anthropic", "allow_all").approvals, "card");
   assert.equal(cliPermissionPlan("anthropic", "allow_all").notice, "cliAllowAllCommandsAsk");
   assert.ok(claudeTools("ask", "win32").includes("PowerShell"));
@@ -146,6 +146,27 @@ test("The CLI gets what it needs to find its own sign-in and nothing of this app
   assert.equal(Object.values(result).some((value) => /tvk_|session|sk-|ghp_/.test(value)), false);
   assert.equal(cliExecEnvironment({ HOME: "/h", PATH: "/usr/bin" }, "anthropic", "linux").CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
   assert.equal(cliExecEnvironment({ HOME: "/h" }, "openai", "linux").CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
+  // Claude Code offers TodoWrite on newer models only with these (2.1.278); its separate Task tools stay off.
+  for (const provider of ["anthropic", "zai"] as const) {
+    const claude = cliExecEnvironment({ HOME: "/h" }, provider, "linux");
+    assert.equal(claude.CLAUDE_CODE_ENABLE_TODO_TOOLS, "1");
+    assert.equal(claude.CLAUDE_CODE_ENABLE_TASKS, "false");
+  }
+  assert.equal(cliExecEnvironment({ HOME: "/h" }, "openai", "linux").CLAUDE_CODE_ENABLE_TODO_TOOLS, undefined);
+});
+
+test("Claude Code TodoWrite updates become the task list, never a tool row", () => {
+  const parse = claudeParser();
+  const todos = [{ content: "Read the code", status: "completed", activeForm: "Reading" },
+    { content: "Fix the bug", status: "in_progress", activeForm: "Fixing" }, { content: "Run tests", status: "pending", activeForm: "Testing" }];
+  assert.deepEqual(parse({ type: "assistant", uuid: "t", message: { content: [{ type: "tool_use", id: "todo1", name: "TodoWrite", input: { todos } }] } }),
+    [{ type: "checklist", steps: [{ title: "Read the code", status: "completed" }, { title: "Fix the bug", status: "in_progress" },
+      { title: "Run tests", status: "pending" }] }]);
+  assert.deepEqual(parse({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "todo1", content: "ok" }] } }), []);
+  // An unusable list (two steps in progress, an unknown status) shows nothing rather than a guess.
+  for (const bad of [[{ content: "A", status: "in_progress" }, { content: "B", status: "in_progress" }], [{ content: "A", status: "doing" }], "x"]) {
+    assert.deepEqual(parse({ type: "assistant", uuid: "b", message: { content: [{ type: "tool_use", id: "todo2", name: "TodoWrite", input: { todos: bad } }] } }), []);
+  }
 });
 
 // ------------------------------------------------------------------ parsers

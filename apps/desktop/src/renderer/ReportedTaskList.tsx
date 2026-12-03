@@ -1,4 +1,4 @@
-import { Check, Circle, CircleDot } from "lucide-react";
+import { CircleCheck, CircleDashed, CircleDot, LoaderCircle } from "lucide-react";
 import type { Language } from "../../../../lib/language";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { desktopProgressCopy, desktopTaskListCopy } from "../../../../locales/desktopTaskList";
@@ -43,10 +43,15 @@ export function ReportedTaskList({ rows, requested, active, language }: { rows?:
     <summary><span>{copy.title}</span>{rows && <small aria-live="polite">{reported} · {copy.progress
       .replace("{done}", String(rows.filter(row => row.status === "completed").length)).replace("{total}", String(rows.length))}</small>}</summary>
     {rows ? <ol>{rows.map((row, index) => {
-      const Icon = row.status === "completed" ? Check : row.status === "in_progress" ? CircleDot : Circle;
+      // As in Claude Code: a checked circle for done, a spinner (or a dot once the run ended) for the current step, a dashed
+      // circle for what is left. The state stays readable for screen readers without a column of labels on screen.
+      const Icon = row.status === "completed" ? CircleCheck : row.status === "pending" ? CircleDashed : active ? LoaderCircle : CircleDot;
       const state = row.status === "completed" ? shell.completed : row.status === "pending" ? copy.pending : active ? shell.running : lastActive;
-      return <li key={index} className="code-task-list-row">
-        <Icon size={14} aria-hidden="true" /><span className="code-task-list-title">{row.title}</span><small className="code-task-list-model">{state}</small>
+      return <li key={index} className="code-task-list-row" data-status={row.status}>
+        <Icon size={15} aria-hidden="true" className={row.status === "in_progress" && active ? "code-task-list-spin" : undefined} />
+        <span className="code-task-list-title">{row.title}</span>
+        {/* A step left in progress by a run that ended keeps its label in view: the work may be unfinished. */}
+        <small className={row.status === "in_progress" && !active ? "code-task-list-model" : "code-task-list-state"}>{state}</small>
       </li>;
     })}</ol> : requested ? <><small>{requestLabel}</small><ol>{requested.map((item, index) =>
       <li key={index} className="code-task-list-row"><span>{index + 1}.</span><span>{item}</span></li>)}</ol></> : <small role="status">{active ? waiting : missing}</small>}

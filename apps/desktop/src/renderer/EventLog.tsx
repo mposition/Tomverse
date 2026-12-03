@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChevronRight } from "lucide-react";
 import type { CodeEventEntry, Entry } from "../contract";
 import type { Language } from "../../../../lib/language";
 import { desktopEvidenceCopy } from "../../../../locales/desktopEvidence";
@@ -20,12 +21,26 @@ export function groupCodeEntries(entries: readonly Entry[]) {
   return rows;
 }
 
-export function ToolActivityGroup({ tools, language }: { tools: CodeEventEntry[]; language: Language }) {
+/**
+ * Consecutive commands and tool calls as one disclosure, as in Claude Code: the summary counts commands and other tools and,
+ * while collapsed, shows the latest line. The group the run is working in (`live`) stays open and collapses once the run moves
+ * on, unless the person opened or closed it themselves.
+ */
+export function ToolActivityGroup({ tools, language, live = false }: { tools: CodeEventEntry[]; language: Language; live?: boolean }) {
   const copy = desktopEvidenceCopy[language];
+  const [chosen, setChosen] = useState<boolean>();
+  const open = chosen ?? live;
+  const commands = tools.filter(entry => entry.text.startsWith("$ ")).length;
   const failed = tools.filter(entry => entry.toolActivity === "failed").length;
-  return <details className="tool-activity-group">
-    <summary>{copy.toolActivity.replace("{count}", String(tools.length))}
-      {failed > 0 && <> · {copy.toolActivityFailed.replace("{count}", String(failed))}</>}
+  const counts = [commands > 0 && copy.toolCommands.replace("{count}", String(commands)),
+    tools.length > commands && copy.toolCalls.replace("{count}", String(tools.length - commands)),
+    failed > 0 && copy.toolActivityFailed.replace("{count}", String(failed))].filter(Boolean).join(" · ");
+  const latest = tools.at(-1)?.text.split("\n")[0]?.slice(0, 100);
+  return <details className="tool-activity-group" open={open} data-live={live || undefined}
+    onToggle={(event) => { if (event.currentTarget.open !== open) setChosen(event.currentTarget.open); }}>
+    <summary><ChevronRight className="tool-activity-chevron" size={14} aria-hidden="true" />
+      <span className="tool-activity-count">{counts}</span>
+      {!open && latest && <small className="tool-activity-latest">{latest}</small>}
     </summary>
     <ol>{tools.map((tool, index) => <li key={index}><EventEntry text={tool.text} /></li>)}</ol>
   </details>;
