@@ -177,8 +177,8 @@ const ko: PricingPageCopy = {
     recommended: "추천",
     who: ["처음 시작하는 사용자", "일상 생산성", "고강도 AI 워크플로"],
     ticks: {
-      free: ["선별된 모델 이용", "선별된 고비용 모델은 월 사용 횟수 한도가 있습니다", "최대 3개 모델 비교", "로그인 후 파일 첨부, 공유 및 다운로드"],
-      pro: ["모든 사용 가능 모델 이용", "모델별 크레딧 차감량에 따라 월 제공량 사용", "최대 3개 모델 나란히 비교", "파일 첨부 및 Google Drive 파일"],
+      free: ["선별된 모델 이용", "선별된 고비용 모델은 월 사용 횟수 한도가 있습니다", "최대 3개 모델 비교", "로그인 후 파일 첨부, 공유 및 다운로드 — 첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB"],
+      pro: ["모든 사용 가능 모델 이용", "모델별 크레딧 차감량에 따라 월 제공량 사용", "최대 3개 모델 나란히 비교", "파일 첨부 및 Google Drive 파일 — 첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB"],
       max: ["모든 사용 가능 모델 이용", "Premium 등급 모델 사용에는 월 크레딧 및 공정 사용 정책 적용", "첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB", "고급 모델과 긴 문서를 자주 쓰는 경우에 적합"],
     },
     lockedNote: "Pro 이상 전용 모델은 쓸 수 없습니다.",
@@ -340,13 +340,13 @@ const en: PricingPageCopy = {
         "Access to selected models",
         "Monthly response limit on selected higher-cost models",
         "Compare up to 3 models",
-        "File attachments, sharing and downloads after sign-in",
+        "File attachments, sharing and downloads after sign-in — Where attachments are enabled: 10 files per message · 50 MiB each · 100 MiB combined",
       ],
       pro: [
         "Access to all available models",
         "Monthly credits cover each model’s credit cost",
         "Compare up to 3 models side by side",
-        "File attachments and Google Drive files",
+        "File attachments and Google Drive files — Where attachments are enabled: 10 files per message · 50 MiB each · 100 MiB combined",
       ],
       max: [
         "Access to all available models",
