@@ -109,6 +109,31 @@ export async function inspectLocalGit(project: ProjectRoot, input: import("./pro
   return { stat, ref: input.ref, paths: input.paths.map(path => ({ path, exists: paths.includes(path) })) };
 }
 
+/**
+ * A Git read parsed from a shell command (provider-cli-shell-read.ts), run in a project folder with the fixed options above,
+ * Git's environment without global or system config, and no pager. The arguments come from that parser's allowlist only.
+ */
+export async function readGitInFolder(project: ProjectRoot, folder: string, args: string[], scoped = false) {
+  assertProjectRoot(project);
+  const repo = await readGitProject(project);
+  if (project.remote || !repo || repo === "unavailable") throw new Error("Local Git unavailable.");
+  await verifyGitRepository(repo);
+  const cwd = realpathSync.native(join(project.path, folder));
+  if (!inProjectFolder(realpathSync.native(project.path), cwd)) throw new Error("The folder is outside the project.");
+  // A nested repository has its own settings, which were not verified: the folder must belong to the checked repository.
+  const at = { executable: repo.executable, root: cwd };
+  const [top, common] = await Promise.all([git(at, ["rev-parse", "--show-toplevel"]), gitCommonDirectory(at)]);
+  if (!same(realpathSync.native(top), realpathSync.native(repo.root)) || !same(common, repo.commonDirectory.path)) {
+    throw new Error("The folder belongs to another Git repository.");
+  }
+  // A project that is a subfolder of its repository sees only its own files and history, as readLocalGitView does.
+  // Pathspecs are relative to the folder: the project root is the way up from it.
+  const up = relative(cwd, realpathSync.native(project.path)).split(sep).join("/") || ".";
+  const output = await git(at, scoped && repo.subdirectory ? [...args, "--", up] : args, 10_000);
+  assertProjectRoot(project);
+  return output;
+}
+
 /** Fixed local reads shared by the CLI adapters. Only the selected project's working tree is reported. */
 export async function readLocalGitView(project: ProjectRoot, view: import("./provider-cli-project").LocalGitView) {
   assertProjectRoot(project);

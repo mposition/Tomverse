@@ -247,6 +247,14 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect.poll(async () => (await seen()).response?.response.response.message).toContain('"path":"missing.txt","exists":false');
       assert.match(String((await seen()).response?.response.response.message), /"path":"notes.txt","exists":true/);
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // A read-only compound line (cd into the project, ls, git log piped to head) is answered by the host without a card.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Check the branch [shell-read]");
+      await expect.poll(async () => (await seen()).response?.response.response.message).toContain("Desktop answered this read-only command itself");
+      assert.match(String((await seen()).response?.response.response.message), /"command":"git rev-list --count HEAD","exitCode":0,"output":"1"/);
+      await expect(page.getByText(/[$] git rev-list --count HEAD/).first()).toBeAttached();
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await writeFile(join(root, "package.json"), JSON.stringify({ name: "desktop-trust-fixture", scripts: { test: "node verify.cjs" } }));
@@ -609,7 +617,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
       await picker.click();
       await expect(page.getByTestId("permission-item-auto_review")).toContainText("This CLI asks you to review each approval");
-      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Other shell commands may need approval");
+      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Commands that change files or use the network need approval");
       await picker.click();
       await send("Continue this recovered task");
       await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);

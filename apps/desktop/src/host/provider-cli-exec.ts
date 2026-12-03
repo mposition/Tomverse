@@ -325,12 +325,28 @@ export function codexParser() {
 // ------------------------------------------------------------------ Claude
 
 const claudeShellTools = new Set(["Bash", "PowerShell"]);
+/** The start of the note provider-cli-shell-read.ts returns for a line the host answered. */
+export const SHELL_READ_MARKER = "Desktop answered this read-only command itself";
 const claudeEditTools = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content.map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : "")).join("\n");
+}
+
+function hostShellReadOutput(text: string): string | null {
+  // Only the host's own denial note, never output a command printed: it starts the result.
+  const body = text.trimStart().replace(/^Desktop skipped this shell command\.\r?\n/, "");
+  if (!body.startsWith(SHELL_READ_MARKER)) return null;
+  const start = body.indexOf("Results (data): ");
+  if (start < 0) return null;
+  try {
+    const rows = JSON.parse(body.slice(start + 16)) as unknown;
+    if (!Array.isArray(rows)) return null;
+    return rows.map(row => isRecord(row) && typeof row.command === "string" && typeof row.output === "string"
+      ? "$ " + row.command + (row.skipped ? "\n(skipped)" : row.output ? "\n" + row.output : "") : "").filter(Boolean).join("\n");
+  } catch { return null; }
 }
 
 /** Reads the stream-json frames of `claude -p`. Approvals are returned separately by the runner; unknown frames are ignored. */
@@ -397,8 +413,11 @@ export function claudeParser() {
         if (use.tool === "TodoWrite") continue;
         const failed = block.is_error === true;
         if (use.tool === "shell") {
-          events.push({ type: "command", id, command: "", state: failed ? "failed" : "done",
-            output: toolResultText(block.content).slice(-LIVE_CLI_LIMITS.commandOutput) });
+          const output = toolResultText(block.content);
+          // A read-only line the host answered itself (provider-cli-shell-read.ts) is shown as done, with its results.
+          const answered = failed ? hostShellReadOutput(output) : null;
+          events.push({ type: "command", id, command: "", state: failed && answered === null ? "failed" : "done",
+            output: (answered ?? output).slice(-LIVE_CLI_LIMITS.commandOutput) });
         } else if (claudeEditTools.has(use.tool)) {
           const written = isRecord(frame.tool_use_result) ? text(frame.tool_use_result.type, 20) : undefined;
           const kind: ExecFile["kind"] = written === "create" ? "create" : "update";
