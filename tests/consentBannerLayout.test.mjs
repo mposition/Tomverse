@@ -85,3 +85,20 @@ test("public page roots end above the bar instead of being a full screen taller"
     assert.doesNotMatch(source, /<main[^>]*className="[^"]*\bmin-h-screen\b/, `${file} root is not a full 100vh`);
   }
 });
+
+test("help-centre and about opening content fills the screen above the bar only while it shows", () => {
+  const utility = /@utility first-screen \{([^}]*)\}/.exec(globals)?.[1] ?? "";
+  // The 100svh fallback cancels the viewport term when the bar is gone, so the
+  // min-height clamps to 0 and pages without the bar keep their layout.
+  assert.match(
+    utility,
+    /min-height:\s*calc\(100svh - var\(--analytics-consent-bar-height, 100svh\) - var\(--first-screen-above, 0px\)\)/,
+  );
+  const hub = readFileSync("components/help/HelpCentreHub.tsx", "utf8");
+  assert.match(hub, /data-testid="help-centre-first-screen" className="first-screen [^"]*\[--first-screen-above:72px\]/);
+  const info = readFileSync("components/marketing/MarketingInfoPage.tsx", "utf8");
+  assert.match(info, /data-testid="marketing-info-first-screen" className="first-screen [^"]*\[--first-screen-above:128px\]/);
+  // The sticky header must not be wrapped by the first-screen element, or it
+  // would stop sticking once the first screen scrolls away.
+  assert.doesNotMatch(hub, /className="first-screen[^"]*">\s*<MarketingHeader/);
+});

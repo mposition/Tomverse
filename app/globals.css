@@ -369,6 +369,19 @@ html { scroll-padding-bottom: var(--analytics-consent-bar-height, 0px); }
   min-height: calc(100vh - var(--analytics-consent-bar-height, 0px));
 }
 
+/* First screen above the consent bar (owner decision 2026-12-03, option A).
+   While the bar shows, the element holding a page's opening content fills the
+   visible area above the bar, so the next block (a card grid) starts below the
+   fold instead of under the bar. --first-screen-above is the chrome above the
+   element (header, padding); pass a lower bound, since anything taller only
+   pushes the next block further down. The header is not wrapped, so its sticky
+   containing block stays the page root. With no bar the variable is unset, the
+   100svh fallback makes the value negative and min-height clamps to 0: the
+   layout is exactly as before. */
+@utility first-screen {
+  min-height: calc(100svh - var(--analytics-consent-bar-height, 100svh) - var(--first-screen-above, 0px));
+}
+
 body {
   background: var(--background);
   color: var(--foreground);
