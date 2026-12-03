@@ -432,6 +432,8 @@ export type Snapshot = {
   codeCatalog: "unavailable" | "loading" | "ready" | "failed" | "planRequired";
   task: Task | null;
   canBackgroundCodeTask?: boolean;
+  /** A new CLI task is still being prepared; the project's other tasks can be opened meanwhile. */
+  codeTaskPreparing?: boolean;
   activeCodeRun?: string;
   activeCodeRuns?: LaneRow[];
   codeProjectRuns?: Record<string, LaneRow[]>;

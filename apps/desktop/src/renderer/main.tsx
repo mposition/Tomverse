@@ -585,6 +585,8 @@ function Desktop() {
   const busy = snapshot?.busy || requesting;
   const canSwitchCodeTask = !requesting && (!snapshot?.busy || !!snapshot.activeCodeRun || !!snapshot.canBackgroundCodeTask);
   const dispatchingCode = !!codeSubmission && codeSubmission.namespace === (snapshot?.draftNamespace ?? null) && codeSubmission.owner === codeDraft;
+  // A new CLI task that is still being prepared does not hold the user on it: the project's other tasks stay open to them.
+  const canOpenCodeTask = canSwitchCodeTask || (dispatchingCode && !!snapshot?.codeTaskPreparing);
   const pendingCode = dispatchingCode && codeSubmission.taskId === task?.id &&
     !(task && (task.entries.filter(entry => entry.role === "user").length > codeSubmission.userCount ||
       (!codeSubmission.queued && task.pendingFollowUp === codeSubmission.sentText))) ? codeSubmission : null;
@@ -795,7 +797,7 @@ function Desktop() {
     ...(snapshot?.parallel?.rows.filter((row) => row.kind === "foreground" && row.state !== "done") ?? []),
   ].toReversed() : [];
   const visibleActiveCodeRuns = activeCodeRows.filter(({ title }) => title.toLowerCase().includes(historyFilter));
-  const showStartingCode = !snapshot?.busy && !!startingCodeTitle && startingCodeTitle.toLowerCase().includes(historyFilter);
+  const showStartingCode = (!snapshot?.busy || !!snapshot.codeTaskPreparing) && !!startingCodeTitle && startingCodeTitle.toLowerCase().includes(historyFilter);
   const visibleCodeHistory = surface === "code" && snapshot ? savedCodeRows(snapshot.history, activeCodeRows, historyFilter, language) : [];
   const selectedHistoryTitle = snapshot?.history.find(({ id }) => id === task?.id)?.title;
   const catalogUnavailable = codeCatalog === "failed" || codeCatalog === "planRequired" || (codeCatalog === "ready" && !selectedModel);
@@ -1110,20 +1112,20 @@ ${text}` : text;
     </p>}
     <ul>
       {showStartingCode && <li className="code-history-row">
-        <button type="button" className="code-history-title" disabled aria-current="page" title={startingCodeTitle}>
+        <button type="button" className="code-history-title" disabled aria-current={task ? undefined : "page"} title={startingCodeTitle}>
           <span>{startingCodeTitle}</span>
           <LoaderCircle size={13} className="code-running-spinner" aria-label={copy.starting} />
         </button>
       </li>}
       {visibleActiveCodeRuns.map((run) => <CodeProjectRunItem key={run.key} run={run} language={language}
-        current={run.kind === "foreground" || snapshot.activeCodeRun === run.key} disabled={!canSwitchCodeTask || run.kind === "foreground"}
+        current={run.kind === "foreground" || snapshot.activeCodeRun === run.key} disabled={!canOpenCodeTask || run.kind === "foreground"}
         onOpen={() => {
           setHistoryDraft(false);
           nearBottom.current = true;
           void act(() => window.desktop.openCodeRun(run.key));
         }} />)}
       {visibleCodeHistory.map((entry) => <CodeHistoryRow key={JSON.stringify([accountDraft, snapshot.root, entry.id])} row={entry} language={language}
-        current={task?.id === entry.id} busy={Boolean(busy)} canOpen={canSwitchCodeTask} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
+        current={task?.id === entry.id} busy={Boolean(busy)} canOpen={canOpenCodeTask} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
         onOpen={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}
         onDelete={() => deleteLocalTask(entry.id, null)} />)}
     </ul>

@@ -126,6 +126,17 @@ export async function readLocalGitView(project: ProjectRoot, view: import("./pro
   return { view, output: output.slice(0, 8000), truncated: output.length > 8000 };
 }
 
+/**
+ * The folder that holds Desktop worktrees, as the file system finally names it. A packaged (MSIX) Desktop writes a new
+ * folder under %APPDATA% to its own package cache, so Git and later path checks see the redirected path; the checkout is
+ * placed there directly so that its recorded path matches every later check and Git outside the package.
+ */
+export function worktreeRoot(base: string) {
+  const root = join(base, "Tomverse Worktrees");
+  try { return realpathSync.native(root); }
+  catch { mkdirSync(root, { recursive: true, mode: 0o700 }); return realpathSync.native(root); }
+}
+
 export const worktreeBranch = (id: string) => "tomverse-task-" + id;
 export const worktreePath = (home: string, id: string, subdirectory: string) => join(home, id, "checkout", subdirectory);
 
