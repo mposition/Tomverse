@@ -79,7 +79,7 @@ import { DesktopPermissions } from "./permission-host";
 import { codeHistoryAction, codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, backgroundInput, codeExtensionsInput, codeMemoryInput, followUpInput, recoverCodeInput, historyTurnInput, queueInput, sessionId, startInput, workspaceHandoffInput,
   type ApprovalRequest, type CodeReference, type CodeStartIssue, type CompactHistoryResult, type DeleteHistoryResult,
-  type Decision, type ForkTurnResult, type RecoveryResult, type RewindTurnResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
+  type Decision, type ForkTurnResult, type RecoveryResult, type RewindTurnResult, type Snapshot, type Task, type TaskSummary, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
   type NativeFixtureProvider,
   type CliLoginOpen, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode, type SavedCliPath } from "../code-execution";
@@ -670,12 +670,22 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
     .sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
 }
 
+/** The sidebar row carries the last known state of the newest pull request saved for the task (the Git dialog keeps the evidence). */
+function withSavedPull(row: TaskSummary): TaskSummary {
+  const storage = row.unreadable ? undefined : historyStorage.get(row.id);
+  if (!storage) return row;
+  try {
+    const pull = readSavedPulls(join(storage, "sessions", sessionId.parse(row.id), "github-links.json"))[0]?.state;
+    return pull ? { ...row, pull } : row;
+  } catch { return row; }
+}
+
 function refreshHistory(more = false) {
   if (more && historyCursor === null) return;
   historyStorage.clear();
   historyWorktreePaths.clear();
   liveHistory.clear();
-  const sorted = collectCodeHistory(projectRoot, historyStorage, historyWorktreePaths, liveHistory);
+  const sorted = collectCodeHistory(projectRoot, historyStorage, historyWorktreePaths, liveHistory).map(withSavedPull);
   const page = nextTaskPage(sorted, more ? historyCursor : null);
   state.history = appendTaskPage(sorted.filter((row) => row.pinnedAt), more ? appendTaskPage(state.history, page.items) : page.items);
   historyCursor = page.cursor;
@@ -5042,6 +5052,11 @@ async function readTaskPullCommand(value: unknown) {
     const updated = [result, ...readSaved().filter((row) => row.url.toLowerCase() !== result.url.toLowerCase() ||
       row.environment !== result.environment)].slice(0, 10);
     writeFileAtomic(location.file, JSON.stringify(updated));
+    const id = state.task?.id;
+    if (id && state.history.some((row) => row.id === id)) {
+      state.history = state.history.map((row) => row.id === id ? { ...row, pull: result.state } : row);
+      broadcast();
+    }
     return updated;
   } finally { taskPullsInFlight.delete(location.file); }
 }
