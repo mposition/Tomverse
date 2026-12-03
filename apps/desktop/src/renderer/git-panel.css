@@ -25,6 +25,9 @@
 .git-approval section { border-top: 1px solid var(--line); padding: 6px 0 10px; }
 .git-approval dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
 .git-approval dd { margin: 0; overflow-wrap: anywhere; }
+.git-approval-conflicts { margin: 6px 0 10px; padding: 8px 10px; border-radius: 8px; color: light-dark(#a31535, #f09ab0); background: light-dark(#fdecef, #3a1820); font-size: 13px; }
+.git-approval-conflicts p { margin: 0 0 4px; }
+.git-approval-conflicts ul { margin: 0; padding-left: 18px; max-height: 140px; overflow: auto; }
 .git-approval ul { margin: 4px 0; padding-left: 18px; font-size: 13px; }
 .git-approval pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; }
 .git-draft { display: grid; gap: 4px; margin: 8px 0; }
