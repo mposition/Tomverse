@@ -483,10 +483,26 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         }, name);
         await expect(page.locator(".attachment-draft .code-reference-thumb")).toHaveCount(name === "first.png" ? 1 : 2);
       }
-      await send("Inspect these two images [hang]");
+      // Naming GitHub makes the start read the GitHub sign-in, which this fixture answers slowly.
+      await writeFile(join(profile, "gh-fixture.json"), JSON.stringify({ responses: [{ args: "auth status", code: 0, stdout: "", delayMs: 2500 }] }));
+      await send("Inspect these two images for GitHub [hang]");
+      // While the second task is still being prepared, the waiting first task can be opened.
+      await expect.poll(async () => (await state()).codeTaskPreparing).toBe(true);
+      await expect(page.locator(".code-history-title").filter({ hasText: "Inspect these two images" })).toBeDisabled();
+      await row.click();
+      await expect.poll(async () => (await state()).task?.status).toBe("approval");
+      const opened = (await state()).task!;
+      assert.equal(opened.entries.flatMap(e => e.role === "user" ? [e.text] : [])[0], first);
       const issue = page.getByText("The parallel task could not open its Git worktree.", { exact: false });
-      await expect.poll(async () => !!(await state()).task?.worktree || await issue.isVisible()).toBe(true);
+      await expect.poll(async () => (await state()).parallel?.rows.find(r => r.title.startsWith("Inspect these two images"))?.state === "running" ||
+        await issue.isVisible(), { timeout: 30_000 }).toBe(true);
       assert.equal(await issue.isVisible(), false, JSON.stringify(layout));
+      // The second task started in the background: the task the user opened stays in front.
+      assert.equal((await state()).task?.id, opened.id);
+      assert.equal((await state()).codeTaskPreparing, undefined);
+      const secondRow = page.locator(".code-history-title").filter({ hasText: "Inspect these two images" });
+      await secondRow.click();
+      await expect.poll(async () => (await state()).task?.entries.flatMap(e => e.role === "user" ? [e.text] : [])[0]).toMatch(/^Inspect these two images/);
       const second = (await state()).task!;
       assert.ok(second.worktree);
       assert.equal((await state()).parallel?.rows.find(r => r.title === first)?.state, "approval");

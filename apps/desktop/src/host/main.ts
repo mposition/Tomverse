@@ -146,7 +146,7 @@ import { permissionForLane } from "./task-lanes";
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
 import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
-  WorktreeConfigError, type GitProject, type ManagedWorktree } from "./git-worktree";
+  WorktreeConfigError, worktreeRoot, type GitProject, type ManagedWorktree } from "./git-worktree";
 import { configureUpdates } from "./updates";
 import { mentionsGithub, type DesktopGithubSignIn } from "./provider-cli-github";
 import { createGitIntegration } from "./git-integration";
@@ -331,6 +331,8 @@ let suspended = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
+/** A new CLI task is being prepared (CLI, GitHub sign-in, worktree). Other tasks of the project may be opened meanwhile. */
+let preparingNewCli: { moved: boolean } | null = null;
 let configuringCli = false;
 let cliInspection: { provider: CliProvider; kind: "account" | "protocol"; controller: AbortController } | undefined;
 const cliPathWatches = new Map<CliProvider, () => void>();
@@ -546,10 +548,10 @@ function isCurrentHistoryScope(scope: HistoryScope) {
 
 function managedWorktreeHome(scope: HistoryScope) {
   const base = DESKTOP_FIXTURE_ALLOWED && fixture ? dirname(app.getPath("userData")) : app.getPath("appData");
-  let canonical = base;
-  try { canonical = realpathSync.native(base); }
+  let root = join(base, "Tomverse Worktrees");
+  try { root = worktreeRoot(realpathSync.native(base)); }
   catch { /* Git creation validates the resulting directory if the base is still missing. */ }
-  return join(canonical, "Tomverse Worktrees", basename(scope.home).slice(0, 24));
+  return join(root, basename(scope.home).slice(0, 24));
 }
 
 function managedScope(scope: HistoryScope, project: ProjectRoot): HistoryScope {
@@ -602,7 +604,7 @@ function liveHistoryHome(provider: LiveCliProvider) {
 function liveCliWorktreeHome(source: ProjectRoot) {
   const base = DESKTOP_FIXTURE_ALLOWED && fixture ? dirname(app.getPath("userData")) : app.getPath("appData");
   const scope = createHash("sha256").update(JSON.stringify([browserSession?.accountId, source.path, source.identity])).digest("hex");
-  return join(realpathSync.native(base), "Tomverse Worktrees", "cli-" + scope.slice(0, 24));
+  return join(worktreeRoot(realpathSync.native(base)), "cli-" + scope.slice(0, 24));
 }
 
 function liveCliWorktree(path: string, source = projectRoot) {
@@ -942,6 +944,7 @@ function refreshParallel() {
   }
   state.parallel = parallel.parallelView();
   state.canBackgroundCodeTask = canBackgroundApiRun();
+  state.codeTaskPreparing = !!preparingNewCli || undefined;
   state.activeCodeRun = openCodeRunKey ?? undefined;
   state.activeCodeRuns = state.parallel.rows.filter((row) => codeRunInProject(row.key));
   const projectRuns: NonNullable<Snapshot["codeProjectRuns"]> = {};
@@ -1724,7 +1727,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   const run = randomUUID();
   const checkReady = () => {
     if (session.aborted || (previous && state.task !== previous) || state.cliPaths[file] !== saved ||
-        (provider === "zai" && zaiKey !== zai?.key) || projectRoot !== source || state.busy || pendingMutation || closing || signingOut ||
+        (provider === "zai" && zaiKey !== zai?.key) || projectRoot !== source || (state.busy && !preparing?.moved) || pendingMutation || closing || signingOut ||
         suspended || state.update.stage === "installing" || state.codeExecutionPreference !== "provider_cli" ||
         (draft.mode === "agent" && permissionHost.current !== permission)) throw new ProviderCliStartError("cliStartUnavailable");
     if (!parallel.lanes.hasRoomForOpenTask()) throw new ProviderCliStartError("cliStartParallelLimit");
@@ -1739,7 +1742,11 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   let worktree: ManagedWorktree | null = null;
   let githubSignIn: DesktopGithubSignIn | undefined;
   let resolved: Awaited<ReturnType<typeof providerCli.resolveSaved>>;
+  // Only a new task can be left while it prepares: a continued one must stay the task the user is looking at.
+  const preparing = previous ? null : { moved: false };
   choosing = true;
+  preparingNewCli = preparing;
+  broadcast();
   try {
     const githubTask = mentionsGithub(draft.prompt) || previous?.entries.flatMap(entry => entry.role === "user" ? [entry.text] : []).slice(-3).some(mentionsGithub);
     [resolved, githubSignIn] = await Promise.all([providerCli.resolveSaved(file, saved), githubTask
@@ -1770,7 +1777,12 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
       }
     }
     checkReady();
-  } finally { choosing = false; }
+  } finally {
+    choosing = false;
+    if (preparing && preparingNewCli === preparing) { preparingNewCli = null; broadcast(); }
+  }
+  // The user opened another task while this one was prepared: it runs in the background and the open task stays in front.
+  const moved = !!preparing?.moved;
   const project = worktree?.project ?? source;
   assertProjectRoot(project);
   const text = cleanText(draft.prompt, key);
@@ -1797,9 +1809,11 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   const selected = state.task;
   const apiEvidence = linkedHome && previous ? { transmission: previous.transmission, apiUsage: previous.apiUsage, checks: previous.checks } : undefined;
   interactiveCodeRuns.set(run, { source, owner: session, taskId: id, apiEvidence, ...(home ? { history: { home, mode } } : {}) });
-  openCodeRunKey = run;
-  state.task = task;
-  state.busy = true;
+  if (!moved) {
+    openCodeRunKey = run;
+    state.task = task;
+    state.busy = true;
+  }
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
@@ -1827,12 +1841,14 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     });
   } catch (error) {
     interactiveCodeRuns.delete(run);
-    leaveOpenCodeRun();
-    state.task = selected;
+    if (!moved) {
+      leaveOpenCodeRun();
+      state.task = selected;
+    }
     if (error instanceof ProviderCliStartError) throw error;
     throw new ProviderCliStartError("cliStartUnavailable");
   }
-  discardTransientTask(selected);
+  if (!moved) discardTransientTask(selected);
   codeReferences.clear();
   ownedCopies.clear();
   referenceDraft++;
@@ -2923,9 +2939,10 @@ function previewCodeProjectHistory(id: string) {
 }
 
 function openLiveCodeRun(key: string) {
-  if (pendingMutation || choosing || !codeRunInProject(key)) return false;
+  if (pendingMutation || (choosing && !preparingNewCli) || !codeRunInProject(key)) return false;
   const task = parallel.lanes.task(key);
   if (!task || !leaveCodeConversation()) return false;
+  if (preparingNewCli) preparingNewCli.moved = true;
   discardTransientTask(state.task);
   openCodeRunKey = key;
   state.task = task;
@@ -2935,9 +2952,10 @@ function openLiveCodeRun(key: string) {
 }
 
 function loadHistory(id: string) {
-  if (pendingMutation || choosing || !state.history.some((row) => row.id === id)) return;
+  if (pendingMutation || (choosing && !preparingNewCli) || !state.history.some((row) => row.id === id)) return;
   const task = readTaskHistory(id);
   if (!task || !leaveCodeConversation()) return;
+  if (preparingNewCli) preparingNewCli.moved = true;
   discardTransientTask(state.task);
   state.task = task;
   broadcast();
