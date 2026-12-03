@@ -40,6 +40,7 @@ import {
   useSupportInboxRefresh,
 } from "@/components/admin/useSupportInboxRefresh";
 import { adminFetch } from "@/lib/adminFetch";
+import { useRegisterOpenModal } from "@/components/useModalDialog";
 
 export type FeedbackInboxMessages = AdminMessageShape<
   (typeof adminFeedbackInboxMessages)["en"]
@@ -1163,6 +1164,9 @@ function FeedbackCompletionDialog({
    */
   const [withholdEmail, setWithholdEmail] = useState(false);
   const selectRef = useRef<HTMLSelectElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  // Mounted only while the completion dialog is open (#838).
+  useRegisterOpenModal(true, dialogRef);
 
   useEffect(() => {
     selectRef.current?.focus();
@@ -1216,6 +1220,7 @@ function FeedbackCompletionDialog({
         className="absolute inset-0 h-full w-full cursor-default"
       />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={m.dialog.label(m.statuses[status])}
