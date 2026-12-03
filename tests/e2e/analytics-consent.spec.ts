@@ -153,8 +153,9 @@ test("mobile analytics consent stays compact with one-row actions", async ({
   expect(acceptBox).not.toBeNull();
   // The bottom bar puts the actions on their own row under the sentence.
   // Two sentence lines (the sentence now says collection needs consent) plus
-  // the 44px action row; the bar stays slim so it covers as little as possible.
-  expect(bannerBox!.height).toBeLessThanOrEqual(100);
+  // the 44px action row (about 87px); the bar stays slim so it covers as little
+  // as possible.
+  expect(bannerBox!.height).toBeLessThanOrEqual(92);
   expect(Math.abs(declineBox!.y - acceptBox!.y)).toBeLessThanOrEqual(1);
   expect(declineBox!.x + declineBox!.width).toBeLessThan(acceptBox!.x);
 

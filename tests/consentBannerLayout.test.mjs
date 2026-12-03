@@ -52,3 +52,53 @@ test("sticky legal contents card leaves room for the consent bar", () => {
   const rule = /\.tv-page \.legal-toc \{[^}]*\}/.exec(v2Pages)?.[0] ?? "";
   assert.match(rule, /max-height:\s*calc\(100vh - 120px - var\(--analytics-consent-bar-height, 0px\)\)/);
 });
+
+test("the bar keeps a compact height budget without shrinking the 44px actions", () => {
+  const bar = provider.slice(provider.indexOf('data-variant="bottom-bar"'), provider.indexOf("{showSettingsButton && settingsInlineSlot"));
+  // Phone: two 18px sentence lines, 2px between rows, 2px container padding.
+  assert.match(bar, /@container\/notice mx-auto max-w-7xl py-0\.5 /);
+  assert.match(bar, /flex flex-col gap-0\.5 @md\/notice:flex-row/);
+  assert.match(bar, /<p className="[^"]*\bleading-\[18px\][^"]*@md\/notice:leading-5/);
+  // The sentence stays at least 14px (consent-bar-copy e2e) and the actions at
+  // the 44px pointer-target floor.
+  assert.match(bar, /\btext-sm\b/);
+  assert.match(provider, /const consentButtonClass =\s*"[^"]*\bmin-h-11\b[^"]*\bmin-w-11\b/);
+  assert.match(bar, /data-testid="analytics-consent-dismiss"[\s\S]{0,400}\bsize-11\b/);
+});
+
+test("public page roots end above the bar instead of being a full screen taller", () => {
+  const utility = /@utility min-h-page \{([^}]*)\}/.exec(globals)?.[1] ?? "";
+  assert.match(utility, /min-height:\s*calc\(100vh - var\(--analytics-consent-bar-height, 0px\)\)/);
+  const roots = [
+    "components/help/HelpCentreHub.tsx",
+    "components/help/HelpGuidePage.tsx",
+    "components/marketing/AssistantKnowledgeGuide.tsx",
+    "components/marketing/ChatWorkspaceGuide.tsx",
+    "components/marketing/LandingPageContent.tsx",
+    "components/marketing/MarketingInfoPage.tsx",
+    "components/marketing/PricingPageContent.tsx",
+    "components/marketing/SupportPageContent.tsx",
+  ];
+  for (const file of roots) {
+    const source = readFileSync(file, "utf8");
+    assert.match(source, /<main[^>]*className="min-h-page /, `${file} root uses min-h-page`);
+    assert.doesNotMatch(source, /<main[^>]*className="[^"]*\bmin-h-screen\b/, `${file} root is not a full 100vh`);
+  }
+});
+
+test("help-centre and about opening content fills the screen above the bar only while it shows", () => {
+  const utility = /@utility first-screen \{([^}]*)\}/.exec(globals)?.[1] ?? "";
+  // The 100svh fallback cancels the viewport term when the bar is gone, so the
+  // min-height clamps to 0 and pages without the bar keep their layout.
+  assert.match(
+    utility,
+    /min-height:\s*calc\(100svh - var\(--analytics-consent-bar-height, 100svh\) - var\(--first-screen-above, 0px\)\)/,
+  );
+  const hub = readFileSync("components/help/HelpCentreHub.tsx", "utf8");
+  assert.match(hub, /data-testid="help-centre-first-screen" className="first-screen [^"]*\[--first-screen-above:72px\]/);
+  const info = readFileSync("components/marketing/MarketingInfoPage.tsx", "utf8");
+  assert.match(info, /data-testid="marketing-info-first-screen" className="first-screen [^"]*\[--first-screen-above:128px\]/);
+  // The sticky header must not be wrapped by the first-screen element, or it
+  // would stop sticking once the first screen scrolls away.
+  assert.doesNotMatch(hub, /className="first-screen[^"]*">\s*<MarketingHeader/);
+});
