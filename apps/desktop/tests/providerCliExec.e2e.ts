@@ -309,6 +309,13 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.getByText("Desktop reported the PR was declined.", { exact: true })).toBeVisible();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Push the base branch [push-only]");
+      await expect(page.getByText(/Git · invalid-proposal · A push is accepted only together with its draft pull request/)).toBeVisible();
+      await expect(page.getByText("Desktop needs a draft PR, so nothing was pushed.", { exact: true })).toBeVisible();
+      await expect(page.getByText("Pushing the base branch first.", { exact: true })).toBeVisible();
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      await newTask();
       await chooseCli("GPT 6.2 Astra");
       await send("Check the gh sign-in");
       await expect.poll(async () => (await seen()).prompt).toContain("Check the gh sign-in");
