@@ -154,3 +154,11 @@ test("models page text stays at or above the 11px floor and uses the locale font
 test("models page motion stops for visitors who prefer reduced motion", () => {
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.tv-page \.m-card \{ animation: none; \}/);
 });
+
+test("the search field keeps a visible label outside the input", () => {
+  // The placeholder disappears once the visitor types, so the field is also named by a label of its own.
+  assert.match(page, /<label className="m-field-label" htmlFor="models-search-input"[^>]*>\{copy\.list\.searchLabel\}<\/label>/);
+  assert.match(page, /<input id="models-search-input" type="search"/);
+  assert.match(css, /\.tv-page \.m-field-label \{[^}]*\}/);
+  assert.doesNotMatch(/\.tv-page \.m-field-label \{[^}]*(?:text-transform|display: none)/.exec(css)?.[0] ?? "", /./);
+});

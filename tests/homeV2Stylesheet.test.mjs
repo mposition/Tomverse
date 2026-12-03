@@ -55,3 +55,18 @@ test("on phones the hero picture is dimmed enough for the blue headline to keep 
   const alphas = [...(overlay ?? "").matchAll(/rgb\(17 19 24 \/ \.(\d+)\)/g)].map((match) => Number(`0.${match[1]}`));
   assert.ok(alphas.length >= 2 && alphas.every((alpha) => alpha >= 0.7), `overlay ${overlay}`);
 });
+
+test("on phones the hero tag sits on its own dark chip and point titles read as sentences", () => {
+  const rules = {};
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*640px/.test(at.params)) return;
+    at.walkRules((rule) => rule.walkDecls((decl) => { (rules[rule.selector] ??= {})[decl.prop] = decl.value; }));
+  });
+  const chip = rules[".tv-home .hero .eyebrow-stack"];
+  assert.ok(chip, "no phone chip for the hero tag");
+  assert.match(chip.background, /rgb\(17 19 24 \/ \.(8\d|9\d)\)/);
+  assert.ok(Number(chip["line-height"]) >= 1.4, `line height ${chip["line-height"]}`);
+  const title = rules[".tv-home .sig-points b"];
+  assert.equal(title?.["text-transform"], "none");
+  assert.match(title?.font ?? "", /^700 1rem\/1\.\d+ var\(--font-body\)$/);
+});
