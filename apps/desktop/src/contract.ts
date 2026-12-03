@@ -394,7 +394,8 @@ export type UpdateState = {
   stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
   detail?: DesktopDetail;
 };
-export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number };
+/** `pull`: the last known state of the newest GitHub pull request linked to the task, for its sidebar row. */
+export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number; pull?: PullEvidence["state"] };
 export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
   | { stage: "connected"; label: string; storage: "device" | "session"; draftNamespace: string }) & { detail?: DesktopDetail };
 /**
