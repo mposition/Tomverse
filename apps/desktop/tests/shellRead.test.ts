@@ -53,6 +53,7 @@ test("anything that could write, run a program, expand or leave the project keep
     // Output that carries file contents, paths read from the repository root, and signature checks.
     "git show HEAD:private.txt", "git cat-file -e HEAD:notes.txt", "git show HEAD", "git show --format=%h HEAD", "git diff", "git diff HEAD~1",
     "git status -v", "git log -p", "git log --patch", "git log -u", "git log --format=%GG", "git log --pretty=format:%G?", "git branch --format=x",
+    "git branch --sort=refname new-branch", "git branch -v new-branch",
   ]) assert.equal(readOnlyShellPlan(bash(command), root, "linux"), null, command);
   assert.equal(readOnlyShellPlan({ id: "r", tool: "PowerShell", input: { command: "git status" } }, root, "win32"), null);
   assert.equal(readOnlyShellPlan(bash("git status", { run_in_background: true }), root, "linux"), null);
@@ -64,6 +65,11 @@ test("patch-free history reads stay served", () => {
     "git log --oneline -- src", "git status -sb", "git branch --show-current", "git branch --contains HEAD", "git --no-pager log -3"]) {
     assert.ok(readOnlyShellPlan(bash(command), "/work/project", "linux"), command);
   }
+});
+
+test("git branch with a name is always a listing", () => {
+  const plan = readOnlyShellPlan(bash("git branch --contains HEAD feature"), "/work/project", "linux");
+  assert.deepEqual(plan?.items[0]!.step, { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", "branch", "--list", "--contains", "HEAD", "feature"] });
 });
 
 test("the tokenizer keeps quoted words and refuses expansion", () => {

@@ -164,7 +164,8 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
       flags.forEach(flag => used.add(flag));
       if (value === undefined && flags.length === 1 && spec.takesValue?.includes(name)) expectValue = true;
       if (name === "list" || name === "l") listing = true;
-      if (sub === "branch" && spec.takesValue?.includes(name)) listing = true;
+      // These imply list mode in Git; --sort does not.
+      if (sub === "branch" && ["contains", "no-contains", "merged", "no-merged", "points-at"].includes(name)) listing = true;
       continue;
     }
     positional.push(arg);
@@ -179,10 +180,12 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
   if (sub === "show" && positional.some(arg => arg.includes(".."))) return null;
   // A bare trailing -- names no path: it is dropped, so the read is limited to the project like one without it.
   const given = paths && !pathCount ? rest.slice(0, rest.lastIndexOf("--")) : rest;
+  // A branch name is only ever a list pattern: --list is always passed, so no form of this read creates a branch.
+  const listed = sub === "branch" && positional.length ? ["--list"] : [];
   const peeled = sub === "show" ? given.map(arg => positional.includes(arg) ? arg + "^{commit}" : arg) : given;
   // Pathspec magic such as :(top) is off, and no repository setting turns on signature checks.
   const scoped = pathScoped.has(sub) && !pathCount && !(spec.positional === "paths" && positional.length);
-  return { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", sub, ...(spec.noHelpers ? ["--no-ext-diff", "--no-textconv"] : []), ...peeled],
+  return { kind: "git", args: ["--literal-pathspecs", "-c", "log.showSignature=false", sub, ...(spec.noHelpers ? ["--no-ext-diff", "--no-textconv"] : []), ...listed, ...peeled],
     ...(scoped && { scoped: true as const }) };
 }
 
