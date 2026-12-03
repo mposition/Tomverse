@@ -1688,6 +1688,15 @@ profile 이름도 revision 번호도 지시문도 남지 않습니다.
 (`tests/assistantProfileRemovedNotice.test.mjs`가 강제).
 
 **이 절이 프라이버시 문구와 어긋나면 문구가 아니라 이 절이 먼저입니다.**
+
+**문구가 이 절을 따라옵니다(2026-12-03, #882).** `privacyPolicy.assistantProfiles`(7개
+locale)가 "삭제된 어시스턴트의 대화에는 삭제 시각만 남고 이름·개정·지시문은 남지
+않는다"고 말하고, 삭제 확인 문구 `assistantProfiles.deleteHint`(8개 locale)가
+"그 대화에 어시스턴트가 삭제되었다고 표시된다"고 말합니다
+(`tests/assistantProfilePrivacyCopy.test.mjs`가 강제). 이미 배포된 동작을 기술하는
+문구이므로 `/privacy` 시행일은 움직이지 않고, 새 digest는
+`lib/emailPolicyPublication.ts`의 `AMENDED_DOCUMENT_EVIDENCE`에 관측으로만 기록했습니다
+(`APPROVED_AMENDED_DIGESTS`에는 넣지 않았고 이메일 발송을 승인하지 않습니다).
 `locales/*.ts`의 `assistantProfiles` 정책 문구는 어시스턴트를 지워도 그것을 쓰던
 대화가 계정에 남는다고 말합니다. 남습니다 — 그리고 이제 **무엇이 달라졌는지도
 말합니다.**

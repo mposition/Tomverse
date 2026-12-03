@@ -143,9 +143,15 @@ export const AMENDED_DOCUMENT_EVIDENCE: Readonly<
   // an approval; the effective date did not move, nothing is added to
   // APPROVED_AMENDED_DIGESTS and no email is authorized.
   // 2026-11-25: direct image recipients added as unverified. Observation only.
+  // 2026-12-03: the assistant section says what survives deleting an assistant:
+  // only the deletion time, so a conversation can say its assistant was deleted
+  // (docs/policy/external-conversation-import-and-memory.md §14.4, issue #882).
+  // It describes behaviour that already ships and keeps less than the previous
+  // wording left open. Observation only; the effective date did not move,
+  // nothing is added to APPROVED_AMENDED_DIGESTS and no email is authorized.
   "/privacy": {
     date: "2026-11-16",
-    contentSha256: "970d219363f3bbc3b0ed7f128e4c7f477225f5aacc0dd06fd2a914c00a405b44",
+    contentSha256: "d939952e63bb0ecc7871ad1427a45cb86180fce313ac0fed64a0e9569c324dc1",
   },
   // 2026-11-19: terms gain the API-key clause, the app-store billing and
   // non-expiring store credit sentences, and the missing zh clauses.
