@@ -93,7 +93,8 @@ async function runOAuth(input: { flowId: string; userId: string; server: McpServ
   };
   const endpoints = [oauth.tokenUrl, ...(oauth.registrationUrl ? [oauth.registrationUrl] : [])];
   const registeredEndpoints = new Set(endpoints.map(url => new URL(url).href));
-  const registrationEndpoint = oauth.registrationUrl ? new URL(oauth.registrationUrl).href : undefined;
+  // Only a registration endpoint distinct from the token endpoint identifies a registration request by URL.
+  const registrationEndpoint = oauth.registrationUrl && new URL(oauth.registrationUrl).href !== new URL(oauth.tokenUrl).href ? new URL(oauth.registrationUrl).href : undefined;
   let oauthRequests = 0;
   const outcome = await auth(provider, { serverUrl: input.server.url, scope: oauth.scope, authorizationCode: input.code,
     fetchFn: async (url, init) => {
