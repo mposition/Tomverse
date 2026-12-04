@@ -8,7 +8,7 @@ import { agentGitAction, gitBranchName, gitCommand, type GitApprovalView } from 
 import { agentResult, commitChanges, createBranch, openGitContext, publishBranch, readGitStatus, rebuildBranch, type GitApprovals, type GitContext } from "../src/host/git-actions";
 import { ApprovalLedger } from "../src/host/git-approval-ledger";
 import type { GhRunner } from "../src/host/github-cli";
-import { describeGitResult, readCliGitProposal } from "../src/host/provider-cli-github";
+import { describeGitResult, gitPrGuidance, readCliGitProposal } from "../src/host/provider-cli-github";
 
 const scratch = mkdtempSync(join(tmpdir(), "tomverse-git-actions-"));
 after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
@@ -336,6 +336,7 @@ test("A pull request is checked against the freshly fetched base: an agent's con
   assert.equal(agent.views.length, 0);
   assert.equal(remoteRefs(bare), before);
   assert.match(describeGitResult({ status: "error", code: "pr-conflicts" }), /new branch from the latest base/);
+  assert.match(gitPrGuidance, /end a pass with only a fenced tomverse-git JSON block: {"kind":"branch"/);
   // The person's own pull request names the conflict and how far behind the branch is before they decide.
   const person = approvals(false);
   assert.deepEqual(await publishBranch(ctx, { pullRequest: draft }, "user", person), { status: "error", code: "denied" });
@@ -559,6 +560,22 @@ test("An agent's branch whose commits are all in the base, a denied card, or a t
   assert.deepEqual(await rebuildBranch(ctx, { name: "x", base: "main", commits: [task] }, dirtied), { status: "error", code: "uncommitted" });
   assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/x"], { cwd: work }).status, 1);
   assert.equal(git(work, "branch", "--show-current"), "feature");
+});
+
+test("An agent's branch never replaces an ignored file of the person's that the base tracks", async () => {
+  const { work, bare, ctx, task } = await staleBranchWithTask();
+  const upstream = folder("tracks-local");
+  git(upstream, "clone", "-q", bare, ".");
+  writeFileSync(join(upstream, "local.conf"), "from the base\n");
+  git(upstream, "add", "local.conf");
+  git(upstream, "commit", "-q", "-m", "Track local.conf");
+  git(upstream, "push", "-q", "origin", "main");
+  writeFileSync(join(work, ".git", "info", "exclude"), "local.conf\n");
+  writeFileSync(join(work, "local.conf"), "the person's own settings\n");
+  assert.deepEqual(await rebuildBranch(ctx, { name: "x", base: "main", commits: [task] }, approvals()), { status: "error", code: "unavailable" });
+  assert.equal(readFileSync(join(work, "local.conf"), "utf8"), "the person's own settings\n");
+  assert.equal(git(work, "branch", "--show-current"), "feature");
+  assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/x"], { cwd: work }).status, 1);
 });
 
 test("A CLI's tomverse-git branch block is a proposal; a malformed commit list is not", () => {

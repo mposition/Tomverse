@@ -593,7 +593,8 @@ export async function rebuildBranch(ctx: GitContext, input: GitBranchInput, appr
     if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
     if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");
     // One step: Git creates the branch only if it does not exist and the checkout succeeds, so a failure leaves no branch behind.
-    const switched = await ctx.run(["switch", "--no-guess", "--no-track", "-c", input.name, second.head], { timeoutMs: 60_000 });
+    // An ignored file of the person's (a local config, data) that the base tracks stops the checkout instead of being replaced.
+    const switched = await ctx.run(["switch", "--no-guess", "--no-track", "--no-overwrite-ignore", "-c", input.name, second.head], { timeoutMs: 60_000 });
     if (switched.code !== 0) return fail(/already exists/i.test(switched.stderr) ? "branch-exists" : "unavailable");
     return { status: "ok", branch: input.name, base: input.base, sha: second.head, replayed: second.replayed, skipped: second.skipped };
   } finally {
