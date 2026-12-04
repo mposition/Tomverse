@@ -3,7 +3,7 @@ import type { BrowserState, ElementPick } from "../browser-contract";
 import type { ComputerState } from "../computer-contract";
 import type { WebViewState } from "../web-view-contract";
 import type { TerminalEvent } from "../terminal-contract";
-import type { DesktopApi, FollowUpTarget, Snapshot } from "../contract";
+import type { DesktopApi, FollowUpTarget, RecoverCodeInput, Snapshot } from "../contract";
 import type { BillingState } from "../billing-contract";
 import type { ChatTurnProgress, DesktopTextProduct, ReviewTurnProgress } from "../chat-contract";
 import type { DesktopLoginState, LoginApi } from "../login-contract";
@@ -42,6 +42,7 @@ if (trustedWindow) {
 } else {
   contextBridge.exposeInMainWorld("desktop", {
     state: () => ipcRenderer.invoke("desktop:state"),
+    decideIndependentReview: (taskId: string, decision: Parameters<DesktopApi["decideIndependentReview"]>[1]) => ipcRenderer.invoke("desktop:independent-review", { taskId, decision }),
     setLanguage: (language: Parameters<DesktopApi["setLanguage"]>[0]) => ipcRenderer.invoke("desktop:language", language),
     setCodeExecutionPreference: (mode: Parameters<DesktopApi["setCodeExecutionPreference"]>[0]) =>
       ipcRenderer.invoke("desktop:code-execution-preference", mode),
@@ -121,15 +122,24 @@ if (trustedWindow) {
       return () => ipcRenderer.removeListener("desktop:web-view-state", onState);
     },
     codeProjects: (input: Parameters<DesktopApi["codeProjects"]>[0]) => ipcRenderer.invoke("desktop:code-projects", input),
+    codeProjectHistory: (id) => ipcRenderer.invoke("desktop:code-project-history", id),
     retryCodeCatalog: () => ipcRenderer.invoke("desktop:retry-code-catalog"),
     chooseCodeReferences: (kind: Parameters<DesktopApi["chooseCodeReferences"]>[0]) => ipcRenderer.invoke("desktop:choose-code-references", kind),
     removeCodeReference: (id: string) => ipcRenderer.invoke("desktop:remove-code-reference", id),
+    pasteCodeImage: (input: Parameters<DesktopApi["pasteCodeImage"]>[0]) => ipcRenderer.invoke("desktop:paste-code-image", input),
+    previewCodeReference: (input: Parameters<DesktopApi["previewCodeReference"]>[0]) => ipcRenderer.invoke("desktop:preview-code-reference", input),
+    codeReferenceImage: (input: Parameters<DesktopApi["codeReferenceImage"]>[0]) => ipcRenderer.invoke("desktop:code-reference-image", input),
     newTask: () => ipcRenderer.invoke("desktop:new-task"),
+    openCodeRun: (key) => ipcRenderer.invoke("desktop:open-code-run", key),
     confirmHandoff: (input: Parameters<DesktopApi["confirmHandoff"]>[0]) => ipcRenderer.invoke("desktop:confirm-handoff", input),
     removeHandoff: (id: string) => ipcRenderer.invoke("desktop:remove-handoff", id),
     start: (input: Parameters<DesktopApi["start"]>[0]) => ipcRenderer.invoke("desktop:start", input),
     stop: () => ipcRenderer.invoke("desktop:stop"),
     openHistory: (id: string) => ipcRenderer.invoke("desktop:history", id),
+    codeHistoryAction: (input: Parameters<DesktopApi["codeHistoryAction"]>[0]) => ipcRenderer.invoke("desktop:code-history-action", input),
+    shareCodeHistory: (id: string) => ipcRenderer.invoke("desktop:share-code-history", id),
+    manageCodeShares: (input: Parameters<DesktopApi["manageCodeShares"]>[0]) => ipcRenderer.invoke("desktop:manage-code-shares", input),
+    setCodeTaskTitles: (enabled: boolean) => ipcRenderer.invoke("desktop:code-title-consent", enabled),
     deleteHistory: (id: string) => ipcRenderer.invoke("desktop:delete-history", id),
     moreHistory: () => ipcRenderer.invoke("desktop:more-history"),
     readChange: (id: string) => ipcRenderer.invoke("desktop:read-change", id),
@@ -149,12 +159,16 @@ if (trustedWindow) {
     localExtensions: (command: Parameters<DesktopApi["localExtensions"]>[0]) => ipcRenderer.invoke("desktop:local-extensions", command),
     codeSandbox: (input: Parameters<DesktopApi["codeSandbox"]>[0]) => ipcRenderer.invoke("desktop:code-sandbox", input),
     remoteProject: (input: Parameters<DesktopApi["remoteProject"]>[0]) => ipcRenderer.invoke("desktop:remote-project", input),
+    codeDelegation: (input: Parameters<DesktopApi["codeDelegation"]>[0]) => ipcRenderer.invoke("desktop:code-delegation", input),
+    reviewTaskApproval: (id: string) => ipcRenderer.invoke("desktop:review-task-approval", id),
+    layoutCodeApproval: (id, bounds) => ipcRenderer.invoke("desktop:layout-code-approval", { id, bounds }),
     plugins: (command: Parameters<DesktopApi["plugins"]>[0]) => ipcRenderer.invoke("desktop:plugins", command),
     startParallel: (input: Parameters<DesktopApi["startParallel"]>[0]) => ipcRenderer.invoke("desktop:start-parallel", input),
     parallel: (command: Parameters<DesktopApi["parallel"]>[0]) => ipcRenderer.invoke("desktop:parallel", command),
     schedules: (command: Parameters<DesktopApi["schedules"]>[0]) => ipcRenderer.invoke("desktop:schedules", command),
     remoteControl: (command: Parameters<DesktopApi["remoteControl"]>[0]) => ipcRenderer.invoke("desktop:remote-control", command),
-    followUp: (id: FollowUpTarget, text: string) => ipcRenderer.invoke("desktop:follow-up", { id, text }),
+    recoverCode: (input: RecoverCodeInput) => ipcRenderer.invoke("desktop:recover-code", input),
+    followUp: (id: FollowUpTarget, text: string, referenceIds?: string[]) => ipcRenderer.invoke("desktop:follow-up", { id, text, referenceIds }),
     exportDiagnostics: () => ipcRenderer.invoke("desktop:export-diagnostics"),
     copyDiagnostics: () => ipcRenderer.invoke("desktop:copy-diagnostics"),
     accountSettings: (input: Parameters<DesktopApi["accountSettings"]>[0]) =>
@@ -193,7 +207,7 @@ if (trustedWindow) {
     chatImportedSource: (input: Parameters<DesktopApi["chatImportedSource"]>[0]) => ipcRenderer.invoke("chat:imported-source", input),
     chatUnlockImportedSource: (input: Parameters<DesktopApi["chatUnlockImportedSource"]>[0]) => ipcRenderer.invoke("chat:unlock-imported-source", input),
     renameChat: (input: Parameters<DesktopApi["renameChat"]>[0]) => ipcRenderer.invoke("chat:rename", input),
-    removeChat: (id: string) => ipcRenderer.invoke("chat:remove", id),
+    removeChat: (id: string, product?: DesktopTextProduct) => ipcRenderer.invoke("chat:remove", { id, product }),
     chatModels: () => ipcRenderer.invoke("chat:models"),
     copyChatText: (text: string) => ipcRenderer.invoke("chat:copy-text", text),
     exportChat: (input) => ipcRenderer.invoke("chat:export", input),
@@ -213,6 +227,7 @@ if (trustedWindow) {
       return () => ipcRenderer.removeListener("review:progress", onProgress);
     },
     imageConversations: () => ipcRenderer.invoke("image:conversations"),
+    suggestImageModel: (prompt: string) => ipcRenderer.invoke("image:suggest-model", prompt),
     imageHistory: (id: string) => ipcRenderer.invoke("image:history", id),
     imageGroup: (id: string) => ipcRenderer.invoke("image:group", id),
     generateImages: (input: Parameters<DesktopApi["generateImages"]>[0]) => ipcRenderer.invoke("image:generate", input),

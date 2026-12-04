@@ -31,7 +31,32 @@ precedence over cancellation. A server failure can also lack a browser report.
 `missingClientNoToken` counts unpaired attempts that failed before a stream:
 they never receive a browser latency token, so no report can exist.
 `missingClientServerCompleted` counts unpaired attempts the server completed;
-those are the browser reports actually lost.
+those lack a usable browser report. `missingClientOther` accounts for other
+unpaired server outcomes.
+
+Read `withinTenSecondsRate` as the confirmed share. The upper bound
+(`withinTenSecondsRateUpperBound`) assumes every server completion without a
+browser duration met the target. Browser completion p95 is calculated from
+the `completed` sample count. `completionTimingCoverage` compares that count
+with the same count plus `completedWithoutBrowserTiming`. A known browser
+failure or cancellation stays outside the completion timing population.
+
+Timing report refusals after verification log
+`response_latency_report_refused` with the opaque client sample ID and
+HTTP status. A failed storage write logs `response_latency_record_failed`
+with the sample ID and source. Use the ID with the `:client` suffix to
+correlate either event with the corresponding server attempt. A browser
+report that never arrives has no ingestion event.
+
+The timing endpoint acknowledges stored samples and duplicates with 204. A
+storage failure returns 503. The browser first sends the finished sample as a
+keepalive request and retries the identical payload once on a transport error
+or a 5xx response using a normal request. The report remains in memory only.
+A second delivery is keyed to the same signed sample ID, so a lost
+acknowledgement cannot create a second sample. A missing report remains an
+unknown browser measurement, including when the page closed before it had a
+finished sample. Correlate repeated ingestion log lines by sample ID.
+
 Empty windows have null percentiles and rate. `status: unavailable` indicates
 the measurement could not be read.
 
@@ -144,6 +169,8 @@ The run and limits are recorded in [the comparison report](smart-adaptive-search
   verification do not become available from a partial account result. An EOF or
   final save failure keeps the first result visible without claiming success or
   a refund. There is no automatic paid retry after an unknown outcome.
+- When the final result contains one reviewer, Classic and Studio show that
+  the review finished with one result.
 - Disconnecting the reader does not cancel server-side review finalization.
   Whitespace heartbeats keep the remaining streaming connection active.
 
@@ -163,7 +190,50 @@ usable review, not the duration of the remaining model call. Parallel execution
 can reduce total review processing time when two reservations are admitted;
 actual production savings must be measured after an authorized rollout.
 
+Compare matching inputs and reviewer pairs on the same build. Use the server
+Review groups in response latency evidence to compare `firstReviewMs` and
+`reviewMs` separately by execution mode, with the deadline mode held fixed.
+These are server timestamps through result preparation and review processing.
+Use the `comparison_review_run` event for the reviewer pair and dual completion
+counts. The parallel arm includes local refusals that retry sequentially.
+
+## Optional shared reviewer deadline
+
+`COMPARISON_REVIEW_SHARED_DEADLINE_ENABLED=true` gives each reviewer 45 seconds
+for generation, including SDK backoff and the existing outer retry. The default
+gives the outer retry a fresh 45-second window. Both reviewers run under their
+existing admission and settlement rules. The validated primary still streams
+as soon as it is ready. A retry that could previously finish after 45 seconds
+can reach the deadline in the treatment arm.
+
+Join `comparison_review_primary_only` and `comparison_review_attempt_failed` on
+`traceId`. A `failureKind` of `deadline` means the app's deadline fired.
+`reviewer_generation` reports provider or SDK generation failure, with the HTTP
+status when available. `local_refusal` and `review_processing` identify failures
+at other stages. Error logs contain no provider messages or response bodies.
+When the outer retry ends in a different failure, `retryTrigger` preserves the
+initial error category and any provider HTTP status alongside the terminal cause.
+
+Use `deadlineMode` on `comparison_review_run` to compare `per_request` and
+`per_reviewer` on the same build, reviewer pair, language, and input set. Keep
+the parallel-review setting fixed. Record time to primary display, final
+completion, the dual completion rate, and the reason for each primary-only
+outcome.
+
 ## Evidence definitions
+
+For a manual Chat turn with an empty answer, use `chat_manual_empty_response`
+to distinguish missing output, a captured HTTP status, an attachment rejection,
+or a stream/completion error. The event carries a normalized finish reason.
+Join its `traceId` to the `sampleId` on the signed `chat_client_turn_failed`
+report. The browser reports what it observed, including its own deadline, a
+server stall notice, an error trailer, or a persistence notice. It cannot report
+without a response timing token. Compare failures by sample ID if a report is
+replayed.
+
+The outcome totals include all measurements loaded for the report, even when
+that outcome falls outside the largest 24 detailed timing groups. Historical
+optimizer snapshots may lack these totals.
 
 | Measurement | Start and end |
 | --- | --- |
@@ -177,6 +247,22 @@ actual production savings must be measured after an authorized rollout.
 | Review first result | Service entry through the primary attempt and its settlement/release path |
 | Review processing | Service entry through attempts and operational recording; excludes route persistence |
 | Existing review run duration | Existing `ComparisonReviewRun` operational measurement, a separate source |
+
+### Manual Apex first response
+
+`CHAT_MANUAL_APEX_DELAY_NOTICE_MS` is an opt-in threshold for manual Apex Chat
+streams. For a staging trial, set it to `120000` for a two-minute notice.
+The threshold must be a positive whole number below the active first-token
+deadline. The browser shows the notice on the next keepalive while it is still
+waiting for an answer. Text, artifact progress or a terminal event clears the
+notice. The original timeout still determines when to stop and report a failure.
+
+Join `chat_manual_apex_first_response_delayed` to `chat_turn_timing` by
+`traceId` to compare delayed turns that completed, failed or were cancelled.
+Use `chat_stream_first_token_timeout` for confirmed first-token timeouts and
+`chat_durable_attempt_terminal_failed` for terminal storage conflicts. Report
+completed late answers alongside failed turns before considering a shorter
+deadline.
 
 The summary separates product, mode, source, model and outcome. Each metric has
 its own sample count and nearest-rank p50/p95. Missing measurements are unknown,

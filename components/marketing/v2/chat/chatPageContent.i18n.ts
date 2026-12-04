@@ -115,7 +115,6 @@ export const chatPageTranslations: Record<Exclude<Language, "ko" | "en">, ChatPa
       ],
     },
     mobile: {
-      eyebrow: "Android · iOS · 即将推出",
       title: ["在桌前开始的对话，", "在口袋里继续。"],
       body: "同一个账户，同一份对话列表。上班路上用手机开始的聊天，坐到座位上可以在网页上直接接着聊。拍张照片就能直接提问；需要位置的问题，只有在你允许时才会使用位置。",
       me: "从这张菜单照片里，推荐不辣的菜",
@@ -236,7 +235,6 @@ export const chatPageTranslations: Record<Exclude<Language, "ko" | "en">, ChatPa
       ],
     },
     mobile: {
-      eyebrow: "Android · iOS · 即將推出",
       title: ["在桌前開始的對話，", "在口袋裡繼續。"],
       body: "同一個帳戶，同一份對話列表。上班路上用手機開始的聊天，坐到座位上可以在網頁上直接接著聊。拍張照片就能直接提問；需要位置的問題，只有在你允許時才會使用位置。",
       me: "從這張菜單照片裡，推薦不辣的菜",
@@ -357,7 +355,6 @@ export const chatPageTranslations: Record<Exclude<Language, "ko" | "en">, ChatPa
       ],
     },
     mobile: {
-      eyebrow: "Android · iOS · Bientôt disponible",
       title: ["Commencée au bureau,", "terminée dans la poche."],
       body: "Le même compte, la même liste de conversations. Commencez un chat sur votre téléphone en allant au travail et poursuivez-le sur le web, à votre bureau. Prenez une photo et posez votre question, et la position n’est utilisée que si vous l’autorisez.",
       me: "D’après cette photo de menu, recommande des plats pas épicés",
@@ -478,7 +475,6 @@ export const chatPageTranslations: Record<Exclude<Language, "ko" | "en">, ChatPa
       ],
     },
     mobile: {
-      eyebrow: "Android · iOS · Demnächst verfügbar",
       title: ["Am Schreibtisch begonnen,", "in der Tasche zu Ende geführt."],
       body: "Dasselbe Konto, dieselbe Gesprächsliste. Beginnen Sie einen Chat auf dem Weg zur Arbeit am Handy und setzen Sie ihn am Schreibtisch im Web fort. Machen Sie ein Foto und fragen Sie dazu; der Standort wird nur verwendet, wenn Sie es erlauben.",
       me: "Empfiehl mir auf diesem Speisekartenfoto Gerichte, die nicht scharf sind",
@@ -599,7 +595,6 @@ export const chatPageTranslations: Record<Exclude<Language, "ko" | "en">, ChatPa
       ],
     },
     mobile: {
-      eyebrow: "Android · iOS · Próximamente",
       title: ["Una conversación que empieza en el escritorio,", "y termina en el bolsillo."],
       body: "La misma cuenta, la misma lista de conversaciones. Empieza un chat en el móvil de camino al trabajo y sigue con él en la web, en tu mesa. Haz una foto y pregunta sobre ella; la ubicación solo se usa si tú la permites.",
       me: "Con esta foto del menú, recomiéndame platos que no piquen",
@@ -720,7 +715,6 @@ export const chatPageTranslations: Record<Exclude<Language, "ko" | "en">, ChatPa
       ],
     },
     mobile: {
-      eyebrow: "Android · iOS · Em breve",
       title: ["A conversa que começa na mesa,", "termina no bolso."],
       body: "A mesma conta, a mesma lista de conversas. Comece um chat no celular a caminho do trabalho e continue na web, na sua mesa. Tire uma foto e pergunte sobre ela; a localização só é usada se você permitir.",
       me: "Nesta foto do cardápio, recomende pratos que não sejam apimentados",

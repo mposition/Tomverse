@@ -708,7 +708,7 @@ export function SupportPageContent() {
   };
 
   return (
-    <main className="min-h-screen bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
+    <main className="min-h-page bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <MarketingHeader maxWidth="max-w-6xl" />
 
       <section lang={lang} className={`mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:py-20 ${lang === "ko" ? "break-keep break-words" : ""}`}>

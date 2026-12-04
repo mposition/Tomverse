@@ -386,9 +386,71 @@ setTimeout(() => process.exit(0), 35000).unref();
     const requestsBeforeAttach = gateway.completions.length;
     await attach.click();
     await page.getByRole("button", { name: "Attach files", exact: true }).click();
-    await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
+    // The file from outside the project is copied into the project's attachment folder, which Git ignores; the credential file is refused.
+    await expect(draftReferences.getByRole("listitem")).toHaveCount(3);
     await expect(attach).toBeFocused();
     await expect(page.getByRole("alert")).toContainText("Some items could not be attached");
+    await expect(draftReferences).toContainText(/\.tomverse-attachments\/\d{8}-\d{6}-outside\.txt/);
+    const attachmentCopies = (await readdir(join(root, ".tomverse-attachments"))).sort();
+    assert.equal(attachmentCopies.length, 2);
+    assert.match(attachmentCopies[1]!, /^\d{8}-\d{6}-outside\.txt$/);
+    assert.equal(await readFile(join(root, ".tomverse-attachments", attachmentCopies[1]!), "utf8"), "Outside the project.");
+    assert.equal(await readFile(join(root, ".tomverse-attachments", ".gitignore"), "utf8"), "*\n");
+    await draftReferences.getByRole("button", { name: /^Remove \.tomverse-attachments\// }).click();
+    // Taking the copy off the draft deletes it; the folder keeps only its .gitignore.
+    await expect.poll(() => readdir(join(root, ".tomverse-attachments"))).toEqual([".gitignore"]);
+    // "+" is the first control of the Code composer, as in Chat and Review.
+    assert.equal(await page.locator("form.composer .composer-actions > *").first().evaluate((node) => node.classList.contains("code-attach-menu")), true);
+    // A pasted screenshot is saved in the same folder and attached as a project file.
+    const pastedPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const pasteImage = () => composer.evaluate((textarea, encoded) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0))], "image.png", { type: "image/png" }));
+      textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+    }, pastedPng);
+    const expectImage = async (references: typeof draftReferences) => {
+      const thumbnail = references.locator("img.code-reference-thumb");
+      await expect(thumbnail).toBeVisible();
+      await expect.poll(() => thumbnail.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+    };
+    await pasteImage();
+    await expectImage(draftReferences);
+    // The picture stands for itself: its generated file name is not printed under it, only named for assistive technology.
+    await expect(draftReferences).not.toContainText(".tomverse-attachments/");
+    const openImage = draftReferences.getByRole("button", { name: /^Open \.tomverse-attachments\/\d{8}-\d{6}-image\.png$/ });
+    await openImage.click();
+    const viewer = page.getByTestId("code-image-viewer");
+    await expect(viewer).toBeVisible();
+    await expect.poll(() => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+    await application.evaluate(({ clipboard }) => clipboard.clear());
+    await viewer.getByRole("button", { name: "Copy image", exact: true }).click();
+    await expect(viewer.getByRole("status")).toHaveText("Image copied.");
+    assert.equal(await application.evaluate(({ clipboard }) => clipboard.has("image/png")), true);
+    const savedImage = join(await mkdtemp(join(tmpdir(), "tomverse-saved-image-")), "saved-image.png");
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, savedImage);
+    await viewer.getByRole("button", { name: "Save image", exact: true }).click();
+    await expect(viewer.getByRole("status")).toHaveText("Image saved.");
+    const pastedName = (await readdir(join(root, ".tomverse-attachments"))).find((name) => name.endsWith("-image.png"))!;
+    assert.deepEqual(await readFile(savedImage), await readFile(join(root, ".tomverse-attachments", pastedName)));
+    await page.keyboard.press("Escape");
+    await expect(viewer).toBeHidden();
+    await expect(openImage).toBeFocused();
+    await draftReferences.getByRole("button", { name: /^Remove \.tomverse-attachments\// }).click();
+    await expect.poll(() => readdir(join(root, ".tomverse-attachments"))).toEqual([".gitignore"]);
+    // A file the person keeps in that folder and attaches from the project is theirs: taking it off the draft leaves it.
+    const kept = join(root, ".tomverse-attachments", "kept.txt");
+    await writeFile(kept, "Kept by the person.");
+    await application.evaluate(({ dialog }, { kept, folder }) => {
+      dialog.showOpenDialog = async (_window: unknown, options?: Electron.OpenDialogOptions) =>
+        ({ canceled: false, filePaths: options?.properties?.includes("openDirectory") ? [folder] : [kept] });
+    }, { kept, folder: join(root, "fixtures") });
+    await attach.click();
+    await page.getByRole("button", { name: "Attach files", exact: true }).click();
+    await draftReferences.getByRole("button", { name: "Remove .tomverse-attachments/kept.txt" }).click();
+    await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
+    assert.equal(await readFile(kept, "utf8"), "Kept by the person.");
     await draftReferences.getByRole("button", { name: "Remove check.mjs" }).click();
     await expect(draftReferences.getByRole("listitem")).toHaveCount(1);
     await attach.click();
@@ -400,11 +462,19 @@ setTimeout(() => process.exit(0), 35000).unref();
     await expect(draftReferences.getByRole("listitem")).toHaveCount(2);
     assert.equal(gateway.completions.length, requestsBeforeAttach);
 
+    await pasteImage();
+    await expectImage(draftReferences);
     await composer.fill("Inspect the project");
     await send.click();
     await expect(page.getByText(htmlAnswer, { exact: true })).toBeVisible();
     await expect(draftReferences).toHaveCount(0);
-    await expect(savedReferences.getByRole("listitem")).toHaveCount(2);
+    await expect(savedReferences.getByRole("listitem")).toHaveCount(3);
+    await expectImage(savedReferences);
+    await writeFile(join(root, "unattached.png"), Buffer.from(pastedPng, "base64"));
+    assert.equal(await page.evaluate(async () => {
+      const { task } = await window.desktop.state();
+      return window.desktop.previewCodeReference({ source: "task", id: task!.id, path: "unattached.png" });
+    }), null, "a project image without an authorized reference cannot be previewed");
     const firstReferenceRequest = gateway.completions[requestsBeforeAttach]?.body.messages.find((message: { role: string }) => message.role === "user");
     assert.match(firstReferenceRequest.content, /"path":"sum\.mjs","kind":"file"/);
     assert.match(firstReferenceRequest.content, /"path":"fixtures","kind":"folder"/);
@@ -425,23 +495,17 @@ setTimeout(() => process.exit(0), 35000).unref();
     await expect(page.getByText("Via Tomverse Code API", { exact: true })).toBeVisible();
     await expect(page.getByText("File read · sum.mjs", { exact: true })).toBeVisible();
     await expect(page.getByText("Included project instructions", { exact: true }).first()).toBeVisible();
-    const diagnosticsPath = join(tmp, "diagnostics.json");
-    await application.evaluate(({ clipboard, dialog }, filePath) => {
-      const fixture = globalThis as typeof globalThis & { copiedDiagnostics: string[] };
-      fixture.copiedDiagnostics = [];
-      clipboard.writeText = async (value) => { fixture.copiedDiagnostics.push(value); };
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
-    }, diagnosticsPath);
-    await page.getByRole("button", { name: "Export diagnostics" }).click();
-    await expect(page.getByText("Diagnostics saved.", { exact: true })).toBeVisible();
-    const diagnostics = await readFile(diagnosticsPath, "utf8");
-    assert.match(diagnostics, /"requests"/);
-    assert.doesNotMatch(diagnostics, /Inspect the project|sum\.mjs|Follow the fixture instructions/);
-    const copied = () => application.evaluate(() => (globalThis as typeof globalThis & { copiedDiagnostics: string[] }).copiedDiagnostics);
-    assert.deepEqual(await copied(), []);
-    await page.getByRole("button", { name: "Copy diagnostics" }).click();
-    await expect(page.getByText("Diagnostics copied.", { exact: true })).toBeVisible();
-    assert.deepEqual(await copied(), [diagnostics]);
+    await expect(page.getByRole("button", { name: "Export diagnostics" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Copy diagnostics" })).toHaveCount(0);
+    const nextStep = "Based on this answer, propose the next concrete steps.";
+    await expect(composer).toHaveAttribute("placeholder", new RegExp(`^${nextStep}`));
+    await composer.focus();
+    await page.keyboard.press("Tab");
+    await expect(composer).toHaveValue(nextStep);
+    await composer.fill("");
+    await expect(composer).toHaveAttribute("placeholder", new RegExp(`^${nextStep}`));
+    await page.keyboard.press("Escape");
+    await expect(composer).not.toHaveAttribute("placeholder", new RegExp(`^${nextStep}`));
     await chooseCodeModel(page, { model: "fake-coder" });
     await composer.fill("Cancel this request");
     await send.click();
@@ -458,11 +522,13 @@ setTimeout(() => process.exit(0), 35000).unref();
     assert.ok(journals.some((journal) => journal.tools.some((entry: { output?: { exitCode?: number } }) => entry.output?.exitCode === 0)));
     assert.ok(journals.some((journal) => journal.status === "unknown_outcome" || journal.status === "cancelled"));
     assert.ok(gateway.completions.some((request) => request.body.tomverse_effort === "high"));
-    assert.deepEqual(journals.find((journal) => journal.tasks[0].prompt === "Inspect the project")?.tasks[0].references,
-      [{ path: "sum.mjs", kind: "file" }, { path: "fixtures", kind: "folder" }]);
+    const projectReferences = journals.find((journal) => journal.tasks[0].prompt === "Inspect the project")?.tasks[0].references;
+    assert.deepEqual(projectReferences.slice(0, 2), [{ path: "sum.mjs", kind: "file" }, { path: "fixtures", kind: "folder" }]);
+    assert.match(projectReferences[2].path, /^\.tomverse-attachments\/\d{8}-\d{6}-image\.png$/);
 
     await page.getByRole("button", { name: "Inspect the project", exact: true }).click();
-    await expect(savedReferences.getByRole("listitem")).toHaveCount(2);
+    await expect(savedReferences.getByRole("listitem")).toHaveCount(3);
+    await expectImage(savedReferences);
     await expect(page.getByRole("list", { name: "Task conversation" })).not.toContainText("workspace-relative path identifiers");
     await page.getByRole("button", { name: "Apply the patch and run its check" }).click();
     await expect(page.getByText("The command returned.", { exact: true })).toBeVisible();

@@ -535,8 +535,8 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     if (chatQa) await page.screenshot({ path: join(chatQa, "home.png"), animations: "disabled" });
     const chat = page.getByRole("button", { name: conversation.title, exact: true });
     const older = page.getByRole("button", { name: "An older shared chat", exact: true });
-    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Older", exact: true }).getByRole("button", { name: "An older shared chat" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title, exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Older", exact: true }).getByRole("button", { name: "An older shared chat", exact: true })).toBeVisible();
     await page.getByRole("button", { name: /Organizer tools/ }).click();
     const shared = page.getByRole("group", { name: "Conversation states" }).getByRole("button", { name: "Share link active" });
     await shared.click();
@@ -591,10 +591,10 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     await page.getByRole("button", { name: "Pin chat", exact: true }).click();
     const pinWrites = () => application!.evaluate(() => (globalThis as typeof globalThis & { pinWrites: boolean[] }).pinWrites);
     await expect.poll(pinWrites).toEqual([true]);
-    await expect(page.getByRole("region", { name: "Pinned", exact: true }).getByRole("button", { name: conversation.title })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Pinned", exact: true }).getByRole("button", { name: conversation.title, exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Unpin chat", exact: true }).click();
     await expect.poll(pinWrites).toEqual([true, false]);
-    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Today", exact: true }).getByRole("button", { name: conversation.title, exact: true })).toBeVisible();
     await actions.click();
     await page.getByRole("button", { name: /Organizer tools/ }).click();
     const projects = page.locator(".chat-history-projects");
@@ -747,7 +747,7 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     await expect(editor.getByRole("status")).toHaveText("Saved.");
     await editor.getByLabel("Custom instructions").fill("Cite the most relevant source.");
     await editor.getByLabel("Reference.txt").check();
-    await editor.getByRole("button", { name: "Save instructions and models" }).click();
+    await editor.getByRole("button", { name: "Save as new revision" }).click();
     await expect(editor.getByText("Revision 2 · current", { exact: true })).toBeVisible();
     await expect(editor.getByText("Revision 1", { exact: true })).toBeVisible();
     await expect(editor.getByLabel("Custom instructions")).toHaveValue("Cite the most relevant source.");
@@ -848,6 +848,15 @@ test("Account settings preserve the signed-in Chat conversation and draft", { ti
     const detail = plugins.getByTestId("desktop-connector-detail");
     await expect(detail.getByRole("checkbox", { name: /search_issues/ })).toBeChecked();
     await expect(detail.getByRole("checkbox", { name: /create_issue/ })).not.toBeChecked();
+    // Management is a drawer: it is the page's one dialog, named for the connection, and Esc hands focus back to the card's button.
+    const manageButton = connected.getByRole("button", { name: "Manage access", exact: true });
+    await expect(page.getByRole("dialog", { name: "GitHub", exact: true }).getByTestId("desktop-connector-detail")).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(manageButton).toBeFocused();
+    await manageButton.click();
+    await expect(detail.getByRole("checkbox", { name: /search_issues/ })).toBeChecked();
     // A provider that blocks sign-in inside an app window is reported, not handed to the system browser.
     await plugins.getByRole("listitem").filter({ hasText: "Google Drive" }).getByRole("button", { name: "Connect", exact: true }).click();
     await expect(plugins.getByRole("alert")).toContainText("drivemcp.googleapis.com");

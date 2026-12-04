@@ -305,6 +305,13 @@ export const DESKTOP_REVIEW_CREATE = "/api/products/review/conversations";
 export const DESKTOP_REVIEW_ROUTING = "/api/review/route";
 export const DESKTOP_REVIEW_PREFLIGHT = "/api/chat/preflight";
 export const DESKTOP_IMAGE_GENERATIONS = "/api/images/generations";
+export const DESKTOP_IMAGE_INTENT = "/api/chat/image-intent";
+
+// A Desktop image suggestion reuses the web router and its budget. Its
+// enrollment is separate from generation and stays off until enabled.
+export function desktopImageAutoSelectionEnabled() {
+  return desktopReviewWriteEnabled() && process.env.TOMVERSE_DESKTOP_IMAGE_AUTO_SELECTION_ENABLED === "true";
+}
 /**
  * Remote control (docs/ops/desktop-remote-control.md): the PC reports its running tasks and picks up remote answers.
  * Enrolled whenever Desktop authentication is on, so the bearer is verified and the route itself answers "not
@@ -342,6 +349,9 @@ export function desktopRemotePasskeyEnabled() {
 }
 
 export const DESKTOP_CHAT_CAPABILITIES = "/api/products/chat/capabilities";
+export const DESKTOP_CODE_TASK_TITLE = "/api/products/code/task-title";
+export const DESKTOP_CODE_TASK_SHARE = "/api/products/code/task-share";
+export const DESKTOP_AMUX_DELEGATION_CARD = "/api/products/code/delegation/amux-card";
 export const DESKTOP_CHAT_HISTORY = "/api/conversations";
 /** The Plugins page's platform catalogue (static, no account data). Desktop reads it while the Desktop plugins switch is on. */
 export const DESKTOP_PLUGIN_CATALOG = "/api/mcp/providers";
@@ -398,6 +408,18 @@ function desktopChatWriteRoute(path: string, method: string): boolean {
 
 export function desktopChatWriteEnabled() {
   return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED === "true";
+}
+
+export function desktopCodeTaskTitleEnabled() {
+  return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_CODE_TASK_TITLE_ENABLED === "true";
+}
+
+export function desktopCodeTaskShareEnabled() {
+  return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_CODE_TASK_SHARE_ENABLED === "true";
+}
+
+export function desktopAmuxDelegationEnabled() {
+  return process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true" && process.env.TOMVERSE_DESKTOP_AMUX_DELEGATION_ENABLED === "true";
 }
 
 export function desktopReviewWriteEnabled() {
@@ -465,6 +487,14 @@ export function desktopPluginsEnabled() {
 }
 
 /**
+ * A chosen plugin in a Review, as in Chat: each model of the Review may use the connection's tools, and every action
+ * that would change something outside Tomverse still waits for the person's approval. Off unless its own switch is on.
+ */
+export function desktopReviewPluginEnabled() {
+  return desktopPluginsEnabled() && process.env.TOMVERSE_DESKTOP_REVIEW_PLUGIN_ENABLED === "true";
+}
+
+/**
  * Desktop's plugins from a zip file, an address of a zip file, an npm package or a private GitHub repository, and the marketplace
  * Desktop carries. It touches no route: these downloads run on the person's own computer after the person confirms each one, so this
  * is only the kill switch Desktop reads as the `desktopPluginSources` capability. It needs the Desktop session, not the connector
@@ -487,6 +517,9 @@ export function desktopChatTurnField(key: string): boolean {
 }
 
 export function desktopWriteApiRoute(path: string, method: string): boolean {
+  if (path === DESKTOP_AMUX_DELEGATION_CARD) return method === "POST" && desktopAmuxDelegationEnabled();
+  if (path === DESKTOP_CODE_TASK_TITLE) return method === "POST" && desktopCodeTaskTitleEnabled();
+  if (path === DESKTOP_CODE_TASK_SHARE) return method === "POST" && process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true";
   if (method === "POST" && desktopCodeSessionRoute(path, method)) return true;
   if (path === DESKTOP_REMOTE_SYNC) return (method === "POST" || method === "DELETE") && process.env.TOMVERSE_DESKTOP_AUTH_ENABLED === "true";
   if (path === DESKTOP_DEEP_RESEARCH_STATUS) return method === "POST" && (desktopDeepResearchEnabled() || desktopReviewDeepResearchEnabled());
@@ -495,10 +528,11 @@ export function desktopWriteApiRoute(path: string, method: string): boolean {
   if (path === DESKTOP_CHAT_TURN && ["PUT", "PATCH", "DELETE"].includes(method) && desktopAttachmentEnabled()) return true;
   if (desktopChatWriteEnabled() && desktopChatWriteRoute(path, method)) return true;
   if (!desktopReviewWriteEnabled()) return false;
+  if (path === DESKTOP_IMAGE_INTENT) return method === "POST" && desktopImageAutoSelectionEnabled();
   if (desktopReviewAnalysisEnabled() && /^\/api\/conversations\/[A-Za-z0-9_-]{1,100}\/comparison-reviews$/.test(path)) {
     return method === "GET" || method === "POST";
   }
-  if (path === DESKTOP_CHAT_CREATE || method === "DELETE") return false;
+  if (path === DESKTOP_CHAT_CREATE) return false;
   return desktopChatWriteRoute(path, method) || (method === "POST" &&
     [DESKTOP_REVIEW_CREATE, DESKTOP_REVIEW_ROUTING, DESKTOP_REVIEW_PREFLIGHT, DESKTOP_IMAGE_GENERATIONS].includes(path));
 }

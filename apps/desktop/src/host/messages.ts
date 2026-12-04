@@ -1,7 +1,9 @@
+import type { IndependentReviewCandidate, IndependentReviewRoute } from "../independent-review-contract";
 import type { ApprovalRequest, Change, CodeRewindMode, CodeRewindPlan, CompactHistoryResult, ChangeInspection, CodeNativeAssignment, CommandInspection, Decision, DeleteHistoryResult, Model, QueueOperation, RecoveryResult, StartInput, Task, UndoChangeResult } from "../contract";
 import type { WorkspaceReference } from "../../../tomverse-cli/src/runtime";
 import type { BrowserAgentReply, BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tools";
 import type { ComputerAgentReply, ComputerAgentRequest } from "../../../tomverse-cli/src/computer-tools";
+import type { DesktopGithubSignIn } from "./provider-cli-github";
 import type { ProjectRoot } from "./project-root";
 import type { HistoryScope } from "./history-scope";
 import type { CodeExecutionMode, NativeFixtureProvider } from "../code-execution";
@@ -13,6 +15,7 @@ import type { ReviewDiff, ReviewFile, ReviewHunk, ReviewModelResult, ReviewScope
 import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
 import type { PickedPicture } from "./browser-pick-store";
 import type { PermissionModeId } from "../permission-contract";
+import type { SshDelegation } from "../delegation-contract";
 import type { LiveCliProvider } from "../provider-cli-exec-contract";
 
 /**
@@ -22,7 +25,7 @@ import type { LiveCliProvider } from "../provider-cli-exec-contract";
  */
 export type Connection = { endpoint: string; key: string; session?: true };
 export type RecordedSession = { requestId: string; storage: string | null; sessionId: string; project: ProjectRoot;
-  sourceProject?: ProjectRoot; scope: HistoryScope };
+  sourceProject?: ProjectRoot; scope: HistoryScope; delegation?: SshDelegation };
 type RecordedItem = RecordedSession & { recordId: string };
 type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixtureInput; prompt: string;
   mode: "ask" | "plan" | "agent"; protectedRoot: string; connectionKey: string;
@@ -30,15 +33,17 @@ type NativeFixtureTask = { runId: string; project: ProjectRoot; fixture: CliFixt
   history?: { id: string; directory: string; previous?: Task };
   afterQuota?: { requestId: string; connection: Connection } };
 export type WorkerCommand =
+  | { type: "revoke-ssh-delegation"; id: string; expiresAt: number }
   /** The permission mode (a person's choice in the app) and the folder of the user's permission rules; the runtime asks until it has one. */
-  | { type: "permissions"; mode: "read_only" | "ask" | "auto_review" | "allow_all"; home: string }
+  | { type: "permissions"; mode: "read_only" | "ask" | "auto_review" | "allow_all"; home: string; projectTrustKey?: string; trustedScripts?: import("./project-scripts").ScriptGrant }
   /** The Desktop session's access token in force for `identity`, or null: signed out, expired or another account. Kept in memory only. */
   | { type: "desktop-session"; identity: string; token: string | null }
   | { type: "catalog"; requestId: string; connection: Connection }
-  | { type: "start"; runId: string; project: ProjectRoot; sourceProject?: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
+  | { type: "start"; runId: string; projectTrustKey?: string; project: ProjectRoot; sourceProject?: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
     references: WorkspaceReference[]; pictures?: PickedPicture[]; preference: CodeExecutionMode; browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; computerUse?: boolean; terminalRead?: boolean;
     /** The server offers the Code agent's paid web search (its desktopCodeWebSearch capability). */
-    webSearch?: boolean;
+    webSearch?: boolean; taskSsh?: boolean; delegation?: SshDelegation;
+    cliHandoff?: { id: string; home: string; originHome: string; sequence: number; provider: LiveCliProvider; checkpointHash: string; context: string };
     continuation?: CodeContinuation & { taskId: string; sourceHome: string; sourceProvider: "openai" | "anthropic" } }
   | (NativeFixtureTask & { type: "start-codex-fixture"; clientVersion: string;
     apiSource?: CodeCliContinuation & { scope: HistoryScope; connection: Connection } })
@@ -47,16 +52,23 @@ export type WorkerCommand =
    * A task run by the person's own provider CLI: `file` is the saved, verified executable the main process resolved. No Tomverse
    * connection or token is part of this command, and the run calls no Tomverse API.
    */
-  | { type: "start-provider-cli"; runId: string; project: ProjectRoot; provider: LiveCliProvider; file: string; prompt: string;
-    permission: PermissionModeId; protectedRoot: string; references?: WorkspaceReference[]; history?: { id: string; directory: string };
+  | { type: "start-provider-cli"; runId: string; project: ProjectRoot; sourceProject?: ProjectRoot; provider: LiveCliProvider; file: string; prompt: string;
+    permission: PermissionModeId; independentReview?: IndependentReviewRoute; protectedRoot: string; references?: WorkspaceReference[]; history?: { id: string; directory: string };
+    githubSignIn?: DesktopGithubSignIn; projectTrustKey?: string;
+    /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
+    model?: string;
+    modelName?: string;
+    selection: string;
+    previous?: Pick<Task, "title" | "entries" | "changes" | "references" | "liveCliTests" | "plan">; historyContext?: string;
     /** A test runs a stand-in script through the Node binary this way; set only where fixtures are allowed. */
     argsPrefix?: string[];
     /** The Z.ai route only: its key and Claude Code settings folder, held in memory for this run. */
     zai?: { key: string; configDir: string } }
   | (Omit<NativeFixtureTask, "afterQuota"> & { type: "start-structured-cli-fixture"; provider: "qwen" | "moonshot" | "mistral" | "minimax" | "xai" | "google"; clientVersion: string })
-  | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; protectedRoot: string; connection: Connection; previous: Task;
-    browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; computerUse?: boolean; terminalRead?: boolean; webSearch?: boolean;
+  | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; projectTrustKey?: string; protectedRoot: string; connection: Connection; previous: Task;
+    browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; computerUse?: boolean; terminalRead?: boolean; webSearch?: boolean; taskSsh?: boolean;
     afterClarification?: { requestId: string; text: string };
+    nextTurn?: { requestId: string; text: string; references: WorkspaceReference[]; copiedPaths: string[]; recovery?: { seq: number; model: string } };
     afterQuota?: { requestId: string; refusedRequestId: string; text: string;
       continuation?: { segmentId: string; maximumKeyCreditCap: number } } })
   | { type: "code-plugin-result"; runId: string; requestId: string; result: DesktopMcpReply | null }
@@ -111,9 +123,9 @@ export type WorkerEvent =
   | { type: "approval"; runId: string; request: ApprovalRequest }
   | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }
   | { type: "queue-result"; runId: string; requestId: string; ok: boolean }
-  | { type: "finished"; runId: string; task: Task }
+  | { type: "finished"; runId: string; task: Task; independentReview?: IndependentReviewCandidate }
   | { type: "change-diff"; requestId: string; inspection: ChangeInspection | null }
-  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "apiUsage" | "actual"> }
+  | { type: "recovery-detail"; requestId: string; recovery: RecoveryResult; evidence?: Pick<Task, "changes" | "checks" | "transmission" | "apiUsage" | "actual"> & Partial<Pick<Task, "status" | "canCheckRecovery" | "canContinueConversation">> }
   | { type: "command-detail"; requestId: string; inspection: CommandInspection | null }
   | { type: "history-deleted"; requestId: string; result: DeleteHistoryResult }
   | { type: "change-undone"; requestId: string; result: UndoChangeResult; changes?: Change[] }

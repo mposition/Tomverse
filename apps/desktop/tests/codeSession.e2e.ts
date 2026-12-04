@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,6 +10,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
+import { codexFixtureExecution } from "../src/code-execution";
+import { codeProjectFile, codeProjectPermissionIdentity, writeCodeProjects } from "../src/host/code-project-store";
+import { saveNativeHistory } from "../src/host/native-history";
+import { bindProjectRoot } from "../src/host/project-root";
 import { openCodeProject, selectCodeMode } from "./code-project-fixture";
 
 /**
@@ -26,17 +30,102 @@ const authOrigin = process.env.DESKTOP_E2E_AUTH_ORIGIN;
 const ACCOUNT = "session-account";
 const TOKENS = ["session-access-1", "session-access-2"];
 
+test("Desktop restarts with the last local project and its saved CLI history", {
+  timeout: 60_000, skip: !authOrigin || process.platform !== "win32" ? "Requires Windows device storage and a Desktop auth fixture build" : false,
+}, async () => {
+  assert.ok(authOrigin);
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "tomverse-code-restore-")));
+  const profile = join(directory, "profile");
+  const root = join(directory, "project");
+  const title = "Read the saved project";
+  let allowCapabilities = () => {};
+  const capabilities = new Promise<void>((resolve) => { allowCapabilities = resolve; });
+  const server = createServer(async (request, response) => {
+    const path = new URL(request.url!, authOrigin).pathname;
+    const json = (data: object) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
+    if (path === "/api/auth/desktop/session") {
+      json({ ok: true, account: { id: ACCOUNT, name: "Session Fixture", email: null } });
+    } else if (path === "/api/products/chat/capabilities") {
+      await capabilities;
+      json({ autoSelection: { offered: false }, desktopProviderCliExec: true });
+    } else response.writeHead(404).end();
+  });
+  let app: ElectronApplication | undefined;
+  const start = () => electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
+  try {
+    await new Promise<void>((listen, reject) => server.once("error", reject).listen(Number(new URL(authOrigin).port), "127.0.0.1", listen));
+    await Promise.all([mkdir(profile), mkdir(root)]);
+    await writeFile(join(profile, "language.txt"), "en");
+    const allowAllIdentity = codeProjectPermissionIdentity(bindProjectRoot(root));
+    assert.ok(allowAllIdentity);
+    writeCodeProjects(codeProjectFile(profile, ACCOUNT), { version: 1, migratedHistory: true, projects: [{
+      id: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", name: "project", folder: root, favorite: false, createdAt: 1,
+      lastUsedAt: 2, defaultLocation: "local", permissionMode: "allow_all", allowAllIdentity, worktree: null,
+    }] });
+    const accountHash = createHash("sha256").update(ACCOUNT).digest("hex").slice(0, 32);
+    saveNativeHistory(join(profile, "provider-cli-tasks", accountHash, "openai"), {
+      id: "s-20260101-010000-000001", root, title, status: "completed", execution: codexFixtureExecution,
+      entries: [{ role: "user", text: title }, { role: "assistant", text: "Saved answer" }],
+      changes: [], checks: [], transmission: [],
+    }, "ask");
+    app = await start();
+    await app.firstWindow();
+    await app.evaluate(async ({ safeStorage }, { file, accountId, accessToken }) => {
+      const saved = JSON.stringify({ accountId, accessToken, expiresAt: Date.now() + 600_000 });
+      process.getBuiltinModule("node:fs")!.writeFileSync(file, await safeStorage.encryptStringAsync(saved));
+    }, { file: join(profile, "desktop-session.dat"), accountId: ACCOUNT, accessToken: TOKENS[0] });
+    await app.close();
+
+    app = await start();
+    const page = await app.firstWindow();
+    const rail = page.getByRole("navigation", { name: "Workspaces" });
+    await rail.getByRole("button", { name: "Code", exact: true }).click();
+    const state = () => page.evaluate(() => window.desktop.state());
+    await expect.poll(async () => (await state()).root).toBe(root);
+    assert.equal((await state()).permissions?.mode, "allow_all");
+    await expect(page.getByTestId("permission-picker")).toHaveAttribute("data-mode", "allow_all");
+    allowCapabilities();
+    const task = page.getByRole("complementary", { name: "History" }).getByRole("button", { name: title, exact: true });
+    await expect(task).toBeVisible();
+    assert.equal((await state()).task, null);
+    const exportPath = join(directory, "saved-task.txt");
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, exportPath);
+    await task.click({ button: "right" });
+    await page.getByRole("button", { name: "Download (.txt)", exact: true }).click();
+    await expect.poll(() => readFile(exportPath, "utf8").catch(() => "")).toBe(title + "\n\n" + title + "\n\nSaved answer");
+    assert.equal((await state()).task, null);
+    await task.click();
+    await expect(page.getByText("Saved answer", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    await expect.poll(async () => (await state()).task).toBeNull();
+    await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
+    await task.click({ button: "right" });
+    await page.getByRole("button", { name: "Delete local task", exact: true }).click();
+    await expect(task).toHaveCount(0);
+    assert.equal((await state()).task, null);
+  } finally {
+    allowCapabilities();
+    await app?.close().catch(() => undefined);
+    server.closeAllConnections();
+    await new Promise<void>((closed) => server.close(() => closed()));
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+  }
+});
+
 type Host = typeof globalThis & { codeSession: boolean; calls: string[]; codeTokens: number; codeTokenAuth: string[] };
 
 async function launch(profile: string, codeSession: boolean, firstExpiresIn: number) {
   const app = await electron.launch({ executablePath, args: [desktopDir, `--user-data-dir=${profile}`], timeout: 20_000 });
-  await app.evaluate(async ({ shell }, { origin, codeSession, firstExpiresIn, tokens, account }) => {
+  await app.evaluate(async ({ shell, dialog }, { origin, codeSession, firstExpiresIn, tokens, account }) => {
     const host = globalThis as Host;
     host.codeSession = codeSession;
     host.calls = [];
     host.codeTokens = 0;
     host.codeTokenAuth = [];
     const realFetch = globalThis.fetch;
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
     shell.openExternal = async (href) => {
       const target = new URL(href);
       const callback = new URL(target.searchParams.get("redirect_uri")!);
@@ -63,7 +152,12 @@ async function launch(profile: string, codeSession: boolean, firstExpiresIn: num
         return Response.json({ ok: true, accessToken: "code-token-" + ++host.codeTokens, expiresIn: 600 });
       }
       if (target.pathname === "/api/products/chat/capabilities") {
-        return Response.json({ autoSelection: { offered: false }, ...(host.codeSession ? { desktopCodeSession: true } : {}) });
+        return Response.json({ autoSelection: { offered: false }, ...(host.codeSession ? { desktopCodeSession: true, desktopAmuxDelegation: true } : {}) });
+      }
+      if (target.pathname === "/api/products/code/delegation/amux-card") {
+        const input = JSON.parse(String(options?.body));
+        return input.card === "AMUX-PUBLIC-003" ? Response.json({ sourceKey: input.card, status: "todo",
+          priority: "high", archived: false, sourceVersion: "a".repeat(40), dependencies: [] }) : Response.json({}, { status: 404 });
       }
       return Response.json({}, { status: 404 });
     };
@@ -127,6 +221,7 @@ test("Code runs on the signed-in Desktop session: no key step, the session's tok
     await openCodeProject(page);
     await expect.poll(async () => (await state()).root).toBeTruthy();
     await selectCodeMode(page, "ask");
+    await expect(page.getByRole("button", { name: "Delegate access · AMUX card", exact: true })).toHaveCount(0);
     await page.getByRole("textbox", { name: "Code request" }).fill("Summarize notes.txt");
     await page.getByRole("button", { name: "Send Code request" }).click();
     await expect(page.getByText("Done on the session.").first()).toBeVisible({ timeout: 30_000 });
@@ -134,6 +229,7 @@ test("Code runs on the signed-in Desktop session: no key step, the session's tok
     const minted = await app.evaluate(() => (globalThis as Host).codeTokenAuth);
     assert.ok(minted.includes(`Bearer ${TOKENS[1]}`), "a Code token minted with the renewed session token");
     const first = gateway.completions[0];
+    assert.equal((await app.evaluate(() => (globalThis as Host).calls)).filter((path) => path === "/api/products/code/delegation/amux-card").length, 0);
     assert.notEqual(first?.headers.authorization, "Bearer code-token-1", "the renewed Code token");
     assert.match(String(first?.headers.authorization), /^Bearer code-token-\d+$/);
     assert.equal(first?.headers.origin, "tomverse://desktop");
@@ -147,6 +243,7 @@ test("Code runs on the signed-in Desktop session: no key step, the session's tok
     await page.evaluate(() => window.desktop.signOut());
     await expect.poll(async () => (await state()).account.stage).toBe("idle");
     const after = await state();
+    assert.deepEqual(after.delegations, []);
     assert.equal(after.codeKey.stage, "missing");
     assert.equal(after.busy, false);
     await new Promise((settle) => setTimeout(settle, 3_000));

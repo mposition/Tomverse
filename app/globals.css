@@ -131,6 +131,28 @@
 }
 
 /*
+ * Korean writes in 어절 (a stem plus its particles, separated by spaces), and
+ * `word-break: normal` treats every Hangul syllable as a break opportunity, so
+ * body copy printed "활용합니 / 다." on narrow cards. `keep-all` makes the 어절
+ * the unit of a line break.
+ *
+ * Scoped to ko on purpose: Chinese has no spaces, so `keep-all` there turns a
+ * sentence into one unbreakable token (the /pricing heading measured 367px in
+ * a 320px viewport). Zero specificity (`:where`) so a component's own
+ * `word-break` still wins.
+ *
+ * The overflow escape hatch is `break-word`, never `anywhere`: `anywhere` also
+ * applies while min-content width is computed, so a narrow or 200%-zoomed
+ * container splits 비교하세요 instead of growing -- the reason the first global
+ * attempt was reverted. `break-word` only breaks a chunk that cannot fit a
+ * line of its own (long URL, identifier), so code and tables stay in their box.
+ */
+:where(:lang(ko)) {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+/*
  * A subtree that declares a language other than the document's -- the Admin
  * Console root carries its own `lang` (docs/ui-contracts/admin-console-ia.md).
  * The tokens above are inherited from <html>, and `font-family` is inherited as
@@ -329,6 +351,35 @@
    headings clear of it. */
 @media (min-width: 1024px) {
   html:has([data-tv-site]) { scroll-padding-top: 88px; }
+}
+
+/* While the fixed analytics consent bar shows, AnalyticsProvider publishes its
+   height here. Keyboard focus and in-page anchors scroll clear of the bar
+   instead of landing underneath it. Unset (0px) when the bar is not shown. */
+html { scroll-padding-bottom: var(--analytics-consent-bar-height, 0px); }
+
+/* Page-root height for public pages. The consent bar is fixed to the bottom and
+   the body reserves its height as padding-bottom, so a root that is a full 100vh
+   tall (min-h-screen) made every short page scroll by the bar's height and left
+   its footer under the bar. This root is the visible area above the bar: with
+   the body padding it adds up to exactly one screen, and a short page's footer
+   ends at the bar's top edge. With no bar the variable is 0px and this is
+   exactly min-h-screen. */
+@utility min-h-page {
+  min-height: calc(100vh - var(--analytics-consent-bar-height, 0px));
+}
+
+/* First screen above the consent bar (owner decision 2026-12-03, option A).
+   While the bar shows, the element holding a page's opening content fills the
+   visible area above the bar, so the next block (a card grid) starts below the
+   fold instead of under the bar. --first-screen-above is the chrome above the
+   element (header, padding); pass a lower bound, since anything taller only
+   pushes the next block further down. The header is not wrapped, so its sticky
+   containing block stays the page root. With no bar the variable is unset, the
+   100svh fallback makes the value negative and min-height clamps to 0: the
+   layout is exactly as before. */
+@utility first-screen {
+  min-height: calc(100svh - var(--analytics-consent-bar-height, 100svh) - var(--first-screen-above, 0px));
 }
 
 body {

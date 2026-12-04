@@ -96,7 +96,8 @@ export class RemoteWorkspace {
     private lostReason: string | null = null;
     private readonly lostListeners = new Set<(reason: string) => void>();
 
-    constructor(readonly target: RemoteTarget, private readonly runner: SshRunner, private readonly timeouts: { connectMs?: number; operationMs?: number } = {}) {}
+    constructor(readonly target: RemoteTarget, private readonly runner: SshRunner, private readonly timeouts: { connectMs?: number; operationMs?: number } = {},
+        readonly operations: { write: boolean; command: boolean } = { write: true, command: true }) {}
 
     get label() {
         return targetLabel(this.target);
@@ -294,6 +295,7 @@ export class RemoteWorkspace {
 
     /** What the approval shows and is bound to: every edit read from the remote files as they are now, nothing written. */
     async planPatch(edits: PatchEdit[], signal?: AbortSignal): Promise<PlannedEdit[]> {
+        if (!this.operations.write) throw new PatchError("Remote file edits are outside the delegated scope.");
         if (!Array.isArray(edits) || edits.length === 0) throw new PatchError("A patch needs at least one edit.");
         if (edits.length > 50) throw new PatchError("At most 50 files per patch.");
         const seen = new Set<string>();
@@ -330,6 +332,7 @@ export class RemoteWorkspace {
      */
     async writeBytes(absolute: string, bytes: Buffer, bound: { create: boolean; expect: string | null; folder: string; directory: string; mode?: string },
         signal?: AbortSignal): Promise<{ ident: string; folderIdent: string }> {
+        if (!this.operations.write) throw new PatchError("Remote file edits are outside the delegated scope.");
         if (bound.mode !== undefined && !/^[0-7]{3,4}$/.test(bound.mode)) throw new PatchError("The file mode is not usable.");
         const result = await this.run(WRITE_SCRIPT, [
             this.root, absolute, bound.expect ?? "-", bound.create ? "1" : "0", String(bytes.length), bound.folder, bound.directory, bound.mode ?? "",
@@ -347,6 +350,7 @@ export class RemoteWorkspace {
 
     /** Removes a file only if it still has the identity it was approved with. */
     async removeIdentified(absolute: string, ident: string | null, signal?: AbortSignal) {
+        if (!this.operations.write) throw new PatchError("Remote file edits are outside the delegated scope.");
         if (!ident) throw new PatchError(`${posix.relative(this.root, absolute)} does not exist.`);
         await this.run(REMOVE_SCRIPT, [this.root, absolute, ident], { signal });
     }
@@ -377,6 +381,7 @@ export class RemoteWorkspace {
      */
     async exec(plan: CommandPlan, signal: AbortSignal, onOutput?: (stream: "stdout" | "stderr", text: string) => void,
         hooks: { onStarted?: () => void } = {}): Promise<RemoteCommandResult> {
+        if (!this.operations.command) throw new CommandError("Remote commands are outside the delegated scope.");
         if (this.lostReason) throw new RemoteError("connection-lost", this.blockReason!);
         const started = Date.now();
         const stdout = new BoundedCapture();

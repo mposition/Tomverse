@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import {
   responseLatencyDimensionsSchema, responseLatencyOutcomeSchema, responseLatencyTimingsSchema,
   summarizeResponseLatency, type ResponseLatencySample,
-  responseLatencyContext, storedResponseLatencyTimings,
+  responseLatencyContext, responseLatencyContextSchema, storedResponseLatencyTimings,
   attributePairedClientLatency,
 } from "@/lib/responseLatencyCore";
 
@@ -12,7 +12,7 @@ const MAX_ROWS = 1_500;
 
 /** Best effort diagnostics, deliberately outside the response's critical path. */
 export async function recordResponseLatency(id: string, sample: ResponseLatencySample) {
-  if (process.env.E2E_DISABLE_DATABASE === "true") return;
+  if (process.env.E2E_DISABLE_DATABASE === "true") return true;
   try {
     const dimensions = responseLatencyDimensionsSchema.parse({
       product: sample.product, mode: sample.mode, modelId: sample.modelId, provider: sample.provider,
@@ -23,11 +23,15 @@ export async function recordResponseLatency(id: string, sample: ResponseLatencyS
         timings: { ...responseLatencyTimingsSchema.parse(sample.timings),
           // Browser reports may arrive after a deployment. Never attribute the
           // ingestion server's build to an earlier browser turn.
-          ...(sample.source === "server" ? { _context: responseLatencyContext(process.env) } : {}) } }],
+          ...(sample.source === "server"
+            ? { _context: responseLatencyContextSchema.parse(sample.context ?? responseLatencyContext(process.env)) }
+            : {}) } }],
       skipDuplicates: true,
     });
+    return true;
   } catch {
-    console.warn(JSON.stringify({ event: "response_latency_record_failed", source: sample.source }));
+    console.warn(JSON.stringify({ event: "response_latency_record_failed", sampleId: id, source: sample.source }));
+    return false;
   }
 }
 

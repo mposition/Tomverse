@@ -2,16 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { ArrowRight, Bot, CalendarClock, Clipboard, Clock, Eye, LockKeyhole, Share2, UserRound } from "lucide-react";
 import { useModelCatalog } from "@/components/ModelCatalogProvider";
 import type { ShareSnapshot } from "@/lib/shareSnapshot";
+import type { CodeTaskShareSnapshot } from "@/lib/codeTaskShareContract";
+import { desktopCodeShareCopy } from "@/locales/desktopCodeShare";
 import { useLanguage, type Language } from "@/components/LanguageProvider";
 import { localeLaunchPolicy } from "@/lib/localeLaunchPolicy";
 import { discardResponseBody } from "@/lib/discardResponseBody";
 import { productSurfacePathOrReview } from "@/lib/productSurfaceRoutes";
 
 type SharedConversationData = {
-  snapshot: ShareSnapshot;
+  snapshot: ShareSnapshot | CodeTaskShareSnapshot;
   expiresAt: string;
   /** Content-free stored product; absent on responses from older deployments. */
   productKey?: string | null;
@@ -37,8 +40,10 @@ const languageOptions: Array<{ value: Language; label: string }> = [
 
 export function SharedConversationView({
   shareToken,
+  code = false,
 }: {
   shareToken: string;
+  code?: boolean;
 }) {
   const { getModel } = useModelCatalog();
   const getAssistantLabel = useCallback(
@@ -67,7 +72,7 @@ export function SharedConversationView({
       name: getAssistantLabel(modelId, t("share.assistant")),
     }));
   }, [getAssistantLabel, snapshot, t]);
-  const visibleMessages = useMemo(() => {
+  const visibleMessages = useMemo<CodeTaskShareSnapshot["messages"]>(() => {
     if (!snapshot) return [];
     return snapshot.messages.filter(
       (message) =>
@@ -79,7 +84,7 @@ export function SharedConversationView({
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch(`/api/public/shares/${encodeURIComponent(shareToken)}`, {
+    void fetch(`/api/public/shares/${encodeURIComponent(shareToken)}${code ? "?product=code" : ""}`, {
       signal: controller.signal,
       credentials: "omit",
     })
@@ -106,7 +111,7 @@ export function SharedConversationView({
         );
       });
     return () => controller.abort();
-  }, [shareToken, t]);
+  }, [code, shareToken, t]);
 
   if (error) {
     return (
@@ -134,6 +139,7 @@ export function SharedConversationView({
   }
 
   const loadedSnapshot = data.snapshot;
+  const codeCopy = desktopCodeShareCopy[lang];
   const { expiresAt } = data;
   const copyMessage = async (content: string) => {
     try {
@@ -165,7 +171,7 @@ export function SharedConversationView({
             </div>
             <div className="flex shrink-0 flex-col items-end gap-2 sm:flex-row sm:items-center">
               <Link
-                href={productSurfacePathOrReview(data.productKey)}
+                href={code ? "/code" : productSurfacePathOrReview(data.productKey)}
                 className="inline-flex h-8 items-center gap-1.5 rounded-full bg-blue-600 px-3 text-xs font-bold text-white shadow-sm transition hover:bg-blue-500"
               >
                 {t("share.openApp")}
@@ -212,7 +218,7 @@ export function SharedConversationView({
             showing it only when they did would make its presence the
             disclosure. It names no count, kind or statement.
           */}
-          {loadedSnapshot.personalizationPossible ? (
+          {"personalizationPossible" in loadedSnapshot && loadedSnapshot.personalizationPossible ? (
             <p
               className="text-xs leading-5 text-zinc-500 dark:text-zinc-400"
               data-testid="share-personalization-notice"
@@ -293,6 +299,9 @@ export function SharedConversationView({
                   }`}
                 >
                   {message.content}
+                  {code && message.images?.map((image, index) =>
+                    <Image key={index} src={image} alt={codeCopy.attachment} unoptimized width={640} height={480}
+                      className="mt-2 h-auto max-h-96 w-auto max-w-full rounded-lg object-contain" />)}
                 </div>
                 <div className="mt-1 flex items-center gap-2 px-1">
                   <time className="text-[11px] text-zinc-400">
@@ -310,6 +319,14 @@ export function SharedConversationView({
               </article>
             );
           })
+        )}
+        {code && "diffs" in loadedSnapshot && loadedSnapshot.diffs.length > 0 && (
+          <details className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <summary className="cursor-pointer font-semibold">{codeCopy.changes}</summary>
+            {loadedSnapshot.diffs.map((diff, index) => (
+              <pre key={index} className="mt-3 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-zinc-100 p-3 text-xs dark:bg-zinc-950">{diff}</pre>
+            ))}
+          </details>
         )}
       </section>
     </main>

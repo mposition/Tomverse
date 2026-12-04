@@ -14,6 +14,7 @@ export const pullRequestDraft = z.object({
   body: z.string().max(8_000).refine((text) => !text.includes("\0"), "Invalid body"),
   base: gitBranchName,
   draft: z.boolean(),
+  labels: z.array(z.literal("ci:hold")).length(1).optional(),
 }).strict();
 export type PullRequestDraft = z.infer<typeof pullRequestDraft>;
 
@@ -59,7 +60,7 @@ export type AgentGitAction = z.infer<typeof agentGitAction>;
 export type GitErrorCode =
   | "busy" | "no-project" | "no-git" | "unavailable" | "managed-worktree" | "invalid-name" | "branch-exists" | "nothing-to-commit"
   | "staged-elsewhere" | "unknown-path" | "identity" | "commit-failed" | "detached" | "no-commits" | "no-remote" | "remote-unsupported"
-  | "default-branch" | "config-blocked" | "nothing-to-publish" | "gh-missing" | "gh-signed-out" | "pr-needs-github" | "pr-same-branch"
+  | "default-branch" | "config-blocked" | "nothing-to-publish" | "gh-missing" | "gh-signed-out" | "pr-needs-github" | "pr-same-branch" | "pr-conflicts"
   | "denied" | "changed" | "push-rejected" | "push-failed" | "disabled" | "not-linked" | "no-failed-check" | "log-unavailable"
   | "draft-failed" | "draft-empty" | "model-unavailable";
 
@@ -73,7 +74,7 @@ export type GitStatusResult =
   };
 export type GhStatusResult = { state: "ready" } | { state: "missing" } | { state: "signed-out" };
 export type GitFailure = { status: "error"; code: GitErrorCode };
-export type PullRequestOutcome = { state: "created" | "exists"; url: string } | { state: "failed" } | { state: "unknown" };
+export type PullRequestOutcome = { state: "created" | "exists"; url: string; missingLabels?: string[] } | { state: "failed" } | { state: "unknown" };
 export type GitPublishResult = {
   status: "ok"; remote: string; branch: string; sha: string; pullRequest?: PullRequestOutcome;
 };
@@ -128,6 +129,12 @@ export type GitApprovalView = {
     remote: { name: string; url: string };
     localBranch: string; remoteBranch: string; head: string;
     commits: Array<{ sha: string; subject: string; author: string }>; moreCommits: number; uncommitted: number;
-    pullRequest?: { repo: string; head: string; base: string; title: string; body: string; draft: boolean };
+    pullRequest?: { repo: string; head: string; base: string; title: string; body: string; draft: boolean; labels?: string[]; commitsAgainstBase?: number;
+      /** Against the base as just fetched: how far the branch is behind it, and the files a merge would conflict on (first 20). */
+      behindBase?: number; conflicts?: string[]; conflictCount?: number;
+      /** The base could not be fetched for this check: the figures are against the last fetched base. */
+      baseStale?: true;
+      /** The trial merge did not run (a merge driver is configured, or it failed): conflicts are unknown, not absent. */
+      conflictsUnchecked?: true };
   };
 };

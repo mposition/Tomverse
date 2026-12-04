@@ -28,6 +28,7 @@ its own complete full-width row.
 | --- | --- |
 | Workspace: composer, option rows, timeline, comparison grid | `components/images/ImageGenerationWorkspace.tsx` |
 | Catalogue `Chat \| Image` tabs | `components/chat/ModelPickerPanel.tsx` |
+| Image Smart Adaptive from the picker, Chat send | `components/chat/ModelPickerPanel.tsx`, `app/(site)/(application)/chat/ChatPageClient.tsx` |
 | Image tab rows, logos, usage meter | `components/chat/ImageModelTabPanel.tsx` |
 | Composer model-picker wiring, picked image models and the way back | `components/chat/ChatInput.tsx` |
 | Picked image models, send routing, lock derivation, workspace mounting | `app/(site)/(application)/chat/ChatPageClient.tsx` |
@@ -38,6 +39,19 @@ its own complete full-width row.
 | Current-attempt and group-status derivation | `lib/imageGenerationStateCore.ts`, `lib/imageGenerationRead.ts` |
 | Timeline merge rules (stale answers, asset URL churn) | `lib/imageTimelineMerge.ts` |
 | Copy | `locales/*.ts` (`chat.imageGeneration*`, `chat.imageModel*`, `chat.modelPickerTab*`, `sidebar.newImage*`) |
+
+### Model picker estimates and automatic selection
+
+Image rows show the credit intensity and estimated remaining uses for one
+image. The reference quote uses 1024 × 1024 at standard quality when offered
+and the cheapest configured option otherwise. The estimate uses the viewer’s
+available credits. The generation flow continues to quote the selected options.
+
+Chat’s image tab offers Smart Adaptive through the existing image routing
+capability. A refused or missing model leaves the draft available for retry
+or direct selection. Desktop can suggest a model and quote it before the user
+confirms generation. Desktop authentication to the routing endpoint also
+requires `TOMVERSE_DESKTOP_IMAGE_AUTO_SELECTION_ENABLED=true`.
 
 ## Purpose
 

@@ -151,9 +151,10 @@ test("invalid bodies are refused before anything is routed or counted against th
   await refused(body({ stream: true }), "unsupported_parameter");
   await refused(body({ localClis: "openai" }), "invalid_request");
   await refused(body({ localClis: ["openai", "not-a-provider"] }), "invalid_request");
-  await refused(body({ localClis: ["google"] }), "invalid_request");
+  await refused(body({ localClis: ["deepseek"] }), "invalid_request");
+  await refused(body({ nameableOnly: false }), "invalid_request");
   await refused(body({ localClis: ["openai", "openai"] }), "invalid_request");
-  await refused(body({ localClis: [...Array(9)].map(() => "openai") }), "invalid_request");
+  await refused(body({ localClis: [...Array(10)].map(() => "openai") }), "invalid_request");
   await refused(body({ localClis: [null] }), "invalid_request");
   await refused({ messages: [{ role: "robot", content: "x" }] }, "invalid_request");
   // The body limit is the route's own, far under a completion request's.
@@ -168,11 +169,25 @@ test("invalid bodies are refused before anything is routed or counted against th
 test("every accepted provider id parses, an empty or missing list means no local CLI", async () => {
   reset();
   const { ROUTE_ONLY_LOCAL_CLI_PROVIDERS, parseRouteOnlyRequest } = await import(mod("lib/externalApiRouteOnlyCore.ts"));
-  assert.deepEqual([...ROUTE_ONLY_LOCAL_CLI_PROVIDERS].sort(), ["anthropic", "minimax", "mistral", "moonshot", "openai", "qwen", "xai", "zhipu"]);
+  assert.deepEqual([...ROUTE_ONLY_LOCAL_CLI_PROVIDERS].sort(), ["anthropic", "google", "minimax", "mistral", "moonshot", "openai", "qwen", "xai", "zhipu"]);
   const all = parseRouteOnlyRequest(JSON.stringify(body({ localClis: [...ROUTE_ONLY_LOCAL_CLI_PROVIDERS] })));
-  assert.equal(all.localClis.length, 8);
+  assert.equal(all.localClis.length, 9);
   assert.deepEqual(parseRouteOnlyRequest(JSON.stringify(body())).localClis, []);
   assert.deepEqual(parseRouteOnlyRequest(JSON.stringify(body({ localClis: [] }))).localClis, []);
+});
+
+test("Desktop can request a model it can name when running the pick through the API", async () => {
+  reset();
+  process.env.EXTERNAL_API_SMART_ADAPTIVE_ROUTER_ENABLED = "true";
+  routerPick = "claude-sonnet-x";
+  const runnable = runnableEntries.map((entry) => ({ ...entry, nameable: entry.model.id !== routerPick }));
+  const deps = makeDeps({ runnable, routerAllowed: async () => true });
+  const response = await handleCodeRouteOnly(post(body({ nameableOnly: true })), deps);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).model, "gpt-6-luna");
+  const unrestricted = await handleCodeRouteOnly(post(body()), deps);
+  assert.equal(unrestricted.status, 200);
+  assert.equal((await unrestricted.json()).model, "claude-sonnet-x");
 });
 
 test("CLI first: a provider in localClis runs on the CLI, any other on the API; the plan decides the pool", async () => {
@@ -204,9 +219,13 @@ test("the router's pick is the choice, for a Desktop session and for a key alike
   reset();
   process.env.EXTERNAL_API_SMART_ADAPTIVE_ROUTER_ENABLED = "true";
   routerPick = "claude-sonnet-x";
+  const runnable = runnableEntries.map((entry) => entry.model.id === routerPick ? {
+    ...entry,
+    codingNotes: { strengths: ["Tracing cross-module test failures"], weaknesses: ["Slow on short changes"], sources: [], draftedAt: "2026-11-28" },
+  } : entry);
   for (const caller of [desktopCaller, keyCaller]) {
     resetSmartAdaptiveMemory();
-    const response = await handleCodeRouteOnly(post(body({ localClis: ["anthropic"] })), makeDeps({ caller, routerAllowed: async () => true }));
+    const response = await handleCodeRouteOnly(post(body({ localClis: ["anthropic"] })), makeDeps({ caller, runnable, routerAllowed: async () => true }));
     assert.equal(response.status, 200);
     const answer = await response.json();
     assert.equal(answer.model, "claude-sonnet-x");
@@ -218,7 +237,37 @@ test("the router's pick is the choice, for a Desktop session and for a key alike
   // The router reads the task and the candidates, and keeps no conversation row.
   assert.equal(routerCalls[0].conversationId, null);
   assert.equal(routerCalls[0].taskKind, "external_api");
+  assert.ok(routerCalls[0].eligibleModelIds.includes("claude-sonnet-x"));
+  assert.match(routerCalls[0].models.find(({ id }) => id === "claude-sonnet-x").bestFor, /Tracing cross-module test failures.*Slow on short changes/);
   assert.deepEqual(prismaTouched, []);
+});
+
+test("a follow-up routes the current request with its context inside the local catalogue intersection", async () => {
+  reset();
+  process.env.EXTERNAL_API_SMART_ADAPTIVE_ROUTER_ENABLED = "true";
+  routerPick = "claude-sonnet-x";
+  const context = "The parser change failed its tests.";
+  const payload = body({ localClis: ["anthropic", "openai"], localModelIds: ["claude-sonnet-x", "gpt-6-luna", "deepseek-x", "unknown"],
+    messages: [{ role: "assistant", content: context }, { role: "user", content: "Fix that regression." }] });
+  const deps = makeDeps({ routerAllowed: async () => true });
+  const response = await handleCodeRouteOnly(post(payload), deps);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).execution, "cli");
+  assert.equal(routerCalls.at(-1).previousAnswer, context);
+  assert.deepEqual(routerCalls.at(-1).eligibleModelIds.sort(), ["claude-sonnet-x", "gpt-6-luna"]);
+  assert.equal((await handleCodeRouteOnly(post({ ...payload, localModelIds: ["unknown"] }), deps)).status, 404);
+});
+
+test("a recovery recommendation excludes the failed model before routing and before selecting a default", async () => {
+  reset();
+  process.env.EXTERNAL_API_SMART_ADAPTIVE_ROUTER_ENABLED = "true";
+  routerPick = "claude-sonnet-x";
+  const payload = body({ excludeModelId: "gpt-6-luna" });
+  const response = await handleCodeRouteOnly(post(payload), makeDeps({ routerAllowed: async () => true }));
+  assert.equal(response.status, 200);
+  assert.notEqual((await response.json()).model, "gpt-6-luna");
+  assert.ok(!routerCalls.at(-1).eligibleModelIds.includes("gpt-6-luna"));
+  assert.equal((await handleCodeRouteOnly(post({ ...payload, localClis: ["openai"], localModelIds: ["gpt-6-luna"] }), makeDeps())).status, 404);
 });
 
 test("a closed router gate makes no router call and picks by the default rule", async () => {

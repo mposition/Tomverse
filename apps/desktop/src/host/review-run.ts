@@ -1,4 +1,5 @@
 import { Runner, createSession, resolveLimits, sessionCost, type CatalogModel, type Gateway, type SessionState, type Workspace } from "../../../tomverse-cli/src/runtime.js";
+import { reportedGenerationModel } from "../../../tomverse-cli/src/transmission.js";
 import { REVIEW_REQUESTS, type ReviewModelResult, type ReviewScope } from "../review-contract";
 import { parseReviewReply } from "../review-findings";
 import { journalApiUsage } from "./journal-view";
@@ -16,11 +17,13 @@ const scopeText: Record<ReviewScope, string> = {
   branch: "everything this branch changed since it left its base branch, including uncommitted changes",
 };
 
-export function buildReviewPrompt(input: { scope: ReviewScope; diffText: string; truncated: boolean }): string {
+export function buildReviewPrompt(input: { scope: ReviewScope; diffText: string; truncated: boolean; diffOnly?: boolean }): string {
   return [
-    "Review the code changes below as an independent code reviewer. You can read the project's files with your read-only tools to check the context around a change. You cannot change anything and must not try to.",
+    input.diffOnly
+      ? "Review the code changes below as an independent code reviewer. Use only the submitted diff. Do not use tools or read, write, or run anything."
+      : "Review the code changes below as an independent code reviewer. You can read the project's files with your read-only tools to check the context around a change. You cannot change anything and must not try to.",
     "Report real problems the changes introduce or leave: bugs, regressions, security problems, missing error handling, tests that no longer cover the change. Do not report style preferences unless they hide a defect. If the changes look correct, return an empty findings list.",
-    `The changes are ${scopeText[input.scope]}.`,
+    input.diffOnly ? "The changes are the task’s final Git diff against its starting commit." : `The changes are ${scopeText[input.scope]}.`,
     ...(input.truncated ? ["The diff was cut because it is long. Say so in the summary and review only what is shown."] : []),
     "Reply with one JSON object and nothing else:",
     '{"summary": string, "findings": [{"file": string, "line": number, "endLine": number, "severity": "critical" | "high" | "medium" | "low" | "info", "description": string, "suggestion": string}]}',
@@ -61,7 +64,7 @@ export type ReviewerOptions = {
 };
 
 export type AskUsage = { requests: number; credits: { settled: number; held: number; unknown: number } };
-export type AskResult = { status: "ok"; text: string; usage: AskUsage } | { status: "failed" | "cancelled"; usage?: AskUsage };
+export type AskResult = { status: "ok"; text: string; usage: AskUsage; modelId?: string } | { status: "failed" | "cancelled"; usage?: AskUsage };
 
 /**
  * One read-only Ask run of one model: a session that cannot write or run anything, through the same gateway, receipts and request limit
@@ -92,7 +95,9 @@ export async function runReadOnlyAsk(options: ReviewerOptions & { productName?: 
     const usage = { requests: apiUsage.requestCount, credits: { settled: apiUsage.settled, held: apiUsage.held, unknown: apiUsage.unknown } };
     if (signal.aborted || outcome === "cancelled") return { status: "cancelled", usage };
     if (outcome !== "success") return { status: "failed", usage };
-    return { status: "ok", text: options.redactText(lastAssistantText(journal.state)), usage };
+    const generation = journal.state.generations.findLast((item) => item.purpose === "agent" && item.state === "complete");
+    return { status: "ok", text: options.redactText(lastAssistantText(journal.state)), usage,
+      modelId: generation ? reportedGenerationModel(generation) : undefined };
   } catch {
     return { status: signal.aborted ? "cancelled" : "failed" };
   } finally {

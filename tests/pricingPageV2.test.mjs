@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import postcss from "postcss";
 import { SEO_LOCALES } from "../lib/seo.ts";
-import { INPUT_CREDIT_MULTIPLIERS, MODEL_USAGE_CREDIT_WEIGHTS } from "../lib/models.ts";
+import { INPUT_CREDIT_MULTIPLIERS, MODEL_USAGE_CREDIT_WEIGHTS, PUBLIC_MODELS as MODELS, canUseModelWithPlan } from "../lib/models.ts";
+import { countsTowardFreeMonthlyLimit } from "../components/marketing/v2/pricing/freeModelLimit.ts";
 import { WEB_SEARCH_SURCHARGE_CREDITS } from "../lib/webSearchCredits.ts";
 import { pricingPageContent } from "../components/marketing/v2/pricing/pricingPageContent.ts";
 import { CALCULATOR_BANDS, calculateSend, requestsPerMonth } from "../components/marketing/v2/pricing/creditCalculatorMath.ts";
@@ -73,6 +74,17 @@ test("the corrected pricing claims keep their required conditions in every langu
   }
 });
 
+test("every plan card states the same file attachment limits", () => {
+  for (const locale of SEO_LOCALES) {
+    const { ticks } = pricingPageContent[locale].plans;
+    const maxLimit = ticks.max[2];
+    for (const pattern of [/10/, /50\s?Mi?[Bo]/i, /100\s?Mi?[Bo]/i]) assert.match(maxLimit, pattern, `${locale}: Max attachment limit`);
+    for (const plan of ["free", "pro"]) {
+      assert.ok(ticks[plan].some((tick) => tick.includes(maxLimit)), `${locale}: ${plan} card lacks the attachment limit`);
+    }
+  }
+});
+
 test("pricing page copy states no price, credit figure or discount of its own", () => {
   for (const locale of SEO_LOCALES) {
     const copy = pricingPageContent[locale];
@@ -125,11 +137,39 @@ test("Free's limits are stated from data and the contract's wording", () => {
   assert.match(ko.points.note, /고비용 모델은 월 사용 횟수 한도가 있습니다/);
   assert.match(ko.plans.ticks.free[1], /월 사용 횟수 한도/);
   assert.match(ko.plans.lockedNote, /Pro 이상 전용 모델은 쓸 수 없습니다/);
+  // "No per-model limits" is a Pro/Max claim: the hero and the first point name those plans
+  // and state Free's model access and higher-cost limit next to it.
+  for (const sentence of [ko.hero.body, ko.points.items[0].join(" ")]) {
+    assert.match(sentence, /Pro[와·]\s?Max/);
+    assert.match(sentence, /Free는 선별된 모델만 쓸 수 있고,? 고비용 모델에는 월 사용 횟수 한도가 있습니다/);
+    assert.doesNotMatch(sentence, /어떤 모델이든/);
+  }
+  for (const locale of SEO_LOCALES) {
+    const copy = pricingPageContent[locale];
+    for (const sentence of [copy.hero.body, copy.points.items[0].join(" ")]) {
+      assert.match(sentence, /Pro.*Max/, `${locale}: per-model claim is not scoped to Pro and Max: ${sentence}`);
+      assert.match(sentence, /Free/, `${locale}: Free's exception missing: ${sentence}`);
+    }
+  }
   const page = source("PricingPage.tsx");
   assert.doesNotMatch(page, /FREE_HIGHER_COST|premiumCount|premiumLimit/);
   assert.doesNotMatch(source("PlanModelsDialog.tsx"), /premium/);
   assert.match(page, /limits\[id\]\.dailyCredits === 0/);
   assert.match(page, /billing\.planLimits\(id\)/);
+});
+
+test("Free's model list marks the higher-cost models that count toward its monthly limit", () => {
+  const free = MODELS.filter((model) => model.enabled && canUseModelWithPlan("Free", model));
+  const marked = free.filter((model) => countsTowardFreeMonthlyLimit("Free", model));
+  assert.ok(marked.length > 0, "no Free model is marked");
+  for (const model of marked) assert.notEqual(model.usageClass, "standard", model.id);
+  for (const model of free.filter((entry) => entry.usageClass !== "standard")) {
+    assert.ok(countsTowardFreeMonthlyLimit("Free", model) || model.minimumPlan !== "Free", model.id);
+  }
+  // Pro and Max have no per-model limit, so their lists carry no mark.
+  for (const plan of ["Pro", "Max"]) assert.ok(MODELS.every((model) => !countsTowardFreeMonthlyLimit(plan, model)), plan);
+  for (const locale of SEO_LOCALES) assert.ok(pricingPageContent[locale].models.limited.trim(), locale);
+  assert.match(source("PlanModelsDialog.tsx"), /countsTowardFreeMonthlyLimit\(plan, model\)/);
 });
 
 test("the calculator charges what a send is charged", () => {

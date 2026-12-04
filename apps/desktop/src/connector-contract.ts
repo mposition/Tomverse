@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PLUGIN_SCOPE_LIMITS } from "../../../lib/pluginScopeLimits";
+import { ATLASSIAN_MCP_VERSIONS } from "../../../lib/mcpAtlassianProfile";
 
 /**
  * Connector (Plugin, MCP) management for Desktop. The renderer names an action; the main process
@@ -19,6 +20,7 @@ export const connectorServer = z.object({
   id: serverId, name: z.string().min(1).max(200), auth, origin: z.string().max(300),
   custom: z.boolean().optional(),
   scopes: z.array(scope).max(512).optional(), defaultScopes: z.array(scope).max(PLUGIN_SCOPE_LIMITS.chosen).optional(),
+  atlassianVersion: z.enum(ATLASSIAN_MCP_VERSIONS).optional().catch(undefined),
 });
 export const connectorConnection = z.object({
   id: identifier, serverId, name: z.string().min(1).max(200), status: z.string().max(48),

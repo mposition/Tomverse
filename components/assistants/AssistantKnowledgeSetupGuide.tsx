@@ -24,7 +24,7 @@ const copy = {
       },
       add_knowledge: {
         title: "Knowledge 추가하고 저장하기",
-        body: "파일 처리가 끝나면 자동으로 선택됩니다. ‘지시문·모델·지식 파일 저장’을 누르세요.",
+        body: "파일 처리가 끝나면 자동으로 선택됩니다. ‘새 개정으로 저장 (지식 파일 포함)’을 누르세요.",
       },
       start_chat: {
         title: "대화에서 사용하기",
@@ -49,7 +49,7 @@ const copy = {
       },
       add_knowledge: {
         title: "Add Knowledge and save",
-        body: "Your file is selected when processing finishes. Choose “Save instructions, models and files” to connect it.",
+        body: "Your file is selected when processing finishes. Choose “Save as new revision, with files” to connect it.",
       },
       start_chat: {
         title: "Use it in a conversation",

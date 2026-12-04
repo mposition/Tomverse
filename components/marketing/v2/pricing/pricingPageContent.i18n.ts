@@ -13,7 +13,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "价格",
     hero: {
       title: ["先免费试用，", "用得越多再升级。"],
-      body: "不按模型单独设限额。每月一份 AI 积分即可使用任何模型，也没有每 5 小时或每周重置的限制。轻量模型每次请求 {standard} 起，越高级的模型消耗越多。",
+      body: "Pro 和 Max 不按模型单独设限额。每月一份 AI 积分即可使用方案内的所有模型，也没有每 5 小时或每周重置的限制。Free 只能使用精选模型，高费用模型每月有使用次数限制。轻量模型每次请求 {standard} 起，越高级的模型消耗越多。",
       primary: "免费开始",
       secondary: "计算我的用量",
       motionOff: "暂停动画",
@@ -21,7 +21,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     },
     points: {
       items: [
-        ["不按模型限制次数", "无论 GPT、Claude 还是 Gemini，只要积分还有剩余，就没有各模型单独规定的次数。Free 对高费用模型的限制见下方说明。"],
+        ["Pro 和 Max 不按模型限制次数", "无论 GPT、Claude 还是 Gemini，只要积分还有剩余，就没有各模型单独规定的次数。Free 只能使用精选模型，高费用模型每月有使用次数限制。"],
         ["没有 5 小时或每周重置", "不必每隔几小时或每周等待。依据是每月积分，每日使用上限显示在各方案中。"],
         ["一份积分涵盖所有功能", "对话、回答比较和编程工具连接都从同一份积分中扣除。"],
       ],
@@ -32,8 +32,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
       recommended: "推荐",
       who: ["适合开始使用", "日常生产力", "高强度 AI 工作流"],
       ticks: {
-        free: ["使用精选模型", "精选高费用模型每月有使用次数限制", "比较最多 3 个模型", "登录后可附加文件、分享和下载"],
-        pro: ["使用所有可用模型", "每月积分按各模型的积分消耗扣除", "并排比较最多 3 个模型", "附加文件和 Google Drive 文件"],
+        free: ["使用精选模型", "精选高费用模型每月有使用次数限制", "比较最多 3 个模型", "登录后可附加文件、分享和下载 — 附件开启时：每条消息 10 个文件 · 每个 50 MiB · 合计 100 MiB"],
+        pro: ["使用所有可用模型", "每月积分按各模型的积分消耗扣除", "并排比较最多 3 个模型", "附加文件和 Google Drive 文件 — 附件开启时：每条消息 10 个文件 · 每个 50 MiB · 合计 100 MiB"],
         max: ["使用所有可用模型", "Premium 用量受每月积分及公平使用政策约束", "附件开启时：每条消息 10 个文件 · 每个 50 MiB · 合计 100 MiB", "适合经常使用高级模型和处理长文档"],
       },
       lockedNote: "不能使用 Pro 及以上专属模型。",
@@ -73,6 +73,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
       locked: "Pro 及以上专属模型 {n} 个",
       notes: ["高费用模型在 Free 中每月有使用次数限制。每日使用上限为 {daily}。", "所有模型都从同一份每月积分中扣除。", "Premium 等级模型受每月积分和公平使用政策约束。"],
       catalogLink: "查看各模型的基础积分",
+      limited: "每月限额",
     },
     calc: {
       eyebrow: "积分计算器",
@@ -147,7 +148,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "價格",
     hero: {
       title: ["先免費試用，", "用得越多再升級。"],
-      body: "不按模型單獨設定額度。每月一份 AI 點數即可使用任何模型，也沒有每 5 小時或每週重置的限制。輕量模型每次請求 {standard} 起，越高階的模型消耗越多。",
+      body: "Pro 和 Max 不按模型單獨設定額度。每月一份 AI 點數即可使用方案內的所有模型，也沒有每 5 小時或每週重置的限制。Free 只能使用精選模型，高費用模型每月有使用次數限制。輕量模型每次請求 {standard} 起，越高階的模型消耗越多。",
       primary: "免費開始",
       secondary: "計算我的用量",
       motionOff: "暫停動畫",
@@ -155,7 +156,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     },
     points: {
       items: [
-        ["不按模型限制次數", "無論 GPT、Claude 還是 Gemini，只要點數還有剩餘，就沒有各模型單獨規定的次數。Free 對高費用模型的限制請見下方說明。"],
+        ["Pro 和 Max 不按模型限制次數", "無論 GPT、Claude 還是 Gemini，只要點數還有剩餘，就沒有各模型單獨規定的次數。Free 只能使用精選模型，高費用模型每月有使用次數限制。"],
         ["沒有 5 小時或每週重置", "不必每隔幾小時或每週等待。依據是每月點數，每日使用上限顯示在各方案中。"],
         ["一份點數涵蓋所有功能", "對話、回答比較和程式工具連接都從同一份點數中扣除。"],
       ],
@@ -166,8 +167,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
       recommended: "推薦",
       who: ["適合開始使用", "日常生產力", "高強度 AI 工作流程"],
       ticks: {
-        free: ["使用精選模型", "精選高費用模型每月有使用次數限制", "比較最多 3 個模型", "登入後可附加檔案、分享和下載"],
-        pro: ["使用所有可用模型", "每月點數依各模型的點數消耗扣除", "並排比較最多 3 個模型", "附加檔案和 Google Drive 檔案"],
+        free: ["使用精選模型", "精選高費用模型每月有使用次數限制", "比較最多 3 個模型", "登入後可附加檔案、分享和下載 — 附件開啟時：每則訊息 10 個檔案 · 每個 50 MiB · 合計 100 MiB"],
+        pro: ["使用所有可用模型", "每月點數依各模型的點數消耗扣除", "並排比較最多 3 個模型", "附加檔案和 Google Drive 檔案 — 附件開啟時：每則訊息 10 個檔案 · 每個 50 MiB · 合計 100 MiB"],
         max: ["使用所有可用模型", "Premium 用量受每月點數及公平使用政策約束", "附件開啟時：每則訊息 10 個檔案 · 每個 50 MiB · 合計 100 MiB", "適合經常使用進階模型和處理長文件"],
       },
       lockedNote: "無法使用 Pro 以上專屬的模型。",
@@ -207,6 +208,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
       locked: "Pro 以上專屬模型 {n} 個",
       notes: ["高費用模型在 Free 中每月有使用次數限制。每日使用上限為 {daily}。", "所有模型都從同一份每月點數中扣除。", "Premium 等級模型受每月點數和公平使用政策約束。"],
       catalogLink: "查看各模型的基本點數",
+      limited: "每月限額",
     },
     calc: {
       eyebrow: "點數計算器",
@@ -281,7 +283,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "Tarifs",
     hero: {
       title: ["Essayez gratuitement,", "montez en puissance à votre rythme."],
-      body: "Il n’y a pas de quota par modèle. Une seule enveloppe mensuelle de crédits IA couvre tous les modèles, sans coupure toutes les 5 heures ni chaque semaine. Les modèles légers démarrent à {standard} par requête ; les modèles plus avancés coûtent davantage.",
+      body: "Pro et Max n’ont pas de quota par modèle. Une seule enveloppe mensuelle de crédits IA couvre tous les modèles du forfait, sans coupure toutes les 5 heures ni chaque semaine. Free donne accès à une sélection de modèles, avec une limite mensuelle sur les modèles à coût élevé. Les modèles légers démarrent à {standard} par requête ; les modèles plus avancés coûtent davantage.",
       primary: "Commencer gratuitement",
       secondary: "Calculer mon usage",
       motionOff: "Mettre l’animation en pause",
@@ -290,8 +292,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     points: {
       items: [
         [
-          "Pas de plafond par modèle",
-          "GPT, Claude ou Gemini : tant qu’il vous reste des crédits, aucun nombre de requêtes n’est fixé modèle par modèle. La limite de Free sur les modèles à coût élevé est expliquée plus bas.",
+          "Pas de plafond par modèle sur Pro et Max",
+          "GPT, Claude ou Gemini : tant qu’il vous reste des crédits, aucun nombre de requêtes n’est fixé modèle par modèle. Free donne accès à une sélection de modèles, avec une limite mensuelle sur les modèles à coût élevé.",
         ],
         [
           "Pas de remise à zéro toutes les 5 heures ni chaque semaine",
@@ -310,13 +312,13 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
           "Accès à une sélection de modèles",
           "Limite mensuelle de réponses pour certains modèles à coût élevé",
           "Comparez jusqu’à 3 modèles",
-          "Fichiers, partage et téléchargements après connexion",
+          "Fichiers, partage et téléchargements après connexion — Si les pièces jointes sont activées : 10 fichiers par message · 50 Mio chacun · 100 Mio au total",
         ],
         pro: [
           "Accès à tous les modèles disponibles",
           "Crédits mensuels consommés selon le coût de chaque modèle",
           "Comparez jusqu’à 3 modèles côte à côte",
-          "Pièces jointes et fichiers Google Drive",
+          "Pièces jointes et fichiers Google Drive — Si les pièces jointes sont activées : 10 fichiers par message · 50 Mio chacun · 100 Mio au total",
         ],
         max: [
           "Accès à tous les modèles disponibles",
@@ -366,6 +368,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         "Les modèles de catégorie Premium suivent vos crédits mensuels et la politique d’usage équitable.",
       ],
       catalogLink: "Voir les crédits de base de chaque modèle",
+      limited: "Limite mensuelle",
     },
     calc: {
       eyebrow: "Calculateur de crédits",
@@ -483,7 +486,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "Preise",
     hero: {
       title: ["Erst kostenlos testen,", "dann nach Bedarf erweitern."],
-      body: "Es gibt keine Kontingente pro Modell. Ein monatlicher KI-Credit-Pool gilt für jedes Modell, und es gibt keine Sperren nach 5 Stunden oder pro Woche. Leichte Modelle beginnen bei {standard} pro Anfrage, fortgeschrittene Modelle kosten mehr.",
+      body: "Pro und Max haben keine Kontingente pro Modell. Ein monatlicher KI-Credit-Pool gilt für jedes Modell des Plans, und es gibt keine Sperren nach 5 Stunden oder pro Woche. Free umfasst ausgewählte Modelle, mit einem monatlichen Nutzungslimit für kostenintensive Modelle. Leichte Modelle beginnen bei {standard} pro Anfrage, fortgeschrittene Modelle kosten mehr.",
       primary: "Kostenlos starten",
       secondary: "Meine Nutzung berechnen",
       motionOff: "Animation anhalten",
@@ -492,8 +495,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     points: {
       items: [
         [
-          "Keine Obergrenze pro Modell",
-          "GPT, Claude oder Gemini: Solange Credits übrig sind, gibt es keine eigene Anzahl pro Modell. Das Limit von Free für kostenintensive Modelle wird unten erklärt.",
+          "Keine Obergrenze pro Modell bei Pro und Max",
+          "GPT, Claude oder Gemini: Solange Credits übrig sind, gibt es keine eigene Anzahl pro Modell. Free umfasst ausgewählte Modelle, mit einem monatlichen Nutzungslimit für kostenintensive Modelle.",
         ],
         [
           "Keine Zurücksetzung nach 5 Stunden oder wöchentlich",
@@ -512,13 +515,13 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
           "Zugriff auf ausgewählte Modelle",
           "Monatliches Antwortlimit für ausgewählte kostenintensive Modelle",
           "Bis zu 3 Modelle vergleichen",
-          "Dateianhänge, Teilen und Downloads nach Anmeldung",
+          "Dateianhänge, Teilen und Downloads nach Anmeldung — Wenn Anhänge aktiviert sind: 10 Dateien pro Nachricht · je 50 MiB · insgesamt 100 MiB",
         ],
         pro: [
           "Zugriff auf alle verfügbaren Modelle",
           "Monatliche Credits nach dem Verbrauch des jeweiligen Modells",
           "Bis zu 3 Modelle nebeneinander vergleichen",
-          "Dateianhänge und Google-Drive-Dateien",
+          "Dateianhänge und Google-Drive-Dateien — Wenn Anhänge aktiviert sind: 10 Dateien pro Nachricht · je 50 MiB · insgesamt 100 MiB",
         ],
         max: [
           "Zugriff auf alle verfügbaren Modelle",
@@ -568,6 +571,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         "Modelle der Kategorie Premium unterliegen Ihren Monats-Credits und der Fair-Use-Richtlinie.",
       ],
       catalogLink: "Basis-Credits aller Modelle ansehen",
+      limited: "Monatslimit",
     },
     calc: {
       eyebrow: "Credit-Rechner",
@@ -690,7 +694,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "Precios",
     hero: {
       title: ["Pruébalo gratis,", "y sube según lo que uses."],
-      body: "No hay cuotas por modelo. Un único fondo mensual de créditos de IA sirve para cualquier modelo, sin cortes cada 5 horas ni cada semana. Los modelos ligeros parten de {standard} por solicitud; los más avanzados cuestan más.",
+      body: "Pro y Max no tienen cuotas por modelo. Un único fondo mensual de créditos de IA sirve para todos los modelos del plan, sin cortes cada 5 horas ni cada semana. Free incluye una selección de modelos, con un límite mensual de uso en los modelos de mayor coste. Los modelos ligeros parten de {standard} por solicitud; los más avanzados cuestan más.",
       primary: "Empezar gratis",
       secondary: "Calcular mi uso",
       motionOff: "Pausar la animación",
@@ -699,8 +703,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     points: {
       items: [
         [
-          "Sin tope por modelo",
-          "GPT, Claude o Gemini: mientras te queden créditos, no hay un número fijo para cada modelo. El límite de Free en modelos de mayor coste se explica más abajo.",
+          "Sin tope por modelo en Pro y Max",
+          "GPT, Claude o Gemini: mientras te queden créditos, no hay un número fijo para cada modelo. Free incluye una selección de modelos, con un límite mensual de uso en los modelos de mayor coste.",
         ],
         [
           "Sin reinicios cada 5 horas ni cada semana",
@@ -719,13 +723,13 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
           "Acceso a modelos seleccionados",
           "Límite mensual de respuestas de determinados modelos de mayor coste",
           "Compara hasta 3 modelos",
-          "Archivos, compartir y descargas tras iniciar sesión",
+          "Archivos, compartir y descargas tras iniciar sesión — Con adjuntos habilitados: 10 archivos por mensaje · 50 MiB cada uno · 100 MiB en total",
         ],
         pro: [
           "Acceso a todos los modelos disponibles",
           "Créditos mensuales según el consumo de cada modelo",
           "Compara hasta 3 modelos lado a lado",
-          "Archivos adjuntos y archivos de Google Drive",
+          "Archivos adjuntos y archivos de Google Drive — Con adjuntos habilitados: 10 archivos por mensaje · 50 MiB cada uno · 100 MiB en total",
         ],
         max: [
           "Acceso a todos los modelos disponibles",
@@ -775,6 +779,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         "Los modelos de categoría Premium siguen tus créditos mensuales y la política de uso justo.",
       ],
       catalogLink: "Ver los créditos base de cada modelo",
+      limited: "Límite mensual",
     },
     calc: {
       eyebrow: "Calculadora de créditos",
@@ -892,7 +897,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     crumb: "Preços",
     hero: {
       title: ["Experimente de graça,", "e suba conforme o uso."],
-      body: "Não há cotas por modelo. Um único conjunto mensal de créditos de IA vale para qualquer modelo, sem cortes a cada 5 horas nem por semana. Modelos leves começam em {standard} por pedido; modelos mais avançados custam mais.",
+      body: "Pro e Max não têm cotas por modelo. Um único conjunto mensal de créditos de IA vale para todos os modelos do plano, sem cortes a cada 5 horas nem por semana. O Free inclui uma seleção de modelos, com um limite mensal de uso nos modelos de maior custo. Modelos leves começam em {standard} por pedido; modelos mais avançados custam mais.",
       primary: "Começar grátis",
       secondary: "Calcular meu uso",
       motionOff: "Pausar animação",
@@ -901,8 +906,8 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
     points: {
       items: [
         [
-          "Sem limite por modelo",
-          "GPT, Claude ou Gemini: enquanto houver créditos, não existe um número fixo para cada modelo. O limite do Free em modelos de maior custo é explicado abaixo.",
+          "Sem limite por modelo no Pro e no Max",
+          "GPT, Claude ou Gemini: enquanto houver créditos, não existe um número fixo para cada modelo. O Free inclui uma seleção de modelos, com um limite mensal de uso nos modelos de maior custo.",
         ],
         [
           "Sem reinício a cada 5 horas nem por semana",
@@ -921,13 +926,13 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
           "Acesso a modelos selecionados",
           "Limite mensal de respostas de modelos selecionados de maior custo",
           "Compare até 3 modelos",
-          "Anexos, compartilhamento e downloads após o login",
+          "Anexos, compartilhamento e downloads após o login — Com anexos ativados: 10 arquivos por mensagem · 50 MiB cada · 100 MiB no total",
         ],
         pro: [
           "Acesso a todos os modelos disponíveis",
           "Créditos mensais conforme o consumo de cada modelo",
           "Compare até 3 modelos lado a lado",
-          "Anexos e arquivos do Google Drive",
+          "Anexos e arquivos do Google Drive — Com anexos ativados: 10 arquivos por mensagem · 50 MiB cada · 100 MiB no total",
         ],
         max: [
           "Acesso a todos os modelos disponíveis",
@@ -977,6 +982,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         "Modelos da categoria Premium seguem seus créditos mensais e a Política de Uso Justo.",
       ],
       catalogLink: "Ver os créditos-base de cada modelo",
+      limited: "Limite mensal",
     },
     calc: {
       eyebrow: "Calculadora de créditos",

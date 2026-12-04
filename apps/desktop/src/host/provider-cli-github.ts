@@ -1,0 +1,114 @@
+import { CODE_GITHUB_PROMPT_CONTEXT } from "../../../../lib/codeTaskTitleContract";
+import { z } from "zod";
+import { agentGitAction, gitBranchName } from "../git-actions-contract";
+import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
+import type { CliApproval } from "./provider-cli-exec";
+
+export type DesktopGithubSignIn = "ready" | "unconfirmed";
+export const mentionsGithub = (text: string) => /\b(?:github|gh|PRs?|pull[ -]requests?|git push)\b|깃허브|풀\s*리퀘스트|푸시/i.test(text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]!);
+
+export function githubCliGuidance(state?: DesktopGithubSignIn) {
+  const status = state === "ready" ? "Desktop verified an active github.com login on this computer."
+    : state === "unconfirmed" ? "Desktop could not confirm its github.com login for this turn."
+    : "The Desktop github.com login has not been checked for this turn.";
+  return status + " Desktop's Git panel uses the host's own gh sign-in. The provider shell has a separate environment. Never infer the host's sign-in from the sandbox, inspect token variables or GitHub CLI settings, or ask the person to supply credentials. Continue local work with project tools. For a requested PR, use the host Git proposal described below when available. Report publication only from its returned result.";
+}
+
+const relativePath = z.string().max(512).regex(/^[A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*$/)
+  .refine(path => !path.split("/").some(part => [".", "..", ".git"].includes(part.toLowerCase())) && !isSecretPath(path));
+const inspect = z.object({
+  kind: z.literal("inspect"), commit: gitBranchName.optional(), ref: gitBranchName, paths: z.array(relativePath).max(32),
+}).strict();
+export type LocalGitInspection = z.infer<typeof inspect>;
+
+export const gitInspectGuidance = 'For local commit statistics and path existence, finish a pass with only a fenced tomverse-git JSON block: {"kind":"inspect","commit":"HEAD","ref":"origin/develop","paths":["src/example.ts"]}. The host returns local evidence in this turn. Use this instead of shell loops.';
+export const gitPrGuidance = 'When the person asks for a PR, prepare and verify their changes. Check the diff against the latest base. If the content of this task is already in the base (compare files with git diff against the base), report that and propose nothing. If the branch is behind it or carries commits from other work, create a new branch from the latest base and cherry-pick only the commits of this task; otherwise clarify an ambiguous scope. A push is always proposed together with its draft pull request against the real base; never push a separate base branch or stack pull requests. Once ready, end the pass with only a fenced tomverse-git JSON block: {"kind":"publish","remote":"origin","remoteBranch":"feature-name","pullRequest":{"title":"...","body":"...","base":"develop","draft":true,"labels":["ci:hold"]}}. Use the actual destination, branch and repository instructions; omit labels unless required. For an uncommitted change use paths relative to the selected project folder and first submit {"kind":"commit","message":"...","paths":["src/example.ts"]} in the same format. Desktop presents the action for approval and returns its result here. Never run git push or gh pr create in the provider shell, or ask the person to operate the Git panel.';
+
+export function describeGitResult(reply: import("../git-actions-contract").AgentGitResult | null) {
+  if (!reply) return "Git · outcome unknown";
+  if (reply.status === "committed") return "Git commit · " + reply.sha;
+  if (reply.status !== "published" && reply.code === "pr-conflicts") return "Git · pr-conflicts · The branch conflicts with the latest base, so nothing was pushed and no card was shown. Create a new branch from the latest base, cherry-pick only this task's commits, verify, and propose again.";
+  if (reply.status !== "published") return "Git · " + (reply.code ?? reply.status);
+  const pr = reply.pullRequest;
+  const pushed = "Git push · " + reply.remote + "/" + reply.branch + " · " + reply.sha.slice(0, 12);
+  return pr ? pushed + "\nPR · " + ("url" in pr ? pr.url + (pr.missingLabels?.length ? " · missing " + pr.missingLabels.join(", ") : "") : pr.state) : pushed;
+}
+
+/**
+ * A typed Git block that ends a CLI message, and the explanation written before it. Models often explain a proposal first,
+ * so a message is still a proposal when it ends with exactly one tomverse-git block on its own lines. Nothing runs before
+ * the person approves the card. A message with a second tomverse-git block is ambiguous and is not a proposal.
+ */
+export function splitCliGitProposal(message: string) {
+  const read = readCliGitBlock(message);
+  return read && "proposal" in read ? read : null;
+}
+
+/**
+ * The same single closing block, when it cannot become a card: the reason goes back to the model in this turn and is shown to the
+ * person, so a malformed proposal never ends the run as a silent code block. The reason is written here, never copied from the block.
+ */
+export function rejectedCliGitProposal(message: string) {
+  const read = readCliGitBlock(message);
+  return read && "reason" in read ? read : null;
+}
+
+const PUSH_NEEDS_DRAFT_PR = "A push is accepted only together with its draft pull request in one proposal: add pullRequest with title, body, base and draft true. Desktop never pushes a branch on its own, so a separate base branch for a stacked pull request is not possible; propose against the real base instead.";
+
+function readCliGitBlock(message: string): { proposal: LocalGitInspection | import("../git-actions-contract").AgentGitAction; prose: string } | { reason: string; prose: string } | null {
+  const text = message.trim();
+  const fence = "\x60\x60\x60tomverse-git";
+  const start = text.lastIndexOf(fence);
+  if (start < 0 || (start > 0 && text[start - 1] !== "\n") || text.slice(0, start).includes(fence)) return null;
+  const block = /^\x60{3}tomverse-git[ \t]*\r?\n([\s\S]+?)\r?\n\x60{3}$/.exec(text.slice(start));
+  if (!block) return null;
+  const prose = text.slice(0, start).trim();
+  if (block[1]!.length > 16_000) return { reason: "The tomverse-git block is longer than 16000 characters.", prose };
+  let json: unknown;
+  try { json = JSON.parse(block[1]!); } catch { return { reason: "The tomverse-git block is not valid JSON.", prose }; }
+  const read = inspect.safeParse(json);
+  if (read.success) return { proposal: read.data, prose };
+  const proposal = agentGitAction.safeParse(json);
+  if (proposal.success) {
+    return proposal.data.kind === "commit" || proposal.data.pullRequest?.draft === true ? { proposal: proposal.data, prose } : { reason: PUSH_NEEDS_DRAFT_PR, prose };
+  }
+  const kind = json && typeof json === "object" ? (json as { kind?: unknown }).kind : undefined;
+  if (kind === "publish" && !(json as { pullRequest?: unknown }).pullRequest) return { reason: PUSH_NEEDS_DRAFT_PR, prose };
+  // Only field paths and issue codes: nothing of the block's values reaches the reason.
+  const issues = (kind === "inspect" ? read.error : proposal.error).issues.slice(0, 3)
+    .map(issue => (issue.path.filter(part => typeof part === "string" || typeof part === "number").join(".") || "proposal") + " (" + issue.code + ")");
+  return { reason: "The proposal does not match the tomverse-git format (" + issues.join("; ") + ").", prose };
+}
+
+export function readCliGitProposal(message: string) {
+  return splitCliGitProposal(message)?.proposal ?? null;
+}
+
+/** Translate the common commit-and-paths probe into fixed host reads. Never run any part of the supplied shell string. */
+export function gitInspectionForShell(approval: CliApproval): LocalGitInspection | null {
+  if (approval.tool !== "Bash" || typeof approval.input.command !== "string" || approval.input.command.length > 4000) return null;
+  const command = approval.input.command.trim();
+  const summary = /^git show --stat --format=%h ([\w./-]+)(?:\s*\|\s*cat)?$/.exec(command);
+  if (summary) return inspect.safeParse({ kind: "inspect", commit: summary[1], ref: summary[1], paths: [] }).data ?? null;
+  const exists = /^git cat-file -e ([\w./-]+):([\w@./-]+)$/.exec(command);
+  if (exists) return inspect.safeParse({ kind: "inspect", ref: exists[1], paths: [exists[2]] }).data ?? null;
+  const loop = /^git show --stat --format=%h ([\w./-]+)\s*\|\s*cat;\s*for f in ([\w@./ -]+);\s*do git cat-file -e ([\w./-]+):\$f 2>\/dev\/null && echo "[\w./-]+ has \$f" \|\| echo "[\w./-]+ lacks \$f";\s*done$/.exec(command);
+  return loop ? inspect.safeParse({ kind: "inspect", commit: loop[1], ref: loop[3], paths: loop[2]!.trim().split(/ +/) }).data ?? null : null;
+}
+
+/** Recognize a redundant login probe only to skip it. Other shell commands keep their normal approval flow. */
+export function isGithubSignInProbe({ tool, input }: CliApproval) {
+  if ((tool !== "Bash" && tool !== "PowerShell") || typeof input.command !== "string") return false;
+  const command = input.command.trim();
+  if (/^gh(?:\.exe)?\s+auth\s+status(?:\s+(?:--active|-a|--hostname github\.com|-h github\.com))*$/i.test(command)) return true;
+  const githubSetting = /(?:\$(?:\{|env:)?|env:)(?:GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR)\b|(?:~|\$HOME)[\\/]\.config[\\/]gh\b|\$(?:env:)?APPDATA[\\/]GitHub CLI\b/i;
+  // Several shells print installation, environment and config checks together. Never discard an unrelated work step.
+  const diagnostic = command.replaceAll("2>&1", "");
+  if (/[&\x60]|\$\(|[<>]/.test(diagnostic)) return false;
+  const steps = diagnostic.split(/[;|\n]/).map(step => step.trim()).filter(Boolean);
+  return steps.length > 0 && steps.every(step => /^(?:which|where(?:\.exe)?|Get-Command)\s+(?:-a\s+)?gh$/i.test(step) ||
+    /^head(?:\s+-\d+)?$/.test(step) ||
+    (/^(?:echo|printf|printenv|Write-Output|Get-Item|Test-Path|ls|dir|Get-ChildItem)\s/i.test(step) &&
+      (githubSetting.test(step) || /^echo\s+["']?\$(?:env:)?(?:HOME|USERPROFILE)["']?$/i.test(step)))) &&
+    steps.some(step => githubSetting.test(step));
+}

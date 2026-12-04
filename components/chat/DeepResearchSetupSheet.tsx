@@ -7,6 +7,7 @@ import { CreditCostBadge } from "@/components/credits/CreditCostBadge";
 import { getWeightedUsageCredits, type AiModel } from "@/lib/models";
 import type { DeepResearchDepth } from "@/lib/perplexityDeepResearch";
 import { DEEP_RESEARCH_DEFAULT_DEPTH } from "@/lib/deepResearchSuggestion";
+import { useRegisterOpenModal } from "@/components/useModalDialog";
 
 const DEPTHS: DeepResearchDepth[] = ["quick", "standard", "deep"];
 
@@ -42,6 +43,9 @@ export function DeepResearchSetupSheet({
   );
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  // Its own focus handling stays; registering lets the dialogs underneath see
+  // that this one opened on top of them (#838).
+  useRegisterOpenModal(open, panelRef);
 
   // Initial focus, keyed on `open` alone.
   //

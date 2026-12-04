@@ -1,7 +1,21 @@
-import type { ClientLatencyStages } from "./responseLatencyCore";
+import { discardResponseBody } from "./discardResponseBody";
+import type { ClientLatencyFailure, ClientLatencyStages } from "./responseLatencyCore";
 import { boundedLatencyMs, createLatencyStages } from "./responseLatencyStages";
 
 const localTurnMeasure = "tomverse.chat.turn";
+
+async function sendTimingReport(body: string) {
+  for (const keepalive of [true, false]) {
+    try {
+      const response = await fetch("/api/chat/timing", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive,
+      });
+      await discardResponseBody(response);
+      if (response.status < 500 || response.status > 599) return;
+    } catch { /* A transport or keepalive budget failure can use a normal request. */ }
+    if (keepalive) await new Promise<void>(resolve => setTimeout(resolve, 250));
+  }
+}
 
 /** No content, identity, model strings or wall-clock timestamps leave the browser. */
 export function createClientLatency(startedAt?: number, initialStages: ClientLatencyStages = {}, now = () => performance.now()) {
@@ -36,11 +50,15 @@ export function createClientLatency(startedAt?: number, initialStages: ClientLat
       streamEndedAt = now();
       if (firstContentMs !== null) stages.timings.contentToEndMs = boundedLatencyMs(elapsed() - firstContentMs);
     },
-    finish(outcome: "completed" | "cancelled" | "failed") {
+    finish(outcome: "completed" | "cancelled" | "failed", observedFailure?: ClientLatencyFailure) {
       if (!token) return;
       if (streamEndedAt !== null) stages.timings.clientFinalizeMs = boundedLatencyMs(now() - streamEndedAt);
       const completionMs = elapsed();
-      const body = JSON.stringify({ token, outcome, prepareMs, firstContentMs, completionMs, stages: stages.timings });
+      // Prefer an observed failure. Otherwise report how far the stream got.
+      const failure = outcome !== "failed" ? undefined : observedFailure ?? (streamEndedAt === null
+        ? firstContentMs === null ? "stream_broken_before_content" : "stream_broken_after_content"
+        : firstContentMs === null ? "ended_without_content" : "ended_after_content");
+      const body = JSON.stringify({ token, outcome, ...(failure ? { failure } : {}), prepareMs, firstContentMs, completionMs, stages: stages.timings });
       token = null;
       // Keep only the last signed turn in this document, even when the report is rate-limited.
       try {
@@ -48,11 +66,7 @@ export function createClientLatency(startedAt?: number, initialStages: ClientLat
         performance.measure(localTurnMeasure, { start: started, duration: completionMs,
           detail: { clock: startedAt === undefined ? "panel" : "submit", outcome, firstContentMs } });
       } catch { /* User Timing support is optional. */ }
-      // One best-effort report; diagnostics must not delay or retry the answer.
-      try {
-        void fetch("/api/chat/timing", { method: "POST", headers: { "Content-Type": "application/json" },
-          body, keepalive: true }).then(response => response.body?.cancel()).catch(() => {});
-      } catch { /* A native fetch adapter may reject synchronously. */ }
+      void sendTimingReport(body);
     },
   };
 }

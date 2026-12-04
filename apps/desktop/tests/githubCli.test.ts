@@ -1,12 +1,104 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { gitInspectionForShell, isGithubSignInProbe, readCliGitProposal, rejectedCliGitProposal, splitCliGitProposal } from "../src/host/provider-cli-github";
 import {
-  checkRunReference, cleanExternalText, createFixtureGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
+  createPullRequest, checkRunReference, cleanExternalText, createFixtureGhRunner, createGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
   readPullRequestWithGh, type GhRunner,
 } from "../src/host/github-cli";
+
+test("GitHub login checks the active github.com account and supports older gh versions", async () => {
+  const calls: string[][] = [];
+  const status = await readGhStatus(async args => {
+    calls.push([...args]);
+    return args.includes("--active") ? { code: 1, stdout: "", stderr: "unknown flag: --active" } : { code: 0, stdout: "", stderr: "" };
+  });
+  assert.deepEqual(calls, [["auth", "status", "--hostname", "github.com", "--active"], ["auth", "status", "--hostname", "github.com"]]);
+  assert.deepEqual(status, { state: "ready" });
+});
+
+test("the Windows host finds its standard gh installation with a stale PATH and skips project executables", { skip: process.platform !== "win32" }, () => {
+  const folder = mkdtempSync(join(tmpdir(), "desktop-gh-path-"));
+  try {
+    const bin = join(folder, "GitHub CLI");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh.exe"), "fixture");
+    assert.ok(createGhRunner({ PATH: "", ProgramFiles: folder }));
+    assert.equal(createGhRunner({ PATH: bin, ProgramFiles: folder }, folder), null);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("only explicit local sign-in probes skip a shell card; mixed work keeps its approval", () => {
+  const probe = (command: string) => isGithubSignInProbe({ id: "fixture", tool: "Bash", input: { command } });
+  assert.ok(probe('which -a gh; echo "GH_TOKEN set: ${GH_TOKEN:+yes}"; ls "$APPDATA/GitHub CLI" 2>&1 | head; ls ~/.config/gh 2>&1 | head; echo $HOME'));
+  assert.ok(probe("gh auth status --hostname github.com --active"));
+  assert.ok(probe("Get-Item Env:GITHUB_TOKEN"));
+  assert.equal(probe("gh auth status --hostname git.example.com"), false);
+  assert.equal(probe("echo $GH_TOKEN; npm test"), false);
+  assert.equal(probe("git status --short"), false);
+  assert.equal(probe('rg "GH_TOKEN" src'), false);
+  assert.equal(isGithubSignInProbe({ id: "fixture", tool: "Edit", input: { command: "gh auth status" } }), false);
+});
+
+test("the metadata shortcut accepts the reported loop and never interprets additional commands", () => {
+  const parse = (command: string) => gitInspectionForShell({ id: "fixture", tool: "Bash", input: { command } });
+  const sample = 'git show --stat --format=%h d31443a273 | cat; for f in apps/desktop/src/renderer/main.tsx apps/desktop/RELEASE.md apps/desktop/tests/desktop.e2e.ts; do git cat-file -e origin/develop:$f 2>/dev/null && echo "develop has $f" || echo "develop lacks $f"; done';
+  const paths = ["apps/desktop/src/renderer/main.tsx", "apps/desktop/RELEASE.md", "apps/desktop/tests/desktop.e2e.ts"];
+  assert.deepEqual(parse(sample), { kind: "inspect", commit: "d31443a273", ref: "origin/develop", paths });
+  for (const other of [sample + "; npm test", "git cat-file -e HEAD:../outside", "git cat-file -e HEAD:.git/config", "git show --stat --format=%h --all"]) assert.equal(parse(other), null);
+});
+
+test("only complete typed Git proposals with a draft PR and supported labels enter the publish flow", () => {
+  const fenced = (value: unknown) => ["```tomverse-git", JSON.stringify(value), "```"].join("\n");
+  const pr = { title: "Fixture", body: "Changes", draft: true, base: "develop", labels: ["ci:hold"] };
+  const action = { kind: "publish", remoteBranch: "feature/test", pullRequest: pr };
+  assert.deepEqual(readCliGitProposal(fenced(action)), action);
+  // A model's explanation before the block keeps the proposal, as prose; the block must end the message.
+  assert.deepEqual(splitCliGitProposal("Pushing the whole branch.\n\n" + fenced(action)), { proposal: action, prose: "Pushing the whole branch." });
+  assert.deepEqual(readCliGitProposal("Example\r\n" + fenced(action).replaceAll("\n", "\r\n") + "\r\n"), action);
+  assert.equal(readCliGitProposal(fenced(action) + "\nThen I will continue."), null);
+  assert.equal(readCliGitProposal("Example: " + fenced(action)), null);
+  assert.equal(readCliGitProposal(fenced(action) + "\n" + fenced(action)), null);
+  for (const invalid of [{ kind: "publish" }, { ...action, approved: true }, { ...action, pullRequest: { ...pr, draft: false } },
+    { ...action, pullRequest: { ...pr, labels: ["auto-merge"] } }]) assert.equal(readCliGitProposal(fenced(invalid)), null);
+});
+
+test("a closing Git block that cannot become a card has a fixed reason, never the block's values", () => {
+  const NL = String.fromCharCode(10);
+  const fenced = (value: unknown) => ["```tomverse-git", typeof value === "string" ? value : JSON.stringify(value), "```"].join(NL);
+  const pr = { title: "Fixture", body: "Changes", draft: true, base: "develop" };
+  // The reported case: a base branch pushed alone, to stack a PR on it.
+  const pushOnly = rejectedCliGitProposal("First the base branch." + NL + NL + fenced({ kind: "publish", remote: "origin", remoteBranch: "studio-base" }));
+  assert.equal(pushOnly?.prose, "First the base branch.");
+  assert.match(pushOnly!.reason, /only together with its draft pull request/);
+  assert.match(rejectedCliGitProposal(fenced({ kind: "publish", remoteBranch: "x", pullRequest: { ...pr, draft: false } }))!.reason, /draft pull request/);
+  assert.match(rejectedCliGitProposal(fenced("{ not json"))!.reason, /not valid JSON/);
+  const labels = rejectedCliGitProposal(fenced({ kind: "publish", remoteBranch: "x", pullRequest: { ...pr, labels: ["secret-value-xyz"] } }))!.reason;
+  assert.match(labels, /pullRequest[.]labels/);
+  assert.doesNotMatch(labels, /secret-value-xyz/);
+  // A valid proposal, a block that is not last, or two blocks are not rejections.
+  assert.equal(rejectedCliGitProposal(fenced({ kind: "publish", remoteBranch: "x", pullRequest: pr })), null);
+  assert.equal(rejectedCliGitProposal(fenced({ kind: "publish" }) + NL + "Then more."), null);
+  assert.equal(rejectedCliGitProposal(fenced({ kind: "publish" }) + NL + fenced({ kind: "publish" })), null);
+  assert.equal(rejectedCliGitProposal("No proposal here."), null);
+  assert.equal(splitCliGitProposal(fenced({ kind: "publish" })), null);
+});
+
+test("a PR that exists after a label failure is reported with its URL and missing hold", async () => {
+  let created = 0;
+  const result = await createPullRequest(async args => {
+    if (args[1] === "create") { created++; return { code: 1, stdout: "", stderr: "Could not apply label" }; }
+    assert.equal(args.includes("--label"), false);
+    return { code: 0, stderr: "", stdout: JSON.stringify([
+      { isCrossRepository: true, url: "https://github.com/example/site/pull/8", labels: [] },
+      { isCrossRepository: false, url: "https://github.com/example/site/pull/9", labels: [] },
+    ]) };
+  }, "example/site", "feature", { title: "A PR", draft: true, base: "develop", body: "", labels: ["ci:hold"] }, ".");
+  assert.equal(created, 1);
+  assert.deepEqual(result, { state: "exists", url: "https://github.com/example/site/pull/9", missingLabels: ["ci:hold"] });
+});
 
 const head = "a".repeat(40);
 const link = { url: "https://github.com/example/site/pull/34", environment: "" };

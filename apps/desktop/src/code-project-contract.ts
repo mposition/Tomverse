@@ -17,10 +17,15 @@ export const codeProjectId = z.uuid();
 export const codeProjectLocation = z.enum(["local", "ssh", "cloud"]);
 export type CodeProjectLocation = z.infer<typeof codeProjectLocation>;
 /** The permission mode a project starts its conversations with. Allow all is never remembered (permission-host.ts). */
-export const codeProjectPermission = z.enum(["read_only", "ask", "auto_review"]);
+export const codeProjectPermission = z.enum(["read_only", "ask", "auto_review", "allow_all"]);
 export type CodeProjectPermission = z.infer<typeof codeProjectPermission>;
 
 const projectName = z.string().trim().min(1).max(CODE_PROJECT_NAME_MAX);
+const projectItem = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("history"), id: z.string().regex(/^s-\d{8}-\d{6}-[a-f0-9]{6}$/) }).strict(),
+  z.object({ kind: z.literal("run"), id: z.uuid() }).strict(),
+]);
+export type CodeProjectItem = z.infer<typeof projectItem>;
 
 export type CodeProject = {
   id: string;
@@ -41,7 +46,7 @@ export const codeProjectInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("add-existing") }).strict(),
   /** The folder is made inside the parent the person picks next; the name is one folder name, never a path. */
   z.object({ action: z.literal("create-new"), name: projectName, initGit: z.boolean() }).strict(),
-  z.object({ action: z.literal("select"), id: codeProjectId }).strict(),
+  z.object({ action: z.literal("select"), id: codeProjectId, item: projectItem.optional() }).strict(),
   z.object({ action: z.literal("rename"), id: codeProjectId, name: projectName }).strict(),
   z.object({ action: z.literal("favorite"), id: codeProjectId, favorite: z.boolean() }).strict(),
   z.object({ action: z.literal("set-location"), id: codeProjectId, location: codeProjectLocation }).strict(),
@@ -66,9 +71,9 @@ export type CodeProjectResult =
 
 /** What the WSL submenu knows. Only Windows can have distributions. */
 export type CodeWslState = { state: "unsupported" } | { state: "unavailable" } | { state: "ready"; distributions: string[] };
-export type CodeProjectReply = { result: CodeProjectResult; wsl?: CodeWslState };
+export type CodeProjectReply = { result: CodeProjectResult; wsl?: CodeWslState; itemOpened?: boolean };
 
-/** What the snapshot carries: the register of the signed-in account and the project that is open now. */
+/** The current account's projects in registration order, with the open project identified separately. */
 export type CodeProjectsView = { items: CodeProject[]; selectedId: string | null; platform: string };
 
 /** `wsl.exe -l -q` writes UTF-16 LE (with a byte-order mark) and, depending on the build, plain text. Reads both. */
@@ -84,15 +89,6 @@ export function parseWslList(output: Uint8Array | string): string[] {
     if (name && name.length <= 100 && !names.includes(name)) names.push(name);
   }
   return names.slice(0, 20);
-}
-
-/** The most recently used first, favourites above all, then by name. Stable for equal keys. */
-export function sortCodeProjects(projects: readonly CodeProject[]): CodeProject[] {
-  return [...projects].sort((a, b) =>
-    Number(b.favorite) - Number(a.favorite) ||
-    (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) ||
-    a.name.localeCompare(b.name, "en", { sensitivity: "base" }) ||
-    a.id.localeCompare(b.id));
 }
 
 /** Why an environment row cannot be chosen. The renderer owns the sentence for each code. */
@@ -141,7 +137,7 @@ const matches = (query: string, ...values: string[]) => !query || values.some((v
  */
 export function buildEnvironmentGroups(input: EnvironmentInput): EnvironmentGroups {
   const query = input.query.trim().toLowerCase();
-  const local = sortCodeProjects(input.projects)
+  const local = input.projects
     .filter((project) => matches(query, project.name, project.folder))
     .map((project) => ({ kind: "project" as const, id: project.id, project, selected: project.id === input.selectedId }));
 

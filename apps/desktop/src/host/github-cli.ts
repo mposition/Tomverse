@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import { githubPullUrl, type PullLink } from "../github-pr-contract";
-import type { GhStatusResult, PrCheck, PrComment, PrDetails, PullRequestDraft } from "../git-actions-contract";
+import type { GhStatusResult, PrCheck, PrComment, PrDetails, PullRequestDraft, PullRequestOutcome } from "../git-actions-contract";
 import { resolveProgram, runProgram } from "./tool-process";
 
 /**
@@ -27,9 +27,11 @@ function ghEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
   return { ...commandEnv([], source), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_SPINNER_DISABLED: "1", GH_PAGER: "cat", ...ghPassthroughEnv(source) };
 }
 
-/** A runner for the installed `gh`, or null when none is on the PATH. */
-export function createGhRunner(source: NodeJS.ProcessEnv = process.env): GhRunner | null {
-  const file = resolveProgram("gh", source);
+/** Use the installed gh on PATH, or its standard Windows install when Desktop inherited an older PATH. */
+export function createGhRunner(source: NodeJS.ProcessEnv = process.env, avoidFolder?: string): GhRunner | null {
+  const standardInstall = process.platform === "win32" && source.ProgramFiles ? join(source.ProgramFiles, "GitHub CLI") : undefined;
+  const file = resolveProgram("gh", source, avoidFolder) ??
+    (standardInstall ? resolveProgram("gh", { PATH: standardInstall }, avoidFolder) : null);
   if (!file) return null;
   const env = ghEnvironment(source);
   return (args, options) => runProgram(file, args, { cwd: options?.cwd ?? tmpdir(), env, timeoutMs: options?.timeoutMs ?? 30_000, maxBytes: 8 * 1024 * 1024 });
@@ -40,21 +42,27 @@ export function createGhRunner(source: NodeJS.ProcessEnv = process.env): GhRunne
  * The first response whose `args` starts the joined arguments wins. It never starts a program.
  */
 export function createFixtureGhRunner(file: string): GhRunner | null {
-  let responses: Array<{ args: string; code: number; stdout: string; stderr?: string }>;
+  let responses: Array<{ args: string; code: number; stdout: string; stderr?: string; delayMs?: number }>;
   try {
-    responses = z.object({ responses: z.array(z.object({ args: z.string(), code: z.number().int(), stdout: z.string(), stderr: z.string().optional() })) })
+    responses = z.object({ responses: z.array(z.object({ args: z.string(), code: z.number().int(), stdout: z.string(), stderr: z.string().optional(),
+      /** Holds the answer back, as a slow network does. */ delayMs: z.number().int().min(0).max(10_000).optional() })) })
       .parse(JSON.parse(readFileSync(file, "utf8"))).responses;
   } catch { return null; }
   return async (args) => {
     const line = args.join(" ");
     const hit = responses.find((response) => line.startsWith(response.args));
+    if (hit?.delayMs) await new Promise((resolve) => setTimeout(resolve, hit.delayMs));
     return hit ? { code: hit.code, stdout: hit.stdout, stderr: hit.stderr ?? "" } : { code: 1, stdout: "", stderr: "No fixture response." };
   };
 }
 
-export async function readGhStatus(run: GhRunner | null): Promise<GhStatusResult> {
+export async function readGhStatus(run: GhRunner | null, timeoutMs = 15_000): Promise<GhStatusResult> {
   if (!run) return { state: "missing" };
-  const result = await run(["auth", "status", "--hostname", "github.com"], { timeoutMs: 15_000 });
+  const args = ["auth", "status", "--hostname", "github.com"];
+  const deadline = Date.now() + timeoutMs;
+  let result = await run([...args, "--active"], { timeoutMs });
+  const remaining = deadline - Date.now();
+  if (remaining > 0 && result.code !== 0 && /unknown flag: --active/i.test(result.stderr)) result = await run(args, { timeoutMs: remaining });
   if (result.code === null) return { state: "missing" };
   return result.code === 0 ? { state: "ready" } : { state: "signed-out" };
 }
@@ -189,7 +197,7 @@ export function githubRepoOfRemote(url: string): string | null {
   return name && name !== "." && name !== ".." ? match[1] + "/" + name : null;
 }
 
-export type CreatePullRequestResult = { state: "created"; url: string } | { state: "exists"; url: string } | { state: "failed" } | { state: "unknown" };
+export type CreatePullRequestResult = PullRequestOutcome;
 
 /**
  * Opens the pull request that was approved. Called once. When the outcome is not known (timeout, unreadable output) the pull requests of
@@ -197,14 +205,19 @@ export type CreatePullRequestResult = { state: "created"; url: string } | { stat
  */
 export async function createPullRequest(run: GhRunner, repo: string, head: string, draft: PullRequestDraft, cwd: string): Promise<CreatePullRequestResult> {
   const created = await run(["pr", "create", "--repo", repo, "--head", head, "--base", draft.base, "--title", draft.title, "--body", draft.body,
-    ...(draft.draft ? ["--draft"] : [])], { cwd, timeoutMs: 60_000 });
+    ...(draft.draft ? ["--draft"] : []), ...(draft.labels ?? []).flatMap(label => ["--label", label])], { cwd, timeoutMs: 60_000 });
   const url = created.stdout.split("\n").map((line) => line.trim()).findLast((line) => githubPullUrl(line)?.repo.toLowerCase() === repo.toLowerCase());
   if (created.code === 0 && url) return { state: "created", url: githubPullUrl(url)!.url };
-  const listed = await run(["pr", "list", "--repo", repo, "--head", head, "--state", "open", "--json", "url", "--limit", "5"], { cwd, timeoutMs: 30_000 });
-  const rows = listed.code === 0 ? items(z.object({ url: z.string() }), parseJson(listed.stdout), 5) : null;
-  const existing = rows?.map((row) => githubPullUrl(row.url)).find((row) => row?.repo.toLowerCase() === repo.toLowerCase());
-  if (existing) return { state: "exists", url: existing.url };
-  return created.code === null || created.code === 0 || !rows ? { state: "unknown" } : { state: "failed" };
+  const listed = await run(["pr", "list", "--repo", repo, "--head", head, "--base", draft.base, "--state", "open", "--json", "url,isCrossRepository,labels", "--limit", "100"], { cwd, timeoutMs: 30_000 });
+  const rows = z.array(z.object({ url: z.string(), isCrossRepository: z.boolean(), labels: z.array(z.object({ name: z.string() })) })).safeParse(parseJson(listed.stdout));
+  if (listed.code !== 0 || !rows.success) return { state: "unknown" };
+  for (const row of rows.data) {
+    const url = githubPullUrl(row.url);
+    if (row.isCrossRepository || url?.repo.toLowerCase() !== repo.toLowerCase()) continue;
+    const missingLabels = draft.labels?.filter(label => !row.labels.some(item => item.name === label));
+    return { state: "exists", url: url.url, ...(missingLabels?.length && { missingLabels }) };
+  }
+  return created.code === null || created.code === 0 || rows.data.length >= 100 ? { state: "unknown" } : { state: "failed" };
 }
 
 export const ghFixtureFile = (profile: string) => join(profile, "gh-fixture.json");

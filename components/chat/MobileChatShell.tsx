@@ -115,6 +115,7 @@ import {
   SquarePen,
   X,
 } from "lucide-react";
+import { displayConversationTitle } from "@/lib/conversationTitleText";
 import { lockBodyScroll } from "@/components/useBodyScrollLock";
 import type { PromptRefinerProductChatDecision } from
   "@/lib/promptRefinerProductApiContract";
@@ -252,6 +253,7 @@ type MobileChatShellProps = {
   imageLock?: "sign_in" | "upgrade" | null;
   onLockedImageClick?: (lock: "sign_in" | "upgrade") => void;
   onSelectImageModel?: (modelId: string) => void;
+  onImageAutoChange?: (enabled: boolean) => void;
   composerImageMode?: ComposerImageMode | null;
   imageWorkspace?: ReactNode;
   /** The Project workspace pane; replaces the chat surface like `imageWorkspace`. */
@@ -549,6 +551,7 @@ export function MobileChatShell({
   imageLock,
   onLockedImageClick,
   onSelectImageModel,
+  onImageAutoChange,
   composerImageMode,
   imageWorkspace,
   projectWorkspace,
@@ -1395,11 +1398,12 @@ export function MobileChatShell({
         </button>
         <p
           data-testid="mobile-header-title"
+          title={currentConversation?.title || undefined}
           className={currentConversation?.title
             ? "min-w-0 flex-1 truncate text-[13px] font-bold"
             : "min-w-max flex-1 @max-[14rem]/header:hidden"}
         >
-          {currentConversation?.title || <TomverseWordmark />}
+          {currentConversation?.title ? displayConversationTitle(currentConversation.title) : <TomverseWordmark />}
         </p>
         {isModelSelectionReady ? (
           <button
@@ -2017,6 +2021,7 @@ export function MobileChatShell({
             isDeepResearchPending={isDeepResearchPending}
             onDismissDeepResearchChip={onDismissDeepResearchChip}
             onSelectImageModel={onSelectImageModel}
+            onImageAutoChange={onImageAutoChange}
               composerImageMode={composerImageMode}
             imageGenerationLock={imageLock ?? null}
             onLockedImageGenerationClick={onLockedImageClick}

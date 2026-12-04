@@ -31,6 +31,8 @@ export const zh: HelpLocaleCopy = {
       "回答中途停住了",
     ],
     searchPlaceholder: "搜索指南，例如：积分、图像编辑、删除账号",
+    searchLabel: "搜索指南",
+    askLabel: "提出问题",
     searchEmpty: "没有找到匹配的指南。请换个词搜索，或联系支持团队。",
     commonTasks: "常见操作",
     allGuides: "所有指南",

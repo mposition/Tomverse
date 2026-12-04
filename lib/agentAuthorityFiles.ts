@@ -202,6 +202,9 @@ export const CONTROL_PLANE_PATTERNS: readonly string[] = [
   "tests/client/marketingAgentScreensRender.test.tsx",
   // §4-4: the whole AMUX execution control plane, and its tests.
   "lib/amux/**",
+  // Desktop Code's delegated AMUX read boundary.
+  "app/api/products/code/delegation/amux-card/route.ts",
+  "lib/desktopAmuxDelegation.ts",
   // The AMUX process analysis agent (owner request 2026-11-14): its box runner's
   // routes, claim and the prompt it builds.
   "lib/amuxProcessAudit*",

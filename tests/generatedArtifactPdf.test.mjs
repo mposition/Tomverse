@@ -454,6 +454,44 @@ test("invisible characters are dropped without a box and without being counted",
   assert.ok(!text.includes("□"));
 });
 
+test("characters the font lacks but another glyph covers are drawn, not boxed", async () => {
+  const font = loadPdfFont();
+  const at = (code) => String.fromCodePoint(code);
+  const tildeOperator = at(0x223c);
+  const thinSpace = at(0x2009);
+  const fractionSlash = at(0x2044);
+  const reversedQuote = at(0x201b);
+  // The cases below only mean something while the font really lacks these.
+  for (const code of [0x223c, 0x2009, 0x2044, 0x201b]) assert.equal(glyphFor(font, code), null);
+
+  const result = report(
+    paragraphs(`source: 70${tildeOperator}400% outlook | 1${thinSpace}2 | 3${fractionSlash}4 | a${reversedQuote}b`)
+  );
+  assert.equal(result.replacedCount, 0, JSON.stringify(result.replaced));
+  assert.deepEqual(result.replaced, []);
+  const text = await textOf(result.bytes);
+  assert.ok(!text.includes("□"), text);
+  assert.ok(text.includes("70~400%"), text);
+  assert.ok(text.includes("3/4"), text);
+  assert.ok(text.replace(/\s/gu, "").includes("12"), text);
+
+  // The same substitution applies to a title, which is measured and drawn separately.
+  const titled = report({ ...paragraphs("body"), title: `70${tildeOperator}400% growth` });
+  assert.equal(titled.replacedCount, 0);
+  const titledText = await textOf(titled.bytes);
+  assert.ok(!titledText.includes("□") && titledText.includes("70~400%"), titledText);
+});
+
+test("a character with no glyph and no substitute is still boxed", async () => {
+  const heavyCheck = String.fromCodePoint(0x2714);
+  const vulgarThird = String.fromCodePoint(0x2153);
+  const result = report(paragraphs(`all of the items were completed normally ${heavyCheck} ${vulgarThird}`));
+  assert.deepEqual(
+    result.replaced.map(({ codePoint }) => codePoint).sort((a, b) => a - b),
+    [0x2153, 0x2714]
+  );
+});
+
 test("a document that is mostly unsupported is refused, naming the characters", () => {
   const arabic = "مرحبا بكم في تقرير الربع الأول. ".repeat(6);
   assert.throws(
@@ -530,6 +568,53 @@ test("a Korean contract with one stray emoji is a PDF, not an error", async () =
   assert.equal(result.replacedCount, 1);
   assert.equal(result.replaced[0].character, "🙂");
   assert.ok((await textOf(result.bytes)).includes("甲(㈜톰버스)과 乙(홍길동)"));
+});
+
+const KOREAN_SENTENCE = "시장 개요에서 자료가 경쟁 구도를 차별화한다. 외부 도구를 활용합니다.";
+// pdfjs reports spaces inconsistently, so compare without them: every line
+// must end exactly where an eojeol ends.
+const squash = (value) => value.replace(/\s/gu, "");
+const KOREAN_WORD_ENDS = (() => {
+  const ends = new Set();
+  let total = 0;
+  for (let copy = 0; copy < 24; copy += 1) {
+    for (const word of KOREAN_SENTENCE.split(" ")) {
+      total += squash(word).length;
+      ends.add(total);
+    }
+  }
+  return ends;
+})();
+
+for (const kind of ["paragraph", "table"]) {
+  test(`${kind} breaks Korean between eojeol, never inside one`, async () => {
+    const text = Array.from({ length: 24 }, () => KOREAN_SENTENCE).join(" ");
+    const block = kind === "table"
+      ? { type: "table", columns: ["Note", "Value", "Other"], rows: [[text, "", ""]] }
+      : { type: "paragraph", text };
+    const document = await readPdf(build({ filename: "eojeol.pdf", format: "pdf", blocks: [block] }));
+    const content = await (await document.getPage(1)).getTextContent();
+    const lines = content.items.map(item => item.str?.trim()).filter(line => line && /[가-힣]/u.test(line));
+    assert.ok(lines.length > 3, JSON.stringify(lines));
+    let offset = 0;
+    for (const line of lines) {
+      offset += squash(line).length;
+      assert.ok(KOREAN_WORD_ENDS.has(offset), `a line ends inside an eojeol: "${line}"`);
+    }
+    assert.equal(offset, squash(text).length);
+    await document.cleanup();
+  });
+}
+
+test("a Korean word wider than the column still splits instead of overflowing", async () => {
+  const word = "가".repeat(120);
+  const document = await readPdf(build(paragraphs(word)));
+  const content = await (await document.getPage(1)).getTextContent();
+  const lines = content.items.filter(item => item.str?.trim());
+  assert.ok(lines.length >= 2);
+  assert.equal(lines.map(line => line.str).join(""), word);
+  for (const line of lines) assert.ok(line.transform[4] + line.width <= 595.28 - 56 + 0.1);
+  await document.cleanup();
 });
 
 test("Japanese and Chinese paragraphs wrap inside the column", async () => {

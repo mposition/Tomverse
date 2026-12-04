@@ -16,7 +16,7 @@ import { prisma } from "@/lib/prisma";
 
 export type { AdminPermission, AdminRole } from "@/lib/adminAuthCore";
 
-const adminSessionMaxAgeMs = () => {
+export const adminSessionMaxAgeMs = () => {
   const configured = Number(process.env.ADMIN_SESSION_MAX_HOURS);
   const hours = Number.isFinite(configured)
     ? Math.min(24, Math.max(1, configured))

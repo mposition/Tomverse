@@ -2,6 +2,7 @@
 // argv[2] is a JSON object { scenario, record?, pidFile? }; the rest of argv is what the adapter would pass the real CLI.
 // The scenario "auto" picks one from the prompt: "[hang]" waits (and starts a child), "[fail]" ends the turn badly, anything else succeeds.
 import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
 
@@ -18,11 +19,52 @@ const readAll = () => new Promise((resolve) => {
   process.stdin.on("end", () => resolve(text));
 });
 const hold = () => setInterval(() => undefined, 1000);
+const taskPrompt = (prompt) => prompt.split("\n\n--- Tomverse Code external access guidance ---", 1)[0];
+
+function verificationReply(prompt) {
+  const marker = "Desktop project result (data):";
+  const start = prompt.lastIndexOf(marker);
+  return start >= 0 ? "Host verification received: " + prompt.slice(start, prompt.indexOf("\n", start))
+    // Models often explain the step before the closing block; the block must still reach Desktop.
+    : ["Running the trusted verification script.", "", "```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
+}
 
 async function codex() {
-  const prompt = await readAll();
+  const wirePrompt = await readAll();
+  const prompt = taskPrompt(wirePrompt);
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
-  record({ prompt });
+  record({ prompt, wirePrompt });
+  if (prompt.includes("[project-verification]")) {
+    out({ type: "thread.started", thread_id: "thread-verification" });
+    out({ type: "item.completed", item: { id: "final", type: "agent_message", text: verificationReply(prompt) } });
+    out({ type: "turn.completed" });
+    return;
+  }
+  if (prompt.includes("[write-approval]")) {
+    const marker = "```";
+    const writable = args.includes('default_permissions="tomverse"');
+    if (writable) fs.writeFileSync(path.join(process.cwd(), "write-approved.txt"), "Approved write fixture\n");
+    const text = writable ? "Wrote the file in this request."
+      : `${marker}tomverse-write\n${JSON.stringify({ reason: "Write write-approved.txt for this request." })}\n${marker}`;
+    out({ type: "thread.started", thread_id: "thread-project-write" });
+    out({ type: "item.completed", item: { id: "final", type: "agent_message", text } });
+    out({ type: "turn.completed" });
+    return;
+  }
+  if (options.taskSshFolder && (prompt.includes("[ssh-task]") || prompt.includes("[ssh-manual]"))) {
+    const marker = "```";
+    const request = { destination: prompt.includes("[ssh-manual]") ? "badauth" : "builder@devbox",
+      folder: options.taskSshFolder, argv: ["printf", "%s", "SSH fixture ready"],
+      reason: "Check the server for this task.", expectedOutput: "Send only the printed readiness line." };
+    const text = prompt.includes("user-approved SSH result") && prompt.includes('"stdout":"SSH fixture ready"')
+      ? "Verified over SSH in the same Code task."
+      : `${marker}tomverse-ssh\n${JSON.stringify(request)}\n${marker}`;
+    out({ type: "thread.started", thread_id: "thread-ssh" });
+    out({ type: "turn.started" });
+    out({ type: "item.completed", item: { id: "final", type: "agent_message", text } });
+    out({ type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } });
+    return;
+  }
   if (scenario === "codex-hang") {
     out({ type: "thread.started", thread_id: "thread-hang" });
     const child = spawn(process.execPath, ["-e", "setInterval(() => undefined, 1000)"], { stdio: "ignore" });
@@ -74,7 +116,19 @@ async function codex() {
   out({ type: "item.started", item: { id: "item_1", type: "command_execution", command: "git status", aggregated_output: "", exit_code: null, status: "in_progress" } });
   out({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: "git status", aggregated_output: "clean\n", exit_code: 0, status: "completed" } });
   out({ type: "item.completed", item: { id: "item_2", type: "file_change", changes: [{ path: "src/a.ts", kind: "update" }, { path: "src/new.ts", kind: "add" }], status: "completed" } });
-  out({ type: "item.completed", item: { id: "item_3", type: "agent_message", text: `done: ${prompt}` } });
+  if (prompt.endsWith("[test-handoff]")) out({ type: "item.completed", item: { id: "tests", type: "command_execution",
+    command: "npm test", aggregated_output: "private tool output", exit_code: 1, status: "failed" } });
+  if (prompt.endsWith("[markdown-reply]")) {
+    const todo = (completed) => ({ id: "list", type: "todo_list", items: [{ text: "Inspect the permit", completed }, { text: "Publish the change", completed: false }] });
+    out({ type: "item.started", item: todo(false) });
+    out({ type: "item.updated", item: todo(true) });
+  }
+  const answer = prompt.endsWith("[markdown-reply]") ? [
+    "## Permit summary", "", "**Ready** with `context_paths`.", "", "| Field | Value |", "| --- | --- |", "| Permit | Approved |",
+    "", "```ts", "const permit = true;", "```", "", "[Documentation](https://example.com/docs) · [Local path](file:///C:/example)",
+    "", "https://example.org/permit을 참고",
+  ].join("\n") : `done: ${prompt}`;
+  out({ type: "item.completed", item: { id: "item_3", type: "agent_message", text: answer } });
   out({ type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } });
 }
 
@@ -89,9 +143,89 @@ function claude() {
   lines.on("close", () => process.exit(0));
   (async () => {
     const first = JSON.parse(await next());
-    const prompt = first.message.content[0].text;
+    if (first.request?.subtype === "initialize") {
+      if (options.catalogue) out({ type: "control_response", response: { subtype: "success", request_id: first.request_id,
+        response: { current_permission_mode: "plan", models: [
+          { value: "claude-fixture-opus-upstream", displayName: "Claude Fixture Opus" },
+          { value: "claude-fable-5-2[1m]", displayName: "Fable" },
+        ] } } });
+      else lines.close();
+      return;
+    }
+    const prompt = taskPrompt(first.message.content[0].text);
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
-    out({ type: "system", subtype: "init", session_id: first.session_id, model: "claude-test", permissionMode: "default" });
+    const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : "claude-test";
+    out({ type: "system", subtype: "init", session_id: first.session_id, model, permissionMode: "default" });
+    if (prompt.includes("[project-verification]")) {
+      const text = verificationReply(prompt);
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "verification", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[commit-proposal]")) {
+      const answered = /Desktop Git result \(data\): (\{"status":"\w+"[^\n]*)/.exec(prompt);
+      // As real models do: a sentence asking for approval, then the closing block.
+      const text = answered ? "Commit outcome: " + answered[1]
+        : ["Verified. Please approve the commit below.", "", "```tomverse-git",
+          JSON.stringify({ kind: "commit", message: "Add fixture note", paths: ["commit-note.txt"] }), "```"].join("\n");
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "commit-proposal", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[new-task]")) {
+      const proposal = { title: "Fixture follow-up", prompt: "Fix the fixture sidebar width and add its test. [follow-up]" };
+      const text = ["Done here. One follow-up can run on its own.", "", "```tomverse-task", JSON.stringify(proposal), "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "new-task", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[follow-up]")) {
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "follow-up", message: { model, content: [{ type: "text", text: "Follow-up started from the suggestion." }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[push-only]")) {
+      const text = prompt.includes('Desktop Git result (data): {"status":"invalid"') ? "Desktop needs a draft PR, so nothing was pushed."
+        : ["Pushing the base branch first.", "", "```tomverse-git", JSON.stringify({ kind: "publish", remote: "origin", remoteBranch: "base" }), "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "push-only", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[pr-proposal]")) {
+      const proposal = { kind: "publish", remote: "origin", remoteBranch: "feature", pullRequest: {
+        title: "Fixture PR", body: "Fixture verification", base: "develop", draft: true, labels: ["ci:hold"] } };
+      const text = prompt.includes('Desktop Git result (data): {"status":"denied"') ? "Desktop reported the PR was declined."
+        : ["```tomverse-git", JSON.stringify(proposal), "```"].join("\n");
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "proposal", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("Recover this failed API request")) {
+      out({ type: "assistant", uuid: "progress", message: { model, content: [{ type: "text",
+        text: ["```tomverse-tasks", "[x] Review the request", "[~] Inspect the files", "```"].join("\n") }] } });
+      for (const [id, file, failed] of [["file-1", "notes.txt", false], ["file-2", "unread.txt", true]]) {
+        out({ type: "assistant", uuid: id, message: { model, content: [{ type: "tool_use", id, name: "Read", input: { file_path: file } }] } });
+        out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: failed ? "failed" : "file text", is_error: failed }] } });
+      }
+    }
+    if (prompt.includes("[repeat-read]")) {
+      const reads = [];
+      for (const [index, file_path] of ["notes.txt", "notes.txt", "other.txt"].entries()) {
+        out({ type: "control_request", request_id: "read-" + index,
+          request: { subtype: "can_use_tool", tool_name: "Read", input: { file_path } } });
+        reads.push(JSON.parse(await next()).response.response.behavior);
+      }
+      record({ prompt, reads });
+      out({ type: "assistant", uuid: "a-read", message: { model, content: [{ type: "text", text: "Read checks complete." }] } });
+      out({ type: "result", subtype: "success", is_error: false, result: "finished" });
+      return;
+    }
     if (scenario === "claude-gone") {
       // The CLI asks, then ends without waiting for the answer.
       out({ type: "control_request", request_id: "r-gone", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" }, tool_use_id: "t-gone" } });
@@ -106,24 +240,48 @@ function claude() {
       hold();
       return;
     }
-    out({ type: "assistant", uuid: "a1", message: { model: "claude-test", content: [{ type: "text", text: "I will run a command." },
-      { type: "tool_use", id: "t1", name: "Bash", input: { command: "echo hi" } }] } });
-    out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" }, tool_use_id: "t1" } });
+    if (prompt.includes("[group-tools]")) {
+      for (const [id, name, failed] of [["g", "Grep", true], ["r", "Read", false]]) {
+        out({ type: "assistant", uuid: id, message: { model, content: [{ type: "tool_use", id, name, input: { file_path: "notes.txt" } }] } });
+        out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: failed ? "failed" : "ok", is_error: failed }] } });
+      }
+    }
+    const command = prompt.includes("[shell-read]") ? 'cd "' + process.cwd() + '" && ls notes.txt 2>/dev/null; git log --oneline -1 | head -1; git rev-list --count HEAD 2>/dev/null'
+      : prompt.includes("[git-metadata]") ? 'git show --stat --format=%h HEAD | cat; for f in notes.txt missing.txt; do git cat-file -e origin/develop:$f 2>/dev/null && echo "develop has $f" || echo "develop lacks $f"; done'
+      : prompt.includes("[github-status]") ? "which -a gh; echo \"GH_TOKEN set: ${GH_TOKEN:+yes}\"; echo \"GITHUB_TOKEN set: ${GITHUB_TOKEN:+yes}\"; ls \"$APPDATA/GitHub CLI\" 2>&1 | head; ls ~/.config/gh 2>&1 | head; echo $GH_CONFIG_DIR; echo $HOME" : "echo hi";
+    out({ type: "assistant", uuid: "a1", message: { model, content: [{ type: "text", text: "I will run a command." },
+      { type: "tool_use", id: "t1", name: "Bash", input: { command } }] } });
+    out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command }, tool_use_id: "t1" } });
     const response = JSON.parse(await next());
     const decision = response.response.response;
-    record({ prompt, response });
+    record({ prompt, wirePrompt: first.message.content[0].text, response });
     if (decision.behavior === "allow") {
       out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "hi\n" }] } });
-      out({ type: "assistant", uuid: "a2", message: { model: "claude-test", content: [{ type: "tool_use", id: "t2", name: "Write", input: { file_path: "docs/new.md", content: "x" } }] } });
+      out({ type: "assistant", uuid: "a2", message: { model, content: [{ type: "tool_use", id: "t2", name: "Write", input: { file_path: "docs/new.md", content: "x" } }] } });
       out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: "ok" }] }, tool_use_result: { type: "create" } });
-      out({ type: "assistant", uuid: "a3", message: { model: "claude-test", content: [{ type: "text", text: "ran it" }] } });
+      out({ type: "assistant", uuid: "a3", message: { model, content: [{ type: "text", text: "ran it" }] } });
     } else {
       out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: decision.message, is_error: true }] } });
-      out({ type: "assistant", uuid: "a4", message: { model: "claude-test", content: [{ type: "text", text: `denied: ${decision.message}` }] } });
+      out({ type: "assistant", uuid: "a4", message: { model, content: [{ type: "text", text: `denied: ${decision.message}` }] } });
     }
     out({ type: "result", subtype: "success", is_error: false, result: "finished" });
   })();
 }
 
-if (options.scenario.startsWith("claude") || (options.scenario === "auto" && args.includes("--print"))) claude();
+// The copy of the Node binary saved as an ACP CLI (Mistral Vibe's `vibe-acp`) is a stand-in ACP agent.
+if (path.basename(process.execPath).toLowerCase().replace(/\.exe$/, "") === "vibe-acp") await import("./fake-acp-agent.mjs");
+else if (args[0] === "app-server") {
+  if (options.catalogue) {
+    const lines = readline.createInterface({ input: process.stdin });
+    lines.on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") out({ id, result: { codexHome: process.cwd(),
+        platformOs: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform } });
+      if (method === "model/list") out({ id, result: params.cursor
+        ? { data: [{ id: "gpt-6.2-astra", displayName: "GPT-6.2-Astra" }], nextCursor: null }
+        : { data: [{ id: "gpt-6-luna", displayName: "GPT 6 Luna", isDefault: true }], nextCursor: "second-page" } });
+    });
+  }
+}
+else if (options.scenario.startsWith("claude") || (options.scenario === "auto" && args.includes("--print"))) claude();
 else void codex();

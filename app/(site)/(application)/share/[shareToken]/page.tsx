@@ -5,7 +5,7 @@ import { isStrongShareToken } from "@/lib/shareTokens";
 
 export const metadata: Metadata = {
   title: "Shared Conversation",
-  description: "A read-only Tomverse Review conversation shared by its owner.",
+  description: "A read-only Tomverse conversation shared by its owner.",
   robots: {
     index: false,
     follow: false,
@@ -20,11 +20,13 @@ export const metadata: Metadata = {
 
 export default async function SharedConversationPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ shareToken: string }>;
+  searchParams: Promise<{ product?: string | string[] }>;
 }) {
   const { shareToken } = await params;
   if (!isStrongShareToken(shareToken)) notFound();
 
-  return <SharedConversationView shareToken={shareToken} />;
+  return <SharedConversationView shareToken={shareToken} code={(await searchParams).product === "code"} />;
 }

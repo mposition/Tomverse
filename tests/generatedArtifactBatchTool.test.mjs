@@ -134,14 +134,12 @@ test("the tool name list covers every tool that can be registered", () => {
   }
 });
 
-test("the spreadsheet tool asks for totals and derived columns that add up", () => {
-  // The writer stores values only (no `<f>`), so a total row the model
-  // miscomputes reaches the user as a wrong number nobody recalculates.
+test("the spreadsheet tool asks for column sums and consistent derived values", () => {
   const description = buildGeneratedArtifactToolConfig(collector()).tools[
     CREATE_SPREADSHEET_TOOL_NAME
   ].description;
-  assert.match(description, /values only, never formulas/);
-  assert.match(description, /total row must equal the sum of the rows above it/);
+  assert.match(description, /total:'sum'/);
+  assert.match(description, /writes SUM in XLSX/);
   assert.match(description, /revenue minus cost/);
 });
 
@@ -167,6 +165,16 @@ test("the presentation tool derives break-even from fixed costs and the variable
   assert.match(description, /variable costs .* and fixed costs/);
   assert.match(description, /fixed costs \/ \(1 - variable cost ratio\) rather than reusing total costs/);
   assert.match(description, /show the cost assumptions and that formula on the break-even slide/);
+});
+
+test("the presentation tool fills a risk slide with each risk and its response", () => {
+  // A deck once titled its last slide schedule and risk management but listed
+  // only the schedule and metrics, with no risks or responses.
+  const description = buildGeneratedArtifactToolConfig(collector()).tools[
+    ARTIFACT_TOOL_NAMES.presentation
+  ].description;
+  assert.match(description, /Deliver what each slide title promises/);
+  assert.match(description, /lists each main risk with its response \('risk: response'\)/);
 });
 
 test("document headings describe the full schedule and respect the requested time span", () => {

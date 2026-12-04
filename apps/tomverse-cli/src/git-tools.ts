@@ -8,7 +8,7 @@ import { z } from "zod";
  */
 export type GitToolAction =
     | { kind: "commit"; message: string; paths: string[] }
-    | { kind: "publish"; remote?: string; remoteBranch?: string; pullRequest?: { title: string; body: string; base: string; draft: boolean } };
+    | { kind: "publish"; remote?: string; remoteBranch?: string; pullRequest?: { title: string; body: string; base: string; draft: boolean; labels?: "ci:hold"[] } };
 
 export type GitToolReply =
     | { status: "committed"; sha: string }
@@ -31,6 +31,7 @@ const publishInput = z.object({
         body: z.string().max(8000),
         base: branch.describe("The branch the pull request merges into."),
         draft: z.boolean(),
+        labels: z.array(z.literal("ci:hold")).length(1).optional().describe("Include ci:hold when required by the repository."),
     }).strict().optional().describe("Also open a pull request after the push (GitHub remotes only, through the person's signed-in gh)."),
 }).strict();
 

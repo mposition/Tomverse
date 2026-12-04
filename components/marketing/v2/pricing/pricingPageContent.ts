@@ -84,6 +84,8 @@ export type PricingPageCopy = {
     /** One note per plan, in the order Free, Pro, Max. */
     notes: [string, string, string];
     catalogLink: string;
+    /** Marks each higher-cost model that counts toward Free's monthly response limit. */
+    limited: string;
   };
   calc: {
     eyebrow: string;
@@ -158,7 +160,7 @@ const ko: PricingPageCopy = {
   crumb: "요금제",
   hero: {
     title: ["무료로 써 보고,", "쓰는 만큼 올리세요."],
-    body: "모델별 할당량은 따로 없습니다. 매달 받는 AI 크레딧 하나로 어떤 모델이든 쓰고, 5시간이나 일주일 단위로 끊기는 사용 제한도 없습니다. 가벼운 모델은 요청당 {standard}부터, 고급 모델일수록 더 많이 듭니다.",
+    body: "Pro와 Max에는 모델별 할당량이 따로 없습니다. 매달 받는 AI 크레딧 하나로 플랜의 모든 모델을 쓰고, 5시간이나 일주일 단위로 끊기는 사용 제한도 없습니다. Free는 선별된 모델만 쓸 수 있고 고비용 모델에는 월 사용 횟수 한도가 있습니다. 가벼운 모델은 요청당 {standard}부터, 고급 모델일수록 더 많이 듭니다.",
     primary: "무료로 시작하기",
     secondary: "내 사용량 계산해 보기",
     motionOff: "애니메이션 멈추기",
@@ -166,7 +168,7 @@ const ko: PricingPageCopy = {
   },
   points: {
     items: [
-      ["모델별 횟수 제한 없음", "GPT든 Claude든 Gemini든, 크레딧이 남아 있으면 모델마다 따로 정해진 횟수 없이 씁니다. Free의 고비용 모델 한도는 아래 안내를 확인하세요."],
+      ["Pro·Max는 모델별 횟수 제한 없음", "GPT든 Claude든 Gemini든, 크레딧이 남아 있으면 모델마다 따로 정해진 횟수 없이 씁니다. Free는 선별된 모델만 쓸 수 있고, 고비용 모델에는 월 사용 횟수 한도가 있습니다."],
       ["5시간 · 주간 초기화 없음", "몇 시간마다, 일주일마다 기다릴 필요가 없습니다. 기준은 월 크레딧이고, 하루 사용 한도는 각 플랜에 표시됩니다."],
       ["크레딧 하나로 모든 기능", "채팅, 답변 비교, 코딩 도구 연결이 같은 크레딧에서 차감됩니다."],
     ],
@@ -177,8 +179,8 @@ const ko: PricingPageCopy = {
     recommended: "추천",
     who: ["처음 시작하는 사용자", "일상 생산성", "고강도 AI 워크플로"],
     ticks: {
-      free: ["선별된 모델 이용", "선별된 고비용 모델은 월 사용 횟수 한도가 있습니다", "최대 3개 모델 비교", "로그인 후 파일 첨부, 공유 및 다운로드"],
-      pro: ["모든 사용 가능 모델 이용", "모델별 크레딧 차감량에 따라 월 제공량 사용", "최대 3개 모델 나란히 비교", "파일 첨부 및 Google Drive 파일"],
+      free: ["선별된 모델 이용", "선별된 고비용 모델은 월 사용 횟수 한도가 있습니다", "최대 3개 모델 비교", "로그인 후 파일 첨부, 공유 및 다운로드 — 첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB"],
+      pro: ["모든 사용 가능 모델 이용", "모델별 크레딧 차감량에 따라 월 제공량 사용", "최대 3개 모델 나란히 비교", "파일 첨부 및 Google Drive 파일 — 첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB"],
       max: ["모든 사용 가능 모델 이용", "Premium 등급 모델 사용에는 월 크레딧 및 공정 사용 정책 적용", "첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB", "고급 모델과 긴 문서를 자주 쓰는 경우에 적합"],
     },
     lockedNote: "Pro 이상 전용 모델은 쓸 수 없습니다.",
@@ -218,6 +220,7 @@ const ko: PricingPageCopy = {
     locked: "Pro 이상 전용 모델 {n}개",
     notes: ["고비용 모델은 Free에서 월 사용 횟수 한도가 있습니다. 하루 사용 한도는 {daily}입니다.", "모든 모델이 같은 월 크레딧에서 차감됩니다.", "Premium 등급 모델은 월 크레딧과 공정 사용 정책 안에서 씁니다."],
     catalogLink: "모델별 기본 크레딧 모두 보기",
+    limited: "월 한도",
   },
   calc: {
     eyebrow: "크레딧 계산기",
@@ -311,7 +314,7 @@ const en: PricingPageCopy = {
   crumb: "Pricing",
   hero: {
     title: ["Try it free,", "move up as you use more."],
-    body: "There are no per-model quotas. One monthly pool of AI credits covers any model, and there are no 5-hour or weekly cut-offs. Light models start at {standard} per request; more advanced models cost more.",
+    body: "Pro and Max have no per-model quotas. One monthly pool of AI credits covers every model in the plan, and there are no 5-hour or weekly cut-offs. Free includes selected models only, with a monthly usage limit on higher-cost models. Light models start at {standard} per request; more advanced models cost more.",
     primary: "Start free",
     secondary: "Calculate my usage",
     motionOff: "Pause animation",
@@ -320,8 +323,8 @@ const en: PricingPageCopy = {
   points: {
     items: [
       [
-        "No per-model caps",
-        "GPT, Claude or Gemini: while you have credits left, there is no separate count for each model. Free’s limit on higher-cost models is explained below.",
+        "No per-model caps on Pro and Max",
+        "GPT, Claude or Gemini: while you have credits left, there is no separate count for each model. Free includes selected models only, with a monthly usage limit on higher-cost models.",
       ],
       [
         "No 5-hour or weekly resets",
@@ -340,13 +343,13 @@ const en: PricingPageCopy = {
         "Access to selected models",
         "Monthly response limit on selected higher-cost models",
         "Compare up to 3 models",
-        "File attachments, sharing and downloads after sign-in",
+        "File attachments, sharing and downloads after sign-in — Where attachments are enabled: 10 files per message · 50 MiB each · 100 MiB combined",
       ],
       pro: [
         "Access to all available models",
         "Monthly credits cover each model’s credit cost",
         "Compare up to 3 models side by side",
-        "File attachments and Google Drive files",
+        "File attachments and Google Drive files — Where attachments are enabled: 10 files per message · 50 MiB each · 100 MiB combined",
       ],
       max: [
         "Access to all available models",
@@ -396,6 +399,7 @@ const en: PricingPageCopy = {
       "Premium-category models follow your monthly credits and the Fair Use Policy.",
     ],
     catalogLink: "See base credits for every model",
+    limited: "Monthly limit",
   },
   calc: {
     eyebrow: "Credit calculator",

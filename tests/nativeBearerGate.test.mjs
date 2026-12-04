@@ -153,10 +153,13 @@ test("Desktop prepares a turn's context with Chat or Review writes on, and with 
     for (const key of switches) delete process.env[key];
     process.env.TOMVERSE_DESKTOP_AUTH_ENABLED = "true";
     assert.equal(desktopWriteApiRoute("/api/chat/context", "POST"), false);
+    assert.equal(desktopWriteApiRoute("/api/conversations/review-fixture", "DELETE"), false);
     // A Review turn that one model answers alone carries memory and the assistant through its own context.
     process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED = "true";
     assert.equal(desktopWriteApiRoute("/api/chat/context", "POST"), true);
     assert.equal(desktopWriteApiRoute("/api/chat/context", "GET"), false);
+    assert.equal(desktopWriteApiRoute("/api/conversations/review-fixture", "DELETE"), true);
+    assert.equal(desktopWriteApiRoute("/api/conversations", "POST"), false);
     delete process.env.TOMVERSE_DESKTOP_REVIEW_ENABLED;
     process.env.TOMVERSE_DESKTOP_CHAT_WRITE_ENABLED = "true";
     assert.equal(desktopWriteApiRoute("/api/chat/context", "POST"), true);
@@ -164,6 +167,57 @@ test("Desktop prepares a turn's context with Chat or Review writes on, and with 
     assert.equal(desktopWriteApiRoute("/api/chat/context", "POST"), false);
   } finally {
     switches.forEach((key, index) => {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    });
+  }
+});
+
+test("Desktop image suggestions enroll only the enabled POST route", () => {
+  const keys = ["TOMVERSE_DESKTOP_AUTH_ENABLED", "TOMVERSE_DESKTOP_REVIEW_ENABLED", "TOMVERSE_DESKTOP_IMAGE_AUTO_SELECTION_ENABLED"];
+  const saved = keys.map((key) => process.env[key]);
+  try {
+    for (const key of keys) delete process.env[key];
+    const route = "/api/chat/image-intent";
+    process.env[keys[0]] = "true";
+    process.env[keys[1]] = "true";
+    assert.equal(desktopWriteApiRoute(route, "POST"), false);
+    process.env[keys[2]] = "true";
+    assert.equal(desktopWriteApiRoute(route, "POST"), true);
+    assert.equal(desktopWriteApiRoute(route, "GET"), false);
+    assert.equal(desktopWriteApiRoute(route + "/another", "POST"), false);
+    delete process.env[keys[1]];
+    assert.equal(desktopWriteApiRoute(route, "POST"), false);
+  } finally {
+    keys.forEach((key, index) => {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    });
+  }
+});
+
+test("Code title is opt-in and Code share owners retain their management route when publishing is disabled", () => {
+  const auth = "TOMVERSE_DESKTOP_AUTH_ENABLED";
+  const switches = [
+    ["/api/products/code/task-title", "TOMVERSE_DESKTOP_CODE_TASK_TITLE_ENABLED"],
+    ["/api/products/code/task-share", "TOMVERSE_DESKTOP_CODE_TASK_SHARE_ENABLED"],
+  ];
+  const vars = [auth, ...switches.map(([, name]) => name)];
+  const previous = vars.map((key) => process.env[key]);
+  try {
+    vars.forEach((key) => { delete process.env[key]; });
+    for (const [path, name] of switches) {
+      process.env[auth] = "true";
+      assert.equal(desktopWriteApiRoute(path, "POST"), path.endsWith("task-share"));
+      process.env[name] = "true";
+      assert.equal(desktopWriteApiRoute(path, "POST"), true);
+      assert.equal(desktopWriteApiRoute(path, "GET"), false);
+      assert.equal(desktopWriteApiRoute(path + "/anything", "POST"), false);
+      delete process.env[auth];
+      assert.equal(desktopWriteApiRoute(path, "POST"), false);
+    }
+  } finally {
+    vars.forEach((key, index) => {
       if (previous[index] === undefined) delete process.env[key];
       else process.env[key] = previous[index];
     });

@@ -47,7 +47,9 @@ test("Code queues a follow-up, checks revised work and preserves the conversatio
           await heldReply;
           return { toolCalls: [{ name: "apply_patch", args: { edits: [{ path: "stale.txt", action: "create", content: "Stale proposal" }] } }] };
         case 5:
-          assert.deepEqual(body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort(),
+          const tools = body.tools.map((tool: { function: { name: string } }) => tool.function.name);
+          // The read-only skill tool also appears when the local account has installed skills.
+          assert.deepEqual(tools.filter((name: string) => name !== "load_skill").sort(),
             // The analysis stage: the read tools, the plan, and explore subagents (read-only; a worker is refused until a work item is active).
             ["delegate", "list_files", "read_file", "search_text", "update_task_plan"]);
           return update(2, revisedRows, "verify");

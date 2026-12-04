@@ -10,13 +10,15 @@
  * its own -- a long URL, a pasted identifier, a 200%-zoomed 320px viewport --
  * still breaks rather than overflowing its container.
  *
- * Deliberately scoped to display headings. Body copy, legal copy, user content
- * and model answers keep the default wrapping: `keep-all` over a paragraph
- * trades a rare bad break for consistently ragged lines.
+ * This class began as the only place `keep-all` applied. Scout kept observing
+ * "활용합니 / 다." in body copy on cards and notices, so `app/globals.css` now
+ * carries `:where(:lang(ko)) { word-break: keep-all; overflow-wrap: break-word }`
+ * for all Korean text (owner decision, 2026-12-02). This class stays for
+ * headings that need `break-keep` explicitly in a subtree whose `lang` differs.
  *
- * A global `:where(:lang(ko), :lang(zh)) { word-break: keep-all }` rule has now
- * been tried twice and reverted twice, so the reasons are worth keeping here
- * rather than in the pull requests:
+ * The earlier global rule, `:where(:lang(ko), :lang(zh)) { word-break: keep-all }`,
+ * was tried twice and reverted twice. The current rule differs in the two ways
+ * that mattered; the reasons are kept here rather than in the pull requests:
  *
  *   * Chinese does not put spaces between words. `keep-all` only permits breaks
  *     at spaces, so a Chinese sentence becomes one unbreakable token and
@@ -25,12 +27,12 @@
  *     split Korean words at 200% zoom, because `anywhere` (unlike
  *     `break-word`) also applies while min-content width is computed. Each half
  *     of that pair covers for the other's damage.
- *   * Applying it to body copy contradicts the scoping decision above. It is
- *     not an oversight that the chat disclaimer may break 입력 / 은: paragraphs
- *     were weighed and left on the default.
+ *   * Body copy was once left on the default to avoid ragged lines. A ragged
+ *     right edge costs less than a word split in two, which is what operators
+ *     kept reporting.
  *
- * If a specific surface needs the 어절 kept whole, give that element this
- * class. Do not reintroduce the global rule.
+ * So the global rule is ko only and uses `break-word`; do not add `zh` to it
+ * and do not swap in `anywhere`. `tests/typographyPolicy.test.mjs` pins both.
  */
 export function displayHeadingClass(lang: string): string {
   // `break-word` is not Korean-specific: it is the overflow escape hatch for

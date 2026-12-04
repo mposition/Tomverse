@@ -44,6 +44,13 @@ export const responseLatencyContextSchema = z.object({
   routerPresearch: configuredFlag,
   parallelContextPrecheck: configuredFlag,
   compactSearchMenu: configuredFlag,
+  refinerRouterPreparation: z.enum(["overlap", "sequential"]).optional(),
+  refinerRouterPath: z.literal("text").optional(),
+  trivialRouterArm: z.enum(["fast_path", "control"]).optional(),
+  reviewExperiment: z.object({
+    executionMode: z.enum(["parallel", "sequential"]),
+    deadlineMode: z.enum(["per_reviewer", "per_request"]),
+  }).strict().optional(),
 }).strict();
 export type ResponseLatencyContext = z.infer<typeof responseLatencyContextSchema>;
 
@@ -74,9 +81,11 @@ export const responseLatencyDimensionsSchema = z.object({
 }).strict();
 export type ResponseLatencyDimensions = z.infer<typeof responseLatencyDimensionsSchema>;
 export const responseLatencyOutcomeSchema = z.enum(["completed", "cancelled", "failed", "empty", "failed_before_stream", "primary_only", "cached"]);
+type ResponseLatencyOutcome = z.infer<typeof responseLatencyOutcomeSchema>;
+type ResponseLatencyOutcomeCounts = Partial<Record<ResponseLatencyOutcome, number>>;
 export type ResponseLatencySample = ResponseLatencyDimensions & {
   source: "server" | "client" | "review";
-  outcome: z.infer<typeof responseLatencyOutcomeSchema>;
+  outcome: ResponseLatencyOutcome;
   timings: ResponseLatencyTimings;
   context?: ResponseLatencyContext;
 };
@@ -93,14 +102,22 @@ export function attributePairedClientLatency(rows: (ResponseLatencySample & { id
     return { ...sample, modelId: server.modelId, provider: server.provider, context: context.data };
   });
 }
+/** Closed labels for what the browser observed. These do not assert a provider cause. */
+export const clientLatencyFailureSchema = z.enum([
+  "stream_broken_before_content", "stream_broken_after_content", "ended_without_content", "ended_after_content",
+  "client_deadline", "server_deadline", "server_reported_failure", "missing_response_body", "response_persistence",
+]);
+export type ClientLatencyFailure = z.infer<typeof clientLatencyFailureSchema>;
 export const clientLatencyBodySchema = z.object({
   token: z.string().min(1).max(2_048),
   outcome: z.enum(["completed", "cancelled", "failed"]),
+  failure: clientLatencyFailureSchema.optional(),
   prepareMs: duration,
   firstContentMs: duration.nullable(),
   completionMs: duration,
   stages: clientLatencyStagesSchema.optional(),
-}).strict().refine(value => value.prepareMs <= value.completionMs &&
+}).strict().refine(value => (value.failure === undefined || value.outcome === "failed") &&
+  value.prepareMs <= value.completionMs &&
   (value.firstContentMs === null || (value.firstContentMs >= value.prepareMs && value.firstContentMs <= value.completionMs)) &&
   Object.values(value.stages ?? {}).every(ms => ms <= value.completionMs) &&
   (value.stages?.freshLocationOverlapMs === undefined ||
@@ -116,7 +133,9 @@ export function latencyDistribution(values: number[]) {
 /** Arithmetic only. The existing optimizer LLM interprets the evidence. */
 export function summarizeResponseLatency(samples: ResponseLatencySample[]) {
   const groups = new Map<string, ResponseLatencySample[]>();
+  const outcomeCounts: ResponseLatencyOutcomeCounts = {};
   for (const sample of samples) {
+    outcomeCounts[sample.outcome] = (outcomeCounts[sample.outcome] ?? 0) + 1;
     const parsed = responseLatencyContextSchema.safeParse(sample.context);
     const context = parsed.success ? parsed.data : undefined;
     const key = JSON.stringify([sample.product, sample.mode, sample.source, sample.modelId, sample.outcome, context]);
@@ -125,6 +144,7 @@ export function summarizeResponseLatency(samples: ResponseLatencySample[]) {
   const sorted = [...groups.values()].sort((a, b) => b.length - a.length);
   return {
     sampleCount: samples.length,
+    outcomeCounts,
     omittedGroups: Math.max(0, sorted.length - 24),
     groups: sorted.slice(0, 24).map(rows => ({
       product: rows[0].product, mode: rows[0].mode, source: rows[0].source,
@@ -147,21 +167,28 @@ export const RESPONSE_LATENCY_ANALYSIS_RULE =
   "responseLatency is content-free observational timing evidence, not a causal benchmark. " +
   "Compare only the same product, mode, source, model, outcome and recorded deployment/configuration context. Missing historical context is unknown. " +
   "Context records configured environment states, not proof that a request used an experiment. chatPresearchLatency windows are not split by deployment/configuration. " +
+  "refinerRouterPreparation identifies the observed arm. refinerRouterPath=text identifies ordinary Auto text turns; an arm without that field belongs to the location fusion experiment. Compare these paths separately. " +
+  "trivialRouterArm identifies eligible standalone probes. Compare fast_path and control within the same build and mode. Control follows ordinary routing. " +
   "Client timings are untrusted browser reports; " +
   "Client firstContentMs ends when text reaches UI state, not actual browser paint; completionMs ends when the client handler finishes. " +
   "Review firstReviewMs and reviewMs start at service entry and exclude route persistence. Sample count counts measurements, not unique requests. " +
+  "For the Review experiment, match executionMode comparisons on deadlineMode, build, reviewer pair and input set. Review reservation refusals can take the ordinary sequential retry path. " +
   "server firstContentMs starts at API receipt and settlementMs is not completion. " +
   "Parallel timings overlap: never sum them or subtract unrelated percentiles. Missing measurements are unknown. " +
   "chatPresearchLatency covers only Smart Adaptive attempts with an app presearch timer, not all search. Its 24h and 7d windows overlap. " +
   "Use completed browser p95 and the fraction of all recorded attempts confirmed complete with content within 10s together. Report missing clients and sample size. " +
   "missingClientNoToken attempts failed before a stream and never get a browser token; missingClientServerCompleted attempts finished on the server without a browser report. " +
+  "withinTenSecondsRate is the confirmed share. withinTenSecondsRateUpperBound assumes every server completion without browser duration met the target. " +
+  "completionP95Ms describes the completed browser timings only. Report completed as its sample count and completionTimingCoverage alongside it. " +
   "These aggregates alone cannot identify a slow model, establish answer quality or justify a routing change; propose a matched test with the same questions and official sources. " +
   "contextPrepareMs and draftPrepareMs run together. locationIntentMs may overlap new conversation preparation or refinerPrepareMs. freshLocationOverlapMs measures the portion of a reused new conversation intent request that elapsed before the saved turn needed its result. locationMs includes remaining intent, device and human permission waits. " +
   "Report sample counts; small samples cannot prove a model is faster. Keep failed/cancelled/primary-only outcomes visible. " +
+  "Use outcomeCounts for all observed samples, including outcomes outside the displayed timing groups. " +
   "Recommend concrete code or setting experiments that reduce waiting while preserving selected models, both reviewers, " +
   "grounding, tools, memory, authorization, credits and quality. Distinguish earlier display from faster final completion. " +
   "Do not change live settings or claim measured savings from these observations alone. Use the existing report recommendations.";
 
 export type ResponseLatencyEvidence =
   | { status: "unavailable"; windowDays: number }
-  | ({ status: "available"; windowDays: number; truncated: boolean } & ReturnType<typeof summarizeResponseLatency>);
+  | ({ status: "available"; windowDays: number; truncated: boolean; outcomeCounts?: ResponseLatencyOutcomeCounts } &
+    Omit<ReturnType<typeof summarizeResponseLatency>, "outcomeCounts">);

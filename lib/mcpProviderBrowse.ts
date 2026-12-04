@@ -1,4 +1,5 @@
 import type { McpProvider, McpProviderCategory } from "./mcpProviderCatalog";
+import { atlassianMcpProfile, type AtlassianMcpVersion } from "./mcpAtlassianProfile";
 
 /**
  * How the Plugins screen lists, orders and filters platforms. The web page and the Desktop app both call these,
@@ -22,14 +23,15 @@ export function sortCatalogProviders(providers: readonly McpProvider[]): McpProv
   return [...providers].sort((a, b) => rank(a) - rank(b));
 }
 
-export type PluginCard<S extends { id: string; name: string; custom?: boolean }> = { id: string; name: string; server?: S; provider?: McpProvider };
+type BrowseServer = { id: string; name: string; custom?: boolean; atlassianVersion?: AtlassianMcpVersion };
+export type PluginCard<S extends BrowseServer> = { id: string; name: string; endpoint?: string; server?: S; provider?: McpProvider };
 
 /**
  * Cards in the order the web shows them: the servers this deployment offers (with the catalogue entry each one is),
  * "custom server" next when custom servers are on, the remaining catalogue platforms, and "custom server" last when it is off.
  * `catalog: false` lists only the servers (and the custom card), for a client that has no catalogue to show.
  */
-export function pluginCards<S extends { id: string; name: string; custom?: boolean }>(input: {
+export function pluginCards<S extends BrowseServer>(input: {
   servers: readonly S[]; providers: readonly McpProvider[]; customEnabled: boolean; customName: string; catalog?: boolean;
 }): PluginCard<S>[] {
   const { servers, providers, customEnabled, customName } = input;
@@ -38,7 +40,10 @@ export function pluginCards<S extends { id: string; name: string; custom?: boole
   const served = new Set(servers.flatMap(server => { const provider = providerOf(server); return provider ? [provider.id] : []; }));
   const custom: PluginCard<S> = { id: "custom", name: customName };
   return [
-    ...servers.map(server => ({ id: server.id, name: server.name, server, provider: providerOf(server) })),
+    ...servers.map(server => {
+      const profile = atlassianMcpProfile(server);
+      return { id: server.id, name: profile?.name ?? server.name, endpoint: profile?.endpoint, server, provider: providerOf(server) };
+    }),
     // Connectable now, so it sits with the connectable servers rather than after 140 catalog entries.
     ...(customEnabled ? [custom] : []),
     ...(input.catalog === false ? [] : sortCatalogProviders(providers.filter(provider => !served.has(provider.id))).map(provider => ({ id: provider.id, name: provider.name, provider }))),
@@ -46,12 +51,12 @@ export function pluginCards<S extends { id: string; name: string; custom?: boole
   ];
 }
 
-/** The search matches the name or an alias; `category` and `source` need a catalogue entry; `connected` keeps the cards whose id it holds. */
-export function filterPluginCards<C extends { id: string; name: string; provider?: McpProvider }>(cards: readonly C[], filter: {
+/** Search matches names, aliases and public profile endpoints; category and source filters need a catalogue entry. */
+export function filterPluginCards<C extends PluginCard<BrowseServer>>(cards: readonly C[], filter: {
   search: string; category: McpProviderCategory | "all"; source: string; connected?: ReadonlySet<string>;
 }): C[] {
   const needle = filter.search.toLowerCase();
-  return cards.filter(card => [card.name, ...(card.provider?.aliases || [])].some(name => name.toLowerCase().includes(needle)) &&
+  return cards.filter(card => [card.name, card.server?.name, card.endpoint, ...(card.provider?.aliases || [])].some(name => name?.toLowerCase().includes(needle)) &&
     (filter.category === "all" || card.provider?.category === filter.category) &&
     (filter.source === "all" || card.provider?.sources.includes(filter.source)) &&
     (!filter.connected || filter.connected.has(card.id)));

@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
@@ -9,11 +9,13 @@ import { ReviewNavigation } from "@/components/chat/ReviewStudioChrome";
 import { StudioNavigationLink } from "@/components/studio/StudioNavigationLink";
 import { MarketingConsentSlot } from "@/components/analytics/AnalyticsProvider";
 import { useModalDialog } from "@/components/useModalDialog";
+import { withAirwallexDisplayNames } from "@/lib/mcpAirwallexProfile";
 import { PluginLogo } from "./PluginLogo";
 import { PluginScopePicker, initialPluginScopes } from "./PluginScopePicker";
 import { mcpConnectorCopy } from "@/lib/mcpConnectorCopy";
 import { mcpProviderCopy } from "@/lib/mcpProviderCopy";
 import { mcpProviderSummary } from "@/lib/mcpProviderSummary";
+import { atlassianMcpProfile } from "@/lib/mcpAtlassianProfile";
 import { reviewWorkspaceCopy } from "@/lib/reviewWorkspaceCopy";
 import { mcpProvider, type McpProvider, type McpProviderCategory } from "@/lib/mcpProviderCatalog";
 import { filterPluginCards, pluginCards } from "@/lib/mcpProviderBrowse";
@@ -26,7 +28,10 @@ const logoName = (serverId: string, name: string) => serverId === "custom" || se
 
 export function PluginWorkspace() {
   const { lang, t } = useLanguage(); const c = mcpConnectorCopy[lang]; const p = mcpProviderCopy[lang]; const n = reviewWorkspaceCopy[lang]; const router = useRouter();
-  const [inventory, setInventory] = useState<PluginInventory>(EMPTY_PLUGIN_INVENTORY);
+  const [serverInventory, setInventory] = useState<PluginInventory>(EMPTY_PLUGIN_INVENTORY);
+  const inventory = useMemo(() => ({
+    ...serverInventory, servers: withAirwallexDisplayNames(serverInventory.servers, lang),
+  }), [serverInventory, lang]);
   const [loading, setLoading] = useState(true), [signInRequired, setSignInRequired] = useState(false);
   const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false), [notice, setNotice] = useState<string | null>(null);
   const [tab, setTab] = useState<"all" | "connected" | "approvals">("all");
@@ -97,6 +102,7 @@ export function PluginWorkspace() {
     setCustomMode(false); chooseServer(id || inventory.servers[0]?.id || ""); setAdding(true);
   };
   const chosenServer = inventory.servers.find(s => s.id === serverId);
+  const chosenProfile = atlassianMcpProfile(chosenServer, lang);
   const chosenAuth = customMode ? custom.auth : chosenServer?.auth;
   const scopeServer = !customMode && chosenServer?.auth === "oauth" && chosenServer.scopes ? chosenServer : undefined;
   const scopeMissing = Boolean(scopeServer && !scopes.length);
@@ -172,10 +178,11 @@ export function PluginWorkspace() {
           </> : <><div className={styles.grid}>{visibleCards.slice(0, limit).map(card => {
             const conn = inventory.connections.find(conn => conn.serverId === card.id && conn.status !== "disconnected");
             const addCustom = card.id === "custom" && Boolean(inventory.customEnabled);
+            const profile = atlassianMcpProfile(card.server, lang);
             return <article key={card.id} className={styles.card} data-testid="plugin-card" data-provider={card.provider?.id || card.id}>
               <div className={styles.identity}><PluginLogo name={logoName(card.id, card.name)} providerId={card.provider?.id} /><h3>{card.name}</h3></div>
-              <p className={styles.help} data-testid="plugin-capability">{card.provider ? mcpProviderSummary(card.provider, lang) : c.customDescription}</p>
-              {card.server?.origin ? <p className={styles.help}>{card.server.origin}</p> : null}
+              <p className={styles.help} data-testid="plugin-capability">{profile?.description ?? (card.provider ? mcpProviderSummary(card.provider, lang) : c.customDescription)}</p>
+              {card.server?.origin ? <p className={styles.help}>{card.endpoint ?? card.server.origin}</p> : null}
               {card.provider && <div className={styles.badges}><span>{p[card.provider.kind]}</span>{card.provider.sources.map(source => <span key={source}>{source === "openai" ? "Codex" : "Claude Code"}</span>)}</div>}
               <div className={styles.cardFooter}><span>{conn ? conn.status === "connected" ? c.connected : c.expired : card.server ? c.notConnected : addCustom ? c.customReady : c.serverSetup}</span>
                 <button type="button" data-testid={card.id === "custom" ? "plugin-custom-add" : undefined} disabled={busy || (!card.server && !card.provider && !addCustom)}
@@ -218,8 +225,8 @@ export function PluginWorkspace() {
             <option value="none">{c.authNone}</option><option value="bearer">{c.authBearer}</option><option value="oauth">{c.authOAuth}</option></select></label>
           <p className={styles.help}>{c.customHelp}</p>
         </> : <>
-          <label>{c.title}<select value={serverId} onChange={e => chooseServer(e.target.value)} required>{inventory.servers.map(server => <option value={server.id} key={server.id}>{server.name}</option>)}</select></label>
-          {chosenServer && <p className={styles.help}>{chosenServer.origin}</p>}
+          <label>{c.title}<select value={serverId} onChange={e => chooseServer(e.target.value)} required>{inventory.servers.map(server => <option value={server.id} key={server.id}>{atlassianMcpProfile(server, lang)?.name ?? server.name}</option>)}</select></label>
+          {chosenServer && <p className={styles.help}>{chosenProfile?.endpoint ?? chosenServer.origin}</p>}
           {scopeServer && <PluginScopePicker server={scopeServer} value={scopes} onChange={setScopes} disabled={busy} copy={c} className={styles.scopePicker} />}
           {inventory.customEnabled && <button type="button" disabled={busy} onClick={openCustom}>{c.custom}</button>}
         </>}

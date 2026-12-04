@@ -16,7 +16,8 @@ import {
   updateOptimizerModel,
 } from "@/lib/autoRouterOptimizer";
 import { undoTunableByOperator, updateSettingAutoApply } from "@/lib/autoRouterTunables";
-import { activeExclusions } from "@/lib/autoRouterTunablesCore";
+import { AUTO_LLM_ROUTER_TIMEOUT_MS } from "@/lib/autoLlmRouterCore";
+import { activeExclusions, effectiveRouterTimeoutMs } from "@/lib/autoRouterTunablesCore";
 import { readAutoRouterTunables, readSettingAutoApply } from "@/lib/autoRouterTunablesRead";
 import { readRecAgentEnabled } from "@/lib/autoRouterRecAgent";
 import { setRecommendationStatus, updateRecAgentSwitch } from "@/lib/autoRouterRecommendations";
@@ -74,6 +75,7 @@ const stateResponse = async () => {
     settings: {
       autoApply: settingAutoApply,
       routerTimeoutMs: tunables.routerTimeoutMs,
+      effectiveBaseTimeoutMs: effectiveRouterTimeoutMs(tunables, AUTO_LLM_ROUTER_TIMEOUT_MS),
       excluded: activeExclusions(tunables, Date.now()),
     },
     recAgent: { enabled: recAgentEnabled },

@@ -101,6 +101,9 @@ export type HelpUiCopy = {
   askFollowUp: string;
   suggestions: string[];
   searchPlaceholder: string;
+  /** Visible label for the field; the placeholder disappears once the user types. */
+  searchLabel: string;
+  askLabel: string;
   searchEmpty: string;
   commonTasks: string;
   allGuides: string;

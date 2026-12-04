@@ -23,8 +23,8 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
     },
     index: {
       eyebrow: "What Tomverse does",
-      title: ["一个账户，", "七种用法。"],
-      body: "提问、比较、接续、连接、随身携带，甚至把代码交给它。现在 Tomverse 能用的功能，都汇集在这一页。",
+      title: ["一个账户，", "多种用法。"],
+      body: "提问、比较、接续、连接、随身携带，甚至把代码交给它。现在 Tomverse 能用的功能，都汇集在这一页。移动端应用尚未上线，已标注为“即将推出”；最后一张卡片是价格方案介绍。",
       cards: [
         { k: "Chat · Smart Adaptive", h: "适合问题的模型", p: "自动优化你的问题，并根据功能、质量和成本选择模型。也可以自己选。" },
         { k: "Chat · 接续对话", h: "原来的对话，直接接着聊", p: "接续从 ChatGPT · Claude · Gemini 导出的对话。Perplexity 的对话串以 Markdown 文件导入。" },
@@ -136,7 +136,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "使用演示数据录制的真实 Tomverse Review 画面。笔记本电脑是虚构产品，模型回答和分析均为示例。",
     },
     mobile: {
-      eyebrow: "Android · iOS · 即将推出",
       title: ["在桌前开始的对话，", "在口袋里继续。"],
       body: "同一个账户，同一份对话列表。上班路上用手机开始的聊天，坐到座位上可以在网页上直接接着聊。需要判断的问题，当场就能并排比较三个 AI 的回答。拍张照片就能直接提问；需要位置的问题，只有在你允许时才会使用位置。",
       soon: "即将推出",
@@ -243,8 +242,8 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
     },
     index: {
       eyebrow: "What Tomverse does",
-      title: ["一個帳戶，", "七種用法。"],
-      body: "提問、比較、接續、串接、隨身帶著走，甚至把程式碼交給它。現在 Tomverse 能用的功能，都整理在這一頁。",
+      title: ["一個帳戶，", "多種用法。"],
+      body: "提問、比較、接續、串接、隨身帶著走，甚至把程式碼交給它。現在 Tomverse 能用的功能，都整理在這一頁。行動版 App 尚未上線，已標示為「即將推出」；最後一張卡片是價格方案介紹。",
       cards: [
         { k: "Chat · Smart Adaptive", h: "適合問題的模型", p: "自動潤飾你的問題，並依功能、品質和成本挑選模型。也可以自己選。" },
         { k: "Chat · 接續對話", h: "原本的對話，直接接著聊", p: "接續從 ChatGPT · Claude · Gemini 匯出的對話。Perplexity 的討論串以 Markdown 檔案匯入。" },
@@ -356,7 +355,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "以示範資料錄製的實際 Tomverse Review 畫面。筆電是虛構產品，模型回答和分析均為範例。",
     },
     mobile: {
-      eyebrow: "Android · iOS · 即將推出",
       title: ["在桌前開始的對話，", "在口袋裡接著聊完。"],
       body: "同一個帳戶，同一份對話清單。通勤路上用手機開始的聊天，坐到位子上可以在網頁上直接接著聊。需要判斷的問題，當下就能並排比較三個 AI 的回答。拍張照片就能直接提問；需要位置的問題，只有在你允許時才會使用位置。",
       soon: "即將推出",
@@ -463,8 +461,8 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
     },
     index: {
       eyebrow: "What Tomverse does",
-      title: ["Un seul compte,", "sept façons de l’utiliser."],
-      body: "Posez vos questions, comparez, reprenez, connectez, emportez-le partout et confiez-lui même du code. Tout ce que vous pouvez faire aujourd’hui avec Tomverse, sur un seul écran.",
+      title: ["Un seul compte,", "plusieurs façons de l’utiliser."],
+      body: "Posez vos questions, comparez, reprenez, connectez, emportez-le partout et confiez-lui même du code. Tout ce que vous pouvez faire aujourd’hui avec Tomverse, sur un seul écran. Les applications mobiles ne sont pas encore disponibles : leur carte est marquée « Bientôt disponible », et la dernière carte présente les offres.",
       cards: [
         { k: "Chat · Smart Adaptive", h: "Le bon modèle pour chaque question", p: "Affine automatiquement votre question, puis choisit un modèle selon les fonctions, la qualité et le coût. Vous pouvez aussi choisir vous-même." },
         { k: "Chat · Reprendre une conversation", h: "Reprenez là où vous en étiez", p: "Poursuivez les conversations exportées depuis ChatGPT · Claude · Gemini. Les fils Perplexity s’importent en fichier Markdown." },
@@ -576,7 +574,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "Enregistré sur le véritable écran de Tomverse Review avec des données de démonstration. Les ordinateurs portables sont des produits fictifs, et les réponses des modèles comme l’analyse sont des exemples.",
     },
     mobile: {
-      eyebrow: "Android · iOS · Bientôt disponible",
       title: ["Commencée au bureau,", "terminée depuis votre poche."],
       body: "Le même compte, la même liste de conversations. Commencez un chat sur votre téléphone en allant au travail et poursuivez-le sur le web une fois à votre bureau. Pour une question qui demande réflexion, comparez sur place les réponses de trois IA côte à côte. Prenez une photo pour poser votre question aussitôt ; la localisation n’est utilisée que si vous l’autorisez.",
       soon: "Bientôt disponible",
@@ -683,8 +680,8 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
     },
     index: {
       eyebrow: "What Tomverse does",
-      title: ["Ein Konto,", "sieben Möglichkeiten."],
-      body: "Fragen, vergleichen, weiterführen, verbinden, mitnehmen und sogar Code übergeben. Alles, was Sie heute mit Tomverse tun können, auf einem Bildschirm.",
+      title: ["Ein Konto,", "mehrere Möglichkeiten."],
+      body: "Fragen, vergleichen, weiterführen, verbinden, mitnehmen und sogar Code übergeben. Alles, was Sie heute mit Tomverse tun können, auf einem Bildschirm. Die mobilen Apps sind noch nicht erschienen, deshalb trägt ihre Karte den Hinweis „Demnächst“; die letzte Karte erklärt die Tarife.",
       cards: [
         { k: "Chat · Smart Adaptive", h: "Das passende Modell für jede Frage", p: "Formuliert Ihre Frage automatisch präziser und wählt ein Modell nach Funktionen, Qualität und Kosten. Sie können auch selbst wählen." },
         { k: "Chat · Unterhaltung fortsetzen", h: "Genau dort weitermachen, wo Sie waren", p: "Setzen Sie Unterhaltungen fort, die Sie aus ChatGPT · Claude · Gemini exportiert haben. Perplexity-Threads kommen als Markdown-Datei." },
@@ -796,7 +793,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "Aufgenommen in der echten Tomverse-Review-Ansicht mit Demodaten. Die Laptops sind fiktive Produkte, Modellantworten und Analyse sind Beispiele.",
     },
     mobile: {
-      eyebrow: "Android · iOS · Demnächst",
       title: ["Am Schreibtisch begonnen,", "unterwegs weitergeführt."],
       body: "Dasselbe Konto, dieselbe Liste von Unterhaltungen. Beginnen Sie einen Chat auf dem Weg zur Arbeit am Handy und führen Sie ihn am Schreibtisch im Web nahtlos fort. Bei Fragen, die eine Abwägung erfordern, vergleichen Sie die Antworten von drei KIs direkt vor Ort nebeneinander. Fotografieren Sie etwas und fragen Sie sofort; Ihr Standort wird nur verwendet, wenn Sie es erlauben.",
       soon: "Demnächst",
@@ -903,8 +899,8 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
     },
     index: {
       eyebrow: "What Tomverse does",
-      title: ["Una sola cuenta,", "siete formas de usarla."],
-      body: "Pregunta, compara, continúa, conecta, llévalo contigo e incluso encárgale código. Todo lo que puedes hacer hoy en Tomverse, en una sola pantalla.",
+      title: ["Una sola cuenta,", "varias formas de usarla."],
+      body: "Pregunta, compara, continúa, conecta, llévalo contigo e incluso encárgale código. Todo lo que puedes hacer hoy en Tomverse, en una sola pantalla. Las apps móviles aún no han salido, así que su tarjeta indica «Próximamente»; la última tarjeta presenta los planes.",
       cards: [
         { k: "Chat · Smart Adaptive", h: "El modelo adecuado para cada pregunta", p: "Pule tu pregunta automáticamente y elige un modelo según funciones, calidad y coste. También puedes elegirlo tú." },
         { k: "Chat · Continuar una conversación", h: "Sigue justo donde lo dejaste", p: "Continúa conversaciones exportadas desde ChatGPT · Claude · Gemini. Los hilos de Perplexity entran como archivo Markdown." },
@@ -1016,7 +1012,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "Grabado en la pantalla real de Tomverse Review con datos de demostración. Los portátiles son productos ficticios, y las respuestas de los modelos y el análisis son ejemplos.",
     },
     mobile: {
-      eyebrow: "Android · iOS · Próximamente",
       title: ["Lo que empiezas en el escritorio,", "lo terminas desde el bolsillo."],
       body: "La misma cuenta, la misma lista de conversaciones. Empieza un chat en el móvil camino al trabajo y continúalo en la web al sentarte en tu sitio. Cuando una pregunta requiera criterio, compara allí mismo las respuestas de tres IA una al lado de otra. Haz una foto y pregunta al momento; la ubicación solo se usa si tú lo permites.",
       soon: "Próximamente",
@@ -1123,8 +1118,8 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
     },
     index: {
       eyebrow: "What Tomverse does",
-      title: ["Uma só conta,", "sete formas de usar."],
-      body: "Pergunte, compare, continue, conecte, leve com você e até entregue o código. Tudo o que dá para fazer hoje no Tomverse, em uma só tela.",
+      title: ["Uma só conta,", "várias formas de usar."],
+      body: "Pergunte, compare, continue, conecte, leve com você e até entregue o código. Tudo o que dá para fazer hoje no Tomverse, em uma só tela. Os apps móveis ainda não foram lançados, por isso o cartão indica «Em breve»; o último cartão apresenta os planos.",
       cards: [
         { k: "Chat · Smart Adaptive", h: "O modelo certo para cada pergunta", p: "Refina sua pergunta automaticamente e escolhe um modelo por recursos, qualidade e custo. Você também pode escolher." },
         { k: "Chat · Continuar uma conversa", h: "Continue de onde parou", p: "Continue conversas exportadas do ChatGPT · Claude · Gemini. Os threads do Perplexity entram como arquivo Markdown." },
@@ -1236,7 +1231,6 @@ export const homeV2Translations: Record<Exclude<Language, "ko" | "en">, HomeV2Co
       caption: "Gravado na tela real do Tomverse Review com dados de demonstração. Os notebooks são produtos fictícios, e as respostas dos modelos e a análise são exemplos.",
     },
     mobile: {
-      eyebrow: "Android · iOS · Em breve",
       title: ["A conversa que começou na mesa,", "termine no bolso."],
       body: "A mesma conta, a mesma lista de conversas. Comece um chat no celular a caminho do trabalho e continue na web quando chegar à sua mesa. Quando a pergunta exigir uma decisão, compare ali mesmo as respostas de três IAs lado a lado. Tire uma foto e pergunte na hora; a localização só é usada quando você permitir.",
       soon: "Em breve",

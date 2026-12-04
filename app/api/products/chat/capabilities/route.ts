@@ -3,16 +3,18 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { voiceConversationConfig } from "@tomverse/chat-core";
 import { randomUUID } from "node:crypto";
-import { desktopBillingEnabled, desktopCodeSessionEnabled, desktopDeepResearchEnabled, desktopReviewDeepResearchEnabled, desktopDriveEnabled, desktopPluginSourcesEnabled, desktopPluginsEnabled, desktopPromptRefinerEnabled, desktopProviderCliExecEnabled, desktopRemotePreviewEnabled, desktopVoiceEnabled } from "@/lib/nativeBearerGate";
+import { desktopAmuxDelegationEnabled, desktopBillingEnabled, desktopCodeSessionEnabled, desktopCodeTaskShareEnabled, desktopCodeTaskTitleEnabled, desktopDeepResearchEnabled, desktopReviewDeepResearchEnabled, desktopDriveEnabled, desktopPluginSourcesEnabled, desktopPluginsEnabled, desktopReviewPluginEnabled, desktopPromptRefinerEnabled, desktopProviderCliExecEnabled, desktopRemotePreviewEnabled, desktopVoiceEnabled } from "@/lib/nativeBearerGate";
 import { reasoningEffortStepsEnabled } from "@/lib/reasoningEffort";
 import { desktopManagedCodeEnabled } from "@/lib/desktopManagedCodeSwitch";
 import { codeWebSearchOffered } from "@/lib/codeWebSearch";
 import { externalApiEnabled, externalApiUserAllowed } from "@/lib/externalApiCatalogCore";
+import { routeOnlySwitchOn } from "@/lib/externalApiRouteOnlyCore";
 import { desktopCloudExecutionEnabled } from "@/lib/desktopCloudExecutionSwitch";
 import { mcpPreviewEnabled } from "@/lib/mcpConnectorPolicy";
 import { readGooglePickerConfig } from "@/lib/googleDrivePickerConfig";
 import { resolveProviderApiKey } from "@/lib/modelRegistryShared";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
+import { isAdminOwnerAccount } from "@/lib/adminAuth";
 import { DESKTOP_APP_ORIGIN, desktopAttachmentEnabled, desktopChatWriteEnabled, desktopReviewWriteEnabled, desktopReviewAnalysisEnabled, desktopComposerToolsEnabled } from "@/lib/desktopReadApiContract";
 import {
   getOperationalFeatureFlags, isChatStarterEnabled, isExternalContinuationEnabledCached, isExternalImportEnabled, isImageGenerationEnabledCached, isVoiceInputEnabled,
@@ -27,6 +29,8 @@ import { reviewEasyEnabled } from "@/lib/reviewRouting";
 import { refreshImageModelCatalog } from "@/lib/modelCatalog";
 import { imageModelOwner } from "@/lib/imageModelRegistry";
 import { imageGroupMaxModels } from "@/lib/imageGroupLimits";
+import { chatImageTriageModelId } from "@/lib/chatImageIntent";
+import { desktopImageAutoSelectionEnabled } from "@/lib/nativeBearerGate";
 
 import { autoAvailabilityFor } from "@/lib/autoAvailability";
 import { autoSelectionCapability } from "@/lib/autoRoutingUi";
@@ -46,7 +50,7 @@ import { promptRefinerChatExecutionRelease } from
 
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
-async function desktopChatCapabilities(userId: string, orderSeed: number | null) {
+async function desktopChatCapabilities(userId: string, orderSeed: number | null, email: string | null) {
   const desktopWrite = desktopChatWriteEnabled();
   const desktopReview = desktopReviewWriteEnabled();
   const attachmentAccess = desktopAttachmentEnabled();
@@ -61,7 +65,10 @@ async function desktopChatCapabilities(userId: string, orderSeed: number | null)
   const desktopAttachments = attachments && plan?.allowAttachments === true;
   const imageEnabled = reviewPlan && planAllowsFeature(reviewPlan, "imageGeneration") &&
     await isImageGenerationEnabledCached().catch(() => false);
-  const catalog = imageEnabled ? await refreshImageModelCatalog().catch(() => []) : [];
+  const [catalog, imageRouter] = await Promise.all([
+    imageEnabled ? refreshImageModelCatalog().catch(() => []) : [],
+    imageEnabled && desktopImageAutoSelectionEnabled() ? chatImageTriageModelId() : null,
+  ]);
   const images = catalog.filter((model) => !model.disabledReason).map((model) => ({
     id: model.id, name: model.name, provider: imageModelOwner(model), pricingVersion: model.pricingVersion,
     prices: model.prices.map(({ quality, size, credits }) => ({ quality, size, credits })),
@@ -105,6 +112,7 @@ async function desktopChatCapabilities(userId: string, orderSeed: number | null)
     // and the "+" menu's choices for a Review only where the server it reached says so, whatever its own version.
     desktopTurnLocation: desktopWrite || desktopReview,
     desktopChatPlugin: desktopWrite && desktopPluginsEnabled() && mcpPreviewEnabled(),
+    desktopReviewPlugin: desktopReview && desktopReviewPluginEnabled() && mcpPreviewEnabled(),
     desktopReviewContext: desktopReview,
     desktopReviewTools: desktopReview && desktopComposerToolsEnabled(),
     // The reasoning steps a Desktop turn may ask for (the catalogue lists them per model), and the Prompt Refiner
@@ -120,8 +128,14 @@ async function desktopChatCapabilities(userId: string, orderSeed: number | null)
     desktopRemotePreview: desktopRemotePreviewEnabled(),
     // Code with the person's own Codex or Claude Code: a Desktop build offers the route only where this says so. The run itself calls no server route.
     desktopProviderCliExec: desktopProviderCliExecEnabled(),
+    desktopCodeTaskTitle: desktopCodeTaskTitleEnabled(),
+    desktopCodeTaskShare: desktopCodeTaskShareEnabled(),
+    desktopCodeTaskShareManagement: true,
+    desktopAmuxDelegation: desktopAmuxDelegationEnabled() && isAdminOwnerAccount({ id: userId, email }),
+    desktopCodeRouteOnly: desktopProviderCliExecEnabled() && routeOnlySwitchOn(process.env) &&
+      externalApiEnabled(process.env) && externalApiUserAllowed(process.env, userId),
     ...(reviewPlan ? { desktopReview: { easy: reviewEasyEnabled(), modelLimit: effectivePlanModelLimit(reviewPlan), plan: reviewPlan.tier } } : {}),
-    ...(images.length ? { desktopImages: { maxModels: imageGroupMaxModels(), models: images } } : {}),
+    ...(images.length ? { desktopImages: { maxModels: imageGroupMaxModels(), models: images, ...(imageRouter ? { autoSelection: true } : {}) } } : {}),
   };
 }
 
@@ -201,7 +215,7 @@ export async function GET(request: Request) {
     const [availability, desktop] = await Promise.all([
       autoAvailabilityFor(session.user.id),
       request.headers.get("origin") === DESKTOP_APP_ORIGIN
-        ? desktopChatCapabilities(session.user.id, parseStarterOrderSeed(new URL(request.url).searchParams.get("starterOrder")))
+        ? desktopChatCapabilities(session.user.id, parseStarterOrderSeed(new URL(request.url).searchParams.get("starterOrder")), session.user.email ?? null)
         : null,
     ]);
     const voice = voiceConversationConfig(process.env);

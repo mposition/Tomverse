@@ -13,7 +13,7 @@ import {
 import type { SandboxFacts } from "../schedule-policy";
 import type { WorkerCommand } from "./messages";
 import { ScheduleEngine, type LaunchOutcome } from "./schedule-engine";
-import { TaskLanes, type LaneProcess, type LaneSpec } from "./task-lanes";
+import { TaskLanes, type LaneProcess, type LaneResult, type LaneSpec, type LaneWorkspace } from "./task-lanes";
 
 /**
  * The Electron side of parallel tasks and scheduled runs: one runtime process per lane, the clock, the notifications, the windows a
@@ -27,18 +27,18 @@ export type ParallelEnv = {
   /** A test or QA build: schedules are checked every few hundred milliseconds instead of every few seconds. */
   fastClock: boolean;
   fork(): Electron.UtilityProcess;
-  permissionMessage(): Extract<WorkerCommand, { type: "permissions" }>;
+  permissionMessage(start: LaneWorkspace, kept?: Extract<WorkerCommand, { type: "permissions" }>): Extract<WorkerCommand, { type: "permissions" }>;
   language(): Language;
   broadcast(): void;
   /** The task the open window runs, when it runs one: it counts toward the limit and holds its folder. */
   foreground(): { key: string; busy: boolean; folder: string; title: string; status: RunStatus; taskId: string | null; changes: number; detail?: string; startedAt?: number } | null;
   stopForeground(): void;
   /** A task that ran next to the open one ended: its saved history is new to the list. */
-  taskSaved(): void;
+  taskSaved(task: Task | null, key: string, review?: LaneResult["independentReview"]): void;
   /** Shows the next waiting card in the approval window when nothing else is shown. */
   pumpApprovals(): void;
   newWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow;
-  gitAction(lane: { key: string; folder: string; title: string; isolated: boolean; project: LaneSpec["start"]["project"] }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
+  gitAction(lane: { key: string; folder: string; title: string; isolated: boolean; project: LaneSpec["start"]["project"]; canUseCliGit?: () => boolean }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
   schedule: {
     openProject(): string | null;
     gitProject(): boolean;
@@ -76,7 +76,7 @@ function endProcessTree(child: Electron.UtilityProcess) {
   child.kill();
 }
 
-function adapt(child: Electron.UtilityProcess): LaneProcess {
+export function adapt(child: Electron.UtilityProcess): LaneProcess {
   return {
     postMessage: (message) => child.postMessage(message),
     onMessage: (listener) => { child.on("message", listener); },
@@ -100,7 +100,7 @@ export function createParallelHost(env: ParallelEnv) {
     external: () => { const open = env.foreground(); return open?.busy ? [{ folder: open.folder }] : []; },
     permissionMessage: env.permissionMessage,
     changed: () => changed(),
-    settled: (result) => { env.taskSaved(); engine.settled(result); },
+    settled: (result) => { env.taskSaved(result.task, result.key, result.independentReview); engine.settled(result); },
     gitAction: env.gitAction,
   });
 
@@ -245,7 +245,7 @@ export function createParallelHost(env: ParallelEnv) {
 
   return {
     lanes, engine, start, shutdown, parallelView, scheduleView, command, schedules, permissionChanged, detach,
-    submit: (spec: LaneSpec) => lanes.submit(spec),
+    submit: (spec: LaneSpec, prepare?: () => void) => lanes.submit(spec, prepare),
   };
 }
 

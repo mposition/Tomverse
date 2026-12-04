@@ -83,3 +83,12 @@ export const resolveChatStreamKeepalivePlan = (
     CHAT_SERVER_FIRST_TOKEN_DEADLINE_MS
   ),
 });
+
+/** Optional notice threshold. It must precede the existing first-token deadline. */
+export function resolveManualApexDelayNoticeMs(
+  firstTokenDeadlineMs: number,
+  env: Record<string, string | undefined> = process.env
+) {
+  const value = boundedMs(env.CHAT_MANUAL_APEX_DELAY_NOTICE_MS, 0, firstTokenDeadlineMs);
+  return value > 0 && value < firstTokenDeadlineMs ? value : null;
+}

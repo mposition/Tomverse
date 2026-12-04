@@ -129,6 +129,11 @@ test("one dropdown under the composer replaces Agent / Ask / Plan: four modes, a
     await choose(page, "ask");
     await send("Hold this request");
     await expect.poll(async () => (await state(page)).busy).toBe(true);
+    const spinner = page.locator(".task-status .code-running-spinner");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect(spinner).toHaveCSS("animation-name", "location-rotate");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(spinner).toHaveCSS("animation-name", "none");
     await button(page).click();
     await expect(page.getByTestId("permission-popover")).toContainText("From the next tool call of the running task.");
     await page.getByTestId("permission-item-read_only").click();
@@ -136,6 +141,7 @@ test("one dropdown under the composer replaces Agent / Ask / Plan: four modes, a
     assert.equal((await state(page)).permissions?.mode, "read_only");
     hold?.();
     await expect.poll(async () => (await state(page)).busy).toBe(false);
+    await expect(spinner).toHaveCount(0);
 
     // Auto review and Allow all are for the Tomverse API route. On any other route they stay listed, switched off, with the reason.
     await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
@@ -150,10 +156,10 @@ test("one dropdown under the composer replaces Agent / Ask / Plan: four modes, a
     assert.equal((await state(page)).permissions?.mode, "read_only");
     await page.getByTestId("permission-item-read_only").click();
     await expect(button(page)).toHaveAttribute("data-mode", "read_only");
-    // Another project takes the app's mode over (beta's own), so the file the app keeps no longer says Read only.
+    // Beta keeps its own previously confirmed Allow all mode.
     await page.getByTestId("code-project-picker").click();
     await page.getByTestId(/^environment-project-/).filter({ hasText: "beta" }).click();
-    await expect(button(page)).toHaveAttribute("data-mode", "ask");
+    await expect(button(page)).toHaveAttribute("data-mode", "allow_all");
 
     // The remembered modes survive a restart.
     await app.close();
@@ -164,6 +170,9 @@ test("one dropdown under the composer replaces Agent / Ask / Plan: four modes, a
     await again.getByTestId(/^environment-project-/).filter({ hasText: "alpha" }).click();
     await expect(again.getByTestId("code-project-picker")).toContainText("alpha");
     await expect(button(again)).toHaveAttribute("data-mode", "read_only");
+    await again.getByTestId("code-project-picker").click();
+    await again.getByTestId(/^environment-project-/).filter({ hasText: "beta" }).click();
+    await expect(button(again)).toHaveAttribute("data-mode", "allow_all");
   } finally {
     hold?.();
     if (previousHome === undefined) delete process.env.TOMVERSE_HOME;

@@ -140,6 +140,43 @@ that reason: a silent reshuffle mid-measurement replaces the population under
 the metrics without replacing the metrics. Change it deliberately, and treat
 the figures either side as separate runs.
 
+### Reading the router deadline
+
+Admin › Routing › Optimizer shows the effective base deadline, including when
+there is no stored override. Use `timeoutMs` in `chat_auto_llm_router` for
+the deadline used by an individual call. Rewrite and combined image intent
+can use a longer deadline than the base.
+
+Admin › Routing › Stats shows recorded Chat LLM Router timeouts, other errors,
+and call p50/p90 from the same sample. Use the 7-day or 30-day window and
+Refresh for continued observation. At the row limit, the view labels the
+sample as partial. The call records have a different denominator from the
+executed Auto turns elsewhere on the page.
+
+Join `auto_llm_router_call_failed` by `traceId` before interpreting timeout
+counts. `abortSource: router_deadline` means the app timer fired first.
+`abortSource: caller` identifies a caller cancellation. Provider HTTP
+failures retain their own status codes. Match the observed deadline and
+request shape when comparing p90 or considering a setting proposal.
+
+For that comparison, export the structured `chat_auto_llm_router` and
+`auto_llm_router_call_failed` events from one deployment and window as JSON or
+JSON Lines. Run the report from local PowerShell at the repository root with
+Node and the project dependencies installed. It reads the local export.
+
+```powershell
+node --import tsx scripts/report-auto-router-deadlines.mjs --logs router-events.jsonl
+```
+
+The report groups observations by applied deadline, router model and version,
+surface, and recorded request shape. Read the picked-call p90 margin alongside
+the full latency distribution, timeout count, and observed failure causes.
+Deadlines absent from both matching events stay unknown. A legacy timeout
+without an abort source or a provider HTTP status has an unknown cause, even
+if its elapsed time is close to the deadline. The log population also includes
+external API calls and older records with an unknown surface. Compare the
+same group and use its own denominator.
+
 ## 4. Who is excluded, and why
 
 - **Guests.** Structural rather than commercial: Auto's stickiness and

@@ -243,9 +243,9 @@ test("a reattached turn's latency is recorded when the poller settles it", () =>
     source.indexOf("// The bundle actually presented")
   );
   assert.match(handOff, /completed: \(\) => latency\.finish\("completed"\)/);
-  assert.match(handOff, /latency\.finish\(interruption\.kind === "timeout" \? "cancelled" : "failed"\)/);
+  assert.match(handOff, /latency\.finish\("failed", interruption\.kind === "timeout" \? "client_deadline" : undefined\)/);
   assert.match(handOff, /latencyHandedOff = true;/);
-  assert.match(source, /if \(!latencyHandedOff\) latency\.finish\(/);
+  assert.match(source, /if \(!latencyHandedOff\) \{[^}]*latency\.finish\(/);
   const poll = source.slice(source.indexOf("const pollOne = async"), source.indexOf("const loop = async"));
   assert.match(poll, /settleInterruptedChatAttempt\(key, assistantMessageId\)\?\.completed\?\.\(\)/);
 });

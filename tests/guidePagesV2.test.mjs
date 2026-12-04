@@ -58,6 +58,51 @@ test("guide text stays at or above the 11px floor and uses the locale font varia
   assert.doesNotMatch(css, /font-family:\s*["']?Geist/);
 });
 
+test("the desktop comparison table keeps task names whole instead of splitting words", () => {
+  let columns = null;
+  let headerWrap = null;
+  root.walkAtRules("media", (at) => {
+    if (!/min-width:\s*641px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      rule.walkDecls((decl) => {
+        if (rule.selector === ".tv-page .gd-matrix .mrow" && decl.prop === "grid-template-columns") columns = decl.value;
+        if (rule.selector === ".tv-page .gd-matrix .mrow > b" && decl.prop === "overflow-wrap") headerWrap = decl.value;
+      });
+    });
+  });
+  // "explanations" at 14px/800 needs about 100px; the cell has 32px of padding.
+  const taskColumn = Number(/^(\d+)px\b/.exec(columns ?? "")?.[1]);
+  assert.ok(taskColumn - 32 >= 120, `task column ${columns}`);
+  assert.equal(headerWrap, "break-word");
+});
+
+test("the scroll reveal of guide rows never dims their text", () => {
+  // A view() timeline that does not advance (full-page capture, a stalled scroll) would
+  // hold the first keyframe, so the reveal may slide the body but not fade it.
+  const shared = postcss.parse(read("components/marketing/v2/v2-pages.css"));
+  let found = false;
+  shared.walkAtRules("keyframes", (at) => {
+    if (at.params !== "tvp-secIn") return;
+    found = true;
+    at.walkDecls("opacity", (decl) => assert.equal(Number(decl.value), 1, `${decl.parent.selector} { opacity: ${decl.value} }`));
+  });
+  assert.ok(found, "tvp-secIn keyframes exist");
+});
+
+test("the file analysis result cards stay visible before the scroll reveal fires", () => {
+  // A full-page capture or the stacked mobile layout may never trip the observer, which
+  // left an empty box under the PDF card; the reveal may slide the cards but not hide them.
+  const shared = postcss.parse(read("components/marketing/v2/v2-pages.css"));
+  let found = false;
+  shared.walkRules((rule) => {
+    if (!rule.selector.includes(".fx-item")) return;
+    found = true;
+    rule.walkDecls("opacity", (decl) => assert.equal(Number(decl.value), 1, `${rule.selector} { opacity: ${decl.value} }`));
+    rule.walkDecls(/^(visibility|display)$/, (decl) => assert.ok(!/hidden|none/.test(decl.value), `${rule.selector} { ${decl.prop}: ${decl.value} }`));
+  });
+  assert.ok(found, ".fx-item rules exist");
+});
+
 test("the guides can be paused from the page root", () => {
   assert.match(css, /\.tv-page\[data-motion="paused"\]/);
   const page = read("components/marketing/v2/guides/GuidePage.tsx");
@@ -160,6 +205,12 @@ test("guide interface copy is complete in every language", () => {
   assert.equal(guidesUiCopy.en.allFormats, "See all formats");
 });
 
+test("English file demo reports the venue as not yet announced, as the notice says", () => {
+  assert.deepEqual(guidesUiCopy.en.fileDemo.items.at(-1), ["Venue", "Not yet announced"]);
+  assert.equal(guidesUiCopy.en.facts.legend.at(-1), "Venue not yet announced");
+  assert.ok(!JSON.stringify(guidesUiCopy.en).includes("ndecided"));
+});
+
 test("guide tab names match the footer's guide list", () => {
   const chrome = read("components/marketing/MarketingChrome.tsx");
   for (const locale of SEO_LOCALES) {
@@ -200,4 +251,75 @@ test("the model comparison names the pair from the shared reference list", () =>
   // No model name is typed into the template; badges follow the reference list.
   assert.doesNotMatch(page, /GPT[ -]?\d|Claude (?:Haiku|Sonnet|Opus|Fable)/);
   assert.doesNotMatch(read("components/marketing/v2/guides/GuideVisuals.tsx"), /GPT[ -]?\d|Claude (?:Haiku|Sonnet|Opus|Fable)/);
+});
+
+// ---- Phone layout fixes (320px review) ----
+test("the figure caption does not reuse the capability-index card class", () => {
+  // `.cap` carries padding and a 196px min-height; the caption under the example cards
+  // picked it up and left a large empty block on every width.
+  const visuals = read("components/marketing/v2/guides/GuideVisuals.tsx");
+  assert.doesNotMatch(visuals, /className="cap"/);
+  assert.match(visuals, /className="gd-cap"/);
+  assert.match(read("components/marketing/v2/v2-pages.css"), /\.tv-page \.gd-vis \.gd-cap \{/);
+});
+
+test("the guide tabs become one sideways scrolling row on phones", () => {
+  let tabs = null;
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*639px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      if (rule.selector !== ".tv-page .gd-tabs") return;
+      tabs = Object.fromEntries(rule.nodes.filter((node) => node.type === "decl").map((node) => [node.prop, node.value]));
+    });
+  });
+  assert.ok(tabs, "a phone rule for .gd-tabs exists");
+  assert.equal(tabs["flex-wrap"], "nowrap");
+  assert.equal(tabs["overflow-x"], "auto");
+  assert.match(read("components/marketing/v2/guides/GuidePage.tsx"), /ref=\{tabsRef\} className="gd-tabs"/);
+});
+
+test("the phone tab row fades the edge that hides more guides", () => {
+  const masks = {};
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*639px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      const match = rule.selector.match(/^\.tv-page \.gd-tabs\[data-more="(\w+)"\]$/);
+      if (!match) return;
+      masks[match[1]] = rule.nodes.find((node) => node.type === "decl" && node.prop === "mask-image")?.value;
+    });
+  });
+  for (const side of ["start", "end", "both"]) assert.match(masks[side] ?? "", /transparent/, `${side} fades`);
+  const page = read("components/marketing/v2/guides/GuidePage.tsx");
+  assert.match(page, /nav\.dataset\.more = /);
+  assert.match(page, /addEventListener\("scroll", update/);
+});
+
+test("the demo video keeps its poster visible until a frame is decoded", () => {
+  const visuals = read("components/marketing/v2/guides/GuideVisuals.tsx");
+  assert.match(visuals, /className="gd-demo-poster"/);
+  assert.match(visuals, /data-testid="guide-demo-play"/);
+  let hidden = null;
+  let shown = null;
+  root.walkRules((rule) => {
+    if (rule.selector === ".tv-page .gd-demo .gd-demo-stage video") rule.walkDecls("opacity", (decl) => { hidden = decl.value; });
+    if (rule.selector === '.tv-page .gd-demo[data-status="ready"] .gd-demo-stage video') rule.walkDecls("opacity", (decl) => { shown = decl.value; });
+  });
+  assert.equal(hidden, "0");
+  assert.equal(shown, "1");
+  for (const lang of Object.keys(guidesUiCopy)) {
+    assert.ok(guidesUiCopy[lang].demoLoading && guidesUiCopy[lang].demoPlay, `${lang} demo labels`);
+  }
+});
+
+test("the Review workspace keeps the per-provider hint visible in the phone chip list", () => {
+  // The "model selected for each prompt" line used to be display:none under 768px, so phones
+  // only saw provider names while desktop showed the hint.
+  const studio = postcss.parse(read("components/chat/review-studio.css"));
+  const display = [];
+  studio.walkRules(".review-participant-list small", (rule) => {
+    if (rule.parent?.type !== "atrule" || !/max-width/.test(rule.parent.params)) return;
+    rule.walkDecls("display", (decl) => display.push(decl.value));
+  });
+  assert.ok(display.length > 0, "a phone rule exists");
+  assert.ok(display.every((value) => value !== "none"), `display ${display}`);
 });

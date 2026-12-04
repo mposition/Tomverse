@@ -11,6 +11,10 @@ import { chatPageContent } from "../components/marketing/v2/chat/chatPageContent
 import { cliPageContent } from "../components/marketing/v2/cli/cliPageContent.ts";
 import { developersPageContent, developersPageSeo } from "../components/marketing/v2/developers/developersPageContent.ts";
 import { helpCentreCopy } from "../lib/helpCentre/copy/index.ts";
+import { INPUT_CREDIT_MULTIPLIERS } from "../lib/models.ts";
+import { policyPageContent } from "../components/marketing/v2/policy/policyPageContent.ts";
+import { modelsPageContent } from "../components/marketing/v2/models/modelsPageContent.ts";
+import { reviewWorkspaceCopy } from "../lib/reviewWorkspaceCopy.ts";
 
 test("two-reviewer explanation reports quote evidence without promising provider independence or a correct-answer consensus", () => {
   const copy = landingCopy.en.loop;
@@ -98,6 +102,14 @@ test("Korean homepage action buttons name products like the header menu", () => 
   assert.match(final.review, /^답변 비교/);
 });
 
+test("Korean homepage tagline and section eyebrow are in Korean, keeping only the brand name", () => {
+  const { hero, index } = homeV2Content.ko;
+  for (const text of [hero.threadsMany, hero.threadsOne, index.eyebrow]) {
+    assert.match(text, /[가-힣]/, text);
+    assert.doesNotMatch(text.replace(/Tomverse|AI/g, ""), /[A-Za-z]/, text);
+  }
+});
+
 test("Korean public copy and help centre name the product 스마트 자동(Smart Adaptive), never a bare English name", () => {
   const surfaces = {
     home: homeV2Content.ko,
@@ -120,4 +132,44 @@ test("Korean public copy and help centre name the product 스마트 자동(Smart
   }
   // The first mention in the FAQ introduces the English name once.
   assert.ok(JSON.stringify(infoPages.faq.ko).includes("스마트 자동(Smart Adaptive)"));
+});
+
+test("credits FAQ states the input-length thresholds the credit multiplier really uses", () => {
+  const unseparated = (text) => text.replace(/(\d)[,.\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1");
+  const credits = (locale) => infoPages.faq[locale].sections.find((section) => section.body.includes("8") && section.link?.href === "/pricing" || /\b1[.,]5\b/.test(section.body));
+  for (const locale of SEO_LOCALES) {
+    const section = credits(locale);
+    assert.ok(section, `${locale}: credits FAQ not found`);
+    const body = unseparated(section.body);
+    for (const { aboveTokens } of INPUT_CREDIT_MULTIPLIERS) {
+      assert.ok(body.includes(String(aboveTokens)), `${locale}: FAQ omits the ${aboveTokens}-token threshold`);
+    }
+  }
+});
+
+test("homepage index intro no longer counts ways, and flags the unreleased mobile card in every language", () => {
+  for (const locale of SEO_LOCALES) {
+    const { index } = homeV2Content[locale];
+    assert.doesNotMatch(index.title.join(" "), /일곱|seven|七|sept|sieben|siete|sete/i, `${locale}: title still states a count`);
+    const mobile = index.cards[4];
+    assert.ok(mobile.k.includes(homeV2Content[locale].mobile.soon), `${locale}: mobile card is not marked as not released yet`);
+    assert.ok(index.body.includes(homeV2Content[locale].mobile.soon), `${locale}: index intro does not explain the unreleased card`);
+  }
+});
+
+test("safety file example names the unsupported format and a readable alternative in every language", () => {
+  for (const locale of SEO_LOCALES) {
+    const [, name, note] = policyPageContent[locale].safety.file.rows[2];
+    assert.ok(name.endsWith(".xyz"), `${locale}: example file is not the .xyz sample`);
+    assert.ok(note.includes(".xyz") && note.includes("PDF"), `${locale}: reason does not name the format and a readable alternative`);
+  }
+});
+
+test("Korean review workspace and models page show no untranslated Deep Research or bare credit figure", () => {
+  assert.doesNotMatch(reviewWorkspaceCopy.ko.researchHint, /[A-Za-z]{3,} Research/);
+  assert.match(reviewWorkspaceCopy.ko.researchHint, /심층 조사/);
+  for (const locale of SEO_LOCALES) {
+    const [one, many] = modelsPageContent[locale].list.creditUnit;
+    assert.ok(one.includes("/") && many.includes("/"), `${locale}: model card credit unit does not say what the figure is per`);
+  }
 });

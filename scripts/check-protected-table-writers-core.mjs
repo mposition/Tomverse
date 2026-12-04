@@ -1482,6 +1482,14 @@ export const RAW_SQL_ALLOWLIST = [
       " The migration only replaces the same five CHECK constraints as the antigravity one (registry class, the two CLI model tables' CLI, and the usage ledger's source and shape); its write verbs are the DROP/ADD CONSTRAINT clauses and words of comments. It writes no row.",
   })),
   {
+    path: "prisma/migrations/20261201130000_amux_kimi_claude_result/migration.sql",
+    table: "AmuxCliUsageEvent",
+    tableMentions: 1,
+    writeVerbs: 2,
+    reason:
+      "Owner decision 2026-12-01: replaces the usage ledger's shape CHECK so Kimi's source is kimi_claude_result, Claude Code's result JSON. Its write verbs are the DROP/ADD CONSTRAINT clauses. It writes no row.",
+  },
+  {
     path: "prisma/migrations/20261106200000_amux_cli_usage_failure_kind/migration.sql",
     table: "AmuxCliUsageEvent",
     tableMentions: 3,
@@ -4732,11 +4740,11 @@ export const RUNTIME_SQL_ALLOWLIST = [
       "AMUX v4 activation diagnostic: one pg import; a fixed allowlist of ciphertext/key columns (now including the v19 session result and, from 2026-11-18, the v22 changed-path list ciphertext) yields counts only inside BEGIN REPEATABLE READ READ ONLY with statement and idle-transaction timeouts. No audit, model call, switch or body write. S3 probes only version listing in an unused namespace and bucket versioning status; neither proves key deletion. Fingerprint is bound to the complete reviewed script.",
   },
   {
-    path: "scripts/compare-chat-presearch.mjs",
-    sha256: "2f4b12b5fa1b4ab545880172ef30b2d575ba962f2d87719dc81c7ba16a73fb17",
+    path: "scripts/read-chat-presearch-timings.mjs",
+    sha256: "63e2d94980436ffd7034af8af6d1d5c18f65c41e2696af77407d5b90a25973c6",
     count: 1,
     reason:
-      "Local presearch comparison (--db): one pg import; a single parameterized SELECT over ResponseLatencySample inside BEGIN READ ONLY with a statement timeout. No write.",
+      "Local presearch comparison (--db) reader: one pg import; a single parameterized SELECT over ResponseLatencySample inside BEGIN READ ONLY with a statement timeout. No write. The report's aggregation does not import a database driver.",
   },
   {
     path: "scripts/baseline-existing-database.mjs",

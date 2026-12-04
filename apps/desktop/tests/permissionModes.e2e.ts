@@ -88,7 +88,9 @@ test("permission modes: read-only refuses a change, Allow all asks first and sta
     await closeSettings();
     await expect(page.getByTestId("permission-picker")).toContainText("Allow all is on");
 
-    // With Allow all the change goes ahead with no approval window.
+    // Start an agent task with Allow all after the read-only conversation.
+    await page.evaluate(() => window.desktop.newTask());
+    await expect.poll(() => page.evaluate(async () => (await window.desktop.state()).task)).toBeNull();
     await sendRequest("Change the sample file again");
     await expect(page.getByText("Allow all: the change was made.", { exact: true })).toBeVisible();
     assert.equal(await readFile(join(root, "sample.txt"), "utf8"), "everything\n");

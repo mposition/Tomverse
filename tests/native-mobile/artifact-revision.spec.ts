@@ -86,9 +86,18 @@ test("Native Korean workbook preparation keeps the visible localized request and
 });
 
 test("Native revision is capability-off by default while Save file remains", async ({ page }) => {
-  await open(page, { enabled: false });
+  await open(page, { enabled: false, formats: ["docx", "pptx"] });
   await expect(page.getByTestId("native-artifact-revise")).toHaveCount(0);
+  await expect(page.getByText(/A revised copy may differ from this file/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Save file", exact: true })).toHaveCount(2);
+});
+
+test("Native Korean Word cards attach formatting guidance to Create a revision", async ({ page }) => {
+  await open(page, { formats: ["docx"], language: "ko" });
+  const revise = cards(page).first().getByRole("button", { name: "수정본 만들기" });
+  await expect(revise).toHaveAccessibleDescription(/수정본의 서식, 이미지, 레이아웃은 이 파일과 다를 수 있습니다/);
+  await expect(revise.locator("..").getByText(/수정본의 서식/)).toBeVisible();
+  await expect(cards(page).first()).not.toContainText("추출한 텍스트");
 });
 test("Native selects the older exact same-name artifact and keeps preparation-time typing without Send", async ({ page }) => {
   await open(page); await input(page).fill("Original draft"); await fixture(page, { hold: true });
@@ -186,8 +195,9 @@ test("Native reload restores the visible request and opaque chip; two explicit s
 });
 test("Native shows truthful Office and legacy-workbook requests and real parent focus", async ({ page }) => {
   await open(page, { formats: ["docx", "xlsx"] });
-  await expect(cards(page).first()).toContainText("extracted text");
-  await cards(page).first().getByTestId("native-artifact-revise").click(); await expect(input(page)).toHaveValue(/extracted text/);
+  const reviseOffice = cards(page).first().getByTestId("native-artifact-revise");
+  await expect(reviseOffice).toHaveAccessibleDescription(/A revised copy may differ from this file/);
+  await reviseOffice.click(); await expect(input(page)).toHaveValue(/extracted text/);
   await page.getByRole("button", { name: "Remove attachment: report.docx", exact: true }).click(); await input(page).fill("");
   await cards(page).last().getByTestId("native-artifact-revise").click();
   await expect(input(page)).toHaveValue(/Preserve its sheets, columns, rows and unchanged cells/);

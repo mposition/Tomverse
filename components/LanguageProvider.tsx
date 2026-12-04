@@ -58,6 +58,11 @@ const lookup = (dictionary: unknown, keys: string[]) => {
     return typeof value === "string" ? value : undefined;
 };
 
+export function translate(language: Language, key: string): string {
+    const keys = key.split(".");
+    return lookup(dictionaries[language], keys) ?? lookup(en, keys) ?? key;
+}
+
 const detectBrowserLanguage = (): Language | null => {
     if (typeof navigator === "undefined") return null;
 
@@ -145,10 +150,7 @@ export function LanguageProvider({
     // loader, where a re-run landing inside an in-flight fetch left the panel
     // stuck on its loading placeholder.
     const t = useCallback(
-        (key: string) => {
-            const keys = key.split(".");
-            return lookup(dictionaries[lang], keys) ?? lookup(en, keys) ?? key;
-        },
+        (key: string) => translate(lang, key),
         [lang]
     );
 

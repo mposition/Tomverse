@@ -10,7 +10,7 @@ for (const width of [320, 1440]) for (const theme of ["light", "dark"] as const)
     await setDeterministicTheme(page, theme);
     await page.goto("/pricing?lang=ko");
     const intro = page.locator(".hero-lede");
-    for (const word of ["할당량은", "듭니다."]) expect(await renderedWordLineCount(intro, word)).toBe(1);
+    for (const word of ["할당량이", "듭니다."]) expect(await renderedWordLineCount(intro, word)).toBe(1);
     const free = page.getByTestId("pricing-plan-card-free");
     expect(await renderedWordLineCount(free.locator("li").filter({ hasText: "다운로드" }), "다운로드")).toBe(1);
     const pro = page.getByTestId("pricing-plan-card-pro");

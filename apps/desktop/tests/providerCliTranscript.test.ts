@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LIVE_CLI_LIMITS } from "../src/provider-cli-exec-contract";
-import { approvalRequestFor, createTranscript, holdsText, withoutKey } from "../src/host/provider-cli-transcript";
+import { approvalRequestFor, createTranscript, holdsText, liveCliContext, liveCliConversation, withoutKey } from "../src/host/provider-cli-transcript";
+import { reportedTaskList, requestedItems, taskListBlock } from "../src/reported-task-list";
 import type { ExecEvent } from "../src/host/provider-cli-exec";
 
 // A made-up Z.ai key, put together at run time so no credential-shaped literal sits in the source.
@@ -15,6 +16,50 @@ const apply = (events: ExecEvent[]) => {
   return transcript;
 };
 
+test("an API checklist survives a CLI handoff without treating pending work as done", () => {
+  const previous = { title: "Work", entries: [{ role: "user" as const, text: "Read and test" }, { role: "plan" as const }], changes: [],
+    plan: { activeId: "test", items: [{ id: "read", title: "Read", complete: true, cancelled: false, evidence: [] },
+      { id: "test", title: "Test", complete: false, cancelled: false, evidence: [] }] } };
+  const restored = liveCliConversation(previous, "Continue", undefined);
+  const report = restored.entries[1];
+  assert.ok(report?.role === "assistant");
+  const { steps } = reportedTaskList(report.text);
+  assert.deepEqual(steps, [{ title: "Read", status: "completed" }, { title: "Test", status: "in_progress" }]);
+  assert.deepEqual(JSON.parse(liveCliContext({ ...restored, checks: [] }, clean)).lastReportedSteps, steps);
+  assert.deepEqual(JSON.parse(liveCliContext({ ...previous, checks: [] }, clean)).lastReportedSteps, steps);
+});
+
+test("readable checklists preserve ordinary Markdown and never infer completion from prose", () => {
+  const block = taskListBlock([{ title: "Inspect", status: "in_progress" }]);
+  assert.equal(reportedTaskList(block + "\n**Working**").body, "**Working**");
+  // A sentence that introduces the list stays as the answer; the block still becomes the list.
+  assert.deepEqual(reportedTaskList("작업 목록입니다.\n\n" + block + "\nStarting now."),
+    { body: "작업 목록입니다.\n\nStarting now.", steps: [{ title: "Inspect", status: "in_progress" }] });
+  assert.deepEqual(reportedTaskList("Plan:\n" + block.slice(0, -2), true), { body: "Plan:" });
+  for (const body of ["I will inspect the project.", "Inline " + block, block.replace("[~]", "[?]")]) {
+    assert.deepEqual(reportedTaskList(body), { body });
+  }
+  assert.deepEqual(reportedTaskList(block.slice(0, -2), true), { body: "" });
+  assert.deepEqual(requestedItems("1. Read it\n2. Test it"), ["Read it", "Test it"]);
+  assert.equal(requestedItems("I will read it."), undefined);
+});
+
+test("handoff carries bounded dialogue, changed files and test outcomes without raw tool output", () => {
+  const entries = [{ role: "user", text: "Repair the parser" }, { role: "assistant", text: "The second case fails." },
+    { role: "event", text: "raw tool output" }] as const;
+  const task = { entries: [...entries], changes: [{ id: "one", path: "src/parser.ts", kind: "update", current: "applied" }],
+    checks: [{ id: "command-0", tool: "run_command", state: "completed", exitCode: 0 }],
+    liveCliTests: [{ command: "npm test", state: "failed", exitCode: 1 }] };
+  const context = liveCliContext(task, clean);
+  assert.match(context, /src\/parser.ts/);
+  assert.match(context, /"command":"npm test","state":"failed","exitCode":1/);
+  assert.match(context, /"command":"run_command","state":"completed","exitCode":0/);
+  assert.doesNotMatch(context, /raw tool output/);
+  const route = liveCliContext(task, clean, true);
+  assert.match(route, /second case/);
+  assert.doesNotMatch(route, /src\/parser.ts|npm test|raw tool output/);
+});
+
 test("A run reads as messages and one line per command or tool call, in the order they happened", () => {
   const transcript = apply([
     { type: "session", id: "t" },
@@ -27,9 +72,9 @@ test("A run reads as messages and one line per command or tool call, in the orde
   ]);
   assert.deepEqual(transcript.entries, [
     { role: "assistant", text: "I will check the status." },
-    { role: "event", text: "$ git status ✓\nclean\n" },
-    { role: "event", text: "$ npm test ✗ 2\n1 failing [removed]" },
-    { role: "event", text: "⚙ Read src/a.ts ✓" },
+    { role: "event", text: "$ git status ✓\nclean\n", toolActivity: "normal" },
+    { role: "event", text: "$ npm test ✗ 2\n1 failing [removed]", toolActivity: "failed" },
+    { role: "event", text: "⚙ Read src/a.ts ✓", toolActivity: "normal" },
     { role: "assistant", text: "All done." },
   ]);
 });
@@ -39,7 +84,7 @@ test("A command that ends without naming itself (Claude Code) keeps the command 
     { type: "command", id: "c1", command: "ls -la", state: "running" },
     { type: "command", id: "c1", command: "", state: "done", output: "x" },
   ]);
-  assert.deepEqual(transcript.entries, [{ role: "event", text: "$ ls -la ✓\nx" }]);
+  assert.deepEqual(transcript.entries, [{ role: "event", text: "$ ls -la ✓\nx", toolActivity: "normal" }]);
 });
 
 test("The answer being written shows until a message replaces it, and a message repeated by id is one entry", () => {

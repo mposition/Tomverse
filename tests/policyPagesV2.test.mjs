@@ -28,6 +28,16 @@ test("the terms digest is unchanged by the redesign", () => {
   assert.equal(AMENDED_DOCUMENT_VERIFIERS["/terms"].digest(), AMENDED_DOCUMENT_EVIDENCE["/terms"].contentSha256);
 });
 
+test("English terms identify the contracting operator and distinguish web and in-app purchases", () => {
+  const agreement = infoPages.terms.en.sections[0];
+  assert.equal(agreement.title, "Agreement, operator, and contact");
+  assert.match(agreement.body, /agreement between you and Tomverse/);
+  assert.match(agreement.body, /Tomverse is the seller for subscriptions and credit packs you buy directly on tomverse\.app/);
+  assert.match(agreement.body, /Stripe processes those payments\./);
+  assert.match(agreement.body, /in-app purchases through Google Play or the App Store/);
+  assert.match(agreement.body, /Before confirming an in-app purchase, check the store's order details and the purchase terms for your country to identify the seller/);
+});
+
 test("the document renderer draws every field the policy sections carry", () => {
   // LegalInfoDocument and SafetyPage print title, body (with its bodyLinks),
   // bullets and links. A section with any other field would lose that part
@@ -108,8 +118,81 @@ test("policy page text stays at or above the 11px floor and uses the locale font
   assert.doesNotMatch(css, /font-family:\s*["']?Geist/);
 });
 
+test("clause numbers use larger near-white digits on a stronger chip", () => {
+  const decls = {};
+  root.walkRules((r) => { if (r.selector === ".tv-page.tv-policy .legal-sec > h2 span") r.walkDecls((d) => { decls[d.prop] = d.value; }); });
+  assert.equal(decls.color, "var(--ink)");
+  assert.ok(parseFloat(decls["font-size"]) * 16 >= 14, decls["font-size"]);
+  assert.match(decls.background, /rgb\(21 93 251 \/ \.32\)/);
+});
+
+test("on a phone the effective date sits above the title, clear of the consent bar", () => {
+  const phone = {};
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*640px/.test(at.params)) return;
+    at.walkRules((rule) => rule.walkDecls((decl) => { (phone[rule.selector] ??= {})[decl.prop] = decl.value; }));
+  });
+  assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap"]?.display, "flex");
+  assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap"]?.["flex-direction"], "column");
+  // Everything but the crumb, tabs and date line moves after them.
+  assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap > :not(.crumb, .pol-tabs, .legal-meta)"]?.order, "1");
+  const frame = source("components/marketing/v2/policy/LegalDocumentPage.tsx");
+  assert.match(frame, /<div className="legal-meta">\s*\{date \? <span className="live"/);
+});
+
+test("only the contents list scrolls, so the support card under it is never clipped", () => {
+  const pages = postcss.parse(source("components/marketing/v2/v2-pages.css"));
+  const rule = (selector) => {
+    const decls = {};
+    pages.walkRules((r) => { if (r.parent?.type === "root" && r.selector === selector) r.walkDecls((d) => { decls[d.prop] = d.value; }); });
+    return decls;
+  };
+  const toc = rule(".tv-page .legal-toc");
+  assert.equal(toc.overflow, undefined);
+  assert.equal(toc.display, "flex");
+  const nav = rule(".tv-page .legal-toc nav");
+  assert.equal(nav.overflow, "auto");
+  assert.equal(nav["min-height"], "0");
+  assert.equal(rule(".tv-page .legal-toc .toc-foot").flex, "none");
+  assert.match(source("components/marketing/v2/policy/LegalDocumentPage.tsx"), /<nav aria-label=\{copy\.contents\} lang=\{contentLang\} ref=\{tocRef\}>/);
+});
+
 test("policy pages can be paused, and the clauses never fade with the scroll", () => {
   assert.match(css, /\.tv-page\.tv-policy\[data-motion="paused"\]/);
   assert.match(css, /prefers-reduced-motion: reduce/);
   assert.match(css, /\.tv-page\.tv-policy \.legal-sec \{ animation: none; \}/);
+});
+
+test("a contents list taller than its card fades the edge that still has entries", () => {
+  const pages = source("components/marketing/v2/v2-pages.css");
+  assert.match(pages, /\.tv-page \.legal-toc nav\[data-more-below="true"\] \{ --toc-fade-bottom: \d+px; \}/);
+  assert.match(pages, /\.tv-page \.legal-toc nav\[data-more-above="true"\] \{ --toc-fade-top: \d+px; \}/);
+  assert.match(pages, /\.tv-page \.legal-toc nav \{[^}]*mask-image: linear-gradient\([^}]*var\(--toc-fade-bottom\)/);
+  const frame = source("components/marketing/v2/policy/LegalDocumentPage.tsx");
+  assert.match(frame, /toc\.dataset\.moreBelow = /);
+  assert.match(frame, /toc\.dataset\.moreAbove = /);
+});
+
+test("phone point titles are set as readable sentences, not as small uppercase tags", () => {
+  const pages = postcss.parse(source("components/marketing/v2/v2-pages.css"));
+  let title = null;
+  pages.walkAtRules("media", (at) => {
+    if (!/max-width:\s*640px/.test(at.params)) return;
+    at.walkRules((rule) => { if (rule.selector === ".tv-page .sig-points b") rule.walkDecls((decl) => { (title ??= {})[decl.prop] = decl.value; }); });
+  });
+  assert.ok(title, "no phone rule for .sig-points b");
+  assert.equal(title["text-transform"], "none");
+  assert.equal(title["letter-spacing"], "0");
+  assert.match(title.font, /^700 1rem\/1\.\d+ var\(--font-body\)$/);
+});
+
+test("the safety page tells where a share link's expiry date is shown, and the shared page shows it", () => {
+  assert.match(policyPageContent.en.safety.share.note, /expiry date/);
+  // The period itself is a deployment setting, so the copy names no number of days.
+  for (const locale of SEO_LOCALES) assert.doesNotMatch(policyPageContent[locale].safety.share.note, /\d/, locale);
+  // The document's security section says the same, not only "expires automatically".
+  const securityBody = (locale) => infoPages.safety[locale].sections[1].body;
+  assert.match(securityBody("en"), /expires automatically on the expiry date shown on the shared page/);
+  assert.match(securityBody("ko"), /공유된 페이지에 표시된 만료일에 자동으로 만료/);
+  assert.match(source("components/share/SharedConversationView.tsx"), /t\("share\.expires"\)[\s\S]{0,40}formatDate\(expiresAt, lang\)/);
 });

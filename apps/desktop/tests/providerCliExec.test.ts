@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -7,12 +7,21 @@ import { fileURLToPath } from "node:url";
 import { permissionModes, type PermissionModeId } from "../src/permission-contract";
 import { cliPermissionPlan, cliPermissionPlans, liveCliFile, liveCliModelId, liveCliProviderForModel, liveCliProviders, permissionRank, ZAI_ANTHROPIC_BASE_URL } from "../src/provider-cli-exec-contract";
 import { claudeArguments, claudeParser, claudeSecretRules, claudeTools, cliExecEnvironment, codexArguments, codexParser, codexWriteProfile,
-  credentialPathsIn, runProviderCli, type CliApproval, type ExecEvent, type ExecRun } from "../src/host/provider-cli-exec";
+  credentialPathsIn, readCodexWriteRequest, runProviderCli, type CliApproval, type ExecEvent, type ExecRun } from "../src/host/provider-cli-exec";
 
 // A made-up Z.ai key, put together at run time so no credential-shaped literal sits in the source.
 const sampleZai = ["zai", "key", "0123456789"].join("-");
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-provider-cli.mjs");
+
+test("Codex can propose project writes only in a complete final request with a plain reason", () => {
+  const proposal = (input: unknown) => "```tomverse-write\n" + JSON.stringify(input) + "\n```";
+  const reason = "Update the tests for the bug.";
+  assert.equal(readCodexWriteRequest(proposal({ reason })), reason);
+  assert.equal(readCodexWriteRequest(proposal({ reason, approved: true })), null);
+  assert.equal(readCodexWriteRequest("An example:\n" + proposal({ reason })), null);
+  assert.equal(readCodexWriteRequest(proposal({ reason: "Apply\nextra text" })), null);
+});
 
 // ------------------------------------------------------------ permission table
 
@@ -64,12 +73,12 @@ test("The permission table, as the CLI's own options", () => {
   assert.ok(codexWriteProfile(['a "b"/.env']).at(-1)!.includes('"a \\"b\\"/.env"="read"'));
 
   // Claude Code: the tool list is the hard limit; approvals come back over the stream except in Read only.
-  assert.deepEqual(claudeTools("read_only"), ["Read", "Glob"]);
-  assert.equal(pair(claude("read_only"), "--tools"), "Read,Glob");
+  assert.deepEqual(claudeTools("read_only"), ["Read", "Glob", "TodoWrite"]);
+  assert.equal(pair(claude("read_only"), "--tools"), "Read,Glob,TodoWrite");
   assert.equal(pair(claude("read_only"), "--permission-prompts"), "none");
   assert.equal(pair(claude("read_only"), "--permission-mode"), "dontAsk");
   for (const mode of ["ask", "auto_review", "allow_all"] as const) {
-    assert.deepEqual(claudeTools(mode, "linux"), ["Read", "Glob", "Edit", "Write", "Bash"]);
+    assert.deepEqual(claudeTools(mode, "linux"), ["Read", "Glob", "TodoWrite", "Edit", "Write", "Bash"]);
     // No tool that returns file contents without the Read deny rules (credential files) applying to it.
     assert.ok(!claudeTools(mode, "linux").includes("Grep"), mode);
     assert.equal(pair(claude(mode), "--permission-prompts"), "host", mode);
@@ -83,8 +92,8 @@ test("The permission table, as the CLI's own options", () => {
   assert.ok(!claude("auto_review").includes("auto"));
   assert.ok(!claude("ask").includes("--allowedTools"), "Ask never pre-approves a tool");
   // Allow all pre-approves file edits; a command is still the person's to approve.
-  assert.equal(pair(claude("allow_all"), "--allowedTools"), "Read,Glob,Edit,Write");
-  assert.equal(pair(claude("allow_all", "win32"), "--allowedTools"), "Read,Glob,Edit,Write");
+  assert.equal(pair(claude("allow_all"), "--allowedTools"), "Read,Glob,TodoWrite,Edit,Write");
+  assert.equal(pair(claude("allow_all", "win32"), "--allowedTools"), "Read,Glob,TodoWrite,Edit,Write");
   assert.equal(cliPermissionPlan("anthropic", "allow_all").approvals, "card");
   assert.equal(cliPermissionPlan("anthropic", "allow_all").notice, "cliAllowAllCommandsAsk");
   assert.ok(claudeTools("ask", "win32").includes("PowerShell"));
@@ -137,6 +146,27 @@ test("The CLI gets what it needs to find its own sign-in and nothing of this app
   assert.equal(Object.values(result).some((value) => /tvk_|session|sk-|ghp_/.test(value)), false);
   assert.equal(cliExecEnvironment({ HOME: "/h", PATH: "/usr/bin" }, "anthropic", "linux").CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
   assert.equal(cliExecEnvironment({ HOME: "/h" }, "openai", "linux").CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
+  // Claude Code offers TodoWrite on newer models only with these (2.1.278); its separate Task tools stay off.
+  for (const provider of ["anthropic", "zai"] as const) {
+    const claude = cliExecEnvironment({ HOME: "/h" }, provider, "linux");
+    assert.equal(claude.CLAUDE_CODE_ENABLE_TODO_TOOLS, "1");
+    assert.equal(claude.CLAUDE_CODE_ENABLE_TASKS, "false");
+  }
+  assert.equal(cliExecEnvironment({ HOME: "/h" }, "openai", "linux").CLAUDE_CODE_ENABLE_TODO_TOOLS, undefined);
+});
+
+test("Claude Code TodoWrite updates become the task list, never a tool row", () => {
+  const parse = claudeParser();
+  const todos = [{ content: "Read the code", status: "completed", activeForm: "Reading" },
+    { content: "Fix the bug", status: "in_progress", activeForm: "Fixing" }, { content: "Run tests", status: "pending", activeForm: "Testing" }];
+  assert.deepEqual(parse({ type: "assistant", uuid: "t", message: { content: [{ type: "tool_use", id: "todo1", name: "TodoWrite", input: { todos } }] } }),
+    [{ type: "checklist", steps: [{ title: "Read the code", status: "completed" }, { title: "Fix the bug", status: "in_progress" },
+      { title: "Run tests", status: "pending" }] }]);
+  assert.deepEqual(parse({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "todo1", content: "ok" }] } }), []);
+  // An unusable list (two steps in progress, an unknown status) shows nothing rather than a guess.
+  for (const bad of [[{ content: "A", status: "in_progress" }, { content: "B", status: "in_progress" }], [{ content: "A", status: "doing" }], "x"]) {
+    assert.deepEqual(parse({ type: "assistant", uuid: "b", message: { content: [{ type: "tool_use", id: "todo2", name: "TodoWrite", input: { todos: bad } }] } }), []);
+  }
 });
 
 // ------------------------------------------------------------------ parsers
@@ -198,7 +228,7 @@ test("Claude Code's frames become messages, tool calls with their results, and t
     { type: "command", id: "b1", command: "", state: "done", output: "a\nb" },
     { type: "files", id: "w1", files: [{ path: "n.md", kind: "create" }], state: "done" },
     { type: "files", id: "e1", files: [{ path: "o.md", kind: "update" }], state: "failed" },
-    { type: "tool", id: "r1", name: "Read", state: "done" },
+    { type: "tool", id: "r1", name: "Read", readPath: "p.md", state: "done" },
     { type: "turn", state: "completed" },
     { type: "turn", state: "failed", error: "error_max_turns" },
   ]);
@@ -254,6 +284,49 @@ async function realpathOf(path: string) {
   const { realpath } = await import("node:fs/promises");
   return (await realpath(path)).toLowerCase();
 }
+
+test("Codex fits a long Windows protection profile by making nested Git checkouts read-only", async () => {
+  await withFake(async (directory) => {
+    const record = join(directory, "record.json");
+    const checkout = join(directory, "checkout with spaces");
+    await mkdir(join(checkout, "embedded", ".git"), { recursive: true });
+    await mkdir(join(directory, "checkout with spaces-other"));
+    await writeFile(join(checkout, ".git"), "gitdir: somewhere");
+    await writeFile(join(checkout, "embedded", ".env"), "A=1");
+    await writeFile(join(directory, "checkout with spaces-other", ".env"), "A=1");
+    await writeFile(join(directory, ".env"), "A=1");
+    const fill = (folder: string, from: number, to: number) => Promise.all(Array.from({ length: to - from }, (_, index) =>
+      writeFile(join(folder, `.env.${index + from}.${"x".repeat(135)}`), "A=1")));
+    const start = () => baseRun(directory, { scenario: "codex-ok", record }, { mode: "allow_all", platform: "win32" });
+    const profile = async () => (JSON.parse(await readFile(record, "utf8")) as { args: string[] }).args
+      .find((arg) => arg.startsWith("permissions.tomverse="))!;
+
+    await fill(checkout, 0, 165);
+    const before = start();
+    assert.equal((await runProviderCli(before)).status, "completed");
+    assert.ok((await profile()).length > 28_000);
+    assert.match(await profile(), /"checkout with spaces\/\.git"="read"/);
+    assert.ok(!before.events.some(({ type }) => type === "protection_compacted"));
+
+    await fill(checkout, 165, 250);
+    const compact = start();
+    assert.equal((await runProviderCli(compact)).status, "completed");
+    assert.equal(compact.events[0]?.type, "protection_compacted");
+    assert.match(await profile(), /"checkout with spaces"="read"/);
+    assert.doesNotMatch(await profile(), /"checkout with spaces\//);
+    assert.match(await profile(), /"checkout with spaces-other\/\.env"="read"/);
+    assert.match(await profile(), /"\.env"="read"/);
+
+    await rm(record);
+    await fill(directory, 0, 250);
+    const tooLong = start();
+    const failure = await runProviderCli(tooLong);
+    assert.equal(failure.status, "failed");
+    assert.equal(failure.notice, "cliCredentialProfileTooLong");
+    assert.deepEqual(tooLong.events, []);
+    await assert.rejects(readFile(record), { code: "ENOENT" });
+  });
+});
 
 test("A run that ends badly or without saying how it went is not reported as completed", async () => {
   await withFake(async (directory) => {
@@ -454,6 +527,25 @@ test("Codex's write modes make the project's credential files read-only, a folde
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Windows protects the containing directory of an unreadable Linux credential link without following its target", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tv-cred-link-"));
+  try {
+    const ssl = join(root, "image", "ssl");
+    await mkdir(ssl, { recursive: true });
+    await writeFile(join(ssl, ".env"), "fixture");
+    await writeFile(join(root, "ordinary.ts"), "fixture");
+    await symlink(join(root, "missing-target"), join(ssl, "cert.pem"), "junction");
+    if (process.platform === "win32") assert.deepEqual(await credentialPathsIn(root), ["image/ssl/.env", "image/ssl/cert.pem"]);
+    assert.deepEqual(await credentialPathsIn(root, "win32", async () => "\\\\?\\C:\\fixtures\\cert.pem"), ["image/ssl/.env", "image/ssl/cert.pem"]);
+    const unreadableLink = async () => { throw Object.assign(new Error("Fixture Linux reparse point"), { code: "EACCES" }); };
+    assert.deepEqual(await credentialPathsIn(root, "win32", unreadableLink), ["image/ssl"]);
+    assert.deepEqual(await credentialPathsIn(root, "win32", async () => "/etc/ssl/certs/ca-certificates.crt"), ["image/ssl"]);
+    assert.deepEqual(await credentialPathsIn(root, "win32", async () => "\\\\server\\share\\cert.pem"), ["image/ssl"]);
+    await symlink(join(root, "missing-target"), join(root, "cert.pem"), "junction");
+    await assert.rejects(credentialPathsIn(root, "win32", unreadableLink), /project root/);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("A folder the search cannot list is read-only as a whole", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {

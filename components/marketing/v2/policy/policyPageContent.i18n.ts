@@ -47,7 +47,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "季度报告.pdf", "可读取的格式", "已附加"],
           ["DOCX", "合同草稿.docx", "可读取的格式", "已附加"],
-          ["?", "设计图.xyz", "不支持的格式 · 请准备可读取的版本", "不支持"],
+          ["?", "设计图.xyz", "不支持 .xyz 格式 · 请准备 PDF 等可读取的版本", "不支持"],
         ],
       },
       lock: {
@@ -65,7 +65,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         on: "创建分享链接",
         off: "关闭分享",
         linkTag: "创建时的文字",
-        note: "分享链接会自动过期，关闭分享后即删除。",
+        note: "分享链接会自动过期，分享页面上会显示到期日期；关闭分享后即删除。",
       },
       sampleNote: "示意用的示例画面。",
       docsEyebrow: "政策文件",
@@ -113,7 +113,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "季度報告.pdf", "可讀取的格式", "已附加"],
           ["DOCX", "合約草稿.docx", "可讀取的格式", "已附加"],
-          ["?", "設計圖.xyz", "不支援的格式 · 請準備可讀取的版本", "不支援"],
+          ["?", "設計圖.xyz", "不支援 .xyz 格式 · 請準備 PDF 等可讀取的版本", "不支援"],
         ],
       },
       lock: {
@@ -131,7 +131,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         on: "建立分享連結",
         off: "關閉分享",
         linkTag: "建立時的文字",
-        note: "分享連結會自動過期，關閉分享後即刪除。",
+        note: "分享連結會自動過期，分享頁面上會顯示到期日期；關閉分享後即刪除。",
       },
       sampleNote: "說明用的範例畫面。",
       docsEyebrow: "政策文件",
@@ -179,7 +179,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "Rapport trimestriel.pdf", "Format lisible", "Joint"],
           ["DOCX", "Projet de contrat.docx", "Format lisible", "Joint"],
-          ["?", "Plan.xyz", "Format non pris en charge · préparez une version lisible", "Non pris en charge"],
+          ["?", "Plan.xyz", "Le format .xyz n’est pas pris en charge · préparez une version lisible, comme un PDF", "Non pris en charge"],
         ],
       },
       lock: {
@@ -197,7 +197,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         on: "Créer un lien de partage",
         off: "Désactiver le partage",
         linkTag: "Texte à la création",
-        note: "Un lien de partage expire automatiquement et est supprimé quand vous désactivez le partage.",
+        note: "Un lien de partage expire automatiquement, et la page partagée affiche sa date d'expiration. Il est supprimé quand vous désactivez le partage.",
       },
       sampleNote: "Écrans d’exemple, à titre d’illustration.",
       docsEyebrow: "Documents",
@@ -245,7 +245,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "Quartalsbericht.pdf", "Lesbares Format", "Angehängt"],
           ["DOCX", "Vertragsentwurf.docx", "Lesbares Format", "Angehängt"],
-          ["?", "Bauplan.xyz", "Nicht unterstütztes Format · erstellen Sie eine lesbare Fassung", "Nicht unterstützt"],
+          ["?", "Bauplan.xyz", "Das Format .xyz wird nicht unterstützt · erstellen Sie eine lesbare Fassung, z. B. als PDF", "Nicht unterstützt"],
         ],
       },
       lock: {
@@ -263,7 +263,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         on: "Freigabelink erstellen",
         off: "Teilen beenden",
         linkTag: "Text beim Erstellen",
-        note: "Ein Freigabelink läuft automatisch ab und wird gelöscht, wenn Sie das Teilen beenden.",
+        note: "Ein Freigabelink läuft automatisch ab, und die geteilte Seite zeigt sein Ablaufdatum an. Er wird gelöscht, wenn Sie das Teilen beenden.",
       },
       sampleNote: "Beispielbildschirme zur Veranschaulichung.",
       docsEyebrow: "Dokumente",
@@ -311,7 +311,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "Informe trimestral.pdf", "Formato legible", "Adjunto"],
           ["DOCX", "Borrador de contrato.docx", "Formato legible", "Adjunto"],
-          ["?", "Plano.xyz", "Formato no admitido · prepara una versión legible", "No admitido"],
+          ["?", "Plano.xyz", "El formato .xyz no se admite · prepara una versión legible, como un PDF", "No admitido"],
         ],
       },
       lock: {
@@ -329,7 +329,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         on: "Crear un enlace compartido",
         off: "Desactivar el uso compartido",
         linkTag: "Texto al crearlo",
-        note: "Un enlace compartido caduca automáticamente y se elimina al desactivar el uso compartido.",
+        note: "Un enlace compartido caduca automáticamente y la página compartida muestra su fecha de caducidad. Se elimina al desactivar el uso compartido.",
       },
       sampleNote: "Pantallas de ejemplo con fines ilustrativos.",
       docsEyebrow: "Documentos",
@@ -377,7 +377,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         rows: [
           ["PDF", "Relatório trimestral.pdf", "Formato legível", "Anexado"],
           ["DOCX", "Minuta de contrato.docx", "Formato legível", "Anexado"],
-          ["?", "Planta.xyz", "Formato não compatível · prepare uma versão legível", "Não compatível"],
+          ["?", "Planta.xyz", "O formato .xyz não é compatível · prepare uma versão legível, como um PDF", "Não compatível"],
         ],
       },
       lock: {
@@ -395,7 +395,7 @@ export const policyPageTranslations: Record<Exclude<Language, "ko" | "en">, Poli
         on: "Criar link de compartilhamento",
         off: "Desativar o compartilhamento",
         linkTag: "Texto ao ser criado",
-        note: "Um link de compartilhamento expira automaticamente e é excluído quando você desativa o compartilhamento.",
+        note: "Um link de compartilhamento expira automaticamente, e a página compartilhada mostra a data de expiração. Ele é excluído quando você desativa o compartilhamento.",
       },
       sampleNote: "Telas de exemplo, apenas ilustrativas.",
       docsEyebrow: "Documentos",

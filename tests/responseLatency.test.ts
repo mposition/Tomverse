@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHmac, randomUUID } from "node:crypto";
-import { RESPONSE_LATENCY_ANALYSIS_RULE, clientLatencyBodySchema, latencyDistribution, summarizeResponseLatency, responseLatencyContext, storedResponseLatencyTimings, attributePairedClientLatency, type ResponseLatencySample } from "../lib/responseLatencyCore";
+import { setImmediate } from "node:timers/promises";
+import { RESPONSE_LATENCY_ANALYSIS_RULE, clientLatencyBodySchema, latencyDistribution, summarizeResponseLatency, responseLatencyContext, storedResponseLatencyTimings, attributePairedClientLatency, type ClientLatencyFailure, type ResponseLatencySample } from "../lib/responseLatencyCore";
 import { createResponseLatencyToken, verifyResponseLatencyToken } from "../lib/responseLatencyToken";
 import { createClientLatency } from "../lib/responseLatencyClient";
 import { createLatencyStages } from "../lib/responseLatencyStages";
@@ -95,6 +96,75 @@ test("a rejected timing report leaves one content-free local observation with th
     globalThis.fetch = original;
     performance.clearMeasures(name);
   }
+});
+
+test("timing submission retries the same sample once on transport or server failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const attempts: RequestInit[] = [];
+  const responses: Response[] = [];
+  let response: number | "transport" | "adapter" = 204;
+  t.mock.method(globalThis, "fetch", (_url: string, options: RequestInit) => {
+    attempts.push(options);
+    if (response === "adapter") throw new Error("keepalive unavailable");
+    if (response === "transport") return Promise.reject(new TypeError("transport interrupted"));
+    const reply = new Response(response === 204 ? null : "Timing report unavailable", { status: response });
+    responses.push(reply);
+    return Promise.resolve(reply);
+  });
+
+  for (const [initial, retry, total] of [
+    ["transport", 204, 2], ["adapter", 204, 2], [503, 503, 2], [502, 204, 2],
+    [204, 204, 1], [400, 204, 1], [403, 204, 1], [429, 204, 1],
+  ] as const) {
+    attempts.length = 0;
+    responses.length = 0;
+    response = initial;
+    const recorder = createClientLatency(0, {}, () => 10);
+    recorder.headers(new Response(null, { headers: { "X-Response-Latency-Token": "signed-proof" } }));
+    recorder.content("private text");
+    recorder.finish("completed");
+    recorder.finish("failed");
+    await setImmediate();
+    response = retry;
+    t.mock.timers.runAll();
+    await setImmediate();
+    assert.deepEqual(attempts.map(attempt => attempt.keepalive), total === 2 ? [true, false] : [true], String(initial));
+    assert.ok(responses.every(reply => reply.body === null || reply.bodyUsed), String(initial));
+    assert.ok(attempts.every(attempt => attempt.body === attempts[0].body));
+    assert.doesNotMatch(String(attempts[0].body), /private text/);
+  }
+});
+
+test("a failed browser turn reports how far its stream got, and only a failure carries one", () => {
+  const original = globalThis.fetch;
+  const reports: Array<Record<string, unknown>> = [];
+  globalThis.fetch = async (_url, init) => { reports.push(JSON.parse(String(init?.body))); return new Response(null, { status: 204 }); };
+  let now = 0;
+  const turn = (run: (recorder: ReturnType<typeof createClientLatency>) => void,
+    outcome: "completed" | "cancelled" | "failed" = "failed", observedFailure?: ClientLatencyFailure) => {
+    const recorder = createClientLatency(0, {}, () => now);
+    recorder.dispatched();
+    recorder.headers(new Response(null, { headers: { "X-Response-Latency-Token": "proof" } }));
+    now += 10; run(recorder); now += 10;
+    recorder.finish(outcome, observedFailure);
+    return reports.at(-1)!;
+  };
+  try {
+    assert.equal(turn(() => {}).failure, "stream_broken_before_content");
+    assert.equal(turn(r => r.content("partial")).failure, "stream_broken_after_content");
+    assert.equal(turn(r => r.streamEnded()).failure, "ended_without_content");
+    assert.equal(turn(r => { r.content("partial"); r.streamEnded(); }).failure, "ended_after_content");
+    for (const reason of ["client_deadline", "server_deadline", "server_reported_failure", "missing_response_body", "response_persistence"] as const) {
+      assert.equal(turn(r => r.streamEnded(), "failed", reason).failure, reason);
+    }
+    for (const outcome of ["completed", "cancelled"] as const) {
+      assert.equal("failure" in turn(r => r.streamEnded(), outcome, "client_deadline"), false);
+    }
+    for (const report of reports) assert.ok(clientLatencyBodySchema.safeParse(report).success);
+    const failed = reports[0];
+    assert.equal(clientLatencyBodySchema.safeParse({ ...failed, outcome: "completed" }).success, false);
+    assert.equal(clientLatencyBodySchema.safeParse({ ...failed, failure: "private text" }).success, false);
+  } finally { globalThis.fetch = original; }
 });
 
 test("distributions distinguish missing data from zero and separate product/source cohorts", () => {

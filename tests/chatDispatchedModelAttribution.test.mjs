@@ -72,6 +72,8 @@ test("the stream names no model but the one it dispatched", () => {
       "a property of the request's own model, not of whichever attempt is running",
     "plan.modelConfig.reasoning":
       "the candidate's own config, reached through its plan",
+    "plan.modelConfig.usageClass":
+      "the candidate's own usage class, copied with its dispatch attribution",
   };
   let remaining = region;
   for (const snippet of Object.keys(ALLOWED_MODEL_CONFIG_READS)) {

@@ -11,8 +11,11 @@ import { LOCALIZED_SEO_PATHS, localizedPath } from "@/lib/seo";
 import { statusLinkLabel, statusNewTabCopy } from "./statusLinkCopy";
 import { LocaleSupportNotice } from "./LocaleSupportNotice";
 import { editorExtensionsCopy } from "@/locales/developerTools";
+import { marketingDestinationsCopy } from "@/locales/marketingDestinations";
 import { CHAT_PRODUCT_PATH, CLI_DOWNLOAD_PATH, DEVELOPERS_PATH, EDITOR_EXTENSIONS_PATH, REVIEW_PRODUCT_PATH } from "@/lib/marketingRoutes";
+import { GooglePlayBadge } from "./GooglePlayBadge";
 import { useMarketingChatEntry } from "./MarketingChatAvailability";
+import { MarketingSocialLinks } from "./MarketingSocialLinks";
 
 // Prefix only paths with an explicit `/[locale]` route. Legal pages keep their
 // existing unprefixed destinations; service status takes its locale as a query.
@@ -654,7 +657,7 @@ const launchChrome = {
 const launchFocus = "focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-400";
 
 type NavEntry = { title: string; body: string; href: string };
-type NavCopy = { chat: string; review: string; developers: string; models: string; chatMenu: string; developersMenu: string; soon: string; apiKeys: string; chatItems: NavEntry[]; developerItems: NavEntry[] };
+type NavCopy = { chat: string; review: string; developers: string; models: string; chatMenu: string; developersMenu: string; apiKeys: string; chatItems: NavEntry[]; developerItems: NavEntry[] };
 
 // Homepage V2 navigation (owner approval 2026-11-20): 채팅 and 개발자 open
 // drop-downs into their pages' sections.
@@ -673,80 +676,80 @@ const navEntries = (lang: Language): NavCopy => {
 };
 const launchNav: Record<Language, Omit<NavCopy, "chatItems" | "developerItems"> & { chatItems: Array<Omit<NavEntry, "href">>; developerItems: Array<Omit<NavEntry, "href">> }> = {
   ko: {
-    chat: "채팅", review: "답변 비교", developers: "개발자", models: "모델", chatMenu: "채팅 기능", developersMenu: "개발자 메뉴", soon: "곧 출시", apiKeys: "API 키 관리",
+    chat: "채팅", review: "답변 비교", developers: "개발자", models: "모델", chatMenu: "채팅 기능", developersMenu: "개발자 메뉴", apiKeys: "API 키 관리",
     chatItems: [
       { title: "스마트 자동(Smart Adaptive)", body: "질문을 다듬고 맞는 모델로" }, { title: "대화 이어가기", body: "다른 AI의 대화를 가져와 계속" },
-      { title: "이미지 · 파일", body: "생성, 사진 편집, 파일 변환" }, { title: "플러그인 · MCP", body: "업무 도구를 대화 안으로" }, { title: "모바일 앱", body: "Android · iOS 곧 출시" },
+      { title: "이미지 · 파일", body: "생성, 사진 편집, 파일 변환" }, { title: "플러그인 · MCP", body: "업무 도구를 대화 안으로" }, { title: "모바일 앱", body: marketingDestinationsCopy.ko.availability },
     ],
     developerItems: [
       { title: "API", body: "서비스에 Tomverse 연동" }, { title: "코딩 도구 연결", body: "사용 중인 도구에 API 연결" }, { title: "Tomverse CLI", body: "터미널에서 Tomverse 사용" },
     ],
   },
   en: {
-    chat: "Chat", review: "Review", developers: "Developers", models: "Models", chatMenu: "Chat features", developersMenu: "Developer menu", soon: "Coming soon", apiKeys: "Manage API keys",
+    chat: "Chat", review: "Review", developers: "Developers", models: "Models", chatMenu: "Chat features", developersMenu: "Developer menu", apiKeys: "Manage API keys",
     chatItems: [
       { title: "Smart Adaptive", body: "Sharpens the question, picks the model" }, { title: "Continue a conversation", body: "Bring a chat from another AI and carry on" },
-      { title: "Images · files", body: "Generation, photo editing, file conversion" }, { title: "Plugins · MCP", body: "Your work tools inside the chat" }, { title: "Mobile apps", body: "Android · iOS coming soon" },
+      { title: "Images · files", body: "Generation, photo editing, file conversion" }, { title: "Plugins · MCP", body: "Your work tools inside the chat" }, { title: "Mobile apps", body: marketingDestinationsCopy.en.availability },
     ],
     developerItems: [
       { title: "API", body: "Connect Tomverse to your service" }, { title: "Connect coding tools", body: "Connect the tools you already use" }, { title: "Tomverse CLI", body: "Use Tomverse in your terminal" },
     ],
   },
   zh: {
-    chat: "聊天", review: "回答比较", developers: "开发者", models: "模型", chatMenu: "聊天功能", developersMenu: "开发者菜单", soon: "即将推出", apiKeys: "管理 API 密钥",
+    chat: "聊天", review: "回答比较", developers: "开发者", models: "模型", chatMenu: "聊天功能", developersMenu: "开发者菜单", apiKeys: "管理 API 密钥",
     chatItems: [
       { title: "Smart Adaptive", body: "优化问题，匹配合适的模型" }, { title: "继续对话", body: "导入其他 AI 的对话并继续" },
-      { title: "图片 · 文件", body: "生成、照片编辑、文件转换" }, { title: "插件 · MCP", body: "把工作工具带进对话" }, { title: "移动应用", body: "Android · iOS 即将推出" },
+      { title: "图片 · 文件", body: "生成、照片编辑、文件转换" }, { title: "插件 · MCP", body: "把工作工具带进对话" }, { title: "移动应用", body: marketingDestinationsCopy.zh.availability },
     ],
     developerItems: [
       { title: "API", body: "将 Tomverse 接入你的服务" }, { title: "连接编程工具", body: "将 API 连接到现有工具" }, { title: "Tomverse CLI", body: "在终端使用 Tomverse" },
     ],
   },
   "zh-Hant": {
-    chat: "聊天", review: "回答比較", developers: "開發者", models: "模型", chatMenu: "聊天功能", developersMenu: "開發者選單", soon: "即將推出", apiKeys: "管理 API 金鑰",
+    chat: "聊天", review: "回答比較", developers: "開發者", models: "模型", chatMenu: "聊天功能", developersMenu: "開發者選單", apiKeys: "管理 API 金鑰",
     chatItems: [
       { title: "Smart Adaptive", body: "優化問題，配對合適的模型" }, { title: "繼續對話", body: "匯入其他 AI 的對話並繼續" },
-      { title: "圖片 · 檔案", body: "生成、照片編輯、檔案轉換" }, { title: "外掛 · MCP", body: "把工作工具帶進對話" }, { title: "行動應用程式", body: "Android · iOS 即將推出" },
+      { title: "圖片 · 檔案", body: "生成、照片編輯、檔案轉換" }, { title: "外掛 · MCP", body: "把工作工具帶進對話" }, { title: "行動應用程式", body: marketingDestinationsCopy["zh-Hant"].availability },
     ],
     developerItems: [
       { title: "API", body: "將 Tomverse 整合到你的服務" }, { title: "連接程式設計工具", body: "將 API 連接到現有工具" }, { title: "Tomverse CLI", body: "在終端機使用 Tomverse" },
     ],
   },
   fr: {
-    chat: "Chat", review: "Review", developers: "Développeurs", models: "Modèles", chatMenu: "Fonctions de Chat", developersMenu: "Menu développeurs", soon: "Bientôt", apiKeys: "Gérer les clés API",
+    chat: "Chat", review: "Review", developers: "Développeurs", models: "Modèles", chatMenu: "Fonctions de Chat", developersMenu: "Menu développeurs", apiKeys: "Gérer les clés API",
     chatItems: [
       { title: "Smart Adaptive", body: "Affine la question, choisit le modèle" }, { title: "Reprendre une conversation", body: "Importez une conversation d’une autre IA" },
-      { title: "Images · fichiers", body: "Génération, retouche photo, conversion" }, { title: "Plugins · MCP", body: "Vos outils de travail dans la conversation" }, { title: "Applications mobiles", body: "Android · iOS bientôt" },
+      { title: "Images · fichiers", body: "Génération, retouche photo, conversion" }, { title: "Plugins · MCP", body: "Vos outils de travail dans la conversation" }, { title: "Applications mobiles", body: marketingDestinationsCopy.fr.availability },
     ],
     developerItems: [
       { title: "API", body: "Intégrer Tomverse à votre service" }, { title: "Connecter vos outils", body: "Connecter l’API à vos outils" }, { title: "Tomverse CLI", body: "Utiliser Tomverse dans votre terminal" },
     ],
   },
   de: {
-    chat: "Chat", review: "Review", developers: "Entwickler", models: "Modelle", chatMenu: "Chat-Funktionen", developersMenu: "Entwicklermenü", soon: "In Kürze", apiKeys: "API-Schlüssel verwalten",
+    chat: "Chat", review: "Review", developers: "Entwickler", models: "Modelle", chatMenu: "Chat-Funktionen", developersMenu: "Entwicklermenü", apiKeys: "API-Schlüssel verwalten",
     chatItems: [
       { title: "Smart Adaptive", body: "Schärft die Frage, wählt das Modell" }, { title: "Unterhaltung fortsetzen", body: "Chats aus anderen KIs übernehmen" },
-      { title: "Bilder · Dateien", body: "Erstellen, Fotobearbeitung, Umwandlung" }, { title: "Plugins · MCP", body: "Ihre Arbeitstools im Chat" }, { title: "Mobile Apps", body: "Android · iOS in Kürze" },
+      { title: "Bilder · Dateien", body: "Erstellen, Fotobearbeitung, Umwandlung" }, { title: "Plugins · MCP", body: "Ihre Arbeitstools im Chat" }, { title: "Mobile Apps", body: marketingDestinationsCopy.de.availability },
     ],
     developerItems: [
       { title: "API", body: "Tomverse in Ihren Dienst integrieren" }, { title: "Coding-Tools verbinden", body: "Die API mit Ihren Tools verbinden" }, { title: "Tomverse CLI", body: "Tomverse im Terminal nutzen" },
     ],
   },
   es: {
-    chat: "Chat", review: "Review", developers: "Desarrolladores", models: "Modelos", chatMenu: "Funciones de Chat", developersMenu: "Menú de desarrolladores", soon: "Muy pronto", apiKeys: "Gestionar claves de API",
+    chat: "Chat", review: "Review", developers: "Desarrolladores", models: "Modelos", chatMenu: "Funciones de Chat", developersMenu: "Menú de desarrolladores", apiKeys: "Gestionar claves de API",
     chatItems: [
       { title: "Smart Adaptive", body: "Afina la pregunta y elige el modelo" }, { title: "Continuar una conversación", body: "Trae un chat de otra IA y sigue" },
-      { title: "Imágenes · archivos", body: "Generación, edición de fotos, conversión" }, { title: "Plugins · MCP", body: "Tus herramientas de trabajo en el chat" }, { title: "Apps móviles", body: "Android · iOS muy pronto" },
+      { title: "Imágenes · archivos", body: "Generación, edición de fotos, conversión" }, { title: "Plugins · MCP", body: "Tus herramientas de trabajo en el chat" }, { title: "Apps móviles", body: marketingDestinationsCopy.es.availability },
     ],
     developerItems: [
       { title: "API", body: "Integra Tomverse en tu servicio" }, { title: "Conectar herramientas", body: "Conecta la API a tus herramientas" }, { title: "Tomverse CLI", body: "Usa Tomverse en tu terminal" },
     ],
   },
   pt: {
-    chat: "Chat", review: "Review", developers: "Desenvolvedores", models: "Modelos", chatMenu: "Recursos do Chat", developersMenu: "Menu de desenvolvedores", soon: "Em breve", apiKeys: "Gerenciar chaves de API",
+    chat: "Chat", review: "Review", developers: "Desenvolvedores", models: "Modelos", chatMenu: "Recursos do Chat", developersMenu: "Menu de desenvolvedores", apiKeys: "Gerenciar chaves de API",
     chatItems: [
       { title: "Smart Adaptive", body: "Refina a pergunta e escolhe o modelo" }, { title: "Continuar uma conversa", body: "Traga um chat de outra IA e continue" },
-      { title: "Imagens · arquivos", body: "Geração, edição de fotos, conversão" }, { title: "Plugins · MCP", body: "Suas ferramentas de trabalho no chat" }, { title: "Apps móveis", body: "Android · iOS em breve" },
+      { title: "Imagens · arquivos", body: "Geração, edição de fotos, conversão" }, { title: "Plugins · MCP", body: "Suas ferramentas de trabalho no chat" }, { title: "Apps móveis", body: marketingDestinationsCopy.pt.availability },
     ],
     developerItems: [
       { title: "API", body: "Integre o Tomverse ao seu serviço" }, { title: "Conectar ferramentas", body: "Conecte a API às suas ferramentas" }, { title: "Tomverse CLI", body: "Use o Tomverse no terminal" },
@@ -890,12 +893,12 @@ function LaunchMarketingFooter({ maxWidth = "max-w-7xl" }: MarketingFooterProps)
   const { lang } = useLanguage();
   const copy = launchChrome[lang];
   const nav = navEntries(lang);
-  const columns: Array<{ title: string; items: Array<{ label: string; href: string; soon?: boolean }> }> = [
+  const columns: Array<{ title: string; items: Array<{ label: string; href: string }> }> = [
     { title: copy.products, items: [
       { label: "Tomverse Chat", href: CHAT_PRODUCT_PATH },
       { label: "Tomverse Review", href: localizedPath(lang, REVIEW_PRODUCT_PATH) },
       { label: nav.chatItems[3].title, href: `${CHAT_PRODUCT_PATH}#plugins` },
-      { label: nav.chatItems[4].title, href: `${CHAT_PRODUCT_PATH}#mobile`, soon: true },
+      { label: nav.chatItems[4].title, href: `${CHAT_PRODUCT_PATH}#mobile` },
       { label: copy.models, href: "/models" }, { label: copy.pricing, href: "/pricing" },
     ] },
     { title: nav.developers, items: [
@@ -916,7 +919,7 @@ function LaunchMarketingFooter({ maxWidth = "max-w-7xl" }: MarketingFooterProps)
   ];
   return (
     <footer className="border-t border-zinc-800 bg-zinc-950 text-zinc-400" data-testid="launch-marketing-footer">
-      <div className={`mx-auto ${maxWidth} px-[16px] pb-8 pt-12 sm:px-6 lg:px-[64px]`}>
+      <div className={`mx-auto ${maxWidth} px-[16px] pb-8 pt-8 sm:px-6 sm:pt-12 lg:px-[64px]`}>
         <div className="grid grid-cols-1 gap-x-8 gap-y-10 lg:grid-cols-[1.8fr_3fr]">
           <div className="min-w-0">
             <Link href={localizedHref(lang, "/")} className={`inline-flex max-w-full flex-wrap items-center gap-3 text-2xl font-bold tracking-tight text-white ${launchFocus}`}>
@@ -926,6 +929,10 @@ function LaunchMarketingFooter({ maxWidth = "max-w-7xl" }: MarketingFooterProps)
               </span><span className="min-w-0 tracking-[-0.02em] [overflow-wrap:anywhere] after:content-['.'_/_'']">Tomverse</span>
             </Link>
             <p className="mt-4 max-w-md text-sm leading-6">{copy.description}</p>
+            <div className="mt-3 flex flex-col items-start gap-3">
+              <GooglePlayBadge lang={lang} />
+              <MarketingSocialLinks lang={lang} />
+            </div>
           </div>
           <div className="grid min-w-0 grid-cols-2 gap-x-6 gap-y-8 max-[240px]:grid-cols-1 sm:grid-cols-3 xl:grid-cols-5">
             {columns.map((column) => <nav key={column.title} aria-label={column.title} className="min-w-0 [overflow-wrap:anywhere]">
@@ -933,7 +940,7 @@ function LaunchMarketingFooter({ maxWidth = "max-w-7xl" }: MarketingFooterProps)
               <ul className="space-y-1">
                 {column.items.map((item) => <li key={item.href}>
                   <Link href={localizedHref(lang, item.href)} target={item.href === "/status" ? "_blank" : undefined} rel={item.href === "/status" ? "noopener noreferrer" : undefined} prefetch={item.href === "/status" ? false : undefined} aria-label={item.href === "/status" ? statusLinkLabel(item.label, lang) : undefined} title={item.href === "/status" ? statusNewTabCopy[lang] : undefined} data-testid={item.href === "/status" ? "footer-status-link" : undefined} className={`inline-flex min-h-[36px] max-w-full items-center gap-1.5 py-1 text-sm leading-5 transition hover:text-white ${launchFocus}`}>
-                    <span className="min-w-0 break-words">{item.label}{item.soon && <em className="ml-1 text-[11px] font-semibold not-italic text-[#5b8dff]">{nav.soon}</em>}</span>{item.href === "/status" && <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                    <span className="min-w-0 break-keep">{item.label}</span>{item.href === "/status" && <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />}
                   </Link>
                 </li>)}
               </ul>

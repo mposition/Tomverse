@@ -389,12 +389,21 @@ const GENERATE_PROMPT_LINES = [
   "  When the user requests a fictional example or permits assumptions, supply",
   "  clearly labeled illustrative inputs and worked figures instead of deferring",
   "  every number. Keep assumptions distinct from actual or sourced data.",
+  "- Write the file's own text -- title, sheet names, headers, labels, captions",
+  "  and the words that mark assumptions -- in the language the user wrote in,",
+  "  or the language they ask the file to be in. Do not mix in words from",
+  "  another language (no English \"illustrative\" inside Korean text). Keep",
+  "  proper nouns, identifiers and strings the user gave you exactly as given.",
   "- Preserve the user's requested document outline, section names and exact",
   "  heading count. Put a table caption in a paragraph block inside an existing",
   "  section, not an extra heading. Before calling create_document, check the",
   "  heading blocks against that outline; describe only the structure actually created.",
-  "- Spreadsheets hold plain values only. There is no formula field, and a",
-  "  string that looks like a formula is stored as text.",
+  "- **A title is a promise the body keeps.** Whatever a slide, section or",
+  "  sheet title names, its body covers in full: a title with two topics (\"plan",
+  "  and risks\") has content for both, never one of them. Either write the",
+  "  missing half or narrow the title to what the body actually holds.",
+  "- Use the spreadsheet tool's column totals for sums. Formula-like strings",
+  "  are stored as text.",
   `- Limits: ${ARTIFACT_LIMITS.maxWorksheets} worksheets, ` +
     `${ARTIFACT_LIMITS.maxRowsPerSheet} rows and ${ARTIFACT_LIMITS.maxColumnsPerSheet} ` +
     `columns per worksheet, ${ARTIFACT_LIMITS.maxCells} cells in total; ` +

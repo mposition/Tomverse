@@ -30,14 +30,15 @@ const reserve = () => reserveVoiceConversationCredits({ userId, requestId: rando
 test("an Admin upgrade persists for new calls while the open call settles against its original model", async () => {
   const session = { user: { id: userId } };
   const request = new Request("http://localhost/api/admin/app-settings");
+  const publishedModels = ["gpt-live-1", "gpt-live-1.1"];
   const start = async () => reserveContinuousVoiceCredits({
     userId, requestId: randomUUID(), conversationId: null, creditsPerMinute: 36, modelId: await getVoiceConversationModel(),
   });
   await prisma.appSetting.deleteMany({ where: { key: "voiceConversation.model" } });
   assert.equal(await getVoiceConversationModel(), "gpt-live-1.1");
-  await saveVoiceConversationModel("gpt-live-1", session, request);
+  await saveVoiceConversationModel("gpt-live-1", session, request, publishedModels);
   const first = await start();
-  await saveVoiceConversationModel("gpt-live-1.1", session, request);
+  await saveVoiceConversationModel("gpt-live-1.1", session, request, publishedModels);
   const second = await start();
   assert.equal(first.modelId, "gpt-live-1");
   assert.equal(second.modelId, "gpt-live-1.1");
@@ -49,6 +50,10 @@ test("an Admin upgrade persists for new calls while the open call settles agains
   assert.equal(await costForFirstModel() - previousCost, 12_500);
   const edits = await prisma.adminAuditLog.findMany({ where: { actorUserId: userId, targetId: "voiceConversation.model" }, orderBy: { createdAt: "asc" } });
   assert.deepEqual(edits.map(edit => edit.metadata.modelId), ["gpt-live-1", "gpt-live-1.1"]);
+  assert.deepEqual(edits.map(edit => edit.metadata.changes.voiceConversationModel), [
+    { before: null, after: "gpt-live-1" },
+    { before: "gpt-live-1", after: "gpt-live-1.1" },
+  ]);
 });
 
 test("the smaller viable startup window rolls back its refused larger hold and refunds unused credits", async () => {

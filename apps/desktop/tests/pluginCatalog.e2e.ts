@@ -142,13 +142,70 @@ test("Plugins lists the web's catalogue from the server, keeps it per its cache 
       await plugins.getByRole("combobox", { name: "Directory" }).selectOption({ label: "All directories" });
       await expect.poll(names).toHaveLength(4);
 
-      // A platform with no server here shows what it is and its documentation, which opens in the app's link view.
-      await github.getByRole("button", { name: "Details", exact: true }).click();
-      const detail = plugins.getByTestId("desktop-provider-detail");
+      // A platform with no server here shows what it is and its documentation in a drawer on the right, which opens the link view.
+      // The list shrinks beside the drawer only in a window wide enough for both (see connector-workspace.css).
+      await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1400, 900));
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeGreaterThanOrEqual(1200);
+      const detailsOf = (card: typeof github) => card.getByRole("button", { name: "Details", exact: true });
+      await detailsOf(github).click();
+      const drawer = page.getByRole("dialog", { name: "GitHub", exact: true });
+      await expect(drawer).toBeVisible();
+      await expect(drawer).toHaveAttribute("aria-modal", "true");
+      // The drawer sits at the right edge of the window.
+      const viewportWidth = await page.evaluate(() => window.innerWidth);
+      // The slide-in takes a moment; the box settles at the right edge.
+      await expect.poll(async () => { const box = await drawer.boundingBox(); return box ? Math.round(box.x + box.width) : 0; }).toBe(viewportWidth);
+      const drawerWidth = (await drawer.boundingBox())!.width;
+      assert.ok(drawerWidth >= 420 && drawerWidth <= 480, `drawer width ${drawerWidth}`);
+      // The list gives way to it: every card ends to the left of the drawer, so each card's own buttons stay reachable.
+      const rightEdges = () => plugins.locator(".desktop-plugin-list > li").evaluateAll((items) => items.map((item) => item.getBoundingClientRect().right));
+      await expect.poll(async () => Math.max(...await rightEdges())).toBeLessThanOrEqual((await drawer.boundingBox())!.x);
+      // Focus starts inside the drawer, on its first control.
+      await expect(drawer.getByTestId("desktop-plugin-drawer-close")).toBeFocused();
+      const detail = drawer.getByTestId("desktop-provider-detail");
       await expect(detail).toContainText("GitHub");
       await expect(detail).toContainText("https://mcp.example.org/github");
+      // Tab and Shift+Tab cycle inside the drawer.
+      const controls = await drawer.locator("a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])").count();
+      const insideDrawer = () => drawer.evaluate((element) => element.contains(document.activeElement));
+      for (let step = 0; step < controls; step += 1) {
+        await page.keyboard.press("Tab");
+        assert.equal(await insideDrawer(), true, `Tab ${step + 1} stays in the drawer`);
+      }
+      await expect(drawer.getByTestId("desktop-plugin-drawer-close")).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(drawer.getByTestId("desktop-provider-docs")).toBeFocused();
       await detail.getByTestId("desktop-provider-docs").click();
       await expect.poll(webViewCommands).toEqual([{ type: "open-link", url: "https://docs.example.org/github" }]);
+      // Esc closes it and puts focus back on the card's Details button.
+      await drawer.getByTestId("desktop-plugin-drawer-close").focus();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(detailsOf(github)).toBeFocused();
+      // The close button does the same, and a card's Details pressed while the drawer is open swaps its content.
+      await detailsOf(github).click();
+      await drawer.getByRole("button", { name: "Close details", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(detailsOf(github)).toBeFocused();
+      const airtable = plugins.locator("[data-testid=desktop-connector-provider][data-provider=airtable]");
+      await detailsOf(airtable).click();
+      await expect(page.getByRole("dialog")).toHaveCount(1);
+      await expect(page.getByRole("dialog", { name: "Airtable", exact: true })).toBeVisible();
+      await detailsOf(github).click();
+      await expect(page.getByRole("dialog")).toHaveCount(1);
+      await expect(drawer).toBeVisible();
+      await expect(drawer.getByTestId("desktop-plugin-drawer-close")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(detailsOf(github)).toBeFocused();
+      // The custom connection form uses the same drawer.
+      const add = plugins.getByTestId("desktop-connector-add");
+      await add.click();
+      const form = page.getByRole("dialog", { name: "Custom MCP server", exact: true });
+      await expect(form.getByTestId("desktop-connector-url")).toBeFocused();
+      await form.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(add).toBeFocused();
 
       // Leaving and coming back within the lifetime the server named asks for nothing.
       await rail.getByRole("button", { name: "Chat", exact: true }).click();
@@ -192,6 +249,25 @@ test("Plugins lists the web's catalogue from the server, keeps it per its cache 
       // A sign-in the app window cannot run says so on the card, before the person tries it.
       await expect(plugins.getByTestId("desktop-connector-unavailable")).toContainText("drivemcp.googleapis.com");
       await expect(plugins.locator("[data-provider=github]").getByTestId("desktop-connector-unavailable")).toHaveCount(0);
+
+      await application.evaluate(() => {
+        (globalThis as Host).servers.push(
+          { id: "atlassian", name: "Atlassian", auth: "oauth", origin: "https://mcp.atlassian.com", atlassianVersion: "v1" },
+          { id: "atlassian-2", name: "Atlassian · mcp.atlassian.com/v2/mcp", auth: "oauth", origin: "https://mcp.atlassian.com", atlassianVersion: "v2" },
+        );
+      });
+      await plugins.getByRole("button", { name: "Refresh", exact: true }).click();
+      await search.fill("Atlassian");
+      await expect.poll(names).toEqual(["Atlassian MCP v1", "Atlassian MCP v2"]);
+      const v1 = list.filter({ hasText: "Atlassian MCP v1" });
+      const v2 = list.filter({ hasText: "Atlassian MCP v2" });
+      await expect(v1).toContainText("existing Jira or Confluence connection");
+      await expect(v1).toContainText("https://mcp.atlassian.com/v1/mcp/authv2");
+      await expect(v2).toContainText("Recommended for new Jira and Confluence connections");
+      await expect(v2).toContainText("https://mcp.atlassian.com/v2/mcp");
+      await v2.getByRole("button", { name: "Connect", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Atlassian MCP v2" });
+      await expect(dialog.getByText("https://mcp.atlassian.com/v2/mcp", { exact: true })).toBeVisible();
     } finally {
       await application?.close();
       await rm(profile, { recursive: true, force: true, maxRetries: 5 });
@@ -221,6 +297,38 @@ test("Plugins on a server that does not name the catalogue lists that server's o
     await expect.poll(names).toEqual(["GitHub"]);
     await expect(plugins.getByRole("combobox", { name: "Directory" })).toHaveCount(0);
     assert.deepEqual(await application.evaluate(() => ({ catalog: (globalThis as Host).catalogCalls, logos: (globalThis as Host).logoCalls })), { catalog: [], logos: [] });
+  } finally {
+    await application?.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("Airwallex cards and the connection drawer show their environments", { timeout: 90_000, skip: !authOrigin }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), "tomverse-plugin-airwallex-"));
+  let application: ElectronApplication | undefined;
+  try {
+    const started = await launch(profile, false);
+    application = started.application;
+    await application.evaluate(() => {
+      (globalThis as Host).servers = [
+        { id: "airwallex", name: "Airwallex", auth: "oauth", origin: "https://mcp.sandbox.airwallex.com" },
+        { id: "airwallex-2", name: "Airwallex · mcp.airwallex.com/mcp", auth: "oauth", origin: "https://mcp.airwallex.com" },
+      ];
+    });
+    await started.rail.getByRole("button", { name: "Plugins", exact: true }).click();
+    const plugins = started.page.getByRole("region", { name: "Plugins", exact: true });
+    const cards = plugins.getByTestId("desktop-connector-row");
+    await expect(cards).toHaveCount(2);
+    const testCard = cards.filter({ hasText: "Airwallex · Test environment" });
+    const productionCard = cards.filter({ hasText: "Airwallex · Production environment" });
+    await expect(testCard).toContainText("https://mcp.sandbox.airwallex.com");
+    await expect(productionCard).toContainText("https://mcp.airwallex.com");
+    for (const card of [testCard, productionCard]) {
+      await expect.poll(() => card.locator("strong").evaluate(title => title.scrollWidth <= title.clientWidth)).toBe(true);
+    }
+    await productionCard.getByRole("button", { name: "Connect", exact: true }).click();
+    const dialog = started.page.getByRole("dialog", { name: "Airwallex · Production environment" });
+    await expect(dialog.getByText("https://mcp.airwallex.com", { exact: true })).toBeVisible();
   } finally {
     await application?.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5 });

@@ -5,6 +5,7 @@ import { CATALOG_IMAGE_SIZES } from "../../../lib/directRasterModels";
 export const imageSize = z.enum(CATALOG_IMAGE_SIZES);
 export const imageQuality = z.enum(["low", "medium", "high"]);
 export const imageCapability = z.object({
+  autoSelection: z.boolean().optional(),
   maxModels: z.number().int().min(1).max(8),
   models: z.array(z.object({
     id: z.string().min(1).max(120), name: z.string(), provider: z.string(), pricingVersion: z.string().min(1).max(120),
@@ -35,6 +36,7 @@ export const imageGroup = imageHistory.extend({
   targets: z.array(z.object({ targetId: chatId, currentGenerationId: chatId.nullable() })),
 });
 export type ImageCapability = z.infer<typeof imageCapability>;
+export type ImageModelSuggestion = { modelId: string; quality: z.infer<typeof imageQuality> };
 export type ImageRequest = z.infer<typeof imageRequest>;
 export type ImageReceipt = z.infer<typeof imageReceipt>;
 export type ImageGenerationResult = { status: "accepted"; receipt: ImageReceipt } | { status: "price-changed" };

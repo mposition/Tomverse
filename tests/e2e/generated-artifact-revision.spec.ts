@@ -26,6 +26,10 @@ async function open(page: Page, enabled = true, formats = ["md", "md"]) {
       { id: `a-${i}`, role: "assistant" as const, content: `Created report ${i}`,
         modelId: "gpt-6-luna", artifacts: [source(`artifact-${i}`, format)] },
     ]) });
+  await page.route("**/api/conversations?archived=only", route => route.fulfill({ json: [] }));
+  await page.route("**/api/chat/context", route => route.fulfill({ json: { ok: true, contextBundle: null, memoryUsedCount: 0 } }));
+  await page.route("**/api/chat/research-preview/offer", route => route.fulfill({ json: { offered: false, reason: "disabled" } }));
+  await page.route("**/api/chat/research-preview/runs?conversationId=qa-conversation", route => route.fulfill({ json: { runs: [] } }));
   if (enabled) await page.context().addCookies([{ name: "__tomverse_e2e_artifact_revision", value: "1", url: "http://127.0.0.1:3100" }]);
   await page.goto("/chat?lang=en");
   await openRecentConversation(page);
@@ -40,8 +44,10 @@ async function copied(page: Page, route: Route, artifactId: string) {
 }
 
 test("the server revision switch governs entry and keeps existing downloads available", async ({ page }) => {
-  await open(page, false);
-  await expect(page.getByTestId("generated-artifact-revise")).toHaveCount((process.env.E2E_GENERATED_ARTIFACT_REVISION_ENABLED ?? "true") === "true" ? 2 : 0);
+  await open(page, false, ["docx", "pptx"]);
+  const revisionCount = (process.env.E2E_GENERATED_ARTIFACT_REVISION_ENABLED ?? "true") === "true" ? 2 : 0;
+  await expect(page.getByTestId("generated-artifact-revise")).toHaveCount(revisionCount);
+  await expect(page.getByTestId("generated-artifact-revision-office-notice")).toHaveCount(revisionCount);
   await expect(page.getByTestId("generated-artifact-download")).toHaveCount(2);
 });
 
@@ -252,11 +258,19 @@ test("a failed revision response preserves a newer draft and the saved source at
   await expect(page.locator('[data-testid="generated-artifact-card"][data-artifact-status="failed"]')).toHaveCount(0);
 });
 
-test("Office offers text rewriting with its limit and PDF keeps download only", async ({ page }) => {
-  await open(page, true, ["docx", "pdf"]);
-  await expect(cards(page).first().getByTestId("generated-artifact-revise")).toBeVisible();
-  await expect(cards(page).first().getByTestId("generated-artifact-revision-office-notice")).toContainText("extracted text");
+test("Office formatting guidance describes the revision action and PDF keeps download only", async ({ page }) => {
+  await open(page, true, ["docx", "pptx", "md", "pdf"]);
+  for (const format of ["docx", "pptx"]) {
+    const card = cards(page).and(page.locator(`[data-artifact-format="${format}"]`));
+    const revise = card.getByTestId("generated-artifact-revise");
+    await expect(revise).toBeVisible();
+    await expect(revise).toHaveAccessibleDescription(/A revised copy may differ from this file/);
+    await expect(revise.locator("..").getByTestId("generated-artifact-revision-office-notice")).toBeVisible();
+    await expect(card).not.toContainText("extracted text");
+  }
+  await expect(cards(page).and(page.locator('[data-artifact-format="md"]')).getByTestId("generated-artifact-revision-office-notice")).toHaveCount(0);
   await expect(cards(page).last().getByTestId("generated-artifact-revise")).toHaveCount(0);
+  await expect(cards(page).last().getByTestId("generated-artifact-revision-office-notice")).toHaveCount(0);
   await expect(cards(page).last().getByTestId("generated-artifact-download")).toBeVisible();
 });
 

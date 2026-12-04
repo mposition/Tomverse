@@ -55,10 +55,11 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
   };
 
   return (
-    <main data-testid="help-centre-hub" className="min-h-screen bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
+    <main data-testid="help-centre-hub" className="min-h-page bg-white text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <MarketingHeader maxWidth="max-w-6xl" />
 
-      <section className="relative overflow-hidden px-4 pb-10 pt-14 sm:px-6 sm:pt-20">
+      {/* first-screen: the header above is at least 72px tall. */}
+      <section data-testid="help-centre-first-screen" className="first-screen relative overflow-hidden px-4 pb-10 pt-14 [--first-screen-above:72px] sm:px-6 sm:pt-20">
         <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,rgba(96,165,250,0.18),transparent_65%)]" />
         <div className="relative mx-auto flex max-w-3xl flex-col items-center text-center">
           <p className="text-sm font-bold tracking-wide text-blue-600 dark:text-blue-400">{ui.eyebrow}</p>
@@ -70,8 +71,9 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
 
           <form onSubmit={submit} className="mt-8 w-full rounded-[22px] bg-gradient-to-r from-cyan-400 via-blue-400 to-purple-400 p-[1.5px]" data-testid="help-ask-form">
             <div className="rounded-[21px] bg-white px-4 pb-3 pt-4 text-left dark:bg-zinc-900 sm:px-5">
+              {/* A visible label: the placeholder alone vanishes as soon as the user types. */}
+              <label htmlFor="help-question" data-testid="help-question-label" className="mb-1 block text-sm font-bold text-zinc-800 dark:text-zinc-200">{canAsk ? ui.askLabel : ui.searchLabel}</label>
               <div className="flex items-end gap-3">
-                <label htmlFor="help-question" className="sr-only">{canAsk ? ui.askPlaceholder : ui.searchPlaceholder}</label>
                 <textarea
                   id="help-question"
                   value={query}
@@ -85,7 +87,7 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
                   rows={2}
                   maxLength={2000}
                   placeholder={canAsk ? ui.askPlaceholder : ui.searchPlaceholder}
-                  className="min-h-14 flex-1 resize-none bg-transparent text-base leading-7 outline-none placeholder:text-zinc-400 sm:text-[17px]"
+                  className="min-h-14 flex-1 resize-none bg-transparent text-base leading-7 outline-none placeholder:text-zinc-500 dark:placeholder:text-zinc-400 sm:text-[17px]"
                 />
                 {canAsk ? (
                   <button type="submit" disabled={conversation.pending || !query.trim()} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-2xl bg-blue-600 px-4 text-sm font-bold text-white hover:bg-blue-500 disabled:opacity-50 sm:px-5">

@@ -1,0 +1,88 @@
+import type { Language } from "../lib/language";
+
+const en = {
+  title: "Delegate access", ssh: "SSH server", host: "Host", account: "SSH account", folder: "Remote folder", port: "Port (optional)",
+  read: "Read project files", write: "Allow file changes with per-action approval",
+  command: "Allow commands with per-action approval",
+  commandDetail: "Remote commands run with this SSH account's permissions outside the local sandbox.",
+  grant: "Grant access", revoke: "Revoke", cancel: "Cancel", time: "Duration",
+  duration: (minutes: number) => `${minutes} minutes`,
+  confirmSsh: "Delegate these operations to Desktop Code?",
+  confirmAmux: "Allow Desktop Code to read metadata for this AMUX card?",
+  amux: "AMUX card", card: "Card key", attach: "Include card metadata in this request",
+  active: "Access expires at",
+  refused: "Access could not be granted. Check the connection, account and scope.",
+};
+
+const ko: typeof en = {
+  title: "접근 권한 위임", ssh: "SSH 서버", host: "호스트", account: "SSH 계정", folder: "원격 폴더", port: "포트 (선택)",
+  read: "프로젝트 파일 읽기", write: "파일 변경 허용 (건별 승인)",
+  command: "명령 실행 허용 (건별 승인)",
+  commandDetail: "원격 명령은 로컬 샌드박스 밖에서 이 SSH 계정의 권한으로 실행됩니다.",
+  grant: "권한 위임", revoke: "위임 철회", cancel: "취소", time: "유효기간",
+  duration: (minutes) => `${minutes}분`,
+  confirmSsh: "이 작업 범위를 Desktop Code에 위임할까요?",
+  confirmAmux: "Desktop Code에 이 AMUX 카드의 메타데이터 조회를 허용할까요?",
+  amux: "AMUX 카드", card: "카드 키", attach: "이번 요청에 카드 메타데이터 포함",
+  active: "권한 만료",
+  refused: "권한을 위임하지 못했습니다. 연결과 계정, 지정한 범위를 확인하세요.",
+};
+
+export const codeDelegationCopy: Record<Language, typeof en> = {
+  en, ko,
+  zh: {
+    title: "委托访问权限", ssh: "SSH 服务器", host: "主机", account: "SSH 账号", folder: "远程文件夹", port: "端口（选填）",
+    read: "读取项目文件", write: "允许更改文件（逐项批准）", command: "允许运行命令（逐项批准）",
+    commandDetail: "远程命令在本地沙盒之外使用此 SSH 账号的权限运行。",
+    grant: "授予访问权限", revoke: "撤销", cancel: "取消", time: "有效期", duration: (minutes) => `${minutes} 分钟`,
+    confirmSsh: "允许 Desktop Code 在此范围内操作？", confirmAmux: "允许 Desktop Code 读取此 AMUX 卡片的元数据？",
+    amux: "AMUX 卡片", card: "卡片编号", attach: "在此次请求中包含卡片元数据", active: "权限到期时间",
+    refused: "无法授予访问权限。请检查连接、账号和范围。",
+  },
+  "zh-Hant": {
+    title: "委派存取權限", ssh: "SSH 伺服器", host: "主機", account: "SSH 帳號", folder: "遠端資料夾", port: "連接埠（選填）",
+    read: "讀取專案檔案", write: "允許變更檔案（逐項核准）", command: "允許執行指令（逐項核准）",
+    commandDetail: "遠端指令會在本機沙箱之外以此 SSH 帳號的權限執行。",
+    grant: "授予存取權限", revoke: "撤銷", cancel: "取消", time: "有效期間", duration: (minutes) => `${minutes} 分鐘`,
+    confirmSsh: "允許 Desktop Code 在此範圍內操作？", confirmAmux: "允許 Desktop Code 讀取此 AMUX 卡片的中繼資料？",
+    amux: "AMUX 卡片", card: "卡片編號", attach: "在這次請求中包含卡片中繼資料", active: "權限到期時間",
+    refused: "無法授予存取權限。請檢查連線、帳號與範圍。",
+  },
+  fr: {
+    title: "Déléguer l’accès", ssh: "Serveur SSH", host: "Hôte", account: "Compte SSH", folder: "Dossier distant", port: "Port (facultatif)",
+    read: "Lire les fichiers du projet", write: "Autoriser les modifications avec validation individuelle",
+    command: "Autoriser les commandes avec validation individuelle",
+    commandDetail: "Les commandes distantes s’exécutent hors de l’environnement isolé local, avec les droits de ce compte SSH.",
+    grant: "Accorder l’accès", revoke: "Révoquer", cancel: "Annuler", time: "Durée", duration: (minutes) => `${minutes} min`,
+    confirmSsh: "Déléguer ces opérations à Desktop Code ?", confirmAmux: "Autoriser Desktop Code à lire les métadonnées de cette carte AMUX ?",
+    amux: "Carte AMUX", card: "Identifiant de la carte", attach: "Inclure les métadonnées dans cette demande", active: "L’accès expire à",
+    refused: "L’accès n’a pas pu être accordé. Vérifiez la connexion, le compte et le périmètre.",
+  },
+  de: {
+    title: "Zugriff delegieren", ssh: "SSH-Server", host: "Host", account: "SSH-Konto", folder: "Remote-Ordner", port: "Port (optional)",
+    read: "Projektdateien lesen", write: "Dateiänderungen einzeln genehmigen", command: "Befehle einzeln genehmigen",
+    commandDetail: "Remote-Befehle laufen mit den Rechten dieses SSH-Kontos außerhalb der lokalen Sandbox.",
+    grant: "Zugriff gewähren", revoke: "Widerrufen", cancel: "Abbrechen", time: "Dauer", duration: (minutes) => `${minutes} Minuten`,
+    confirmSsh: "Diese Vorgänge an Desktop Code delegieren?", confirmAmux: "Desktop Code das Lesen der Metadaten dieser AMUX-Karte erlauben?",
+    amux: "AMUX-Karte", card: "Kartenschlüssel", attach: "Kartenmetadaten in diese Anfrage aufnehmen", active: "Zugriff läuft ab um",
+    refused: "Der Zugriff konnte nicht gewährt werden. Prüfe die Verbindung, das Konto und den Umfang.",
+  },
+  es: {
+    title: "Delegar acceso", ssh: "Servidor SSH", host: "Host", account: "Cuenta SSH", folder: "Carpeta remota", port: "Puerto (opcional)",
+    read: "Leer archivos del proyecto", write: "Permitir cambios con aprobación individual", command: "Permitir comandos con aprobación individual",
+    commandDetail: "Los comandos remotos se ejecutan con los permisos de esta cuenta SSH, fuera del entorno aislado local.",
+    grant: "Conceder acceso", revoke: "Revocar", cancel: "Cancelar", time: "Duración", duration: (minutes) => `${minutes} minutos`,
+    confirmSsh: "¿Delegar estas operaciones a Desktop Code?", confirmAmux: "¿Permitir a Desktop Code leer los metadatos de esta tarjeta AMUX?",
+    amux: "Tarjeta AMUX", card: "Identificador de tarjeta", attach: "Incluir los metadatos en esta solicitud", active: "El acceso caduca a las",
+    refused: "No se pudo conceder acceso. Comprueba la conexión, la cuenta y el alcance.",
+  },
+  pt: {
+    title: "Delegar acesso", ssh: "Servidor SSH", host: "Host", account: "Conta SSH", folder: "Pasta remota", port: "Porta (opcional)",
+    read: "Ler arquivos do projeto", write: "Permitir alterações com aprovação individual", command: "Permitir comandos com aprovação individual",
+    commandDetail: "Os comandos remotos são executados com as permissões desta conta SSH, fora do ambiente isolado local.",
+    grant: "Conceder acesso", revoke: "Revogar", cancel: "Cancelar", time: "Duração", duration: (minutes) => `${minutes} minutos`,
+    confirmSsh: "Delegar estas operações ao Desktop Code?", confirmAmux: "Permitir que o Desktop Code leia os metadados deste cartão AMUX?",
+    amux: "Cartão AMUX", card: "Identificador do cartão", attach: "Incluir os metadados nesta solicitação", active: "O acesso expira às",
+    refused: "Não foi possível conceder acesso. Verifique a conexão, a conta e o escopo.",
+  },
+};

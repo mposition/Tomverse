@@ -5,6 +5,34 @@ import { closeReviewColumns, columnModels, columnOrder, columnsOrigin, columnsQu
 
 const [gpt, gemini, grok] = columnModels;
 
+test("Desktop source titles wrap and the source preview expands by keyboard", { timeout: 60_000, skip: !columnsOrigin }, async () => {
+  const longTitle = "A long article title on the evidence readers can use to understand this answer. ".repeat(6).trim();
+  const citations = Array.from({ length: 15 }, (_, index) => ({
+    url: `https://example.com/desktop-source-${index + 1}`,
+    title: index === 0 ? longTitle : `Source ${index + 1}`,
+    referenceNumber: index + 1,
+  }));
+  const session = await launchReviewColumns({ width: 1200, citations });
+  try {
+    const list = session.desktop.getByTestId("desktop-search-citations");
+    const rows = list.getByTestId("desktop-search-citation").filter({ visible: true });
+    await expect(rows).toHaveCount(5);
+    const first = rows.first().getByRole("link");
+    await expect(first).toHaveText(longTitle);
+    expect(await first.evaluate(link => parseFloat(getComputedStyle(link).fontSize))).toBeGreaterThanOrEqual(14);
+    expect(await first.evaluate(link => link.getBoundingClientRect().height)).toBeGreaterThan(28);
+    const summary = list.locator("summary");
+    await expect(summary).toHaveText("Show more sources");
+    await summary.press("Enter");
+    await expect(rows).toHaveCount(15);
+    await expect(rows.last().getByRole("link")).toHaveAttribute("href", citations[14].url);
+    await summary.press("Space");
+    await expect(rows).toHaveCount(5);
+  } finally {
+    await closeReviewColumns(session);
+  }
+});
+
 test("Desktop Review shows one column per model, as the web does", { timeout: 120_000, skip: !columnsOrigin }, async (t) => {
   const session = await launchReviewColumns({ width: 1600, height: 1000 });
   const { app, desktop } = session;
@@ -83,9 +111,9 @@ test("Desktop Review shows one column per model, as the web does", { timeout: 12
       await expect(chip).toBeFocused();
       await expect(desktop.getByRole("status").filter({ hasText: "moved to position 2 of 3" })).toHaveText(`${gpt!.name} moved to position 2 of 3.`);
       // Easy lists the providers; Professional lists the models.
-      await expect(desktop.locator(".review-setup .review-chip")).toHaveText(["Google", "OpenAI", "xAI"]);
+      await expect(desktop.locator(".review-composer-slot .composer-actions .review-chip")).toHaveText(["Google", "OpenAI", "xAI"]);
       await desktop.getByRole("button", { name: "Professional", exact: true }).click();
-      await expect(desktop.locator(".review-setup .review-chip")).toHaveText([gemini!.name, gpt!.name, grok!.name]);
+      await expect(desktop.locator(".review-composer-slot .composer-actions .review-chip")).toHaveText([gemini!.name, gpt!.name, grok!.name]);
       await chip.focus();
       await desktop.keyboard.press("Alt+ArrowLeft");
       await desktop.keyboard.press("Alt+ArrowLeft");
@@ -95,7 +123,7 @@ test("Desktop Review shows one column per model, as the web does", { timeout: 12
     await t.test("dragging a header onto another column reorders the columns", async () => {
       await column(grok!).locator(".review-column-head").dragTo(column(gpt!));
       assert.deepEqual(await columnOrder(desktop), [grok!.id, gpt!.id, gemini!.id]);
-      await expect(desktop.locator(".review-setup .review-chip")).toHaveText([grok!.name, gpt!.name, gemini!.name]);
+      await expect(desktop.locator(".review-composer-slot .composer-actions .review-chip")).toHaveText([grok!.name, gpt!.name, gemini!.name]);
     });
 
     await t.test("one model can be asked alone and only its column continues", async () => {
@@ -145,9 +173,9 @@ test("Desktop Review shows one column per model, as the web does", { timeout: 12
     await t.test("a model can be switched off, which leaves it out of the next send", async () => {
       await column(grok!).getByRole("button", { name: /^Pause panel \d, Grok 4\.5/ }).click();
       await expect(column(grok!)).toHaveAttribute("data-off", "true");
-      await expect(desktop.locator(".review-setup .review-chip")).toHaveText([gpt!.name, gemini!.name]);
+      await expect(desktop.locator(".review-composer-slot .composer-actions .review-chip")).toHaveText([gpt!.name, gemini!.name]);
       await column(grok!).getByRole("button", { name: /^Resume panel \d, Grok 4\.5/ }).click();
-      await expect(desktop.locator(".review-setup .review-chip")).toHaveCount(3);
+      await expect(desktop.locator(".review-composer-slot .composer-actions .review-chip")).toHaveCount(3);
     });
 
     await t.test('the "+" menu turns web search on for the Review and each model gets the position with the next question', async () => {

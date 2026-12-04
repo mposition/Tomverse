@@ -9,9 +9,78 @@ import {
   classifyProviderFailure,
   isProviderScopedFailureCategory,
   providerDiagnosticCode,
+  providerReportsInsufficientBalance,
   safeErrorMetadata,
   redactProviderText,
 } from "../lib/providerErrorClassification.ts";
+import { classifyStreamFailure } from "../lib/routingStreamFailure.ts";
+
+// Z.ai answers an empty balance with HTTP 429 and inner code 1113. Production
+// probes read it as a rate limit for four days (2026-11-28 to 12-02) while the
+// account was empty, so a user's failed GLM turn was triaged as transient.
+const zaiEmptyBalanceError = () =>
+  Object.assign(new Error("Insufficient balance or no resource package. Please recharge."), {
+    name: "AI_APICallError",
+    statusCode: 429,
+    isRetryable: true,
+    responseBody:
+      '{"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}',
+  });
+
+test("a Z.ai 429 with inner code 1113 is an empty balance, not a rate limit", () => {
+  const error = zaiEmptyBalanceError();
+  assert.equal(providerReportsInsufficientBalance(error), true);
+  const code = providerDiagnosticCode("AI_STREAM_FAILED", error);
+  assert.equal(code, "AI_STREAM_FAILED.AI_APICallError.HTTP_429.INSUFFICIENT_BALANCE.RETRYABLE");
+  const classification = classifyProviderFailure({ diagnosticCode: code, httpStatus: 429 });
+  assert.equal(classification.category, "PAYMENT_REQUIRED");
+  assert.equal(classification.scope, "provider");
+  assert.equal(classifyProbeError(code.replace("AI_STREAM_FAILED", "PROVIDER_PROBE_FAILED")), "PAYMENT_REQUIRED");
+});
+
+test("the stream failure path records an empty balance as a provider credit refusal", () => {
+  const classification = classifyStreamFailure({
+    error: zaiEmptyBalanceError(),
+    phase: "read",
+    visibleTokenEmitted: false,
+    downstreamOpen: true,
+  });
+  assert.equal(classification.errorClass, "provider_payment_required");
+  assert.equal(classification.providerRefusal, "insufficient_credits");
+});
+
+test("the balance code is read from parsed data and from OpenAI's insufficient_quota", () => {
+  assert.equal(
+    providerReportsInsufficientBalance({ statusCode: 429, data: { error: { code: 1113 } } }),
+    true
+  );
+  assert.equal(
+    providerReportsInsufficientBalance({
+      statusCode: 429,
+      responseBody: '{"error":{"code":"insufficient_quota","type":"insufficient_quota"}}',
+    }),
+    true
+  );
+});
+
+test("a real Z.ai rate limit (1302) and unreadable bodies stay RATE_LIMIT", () => {
+  for (const responseBody of [
+    '{"error":{"code":"1302","message":"High concurrency"}}',
+    "not json",
+    `{"error":{"code":"1113","pad":"${"x".repeat(5000)}"}}`,
+  ]) {
+    const error = { name: "AI_APICallError", statusCode: 429, responseBody };
+    assert.equal(providerReportsInsufficientBalance(error), false);
+    const code = providerDiagnosticCode("AI_STREAM_FAILED", error);
+    assert.equal(code, "AI_STREAM_FAILED.AI_APICallError.HTTP_429");
+    assert.equal(classifyProviderFailure({ diagnosticCode: code }).category, "RATE_LIMIT");
+  }
+});
+
+test("the balance marker carries no provider text into the diagnostic code", () => {
+  const code = providerDiagnosticCode("AI_STREAM_FAILED", zaiEmptyBalanceError());
+  assert.doesNotMatch(code, /recharge|resource package|1113/i);
+});
 
 // The diagnostic codes below are the exact strings observed on staging while
 // diagnosing the probe's standing failures, so these cases pin the mapping

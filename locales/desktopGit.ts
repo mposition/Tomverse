@@ -51,6 +51,9 @@ type Copy = {
   prFailed: string;
   prUnknown: string;
   agentHeading: string;
+  enableProposals: string;
+  prLabels: string;
+  prMissingLabel: string;
   agentToggle: string;
   ghMissing: string;
   ghSignedOut: string;
@@ -76,6 +79,7 @@ type Copy = {
   errorNothingToPublish: string;
   errorPrNeedsGithub: string;
   errorPrSameBranch: string;
+  errorPrConflicts: string;
   errorDenied: string;
   errorChanged: string;
   errorPushRejected: string;
@@ -116,6 +120,11 @@ type Copy = {
   approvalLocalBranch: string;
   approvalRemoteBranch: string;
   approvalHead: string;
+  approvalPrCommits: string;
+  approvalPrConflicts: string;
+  approvalPrBehind: string;
+  approvalPrConflictsUnchecked: string;
+  approvalPrBaseStale: string;
   approvalCommits: string;
   approvalMoreCommits: string;
   approvalUncommitted: string;
@@ -184,6 +193,9 @@ export const desktopGitCopy = {
     prFailed: "Pushed, but the pull request could not be created.",
     prUnknown: "Pushed. Whether the pull request was created is not known: check GitHub before trying again.",
     agentHeading: "Agent",
+    enableProposals: "Enable for all future tasks",
+    prLabels: "PR labels",
+    prMissingLabel: "The PR is missing the requested label.",
     agentToggle: "Let the agent propose commits and pushes. Each one still needs your approval card, which the agent cannot answer.",
     ghMissing: "The GitHub CLI (gh) is not installed. Install it from cli.github.com and refresh.",
     ghSignedOut: "The GitHub CLI is not signed in. Run “gh auth login” in a terminal and refresh.",
@@ -209,6 +221,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "There are no new commits to push.",
     errorPrNeedsGithub: "Pull requests are only created for GitHub remotes.",
     errorPrSameBranch: "The pull request target must differ from the pushed branch.",
+    errorPrConflicts: "The branch conflicts with the latest base. Create a new branch from the base with only this task's commits.",
     errorDenied: "Not approved. Nothing was sent.",
     errorChanged: "The repository changed while you were reviewing. Nothing was sent; review it again.",
     errorPushRejected: "The remote rejected the push because its branch has other commits. Nothing was overwritten.",
@@ -249,6 +262,11 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Local branch",
     approvalRemoteBranch: "Branch on the remote",
     approvalHead: "Pushed commit",
+    approvalPrCommits: "PR commits relative to the locally recorded base",
+    approvalPrConflicts: "{count} files conflict with {base}. This pull request cannot merge until they are resolved.",
+    approvalPrBehind: "The branch is {count} commits behind {base}.",
+    approvalPrConflictsUnchecked: "Conflicts with {base} were not checked.",
+    approvalPrBaseStale: "The latest {base} could not be fetched, so these figures use the last fetched {base}.",
     approvalCommits: "Commits that will be uploaded ({count})",
     approvalMoreCommits: "and {count} more",
     approvalUncommitted: "{count} uncommitted file(s) are not included.",
@@ -315,6 +333,9 @@ export const desktopGitCopy = {
     prFailed: "푸시는 했지만 PR을 만들지 못했습니다.",
     prUnknown: "푸시했습니다. PR이 만들어졌는지 알 수 없으니 다시 시도하기 전에 GitHub에서 확인하세요.",
     agentHeading: "에이전트",
+    enableProposals: "이후 모든 작업에서 Git 제안 켜기",
+    prLabels: "PR 라벨",
+    prMissingLabel: "PR에 요청한 라벨이 없습니다.",
     agentToggle: "에이전트가 커밋과 푸시를 제안하게 합니다. 모든 제안은 에이전트가 답할 수 없는 승인 카드를 거칩니다.",
     ghMissing: "GitHub CLI(gh)가 설치되어 있지 않습니다. cli.github.com에서 설치한 뒤 새로고침하세요.",
     ghSignedOut: "GitHub CLI에 로그인되어 있지 않습니다. 터미널에서 “gh auth login”을 실행한 뒤 새로고침하세요.",
@@ -340,6 +361,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "푸시할 새 커밋이 없습니다.",
     errorPrNeedsGithub: "PR은 GitHub 원격에만 만들 수 있습니다.",
     errorPrSameBranch: "PR 대상 브랜치는 푸시하는 브랜치와 달라야 합니다.",
+    errorPrConflicts: "브랜치가 최신 기준 브랜치와 충돌합니다. 기준 브랜치에서 새 브랜치를 만들고 이 작업의 커밋만 옮겨 주세요.",
     errorDenied: "승인되지 않았습니다. 아무것도 전송하지 않았습니다.",
     errorChanged: "검토하는 동안 저장소가 바뀌었습니다. 아무것도 전송하지 않았으니 다시 검토하세요.",
     errorPushRejected: "원격 브랜치에 다른 커밋이 있어 푸시가 거부되었습니다. 아무것도 덮어쓰지 않았습니다.",
@@ -380,6 +402,11 @@ export const desktopGitCopy = {
     approvalLocalBranch: "로컬 브랜치",
     approvalRemoteBranch: "원격의 브랜치",
     approvalHead: "푸시할 커밋",
+    approvalPrCommits: "로컬에 기록된 기준 브랜치 대비 PR 커밋 수",
+    approvalPrConflicts: "{base}와 충돌하는 파일이 {count}개 있습니다. 해결하기 전에는 이 PR을 병합할 수 없습니다.",
+    approvalPrBehind: "이 브랜치는 {base}보다 커밋 {count}개 뒤처져 있습니다.",
+    approvalPrConflictsUnchecked: "{base}와의 충돌은 확인하지 못했습니다.",
+    approvalPrBaseStale: "최신 {base}를 가져오지 못해 마지막으로 가져온 {base} 기준으로 확인했습니다.",
     approvalCommits: "업로드될 커밋 ({count})",
     approvalMoreCommits: "그 외 {count}개",
     approvalUncommitted: "커밋하지 않은 파일 {count}개는 포함되지 않습니다.",
@@ -446,6 +473,9 @@ export const desktopGitCopy = {
     prFailed: "已推送，但无法创建拉取请求。",
     prUnknown: "已推送。无法确定拉取请求是否已创建：请在再次尝试前到 GitHub 检查。",
     agentHeading: "代理",
+    enableProposals: "为所有后续任务启用",
+    prLabels: "PR 标签",
+    prMissingLabel: "PR 缺少请求的标签。",
     agentToggle: "允许代理提议提交和推送。每项仍需你的批准卡片确认，代理无法代为批准。",
     ghMissing: "未安装 GitHub CLI（gh）。请从 cli.github.com 安装后刷新。",
     ghSignedOut: "GitHub CLI 未登录。请在终端中运行 “gh auth login” 后刷新。",
@@ -471,6 +501,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "没有需要推送的新提交。",
     errorPrNeedsGithub: "只能为 GitHub 远程仓库创建拉取请求。",
     errorPrSameBranch: "拉取请求的目标分支必须与推送的分支不同。",
+    errorPrConflicts: "该分支与最新的目标分支冲突。请从目标分支新建分支，只带上本任务的提交。",
     errorDenied: "未批准，未发送任何内容。",
     errorChanged: "你在审核期间仓库发生了变化。未发送任何内容，请重新审核。",
     errorPushRejected: "远程拒绝了推送，因为其分支上有其他提交。未覆盖任何内容。",
@@ -511,6 +542,11 @@ export const desktopGitCopy = {
     approvalLocalBranch: "本地分支",
     approvalRemoteBranch: "远程分支",
     approvalHead: "推送的提交",
+    approvalPrCommits: "相对本地记录的目标分支的 PR 提交数",
+    approvalPrConflicts: "有 {count} 个文件与 {base} 冲突。解决之前无法合并此拉取请求。",
+    approvalPrBehind: "该分支落后 {base} {count} 个提交。",
+    approvalPrConflictsUnchecked: "未检查与 {base} 的冲突。",
+    approvalPrBaseStale: "无法获取最新的 {base}，以上数据基于上次获取的 {base}。",
     approvalCommits: "将上传的提交（{count}）",
     approvalMoreCommits: "以及另外 {count} 个",
     approvalUncommitted: "{count} 个未提交的文件不会包含在内。",
@@ -577,6 +613,9 @@ export const desktopGitCopy = {
     prFailed: "已推送，但無法建立拉取請求。",
     prUnknown: "已推送。無法確定拉取請求是否已建立：請在再次嘗試前到 GitHub 確認。",
     agentHeading: "代理",
+    enableProposals: "為所有後續工作啟用",
+    prLabels: "PR 標籤",
+    prMissingLabel: "PR 缺少要求的標籤。",
     agentToggle: "允許代理提議提交與推送。每項仍需你的核准卡片，代理無法代為核准。",
     ghMissing: "未安裝 GitHub CLI（gh）。請從 cli.github.com 安裝後重新整理。",
     ghSignedOut: "GitHub CLI 尚未登入。請在終端機中執行「gh auth login」後重新整理。",
@@ -602,6 +641,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "沒有需要推送的新提交。",
     errorPrNeedsGithub: "只能為 GitHub 遠端建立拉取請求。",
     errorPrSameBranch: "拉取請求的目標分支必須與推送的分支不同。",
+    errorPrConflicts: "此分支與最新的目標分支衝突。請從目標分支建立新分支，只帶上本工作的提交。",
     errorDenied: "未核准。未傳送任何內容。",
     errorChanged: "你審核期間儲存庫已變更。未傳送任何內容，請重新審核。",
     errorPushRejected: "遠端因其分支上有其他提交而拒絕推送。未覆寫任何內容。",
@@ -642,6 +682,11 @@ export const desktopGitCopy = {
     approvalLocalBranch: "本機分支",
     approvalRemoteBranch: "遠端分支",
     approvalHead: "推送的提交",
+    approvalPrCommits: "相對本機記錄的目標分支的 PR 提交數",
+    approvalPrConflicts: "有 {count} 個檔案與 {base} 衝突。解決之前無法合併此拉取請求。",
+    approvalPrBehind: "此分支落後 {base} {count} 個提交。",
+    approvalPrConflictsUnchecked: "未檢查與 {base} 的衝突。",
+    approvalPrBaseStale: "無法取得最新的 {base}，以上資料以上次取得的 {base} 為準。",
     approvalCommits: "將上傳的提交（{count}）",
     approvalMoreCommits: "以及另外 {count} 個",
     approvalUncommitted: "{count} 個未提交的檔案不會包含在內。",
@@ -708,6 +753,9 @@ export const desktopGitCopy = {
     prFailed: "Push effectué, mais la pull request n’a pas pu être créée.",
     prUnknown: "Push effectué. On ignore si la pull request a été créée : vérifiez sur GitHub avant de réessayer.",
     agentHeading: "Agent",
+    enableProposals: "Activer pour toutes les prochaines tâches",
+    prLabels: "Libellés de la PR",
+    prMissingLabel: "Le libellé demandé manque sur la PR.",
     agentToggle: "Laisser l’agent proposer des commits et des push. Chacun exige toujours votre carte d’approbation, que l’agent ne peut pas valider.",
     ghMissing: "La CLI GitHub (gh) n’est pas installée. Installez-la depuis cli.github.com puis actualisez.",
     ghSignedOut: "La CLI GitHub n’est pas connectée. Exécutez « gh auth login » dans un terminal puis actualisez.",
@@ -733,6 +781,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "Il n’y a aucun nouveau commit à pousser.",
     errorPrNeedsGithub: "Les pull requests ne sont créées que pour les dépôts distants GitHub.",
     errorPrSameBranch: "La branche cible de la pull request doit être différente de la branche poussée.",
+    errorPrConflicts: "La branche est en conflit avec la base à jour. Créez une branche depuis la base avec uniquement les commits de cette tâche.",
     errorDenied: "Non approuvé. Rien n’a été envoyé.",
     errorChanged: "Le dépôt a changé pendant votre vérification. Rien n’a été envoyé ; vérifiez à nouveau.",
     errorPushRejected: "Le dépôt distant a refusé le push, car sa branche contient d’autres commits. Rien n’a été écrasé.",
@@ -773,6 +822,11 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Branche locale",
     approvalRemoteBranch: "Branche distante",
     approvalHead: "Commit poussé",
+    approvalPrCommits: "Commits de la PR par rapport à la base locale",
+    approvalPrConflicts: "{count} fichiers sont en conflit avec {base}. Cette pull request ne peut pas être fusionnée avant leur résolution.",
+    approvalPrBehind: "La branche a {count} commits de retard sur {base}.",
+    approvalPrConflictsUnchecked: "Les conflits avec {base} n'ont pas été vérifiés.",
+    approvalPrBaseStale: "Impossible de récupérer {base} à jour : ces chiffres utilisent le dernier {base} récupéré.",
     approvalCommits: "Commits qui seront envoyés ({count})",
     approvalMoreCommits: "et {count} de plus",
     approvalUncommitted: "{count} fichier(s) non validé(s) ne sont pas inclus.",
@@ -839,6 +893,9 @@ export const desktopGitCopy = {
     prFailed: "Gepusht, aber der Pull Request konnte nicht erstellt werden.",
     prUnknown: "Gepusht. Ob der Pull Request erstellt wurde, ist unbekannt: prüfe es auf GitHub, bevor du es erneut versuchst.",
     agentHeading: "Agent",
+    enableProposals: "Für alle künftigen Aufgaben aktivieren",
+    prLabels: "PR-Labels",
+    prMissingLabel: "Das angeforderte Label fehlt am PR.",
     agentToggle: "Den Agenten Commits und Pushes vorschlagen lassen. Jeder Vorschlag braucht weiterhin deine Freigabekarte, die der Agent nicht beantworten kann.",
     ghMissing: "Die GitHub CLI (gh) ist nicht installiert. Installiere sie über cli.github.com und aktualisiere dann.",
     ghSignedOut: "Die GitHub CLI ist nicht angemeldet. Führe „gh auth login“ in einem Terminal aus und aktualisiere dann.",
@@ -864,6 +921,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "Es gibt keine neuen Commits zum Pushen.",
     errorPrNeedsGithub: "Pull Requests werden nur für GitHub-Remotes erstellt.",
     errorPrSameBranch: "Das Ziel des Pull Requests muss sich vom gepushten Branch unterscheiden.",
+    errorPrConflicts: "Der Branch steht im Konflikt mit der aktuellen Basis. Erstellen Sie einen neuen Branch von der Basis mit nur den Commits dieser Aufgabe.",
     errorDenied: "Nicht freigegeben. Es wurde nichts gesendet.",
     errorChanged: "Das Repository hat sich während deiner Prüfung geändert. Es wurde nichts gesendet; prüfe es erneut.",
     errorPushRejected: "Der Remote hat den Push abgelehnt, weil sein Branch weitere Commits hat. Nichts wurde überschrieben.",
@@ -904,6 +962,11 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Lokaler Branch",
     approvalRemoteBranch: "Branch auf dem Remote",
     approvalHead: "Gepushter Commit",
+    approvalPrCommits: "PR-Commits gegenüber dem lokalen Basisstand",
+    approvalPrConflicts: "{count} Dateien stehen im Konflikt mit {base}. Dieser Pull Request kann erst nach ihrer Auflösung zusammengeführt werden.",
+    approvalPrBehind: "Der Branch liegt {count} Commits hinter {base}.",
+    approvalPrConflictsUnchecked: "Konflikte mit {base} wurden nicht geprüft.",
+    approvalPrBaseStale: "Der aktuelle {base} konnte nicht abgerufen werden; diese Angaben beruhen auf dem zuletzt abgerufenen {base}.",
     approvalCommits: "Commits, die hochgeladen werden ({count})",
     approvalMoreCommits: "und {count} weitere",
     approvalUncommitted: "{count} nicht committete Datei(en) sind nicht enthalten.",
@@ -970,6 +1033,9 @@ export const desktopGitCopy = {
     prFailed: "Se hizo push, pero no se pudo crear el pull request.",
     prUnknown: "Se hizo push. No se sabe si el pull request se creó: revísalo en GitHub antes de volver a intentarlo.",
     agentHeading: "Agente",
+    enableProposals: "Activar para todas las tareas futuras",
+    prLabels: "Etiquetas del PR",
+    prMissingLabel: "El PR carece de la etiqueta solicitada.",
     agentToggle: "Deja que el agente proponga commits y push. Cada uno sigue necesitando tu tarjeta de aprobación, que el agente no puede responder.",
     ghMissing: "La CLI de GitHub (gh) no está instalada. Instálala desde cli.github.com y actualiza.",
     ghSignedOut: "La CLI de GitHub no ha iniciado sesión. Ejecuta «gh auth login» en una terminal y actualiza.",
@@ -995,6 +1061,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "No hay commits nuevos para hacer push.",
     errorPrNeedsGithub: "Los pull requests solo se crean para remotos de GitHub.",
     errorPrSameBranch: "La rama de destino del pull request debe ser distinta de la rama enviada.",
+    errorPrConflicts: "La rama entra en conflicto con la base actual. Crea una rama nueva desde la base solo con los commits de esta tarea.",
     errorDenied: "No aprobado. No se envió nada.",
     errorChanged: "El repositorio cambió mientras lo revisabas. No se envió nada; revísalo de nuevo.",
     errorPushRejected: "El remoto rechazó el push porque su rama tiene otros commits. No se sobrescribió nada.",
@@ -1035,6 +1102,11 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Rama local",
     approvalRemoteBranch: "Rama en el remoto",
     approvalHead: "Commit enviado",
+    approvalPrCommits: "Commits del PR respecto a la base local",
+    approvalPrConflicts: "{count} archivos entran en conflicto con {base}. Este pull request no se puede fusionar hasta resolverlos.",
+    approvalPrBehind: "La rama va {count} commits por detrás de {base}.",
+    approvalPrConflictsUnchecked: "No se comprobaron los conflictos con {base}.",
+    approvalPrBaseStale: "No se pudo obtener {base} actual; estas cifras usan el último {base} obtenido.",
     approvalCommits: "Commits que se subirán ({count})",
     approvalMoreCommits: "y {count} más",
     approvalUncommitted: "No se incluyen {count} archivo(s) sin confirmar.",
@@ -1101,6 +1173,9 @@ export const desktopGitCopy = {
     prFailed: "Push feito, mas o pull request não pôde ser criado.",
     prUnknown: "Push feito. Não é possível saber se o pull request foi criado: verifique no GitHub antes de tentar de novo.",
     agentHeading: "Agente",
+    enableProposals: "Ativar para todas as próximas tarefas",
+    prLabels: "Rótulos do PR",
+    prMissingLabel: "O PR não tem o rótulo solicitado.",
     agentToggle: "Deixar o agente propor commits e pushes. Cada um ainda precisa do seu cartão de aprovação, que o agente não pode responder.",
     ghMissing: "A CLI do GitHub (gh) não está instalada. Instale-a em cli.github.com e atualize.",
     ghSignedOut: "A CLI do GitHub não está conectada. Execute “gh auth login” em um terminal e atualize.",
@@ -1126,6 +1201,7 @@ export const desktopGitCopy = {
     errorNothingToPublish: "Não há commits novos para enviar.",
     errorPrNeedsGithub: "Pull requests só são criados para remotos do GitHub.",
     errorPrSameBranch: "A branch de destino do pull request precisa ser diferente da branch enviada.",
+    errorPrConflicts: "A branch conflita com a base atual. Crie uma branch nova a partir da base só com os commits desta tarefa.",
     errorDenied: "Não aprovado. Nada foi enviado.",
     errorChanged: "O repositório mudou enquanto você revisava. Nada foi enviado; revise novamente.",
     errorPushRejected: "O remoto recusou o push porque a branch dele tem outros commits. Nada foi sobrescrito.",
@@ -1166,6 +1242,11 @@ export const desktopGitCopy = {
     approvalLocalBranch: "Branch local",
     approvalRemoteBranch: "Branch no remoto",
     approvalHead: "Commit enviado",
+    approvalPrCommits: "Commits do PR em relação à base local",
+    approvalPrConflicts: "{count} arquivos conflitam com {base}. Este pull request não pode ser mesclado até que sejam resolvidos.",
+    approvalPrBehind: "A branch está {count} commits atrás de {base}.",
+    approvalPrConflictsUnchecked: "Os conflitos com {base} não foram verificados.",
+    approvalPrBaseStale: "Não foi possível buscar {base} atual; estes números usam o último {base} obtido.",
     approvalCommits: "Commits que serão enviados ({count})",
     approvalMoreCommits: "e mais {count}",
     approvalUncommitted: "{count} arquivo(s) sem commit não estão incluídos.",

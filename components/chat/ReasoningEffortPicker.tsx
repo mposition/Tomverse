@@ -1,6 +1,5 @@
-import { Layers, Scale, Zap } from "lucide-react";
-import Image from "next/image";
-import { useId } from "react";
+import { Check, ChevronDown, Layers, Scale, Zap } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ExplicitReasoningEffort, ReasoningEffort } from "@/lib/reasoningEffort";
 import type { ReasoningEffortCopy } from "@/lib/reasoningEffortCopy";
 
@@ -13,74 +12,72 @@ type Props = {
   onChange: (level: ReasoningEffort) => void;
   supportsEffort: (level: ExplicitReasoningEffort) => boolean;
   note?: string;
+  disabled?: boolean;
 };
 
-export function ReasoningEffortPicker({ copy, value, onChange, supportsEffort, note }: Props) {
+export function ReasoningEffortPicker({ copy, value, onChange, supportsEffort, note, disabled }: Props) {
   const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const container = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    if (!expanded) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !container.current?.contains(event.target)) setExpanded(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [expanded]);
   const unavailable = !supportsEffort("low") && !supportsEffort("high");
   const footer = unavailable ? copy.unavailable : note;
+  const close = () => {
+    setExpanded(false);
+    trigger.current?.focus();
+  };
 
   return (
-    <div className="mx-1 mb-3 min-w-0 shrink-0">
-      <fieldset
-        data-testid="model-picker-reasoning-effort"
-        aria-describedby={`${id}-hint${footer ? ` ${id}-note` : ""}`}
-        className="min-w-0 rounded-[13px] bg-[#eef1f8] p-2.5 dark:bg-[#18191f]"
-      >
-        <legend className="sr-only">{copy.title}</legend>
-        <div className="mb-2.5 px-0.5">
-          <p aria-hidden="true" className="text-sm font-bold text-[#192036] dark:text-[#f1f3fa]">{copy.title}</p>
-          <p id={`${id}-hint`} className="mt-0.5 text-[0.6875rem] leading-snug text-[#52627e] dark:text-[#c1c6d6]">
-            {copy.preferenceHint}
-          </p>
-        </div>
-        <div className="grid grid-cols-3 gap-1">
+    <div ref={container} data-testid="model-picker-reasoning-effort" className="relative"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !expanded) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}>
+      <button ref={trigger} type="button" aria-expanded={expanded} aria-controls={id} disabled={disabled}
+        className="flex min-h-9 items-center gap-2 rounded-lg border [@media(pointer:coarse)]:min-h-11 border-zinc-200 bg-white px-2.5 text-xs disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800"
+        onClick={() => setExpanded((open) => !open)}>
+        <span className="text-zinc-600 dark:text-zinc-400">{copy.title}</span>
+        <span className="font-semibold text-zinc-900 dark:text-zinc-100">{copy.options[value][0]}</span>
+        <ChevronDown className="size-3.5 text-zinc-500" aria-hidden="true" />
+      </button>
+      {expanded && (
+        <fieldset id={id} aria-describedby={`${id}-hint${footer ? ` ${id}-note` : ""}`}
+          className="absolute right-0 top-full z-30 mt-1 w-60 max-w-[calc(100vw-2.75rem)] rounded-xl border border-zinc-200 bg-white p-2 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+          <legend className="sr-only">{copy.title}</legend>
+          <p id={`${id}-hint`} className="px-2 py-1 text-xs text-zinc-600 dark:text-zinc-400">{copy.preferenceHint}</p>
           {levels.map((level) => {
             const [label, detail] = copy.options[level];
-            const selected = value === level;
-            const levelId = `${id}-${level}`;
             const Icon = optionIcons[level];
             return (
-              <label key={level} className="relative min-w-0">
-                <input
-                  type="radio"
-                  name={id}
-                  value={level}
-                  checked={selected}
-                  disabled={level !== "default" && !supportsEffort(level)}
+              <label key={level} className="relative block">
+                <input type="radio" name={id} value={level} checked={value === level}
+                  disabled={disabled || (level !== "default" && !supportsEffort(level))}
                   onChange={() => onChange(level)}
-                  aria-labelledby={`${levelId}-label`}
-                  aria-describedby={`${levelId}-detail`}
-                  className="peer absolute inset-0 z-10 size-full cursor-pointer opacity-0 disabled:cursor-default"
-                />
-                <span className={`relative flex h-full min-h-[78px] flex-col rounded-[10px] border px-2 py-2.5 text-left peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#354bd0] peer-disabled:opacity-50 sm:px-[11px] dark:peer-focus-visible:outline-[#b9c3ff] ${
-                  selected
-                    ? "border-[#7e8df1] bg-[#eef0ff] dark:border-[#8c9afa] dark:bg-[#252945]"
-                    : "border-[#dde3f0] bg-white dark:border-[#363948] dark:bg-[#21232c]"
-                }`}>
-                  <Icon aria-hidden="true" className="mb-1.5 size-3.5 shrink-0 text-[#354bd0] dark:text-[#b9c3ff]" />
-                  {selected && (
-                    <span aria-hidden="true" className="absolute right-2 top-2.5 sm:right-2.5">
-                      <Image src="/reasoning-effort/selected-light.svg" width={15} height={15} alt="" unoptimized className="block dark:hidden" />
-                      <Image src="/reasoning-effort/selected-dark.svg" width={15} height={15} alt="" unoptimized className="hidden dark:block" />
-                    </span>
-                  )}
-                  <span id={`${levelId}-label`} className="break-words text-[0.8125rem] font-bold leading-tight text-[#192036] dark:text-[#f1f3fa]">
-                    {label}
+                  aria-labelledby={`${id}-${level}-label`} aria-describedby={`${id}-${level}-detail`}
+                  className="peer absolute inset-0 z-10 size-full cursor-pointer opacity-0 disabled:cursor-default" />
+                <span className="flex items-start gap-2 rounded-lg p-2 text-left text-zinc-800 peer-checked:bg-blue-50 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 peer-disabled:opacity-50 dark:text-zinc-100 dark:peer-checked:bg-blue-950">
+                  <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-blue-500" />
+                  <span className="min-w-0 flex-1">
+                    <span id={`${id}-${level}-label`} className="block text-xs font-bold">{label}</span>
+                    <span id={`${id}-${level}-detail`} className="block text-[11px] text-zinc-600 dark:text-zinc-400">{detail}</span>
                   </span>
-                  <span id={`${levelId}-detail`} className="mt-1 break-words text-[0.6875rem] leading-snug text-[#52627e] dark:text-[#c1c6d6]">
-                    {detail}
-                  </span>
+                  {value === level && <Check data-testid="reasoning-effort-selected" className="size-4 shrink-0 text-blue-500" aria-hidden="true" />}
                 </span>
               </label>
             );
           })}
-        </div>
-      </fieldset>
-      {footer && (
-        <p id={`${id}-note`} className="mt-2 px-0.5 text-[0.6875rem] leading-snug text-[#52627e] dark:text-[#c1c6d6]">
-          {footer}
-        </p>
+          {footer && <p id={`${id}-note`} className="mt-1 border-t border-zinc-200 px-2 pt-2 text-[11px] text-zinc-600 dark:border-zinc-700 dark:text-zinc-400">{footer}</p>}
+        </fieldset>
       )}
     </div>
   );

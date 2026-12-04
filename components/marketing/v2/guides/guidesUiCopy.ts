@@ -30,6 +30,9 @@ export type GuideUiCopy = {
   copyPrompt: string;
   copied: string;
   allFormats: string;
+  /** Status note and play button over the poster of the /compare-ai-models demo video. */
+  demoLoading: string;
+  demoPlay: string;
   fileDemo: {
     file: string;
     notice: Four<NoticeSentence>;
@@ -53,6 +56,8 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
     copyPrompt: "질문 복사",
     copied: "복사됨",
     allFormats: "모든 형식 보기",
+    demoLoading: "데모 영상을 불러오는 중…",
+    demoPlay: "데모 재생",
     fileDemo: {
       file: "독서 모임 공지.pdf",
       notice: [
@@ -77,6 +82,8 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
     copyPrompt: "Copy prompt",
     copied: "Copied",
     allFormats: "See all formats",
+    demoLoading: "Loading the demo video…",
+    demoPlay: "Play the demo",
     fileDemo: {
       file: "book-club-notice.pdf",
       notice: [
@@ -85,10 +92,10 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
         ["Confirm attendance ", "by 3 November", "."],
         ["The venue will be ", "announced later", "."],
       ],
-      items: [["Meeting date", "7 November at 2 pm"], ["What to bring", "One book and notes"], ["Reply deadline", "By 3 November"], ["Venue", "Undecided"]],
+      items: [["Meeting date", "7 November at 2 pm"], ["What to bring", "One book and notes"], ["Reply deadline", "By 3 November"], ["Venue", "Not yet announced"]],
     },
     facts: {
-      legend: ["7 November at 2 pm", "One book and notes", "3 November reply", "Venue undecided"],
+      legend: ["7 November at 2 pm", "One book and notes", "3 November reply", "Venue not yet announced"],
       gpt: ["7 November at 2 pm", "one book you have read and your notes", "by 3 November", "venue announced later"],
       claude: ["7 November at 2 pm", "a book you have read, along with notes", "by 3 November", "the venue is not yet announced"],
     },
@@ -101,6 +108,8 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
     copyPrompt: "复制提问",
     copied: "已复制",
     allFormats: "查看全部格式",
+    demoLoading: "正在加载演示视频…",
+    demoPlay: "播放演示",
     fileDemo: {
       file: "读书会通知.pdf",
       notice: [
@@ -118,6 +127,8 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
     },
   },
   "zh-Hant": {
+    demoLoading: "正在載入示範影片…",
+    demoPlay: "播放示範",
     guides: "使用指南",
     tabs: { "compare-ai-models": "比較 AI 模型", "ai-answer-review": "AI 回答交叉審查", "chatgpt-vs-claude": "ChatGPT 與 Claude", "ai-for-file-analysis": "AI 檔案分析" },
     blurbs: { "ai-answer-review": "查看回答的共識、差異與遺漏", "chatgpt-vs-claude": "用相同標準比較兩個模型" },
@@ -149,6 +160,8 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
     copyPrompt: "Copier la question",
     copied: "Copié",
     allFormats: "Voir tous les formats",
+    demoLoading: "Chargement de la vidéo de démonstration…",
+    demoPlay: "Lire la démo",
     fileDemo: {
       file: "annonce-club-lecture.pdf",
       notice: [
@@ -173,6 +186,8 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
     copyPrompt: "Frage kopieren",
     copied: "Kopiert",
     allFormats: "Alle Formate anzeigen",
+    demoLoading: "Demovideo wird geladen …",
+    demoPlay: "Demo abspielen",
     fileDemo: {
       file: "lesekreis-nachricht.pdf",
       notice: [
@@ -197,6 +212,8 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
     copyPrompt: "Copiar pregunta",
     copied: "Copiado",
     allFormats: "Ver todos los formatos",
+    demoLoading: "Cargando el vídeo de demostración…",
+    demoPlay: "Reproducir la demo",
     fileDemo: {
       file: "aviso-club-lectura.pdf",
       notice: [
@@ -221,6 +238,8 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
     copyPrompt: "Copiar pergunta",
     copied: "Copiado",
     allFormats: "Ver todos os formatos",
+    demoLoading: "Carregando o vídeo de demonstração…",
+    demoPlay: "Reproduzir a demonstração",
     fileDemo: {
       file: "aviso-clube-leitura.pdf",
       notice: [

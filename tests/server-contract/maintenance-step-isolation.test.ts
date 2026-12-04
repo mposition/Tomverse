@@ -74,6 +74,13 @@ const prismaStub = {
   },
   mcpInvocation: { updateMany: async () => ({ count: 0 }) },
   session: { deleteMany: async () => ({ count: 2 }) },
+  codeTaskShare: {
+    deleteMany: async ({ where, limit }: { where: { expiresAt: { lte: Date } }; limit: number }) => {
+      assert.ok(where.expiresAt.lte instanceof Date && where.expiresAt.lte.getTime() <= Date.now());
+      assert.ok(Number.isSafeInteger(limit) && limit > 0);
+      return { count: 36 };
+    },
+  },
   billingPromotionRedemption: {
     findMany: async () => [],
     update: async () => ({}),
@@ -552,6 +559,7 @@ test("a clean run reports no failed steps and every count", async () => {
 
   assert.deepEqual(result.failedSteps, []);
   assert.equal(result.creditReservations, 1);
+  assert.equal(result.expiredCodeTaskShares, 36);
   assert.deepEqual(result.marketingRetention, {
     MarketingReport: 3,
     AiVisibilityRun: 0,

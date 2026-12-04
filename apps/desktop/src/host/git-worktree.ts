@@ -88,17 +88,110 @@ export async function readGitProject(project: ProjectRoot): Promise<GitProject |
   } catch { return "unavailable"; }
 }
 
+/** Local metadata only. No provider-supplied command, object content, helper program or network request is executed. */
+export async function inspectLocalGit(project: ProjectRoot, input: import("./provider-cli-github").LocalGitInspection) {
+  assertProjectRoot(project);
+  const repo = await readGitProject(project);
+  if (!repo || repo === "unavailable" || project.remote) throw new Error("Local Git metadata is unavailable.");
+  await verifyGitRepository(repo);
+  const cwd = { executable: repo.executable, root: project.path };
+  const oid = async (ref: string) => {
+    const value = await git(cwd, ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]);
+    if (!/^[a-f0-9]{40,64}$/.test(value)) throw new Error("Invalid commit.");
+    return value;
+  };
+  const commit = input.commit ? await oid(input.commit) : undefined;
+  const stat = commit ? await git(cwd, ["show", "--format=%h", "--shortstat", "--no-color", "--no-ext-diff", "--no-textconv",
+    "--no-renames", "--no-notes", "--no-show-signature", commit, "--", "."]) : undefined;
+  const ref = input.paths.length ? await oid(input.ref) : undefined;
+  const paths = ref ? (await git(cwd, ["--literal-pathspecs", "ls-tree", "--name-only", "-z", ref, "--", ...input.paths])).split("\0") : [];
+  assertProjectRoot(project);
+  return { stat, ref: input.ref, paths: input.paths.map(path => ({ path, exists: paths.includes(path) })) };
+}
+
+/**
+ * A Git read parsed from a shell command (provider-cli-shell-read.ts), run in a project folder with the fixed options above,
+ * Git's environment without global or system config, and no pager. The arguments come from that parser's allowlist only.
+ */
+export async function readGitInFolder(project: ProjectRoot, folder: string, args: string[], scoped = false) {
+  assertProjectRoot(project);
+  const repo = await readGitProject(project);
+  if (project.remote || !repo || repo === "unavailable") throw new Error("Local Git unavailable.");
+  await verifyGitRepository(repo);
+  const cwd = realpathSync.native(join(project.path, folder));
+  if (!inProjectFolder(realpathSync.native(project.path), cwd)) throw new Error("The folder is outside the project.");
+  // A nested repository has its own settings, which were not verified: the folder must belong to the checked repository.
+  const at = { executable: repo.executable, root: cwd };
+  const [top, common] = await Promise.all([git(at, ["rev-parse", "--show-toplevel"]), gitCommonDirectory(at)]);
+  if (!same(realpathSync.native(top), realpathSync.native(repo.root)) || !same(common, repo.commonDirectory.path)) {
+    throw new Error("The folder belongs to another Git repository.");
+  }
+  // A project that is a subfolder of its repository sees only its own files and history, as readLocalGitView does.
+  // Pathspecs are relative to the folder: the project root is the way up from it.
+  const up = relative(cwd, realpathSync.native(project.path)).split(sep).join("/") || ".";
+  const output = await git(at, scoped && repo.subdirectory ? [...args, "--", up] : args, 10_000);
+  assertProjectRoot(project);
+  return output;
+}
+
+/** Fixed local reads shared by the CLI adapters. Only the selected project's working tree is reported. */
+export async function readLocalGitView(project: ProjectRoot, view: import("./provider-cli-project").LocalGitView) {
+  assertProjectRoot(project);
+  const repo = await readGitProject(project);
+  if (project.remote || !repo || repo === "unavailable") throw new Error("Local Git unavailable.");
+  await verifyGitRepository(repo);
+  const args = {
+    branch: ["branch", "--show-current"],
+    status: ["status", "--short", "--ignore-submodules=all", "--", "."],
+    "diff-stat": ["diff", "--stat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--", "."],
+    log: ["log", "-5", "--oneline", "--no-color", "--no-decorate", "--no-notes", "--no-show-signature", "--", "."],
+  }[view];
+  const output = await git({ executable: repo.executable, root: project.path }, args);
+  assertProjectRoot(project);
+  return { view, output: output.slice(0, 8000), truncated: output.length > 8000 };
+}
+
+/**
+ * The folder that holds Desktop worktrees, as the file system finally names it. A packaged (MSIX) Desktop writes a new
+ * folder under %APPDATA% to its own package cache, so Git and later path checks see the redirected path; the checkout is
+ * placed there directly so that its recorded path matches every later check and Git outside the package.
+ */
+export function worktreeRoot(base: string) {
+  const root = join(base, "Tomverse Worktrees");
+  try { return realpathSync.native(root); }
+  catch { mkdirSync(root, { recursive: true, mode: 0o700 }); return realpathSync.native(root); }
+}
+
 export const worktreeBranch = (id: string) => "tomverse-task-" + id;
 export const worktreePath = (home: string, id: string, subdirectory: string) => join(home, id, "checkout", subdirectory);
 
-async function verifyGitRepository(repo: GitProject) {
-  const [common, keys] = await Promise.all([gitCommonDirectory(repo), git(repo, ["config", "--local", "--no-includes", "--name-only", "--list", "-z"])]);
+export class WorktreeConfigError extends Error {
+  constructor() { super("This Git configuration requires a manually prepared worktree."); }
+}
+
+export function assertNoWorktreeOverrides(common: string, current: string) {
+  if ([common, current].some(dir => !isAbsolute(dir) || lstatSync(join(dir, "config.worktree"), { throwIfNoEntry: false }))) throw new WorktreeConfigError();
+}
+
+export async function verifyGitRepository(repo: GitProject) {
+  // Query only checkout-sensitive keys. Large repositories can have thousands of unrelated branch settings.
+  const keys = await git(repo, ["config", "--local", "--no-includes", "--name-only", "-z", "--get-regexp",
+    "^(include(if)?\\.|filter\\.|extensions\\.worktreeconfig$)"]).catch((error: { code?: number | string; stderr?: string }) => {
+    if (error.code === 1 && !error.stderr) return ""; // git config found no matching key.
+    throw error;
+  });
+  const common = await gitCommonDirectory(repo);
   if (!same(common, repo.commonDirectory.path) || pathIdentity(common, "directory") !== repo.commonDirectory.identity) {
     throw new Error("The selected Git repository changed.");
   }
   // Checkout must not trigger repository-defined programs or nested configuration.
-  if (keys.split("\0").some(key => /^(?:include(?:if)?\.|filter\.|extensions\.worktreeconfig$)/i.test(key))) {
-    throw new Error("This Git configuration requires a manually prepared worktree.");
+  const found = keys.split("\0").filter(Boolean);
+  if (found.some(key => key !== "extensions.worktreeconfig")) throw new WorktreeConfigError();
+  if (found.length) {
+    // An enabled extension without a config file supplies no overrides. Refuse any such file,
+    // including a symbolic link, in the source or main checkout before Git prepares another one.
+    const current = await git(repo, ["rev-parse", "--absolute-git-dir"]);
+    assertNoWorktreeOverrides(common, current);
   }
   return common;
 }
@@ -136,7 +229,9 @@ async function discardUnstartedCheckout(repo: GitProject, slot: string, branch: 
 }
 
 export async function createManagedWorktree(source: ProjectRoot, repo: GitProject, home: string, id: string, base: CodeWorktreeBase,
-  { references = [], checkReady }: { references?: readonly WorkspaceReference[]; checkReady?: (project: ProjectRoot) => void } = {}): Promise<ManagedWorktree> {
+  { references = [], checkReady, prepare, unprepare }: { references?: readonly WorkspaceReference[]; checkReady?: (project: ProjectRoot) => void;
+    /** Puts what Git does not carry into the new checkout; `unprepare` takes it out again if the worktree does not start. */
+    prepare?: (project: ProjectRoot) => Promise<void>; unprepare?: (project: ProjectRoot) => Promise<void> } = {}): Promise<ManagedWorktree> {
   assertProjectRoot(source);
   if (!repo.bases.some(choice => choice.ref === base.ref && choice.commit === base.commit)) throw new Error("Choose a current starting branch.");
   const [commit, commonDirectory] = await Promise.all([
@@ -161,6 +256,10 @@ export async function createManagedWorktree(source: ProjectRoot, repo: GitProjec
     const managed = { ...project, worktree: { checkout, gitDirectory, branch } };
     assertProjectRoot(managed);
     checkReady?.(managed);
+    if (prepare) {
+      try { await prepare(managed); }
+      catch (error) { await unprepare?.(managed).catch(() => {}); throw error; }
+    }
     writeFileSync(join(slot, "worktree.json"), JSON.stringify({ identity: project.identity, gitDirectory, base }), { flag: "wx", mode: 0o600 });
     return { project: managed, info: { path: project.path, branch, base } };
   } catch (error) {

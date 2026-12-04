@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import type { WebSearchCitation } from "../../../lib/webSearchCitations";
 
 const require = createRequire(import.meta.url);
 const executablePath: string = process.env.TOMVERSE_DESKTOP_TEST_ELECTRON ?? require("electron");
@@ -35,7 +36,8 @@ export type ColumnsState = {
 };
 
 /** A saved Review with one question and three answers behind a faked server; nothing leaves this computer. */
-export async function launchReviewColumns(options: { width?: number; height?: number; research?: boolean } = {}) {
+/** `capabilities` adds what the fixture server names beyond its own (attachments, plugins). */
+export async function launchReviewColumns(options: { width?: number; height?: number; research?: boolean; capabilities?: Record<string, unknown>; citations?: WebSearchCitation[] } = {}) {
   if (!columnsOrigin) throw new Error("DESKTOP_E2E_AUTH_ORIGIN is not set.");
   const profile = await mkdtemp(join(tmpdir(), "tomverse-review-columns-"));
   await writeFile(join(profile, "language.txt"), "en");
@@ -64,7 +66,7 @@ export async function launchReviewColumns(options: { width?: number; height?: nu
       fixture.models.forEach((model, index) => messages.push({
         id: "answer-" + index, role: "assistant", modelId: model.id, content: answers[model.id], status: "normal",
         createdAt: new Date(2_000 + index).toISOString(),
-        searchMetadata: index === 0 ? { requested: true, supported: true, executed: true, citations: [
+        searchMetadata: index === 0 ? { requested: true, supported: true, executed: true, citations: fixture.citations ?? [
           { url: "https://vite.dev/guide/", title: "Getting Started | Vite" }, { url: "https://nextjs.org/docs", title: "Next.js Docs" },
         ] } : { requested: false, supported: true, executed: false, citations: [] },
       }));
@@ -89,7 +91,7 @@ export async function launchReviewColumns(options: { width?: number; height?: nu
         if (url.pathname === "/api/products/chat/capabilities") {
           return Response.json({ autoSelection: { offered: false }, desktopReview: { easy: true, modelLimit: 3, plan: "Max" }, desktopReviewAnalysis: true, desktopComposerTools: true,
             desktopTurnLocation: true, desktopReviewContext: true, desktopReviewTools: true, desktopVoiceInput: true,
-            ...(fixture.research ? { desktopReviewDeepResearch: true } : {}) });
+            ...(fixture.research ? { desktopReviewDeepResearch: true } : {}), ...fixture.capabilities });
         }
         if (url.pathname === "/api/models/catalog") {
           const researchModel = { id: "perplexity/sonar-deep-research", name: "Perplexity Sonar Deep Research", provider: "perplexity", usageClass: "deep-research" };
@@ -163,7 +165,8 @@ export async function launchReviewColumns(options: { width?: number; height?: nu
         }
         return new Response(null, { status: 404 });
       };
-    }, { origin: columnsOrigin, review: columnsReview, models: columnModels, question: columnsQuestion, research: options.research === true });
+    }, { origin: columnsOrigin, review: columnsReview, models: columnModels, question: columnsQuestion, research: options.research === true,
+      capabilities: options.capabilities ?? {}, citations: options.citations });
     if (options.width) {
       await app.evaluate(({ BrowserWindow }, size) => { BrowserWindow.getAllWindows()[0]?.setSize(size.width, size.height); },
         { width: options.width, height: options.height ?? 1000 });
@@ -173,7 +176,7 @@ export async function launchReviewColumns(options: { width?: number; height?: nu
     await desktop.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
     await expect.poll(() => desktop.evaluate(async () => (await window.desktop.state()).account)).toMatchObject({ stage: "connected" });
     await desktop.getByRole("button", { name: "Review", exact: true }).click();
-    await desktop.getByRole("button", { name: columnsReview.title }).click();
+    await desktop.locator("button.chat-history-title").filter({ hasText: columnsReview.title }).click();
     await expect(desktop.getByTestId("review-column")).toHaveCount(3);
     return { app, desktop, profile };
   } catch (error) {

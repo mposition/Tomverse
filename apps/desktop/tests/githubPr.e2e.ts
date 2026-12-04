@@ -60,6 +60,10 @@ test("GitHub PRs are attached to the selected saved task with accessible current
     await modal.getByRole("button", { name: "Link and check" }).click();
     await expect(modal.getByText("Current commit has failing checks", { exact: true })).toBeVisible();
     await expect(modal.getByText("example/site · #34", { exact: true })).toBeVisible();
+    // The sidebar row shows the linked PR's state at once, coloured by state, without changing the row's name.
+    const row = page.getByRole("button", { name: "First task", exact: true });
+    await expect(row).toHaveAccessibleDescription("GitHub PR · Current commit has failing checks");
+    await expect(row.locator(".code-history-pull")).toHaveAttribute("data-state", "failed");
     const raced = await page.evaluate(async () => {
       const link = { url: "https://github.com/example/site/pull/34", environment: "" };
       const operations = await Promise.allSettled([
@@ -71,7 +75,10 @@ test("GitHub PRs are attached to the selected saved task with accessible current
     await modal.getByRole("button", { name: "Close", exact: true }).click();
     await app!.close();
     const resumed = await open();
-    await resumed.getByRole("button", { name: "First task", exact: true }).click();
+    const savedRow = resumed.getByRole("button", { name: "First task", exact: true });
+    // After a restart the row still carries the saved state.
+    await expect(savedRow.locator(".code-history-pull")).toHaveAttribute("data-state", "failed");
+    await savedRow.click();
     const indicator = resumed.getByRole("button", { name: "Linked GitHub pull requests · Current commit has failing checks" });
     await expect(indicator).toHaveAttribute("data-state", "failed");
     await resumed.getByRole("button", { name: "New task", exact: true }).click();

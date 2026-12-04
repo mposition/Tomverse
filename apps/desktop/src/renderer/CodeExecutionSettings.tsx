@@ -1,3 +1,5 @@
+import { desktopIndependentReviewCopy } from "../../../../locales/desktopIndependentReview";
+import { independentReviewRoute } from "../independent-review-contract";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { Language } from "../../../../lib/language";
 import { desktopCodeExecutionCopy } from "../../../../locales/desktopCodeExecution";
@@ -100,6 +102,7 @@ export function CodeExecutionSettings({ snapshot, language, actionFailed, act, e
   const copy = desktopCodeExecutionCopy[language];
   const engineCopy = desktopCodeEngineCopy[language];
   const orchestrateCopy = desktopOrchestrateCopy[language];
+  const independentReviewCopy = desktopIndependentReviewCopy[language];
   const limitLabels = { standard: engineCopy.limitsStandard, extended: engineCopy.limitsExtended, unlimited: engineCopy.limitsUnlimited } as const satisfies Record<CodeLimitProfile, string>;
   const [reviewScope, setReviewScope] = useState(false);
   const [writing, setWriting] = useState(false);
@@ -166,6 +169,16 @@ export function CodeExecutionSettings({ snapshot, language, actionFailed, act, e
       <select id="code-orchestrate" aria-describedby="code-orchestrate-info" value={taskEngine.orchestrate ? "on" : "off"}
         onChange={(event) => changeEngine({ ...taskEngine, orchestrate: event.currentTarget.value === "on" })}>
         <option value="off">{engineCopy.off}</option><option value="on">{engineCopy.on}</option>
+      </select>
+    } />
+    <SettingRow field="code-independent-review" label={independentReviewCopy.setting}
+      detail={taskEngine.independentReview === "api" ? independentReviewCopy.apiDetail
+        : taskEngine.independentReview === "cli" ? independentReviewCopy.cliDetail : independentReviewCopy.detail} control={
+      <select id="code-independent-review" aria-describedby="code-independent-review-info" value={taskEngine.independentReview ?? "off"}
+        onChange={(event) => changeEngine({ ...taskEngine, independentReview: independentReviewRoute.safeParse(event.currentTarget.value).data })}>
+        <option value="off">{independentReviewCopy.off}</option>
+        <option value="cli">{independentReviewCopy.cli}</option>
+        <option value="api">{independentReviewCopy.api}</option>
       </select>
     } />
     <CodeMemorySettings language={language} />

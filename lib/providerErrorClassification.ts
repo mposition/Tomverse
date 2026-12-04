@@ -141,6 +141,56 @@ export const safeErrorMessage = (error: unknown): string | undefined => {
 };
 
 /**
+ * The diagnostic-code segment for a provider account that cannot fund the
+ * request, whatever HTTP status it arrived with.
+ */
+export const INSUFFICIENT_BALANCE_MARKER = "INSUFFICIENT_BALANCE";
+
+/**
+ * Provider error codes that mean "the account has no balance", sent with
+ * HTTP 429 rather than 402. Read from the response body because the status
+ * alone cannot tell them apart from a rate limit.
+ *
+ * - Z.ai / Zhipu `1113`: insufficient balance or no resource package.
+ * - OpenAI `insufficient_quota`: the account's credit is exhausted.
+ */
+const INSUFFICIENT_BALANCE_PROVIDER_CODES = new Set(["1113", "insufficient_quota"]);
+
+const RESPONSE_BODY_PARSE_LIMIT = 4096;
+
+/**
+ * Reads only `error.code` from a provider error's body. Nothing else in the
+ * body is returned, so this cannot carry provider text anywhere.
+ */
+const providerBodyErrorCode = (error: unknown): string | null => {
+    if (!error || typeof error !== "object") return null;
+    const candidate = error as { data?: unknown; responseBody?: unknown };
+    let body: unknown = candidate.data;
+    if (
+        (!body || typeof body !== "object") &&
+        typeof candidate.responseBody === "string" &&
+        candidate.responseBody.length <= RESPONSE_BODY_PARSE_LIMIT
+    ) {
+        try {
+            body = JSON.parse(candidate.responseBody);
+        } catch {
+            return null;
+        }
+    }
+    if (!body || typeof body !== "object") return null;
+    const inner = (body as { error?: unknown }).error;
+    const code =
+        inner && typeof inner === "object" ? (inner as { code?: unknown }).code : undefined;
+    if (typeof code === "number" && Number.isSafeInteger(code)) return String(code);
+    return typeof code === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(code) ? code : null;
+};
+
+export const providerReportsInsufficientBalance = (error: unknown): boolean => {
+    const code = providerBodyErrorCode(error);
+    return code !== null && INSUFFICIENT_BALANCE_PROVIDER_CODES.has(code);
+};
+
+/**
  * Builds codes like "AI_REQUEST_FAILED.ECONNRESET.HTTP_503.RETRYABLE" --
  * the exact shape lib/providerMonitoring.ts's errorExplanationFor() matches
  * against with its rate-limit/auth/transient-failure regexes.
@@ -151,6 +201,7 @@ export const providerDiagnosticCode = (fallback: string, error: unknown): string
         fallback,
         metadata.code || metadata.name,
         metadata.statusCode ? `HTTP_${metadata.statusCode}` : null,
+        providerReportsInsufficientBalance(error) ? INSUFFICIENT_BALANCE_MARKER : null,
         metadata.isRetryable === true ? "RETRYABLE" : null,
     ]
         .filter((value): value is string => Boolean(value))
@@ -332,6 +383,18 @@ export const classifyProviderFailure = ({
         };
     }
 
+    // Ahead of the status: Z.ai sends an empty balance as HTTP 429, and read
+    // as a rate limit it looks transient and is retried by hand indefinitely.
+    if (code.split(".").includes(INSUFFICIENT_BALANCE_MARKER)) {
+        return {
+            category: "PAYMENT_REQUIRED",
+            scope: "provider",
+            httpStatus: status,
+            reason:
+                "The provider reported that the account has no balance, which blocks every model under it until it is recharged.",
+        };
+    }
+
     if (status !== null) {
         if (status === 401 || status === 403) {
             return {
@@ -437,6 +500,7 @@ export const classifyProviderFailure = ({
 export type ProbeErrorClassification =
     | "TIMEOUT"
     | "AUTH"
+    | "PAYMENT_REQUIRED"
     | "RATE_LIMIT"
     | "MODEL_NOT_FOUND"
     | "BAD_REQUEST"
@@ -457,6 +521,9 @@ export const classifyProbeError = (
 ): ProbeErrorClassification => {
     if (timedOut) return "TIMEOUT";
     if (!diagnosticCode) return "UNKNOWN";
+    if (diagnosticCode.split(".").includes(INSUFFICIENT_BALANCE_MARKER)) {
+        return "PAYMENT_REQUIRED";
+    }
     if (/429|RATE.?LIMIT/i.test(diagnosticCode)) return "RATE_LIMIT";
     if (/401|403|AUTH|KEY/i.test(diagnosticCode)) return "AUTH";
     // Anchored on the HTTP_ prefix providerDiagnosticCode() emits, unlike the

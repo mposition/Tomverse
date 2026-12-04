@@ -17,7 +17,7 @@ function errorText(copy: Copy, code: GitErrorCode): string {
     "commit-failed": copy.errorCommitFailed, detached: copy.errorDetached, "no-commits": copy.errorNoCommits, "no-remote": copy.errorNoRemote,
     "remote-unsupported": copy.errorRemoteUnsupported, "default-branch": copy.errorDefaultBranch, "config-blocked": copy.errorConfigBlocked,
     "nothing-to-publish": copy.errorNothingToPublish, "gh-missing": copy.ghMissing, "gh-signed-out": copy.ghSignedOut,
-    "pr-needs-github": copy.errorPrNeedsGithub, "pr-same-branch": copy.errorPrSameBranch, denied: copy.errorDenied, changed: copy.errorChanged,
+    "pr-needs-github": copy.errorPrNeedsGithub, "pr-same-branch": copy.errorPrSameBranch, "pr-conflicts": copy.errorPrConflicts, denied: copy.errorDenied, changed: copy.errorChanged,
     "push-rejected": copy.errorPushRejected, "push-failed": copy.errorPushFailed,
     "draft-failed": copy.draftFailed, "draft-empty": copy.draftEmpty, "model-unavailable": copy.draftNoModel,
   };
@@ -158,7 +158,9 @@ export function GitPanel({ language, onVisibilityChange, disabled, models = [], 
             const outcome = result.pullRequest;
             const base = fill(copy.pushed, { sha: result.sha.slice(0, 10), remote: result.remote, branch: result.branch });
             const extra = !outcome ? "" : outcome.state === "created" ? copy.prCreated : outcome.state === "exists" ? copy.prExists : outcome.state === "failed" ? copy.prFailed : copy.prUnknown;
-            setNotice({ text: extra ? base + " " + extra : base, alert: outcome?.state === "failed" });
+            const missing = outcome && "missingLabels" in outcome && outcome.missingLabels?.length;
+            setNotice({ text: [base, extra, missing ? copy.prMissingLabel + " " + outcome.missingLabels!.join(", ") : ""].filter(Boolean).join(" "),
+              alert: outcome?.state === "failed" || !!missing });
           })}>{copy.publish}</button>
           {working === "publish" && <p role="status" className="git-notice">{copy.waitingApproval}</p>}
           {working === "draft" && <p role="status" className="git-notice">{copy.drafting}</p>}

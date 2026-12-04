@@ -162,6 +162,30 @@ test("active providers are the ones a request can actually reach", () => {
   );
 });
 
+test("Cohere requires production budgets only when Chat can call it", () => {
+  const models = AVAILABLE_MODELS.filter((model) => model.provider === "cohere");
+  assert.ok(models.length > 0);
+  const readiness = (env) => getProviderBudgetReadiness(getActiveProviders(models, env), env);
+
+  assert.equal(readiness(production()).ready, true);
+  assert.equal(readiness(production({ COHERE_API_KEY: "   " })).ready, true);
+  assert.equal(readiness(production({
+    COHERE_API_KEY: "test-key",
+    COHERE_CHAT_ENABLED: "false",
+  })).ready, true);
+
+  const enabled = production({ COHERE_API_KEY: "test-key" });
+  assert.deepEqual(readiness(enabled).errors.map((problem) => problem.envName), [
+    "CHAT_PROVIDER_COHERE_COST_MICROUSD_PER_DAY",
+    "CHAT_PROVIDER_COHERE_COST_MICROUSD_PER_MONTH",
+  ]);
+  assert.equal(readiness({
+    ...enabled,
+    CHAT_PROVIDER_COHERE_COST_MICROUSD_PER_DAY: String(FLOOR.day),
+    CHAT_PROVIDER_COHERE_COST_MICROUSD_PER_MONTH: String(FLOOR.month),
+  }).ready, true);
+});
+
 test("utilisation counts the request in hand, not just what is spent", () => {
   const at = (used, required) =>
     classifyProviderBudgetUtilisation({

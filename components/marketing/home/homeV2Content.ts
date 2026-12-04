@@ -98,7 +98,6 @@ export type HomeV2Copy = {
     caption: string;
   };
   mobile: {
-    eyebrow: string;
     title: [string, string];
     body: string;
     soon: string;
@@ -157,15 +156,15 @@ const ko: HomeV2Copy = {
     primary: "세 AI에 물어보기",
     secondary: "채팅 시작하기",
     note: "가입 없이 바로 비교해 볼 수 있습니다.",
-    threadsMany: "Many AIs.",
-    threadsOne: "One Tomverse.",
+    threadsMany: "여러 AI를,",
+    threadsOne: "Tomverse 하나로.",
     motionOff: "애니메이션 멈추기",
     motionOn: "애니메이션 다시 재생",
   },
   index: {
-    eyebrow: "What Tomverse does",
-    title: ["하나의 계정,", "일곱 가지 방법."],
-    body: "질문하고, 비교하고, 이어가고, 연결하고, 들고 다니고, 코드까지 맡기세요. 지금 Tomverse에서 쓸 수 있는 기능을 한 화면에 모았습니다.",
+    eyebrow: "Tomverse로 할 수 있는 일",
+    title: ["하나의 계정,", "여러 가지 방법."],
+    body: "질문하고, 비교하고, 이어가고, 연결하고, 들고 다니고, 코드까지 맡기세요. 지금 Tomverse에서 쓸 수 있는 기능을 한 화면에 모았습니다. 아직 출시 전인 모바일 앱은 ‘곧 출시’로 표시했고, 마지막 카드는 요금제 안내입니다.",
     cards: [
       { k: "채팅 · 스마트 자동(Smart Adaptive)", h: "질문에 맞는 모델", p: "질문을 자동으로 다듬고, 기능·품질·비용을 보고 모델을 고릅니다. 직접 골라도 됩니다." },
       { k: "채팅 · 대화 이어가기", h: "하던 대화 그대로", p: "ChatGPT · Claude · Gemini에서 내보낸 대화를 이어갑니다. Perplexity는 스레드 Markdown 파일로 가져옵니다." },
@@ -277,7 +276,6 @@ const ko: HomeV2Copy = {
     caption: "실제 Tomverse Review 화면을 시연용 데이터로 녹화했습니다. 노트북은 가상의 제품이고, 모델 답변과 분석은 예시입니다.",
   },
   mobile: {
-    eyebrow: "Android · iOS · 곧 출시",
     title: ["책상에서 시작한 대화,", "주머니에서 마저."],
     body: "같은 계정, 같은 대화 목록. 출근길에 휴대폰으로 시작한 채팅을 자리에 앉아 웹에서 그대로 이어가세요. 판단이 필요한 질문은 그 자리에서 세 AI의 답을 나란히 비교할 수 있습니다. 사진을 찍어 바로 묻고, 위치가 필요한 질문은 허락한 경우에만 위치를 씁니다.",
     soon: "곧 출시",
@@ -385,8 +383,8 @@ const en: HomeV2Copy = {
   },
   index: {
     eyebrow: "What Tomverse does",
-    title: ["One account,", "seven ways to use it."],
-    body: "Ask, compare, continue, connect, take it with you, and hand it code. Everything you can do in Tomverse today, on one screen.",
+    title: ["One account,", "many ways to use it."],
+    body: "Ask, compare, continue, connect, take it with you, and hand it code. Everything you can do in Tomverse today, on one screen. The mobile apps are not out yet, so that card is marked Coming soon, and the last card is the plans guide.",
     cards: [
       { k: "Chat · Smart Adaptive", h: "The right model for the question", p: "Refines your question, then picks a model by capability, quality and cost. Or pick one yourself." },
       { k: "Chat · Continue a conversation", h: "Pick up where you left off", p: "Continue conversations exported from ChatGPT, Claude and Gemini. Perplexity threads come in as Markdown files." },
@@ -498,7 +496,6 @@ const en: HomeV2Copy = {
     caption: "Recorded on the real Tomverse Review screen with demo data. The laptops are fictional products, and the model answers and analysis are examples.",
   },
   mobile: {
-    eyebrow: "Android · iOS · Coming soon",
     title: ["Start at your desk,", "finish on the go."],
     body: "The same account and the same conversation list. Start a chat on your phone on the way to work and continue it on the web at your desk. When a question needs judgement, compare three AIs’ answers right there. Take a photo and ask about it, and location is used only when you allow it.",
     soon: "Coming soon",

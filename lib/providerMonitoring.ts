@@ -33,6 +33,7 @@ import {
   isEmptyResponseDiagnostic,
 } from "@/lib/providerHealthPolicyCore";
 import {
+  INSUFFICIENT_BALANCE_MARKER,
   classifyProviderFailure,
   isProviderScopedFailureCategory,
   redactProviderText,
@@ -367,6 +368,9 @@ export const errorExplanationFor = (code: string | null) => {
   if (!code) return "No provider error code was recorded.";
   if (isEmptyResponseDiagnostic(code)) {
     return "The model stream completed without producing displayable text. This is tracked as a model-level transient warning and does not by itself limit the entire provider.";
+  }
+  if (code.split(".").includes(INSUFFICIENT_BALANCE_MARKER)) {
+    return "The provider account has no balance or resource package left. Retrying will not help; recharge the provider account.";
   }
   if (/429|RATE.?LIMIT/i.test(code)) {
     return "The provider rejected the request because a rate or quota limit was reached.";
