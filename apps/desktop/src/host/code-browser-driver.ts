@@ -118,6 +118,19 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
   });
   contents.debugger.on("detach", () => { picking = false; onPicking?.(); });
 
+  /**
+   * Watches the tab for the length of one act. A main-frame navigation that starts away from the approved page (another page,
+   * or another site when only the site was approved) marks the act as moved, and still() reads the committed address too, so
+   * no input goes to a page the person did not approve, even when the tab moves after the first check.
+   */
+  const watchApproved = (origin: string, url?: string) => {
+    const fits = (target: string) => sameApprovedSite(origin, target) && (url === undefined || samePage(url, target));
+    let moved = false;
+    const started = (details: { url: string; isMainFrame: boolean }) => { if (details.isMainFrame && !fits(details.url)) moved = true; };
+    contents.on("did-start-navigation", started);
+    return { still: () => !moved && fits(contents.getURL()), end: () => { contents.off("did-start-navigation", started); } };
+  };
+
   return {
     /** Where picked elements and the end of the picking mode are reported. */
     listen(handlers: { pick: (pick: ElementPick) => void; picking: () => void }) { onPick = handlers.pick; onPicking = handlers.picking; },
@@ -150,12 +163,19 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       if (url !== undefined && !samePage(url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
-      const spot = await evalPage<Spot>(locateScript(selector, false));
-      signal.throwIfAborted();
-      if ("error" in spot) return fail(spot.error);
-      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: spot.x, y: spot.y });
-      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
-      await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
+      const guard = watchApproved(origin, url);
+      try {
+        const spot = await evalPage<Spot>(locateScript(selector, false));
+        signal.throwIfAborted();
+        if ("error" in spot) return fail(spot.error);
+        // The point was found on the approved page: the press goes out only while the tab is still on it.
+        if (!guard.still()) return fail(MOVED);
+        await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: spot.x, y: spot.y });
+        if (!guard.still()) return fail(MOVED);
+        await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
+        // The release always follows a press: a lone release is no click, and a held button would stay pressed.
+        await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
+      } finally { guard.end(); }
       await settle();
       return ok();
     },
@@ -164,17 +184,24 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       if (input.url !== undefined && !samePage(input.url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
-      const spot = await evalPage<Spot>(locateScript(input.selector, true));
-      signal.throwIfAborted();
-      if ("error" in spot) return fail(spot.error);
-      if (!await evalPage<boolean>(focusScript(input.selector, input.clear))) return fail("The field could not be focused.");
-      signal.throwIfAborted();
-      if (input.text) await cdp("Input.insertText", { text: input.text });
-      if (input.submit) {
-        const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
-        await cdp("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...key });
-        await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...key });
-      }
+      const guard = watchApproved(input.origin, input.url);
+      try {
+        const spot = await evalPage<Spot>(locateScript(input.selector, true));
+        signal.throwIfAborted();
+        if ("error" in spot) return fail(spot.error);
+        // Each step that changes the page (clearing and focusing, the text, Enter) goes out only while the tab is on the approved page.
+        if (!guard.still()) return fail(MOVED);
+        if (!await evalPage<boolean>(focusScript(input.selector, input.clear))) return fail("The field could not be focused.");
+        signal.throwIfAborted();
+        if (!guard.still()) return fail(MOVED);
+        if (input.text) await cdp("Input.insertText", { text: input.text });
+        if (input.submit) {
+          if (!guard.still()) return fail(MOVED);
+          const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+          await cdp("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...key });
+          await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+        }
+      } finally { guard.end(); }
       await settle();
       return ok();
     },

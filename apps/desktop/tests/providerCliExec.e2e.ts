@@ -250,6 +250,21 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         assert.match(run.wirePrompt, /keeps its own sign-ins/);
         assert.match(run.wirePrompt, /Grep tool is not available/);
         await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+        // The tab moves to another page of the same site while the card is open: the approved click does nothing there.
+        await newTask();
+        await chooseCli("Claude Fixture Opus");
+        await send("Check the admin page once more [browser-panel] " + address);
+        const moved = await openCard();
+        await expect(moved.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        const tab = app!.windows().find((window) => !window.isClosed() && window.url() === address);
+        assert.ok(tab, "the panel's tab is a page of the app");
+        await tab.evaluate(() => { location.assign("/more"); });
+        await expect.poll(() => tab.url()).toBe(address + "more");
+        await answerCard("Allow once");
+        await expect(page.getByText("after the click: Second page").last()).toBeVisible({ timeout: 40_000 });
+        const refused = await seen() as Awaited<ReturnType<typeof seen>> & { clicked: { isError?: boolean; content: Array<{ text?: string }> } };
+        assert.equal(refused.clicked.isError, true);
+        assert.match(refused.clicked.content.map((part) => part.text ?? "").join(" "), /moved to another page/);
         // With the person's switch off, the next run has no browser server at all.
         await newTask();
         await page.evaluate(() => window.desktop.codeBrowser({ type: "agent-tools", enabled: false }));
