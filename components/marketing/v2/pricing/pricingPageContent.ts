@@ -84,6 +84,8 @@ export type PricingPageCopy = {
     /** One note per plan, in the order Free, Pro, Max. */
     notes: [string, string, string];
     catalogLink: string;
+    /** Marks each higher-cost model that counts toward Free's monthly response limit. */
+    limited: string;
   };
   calc: {
     eyebrow: string;
@@ -218,6 +220,7 @@ const ko: PricingPageCopy = {
     locked: "Pro 이상 전용 모델 {n}개",
     notes: ["고비용 모델은 Free에서 월 사용 횟수 한도가 있습니다. 하루 사용 한도는 {daily}입니다.", "모든 모델이 같은 월 크레딧에서 차감됩니다.", "Premium 등급 모델은 월 크레딧과 공정 사용 정책 안에서 씁니다."],
     catalogLink: "모델별 기본 크레딧 모두 보기",
+    limited: "월 한도",
   },
   calc: {
     eyebrow: "크레딧 계산기",
@@ -396,6 +399,7 @@ const en: PricingPageCopy = {
       "Premium-category models follow your monthly credits and the Fair Use Policy.",
     ],
     catalogLink: "See base credits for every model",
+    limited: "Monthly limit",
   },
   calc: {
     eyebrow: "Credit calculator",
