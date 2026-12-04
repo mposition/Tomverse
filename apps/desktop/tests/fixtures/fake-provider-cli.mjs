@@ -163,10 +163,16 @@ function claude() {
       return;
     }
     if (prompt.includes("[new-task]")) {
-      const proposal = { title: "Fixture follow-up", prompt: "Fix the fixture sidebar width and add its test." };
+      const proposal = { title: "Fixture follow-up", prompt: "Fix the fixture sidebar width and add its test. [follow-up]" };
       const text = ["Done here. One follow-up can run on its own.", "", "```tomverse-task", JSON.stringify(proposal), "```"].join(String.fromCharCode(10));
       record({ prompt, wirePrompt: first.message.content[0].text });
       out({ type: "assistant", uuid: "new-task", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[follow-up]")) {
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "follow-up", message: { model, content: [{ type: "text", text: "Follow-up started from the suggestion." }] } });
       out({ type: "result", subtype: "success", is_error: false });
       return;
     }
