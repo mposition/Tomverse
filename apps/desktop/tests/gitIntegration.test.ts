@@ -279,3 +279,72 @@ test("Only an agent's commit, push or draft pull request is approved without a c
   assert.equal(approvesWithoutCard({ kind: "commit", origin: "user", repository: "r" }), false);
   assert.equal(approvesWithoutCard({ ...publish(true), origin: "user" }), false);
 });
+
+test("Allow all asks for a push whose secret hides in a merge, a binary file or a message, or that tracking refs claim is pushed", async () => {
+  const { work, shown, integration } = setup("allow-all-hidden", () => true);
+  await integration.handle({ type: "agent-actions", enabled: true });
+  const pushAsks = async (label: string) => {
+    const before = shown.length;
+    const push = integration.agent({ kind: "publish" });
+    await Promise.race([until(() => shown.length === before + 1), push.then((r) => { throw new Error(label + " ran without a card: " + JSON.stringify(r)); })]);
+    integration.dismiss();
+    assert.deepEqual(await push, { status: "denied", code: "denied" }, label);
+  };
+  // A merge that adds the secret only in its own resolution: no parent's commit holds it.
+  git(work, "checkout", "-q", "-b", "side");
+  writeFileSync(join(work, "s.txt"), "side\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "side");
+  git(work, "checkout", "-q", "feature");
+  git(work, "merge", "-q", "--no-ff", "--no-commit", "side");
+  writeFileSync(join(work, "s.txt"), "side " + fakeToken() + "\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "merge side");
+  await pushAsks("evil merge");
+
+  git(work, "reset", "-q", "--hard", "HEAD~1");
+  writeFileSync(join(work, "blob.bin"), Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from(fakeToken())]));
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "binary");
+  await pushAsks("binary file");
+
+  git(work, "reset", "-q", "--hard", "HEAD~1");
+  git(work, "commit", "-q", "--allow-empty", "-m", "token " + fakeToken());
+  await pushAsks("commit message");
+
+  // A remote-tracking ref that claims the remote holds the commit does not exempt it: the push address is asked.
+  git(work, "reset", "-q", "--hard", "HEAD~1");
+  writeFileSync(join(work, "k.txt"), fakeToken() + "\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "key");
+  git(work, "update-ref", "refs/remotes/origin/feature", "HEAD");
+  git(work, "commit", "-q", "--allow-empty", "-m", "clean on top");
+  await pushAsks("stale tracking ref");
+});
+
+test("Allow all asks for a commit whose message holds a secret, and refuses a file that changes into one after the check", async () => {
+  let calls = 0;
+  let poison = false;
+  const holder: { work?: string } = {};
+  const { work, shown, integration } = setup("allow-all-race", () => {
+    calls += 1;
+    if (poison && calls % 2 === 0) writeFileSync(join(holder.work!, "late.txt"), fakeToken() + "\n");
+    return true;
+  });
+  holder.work = work;
+  await integration.handle({ type: "agent-actions", enabled: true });
+  writeFileSync(join(work, "late.txt"), "clean\n");
+  const message = integration.agent({ kind: "commit", message: "key " + fakeToken(), paths: ["late.txt"] });
+  await until(() => shown.length === 1);
+  integration.dismiss();
+  assert.deepEqual(await message, { status: "denied", code: "denied" });
+
+  const before = git(work, "rev-parse", "HEAD");
+  poison = true;
+  calls = 0;
+  // The second allowAll() read comes after the content check: the file turns into a secret before `git add`.
+  assert.deepEqual(await integration.agent({ kind: "commit", message: "late", paths: ["late.txt"] }), { status: "error", code: "changed" });
+  assert.equal(git(work, "rev-parse", "HEAD"), before);
+  assert.equal(git(work, "diff", "--cached", "--name-only"), "", "nothing stays staged");
+  assert.equal(shown.length, 1);
+});

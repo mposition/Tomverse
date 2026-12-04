@@ -27,10 +27,12 @@ export type GitContext = {
   githubRepo: (url: string) => string | null;
 };
 /**
- * Opens the card for a ticket the main process issued and resolves true only when the person approved it. `unseenSafe` says whether
- * what the action would send holds no credential-named file and no secret; only then may Allow all approve an agent's action unseen.
+ * Opens the card for a ticket the main process issued and resolves true only when the person approved it. `unseen.safe` says whether
+ * what the action would send holds no credential-named file and no secret; only then may Allow all approve an agent's action unseen,
+ * and the requester then sets `unseen.granted` so the action checks again what it actually records.
  */
-export type ApprovalRequester = (view: GitApprovalView, ticket: string, unseenSafe?: () => Promise<boolean>) => Promise<boolean>;
+export type UnseenCheck = { safe(): Promise<boolean>; granted: boolean };
+export type ApprovalRequester = (view: GitApprovalView, ticket: string, unseen?: UnseenCheck) => Promise<boolean>;
 export type GitApprovals = { ledger: ApprovalLedger; request: ApprovalRequester; stillAllowed?(): boolean };
 
 const MAX_FILES = 500;
@@ -163,9 +165,10 @@ const MAX_UNSEEN_TOTAL = 4 * 1024 * 1024;
 const unseenSecret = (path: string, text: string) => acpSecretPath(path) || detectSecrets(text).length > 0;
 
 /** The files an agent's commit would record, read from the worktree: none may be named like a credential or hold a secret. */
-function commitUnseenSafe(ctx: GitContext, paths: string[]) {
+function commitUnseenSafe(ctx: GitContext, input: { message: string; paths: string[] }) {
+  if (detectSecrets(input.message).length) return false;
   let total = 0;
-  for (const path of paths) {
+  for (const path of input.paths) {
     if (acpSecretPath(path)) return false;
     let stat;
     try { stat = lstatSync(join(ctx.top, path)); } catch { continue; } // A deletion records no content.
@@ -177,15 +180,44 @@ function commitUnseenSafe(ctx: GitContext, paths: string[]) {
   return true;
 }
 
-/** Every commit a push would send that the remote does not have yet, with its patch: no credential-named path, no secret, not too large. */
-async function publishUnseenSafe(ctx: GitContext, head: string, remote: string) {
-  const range = [head, "--not", "--remotes=" + remote];
-  const [names, patch] = await Promise.all([
-    ctx.run(["log", "--format=", "--name-only", "-z", "--no-renames", ...range], { timeoutMs: 30_000 }),
-    ctx.run(["log", "--format=", "-p", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", ...range], { timeoutMs: 30_000 }),
+/** Names (NUL-separated) and text (patches, messages) Git printed: no credential-named path, no secret, nothing cut off. */
+function printedSafe(names: ProcessResult, printed: ProcessResult) {
+  if (names.code !== 0 || printed.code !== 0 || names.truncated || printed.truncated) return false;
+  return !names.stdout.split("\0").map((name) => name.trim()).filter(Boolean).some((name) => acpSecretPath(name)) && !detectSecrets(printed.stdout).length;
+}
+
+/**
+ * Every commit a push would send that the push address does not hold, read from that address itself (`ls-remote`; remote-tracking
+ * refs may be stale or name another address): each commit's message and its patch against every parent (merges included), with
+ * binary files printed as text. The pull request's title and body are checked too.
+ */
+async function publishUnseenSafe(ctx: GitContext, view: NonNullable<GitApprovalView["publish"]>) {
+  if (view.pullRequest && detectSecrets(view.pullRequest.title + "\n" + view.pullRequest.body).length) return false;
+  const heads = await ctx.run(["ls-remote", "--heads", "--", view.remote.url], { timeoutMs: 60_000 });
+  if (heads.code !== 0 || heads.truncated) return false;
+  const remoteHeads = [...new Set(heads.stdout.split("\n").map((line) => line.split("\t")[0]?.trim() ?? "").filter((sha) => /^[0-9a-f]{40,64}$/.test(sha)))];
+  let held: string[] = [];
+  if (remoteHeads.length) {
+    const types = await ctx.run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: remoteHeads.join("\n") + "\n", timeoutMs: 30_000 });
+    if (types.code !== 0 || types.truncated) return false;
+    held = types.stdout.split("\n").map((line) => line.split(" ")).filter(([, type]) => type === "commit").map(([sha]) => sha!);
+  }
+  const revisions = { input: [view.head, ...held.map((sha) => "^" + sha)].join("\n") + "\n", timeoutMs: 60_000 };
+  const log = ["log", "--stdin", "-m", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
+  const [names, printed] = await Promise.all([
+    ctx.run([...log, "--format=", "--name-only", "-z"], revisions),
+    ctx.run([...log, "--format=%B", "-p", "--text"], revisions),
   ]);
-  if (names.code !== 0 || patch.code !== 0 || names.truncated || patch.truncated) return false;
-  return !names.stdout.split("\0").map((name) => name.trim()).filter(Boolean).some((name) => acpSecretPath(name)) && !detectSecrets(patch.stdout).length;
+  return printedSafe(names, printed);
+}
+
+/** What a commit Allow all approved unseen is about to record, read from the index after `git add`: the file may have changed since. */
+async function stagedUnseenSafe(ctx: GitContext) {
+  const diff = ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
+  const [names, printed] = await Promise.all([
+    ctx.run([...diff, "--name-only", "-z"], { timeoutMs: 30_000 }), ctx.run([...diff, "--text"], { timeoutMs: 30_000 }),
+  ]);
+  return printedSafe(names, printed);
 }
 
 const label = (file: GitFileStatus) => (file.index !== " " && file.index !== "?" ? file.index : file.worktree);
@@ -214,11 +246,13 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
   if (ctx.blocked) return fail("config-blocked");
   const plan = await commitPlan(ctx, input);
   if ("status" in plan) return plan;
+  let unseen: UnseenCheck | undefined;
   if (origin === "agent") {
     if (!approvals) return fail("denied");
     const ticket = approvals.ledger.issue(plan.digest);
     let approved = false;
-    try { approved = await approvals.request({ kind: "commit", origin, repository: ctx.top, commit: plan.view }, ticket, async () => commitUnseenSafe(ctx, input.paths)); }
+    unseen = { safe: async () => commitUnseenSafe(ctx, input), granted: false };
+    try { approved = await approvals.request({ kind: "commit", origin, repository: ctx.top, commit: plan.view }, ticket, unseen); }
     catch { approved = false; }
     if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
     const again = await commitPlan(ctx, input);
@@ -228,6 +262,11 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
   }
   const added = await ctx.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: input.paths.join("\0") + "\0", timeoutMs: 60_000 });
   if (added.code !== 0) return fail("commit-failed");
+  if (unseen?.granted && !await stagedUnseenSafe(ctx).catch(() => false)) {
+    // Approved without a card, but what was staged is not what was checked: unstage it (the add above replaced its earlier staging).
+    await ctx.run(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: input.paths.join("\0") + "\0", timeoutMs: 60_000 });
+    return fail("changed");
+  }
   const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000 });
   if (committed.code !== 0) {
     if (/tell me who you are|empty ident|unable to auto-detect/i.test(committed.stderr)) return fail("identity");
@@ -346,7 +385,7 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   let approved = false;
   try {
     approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket,
-      () => publishUnseenSafe(ctx, first.view.head, first.view.remote.name));
+      { safe: () => publishUnseenSafe(ctx, first.view), granted: false });
   }
   catch { approved = false; }
   if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }

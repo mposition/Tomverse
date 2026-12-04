@@ -5,6 +5,7 @@ import { agentGitAction, type AgentGitResult, type GitApprovalView } from "../gi
 import type { PullEvidence, PullLink } from "../github-pr-contract";
 import { ApprovalLedger } from "./git-approval-ledger";
 import { readAgentGitSwitch, writeAgentGitSwitch } from "./git-agent-switch";
+import type { UnseenCheck } from "./git-actions";
 import { createGitHost } from "./git-host";
 import { createFixtureGhRunner, createGhRunner, ghFixtureFile, type GhRunner } from "./github-cli";
 
@@ -44,9 +45,9 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
   const switchFile = join(environment.userData, "git-agent-actions.json");
   let waiting: { id: string; ticket: string; settle: (approved: boolean) => void } | null = null;
 
-  async function request(view: GitApprovalView, ticket: string, unseenSafe?: () => Promise<boolean>) {
-    if (approvesWithoutCard(view) && environment.allowAll?.() === true && unseenSafe && await unseenSafe().catch(() => false) &&
-      environment.allowAll() === true) return ledger.grant(ticket);
+  async function request(view: GitApprovalView, ticket: string, unseen?: UnseenCheck) {
+    if (approvesWithoutCard(view) && environment.allowAll?.() === true && unseen && await unseen.safe().catch(() => false) &&
+      environment.allowAll() === true) return (unseen.granted = ledger.grant(ticket));
     if (waiting || !environment.canAsk()) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       const approval: ApprovalRequest = { id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit", canRemember: false, git: view };
@@ -95,10 +96,10 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
     }
     const laneHost = createGitHost({
       target: boundTarget, busy: () => false, ledger, canAct: canUseCliGit,
-      requestApproval: async (view, ticket, unseenSafe) => {
+      requestApproval: async (view, ticket, unseen) => {
         if (canUseCliGit && !canUseCliGit()) return false;
-        if (approvesWithoutCard(view) && allowAll?.() === true && unseenSafe && await unseenSafe().catch(() => false) && allowAll() === true &&
-          readAgentGitSwitch(switchFile) && boundTarget() && (!canUseCliGit || canUseCliGit())) return ledger.grant(ticket);
+        if (approvesWithoutCard(view) && allowAll?.() === true && unseen && await unseen.safe().catch(() => false) && allowAll() === true &&
+          readAgentGitSwitch(switchFile) && boundTarget() && (!canUseCliGit || canUseCliGit())) return (unseen.granted = ledger.grant(ticket));
         const answer = await ask({ id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit",
           canRemember: false, git: view, ...(canUseCliGit && { atPcOnly: true, inlineCodeApproval: true }) });
         if (answer !== "once" || !readAgentGitSwitch(switchFile) || !boundTarget() || (canUseCliGit && !canUseCliGit())) return false;
