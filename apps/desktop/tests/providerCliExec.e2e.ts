@@ -332,10 +332,19 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.getByText("Done here. One follow-up can run on its own.", { exact: true })).toBeVisible();
       await expect(page.getByText("tomverse-task")).toHaveCount(0);
       await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      const suggesting = (await state()).task?.id;
       await proposed.getByTestId("proposed-task-open").click();
-      await expect(page.getByRole("textbox", { name: "Code request" })).toHaveValue("Fix the fixture sidebar width and add its test.");
+      // One click starts the suggested task on the same CLI: a new task, its brief sent, the instruction box empty.
+      await expect.poll(async () => (await seen()).prompt, { timeout: 30_000 }).toContain("Fix the fixture sidebar width and add its test. [follow-up]");
+      await expect(page.getByText("Follow-up started from the suggestion.", { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("textbox", { name: "Code request" })).toHaveValue("");
       await expect(page.getByTestId("proposed-task")).toHaveCount(0);
-      await expect.poll(async () => (await state()).task).toBeNull();
+      const started = (await state()).task;
+      assert.notEqual(started?.id, suggesting);
+      assert.equal(started?.execution?.executionMode, "provider_cli");
+      assert.equal(started?.execution?.provider, "anthropic");
+      assert.deepEqual(started?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : []), ["Fix the fixture sidebar width and add its test. [follow-up]"]);
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
       await newTask();
       await chooseCli("GPT 6.2 Astra");
       await send("Check the gh sign-in");

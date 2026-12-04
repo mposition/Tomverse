@@ -464,12 +464,16 @@ function Desktop() {
     text: string; sentText: string; references: CodeReference[]; userCount: number; queued: boolean } | null>(null);
   const sendingCode = useRef(false);
   const [startingCodeTitle, setStartingCodeTitle] = useState("");
+  const [proposedTick, setProposedTick] = useState(0);
   const [historyDraft, setHistoryDraft] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const scroll = useRef<HTMLDivElement>(null);
   const scrollViewport = useRef<{ width: number; height: number } | null>(null);
   const nearBottom = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const composerForm = useRef<HTMLFormElement>(null);
+  // A suggested task the person opened: "fill" waits for the new task's empty view, "send" for the render that holds its brief.
+  const proposedStart = useRef<{ text: string; stage: "fill" | "send" } | null>(null);
   const speakCode = useSpokenCommand(prompt, () => composer.current?.form?.requestSubmit());
   const historyHeading = useRef<HTMLHeadingElement>(null);
   const historyToggle = useRef<HTMLButtonElement>(null);
@@ -874,6 +878,30 @@ function Desktop() {
     else if (codeCatalog === "ready") codeStatus = copy.noConnectedModels;
   }
 
+  // A suggested task is filled in once the new task's empty view is up, then sent from the render that holds its brief.
+  // Anything that keeps it from sending leaves the brief in the instruction box for the person.
+  useEffect(() => {
+    const pending = proposedStart.current;
+    if (!pending || task || requesting) return;
+    if (pending.stage === "fill") {
+      // A draft the person had typed for a new task stays; the brief joins it and waits for them.
+      if (promptValue.current.trim()) {
+        proposedStart.current = null;
+        if (!insertIntoDraft(pending.text)) changeDraft(pending.text);
+        requestAnimationFrame(() => composer.current?.focus());
+        return;
+      }
+      proposedStart.current = { ...pending, stage: "send" };
+      changeDraft(pending.text);
+      return;
+    }
+    proposedStart.current = null;
+    if (prompt === pending.text && canSendCode) composerForm.current?.requestSubmit();
+    else requestAnimationFrame(() => composer.current?.focus());
+    // changeDraft and insertIntoDraft are re-created each render; the effect runs on the listed state changes only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proposedTick, task, requesting, prompt, canSendCode]);
+
   function closeCodeHistorySearch() {
     setSearchOpen(false);
     setSearch("");
@@ -910,15 +938,17 @@ function Desktop() {
     } finally { setRequesting(false); }
   }
 
-  /** A task the agent suggested opens as a new task with its brief in the instruction box; the person sends it. */
+  /** A task the agent suggested starts as a new task with its brief; the click is the person's send. */
   async function openProposedTask(text: string) {
-    if (requesting) return;
+    if (requesting || proposedStart.current) return;
+    // The new task runs on the model the suggesting task used, so the click never moves the work to another route.
+    const model = selectedModel?.id ?? "";
     await act(async () => {
       await window.desktop.newTask();
-      setModelId("");
+      setModelId(model);
       setHistoryDraft(false);
-      if (!insertIntoDraft(text)) changeDraft(text.slice(0, MAX_CODE_PROMPT_CHARACTERS));
-      requestAnimationFrame(() => composer.current?.focus());
+      proposedStart.current = { text: text.slice(0, MAX_CODE_PROMPT_CHARACTERS), stage: "fill" };
+      setProposedTick((tick) => tick + 1);
     });
   }
 
@@ -1423,7 +1453,7 @@ ${text}` : text;
           {surface === "code" && task && snapshot && isApiRecovery(task) &&
             <CodeRecoveryCard key={`${snapshot.draftNamespace}:${task.id}:${task.status}:${task.transmission.at(-1)?.seq}`}
               task={task} state={snapshot} language={language} disabled={!online || requesting || Boolean(busy) || Boolean(codeHandoff && task.status !== "unknown")} />}
-          <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
+          <form ref={composerForm} className="composer" onSubmit={send} aria-label={copy.codeComposer}>
             <SlashMenu menu={slashMenu} language={language} />
             <div className="code-composer-body">
               {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
