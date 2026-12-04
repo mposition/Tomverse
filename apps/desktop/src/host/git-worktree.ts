@@ -52,10 +52,10 @@ function resolveGit(repo: string) {
   return path;
 }
 
-async function git(project: Pick<GitProject, "executable" | "root">, args: string[], timeout = 5_000) {
+async function git(project: Pick<GitProject, "executable" | "root">, args: string[], timeout = 5_000, maxBuffer = 256 * 1024) {
   const { stdout } = await exec(project.executable, [...gitOptions, "-C", project.root, ...args], {
     env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
-    windowsHide: true, encoding: "utf8", maxBuffer: 256 * 1024, timeout,
+    windowsHide: true, encoding: "utf8", maxBuffer, timeout,
   });
   return stdout.trimEnd();
 }
@@ -129,7 +129,8 @@ export async function readGitInFolder(project: ProjectRoot, folder: string, args
   // A project that is a subfolder of its repository sees only its own files and history, as readLocalGitView does.
   // Pathspecs are relative to the folder: the project root is the way up from it.
   const up = relative(cwd, realpathSync.native(project.path)).split(sep).join("/") || ".";
-  const output = await git(at, scoped && repo.subdirectory ? [...args, "--", up] : args, 10_000);
+  // A grep across a large project prints more than the other reads; the shell reader trims what reaches the CLI.
+  const output = await git(at, scoped && repo.subdirectory ? [...args, "--", up] : args, 10_000, 8 * 1024 * 1024);
   assertProjectRoot(project);
   return output;
 }

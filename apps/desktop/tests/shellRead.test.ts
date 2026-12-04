@@ -173,3 +173,57 @@ test("the CLI's view of a host-answered line is a done command with its results,
     content: "FAIL\n" + shellReadNote([]) }] } });
   assert.equal((failed as { state: string }).state, "failed");
 });
+
+test("the reported git grep line is one host plan, with literal paths and the exclusion kept", () => {
+  const root = "H:\\Project\\ai-chat-hub";
+  const command = `cd "H:/Project/ai-chat-hub" && git grep -n -i -E "glm[-_ ]?5[.-]?4|minimax[-_ ]?m4" -- . ':!node_modules' | head -80`;
+  const plan = readOnlyShellPlan(bash(command), root, "win32");
+  assert.ok(plan);
+  assert.deepEqual(plan.items[1]!.step, { kind: "git", grep: "lines", args: ["grep", "--no-color", "--no-textconv", "-z", "-I", "-n", "-i", "-E",
+    "-e", "glm[-_ ]?5[.-]?4|minimax[-_ ]?m4", "--", ":(literal).", ":(exclude)node_modules"] });
+  assert.deepEqual(plan.items[1]!.filters, [{ kind: "head", lines: 80 }]);
+  for (const served of ["git grep -rn foo", "git grep -C3 -e foo -e bar src", "git grep -l foo -- '*.ts'", "git grep --count foo",
+    "git grep -nw foo -- src ':^src/vendor'", "git grep --max-count 2 foo", "git --no-pager grep foo", "sed -n '5,20p' notes.txt", "sed -n 3p notes.txt"]) {
+    assert.ok(readOnlyShellPlan(bash(served), "/work/project", "linux"), served);
+  }
+});
+
+test("git grep that hides file names, reads a pattern file, runs a program or leaves the project keeps the card", () => {
+  for (const command of ["git grep -h foo", "git grep --heading foo", "git grep -z foo", "git grep --null foo", "git grep -f .env",
+    "git grep -O foo", "git grep --open-files-in-pager=vi foo", "git grep --no-index foo", "git grep --full-name foo", "git grep -q foo",
+    "git grep --recurse-submodules foo", "git grep -p foo", "git grep --textconv foo", "git grep foo -- ../other", "git grep foo -- '../*.ts'",
+    "git grep foo -- '/etc/*'", "git grep foo -- .env", "git grep foo -- ':(top)src'", "git grep foo -- ':!:(top)x'", "git grep -C x foo",
+    "git grep", "sed -i 's/a/b/' notes.txt", "sed -n '1,5p' .env", "sed -n '1,5p' ../x", "sed -n '5,1p' notes.txt", "sed -n 1p",
+    "sed -n '1,3p;w out' notes.txt"]) {
+    assert.equal(readOnlyShellPlan(bash(command), "/work/project", "linux"), null, command);
+  }
+});
+
+test("git grep runs with Git, drops credential files from lines and names, and sed prints a line range", async () => {
+  const root = project();
+  const proj = bindProjectRoot(root);
+  const run = async (command: string) => {
+    const plan = readOnlyShellPlan(bash(command), root);
+    assert.ok(plan, command);
+    return runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
+      git: (folder, args, scoped) => readGitInFolder(proj, folder, args, scoped) }, new AbortController().signal);
+  };
+  const [match] = await run("git grep -n -e 'line 30'");
+  assert.deepEqual([match!.exitCode, match!.output], [0, "notes.txt:30:line 30"]);
+  // .env is untracked and not ignored, so --untracked searches it; its lines and its name never reach the CLI.
+  const [lines] = await run("git grep -n --untracked -e TOKEN -e 'line 1$'");
+  assert.deepEqual([lines!.exitCode, lines!.output], [0, "notes.txt:1:line 1"]);
+  const [names] = await run("git grep -l --untracked -e TOKEN -e 'line 1$'");
+  assert.equal(names!.output, "notes.txt");
+  const [onlySecret] = await run("git grep --untracked TOKEN");
+  assert.deepEqual([onlySecret!.exitCode, onlySecret!.output], [1, ""]);
+  const [none] = await run("git grep nothing-matches-this");
+  assert.deepEqual([none!.exitCode, none!.output], [1, ""]);
+  const [excluded] = await run("git grep -c line -- . ':!notes.txt'");
+  assert.deepEqual([excluded!.exitCode, excluded!.output], [1, ""]);
+  assert.equal((await run(`cd locales && git grep -n "export const"`))[1]!.output, "desktopCodeProjects.ts:1:export const a = 1;");
+  const [range] = await run("sed -n '2,3p' notes.txt");
+  assert.equal(range!.output, "line 2\nline 3");
+  const [past] = await run("sed -n '40,50p' notes.txt");
+  assert.deepEqual([past!.exitCode, past!.output], [0, ""]);
+});

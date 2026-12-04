@@ -9,7 +9,7 @@ import { projectFileResult } from "./provider-cli-project";
 
 /**
  * Allow all, Claude Code shell: a read-only inspection command (cd into the project, ls, cat, head, tail, wc -l, pwd and
- * Git history and status reads, chained with &&, ; and pipes into head, tail or wc -l, stderr sent to /dev/null) is
+ * Git history, status and grep reads, sed -n line ranges, chained with &&, ; and pipes into head, tail or wc -l, stderr sent to /dev/null) is
  * answered by the host instead of the card. The shell string is never run: each step is parsed into a fixed host read
  * (a project file read through the workspace checks, or Git with fixed arguments and no helper programs). Anything the
  * parser does not recognise keeps its normal approval card.
@@ -18,9 +18,12 @@ export type ShellReadStep =
   | { kind: "cd"; dir: string }
   | { kind: "pwd" }
   | { kind: "list"; paths: string[] }
-  | { kind: "read"; paths: string[]; head?: number; tail?: number; count?: true }
-  /** `scoped`: no path was given, so the host limits the read to the selected project folder, as readLocalGitView does. */
-  | { kind: "git"; args: string[]; scoped?: true };
+  | { kind: "read"; paths: string[]; head?: number; tail?: number; count?: true; from?: number; to?: number }
+  /**
+   * `scoped`: no path was given, so the host limits the read to the selected project folder, as readLocalGitView does.
+   * `grep`: a git grep run with -z, whose output lines (`lines`) or file names (`names`) the host filters by file name.
+   */
+  | { kind: "git"; args: string[]; scoped?: true; grep?: "lines" | "names" };
 export type ShellReadFilter = { kind: "head" | "tail"; lines: number } | { kind: "count" };
 export type ShellReadItem = { join: "first" | "and" | "then"; text: string; step: ShellReadStep; filters: ShellReadFilter[]; quiet: boolean };
 export type ShellReadPlan = { items: ShellReadItem[] };
@@ -188,6 +191,77 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
     ...(scoped && { scoped: true as const }) };
 }
 
+// git grep options served. Anything that hides file names (-h, --heading, -z is added by the host), reads patterns from a
+// file (-f), opens a pager or program (-O), leaves the work tree (--no-index, revisions, --recurse-submodules) or names paths
+// from the repository root (--full-name) is absent, so the card stays. -q is absent too: its exit code alone would tell
+// whether a credential file matches, and the host can only filter printed lines.
+const grepFlags = new Set(["i", "ignore-case", "n", "line-number", "w", "word-regexp", "v", "invert-match", "E", "extended-regexp",
+  "F", "fixed-strings", "G", "basic-regexp", "P", "perl-regexp", "l", "files-with-matches", "name-only", "L", "files-without-match",
+  "c", "count", "o", "only-matching", "I", "untracked", "cached", "exclude-standard", "all-match", "r", "recursive", "H",
+  "column", "and", "or", "not", "no-color"]);
+const grepCounts = new Set(["A", "B", "C", "after-context", "before-context", "context", "m", "max-count", "max-depth"]);
+const grepNames = new Set(["l", "files-with-matches", "name-only", "L", "files-without-match"]);
+const excludePath = /^[\w@.,+=\\/ *?-]{1,512}$/;
+const globPath = /^[\w@.,+=/ *?-]{1,512}$/;
+
+/** `git grep`: options, then the pattern (or -e patterns), then paths. Paths are always passed after `--`, never as revisions. */
+function grepStep(args: string[], checkPath: (path: string) => boolean): ShellReadStep | null {
+  const options: string[] = [];
+  const patterns: string[] = [];
+  const positional: string[] = [];
+  let names = false;
+  let paths = false;
+  const pattern = (value: string | undefined) => value !== undefined && value.length >= 1 && value.length <= 1_000 ? (patterns.push(value), true) : false;
+  const amount = (value: string | undefined) => value !== undefined && /^\d{1,4}$/.test(value);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (paths || !arg.startsWith("-") || arg === "-") { positional.push(arg); continue; }
+    if (arg === "--") { paths = true; continue; }
+    if (/^-\d{1,4}$/.test(arg)) { options.push(arg); continue; }
+    if (arg.startsWith("--")) {
+      const [name, value] = arg.includes("=") ? [arg.slice(2, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg.slice(2), undefined];
+      if (grepFlags.has(name) && value === undefined) { options.push(arg); names ||= grepNames.has(name); continue; }
+      if (!grepCounts.has(name)) return null;
+      const count = value ?? args[++i];
+      if (!amount(count)) return null;
+      options.push("--" + name + "=" + count);
+      continue;
+    }
+    // A short group such as -in, -C3 or -ne pattern: a letter that takes a value ends the group.
+    for (let j = 1; j < arg.length; j++) {
+      const flag = arg[j]!;
+      if (flag === "e" || grepCounts.has(flag)) {
+        const value = j + 1 < arg.length ? arg.slice(j + 1) : args[++i];
+        if (flag === "e" ? !pattern(value) : !amount(value)) return null;
+        if (flag !== "e") options.push("-" + flag + value);
+        break;
+      }
+      if (!grepFlags.has(flag)) return null;
+      options.push("-" + flag);
+      names ||= grepNames.has(flag);
+    }
+  }
+  if (!patterns.length && !pattern(positional.shift())) return null;
+  const pathspecs: string[] = [];
+  for (const arg of positional) {
+    // An exclusion only narrows the search; every other path is read literally and must stay in the project.
+    const excluded = /^:(?:!|\^|\(exclude\))(.*)$/.exec(arg)?.[1];
+    if (excluded !== undefined) { if (!excludePath.test(excluded) || excluded.startsWith(":")) return null; pathspecs.push(":(exclude)" + excluded); continue; }
+    // A glob such as '*.ts' matches below the current folder only: no `..`, no root, no drive, no pathspec magic.
+    if (/[*?]/.test(arg)) {
+      if (!globPath.test(arg) || arg.startsWith("/") || arg.split("/").includes("..")) return null;
+      pathspecs.push(arg);
+      continue;
+    }
+    if (!checkPath(arg)) return null;
+    pathspecs.push(":(literal)" + arg);
+  }
+  // Without a path Git searches the current folder, which is inside the project; an exclusion alone names it too.
+  if (pathspecs.every(path => path.startsWith(":(exclude)"))) pathspecs.unshift(":(literal).");
+  return { kind: "git", grep: names ? "names" : "lines",
+    args: ["grep", "--no-color", "--no-textconv", "-z", "-I", ...options, ...patterns.flatMap(value => ["-e", value]), "--", ...pathspecs] };
+}
+
 /** Maps a Git Bash or Windows spelling of a folder to an absolute path, or null when it cannot be one. */
 function absoluteDir(dir: string, cwd: string, platform: NodeJS.Platform) {
   if (platform === "win32") {
@@ -285,7 +359,20 @@ export function readOnlyShellPlan(approval: CliApproval, root: string, platform:
       const paths = files.map(projectPath);
       return paths.every(path => path !== null) ? { kind: "read", paths: paths as string[], ...options } : null;
     }
-    if (name === "git") return gitStep(rest, path => projectPath(path) !== null);
+    if (name === "sed") {
+      // sed -n 'N,Mp' file, a line range: the only sed served.
+      const range = rest.length === 3 && rest[0] === "-n" ? /^(\d{1,7})(?:,(\d{1,7}))?p$/.exec(rest[1]!) : null;
+      const path = range ? projectPath(rest[2]!) : null;
+      if (!range || path === null || rest[2]!.startsWith("-")) return null;
+      const from = Number(range[1]);
+      const to = range[2] === undefined ? from : Number(range[2]);
+      if (from < 1 || to < from) return null;
+      return { kind: "read", paths: [path], from, to: Math.min(to, from + MAX_LINES - 1) };
+    }
+    if (name === "git") {
+      const args = rest[0] === "--no-pager" ? rest.slice(1) : rest;
+      return args[0] === "grep" ? grepStep(args.slice(1), path => projectPath(path) !== null) : gitStep(rest, path => projectPath(path) !== null);
+    }
     return null;
   };
   for (const token of tokens) {
@@ -313,6 +400,18 @@ export type ShellReadHost = {
   redact: (text: string) => string;
 };
 
+/**
+ * git grep -z output with the file name ended by NUL: lines from a credential file (or its name, in a name listing) are
+ * dropped, and NUL is shown as `:`, as Git separates fields without -z.
+ */
+function grepOutput(raw: string, kind: "lines" | "names", keep: (file: string) => boolean) {
+  if (kind === "names") return raw.split("\0").filter(file => file && keep(file)).join("\n");
+  return raw.split("\n").filter(line => {
+    const end = line.indexOf("\0");
+    return end < 0 ? line === "--" : keep(line.slice(0, end));
+  }).map(line => line.replaceAll("\0", ":")).join("\n");
+}
+
 /** `open`: the text came from a file whose last line has no newline, so wc -l does not count that line. */
 function applyFilters(text: string, filters: readonly ShellReadFilter[], open = false) {
   let lines = text === "" ? [] : text.replace(/\n$/, "").split("\n");
@@ -324,8 +423,17 @@ function applyFilters(text: string, filters: readonly ShellReadFilter[], open = 
   return lines.join("\n");
 }
 
-function readFile(host: ShellReadHost, path: string, options: { head?: number; tail?: number }) {
+function readFile(host: ShellReadHost, path: string, options: { head?: number; tail?: number; from?: number; to?: number }) {
   const read = (startLine?: number, endLine?: number) => projectFileResult(host.project, host.workspace(), { kind: "read", path, startLine, endLine }, text => text);
+  if (options.from !== undefined) {
+    // sed prints nothing past the end of the file.
+    const whole = read(1, 1);
+    const total = "totalLines" in whole && typeof whole.totalLines === "number" ? whole.totalLines : 0;
+    if (options.from > total) return { text: "", lines: 0, newlines: 0, truncated: false };
+    const value = read(options.from, Math.min(options.to ?? options.from, total));
+    if (!("text" in value) || typeof value.text !== "string") throw new Error("unavailable");
+    return { text: value.text, lines: 0, newlines: 0, truncated: false };
+  }
   let value = read(1, options.head);
   if (!("text" in value) || typeof value.text !== "string") throw new Error("unavailable");
   const total = typeof value.totalLines === "number" ? value.totalLines : 0;
@@ -380,15 +488,22 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
       } else if (step.kind === "read") {
         output = step.paths.map(path => {
           const file = readFile(host, path, step);
-          open = !step.count && step.head === undefined && file.lines !== file.newlines;
+          open = !step.count && step.head === undefined && step.from === undefined && file.lines !== file.newlines;
           if (step.count) return file.newlines + " " + path;
           return file.text + (file.truncated ? "\n[file continues]" : "");
         }).join("\n");
+      } else if (step.grep) {
+        const raw = await host.git(folder, step.args, false);
+        output = grepOutput(raw, step.grep, file => !namesCredential(join(host.project.path, folder, file), host.project.path));
+        // Matches only in credential files read as no match, so the exit code says nothing about them either.
+        if (raw && !output) code = 1;
       } else {
         output = await host.git(folder, step.args, step.scoped === true);
       }
     } catch (error) {
       code = step.kind === "git" ? 128 : 1;
+      // git grep exits 1, with nothing on stderr, when nothing matches.
+      if (step.kind === "git" && step.grep && error instanceof Error && "code" in error && error.code === 1 && !("stderr" in error && error.stderr)) code = 1;
       const message = step.kind === "git" && error instanceof Error && "stderr" in error && typeof error.stderr === "string" ? error.stderr.trim()
         : step.kind === "git" ? "git: the read failed." : "No such project file or folder, or it cannot be read here.";
       output = item.quiet ? "" : message.slice(0, 600);
