@@ -509,6 +509,12 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   return result;
 }
 
+/** `git merge-tree --write-tree --merge-base`, which the replay needs, is Git 2.40 or later. */
+export function gitReplays(version: string | null) {
+  const found = /git version (\d+)\.(\d+)/.exec(version ?? "");
+  return !!found && (Number(found[1]) > 2 || (Number(found[1]) === 2 && Number(found[2]) >= 40));
+}
+
 export type GitBranchInput = { name: string; base: string; remote?: string; commits: string[] };
 export type GitBranchResult = { status: "ok"; branch: string; base: string; sha: string; replayed: number; skipped: number };
 const MAX_BRANCH_MESSAGE = 64 * 1024;
@@ -572,6 +578,7 @@ export async function rebuildBranch(ctx: GitContext, input: GitBranchInput, appr
   if (ctx.managed) return fail("managed-worktree");
   if (ctx.blocked || !await ctx.checkConfig()) return fail("config-blocked");
   if ((await ctx.run(["check-ref-format", "--branch", input.name])).code !== 0) return fail("invalid-name");
+  if (!gitReplays(await text(ctx, ["version"]))) return fail("git-too-old");
   const current = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const chosen = (await remoteChoice(ctx, current, input.remote)).chosen;
   if (!chosen) return fail("no-remote");

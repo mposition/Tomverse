@@ -30,6 +30,7 @@ export function describeGitResult(reply: import("../git-actions-contract").Agent
   if (reply.status === "branched") return "Git branch · " + reply.branch + " from " + reply.base + " · " + reply.sha.slice(0, 12) + " · " + reply.replayed + " replayed" +
     (reply.skipped ? ", " + reply.skipped + " already in the base" : "");
   if (reply.status !== "published" && reply.code === "pr-conflicts") return "Git · pr-conflicts · The branch conflicts with the latest base, so nothing was pushed and no card was shown. Propose a tomverse-git branch: a new branch from the latest base with only this task's commits, verify, and propose again.";
+  if (reply.status !== "published" && reply.code === "git-too-old") return "Git · git-too-old · Git on this computer is older than 2.40, which Desktop needs to build the branch, so nothing was changed. Tell the person to update Git and ask again.";
   if (reply.status !== "published" && reply.code === "uncommitted") return "Git · uncommitted · The working tree has uncommitted changes to tracked files, so no branch was built. Commit this task's changes first.";
   if (reply.status !== "published") return "Git · " + (reply.code ?? reply.status);
   const pr = reply.pullRequest;

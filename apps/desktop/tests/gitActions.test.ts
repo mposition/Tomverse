@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { agentGitAction, gitBranchName, gitCommand, type GitApprovalView } from "../src/git-actions-contract";
-import { agentResult, commitChanges, createBranch, openGitContext, publishBranch, readGitStatus, rebuildBranch, type GitApprovals, type GitContext } from "../src/host/git-actions";
+import { agentResult, commitChanges, gitReplays, createBranch, openGitContext, publishBranch, readGitStatus, rebuildBranch, type GitApprovals, type GitContext } from "../src/host/git-actions";
 import { ApprovalLedger } from "../src/host/git-approval-ledger";
 import type { GhRunner } from "../src/host/github-cli";
 import { describeGitResult, gitPrGuidance, readCliGitProposal } from "../src/host/provider-cli-github";
@@ -576,6 +576,12 @@ test("An agent's branch never replaces an ignored file of the person's that the 
   assert.equal(readFileSync(join(work, "local.conf"), "utf8"), "the person's own settings\n");
   assert.equal(git(work, "branch", "--show-current"), "feature");
   assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/x"], { cwd: work }).status, 1);
+});
+
+test("An agent's branch needs Git 2.40 or later, and says so", () => {
+  assert.deepEqual(["git version 2.39.5", "git version 2.40.0", "git version 2.55.0.windows.3", "git version 3.0.0", null, "nonsense"].map(gitReplays),
+    [false, true, true, true, false, false]);
+  assert.match(describeGitResult({ status: "error", code: "git-too-old" }), /older than 2\.40.*update Git/);
 });
 
 test("A CLI's tomverse-git branch block is a proposal; a malformed commit list is not", () => {
