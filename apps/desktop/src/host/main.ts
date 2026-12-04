@@ -1,7 +1,7 @@
 import { DriveSelectionTimeout, selectDriveFiles } from "./drive-picker";
 import { desktopResearchAnswerId } from "../../../../lib/desktopResearchAnswerId";
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess, WebContentsView } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, nativeImage, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess, WebContentsView } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { readCodeHistoryDisplay, writeCodeHistoryDisplay } from "./code-history-display";
 import { snapshotCodeTask } from "./code-history-share";
@@ -76,10 +76,10 @@ import { Gateway, GatewayError } from "../../../tomverse-cli/src/gateway.js";
 import { resolveEndpoint } from "../../../tomverse-cli/src/config.js";
 import { subagentStopInput } from "../orchestrate-contract";
 import { DesktopPermissions } from "./permission-host";
-import { codeHistoryAction, codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
+import { codeHistoryAction, codePermissionProfile, codePastedImage, codeReferenceKind, codeReferencePath, codeReferenceImageAction, codeReferencePreview, decisions, MAX_CODE_PROMPT_CHARACTERS, MAX_CODE_REFERENCES,
   MAX_HANDOFF_EXCERPT_CHARACTERS, backgroundInput, codeExtensionsInput, codeMemoryInput, followUpInput, recoverCodeInput, historyTurnInput, queueInput, sessionId, startInput, workspaceHandoffInput,
   type ApprovalRequest, type CodeReference, type CodeStartIssue, type CompactHistoryResult, type DeleteHistoryResult,
-  type Decision, type ForkTurnResult, type RecoveryResult, type RewindTurnResult, type Snapshot, type Task, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
+  type Decision, type ForkTurnResult, type RecoveryResult, type RewindTurnResult, type Snapshot, type Task, type TaskSummary, type UndoChangeResult, type WorkspaceHandoff, type WorkspaceHandoffInput } from "../contract";
 import { antigravityFixtureExecution, claudeFixtureExecution, cliFilePath, cliPathInput, cliProvider, cliProviders, cliUsesInstallationFolder, cliUsesReleaseArchive, codexFixtureExecution, codeExecutionMode, codeRouteFor, isCliProtocolProvider, kimiFixtureExecution, qwenFixtureExecution, vibeFixtureExecution, miniMaxFixtureExecution, grokFixtureExecution, supportsIsolatedCliAccount, tomverseApiExecution, unknownCliAccount,
   type NativeFixtureProvider,
   type CliLoginOpen, type CliPathCheck, type CliPaths, type CliProtocolCheck, type CliProvider, type CodeExecutionMode, type SavedCliPath } from "../code-execution";
@@ -146,7 +146,7 @@ import { permissionForLane } from "./task-lanes";
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
 import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
-  WorktreeConfigError, type GitProject, type ManagedWorktree } from "./git-worktree";
+  WorktreeConfigError, worktreeRoot, type GitProject, type ManagedWorktree } from "./git-worktree";
 import { configureUpdates } from "./updates";
 import { mentionsGithub, type DesktopGithubSignIn } from "./provider-cli-github";
 import { createGitIntegration } from "./git-integration";
@@ -331,6 +331,8 @@ let suspended = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
 let choosing = false;
+/** A new CLI task is being prepared (CLI, GitHub sign-in, worktree). Other tasks of the project may be opened meanwhile. */
+let preparingNewCli: { moved: boolean } | null = null;
 let configuringCli = false;
 let cliInspection: { provider: CliProvider; kind: "account" | "protocol"; controller: AbortController } | undefined;
 const cliPathWatches = new Map<CliProvider, () => void>();
@@ -546,10 +548,10 @@ function isCurrentHistoryScope(scope: HistoryScope) {
 
 function managedWorktreeHome(scope: HistoryScope) {
   const base = DESKTOP_FIXTURE_ALLOWED && fixture ? dirname(app.getPath("userData")) : app.getPath("appData");
-  let canonical = base;
-  try { canonical = realpathSync.native(base); }
+  let root = join(base, "Tomverse Worktrees");
+  try { root = worktreeRoot(realpathSync.native(base)); }
   catch { /* Git creation validates the resulting directory if the base is still missing. */ }
-  return join(canonical, "Tomverse Worktrees", basename(scope.home).slice(0, 24));
+  return join(root, basename(scope.home).slice(0, 24));
 }
 
 function managedScope(scope: HistoryScope, project: ProjectRoot): HistoryScope {
@@ -602,7 +604,7 @@ function liveHistoryHome(provider: LiveCliProvider) {
 function liveCliWorktreeHome(source: ProjectRoot) {
   const base = DESKTOP_FIXTURE_ALLOWED && fixture ? dirname(app.getPath("userData")) : app.getPath("appData");
   const scope = createHash("sha256").update(JSON.stringify([browserSession?.accountId, source.path, source.identity])).digest("hex");
-  return join(realpathSync.native(base), "Tomverse Worktrees", "cli-" + scope.slice(0, 24));
+  return join(worktreeRoot(realpathSync.native(base)), "cli-" + scope.slice(0, 24));
 }
 
 function liveCliWorktree(path: string, source = projectRoot) {
@@ -670,12 +672,22 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
     .sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
 }
 
+/** The sidebar row carries the last known state of the newest pull request saved for the task (the Git dialog keeps the evidence). */
+function withSavedPull(row: TaskSummary): TaskSummary {
+  const storage = row.unreadable ? undefined : historyStorage.get(row.id);
+  if (!storage) return row;
+  try {
+    const pull = readSavedPulls(join(storage, "sessions", sessionId.parse(row.id), "github-links.json"))[0]?.state;
+    return pull ? { ...row, pull } : row;
+  } catch { return row; }
+}
+
 function refreshHistory(more = false) {
   if (more && historyCursor === null) return;
   historyStorage.clear();
   historyWorktreePaths.clear();
   liveHistory.clear();
-  const sorted = collectCodeHistory(projectRoot, historyStorage, historyWorktreePaths, liveHistory);
+  const sorted = collectCodeHistory(projectRoot, historyStorage, historyWorktreePaths, liveHistory).map(withSavedPull);
   const page = nextTaskPage(sorted, more ? historyCursor : null);
   state.history = appendTaskPage(sorted.filter((row) => row.pinnedAt), more ? appendTaskPage(state.history, page.items) : page.items);
   historyCursor = page.cursor;
@@ -932,6 +944,7 @@ function refreshParallel() {
   }
   state.parallel = parallel.parallelView();
   state.canBackgroundCodeTask = canBackgroundApiRun();
+  state.codeTaskPreparing = !!preparingNewCli || undefined;
   state.activeCodeRun = openCodeRunKey ?? undefined;
   state.activeCodeRuns = state.parallel.rows.filter((row) => codeRunInProject(row.key));
   const projectRuns: NonNullable<Snapshot["codeProjectRuns"]> = {};
@@ -1714,7 +1727,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   const run = randomUUID();
   const checkReady = () => {
     if (session.aborted || (previous && state.task !== previous) || state.cliPaths[file] !== saved ||
-        (provider === "zai" && zaiKey !== zai?.key) || projectRoot !== source || state.busy || pendingMutation || closing || signingOut ||
+        (provider === "zai" && zaiKey !== zai?.key) || projectRoot !== source || (state.busy && !preparing?.moved) || pendingMutation || closing || signingOut ||
         suspended || state.update.stage === "installing" || state.codeExecutionPreference !== "provider_cli" ||
         (draft.mode === "agent" && permissionHost.current !== permission)) throw new ProviderCliStartError("cliStartUnavailable");
     if (!parallel.lanes.hasRoomForOpenTask()) throw new ProviderCliStartError("cliStartParallelLimit");
@@ -1729,7 +1742,11 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   let worktree: ManagedWorktree | null = null;
   let githubSignIn: DesktopGithubSignIn | undefined;
   let resolved: Awaited<ReturnType<typeof providerCli.resolveSaved>>;
+  // Only a new task can be left while it prepares: a continued one must stay the task the user is looking at.
+  const preparing = previous ? null : { moved: false };
   choosing = true;
+  preparingNewCli = preparing;
+  broadcast();
   try {
     const githubTask = mentionsGithub(draft.prompt) || previous?.entries.flatMap(entry => entry.role === "user" ? [entry.text] : []).slice(-3).some(mentionsGithub);
     [resolved, githubSignIn] = await Promise.all([providerCli.resolveSaved(file, saved), githubTask
@@ -1760,7 +1777,12 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
       }
     }
     checkReady();
-  } finally { choosing = false; }
+  } finally {
+    choosing = false;
+    if (preparing && preparingNewCli === preparing) { preparingNewCli = null; broadcast(); }
+  }
+  // The user opened another task while this one was prepared: it runs in the background and the open task stays in front.
+  const moved = !!preparing?.moved;
   const project = worktree?.project ?? source;
   assertProjectRoot(project);
   const text = cleanText(draft.prompt, key);
@@ -1787,9 +1809,11 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   const selected = state.task;
   const apiEvidence = linkedHome && previous ? { transmission: previous.transmission, apiUsage: previous.apiUsage, checks: previous.checks } : undefined;
   interactiveCodeRuns.set(run, { source, owner: session, taskId: id, apiEvidence, ...(home ? { history: { home, mode } } : {}) });
-  openCodeRunKey = run;
-  state.task = task;
-  state.busy = true;
+  if (!moved) {
+    openCodeRunKey = run;
+    state.task = task;
+    state.busy = true;
+  }
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
@@ -1817,12 +1841,14 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     });
   } catch (error) {
     interactiveCodeRuns.delete(run);
-    leaveOpenCodeRun();
-    state.task = selected;
+    if (!moved) {
+      leaveOpenCodeRun();
+      state.task = selected;
+    }
     if (error instanceof ProviderCliStartError) throw error;
     throw new ProviderCliStartError("cliStartUnavailable");
   }
-  discardTransientTask(selected);
+  if (!moved) discardTransientTask(selected);
   codeReferences.clear();
   ownedCopies.clear();
   referenceDraft++;
@@ -2319,9 +2345,10 @@ async function chooseRemote(project: ProjectRoot) {
       referenceDraft++;
       workspaceHandoff = null;
       // Allow all never follows the person to another project, a remote one included.
-      if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
+      lowerForNextProject();
     }
     projectRoot = project;
+    parallel.permissionChanged();
     codeGitProject = null;
     codeWorktreeDraft = undefined;
     state.root = project.path;
@@ -2339,6 +2366,17 @@ async function chooseRemote(project: ProjectRoot) {
 function codeProjectOwner() {
   const connection = codeConnection();
   return connection && linkedCode?.connection === connection ? linkedCode.accountId : browserSession?.accountId ?? null;
+}
+
+/**
+ * Allow all never carries over to the next project. Running tasks hear the new selection once it is made: telling them
+ * now, while their own project is still selected, would record this step as that project's mode and lower a task that
+ * keeps its own grant while another project is open (permissionForLane).
+ */
+function lowerForNextProject() {
+  if (permissionHost.current !== "allow_all") return;
+  permissionHost.applyProjectMode("ask");
+  worker?.postMessage(currentPermissionMessage());
 }
 
 function setProjectPermissionMode(mode: PermissionModeId) {
@@ -2636,7 +2674,7 @@ async function chooseRoot(target: string, restorePermission: () => void) {
     if (!leaveCodeConversation()) return false;
     const projectChanged = state.root !== root || projectRoot?.identity !== project.identity;
     if (projectChanged) {
-      if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
+      lowerForNextProject();
       codeReferences.clear();
       ownedCopies.clear();
       referenceDraft++;
@@ -2806,6 +2844,28 @@ async function previewCodeReference(input: z.infer<typeof codeReferencePreview>)
   }
 }
 
+/** Copies or saves an attached image the person opened in the viewer. The bytes are read again through the preview checks. */
+async function codeReferenceImage(input: z.infer<typeof codeReferenceImageAction>) {
+  const owner = mainWindow;
+  const image = await previewCodeReference(input.reference);
+  if (!image || !owner || owner.isDestroyed()) return false;
+  if (input.action === "copy") {
+    const picture = nativeImage.createFromBuffer(Buffer.from(image.bytes));
+    if (picture.isEmpty()) return false;
+    const png = picture.toPNG();
+    await clipboard.write([new ClipboardItem({ "image/png": new Blob([new Uint8Array(png)], { type: "image/png" }) })]);
+    return true;
+  }
+  const extension = ({ "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" } as Record<string, string>)[image.mimeType];
+  if (!extension) return false;
+  const name = input.reference.source === "task" ? basename(input.reference.path) : "image." + extension;
+  const session = chatSession.signal;
+  const result = await dialog.showSaveDialog(owner, { defaultPath: name, filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
+  if (result.canceled || !result.filePath || !isAbsolute(result.filePath) || owner !== mainWindow || owner.isDestroyed() || session.aborted || signingOut || closing) return false;
+  writeFileAtomic(result.filePath, Buffer.from(image.bytes));
+  return true;
+}
+
 // Walk the API segments inside this conversation. A journal is usable only under the
 // original account, endpoint and project identity, including when reopening a worktree.
 function liveApiSegment(cliHome: string | undefined, id: string, scope: HistoryScope | null, root: string, initialProvider?: LiveCliProvider) {
@@ -2913,9 +2973,10 @@ function previewCodeProjectHistory(id: string) {
 }
 
 function openLiveCodeRun(key: string) {
-  if (pendingMutation || choosing || !codeRunInProject(key)) return false;
+  if (pendingMutation || (choosing && !preparingNewCli) || !codeRunInProject(key)) return false;
   const task = parallel.lanes.task(key);
   if (!task || !leaveCodeConversation()) return false;
+  if (preparingNewCli) preparingNewCli.moved = true;
   discardTransientTask(state.task);
   openCodeRunKey = key;
   state.task = task;
@@ -2925,9 +2986,10 @@ function openLiveCodeRun(key: string) {
 }
 
 function loadHistory(id: string) {
-  if (pendingMutation || choosing || !state.history.some((row) => row.id === id)) return;
+  if (pendingMutation || (choosing && !preparingNewCli) || !state.history.some((row) => row.id === id)) return;
   const task = readTaskHistory(id);
   if (!task || !leaveCodeConversation()) return;
+  if (preparingNewCli) preparingNewCli.moved = true;
   discardTransientTask(state.task);
   state.task = task;
   broadcast();
@@ -5042,6 +5104,11 @@ async function readTaskPullCommand(value: unknown) {
     const updated = [result, ...readSaved().filter((row) => row.url.toLowerCase() !== result.url.toLowerCase() ||
       row.environment !== result.environment)].slice(0, 10);
     writeFileAtomic(location.file, JSON.stringify(updated));
+    const id = state.task?.id;
+    if (id && state.history.some((row) => row.id === id)) {
+      state.history = state.history.map((row) => row.id === id ? { ...row, pull: result.state } : row);
+      broadcast();
+    }
     return updated;
   } finally { taskPullsInFlight.delete(location.file); }
 }
@@ -5132,8 +5199,8 @@ const parallel = createParallelHost({
   origin,
   fastClock: DESKTOP_FIXTURE_ALLOWED && fixture !== null,
   fork: forkRunner,
-  permissionMessage: start => permissionForLane(start, permissionHost.runtimeMessage(), projectRoot,
-    start.type === "start-provider-cli" || isCurrentHistoryScope(start.scope), currentPermissionMessage),
+  permissionMessage: (start, kept) => permissionForLane(start, permissionHost.runtimeMessage(), projectRoot,
+    start.type === "start-provider-cli" || isCurrentHistoryScope(start.scope), currentPermissionMessage, kept),
   language: () => state.language ?? "en",
   broadcast: () => {
     broadcast();
@@ -5476,6 +5543,8 @@ function registerIpc() {
   main("desktop:choose-code-references", (value) => chooseCodeReferences(codeReferenceKind.parse(value)));
   main("desktop:remove-code-reference", async (value) => {
     const id = z.uuid().parse(value);
+    // While a run is being started it may still be reading the draft's copies; the draft stays as it is until then.
+    if (choosing) throw new Error("A Code run is starting.");
     const reference = codeReferences.get(id);
     codeReferences.delete(id);
     // A copy this app made for the draft goes with it; any other file, the attachment folder's included, is never touched.
@@ -5484,6 +5553,7 @@ function registerIpc() {
   });
   main("desktop:paste-code-image", (value) => pasteCodeImage(codePastedImage.parse(value)));
   main("desktop:preview-code-reference", (value) => previewCodeReference(codeReferencePreview.parse(value)));
+  main("desktop:code-reference-image", (value) => codeReferenceImage(codeReferenceImageAction.parse(value)));
   main("desktop:open-code-run", (value) => { openLiveCodeRun(z.uuid().parse(value)); });
   main("desktop:new-task", async () => {
     if (pendingMutation || choosing || !leaveCodeConversation()) throw new Error("The current task cannot be left yet.");

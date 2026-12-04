@@ -22,11 +22,12 @@ const inspect = z.object({
 export type LocalGitInspection = z.infer<typeof inspect>;
 
 export const gitInspectGuidance = 'For local commit statistics and path existence, finish a pass with only a fenced tomverse-git JSON block: {"kind":"inspect","commit":"HEAD","ref":"origin/develop","paths":["src/example.ts"]}. The host returns local evidence in this turn. Use this instead of shell loops.';
-export const gitPrGuidance = 'When the person asks for a PR, prepare and verify their changes. Check the diff against the base; isolate unrelated commits or clarify an ambiguous scope. Once ready, end the pass with only a fenced tomverse-git JSON block: {"kind":"publish","remote":"origin","remoteBranch":"feature-name","pullRequest":{"title":"...","body":"...","base":"develop","draft":true,"labels":["ci:hold"]}}. Use the actual destination, branch and repository instructions; omit labels unless required. For an uncommitted change use paths relative to the selected project folder and first submit {"kind":"commit","message":"...","paths":["src/example.ts"]} in the same format. Desktop presents the action for approval and returns its result here. Never run git push or gh pr create in the provider shell, or ask the person to operate the Git panel.';
+export const gitPrGuidance = 'When the person asks for a PR, prepare and verify their changes. Check the diff against the latest base. If the content of this task is already in the base (compare files with git diff against the base), report that and propose nothing. If the branch is behind it or carries commits from other work, create a new branch from the latest base and cherry-pick only the commits of this task; otherwise clarify an ambiguous scope. A push is always proposed together with its draft pull request against the real base; never push a separate base branch or stack pull requests. Once ready, end the pass with only a fenced tomverse-git JSON block: {"kind":"publish","remote":"origin","remoteBranch":"feature-name","pullRequest":{"title":"...","body":"...","base":"develop","draft":true,"labels":["ci:hold"]}}. Use the actual destination, branch and repository instructions; omit labels unless required. For an uncommitted change use paths relative to the selected project folder and first submit {"kind":"commit","message":"...","paths":["src/example.ts"]} in the same format. Desktop presents the action for approval and returns its result here. Never run git push or gh pr create in the provider shell, or ask the person to operate the Git panel.';
 
 export function describeGitResult(reply: import("../git-actions-contract").AgentGitResult | null) {
   if (!reply) return "Git · outcome unknown";
   if (reply.status === "committed") return "Git commit · " + reply.sha;
+  if (reply.status !== "published" && reply.code === "pr-conflicts") return "Git · pr-conflicts · The branch conflicts with the latest base, so nothing was pushed and no card was shown. Create a new branch from the latest base, cherry-pick only this task's commits, verify, and propose again.";
   if (reply.status !== "published") return "Git · " + (reply.code ?? reply.status);
   const pr = reply.pullRequest;
   const pushed = "Git push · " + reply.remote + "/" + reply.branch + " · " + reply.sha.slice(0, 12);
@@ -39,21 +40,44 @@ export function describeGitResult(reply: import("../git-actions-contract").Agent
  * the person approves the card. A message with a second tomverse-git block is ambiguous and is not a proposal.
  */
 export function splitCliGitProposal(message: string) {
+  const read = readCliGitBlock(message);
+  return read && "proposal" in read ? read : null;
+}
+
+/**
+ * The same single closing block, when it cannot become a card: the reason goes back to the model in this turn and is shown to the
+ * person, so a malformed proposal never ends the run as a silent code block. The reason is written here, never copied from the block.
+ */
+export function rejectedCliGitProposal(message: string) {
+  const read = readCliGitBlock(message);
+  return read && "reason" in read ? read : null;
+}
+
+const PUSH_NEEDS_DRAFT_PR = "A push is accepted only together with its draft pull request in one proposal: add pullRequest with title, body, base and draft true. Desktop never pushes a branch on its own, so a separate base branch for a stacked pull request is not possible; propose against the real base instead.";
+
+function readCliGitBlock(message: string): { proposal: LocalGitInspection | import("../git-actions-contract").AgentGitAction; prose: string } | { reason: string; prose: string } | null {
   const text = message.trim();
   const fence = "\x60\x60\x60tomverse-git";
   const start = text.lastIndexOf(fence);
   if (start < 0 || (start > 0 && text[start - 1] !== "\n") || text.slice(0, start).includes(fence)) return null;
   const block = /^\x60{3}tomverse-git[ \t]*\r?\n([\s\S]+?)\r?\n\x60{3}$/.exec(text.slice(start));
-  if (!block || block[1]!.length > 16_000) return null;
+  if (!block) return null;
   const prose = text.slice(0, start).trim();
-  try {
-    const json: unknown = JSON.parse(block[1]!);
-    const read = inspect.safeParse(json);
-    if (read.success) return { proposal: read.data, prose };
-    const proposal = agentGitAction.safeParse(json);
-    return proposal.success && (proposal.data.kind === "commit" || proposal.data.pullRequest?.draft === true)
-      ? { proposal: proposal.data, prose } : null;
-  } catch { return null; }
+  if (block[1]!.length > 16_000) return { reason: "The tomverse-git block is longer than 16000 characters.", prose };
+  let json: unknown;
+  try { json = JSON.parse(block[1]!); } catch { return { reason: "The tomverse-git block is not valid JSON.", prose }; }
+  const read = inspect.safeParse(json);
+  if (read.success) return { proposal: read.data, prose };
+  const proposal = agentGitAction.safeParse(json);
+  if (proposal.success) {
+    return proposal.data.kind === "commit" || proposal.data.pullRequest?.draft === true ? { proposal: proposal.data, prose } : { reason: PUSH_NEEDS_DRAFT_PR, prose };
+  }
+  const kind = json && typeof json === "object" ? (json as { kind?: unknown }).kind : undefined;
+  if (kind === "publish" && !(json as { pullRequest?: unknown }).pullRequest) return { reason: PUSH_NEEDS_DRAFT_PR, prose };
+  // Only field paths and issue codes: nothing of the block's values reaches the reason.
+  const issues = (kind === "inspect" ? read.error : proposal.error).issues.slice(0, 3)
+    .map(issue => (issue.path.filter(part => typeof part === "string" || typeof part === "number").join(".") || "proposal") + " (" + issue.code + ")");
+  return { reason: "The proposal does not match the tomverse-git format (" + issues.join("; ") + ").", prose };
 }
 
 export function readCliGitProposal(message: string) {

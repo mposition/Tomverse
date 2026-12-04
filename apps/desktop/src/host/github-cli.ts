@@ -42,14 +42,16 @@ export function createGhRunner(source: NodeJS.ProcessEnv = process.env, avoidFol
  * The first response whose `args` starts the joined arguments wins. It never starts a program.
  */
 export function createFixtureGhRunner(file: string): GhRunner | null {
-  let responses: Array<{ args: string; code: number; stdout: string; stderr?: string }>;
+  let responses: Array<{ args: string; code: number; stdout: string; stderr?: string; delayMs?: number }>;
   try {
-    responses = z.object({ responses: z.array(z.object({ args: z.string(), code: z.number().int(), stdout: z.string(), stderr: z.string().optional() })) })
+    responses = z.object({ responses: z.array(z.object({ args: z.string(), code: z.number().int(), stdout: z.string(), stderr: z.string().optional(),
+      /** Holds the answer back, as a slow network does. */ delayMs: z.number().int().min(0).max(10_000).optional() })) })
       .parse(JSON.parse(readFileSync(file, "utf8"))).responses;
   } catch { return null; }
   return async (args) => {
     const line = args.join(" ");
     const hit = responses.find((response) => line.startsWith(response.args));
+    if (hit?.delayMs) await new Promise((resolve) => setTimeout(resolve, hit.delayMs));
     return hit ? { code: hit.code, stdout: hit.stdout, stderr: hit.stderr ?? "" } : { code: 1, stdout: "", stderr: "No fixture response." };
   };
 }

@@ -25,7 +25,8 @@
   .tv-page.tv-policy .legal-body { grid-template-columns: 220px minmax(0, 1fr); gap: 48px; }
 }
 .tv-page.tv-policy .legal-meta .live { color: var(--ink-2); }
-.tv-page.tv-policy .legal-sec > h2 span { display: inline-flex; align-items: center; gap: 6px; }
+/* Clause numbers read at a glance on a phone: larger near-white digits on a stronger blue chip. */
+.tv-page.tv-policy .legal-sec > h2 span { display: inline-flex; align-items: center; gap: 6px; font-size: .875rem; font-weight: 700; color: var(--ink); background: rgb(21 93 251 / .32); box-shadow: inset 0 0 0 1px rgb(91 141 255 / .5); }
 .tv-page.tv-policy .legal-icon { width: 14px; height: 14px; flex: none; }
 /* The reading measure of the old readableBody rule: about 80 characters a line. */
 .tv-page.tv-policy .legal-text > p, .tv-page.tv-policy .legal-groups p, .tv-page.tv-policy .legal-text ul.bullets { max-width: 80ch; }
@@ -72,6 +73,12 @@
   .tv-page.tv-policy .toc-wide { display: none; }
   .tv-page.tv-policy .toc-fold { display: block; }
   .tv-page.tv-policy .legal-items li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  /* On a phone the title and lead fill the first screen, so the effective date and section
+     count sit right under the tabs, above the title, where the consent bar cannot cover them. */
+  .tv-page.tv-policy .legal-hero .wrap { display: flex; flex-direction: column; }
+  .tv-page.tv-policy .legal-hero .wrap > :not(.crumb, .pol-tabs, .legal-meta) { order: 1; }
+  .tv-page.tv-policy .legal-hero .crumb, .tv-page.tv-policy .legal-hero .policy-motion { align-self: flex-start; }
+  .tv-page.tv-policy .legal-hero .legal-meta { margin: 0 0 24px; }
 }
 
 /* ===== Safety ===== */

@@ -174,13 +174,44 @@ function CodeReferenceItem({ reference, copy, source, id, children }: {
 
   const Icon = reference.kind === "folder" ? Folder : File;
   const path = filePath === "." ? copy.rootFolder : filePath;
+  const viewer = useRef<HTMLDialogElement>(null);
+  const [viewing, setViewing] = useState(false);
+  const [imageNotice, setImageNotice] = useState<string | null>(null);
+  useEffect(() => { if (viewing && !viewer.current?.open) viewer.current?.showModal(); }, [viewing]);
+  // A pasted image is saved under a generated name; the picture says what it is, so that name is not shown under it.
+  const temporary = !!preview && filePath.startsWith(".tomverse-attachments/");
+  const label = copy.openImage.replace("{path}", () => filePath);
+  const imageAction = (action: "copy" | "save") => {
+    const input = source === "task" ? { source, id, path: filePath } as const : id ? { source, id } as const : null;
+    if (!input) return;
+    setImageNotice(null);
+    void window.desktop.codeReferenceImage({ reference: input, action }).then((done) => {
+      if (done) setImageNotice(action === "copy" ? copy.imageCopied : copy.imageSaved);
+      else if (action === "copy") setImageNotice(copy.imageActionFailed);
+    }, () => setImageNotice(copy.imageActionFailed));
+  };
   return <li className={preview ? "has-preview" : undefined}>
-    {preview ? <img className="code-reference-thumb" src={preview} alt="" draggable={false} onError={() => {
-      URL.revokeObjectURL(preview);
-      setPreview(undefined);
-    }} />
+    {preview ? <>
+      <button type="button" className="code-reference-open" aria-label={label} title={filePath} data-testid="code-reference-open"
+        onClick={() => { setImageNotice(null); setViewing(true); }}>
+        <img className="code-reference-thumb" src={preview} alt="" draggable={false} onError={() => {
+          URL.revokeObjectURL(preview);
+          setPreview(undefined);
+        }} />
+      </button>
+      {viewing && <dialog ref={viewer} className="code-image-viewer" aria-label={label} data-testid="code-image-viewer" onClose={() => setViewing(false)}
+        onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
+        <img src={preview} alt={temporary ? "" : filePath} draggable={false} />
+        <footer>
+          {imageNotice && <p role="status">{imageNotice}</p>}
+          <button className="soft" type="button" data-testid="code-image-copy" onClick={() => imageAction("copy")}>{copy.copyImage}</button>
+          <button className="soft" type="button" data-testid="code-image-save" onClick={() => imageAction("save")}>{copy.saveImage}</button>
+          <button className="primary" type="button" data-testid="code-image-close" onClick={() => viewer.current?.close()}>{copy.closeImage}</button>
+        </footer>
+      </dialog>}
+    </>
       : <Icon size={14} aria-hidden="true" />}
-    <span title={filePath}>{path}</span>
+    {!temporary && <span title={filePath}>{path}</span>}
     {children}
   </li>;
 }
@@ -201,7 +232,16 @@ function CodePlanAnalysis({ analysis, language }: {
   </li>;
 }
 
-function TaskConversation({ task, models, language, openSettings, engine, onRewound, insertReview }: { task: Task; models: Model[]; language: Language; openSettings: () => void; engine?: ReactNode; onRewound?: (text: string) => void; insertReview?: (text: string) => boolean }) {
+function ProposedTasks({ tasks, copy, onOpen }: { tasks: readonly { title: string; prompt: string }[]; copy: ShellCopy; onOpen?: (prompt: string) => void }) {
+  return <ul className="proposed-tasks" aria-label={copy.proposedTask}>
+    {tasks.map((proposal, index) => <li key={index} data-testid="proposed-task">
+      <div><small>{copy.proposedTask}</small><strong>{proposal.title}</strong><p>{proposal.prompt}</p></div>
+      {onOpen && <button type="button" className="soft" data-testid="proposed-task-open" onClick={() => onOpen(proposal.prompt)}>{copy.openProposedTask}</button>}
+    </li>)}
+  </ul>;
+}
+
+function TaskConversation({ task, models, language, openSettings, engine, onRewound, insertReview, openProposedTask }: { task: Task; models: Model[]; language: Language; openSettings: () => void; engine?: ReactNode; onRewound?: (text: string) => void; insertReview?: (text: string) => boolean; openProposedTask?: (prompt: string) => void }) {
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
   const taskCli = task.execution?.executionMode === "provider_cli" ? cliName(task.execution.cli, language) : undefined;
@@ -235,13 +275,14 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       const body = progress.answers.get(index);
       return <Fragment key={index}>
       {analysis && index === analysisPosition && <CodePlanAnalysis analysis={analysis} language={language} />}
-      {(entry.role !== "plan" || nativeList) && body !== "" && <li className={`entry entry--${entry.role}`}>
+      {(entry.role !== "plan" || nativeList) && (body !== "" || (entry.role === "assistant" && !!entry.newTasks?.length)) && <li className={`entry entry--${entry.role}`}>
         {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort}
           models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
           : entry.role === "event"
           ? tools && tools.length > 1 ? <ToolActivityGroup tools={tools} language={language} live={task.status === "running" && row === rows.length - 1} /> : <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
           : entry.role === "assistant" ? <div>{entry.source && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
-            <div data-handoff-content="code"><AnswerMessage text={body ?? entry.text} language={language} /></div></div> : <div>
+            {(body ?? entry.text) !== "" && <div data-handoff-content="code"><AnswerMessage text={body ?? entry.text} language={language} /></div>}
+            {!!entry.newTasks?.length && <ProposedTasks tasks={entry.newTasks} copy={copy} onOpen={openProposedTask} />}</div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
             {entry.turn !== undefined && onRewound && <TurnMenu task={task} turn={entry.turn} language={language} onRewound={onRewound} notify={(text) => setTurnNotice(text ? { key: turnKey, text } : null)} />}
             {!!references?.length && <ul className="saved-attachments" aria-label={copy.savedReferences}>
@@ -397,7 +438,7 @@ function Desktop() {
   const [pluginsLane, setPluginsLane] = useState<HTMLElement | null>(null);
   const [imagesOpen, setImagesOpen] = useState(false);
   const [reviewReference, setReviewReference] = useState("");
-  const [defaultHistoryWidth, setDefaultHistoryWidth] = useState(252);
+  const [defaultHistoryWidth, setDefaultHistoryWidth] = useState(300);
   const [chatHistoryWidth, setChatHistoryWidth] = useState(318);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -423,12 +464,16 @@ function Desktop() {
     text: string; sentText: string; references: CodeReference[]; userCount: number; queued: boolean } | null>(null);
   const sendingCode = useRef(false);
   const [startingCodeTitle, setStartingCodeTitle] = useState("");
+  const [proposedTick, setProposedTick] = useState(0);
   const [historyDraft, setHistoryDraft] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const scroll = useRef<HTMLDivElement>(null);
   const scrollViewport = useRef<{ width: number; height: number } | null>(null);
   const nearBottom = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const composerForm = useRef<HTMLFormElement>(null);
+  // A suggested task the person opened: "fill" waits for the new task's empty view, "send" for the render that holds its brief.
+  const proposedStart = useRef<{ text: string; stage: "fill" | "send" } | null>(null);
   const speakCode = useSpokenCommand(prompt, () => composer.current?.form?.requestSubmit());
   const historyHeading = useRef<HTMLHeadingElement>(null);
   const historyToggle = useRef<HTMLButtonElement>(null);
@@ -575,6 +620,8 @@ function Desktop() {
   const busy = snapshot?.busy || requesting;
   const canSwitchCodeTask = !requesting && (!snapshot?.busy || !!snapshot.activeCodeRun || !!snapshot.canBackgroundCodeTask);
   const dispatchingCode = !!codeSubmission && codeSubmission.namespace === (snapshot?.draftNamespace ?? null) && codeSubmission.owner === codeDraft;
+  // A new CLI task that is still being prepared does not hold the user on it: the project's other tasks stay open to them.
+  const canOpenCodeTask = canSwitchCodeTask || (dispatchingCode && !!snapshot?.codeTaskPreparing);
   const pendingCode = dispatchingCode && codeSubmission.taskId === task?.id &&
     !(task && (task.entries.filter(entry => entry.role === "user").length > codeSubmission.userCount ||
       (!codeSubmission.queued && task.pendingFollowUp === codeSubmission.sentText))) ? codeSubmission : null;
@@ -785,7 +832,7 @@ function Desktop() {
     ...(snapshot?.parallel?.rows.filter((row) => row.kind === "foreground" && row.state !== "done") ?? []),
   ].toReversed() : [];
   const visibleActiveCodeRuns = activeCodeRows.filter(({ title }) => title.toLowerCase().includes(historyFilter));
-  const showStartingCode = !snapshot?.busy && !!startingCodeTitle && startingCodeTitle.toLowerCase().includes(historyFilter);
+  const showStartingCode = (!snapshot?.busy || !!snapshot.codeTaskPreparing) && !!startingCodeTitle && startingCodeTitle.toLowerCase().includes(historyFilter);
   const visibleCodeHistory = surface === "code" && snapshot ? savedCodeRows(snapshot.history, activeCodeRows, historyFilter, language) : [];
   const selectedHistoryTitle = snapshot?.history.find(({ id }) => id === task?.id)?.title;
   const catalogUnavailable = codeCatalog === "failed" || codeCatalog === "planRequired" || (codeCatalog === "ready" && !selectedModel);
@@ -831,6 +878,30 @@ function Desktop() {
     else if (codeCatalog === "ready") codeStatus = copy.noConnectedModels;
   }
 
+  // A suggested task is filled in once the new task's empty view is up, then sent from the render that holds its brief.
+  // Anything that keeps it from sending leaves the brief in the instruction box for the person.
+  useEffect(() => {
+    const pending = proposedStart.current;
+    if (!pending || task || requesting) return;
+    if (pending.stage === "fill") {
+      // A draft the person had typed for a new task stays; the brief joins it and waits for them.
+      if (promptValue.current.trim()) {
+        proposedStart.current = null;
+        if (!insertIntoDraft(pending.text)) changeDraft(pending.text);
+        requestAnimationFrame(() => composer.current?.focus());
+        return;
+      }
+      proposedStart.current = { ...pending, stage: "send" };
+      changeDraft(pending.text);
+      return;
+    }
+    proposedStart.current = null;
+    if (prompt === pending.text && canSendCode) composerForm.current?.requestSubmit();
+    else requestAnimationFrame(() => composer.current?.focus());
+    // changeDraft and insertIntoDraft are re-created each render; the effect runs on the listed state changes only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proposedTick, task, requesting, prompt, canSendCode]);
+
   function closeCodeHistorySearch() {
     setSearchOpen(false);
     setSearch("");
@@ -865,6 +936,20 @@ function Desktop() {
     } catch {
       setHandoffNotice("excerptFailed");
     } finally { setRequesting(false); }
+  }
+
+  /** A task the agent suggested starts as a new task with its brief; the click is the person's send. */
+  async function openProposedTask(text: string) {
+    if (requesting || proposedStart.current) return;
+    // The new task runs on the model the suggesting task used, so the click never moves the work to another route.
+    const model = selectedModel?.id ?? "";
+    await act(async () => {
+      await window.desktop.newTask();
+      setModelId(model);
+      setHistoryDraft(false);
+      proposedStart.current = { text: text.slice(0, MAX_CODE_PROMPT_CHARACTERS), stage: "fill" };
+      setProposedTick((tick) => tick + 1);
+    });
   }
 
   function changeDraft(value: string) {
@@ -1088,20 +1173,20 @@ ${text}` : text;
     </p>}
     <ul>
       {showStartingCode && <li className="code-history-row">
-        <button type="button" className="code-history-title" disabled aria-current="page" title={startingCodeTitle}>
+        <button type="button" className="code-history-title" disabled aria-current={task ? undefined : "page"} title={startingCodeTitle}>
           <span>{startingCodeTitle}</span>
           <LoaderCircle size={13} className="code-running-spinner" aria-label={copy.starting} />
         </button>
       </li>}
       {visibleActiveCodeRuns.map((run) => <CodeProjectRunItem key={run.key} run={run} language={language}
-        current={run.kind === "foreground" || snapshot.activeCodeRun === run.key} disabled={!canSwitchCodeTask || run.kind === "foreground"}
+        current={run.kind === "foreground" || snapshot.activeCodeRun === run.key} disabled={!canOpenCodeTask || run.kind === "foreground"}
         onOpen={() => {
           setHistoryDraft(false);
           nearBottom.current = true;
           void act(() => window.desktop.openCodeRun(run.key));
         }} />)}
       {visibleCodeHistory.map((entry) => <CodeHistoryRow key={JSON.stringify([accountDraft, snapshot.root, entry.id])} row={entry} language={language}
-        current={task?.id === entry.id} busy={Boolean(busy)} canOpen={canSwitchCodeTask} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
+        current={task?.id === entry.id} busy={Boolean(busy)} canOpen={canOpenCodeTask} canShare={Boolean(snapshot.capabilities?.codeTaskShare && !snapshot.remote)}
         onOpen={() => { setHistoryDraft(true); nearBottom.current = true; void act(() => window.desktop.openHistory(entry.id)); }}
         onDelete={() => deleteLocalTask(entry.id, null)} />)}
     </ul>
@@ -1296,7 +1381,7 @@ ${text}` : text;
         }}>
           <div className="content">
             {task ? <TaskConversation task={task} models={task.execution?.executionMode === "tomverse_api" || task.continuation?.stage === "started" ? snapshot?.models ?? [] : models}
-              language={language} openSettings={() => openSettings("execution")} onRewound={surface === "code" ? changeDraft : undefined} insertReview={surface === "code" && !snapshot?.remote ? insertIntoDraft : undefined}
+              language={language} openSettings={() => openSettings("execution")} onRewound={surface === "code" ? changeDraft : undefined} insertReview={surface === "code" && !snapshot?.remote ? insertIntoDraft : undefined} openProposedTask={surface === "code" ? (text) => void openProposedTask(text) : undefined}
               engine={surface === "code" ? <CodeEngineBar task={task} language={language} idle={!busy && online} /> : null} /> : !pendingCode && <section className="welcome">
               <h2>{copy.build}</h2>
               <div className="project-picker">
@@ -1368,7 +1453,7 @@ ${text}` : text;
           {surface === "code" && task && snapshot && isApiRecovery(task) &&
             <CodeRecoveryCard key={`${snapshot.draftNamespace}:${task.id}:${task.status}:${task.transmission.at(-1)?.seq}`}
               task={task} state={snapshot} language={language} disabled={!online || requesting || Boolean(busy) || Boolean(codeHandoff && task.status !== "unknown")} />}
-          <form className="composer" onSubmit={send} aria-label={copy.codeComposer}>
+          <form ref={composerForm} className="composer" onSubmit={send} aria-label={copy.codeComposer}>
             <SlashMenu menu={slashMenu} language={language} />
             <div className="code-composer-body">
               {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
@@ -1398,7 +1483,7 @@ ${text}` : text;
                 }} />
               {!dispatchingCode && !!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
                 {codeReferences.map((reference) => <CodeReferenceItem key={reference.id} reference={reference} copy={copy} source="draft" id={reference.id}>
-                  <button className="icon" type="button" disabled={busy} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
+                  <button className="icon" type="button" disabled={requesting} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
                     onClick={() => void act(async () => {
                       await window.desktop.removeCodeReference(reference.id);
                       setCodeReferences((current) => current.filter(({ id }) => id !== reference.id));

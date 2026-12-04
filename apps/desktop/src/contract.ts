@@ -62,6 +62,8 @@ export const codeReferencePreview = z.discriminatedUnion("source", [
   z.object({ source: z.literal("draft"), id: z.uuid() }).strict(),
   z.object({ source: z.literal("task"), id: z.string().min(1).max(80).nullable(), path: codeReferencePath }).strict(),
 ]);
+/** Copy or save of an attached image opened in the viewer; the host reads it again through the same preview checks. */
+export const codeReferenceImageAction = z.object({ reference: codeReferencePreview, action: z.enum(["copy", "save"]) }).strict();
 /** A clipboard image for Code: the types the agents' image tools read, at most 3 MB, what view_image reads (code-attachments.ts). */
 export const codePastedImage = z.object({
   name: z.string().max(200),
@@ -206,8 +208,11 @@ export type RunStatus = "starting" | "running" | "approval" | "stopping" | "comp
 export type CodeEventEntry = { role: "event"; text: string; notice?: DesktopDetail; toolActivity?: "normal" | "failed" };
 /** turn: the position of a user message among the turns of a saved task, for rewinding and forking there. */
 export const cliAnswerSource = z.object({ cli: z.string().min(1).max(80), model: z.string().min(1).max(240).optional() });
+/** A separate task the agent proposes from the current one. Nothing starts until the person opens it; it is only shown. */
+export const codeTaskProposal = z.object({ title: z.string().trim().min(1).max(80), prompt: z.string().trim().min(1).max(4000) }).strict();
+export const MAX_CODE_TASK_PROPOSALS = 3;
 export const cliTestResult = z.object({ command: z.string().min(1).max(240), state: z.string().min(1).max(24), exitCode: z.number().int().nullable().optional() });
-export type Entry = { role: "user" | "assistant"; text: string; source?: z.infer<typeof cliAnswerSource>; readPaths?: string[]; turn?: number; references?: WorkspaceReference[] } | { role: "plan" } | CodeEventEntry;
+export type Entry = { role: "user" | "assistant"; text: string; source?: z.infer<typeof cliAnswerSource>; readPaths?: string[]; turn?: number; references?: WorkspaceReference[]; newTasks?: z.infer<typeof codeTaskProposal>[] } | { role: "plan" } | CodeEventEntry;
 export const kimiNativeSessionId = z.string().regex(/^session_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
 export const miniMaxNativeSessionId = z.string().regex(/^mvs_[a-f\d]{32}$/);
 export const codeNativeAssignment = nativeTurn.extend({
@@ -394,7 +399,8 @@ export type UpdateState = {
   stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
   detail?: DesktopDetail;
 };
-export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number };
+/** `pull`: the last known state of the newest GitHub pull request linked to the task, for its sidebar row. */
+export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number; pull?: PullEvidence["state"] };
 export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
   | { stage: "connected"; label: string; storage: "device" | "session"; draftNamespace: string }) & { detail?: DesktopDetail };
 /**
@@ -428,6 +434,8 @@ export type Snapshot = {
   codeCatalog: "unavailable" | "loading" | "ready" | "failed" | "planRequired";
   task: Task | null;
   canBackgroundCodeTask?: boolean;
+  /** A new CLI task is still being prepared; the project's other tasks can be opened meanwhile. */
+  codeTaskPreparing?: boolean;
   activeCodeRun?: string;
   activeCodeRuns?: LaneRow[];
   codeProjectRuns?: Record<string, LaneRow[]>;
@@ -628,6 +636,7 @@ export type DesktopApi = {
   chooseCodeReferences(kind: WorkspaceReference["kind"]): Promise<{ references: CodeReference[]; rejected: number }>;
   removeCodeReference(id: string): Promise<void>;
   previewCodeReference(input: z.input<typeof codeReferencePreview>): Promise<ImageBytes | null>;
+  codeReferenceImage(input: z.input<typeof codeReferenceImageAction>): Promise<boolean>;
   /** An image pasted into the Code composer, saved in the project's attachment folder and attached as a project file. */
   pasteCodeImage(input: z.input<typeof codePastedImage>): Promise<{ references: CodeReference[]; rejected: number }>;
   newTask(): Promise<void>;

@@ -34,7 +34,12 @@
 .code-sidebar-project-header > .code-project-disclosure { width: 21px; }
 .code-sidebar-project-title { min-width: 0; flex: 1; display: flex; align-items: center; gap: 7px; text-align: left; padding-inline: 0; font-size: 14px; font-weight: 600; }
 .code-sidebar-project-title svg { flex: none; }
-.code-project-tasks { margin-inline-start: 30px; padding-inline-start: 20px; border-inline-start: 1px solid var(--line); }
+/* The guide line sits under the disclosure chevron so a task title starts just past the folder icon and keeps the width. */
+.code-project-tasks { margin-inline-start: 10px; padding-inline-start: 16px; border-inline-start: 1px solid var(--line); }
+/* A row's menu button overlays the end of the title and shows on hover or focus, instead of reserving a column on every row. */
+.code-project-tasks .code-history-row { position: relative; grid-template-columns: minmax(0, 1fr); }
+.code-project-tasks .history-action-trigger--row { position: absolute; inset-block-start: 0; inset-inline-end: 0; opacity: 0; background: var(--raised); }
+.code-project-tasks .code-history-row:is(:hover, :focus-within) .history-action-trigger--row { opacity: 1; }
 .code-sidebar-project .code-project-tasks > ul { margin-inline-start: 0; }
 .code-project-tasks .code-history-title { font-size: 13px; font-weight: 400; }
 .code-sidebar-project-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

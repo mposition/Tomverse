@@ -25,7 +25,8 @@ function verificationReply(prompt) {
   const marker = "Desktop project result (data):";
   const start = prompt.lastIndexOf(marker);
   return start >= 0 ? "Host verification received: " + prompt.slice(start, prompt.indexOf("\n", start))
-    : ["```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
+    // Models often explain the step before the closing block; the block must still reach Desktop.
+    : ["Running the trusted verification script.", "", "```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
 }
 
 async function codex() {
@@ -162,6 +163,39 @@ function claude() {
       out({ type: "result", subtype: "success", is_error: false });
       return;
     }
+    if (prompt.includes("[commit-proposal]")) {
+      const answered = /Desktop Git result \(data\): (\{"status":"\w+"[^\n]*)/.exec(prompt);
+      // As real models do: a sentence asking for approval, then the closing block.
+      const text = answered ? "Commit outcome: " + answered[1]
+        : ["Verified. Please approve the commit below.", "", "```tomverse-git",
+          JSON.stringify({ kind: "commit", message: "Add fixture note", paths: ["commit-note.txt"] }), "```"].join("\n");
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "commit-proposal", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[new-task]")) {
+      const proposal = { title: "Fixture follow-up", prompt: "Fix the fixture sidebar width and add its test. [follow-up]" };
+      const text = ["Done here. One follow-up can run on its own.", "", "```tomverse-task", JSON.stringify(proposal), "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "new-task", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[follow-up]")) {
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "follow-up", message: { model, content: [{ type: "text", text: "Follow-up started from the suggestion." }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[push-only]")) {
+      const text = prompt.includes('Desktop Git result (data): {"status":"invalid"') ? "Desktop needs a draft PR, so nothing was pushed."
+        : ["Pushing the base branch first.", "", "```tomverse-git", JSON.stringify({ kind: "publish", remote: "origin", remoteBranch: "base" }), "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "push-only", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (prompt.includes("[pr-proposal]")) {
       const proposal = { kind: "publish", remote: "origin", remoteBranch: "feature", pullRequest: {
         title: "Fixture PR", body: "Fixture verification", base: "develop", draft: true, labels: ["ci:hold"] } };
@@ -212,7 +246,8 @@ function claude() {
         out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: failed ? "failed" : "ok", is_error: failed }] } });
       }
     }
-    const command = prompt.includes("[git-metadata]") ? 'git show --stat --format=%h HEAD | cat; for f in notes.txt missing.txt; do git cat-file -e origin/develop:$f 2>/dev/null && echo "develop has $f" || echo "develop lacks $f"; done'
+    const command = prompt.includes("[shell-read]") ? 'cd "' + process.cwd() + '" && ls notes.txt 2>/dev/null; git log --oneline -1 | head -1; git rev-list --count HEAD 2>/dev/null'
+      : prompt.includes("[git-metadata]") ? 'git show --stat --format=%h HEAD | cat; for f in notes.txt missing.txt; do git cat-file -e origin/develop:$f 2>/dev/null && echo "develop has $f" || echo "develop lacks $f"; done'
       : prompt.includes("[github-status]") ? "which -a gh; echo \"GH_TOKEN set: ${GH_TOKEN:+yes}\"; echo \"GITHUB_TOKEN set: ${GITHUB_TOKEN:+yes}\"; ls \"$APPDATA/GitHub CLI\" 2>&1 | head; ls ~/.config/gh 2>&1 | head; echo $GH_CONFIG_DIR; echo $HOME" : "echo hi";
     out({ type: "assistant", uuid: "a1", message: { model, content: [{ type: "text", text: "I will run a command." },
       { type: "tool_use", id: "t1", name: "Bash", input: { command } }] } });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -247,6 +247,14 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect.poll(async () => (await seen()).response?.response.response.message).toContain('"path":"missing.txt","exists":false');
       assert.match(String((await seen()).response?.response.response.message), /"path":"notes.txt","exists":true/);
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // A read-only compound line (cd into the project, ls, git log piped to head) is answered by the host without a card.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Check the branch [shell-read]");
+      await expect.poll(async () => (await seen()).response?.response.response.message).toContain("Desktop answered this read-only command itself");
+      assert.match(String((await seen()).response?.response.response.message), /"command":"git rev-list --count HEAD","exitCode":0,"output":"1"/);
+      await expect(page.getByText(/[$] git rev-list --count HEAD/).first()).toBeAttached();
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await writeFile(join(root, "package.json"), JSON.stringify({ name: "desktop-trust-fixture", scripts: { test: "node verify.cjs" } }));
@@ -259,6 +267,9 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await page.keyboard.press("Escape");
       await send("Run the trusted test [project-verification]");
       await expect(page.getByText(/Host verification received:/).first()).toBeVisible();
+      // The explanation before the closing block stays; the block itself never ends the run as code.
+      await expect(page.getByText("Running the trusted verification script.").first()).toBeVisible();
+      await expect(page.locator("pre").filter({ hasText: /"kind":"script"/ })).toHaveCount(0);
       assert.equal(await readFile(join(root, "verified.txt"), "utf8"), "once");
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
@@ -308,6 +319,48 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await answerCard("Skip action");
       await expect(page.getByText("Desktop reported the PR was declined.", { exact: true })).toBeVisible();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Push the base branch for a PR [push-only]");
+      await expect(page.locator("summary").filter({ hasText: /^Git · invalid-proposal · A push is accepted only/ })).toBeVisible();
+      await expect(page.getByText("Desktop needs a draft PR, so nothing was pushed.", { exact: true })).toBeVisible();
+      await expect(page.getByText("Pushing the base branch first.", { exact: true })).toBeVisible();
+      // The Git result line follows the message that proposed it, not the top of the turn.
+      const explanationY = (await page.getByText("Pushing the base branch first.", { exact: true }).boundingBox())!.y;
+      const resultY = (await page.locator("summary").filter({ hasText: /^Git · invalid-proposal/ }).boundingBox())!.y;
+      assert.ok(resultY > explanationY, `Git result at ${resultY} should follow its proposal at ${explanationY}`);
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // A commit asked for in a later turn of the same task opens its card; it is never answered without one.
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await writeFile(join(root, "commit-note.txt"), "note");
+      await send("Commit this change [commit-proposal]");
+      await expect.poll(async () => (await state()).taskApproval?.git?.commit?.message, { timeout: 30_000 }).toBe("Add fixture note");
+      await expect(page.getByText("Verified. Please approve the commit below.", { exact: true })).toBeVisible();
+      await answerCard("Skip action");
+      await expect(page.getByText(/^Commit outcome: \{"status":"denied"/)).toBeVisible();
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Finish and suggest a follow-up [new-task]");
+      assert.match((await seen()).wirePrompt, /fenced tomverse-task JSON block/);
+      const proposed = page.getByTestId("proposed-task");
+      await expect(proposed).toContainText("Fixture follow-up");
+      await expect(page.getByText("Done here. One follow-up can run on its own.", { exact: true })).toBeVisible();
+      await expect(page.getByText("tomverse-task")).toHaveCount(0);
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      const suggesting = (await state()).task?.id;
+      await proposed.getByTestId("proposed-task-open").click();
+      // One click starts the suggested task on the same CLI: a new task, its brief sent, the instruction box empty.
+      await expect.poll(async () => (await seen()).prompt, { timeout: 30_000 }).toContain("Fix the fixture sidebar width and add its test. [follow-up]");
+      await expect(page.getByText("Follow-up started from the suggestion.", { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("textbox", { name: "Code request" })).toHaveValue("");
+      await expect(page.getByTestId("proposed-task")).toHaveCount(0);
+      const started = (await state()).task;
+      assert.notEqual(started?.id, suggesting);
+      assert.equal(started?.execution?.executionMode, "provider_cli");
+      assert.equal(started?.execution?.provider, "anthropic");
+      assert.deepEqual(started?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : []), ["Fix the fixture sidebar width and add its test. [follow-up]"]);
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
       await newTask();
       await chooseCli("GPT 6.2 Astra");
       await send("Check the gh sign-in");
@@ -415,7 +468,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await send("Run the checks [test-handoff]");
       await expect(counts).toHaveText("Commands · 2 · Failed · 1");
       await summary.click();
-      await group.locator("summary").filter({ hasText: "$ npm test" }).click();
+      await group.locator("summary").filter({ hasText: /^[$] npm test/ }).click();
       await expect(group.locator("pre").filter({ hasText: "private tool output" })).toBeVisible();
       await page.evaluate(() => window.desktop.setLanguage("ko"));
       await expect(counts).toHaveText("명령 2개 · 실패 1개");
@@ -476,10 +529,26 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         }, name);
         await expect(page.locator(".attachment-draft .code-reference-thumb")).toHaveCount(name === "first.png" ? 1 : 2);
       }
-      await send("Inspect these two images [hang]");
+      // Naming GitHub makes the start read the GitHub sign-in, which this fixture answers slowly.
+      await writeFile(join(profile, "gh-fixture.json"), JSON.stringify({ responses: [{ args: "auth status", code: 0, stdout: "", delayMs: 2500 }] }));
+      await send("Inspect these two images for GitHub [hang]");
+      // While the second task is still being prepared, the waiting first task can be opened.
+      await expect.poll(async () => (await state()).codeTaskPreparing).toBe(true);
+      await expect(page.locator(".code-history-title").filter({ hasText: "Inspect these two images" })).toBeDisabled();
+      await row.click();
+      await expect.poll(async () => (await state()).task?.status).toBe("approval");
+      const opened = (await state()).task!;
+      assert.equal(opened.entries.flatMap(e => e.role === "user" ? [e.text] : [])[0], first);
       const issue = page.getByText("The parallel task could not open its Git worktree.", { exact: false });
-      await expect.poll(async () => !!(await state()).task?.worktree || await issue.isVisible()).toBe(true);
+      await expect.poll(async () => (await state()).parallel?.rows.find(r => r.title.startsWith("Inspect these two images"))?.state === "running" ||
+        await issue.isVisible(), { timeout: 30_000 }).toBe(true);
       assert.equal(await issue.isVisible(), false, JSON.stringify(layout));
+      // The second task started in the background: the task the user opened stays in front.
+      assert.equal((await state()).task?.id, opened.id);
+      assert.equal((await state()).codeTaskPreparing, undefined);
+      const secondRow = page.locator(".code-history-title").filter({ hasText: "Inspect these two images" });
+      await secondRow.click();
+      await expect.poll(async () => (await state()).task?.entries.flatMap(e => e.role === "user" ? [e.text] : [])[0]).toMatch(/^Inspect these two images/);
       const second = (await state()).task!;
       assert.ok(second.worktree);
       assert.equal((await state()).parallel?.rows.find(r => r.title === first)?.state, "approval");
@@ -490,6 +559,45 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       for (const ref of references!) {
         assert.deepEqual(await readFile(join(second.root, ref.path)), await readFile(join(root, ref.path)));
       }
+      // An image pasted on a new task stays in the draft when a running task is opened from the sidebar, and can be taken off there.
+      await page.evaluate(() => window.desktop.newTask());
+      await expect.poll(async () => (await state()).busy).toBe(false);
+      await editor.evaluate((textarea) => {
+        const png = atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([Uint8Array.from(png, c => c.charCodeAt(0))], "later.png", { type: "image/png" }));
+        textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+      });
+      await expect(page.locator(".attachment-draft .code-reference-thumb")).toHaveCount(1);
+      const running = (await state()).parallel?.rows.find(r => r.state === "running");
+      assert.ok(running);
+      await page.evaluate((key) => window.desktop.openCodeRun(key), running.key);
+      await expect.poll(async () => (await state()).busy).toBe(true);
+      const draft = page.locator(".attachment-draft");
+      await expect(draft.locator(".code-reference-thumb")).toHaveCount(1);
+      // The generated name is not printed under the picture; clicking it opens a larger view that copies and saves the image.
+      await expect(draft).not.toContainText(".tomverse-attachments/");
+      const openImage = draft.getByRole("button", { name: /^Open \.tomverse-attachments\/\d{8}-\d{6}-later\.png$/ });
+      await openImage.click();
+      const viewer = page.getByTestId("code-image-viewer");
+      await expect(viewer).toBeVisible();
+      await expect.poll(() => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+      await app.evaluate(({ clipboard }) => clipboard.clear());
+      await viewer.getByRole("button", { name: "Copy image", exact: true }).click();
+      await expect(viewer.getByRole("status")).toHaveText("Image copied.");
+      assert.equal(await app.evaluate(({ clipboard }) => clipboard.has("image/png")), true);
+      const savedImage = join(await mkdtemp(join(tmpdir(), "tomverse-saved-image-")), "later-copy.png");
+      await app.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }); }, savedImage);
+      await viewer.getByRole("button", { name: "Save image", exact: true }).click();
+      await expect(viewer.getByRole("status")).toHaveText("Image saved.");
+      const pasted = (await readdir(join(root, ".tomverse-attachments"))).find(name => name.endsWith("-later.png"))!;
+      assert.deepEqual(await readFile(savedImage), await readFile(join(root, ".tomverse-attachments", pasted)));
+      await page.keyboard.press("Escape");
+      await expect(viewer).toBeHidden();
+      await expect(openImage).toBeFocused();
+      await draft.getByRole("button", { name: /^Remove \.tomverse-attachments\// }).click();
+      await expect(page.locator(".attachment-draft .code-reference-thumb")).toHaveCount(0);
+      assert.equal((await state()).task?.status, "running");
       assert.deepEqual(layout, { lines: 1, inside: true });
       return;
     }
@@ -534,7 +642,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
       await picker.click();
       await expect(page.getByTestId("permission-item-auto_review")).toContainText("This CLI asks you to review each approval");
-      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Other shell commands may need approval");
+      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Commands that change files or use the network need approval");
       await picker.click();
       await send("Continue this recovered task");
       await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);

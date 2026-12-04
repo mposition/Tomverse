@@ -41,10 +41,12 @@ import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-to
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
-import { inspectLocalGit, readLocalGitView } from "./git-worktree";
-import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, readLocalProposal, scriptGuidance, searchProject, type LocalAction } from "./provider-cli-project";
+import { inspectLocalGit, readGitInFolder, readLocalGitView } from "./git-worktree";
+import { readOnlyShellPlan, runReadOnlyShell, shellReadNote } from "./provider-cli-shell-read";
+import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, scriptGuidance, splitLocalProposal, searchProject, type LocalAction } from "./provider-cli-project";
 import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./project-scripts";
-import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
+import { TASK_PROPOSAL_GUIDANCE } from "./provider-cli-task";
+import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, rejectedCliGitProposal, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
@@ -727,6 +729,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const gitRequested = !!command.githubSignIn && !command.project.remote && command.permission !== "read_only";
     let gitActionsClosed = false;
     const usedGitActions = new Set<AgentGitAction["kind"]>();
+    let rejectedGitReplies = 0;
     const canInspect = (kind: "file" | "git" | "script" = "git") => {
       if (command.permission !== "allow_all" || permissionSetting?.mode !== "allow_all" || command.project.remote) return false;
       // An unrelated network or plugin rule must not turn every local file read into an approval.
@@ -778,7 +781,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       } catch { return "Desktop could not verify this project action. Check the selected project and its permission rules."; }
     };
     const acpResults: { request: LocalAction; result: string }[] = [];
-    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null } = { local: null, ssh: null, write: null, git: null };
+    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null; gitRejected: string | null } = { local: null, ssh: null, write: null, git: null, gitRejected: null };
     let runMode = command.permission;
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
@@ -789,28 +792,32 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       proposals.ssh = null;
       proposals.write = null;
       proposals.git = null;
+      proposals.gitRejected = null;
       const offerWrite = command.provider === "openai" && runMode === "ask";
       const writable = cliPermissionPlan(command.provider, runMode).grants !== "read_only";
       return runProviderCli({
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
           ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []),
-          ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
+          ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
           if (["message", "delta", "command", "tool", "files"].includes(event.type)) {
             proposals.git = null;
+            proposals.gitRejected = null;
             proposals.local = null;
           }
           if (event.type === "message") {
-            const local = readLocalProposal(event.text);
+            const local = splitLocalProposal(event.text);
             if (local && canInspect()) {
-              proposals.local = local;
+              proposals.local = local.proposal;
               proposals.ssh = null;
               proposals.write = null;
               transcript.clearStreaming();
+              // As with a Git proposal, the explanation written before the block stays; the block itself is answered by Desktop.
+              if (local.prose) transcript.apply({ ...event, text: local.prose });
               refreshSoon();
               return;
             }
@@ -823,6 +830,17 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
               transcript.clearStreaming();
               // The explanation written before the block stays in the conversation; the block itself becomes the card.
               if (split.prose) transcript.apply({ ...event, text: split.prose });
+              refreshSoon();
+              return;
+            }
+            // A closing block that cannot become a card would otherwise end the run as plain JSON with nothing pushed or said.
+            const rejected = gitRequested && !gitActionsClosed ? rejectedCliGitProposal(event.text) : null;
+            if (rejected) {
+              proposals.gitRejected = rejected.reason;
+              proposals.ssh = null;
+              proposals.write = null;
+              transcript.clearStreaming();
+              if (rejected.prose) transcript.apply({ ...event, text: rejected.prose });
               refreshSoon();
               return;
             }
@@ -900,6 +918,17 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           }
           const inspection = claude && canInspect() ? gitInspectionForShell(approval) : null;
           if (inspection) return { denied: true as const, byHost: true, note: await readMetadata(inspection) };
+          // Allow all: a read-only inspection line (cd into the project, ls, cat, head, Git history and status reads) is answered
+          // with host reads instead of the card. The shell string itself never runs.
+          const shellRead = claude && canInspect() && canInspect("file") ? readOnlyShellPlan(approval, command.project.path) : null;
+          if (shellRead) {
+            const redact = (value: string) => detectSecrets(value).length ? "[private output withheld]" : clean(value);
+            try {
+              const results = await runReadOnlyShell(shellRead, { project: command.project, workspace: readWorkspace, redact,
+                git: (folder, args, scoped) => readGitInFolder(command.project, folder, args, scoped) }, signal);
+              if (canInspect() && canInspect("file")) return { denied: true as const, byHost: true, note: shellReadNote(results) };
+            } catch { /* A changed project or permission falls back to the card. */ }
+          }
           if (!claude) return ask(request, signal);
           const input = approval.tool === "Read" ? claudeReadInput.strict().safeParse(approval.input) : undefined;
           const readKey = () => input?.success && clean(input.data.file_path) === input.data.file_path && permissionSetting?.mode !== "read_only"
@@ -938,7 +967,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean, source);
     };
-    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.local || acpResults.length) && !control.abort.signal.aborted; pass++) {
+    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || acpResults.length) && !control.abort.signal.aborted; pass++) {
       const signal = control.abort.signal;
       if (pass >= 6) {
         leading.push({ role: "assistant", text: "This turn reached its approval limit. Review the completed steps before continuing." });
@@ -957,8 +986,24 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         result = await runCli(currentPrompt);
         continue;
       }
+      const rejectedGit = proposals.gitRejected;
+      if (rejectedGit) {
+        // Shown to the person and returned to the model once or twice; a model that keeps proposing the same shape ends the turn.
+        preserveTranscript();
+        leading.push({ role: "event", text: clean("Git · invalid-proposal · " + rejectedGit) });
+        if (++rejectedGitReplies > 2 || gitActionsClosed) { refresh(); break; }
+        refresh();
+        const recent = leading.slice(turnStart + 1).flatMap(entry => entry.role === "assistant" ? [entry.text.slice(-1200)] : []).slice(-4);
+        currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
+          changedPaths: earlierChanges.slice(-32).map(change => change.path) }) +
+          "\n\nDesktop Git result (data): " + JSON.stringify({ status: "invalid", reason: rejectedGit }) +
+          "\nNothing was pushed and no card was shown. Continue the current request in the user's language: correct the proposal once, or report why no pull request is needed. Do not use a shell to push.";
+        result = await runCli(currentPrompt);
+        continue;
+      }
       const action = proposals.git;
       if (action) {
+        preserveTranscript();
         let evidence: string;
         if (action.kind === "inspect") {
           evidence = await readMetadata(action);
@@ -978,7 +1023,6 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           gitActionsClosed = reply?.status !== "committed";
           leading.push({ role: "event", text: clean(describeGitResult(reply)) });
         }
-        preserveTranscript();
         refresh();
         const recent = leading.slice(turnStart + 1).flatMap(entry => entry.role === "assistant" ? [entry.text.slice(-1200)] : []).slice(-4);
         currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,

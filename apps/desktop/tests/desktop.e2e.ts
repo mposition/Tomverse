@@ -414,8 +414,29 @@ setTimeout(() => process.exit(0), 35000).unref();
       await expect.poll(() => thumbnail.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
     };
     await pasteImage();
-    await expect(draftReferences).toContainText(/\.tomverse-attachments\/\d{8}-\d{6}-image\.png/);
     await expectImage(draftReferences);
+    // The picture stands for itself: its generated file name is not printed under it, only named for assistive technology.
+    await expect(draftReferences).not.toContainText(".tomverse-attachments/");
+    const openImage = draftReferences.getByRole("button", { name: /^Open \.tomverse-attachments\/\d{8}-\d{6}-image\.png$/ });
+    await openImage.click();
+    const viewer = page.getByTestId("code-image-viewer");
+    await expect(viewer).toBeVisible();
+    await expect.poll(() => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+    await application.evaluate(({ clipboard }) => clipboard.clear());
+    await viewer.getByRole("button", { name: "Copy image", exact: true }).click();
+    await expect(viewer.getByRole("status")).toHaveText("Image copied.");
+    assert.equal(await application.evaluate(({ clipboard }) => clipboard.has("image/png")), true);
+    const savedImage = join(await mkdtemp(join(tmpdir(), "tomverse-saved-image-")), "saved-image.png");
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, savedImage);
+    await viewer.getByRole("button", { name: "Save image", exact: true }).click();
+    await expect(viewer.getByRole("status")).toHaveText("Image saved.");
+    const pastedName = (await readdir(join(root, ".tomverse-attachments"))).find((name) => name.endsWith("-image.png"))!;
+    assert.deepEqual(await readFile(savedImage), await readFile(join(root, ".tomverse-attachments", pastedName)));
+    await page.keyboard.press("Escape");
+    await expect(viewer).toBeHidden();
+    await expect(openImage).toBeFocused();
     await draftReferences.getByRole("button", { name: /^Remove \.tomverse-attachments\// }).click();
     await expect.poll(() => readdir(join(root, ".tomverse-attachments"))).toEqual([".gitignore"]);
     // A file the person keeps in that folder and attaches from the project is theirs: taking it off the draft leaves it.
