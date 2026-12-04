@@ -272,6 +272,22 @@ test("the guide tabs become one sideways scrolling row on phones", () => {
   assert.match(read("components/marketing/v2/guides/GuidePage.tsx"), /ref=\{tabsRef\} className="gd-tabs"/);
 });
 
+test("the phone tab row fades the edge that hides more guides", () => {
+  const masks = {};
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*639px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      const match = rule.selector.match(/^\.tv-page \.gd-tabs\[data-more="(\w+)"\]$/);
+      if (!match) return;
+      masks[match[1]] = rule.nodes.find((node) => node.type === "decl" && node.prop === "mask-image")?.value;
+    });
+  });
+  for (const side of ["start", "end", "both"]) assert.match(masks[side] ?? "", /transparent/, `${side} fades`);
+  const page = read("components/marketing/v2/guides/GuidePage.tsx");
+  assert.match(page, /nav\.dataset\.more = /);
+  assert.match(page, /addEventListener\("scroll", update/);
+});
+
 test("the demo video keeps its poster visible until a frame is decoded", () => {
   const visuals = read("components/marketing/v2/guides/GuideVisuals.tsx");
   assert.match(visuals, /className="gd-demo-poster"/);
