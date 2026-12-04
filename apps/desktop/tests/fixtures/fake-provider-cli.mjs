@@ -228,7 +228,10 @@ function claude() {
     }
     if (prompt.includes("[browser-panel]")) {
       // As Claude Code does with --mcp-config: the Desktop's browser server of this run, called over MCP.
-      const server = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.tomverse_browser;
+      const configArg = args[args.indexOf("--mcp-config") + 1];
+      // As Claude Code does, --mcp-config is inline JSON or the path of a file holding it.
+      const configText = configArg.trimStart().startsWith("{") ? configArg : fs.readFileSync(configArg, "utf8");
+      const server = JSON.parse(configText).mcpServers.tomverse_browser;
       const url = /\[browser-panel\] (\S+)/.exec(prompt)[1];
       let text = "No browser server.";
       if (server) {
@@ -244,7 +247,7 @@ function claude() {
         await client.close();
         const said = (result) => result.content.map((part) => part.text ?? "").join(" ");
         text = "Browser page says: " + (/Fixture page marker \d+/.exec(said(read))?.[0] ?? "nothing") + "; after the click: " + (/Second page/.exec(said(after))?.[0] ?? "nothing");
-        record({ prompt, wirePrompt: first.message.content[0].text, tools, opened, clicked });
+        record({ prompt, wirePrompt: first.message.content[0].text, tools, opened, clicked, configFile: configArg });
       } else record({ prompt, wirePrompt: first.message.content[0].text });
       out({ type: "assistant", uuid: "browser-panel", message: { model, content: [{ type: "text", text }] } });
       out({ type: "result", subtype: "success", is_error: false });

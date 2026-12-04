@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -249,6 +250,11 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         assert.ok(!allowed.includes("Bash"));
         assert.match(run.wirePrompt, /keeps its own sign-ins/);
         assert.match(run.wirePrompt, /Grep tool is not available/);
+        // The server's bearer reaches Claude Code in a private file of the run, never on its command line, and the file goes with the run.
+        assert.ok(!run.args.join(" ").includes("Bearer"));
+        const configFile = (run as unknown as { configFile: string }).configFile;
+        assert.match(configFile, /tomverse-mcp-[^\\/]+[\\/]mcp\.json$/);
+        await expect.poll(() => existsSync(configFile)).toBe(false);
         await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
         // The tab moves to another page of the same site while the card is open: the approved click does nothing there.
         await newTask();

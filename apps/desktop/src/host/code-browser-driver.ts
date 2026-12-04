@@ -126,7 +126,13 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
   const watchApproved = (origin: string, url?: string) => {
     const fits = (target: string) => sameApprovedSite(origin, target) && (url === undefined || samePage(url, target));
     let moved = false;
-    const started = (details: { url: string; isMainFrame: boolean }) => { if (details.isMainFrame && !fits(details.url)) moved = true; };
+    // Electron passes the navigation as the event's details (url, isMainFrame); the older positional arguments follow it and are
+    // read too, so the act is stopped whichever form this Electron gives. A navigation whose target cannot be read stops it as well.
+    const started = (details: { url?: string; isMainFrame?: boolean }, url?: string, _inPlace?: boolean, isMainFrame?: boolean) => {
+      const target = typeof details?.url === "string" ? details.url : url;
+      const main = typeof details?.isMainFrame === "boolean" ? details.isMainFrame : isMainFrame !== false;
+      if (main && (typeof target !== "string" || !fits(target))) moved = true;
+    };
     contents.on("did-start-navigation", started);
     return { still: () => !moved && fits(contents.getURL()), end: () => { contents.off("did-start-navigation", started); } };
   };

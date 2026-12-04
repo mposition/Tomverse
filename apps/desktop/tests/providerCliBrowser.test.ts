@@ -3,7 +3,7 @@ import test from "node:test";
 import type { ApprovalRequest } from "../src/contract";
 import type { PermissionModeId } from "../src/permission-contract";
 import { cliPermissionPlan } from "../src/provider-cli-exec-contract";
-import { claudeArguments, claudeSearchGuidance } from "../src/host/provider-cli-exec";
+import { claudeArguments, claudeMcpConfig, claudeSearchGuidance } from "../src/host/provider-cli-exec";
 import { cliBrowserAllowedTools, cliBrowserGuidance, createCliBrowserTools } from "../src/host/provider-cli-browser";
 import { TaskLanes, type LaneProcess } from "../src/host/task-lanes";
 import type { WorkerCommand, WorkerEvent } from "../src/host/messages";
@@ -58,15 +58,20 @@ test("Claude Code gets the browser server of its run, pre-approved, in every mod
   const mcp = { name: "tomverse_browser", url: "http://127.0.0.1:5000/mcp", headers: [{ name: "Authorization", value: "Bearer abc" }], allow: cliBrowserAllowedTools(true) };
   const pair = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
   for (const mode of ["read_only", "ask", "auto_review", "allow_all"] as const) {
-    const args = claudeArguments({ plan: cliPermissionPlan("anthropic", mode), sessionId: "s", platform: "linux", mcp });
-    assert.deepEqual(JSON.parse(pair(args, "--mcp-config")!), { mcpServers: { tomverse_browser: { type: "http", url: mcp.url, headers: { Authorization: "Bearer abc" } } } }, mode);
+    const args = claudeArguments({ plan: cliPermissionPlan("anthropic", mode), sessionId: "s", platform: "linux", mcp, mcpConfigFile: "/tmp/tomverse-mcp-x/mcp.json" });
+    assert.equal(pair(args, "--mcp-config"), "/tmp/tomverse-mcp-x/mcp.json", "the server's bearer is never on the command line");
+    assert.ok(!args.join(" ").includes("Bearer"), mode);
     assert.ok(args.includes("--strict-mcp-config"), mode);
     const allowed = pair(args, "--allowedTools")!.split(",");
     for (const name of mcp.allow) assert.ok(allowed.includes(name), mode + " " + name);
     assert.ok(!allowed.includes("Bash"), "a command still needs the person in " + mode);
     assert.ok(!pair(args, "--tools")!.split(",").includes("Grep"), mode);
   }
-  assert.equal(pair(claudeArguments({ plan: cliPermissionPlan("anthropic", "ask"), sessionId: "s", mcp, diffOnly: true }), "--mcp-config"), '{"mcpServers":{}}');
+  assert.deepEqual(JSON.parse(claudeMcpConfig(mcp)), { mcpServers: { tomverse_browser: { type: "http", url: mcp.url, headers: { Authorization: "Bearer abc" } } } });
+  assert.equal(pair(claudeArguments({ plan: cliPermissionPlan("anthropic", "ask"), sessionId: "s", mcp, mcpConfigFile: "/x", diffOnly: true }), "--mcp-config"), '{"mcpServers":{}}');
+  const noFile = claudeArguments({ plan: cliPermissionPlan("anthropic", "ask"), sessionId: "s", mcp });
+  assert.equal(pair(noFile, "--mcp-config"), '{"mcpServers":{}}', "without its private file the server is not offered");
+  assert.ok(!noFile.includes("--allowedTools"));
   assert.ok(!claudeArguments({ plan: cliPermissionPlan("anthropic", "read_only"), sessionId: "s" }).includes("--allowedTools"));
   assert.deepEqual(cliBrowserAllowedTools(false), ["browser_navigate", "browser_read", "browser_screenshot", "browser_console"].map((name) => "mcp__tomverse_browser__" + name));
 });

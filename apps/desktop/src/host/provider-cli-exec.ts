@@ -2,7 +2,9 @@ import { validSteps, type ReportedStep } from "../reported-task-list";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { readdir, readlink } from "node:fs/promises";
+import { mkdtemp, readdir, readlink, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { killTree, killTreeSync } from "../../../tomverse-cli/src/commands.js";
 import { isSecretPath } from "../../../tomverse-cli/src/workspace.js";
@@ -220,13 +222,13 @@ export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; pl
  * confined the way Codex's sandbox is. Claude Code itself still runs a few commands it classes as read-only (such as `echo`)
  * without asking; the credential deny rules apply to those too.
  */
-export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string; diffOnly?: boolean; mcp?: CliMcpServer }): string[] {
+export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string; diffOnly?: boolean; mcp?: CliMcpServer; mcpConfigFile?: string }): string[] {
   const { grants } = input.plan;
   const tools = input.diffOnly ? [] : claudeTools(grants, input.platform);
   // A Desktop server of this run (the browser panel): its tools are pre-approved because the server takes every decision itself.
-  const mcp = input.diffOnly ? undefined : input.mcp;
-  const mcpConfig = mcp ? JSON.stringify({ mcpServers: { [mcp.name]: { type: "http", url: mcp.url,
-    headers: Object.fromEntries(mcp.headers.map((header) => [header.name, header.value])) } } }) : '{"mcpServers":{}}';
+  // Its config holds the server's bearer, so it is passed only as a private file (claudeMcpConfigFile), never on the command line.
+  const mcp = input.diffOnly || !input.mcpConfigFile ? undefined : input.mcp;
+  const mcpConfig = mcp ? input.mcpConfigFile! : '{"mcpServers":{}}';
   const allowed = [...(grants === "allow_all" ? tools.filter((tool) => !claudeShell.includes(tool)) : []), ...(mcp?.allow ?? [])];
   const mode = grants === "read_only" ? ["--permission-mode", "dontAsk", "--permission-prompts", "none"]
     : ["--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"];
@@ -235,6 +237,23 @@ export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: str
     "--tools", tools.join(","), "--disallowedTools", claudeSecretRules.join(","),
     ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []), ...mode,
     ...modelArgument("--model", input.model)];
+}
+
+/** The --mcp-config content for a Desktop server of the run. */
+export function claudeMcpConfig(mcp: CliMcpServer) {
+  return JSON.stringify({ mcpServers: { [mcp.name]: { type: "http", url: mcp.url, headers: Object.fromEntries(mcp.headers.map((header) => [header.name, header.value])) } } });
+}
+
+/**
+ * Writes the config to a new folder of its own that only this user can read (mkdtemp makes it 0700; the file is 0600) and
+ * returns its path: another process of a different user cannot read the bearer from the process list. Removed when the run ends.
+ */
+async function claudeMcpConfigFile(mcp: CliMcpServer) {
+  const folder = await mkdtemp(join(tmpdir(), "tomverse-mcp-"));
+  const path = join(folder, "mcp.json");
+  try { await writeFile(path, claudeMcpConfig(mcp), { mode: 0o600, flag: "wx" }); }
+  catch (error) { await rm(folder, { recursive: true, force: true }).catch(() => undefined); throw error; }
+  return { path, remove: () => rm(folder, { recursive: true, force: true }).catch(() => undefined) };
 }
 
 /** The Tomverse model the person chose, by its provider's own id; none keeps the CLI's default. Anything else is refused, never passed. */
@@ -563,6 +582,14 @@ function lineReader(limit: number, onLine: (line: string) => void, onSkip: () =>
 }
 
 export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
+  const claude = run.provider === "anthropic" || run.provider === "zai";
+  let config: Awaited<ReturnType<typeof claudeMcpConfigFile>> | undefined;
+  try { config = claude && run.mcp && !run.diffOnly ? await claudeMcpConfigFile(run.mcp) : undefined; }
+  catch { return { status: "failed", exitCode: null, plan: cliPermissionPlan(run.provider, run.mode), skipped: 0, stderr: "", error: "The CLI could not be started." }; }
+  try { return await runProviderCliWith(run, config?.path); } finally { await config?.remove(); }
+}
+
+async function runProviderCliWith(run: ExecRun, mcpConfigFile: string | undefined): Promise<ExecResult> {
   const plan = cliPermissionPlan(run.provider, run.mode);
   const sessionId = randomUUID();
   const result = (status: ExecResult["status"], exitCode: number | null, extra: Partial<ExecResult> = {}): ExecResult =>
@@ -583,7 +610,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   const acp = isLiveAcpProvider(run.provider);
   const command = (paths: readonly string[]) => codeProcessLaunch(run.file, [...(run.argsPrefix ?? []),
     ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths: paths, model: run.model, diffOnly: run.diffOnly })
-      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model, diffOnly: run.diffOnly, mcp: run.mcp }))]);
+      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model, diffOnly: run.diffOnly, mcp: run.mcp, mcpConfigFile }))]);
   if (run.provider === "zai" && !run.zai?.key) return result("failed", null, { error: "Add the Z.ai Coding Plan key in Settings > Development CLIs." });
   if (run.signal.aborted) return result("stopped", null);
 
