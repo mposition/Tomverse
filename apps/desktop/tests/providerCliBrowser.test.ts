@@ -4,7 +4,7 @@ import type { ApprovalRequest } from "../src/contract";
 import type { PermissionModeId } from "../src/permission-contract";
 import { cliPermissionPlan } from "../src/provider-cli-exec-contract";
 import { claudeArguments, claudeSearchGuidance } from "../src/host/provider-cli-exec";
-import { cliBrowserAllowedTools, cliBrowserGuidance, createCliBrowserTools, ordinaryControl } from "../src/host/provider-cli-browser";
+import { cliBrowserAllowedTools, cliBrowserGuidance, createCliBrowserTools } from "../src/host/provider-cli-browser";
 import { TaskLanes, type LaneProcess } from "../src/host/task-lanes";
 import type { WorkerCommand, WorkerEvent } from "../src/host/messages";
 import type { BrowserAgentRequest } from "../../tomverse-cli/src/browser-tools";
@@ -32,7 +32,9 @@ const CONTROLS = [
   '[button] "저장" -> #ko-save',
 ].join("\n");
 
-function world(options: { mode?: PermissionModeId; web?: boolean; answer?: boolean; deny?: string } = {}) {
+type Answer = "once" | "run" | "deny";
+
+function world(options: { mode?: PermissionModeId; web?: boolean; answer?: Answer; deny?: string; onCard?: () => void } = {}) {
   let mode: PermissionModeId = options.mode ?? "allow_all";
   let current = "about:blank";
   const requests: BrowserAgentRequest[] = [];
@@ -47,19 +49,10 @@ function world(options: { mode?: PermissionModeId; web?: boolean; answer?: boole
     },
     mode: () => mode, web: options.web ?? true, root: "/work", clean: (text) => text,
     siteRefusal: (_url, host) => options.deny === host ? "Denied by your project permission rule: web_fetch(" + host + ")." : null,
-    ask: async (request) => { cards.push(request); return options.answer ?? true; },
+    ask: async (request) => { cards.push(request); options.onCard?.(); return options.answer ?? "once"; },
   });
   return { tools, requests, cards, setMode: (next: PermissionModeId) => { mode = next; } };
 }
-
-test("a click runs without a card in Allow all only on a listed control with an ordinary name", () => {
-  assert.equal(ordinaryControl(CONTROLS, 'a[href="/admin/models/minimax-m4"]'), true);
-  assert.equal(ordinaryControl(CONTROLS, "#save"), false, "saving is a lasting change");
-  assert.equal(ordinaryControl(CONTROLS, "#ko-save"), false, "in Korean too");
-  assert.equal(ordinaryControl(CONTROLS, "button:nth-of-type(3)"), false, "a control without a name");
-  assert.equal(ordinaryControl(CONTROLS, "#go"), false, "a submit input");
-  assert.equal(ordinaryControl(CONTROLS, ".not-listed"), false, "a selector the page does not list");
-});
 
 test("Claude Code gets the browser server of its run, pre-approved, in every mode; a diff-only run gets none", () => {
   const mcp = { name: "tomverse_browser", url: "http://127.0.0.1:5000/mcp", headers: [{ name: "Authorization", value: "Bearer abc" }], allow: cliBrowserAllowedTools(true) };
@@ -105,7 +98,7 @@ test("reading needs no card; a public site is asked once per site, and a refusal
   assert.deepEqual(shot.content[0], { type: "image", data: "AAAA", mimeType: "image/png" });
   assert.equal(w.cards.length, 1);
 
-  const declined = world({ answer: false });
+  const declined = world({ answer: "deny" });
   const d = serverOf(declined.tools);
   const result = await d.call("browser_navigate", { url: "https://example.com/" });
   assert.equal(result.isError, true);
@@ -127,33 +120,49 @@ test("Read only offers no click or typing, and a mode that turns read only refus
   assert.ok(!w.requests.some((request) => request.tool === "click"));
 });
 
-test("Ask puts every click and typing on a card; Allow all on a local page only the ones that can make a lasting change", async () => {
-  const ask = world({ mode: "ask" });
-  const a = serverOf(ask.tools);
-  await a.call("browser_navigate", { url: "http://localhost:3000/" });
-  await a.call("browser_click", { selector: 'a[href="/admin/models/minimax-m4"]' });
-  await a.call("browser_type", { selector: "#q", text: "m4" });
-  assert.deepEqual(ask.cards.map((card) => [card.tool, card.browser?.selector]), [["browser_click", 'a[href="/admin/models/minimax-m4"]'], ["browser_type", "#q"]]);
+test("every click and typing is a card in every mode that acts, local pages included; a local origin can be allowed for the run", async () => {
+  for (const mode of ["ask", "auto_review", "allow_all"] as const) {
+    const w = world({ mode });
+    const s = serverOf(w.tools);
+    await s.call("browser_navigate", { url: "http://localhost:3000/" });
+    await s.call("browser_click", { selector: 'a[href="/admin/models/minimax-m4"]' });
+    await s.call("browser_type", { selector: "#q", text: "m4" });
+    assert.deepEqual(w.cards.map((card) => [card.tool, card.browser?.selector, card.browser?.origin, card.canRemember]),
+      [["browser_click", 'a[href="/admin/models/minimax-m4"]', "http://localhost:3000", true], ["browser_type", "#q", "http://localhost:3000", true]], mode);
+    assert.ok(!w.requests.some((request) => request.tool === "read"), "no page name decides a card");
+  }
 
-  const all = world({ mode: "allow_all" });
-  const s = serverOf(all.tools);
+  const run = world({ mode: "allow_all", answer: "run" });
+  const s = serverOf(run.tools);
   await s.call("browser_navigate", { url: "http://localhost:3000/" });
-  await s.call("browser_click", { selector: 'a[href="/admin/models/minimax-m4"]' });
-  await s.call("browser_type", { selector: "#q", text: "m4" });
-  assert.equal(all.cards.length, 0);
   await s.call("browser_click", { selector: "#save" });
   await s.call("browser_type", { selector: "#q", text: "m4", submit: true });
-  assert.deepEqual(all.cards.map((card) => [card.tool, card.browser?.action, card.browser?.origin]),
-    [["browser_click", "click", "http://localhost:3000"], ["browser_type", "type", "http://localhost:3000"]]);
-  assert.equal(all.requests.filter((request) => request.tool === "click").length, 2);
+  assert.equal(run.cards.length, 1, "Allow for this run covers the rest of the run on that local origin");
+  assert.equal(run.requests.filter((request) => request.tool === "click" || request.tool === "type").length, 2);
+  await s.call("browser_navigate", { url: "http://localhost:4000/" });
+  await s.call("browser_click", { selector: "#save" });
+  assert.equal(run.cards.length, 2, "another local origin is asked again");
 
   const typed = await s.call("browser_type", { selector: "#q", text: "ghp_" + "b".repeat(36) });
   assert.equal(typed.isError, true, "a credential is never typed");
-  const declined = world({ mode: "allow_all", answer: false });
+  const declined = world({ mode: "allow_all", answer: "deny" });
   const d = serverOf(declined.tools);
   await d.call("browser_navigate", { url: "http://localhost:3000/" });
   assert.equal((await d.call("browser_click", { selector: "#save" })).isError, true);
   assert.ok(!declined.requests.some((request) => request.tool === "click"));
+});
+
+test("the mode is read again after the card: turning read only while it is open touches nothing", async () => {
+  let flip: () => void = () => undefined;
+  const w = world({ mode: "ask", onCard: () => flip() });
+  flip = () => w.setMode("read_only");
+  const s = serverOf(w.tools);
+  await s.call("browser_navigate", { url: "http://localhost:3000/" });
+  const result = await s.call("browser_click", { selector: "#save" });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]!.text!, /Read-only/);
+  assert.equal(w.cards.length, 1);
+  assert.ok(!w.requests.some((request) => request.tool === "click"));
 });
 
 test("on a public site every click and typing is a card, in Allow all too; a deny rule refuses the site without one", async () => {
@@ -165,6 +174,13 @@ test("on a public site every click and typing is a card, in Allow all too; a den
   assert.deepEqual(w.cards.map((card) => [card.tool, card.browser?.origin ?? card.web?.host]),
     [["browser_navigate", "tomverse.app"], ["browser_click", "https://tomverse.app"], ["browser_type", "https://tomverse.app"]]);
   assert.ok(!w.requests.some((request) => request.tool === "read"), "no read decides a public click");
+  assert.ok(w.cards.every((card) => card.canRemember === false), "a public site is never allowed for the run");
+  const once = world({ mode: "allow_all" });
+  const o = serverOf(once.tools);
+  await o.call("browser_navigate", { url: "https://tomverse.app/admin/models" });
+  once.cards.length = 0;
+  for (const selector of ["#a", "#b"]) await o.call("browser_click", { selector });
+  assert.equal(once.cards.length, 2, "each act on a public site is its own card");
 
   const denied = world({ mode: "allow_all", deny: "tomverse.app" });
   const d = serverOf(denied.tools);

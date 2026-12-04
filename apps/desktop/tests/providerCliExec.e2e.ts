@@ -234,11 +234,16 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         await setPermission("allow_all");
         await chooseCli("Claude Fixture Opus");
         await send("Check the admin page [browser-panel] " + address);
+        // Reading and opening the local page need no card; the click is a card in Allow all too, offering the run for this origin.
+        const click = await openCard();
+        await expect(click.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        await expect(click.getByText("#more", { exact: true })).toBeVisible();
+        await answerCard("Allow for this run");
         await expect(page.getByText("Browser page says: Fixture page marker 42; after the click: Second page")).toBeVisible({ timeout: 40_000 });
         const run = await seen() as Awaited<ReturnType<typeof seen>> & { tools: string[]; opened: { isError?: boolean }; clicked: { isError?: boolean } };
         assert.deepEqual(run.tools, ["browser_click", "browser_console", "browser_navigate", "browser_read", "browser_screenshot", "browser_type"]);
         assert.notEqual(run.opened.isError, true);
-        assert.notEqual(run.clicked.isError, true, "an ordinary link needs no card in Allow all");
+        assert.notEqual(run.clicked.isError, true, "the approved click ran");
         const allowed = run.args[run.args.indexOf("--allowedTools") + 1]!.split(",");
         assert.ok(allowed.includes("mcp__tomverse_browser__browser_click"));
         assert.ok(!allowed.includes("Bash"));

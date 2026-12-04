@@ -809,7 +809,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       },
       // The stricter of the run's grant and the person's mode now; Allow all also needs a project without restrictive rules.
       mode: () => permissionSetting?.mode === "read_only" ? "read_only" : runMode === "allow_all" && !canInspect() ? "ask" : runMode,
-      ask, root: command.project.path, clean }) : undefined;
+      ask: async (request, signal) => (await askDecision(request, signal)).action, root: command.project.path, clean }) : undefined;
     browserServer = browserTools ? await startNativeMcpServer({ register: browserTools.register }, control.abort.signal, async () => undefined) : undefined;
     const browserMcp = browserServer && { name: CLI_BROWSER_SERVER, url: browserServer.descriptor.url, headers: browserServer.descriptor.headers,
       allow: cliBrowserAllowedTools(runMode !== "read_only") };
