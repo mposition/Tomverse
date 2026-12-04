@@ -33,3 +33,14 @@ test("Korean support copy names Review the way the nav does", () => {
   assert.doesNotMatch(ko, /"appCta": "Review/);
   assert.doesNotMatch(ko, /"messageExample": "[^"]*Review에서/);
 });
+
+test("support info card labels stay readable on a 320px screen in every language", () => {
+  // One shared element renders the three labels for every language, so a single
+  // class check covers all of them: at least text-sm, and darker than zinc-500.
+  const label = /<p className="([^"]*)" data-testid="support-info-label">/.exec(supportSource);
+  assert.ok(label, "support info label element exists");
+  assert.match(label[1], /\btext-sm\b/);
+  assert.doesNotMatch(label[1], /\btext-xs\b/);
+  assert.match(label[1], /\btext-zinc-700\b/);
+  assert.match(label[1], /\bdark:text-zinc-200\b/);
+});
