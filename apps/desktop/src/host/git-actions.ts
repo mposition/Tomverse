@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
@@ -167,7 +167,9 @@ export async function createBranch(ctx: GitContext, name: string): Promise<{ sta
 
 const MAX_UNSEEN_FILE = 1024 * 1024;
 const MAX_UNSEEN_TOTAL = 4 * 1024 * 1024;
-const unseenSecret = (path: string, text: string) => acpSecretPath(path) || detectSecrets(text).length > 0;
+/** A secret in the text, or in it with NUL bytes removed: a token saved as UTF-16 has a NUL after each ASCII letter. */
+const holdsSecret = (text: string) => detectSecrets(text).length > 0 || (text.includes("\0") && detectSecrets(text.replaceAll("\0", "")).length > 0);
+const unseenSecret = (path: string, text: string) => acpSecretPath(path) || holdsSecret(text);
 
 /** The files an agent's commit would record, read from the worktree: none may be named like a credential or hold a secret. */
 function commitUnseenSafe(ctx: GitContext, input: { message: string; paths: string[] }) {
@@ -188,43 +190,39 @@ function commitUnseenSafe(ctx: GitContext, input: { message: string; paths: stri
 const objectId = /^[0-9a-f]{40,64}$/;
 
 /**
- * A private copy of the index beside it, for a commit approved without a card: `git add`, its check and `git commit` use the copy,
- * so a refused commit leaves the person's index (and whatever else staged into it meanwhile) untouched. Null when it cannot be made.
+ * For a commit approved without a card: Git's own `index.lock` on the person's index, held from the copy to the end, and a private
+ * copy of the index that `git add`, its check and `git commit` use (GIT_INDEX_FILE). While the lock is held no Git command can stage
+ * into the person's index, so it is exactly the copy: a refused commit releases the lock and leaves it untouched; a commit replaces
+ * it with the copy (`adopt`), so the committed paths match the new commit as after an ordinary commit. Null when the lock is taken.
  */
-async function privateIndex(ctx: GitContext) {
+async function lockedIndex(ctx: GitContext) {
   const where = await text(ctx, ["rev-parse", "--git-path", "index"]);
   if (!where) return null;
   const index = resolve(ctx.top, where);
+  const lockPath = index + ".lock";
   const path = index + ".tomverse-" + randomUUID();
-  let copied: Buffer | null = null;
-  try { copied = readFileSync(index); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null; }
-  try { if (copied) writeFileSync(path, copied, { flag: "wx" }); } catch { return null; }
-  const digest = (bytes: Buffer | null) => bytes ? createHash("sha256").update(bytes).digest("hex") : "none";
-  const taken = digest(copied);
-  const remove = () => { try { rmSync(path, { force: true }); } catch { /* a leftover copy is harmless */ } };
+  let lock: number | null;
+  try { lock = openSync(lockPath, "wx"); } catch { return null; }
+  const release = () => {
+    if (lock !== null) { try { closeSync(lock); } catch { /* already closed */ } lock = null; try { rmSync(lockPath, { force: true }); } catch { /* gone */ } }
+    try { rmSync(path, { force: true }); } catch { /* a leftover copy is harmless */ }
+  };
+  try {
+    let copied: Buffer | null = null;
+    try { copied = readFileSync(index); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    if (copied) writeFileSync(path, copied, { flag: "wx" });
+  } catch { release(); return null; }
   return {
-    path, remove,
-    /**
-     * After the commit: the person's index becomes the copy (which matches the new commit for the committed paths) only if nobody
-     * changed it since it was copied, checked and replaced under Git's own `index.lock`, so no Git command can stage in between.
-     * Otherwise it is left exactly as it is.
-     */
+    path, release,
     adopt() {
-      let lock: number;
-      try { lock = openSync(index + ".lock", "wx"); } catch { return false; }
+      if (lock === null) return false;
       try {
-        let now: Buffer | null = null;
-        try { now = readFileSync(index); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-        if (digest(now) !== taken) throw new Error("index changed");
         writeSync(lock, readFileSync(path));
         closeSync(lock);
-        renameSync(index + ".lock", index);
+        lock = null;
+        renameSync(lockPath, index);
         return true;
-      } catch {
-        try { closeSync(lock); } catch { /* already closed */ }
-        try { rmSync(index + ".lock", { force: true }); } catch { /* nothing to remove */ }
-        return false;
-      }
+      } catch { return false; } finally { release(); }
     },
   };
 }
@@ -245,7 +243,7 @@ async function objectsSafe(ctx: GitContext, ids: string[]) {
     if (!(Number(size) <= MAX_UNSEEN_FILE) || total > MAX_UNSEEN_TOTAL - 64 * 1024) return false;
   }
   const read = await ctx.run(["cat-file", "--batch"], { input: ids.join("\n") + "\n", timeoutMs: 60_000 });
-  return read.code === 0 && !read.truncated && !detectSecrets(read.stdout).length;
+  return read.code === 0 && !read.truncated && !holdsSecret(read.stdout);
 }
 
 /**
@@ -348,8 +346,8 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
     if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
     if (!approvals.ledger.redeem(ticket, again.digest)) return fail("changed");
   }
-  const own = unseen?.granted ? await privateIndex(ctx) : undefined;
-  if (own === null) return fail("unavailable");
+  const own = unseen?.granted ? await lockedIndex(ctx) : undefined;
+  if (own === null) return fail("busy");
   const pathList = input.paths.join("\0") + "\0";
   try {
     const index = own ? { index: own.path } : {};
@@ -363,10 +361,10 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
       if (/tell me who you are|empty ident|unable to auto-detect/i.test(committed.stderr)) return fail("identity");
       return fail(/nothing (?:added )?to commit/i.test(committed.stdout + committed.stderr) ? "nothing-to-commit" : "commit-failed");
     }
-    // The person's own index takes the copy, so the committed paths match the new commit as after an ordinary commit, only when
-    // nobody staged anything meanwhile; otherwise it stays as they left it (`git status` may then list the committed paths).
-    own?.adopt();
-  } finally { own?.remove(); }
+    // Under the lock nobody staged meanwhile: the person's index takes the copy. Should the file write fail, the committed paths are
+    // set to the new commit the ordinary way instead, so nothing staged undoes what was just committed.
+    if (own && !own.adopt()) await ctx.run(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: pathList, timeoutMs: 60_000 });
+  } finally { own?.release(); }
   const sha = await text(ctx, ["rev-parse", "--verify", "HEAD"]);
   return sha ? { status: "ok", sha } : fail("commit-failed");
 }

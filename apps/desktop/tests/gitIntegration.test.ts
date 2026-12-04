@@ -417,12 +417,13 @@ test("An unseen approval lapses when Allow all is switched off before the push o
 test("An unseen commit takes only the selected files, and leaves staging done during it in the person's index", async () => {
   let calls = 0;
   let stageAt = 0;
+  const staged: Array<number | null> = [];
   const holder: { work?: string } = {};
   const { work, shown, integration } = setup("allow-all-concurrent", () => {
     calls += 1;
     if (calls === stageAt) {
       writeFileSync(join(holder.work!, "theirs.txt"), "theirs " + calls + "\n");
-      git(holder.work!, "add", "theirs.txt");
+      staged.push(spawnSync("git", ["add", "theirs.txt"], { cwd: holder.work!, encoding: "utf8" }).status);
     }
     return true;
   });
@@ -437,13 +438,24 @@ test("An unseen commit takes only the selected files, and leaves staging done du
   assert.equal(git(work, "show", ":theirs.txt"), "theirs 3");
   git(work, "reset", "-q", "--", "theirs.txt");
 
-  // Read 4 comes right before `git commit`: the commit holds only mine.txt, and their staging stays in their index.
+  // Read 4 comes right before `git commit`: the person's index is locked, so a `git add` then is refused until the commit ends.
   calls = 0;
   stageAt = 4;
   assert.equal((await integration.agent({ kind: "commit", message: "mine", paths: ["mine.txt"] })).status, "committed");
   assert.equal(git(work, "show", "--pretty=format:", "--name-only", "HEAD"), "mine.txt");
-  assert.equal(git(work, "show", ":theirs.txt"), "theirs 4");
+  assert.deepEqual(staged, [0, 128], "staging during the commit is refused by Git's index lock");
+  assert.equal(git(work, "status", "--porcelain", "--", "mine.txt"), "", "the committed path matches the new commit");
   assert.equal(shown.length, 0);
+});
+
+test("Allow all asks for a commit whose file holds a token saved as UTF-16", async () => {
+  const { work, shown, integration } = setup("allow-all-utf16", () => true);
+  await integration.handle({ type: "agent-actions", enabled: true });
+  writeFileSync(join(work, "wide.txt"), Buffer.from(fakeToken(), "utf16le"));
+  const commit = integration.agent({ kind: "commit", message: "wide", paths: ["wide.txt"] });
+  await Promise.race([until(() => shown.length === 1), commit.then((r) => { throw new Error("ran without a card: " + JSON.stringify(r)); })]);
+  integration.dismiss();
+  assert.deepEqual(await commit, { status: "denied", code: "denied" });
 });
 
 test("Allow all asks for a push of a new root commit that names a credential file with content the remote holds", async () => {
