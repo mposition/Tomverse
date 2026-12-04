@@ -203,8 +203,11 @@ async function lockedIndex(ctx: GitContext) {
   const path = index + ".tomverse-" + randomUUID();
   let lock: number | null;
   try { lock = openSync(lockPath, "wx"); } catch { return null; }
+  // The lock file is ours until it is renamed over the index: whatever fails before that, it is removed so Git is not left blocked.
+  let ownsLockFile = true;
   const release = () => {
-    if (lock !== null) { try { closeSync(lock); } catch { /* already closed */ } lock = null; try { rmSync(lockPath, { force: true }); } catch { /* gone */ } }
+    if (lock !== null) { try { closeSync(lock); } catch { /* already closed */ } lock = null; }
+    if (ownsLockFile) { ownsLockFile = false; try { rmSync(lockPath, { force: true }); } catch { /* gone */ } }
     try { rmSync(path, { force: true }); } catch { /* a leftover copy is harmless */ }
   };
   try {
@@ -221,6 +224,7 @@ async function lockedIndex(ctx: GitContext) {
         closeSync(lock);
         lock = null;
         renameSync(lockPath, index);
+        ownsLockFile = false;
         return true;
       } catch { return false; } finally { release(); }
     },
