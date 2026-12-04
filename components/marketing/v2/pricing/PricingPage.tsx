@@ -52,6 +52,10 @@ const PRICE_PENDING = "—";
 
 const REVIEW_SIGN_IN_HREF = `/auth/signin?callbackUrl=${encodeURIComponent(REVIEW_WORKSPACE_PATH)}`;
 
+// Terms section 5 ("Plans, AI credits, and fair use") in en, ko and zh; the terms copy is
+// digest-pinned, so the anchor is the positional id that withLegalSectionNav derives.
+const FAIR_USE_TERMS_HREF = "/terms#section-5";
+
 const PLAN_IDS = ["free", "pro", "max"] as const;
 type PlanId = (typeof PLAN_IDS)[number];
 const PLAN_NAME: Record<PlanId, ModelTier> = { free: "Free", pro: "Pro", max: "Max" };
@@ -92,6 +96,15 @@ function Linked({ text, links }: { text: string; links: Record<string, ReactNode
     const token = /^\{(\w+)\}$/.exec(part)?.[1];
     return token && links[token] ? <Fragment key={i}>{links[token]}</Fragment> : part;
   })}</>;
+}
+
+function TickWithPolicyLink({ tick, phrase, href }: { tick: string; phrase: string; href: string }) {
+  const start = tick.indexOf(phrase);
+  return <>
+    {tick.slice(0, start)}
+    <Link href={href} data-testid="pricing-fair-use-link" style={{ color: "var(--brand-hi)", textDecoration: "underline", textUnderlineOffset: "3px" }}>{phrase}</Link>
+    {tick.slice(start + phrase.length)}
+  </>;
 }
 
 function usePrefersReducedMotion() {
@@ -317,7 +330,7 @@ export function PricingPage() {
         <span>{copy.plans.dailyLabel}</span><b>{dailyText(planId)}</b>
       </div>
       <ul className="ticks">
-        {ticks.map((tick, tickIndex) => <li key={tick}><span>{tick}{planId === "free" && tickIndex === 0 ? <small>{copy.plans.lockedNote}</small> : null}</span></li>)}
+        {ticks.map((tick, tickIndex) => <li key={tick}><span>{planId === "max" && tick.includes(copy.plans.fairUseLink) ? <TickWithPolicyLink tick={tick} phrase={copy.plans.fairUseLink} href={FAIR_USE_TERMS_HREF} /> : tick}{planId === "free" && tickIndex === 0 ? <small>{copy.plans.lockedNote}</small> : null}</span></li>)}
       </ul>
       <button type="button" className="plan-models" aria-haspopup="dialog" aria-describedby={`pricing-plan-name-${planId}`}
         data-testid={`pricing-models-${planId}`} onClick={() => setModelsPlan(planId)}>
