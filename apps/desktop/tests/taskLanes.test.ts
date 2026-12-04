@@ -156,6 +156,42 @@ test("parallel tasks report their own project when resolving permissions at laun
   assert.equal(mode(b.key), "allow_all");
 });
 
+test("a running CLI task keeps its own project grant while another project is open", () => {
+  const root = project("/project");
+  const other = project("/other");
+  const base = { type: "permissions", mode: "allow_all", home: "/user" } as const;
+  const grant = { ...base, projectTrustKey: "person-and-folder", trustedScripts: [] };
+  const cli = { type: "start-provider-cli", project: root, projectTrustKey: grant.projectTrustKey } as const;
+  const started = permissionForLane(cli, base, root, true, () => grant);
+  assert.deepEqual(started, grant);
+  // Opening another project used to drop the running task to read only, and its commit was refused without a card.
+  assert.deepEqual(permissionForLane(cli, { ...base, mode: "ask" }, other, true, () => grant, started), grant);
+  // It never gains more than it had: a task started away from its project, or a read-only one, stays read only.
+  assert.equal(permissionForLane(cli, base, other, true, () => grant).mode, "read_only");
+  const readOnly = { ...base, mode: "read_only" } as const;
+  assert.deepEqual(permissionForLane(cli, base, other, true, () => grant, readOnly), readOnly);
+  assert.equal(permissionForLane(cli, base, other, false, () => grant, started).mode, "read_only");
+  // Back in its own project, the project's current mode applies again (the person may have lowered it).
+  assert.equal(permissionForLane(cli, readOnly, root, true, () => grant, started).mode, "read_only");
+});
+
+test("a CLI lane follows its project's mode only while that project is open, and otherwise keeps what it had", () => {
+  let selected = "/a";
+  let mode: "allow_all" | "ask" = "allow_all";
+  const world = setup({ permissionMessage: (workspace, kept) => permissionForLane({ ...workspace, type: "start-provider-cli" },
+    { type: "permissions", mode, home: "/home" }, project(selected), true, () => ({ type: "permissions", mode, home: "/home" }), kept) });
+  const a = world.submit("/a");
+  const last = () => world.processOf(a.key).sent.findLast((message) => message.type === "permissions")?.mode;
+  assert.equal(last(), "allow_all");
+  selected = "/b";
+  mode = "ask";
+  world.lanes.permissionChanged();
+  assert.equal(last(), "allow_all");
+  selected = "/a";
+  world.lanes.permissionChanged();
+  assert.equal(last(), "ask");
+});
+
 test("tasks above the limit wait in a queue and start as slots free up", () => {
   const world = setup({ limit: 2 });
   const a = world.submit("/a");

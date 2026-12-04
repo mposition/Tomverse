@@ -2345,9 +2345,10 @@ async function chooseRemote(project: ProjectRoot) {
       referenceDraft++;
       workspaceHandoff = null;
       // Allow all never follows the person to another project, a remote one included.
-      if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
+      lowerForNextProject();
     }
     projectRoot = project;
+    parallel.permissionChanged();
     codeGitProject = null;
     codeWorktreeDraft = undefined;
     state.root = project.path;
@@ -2365,6 +2366,17 @@ async function chooseRemote(project: ProjectRoot) {
 function codeProjectOwner() {
   const connection = codeConnection();
   return connection && linkedCode?.connection === connection ? linkedCode.accountId : browserSession?.accountId ?? null;
+}
+
+/**
+ * Allow all never carries over to the next project. Running tasks hear the new selection once it is made: telling them
+ * now, while their own project is still selected, would record this step as that project's mode and lower a task that
+ * keeps its own grant while another project is open (permissionForLane).
+ */
+function lowerForNextProject() {
+  if (permissionHost.current !== "allow_all") return;
+  permissionHost.applyProjectMode("ask");
+  worker?.postMessage(currentPermissionMessage());
 }
 
 function setProjectPermissionMode(mode: PermissionModeId) {
@@ -2662,7 +2674,7 @@ async function chooseRoot(target: string, restorePermission: () => void) {
     if (!leaveCodeConversation()) return false;
     const projectChanged = state.root !== root || projectRoot?.identity !== project.identity;
     if (projectChanged) {
-      if (permissionHost.current === "allow_all") setProjectPermissionMode("ask");
+      lowerForNextProject();
       codeReferences.clear();
       ownedCopies.clear();
       referenceDraft++;
@@ -5187,8 +5199,8 @@ const parallel = createParallelHost({
   origin,
   fastClock: DESKTOP_FIXTURE_ALLOWED && fixture !== null,
   fork: forkRunner,
-  permissionMessage: start => permissionForLane(start, permissionHost.runtimeMessage(), projectRoot,
-    start.type === "start-provider-cli" || isCurrentHistoryScope(start.scope), currentPermissionMessage),
+  permissionMessage: (start, kept) => permissionForLane(start, permissionHost.runtimeMessage(), projectRoot,
+    start.type === "start-provider-cli" || isCurrentHistoryScope(start.scope), currentPermissionMessage, kept),
   language: () => state.language ?? "en",
   broadcast: () => {
     broadcast();

@@ -43,7 +43,7 @@ import { createGitDraftWorker } from "./git-draft-worker";
 import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
 import { inspectLocalGit, readGitInFolder, readLocalGitView } from "./git-worktree";
 import { readOnlyShellPlan, runReadOnlyShell, shellReadNote } from "./provider-cli-shell-read";
-import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, readLocalProposal, scriptGuidance, searchProject, type LocalAction } from "./provider-cli-project";
+import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, scriptGuidance, splitLocalProposal, searchProject, type LocalAction } from "./provider-cli-project";
 import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./project-scripts";
 import { TASK_PROPOSAL_GUIDANCE } from "./provider-cli-task";
 import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, rejectedCliGitProposal, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
@@ -810,12 +810,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             proposals.local = null;
           }
           if (event.type === "message") {
-            const local = readLocalProposal(event.text);
+            const local = splitLocalProposal(event.text);
             if (local && canInspect()) {
-              proposals.local = local;
+              proposals.local = local.proposal;
               proposals.ssh = null;
               proposals.write = null;
               transcript.clearStreaming();
+              // As with a Git proposal, the explanation written before the block stays; the block itself is answered by Desktop.
+              if (local.prose) transcript.apply({ ...event, text: local.prose });
               refreshSoon();
               return;
             }
@@ -987,9 +989,9 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       const rejectedGit = proposals.gitRejected;
       if (rejectedGit) {
         // Shown to the person and returned to the model once or twice; a model that keeps proposing the same shape ends the turn.
+        preserveTranscript();
         leading.push({ role: "event", text: clean("Git · invalid-proposal · " + rejectedGit) });
         if (++rejectedGitReplies > 2 || gitActionsClosed) { refresh(); break; }
-        preserveTranscript();
         refresh();
         const recent = leading.slice(turnStart + 1).flatMap(entry => entry.role === "assistant" ? [entry.text.slice(-1200)] : []).slice(-4);
         currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
@@ -1001,6 +1003,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       }
       const action = proposals.git;
       if (action) {
+        preserveTranscript();
         let evidence: string;
         if (action.kind === "inspect") {
           evidence = await readMetadata(action);
@@ -1020,7 +1023,6 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           gitActionsClosed = reply?.status !== "committed";
           leading.push({ role: "event", text: clean(describeGitResult(reply)) });
         }
-        preserveTranscript();
         refresh();
         const recent = leading.slice(turnStart + 1).flatMap(entry => entry.role === "assistant" ? [entry.text.slice(-1200)] : []).slice(-4);
         currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
