@@ -209,6 +209,7 @@ test("Allow all: the agent's commit and push run without a card, the person's ow
   await integration.handle({ type: "agent-actions", enabled: true });
   writeFileSync(join(work, "g.txt"), "g\n");
   assert.equal((await integration.agent({ kind: "commit", message: "Add g", paths: ["g.txt"] })).status, "committed");
+  assert.equal(git(work, "status", "--porcelain"), "", "the person's index matches the new commit");
   assert.equal((await integration.agent({ kind: "publish" })).status, "published");
   assert.match(remote(bare), /refs\/heads\/feature/);
   assert.equal(shown.length, 0);
@@ -336,7 +337,13 @@ test("Allow all asks for a commit whose message holds a secret, and refuses a fi
   const holder: { work?: string } = {};
   const { work, shown, integration } = setup("allow-all-race", () => {
     calls += 1;
-    if (poison && calls % 2 === 0) writeFileSync(join(holder.work!, "late.txt"), fakeToken() + "\n");
+    // Read 2 follows the content check; read 3 follows the second plan, right before the commit's own steps.
+    if (poison && calls === 2) writeFileSync(join(holder.work!, "late.txt"), fakeToken() + "\n");
+    if (poison && calls === 3) {
+      // Someone else stages another file meanwhile: a refused commit must not take that away.
+      writeFileSync(join(holder.work!, "other.txt"), "other\n");
+      git(holder.work!, "add", "other.txt");
+    }
     return true;
   });
   holder.work = work;
@@ -355,7 +362,8 @@ test("Allow all asks for a commit whose message holds a secret, and refuses a fi
   // The second allowAll() read comes after the content check: the file turns into a secret before `git add`.
   assert.deepEqual(await integration.agent({ kind: "commit", message: "late", paths: ["late.txt"] }), { status: "error", code: "changed" });
   assert.equal(git(work, "rev-parse", "HEAD"), before);
-  assert.equal(git(work, "show", ":late.txt"), "partly staged", "the person's own staging comes back as it was");
+  assert.equal(git(work, "show", ":late.txt"), "partly staged", "the person's own staging is untouched");
+  assert.equal(git(work, "show", ":other.txt"), "other", "staging done meanwhile is kept");
   assert.equal(shown.length, 1);
 });
 

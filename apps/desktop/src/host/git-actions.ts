@@ -12,7 +12,8 @@ import { cleanExternalText, createPullRequest, githubRepoOfRemote, readGhStatus,
 import { acpSecretPath } from "./provider-cli-acp";
 import { resolveProgram, runProgram, type ProcessResult } from "./tool-process";
 
-export type GitRun = (args: readonly string[], options?: { input?: string; timeoutMs?: number }) => Promise<ProcessResult>;
+/** `index`: a separate index file the command reads and writes instead of the repository's own (GIT_INDEX_FILE). */
+export type GitRun = (args: readonly string[], options?: { input?: string; timeoutMs?: number; index?: string }) => Promise<ProcessResult>;
 export type GitContext = {
   /** The repository's top folder: every command runs here, so the paths `git status` prints mean what they say. */
   top: string;
@@ -67,7 +68,8 @@ export async function openGitContext(folder: string, options: {
   const executable = resolveProgram("git", env, folder);
   if (!executable) return null;
   const runIn = (cwd: string): GitRun => (args, run) => runProgram(executable, [...baseArguments(options.hooksOff), ...args],
-    { cwd, env, timeoutMs: run?.timeoutMs ?? 20_000, ...(run?.input === undefined ? {} : { input: run.input }) });
+    { cwd, env: run?.index ? { ...env, GIT_INDEX_FILE: run.index } : env, timeoutMs: run?.timeoutMs ?? 20_000,
+      ...(run?.input === undefined ? {} : { input: run.input }) });
   const probe = await runIn(folder)(["rev-parse", "--show-toplevel"]);
   if (probe.code !== 0 || !probe.stdout.trim()) return null;
   const top = resolve(probe.stdout.trim());
@@ -185,25 +187,17 @@ function commitUnseenSafe(ctx: GitContext, input: { message: string; paths: stri
 
 const objectId = /^[0-9a-f]{40,64}$/;
 
-/** A byte copy of the index beside it, put back on restore; null when the index path cannot be read. */
-async function keepIndex(ctx: GitContext) {
+/**
+ * A private copy of the index beside it, for a commit approved without a card: `git add`, its check and `git commit` use the copy,
+ * so a refused commit leaves the person's index (and whatever else staged into it meanwhile) untouched. Null when it cannot be made.
+ */
+async function privateIndex(ctx: GitContext) {
   const where = await text(ctx, ["rev-parse", "--git-path", "index"]);
   if (!where) return null;
   const index = resolve(ctx.top, where);
-  const copy = index + ".tomverse-" + randomUUID();
-  let existed = true;
-  try { copyFileSync(index, copy); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
-    existed = false;
-  }
-  const discard = () => { try { rmSync(copy, { force: true }); } catch { /* a leftover copy is harmless */ } };
-  return {
-    restore() {
-      try { if (existed) copyFileSync(copy, index); else rmSync(index, { force: true }); } catch { /* reported as the action's failure */ }
-      discard();
-    },
-    discard,
-  };
+  const path = index + ".tomverse-" + randomUUID();
+  try { copyFileSync(index, path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null; }
+  return { path, remove() { try { rmSync(path, { force: true }); } catch { /* a leftover copy is harmless */ } } };
 }
 
 /**
@@ -267,9 +261,9 @@ async function publishUnseenSafe(ctx: GitContext, view: NonNullable<GitApprovalV
 }
 
 /** What a commit Allow all approved unseen is about to record, read from the index after `git add`: the file may have changed since. */
-async function stagedUnseenSafe(ctx: GitContext) {
+async function stagedUnseenSafe(ctx: GitContext, index: string) {
   // `:<old mode> <new mode> <old id> <new id> <status>` NUL `<path>` NUL, for every staged change against HEAD.
-  const raw = await ctx.run(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev"], { timeoutMs: 30_000 });
+  const raw = await ctx.run(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev"], { timeoutMs: 30_000, index });
   if (raw.code !== 0 || raw.truncated) return false;
   const fields = raw.stdout.split("\0");
   const ids: string[] = [];
@@ -323,20 +317,24 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
     if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
     if (!approvals.ledger.redeem(ticket, again.digest)) return fail("changed");
   }
-  // A commit approved without a card keeps a copy of the index: if what `git add` staged is not what was checked, the person's own
-  // staging (a partly staged file included) comes back exactly as it was.
-  const kept = unseen?.granted ? await keepIndex(ctx) : undefined;
-  if (kept === null) return fail("unavailable");
-  const added = await ctx.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: input.paths.join("\0") + "\0", timeoutMs: 60_000 });
-  if (added.code !== 0) { kept?.restore(); return fail("commit-failed"); }
-  if (kept && !await stagedUnseenSafe(ctx).catch(() => false)) { kept.restore(); return fail("changed"); }
-  if (approvals && !stillOn(approvals, unseen)) { kept?.restore(); return fail("denied"); }
-  kept?.discard();
-  const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000 });
-  if (committed.code !== 0) {
-    if (/tell me who you are|empty ident|unable to auto-detect/i.test(committed.stderr)) return fail("identity");
-    return fail(/nothing (?:added )?to commit/i.test(committed.stdout + committed.stderr) ? "nothing-to-commit" : "commit-failed");
-  }
+  const own = unseen?.granted ? await privateIndex(ctx) : undefined;
+  if (own === null) return fail("unavailable");
+  const pathList = input.paths.join("\0") + "\0";
+  try {
+    const index = own ? { index: own.path } : {};
+    const added = await ctx.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: pathList, timeoutMs: 60_000, ...index });
+    if (added.code !== 0) return fail("commit-failed");
+    // What `git add` recorded may differ from what was checked before it: read again, in the copy, before anything is committed.
+    if (own && !await stagedUnseenSafe(ctx, own.path).catch(() => false)) return fail("changed");
+    if (approvals && !stillOn(approvals, unseen)) return fail("denied");
+    const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000, ...index });
+    if (committed.code !== 0) {
+      if (/tell me who you are|empty ident|unable to auto-detect/i.test(committed.stderr)) return fail("identity");
+      return fail(/nothing (?:added )?to commit/i.test(committed.stdout + committed.stderr) ? "nothing-to-commit" : "commit-failed");
+    }
+    // The person's own index: the committed paths now match the new commit, as after an ordinary commit; nothing else changes.
+    if (own) await ctx.run(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: pathList, timeoutMs: 60_000 });
+  } finally { own?.remove(); }
   const sha = await text(ctx, ["rev-parse", "--verify", "HEAD"]);
   return sha ? { status: "ok", sha } : fail("commit-failed");
 }
