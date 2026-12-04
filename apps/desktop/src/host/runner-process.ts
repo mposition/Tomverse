@@ -40,7 +40,9 @@ import type { BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tool
 import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-tools";
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
-import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
+import { claudeSearchGuidance, CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
+import { CLI_BROWSER_SERVER, cliBrowserAllowedTools, cliBrowserGuidance, createCliBrowserTools } from "./provider-cli-browser";
+import { startNativeMcpServer } from "./native-mcp-server";
 import { inspectLocalGit, readGitInFolder, readLocalGitView } from "./git-worktree";
 import { readOnlyShellPlan, runReadOnlyShell, shellReadNote } from "./provider-cli-shell-read";
 import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, scriptGuidance, splitLocalProposal, searchProject, type LocalAction } from "./provider-cli-project";
@@ -625,6 +627,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   let refusedReadOnly = false;
   let refusedStart = false;
   let reviewBase: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined;
+  let browserServer: Awaited<ReturnType<typeof startNativeMcpServer>> | undefined;
   const reviewChecks = new Map<string, ReviewCheck>();
   let reviewCliPass = 0;
   const source = () => ({ cli: liveCliNames[command.provider], model: task.liveCliModel ?? undefined });
@@ -649,7 +652,15 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   };
   // The CLI can print faster than the window can draw: updates are sent at most this often.
   const refreshSoon = () => { timer ??= setTimeout(refresh, liveCliPublishMs); };
-  const askDecision = async (request: ApprovalRequest, signal: AbortSignal) => {
+  // One card at a time: the CLI's own requests and the browser server's can arrive together, and the run holds one open approval.
+  let asking: Promise<unknown> = Promise.resolve();
+  const askDecision = (request: ApprovalRequest, signal: AbortSignal) => {
+    const next = asking.then(() => askOne(request, signal));
+    asking = next.catch(() => undefined);
+    return next;
+  };
+  const askOne = async (request: ApprovalRequest, signal: AbortSignal): Promise<Pick<Decision, "action" | "note">> => {
+    if (signal.aborted) return { action: "deny" };
     const decision = await new Promise<Pick<Decision, "action" | "note">>((resolve) => {
       const cancel = () => settle("deny");
       const settle = (action: Decision["action"], note?: string) => {
@@ -783,6 +794,16 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const acpResults: { request: LocalAction; result: string }[] = [];
     const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null; gitRejected: string | null } = { local: null, ssh: null, write: null, git: null, gitRejected: null };
     let runMode = command.permission;
+    // The browser panel for Claude Code (the person's default-off switch, read by the main process): a loopback server of this run
+    // whose tools take every decision themselves (provider-cli-browser.ts); the main process checks each request against the live run.
+    const browserTools = claude && command.browserAgent && !command.project.remote ? createCliBrowserTools({
+      host: (request, signal) => requestBrowserAgent(control, request, signal), web: command.browserWeb === true,
+      // The stricter of the run's grant and the person's mode now; Allow all also needs a project without restrictive rules.
+      mode: () => permissionSetting?.mode === "read_only" ? "read_only" : runMode === "allow_all" && !canInspect() ? "ask" : runMode,
+      ask, root: command.project.path, clean }) : undefined;
+    browserServer = browserTools ? await startNativeMcpServer({ register: browserTools.register }, control.abort.signal, async () => undefined) : undefined;
+    const browserMcp = browserServer && { name: CLI_BROWSER_SERVER, url: browserServer.descriptor.url, headers: browserServer.descriptor.headers,
+      allow: cliBrowserAllowedTools(runMode !== "read_only") };
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
       const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
@@ -796,8 +817,10 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       const offerWrite = command.provider === "openai" && runMode === "ask";
       const writable = cliPermissionPlan(command.provider, runMode).grants !== "read_only";
       return runProviderCli({
-        provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
+        provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path, mcp: browserMcp,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
+          ...(claude ? [claudeSearchGuidance(canInspect())] : []),
+          ...(browserMcp ? [cliBrowserGuidance({ web: command.browserWeb === true, acts: runMode !== "read_only" })] : []),
           ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []),
           ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
@@ -1125,6 +1148,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : []);
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
+    await browserServer?.close().catch(() => undefined);
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !refusedReadOnly && !refusedStart && !task.entries.slice(turnStart).some((entry) =>
       entry.role === "event" && (entry.notice === "workspaceBusy" || entry.notice === "cliCredentialProfileTooLong"))) {

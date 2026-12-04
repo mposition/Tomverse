@@ -15,7 +15,7 @@ import { readPick } from "./browser-pick-store";
 export type BridgeTab = { kind: BrowserKind; origin: string; driver: BrowserDriver; current(): BrowserState | null;
   /** The site a page tried to move to that the agent was not given (once); null when there was none. */
   takeBlocked(): string | null };
-export type BridgeRun = { runId: string | null; taskId: string | null; running: boolean; apiExecution: boolean; suspended: boolean; scope: string | null };
+export type BridgeRun = { runId: string | null; taskId: string | null; running: boolean; toolsGiven: boolean; suspended: boolean; scope: string | null };
 export type BridgeDeps = {
   /** The browser tools are on (a default-off switch of the fixture). */
   enabled(): boolean;
@@ -144,10 +144,13 @@ export function createBrowserAgentBridge(deps: BridgeDeps) {
     /** Adds the agent and picker marks to a tab's state before it reaches the panel. */
     decorate,
 
-    /** One request of the running task's agent. Always answers the runner, with the reason when it does not do what was asked. */
-    async handle(event: { runId: string; requestId: string; request: unknown }) {
-      const respond = (reply: BrowserAgentReply) => {
-        try { deps.reply(event.runId, event.requestId, cleanReply(reply, deps.clean)); } catch { /* The task ended before the reply. */ }
+    /**
+     * One request of the running task's agent. Always answers the runner, with the reason when it does not do what was asked. `reply`
+     * replaces deps.reply for a run that is not the foreground process (a provider CLI task answers through its own lane).
+     */
+    async handle(event: { runId: string; requestId: string; request: unknown }, answerTo: BridgeDeps["reply"] = deps.reply) {
+      const respond = (answer: BrowserAgentReply) => {
+        try { answerTo(event.runId, event.requestId, cleanReply(answer, deps.clean)); } catch { /* The task ended before the reply. */ }
       };
       const parsed = browserAgentRequest.safeParse(event.request);
       if (!parsed.success) { respond(fail("The browser request was not valid.")); return; }
@@ -155,7 +158,7 @@ export function createBrowserAgentBridge(deps: BridgeDeps) {
       const run = deps.run();
       const refusal = agentRequestRefusal({
         enabled: deps.enabled(), eventRunId: event.runId, activeRunId: run.runId, taskId: run.taskId, taskRunning: run.running,
-        apiExecution: run.apiExecution, suspended: run.suspended, scope: run.scope, tool: request.tool,
+        toolsGiven: run.toolsGiven, suspended: run.suspended, scope: run.scope, tool: request.tool,
         pickedScreenshot: request.tool === "screenshot" && Boolean(request.pick), agent,
       });
       if (refusal) { respond(fail(refusal)); return; }

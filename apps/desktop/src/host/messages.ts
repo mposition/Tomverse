@@ -55,6 +55,8 @@ export type WorkerCommand =
   | { type: "start-provider-cli"; runId: string; project: ProjectRoot; sourceProject?: ProjectRoot; provider: LiveCliProvider; file: string; prompt: string;
     permission: PermissionModeId; independentReview?: IndependentReviewRoute; protectedRoot: string; references?: WorkspaceReference[]; history?: { id: string; directory: string };
     githubSignIn?: DesktopGithubSignIn; projectTrustKey?: string;
+    /** The person's browser switches when the run started (Claude Code only); the main process checks every request again. */
+    browserAgent?: boolean; browserWeb?: boolean;
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;
     modelName?: string;

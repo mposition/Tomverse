@@ -17,6 +17,7 @@ import { createCodeBrowserView } from "./code-browser-view";
 import { admitTypedAddress, browserProfile } from "./code-browser-policy";
 import { flushBrowserProfiles, openBrowserProfile } from "./code-browser-profile";
 import { createBrowserAgentBridge } from "./browser-agent-bridge";
+import type { BrowserAgentReply } from "../../../tomverse-cli/src/browser-tools";
 import { pictureFor } from "./browser-pick-store";
 import { createDesktopComputer } from "./computer-wiring";
 import { createFixtureBackend } from "./computer-fixture-backend";
@@ -1629,7 +1630,7 @@ function answer(decision: Decision) {
 }
 
 function stop() {
-  if (openCodeRunKey) { parallel.lanes.stop(openCodeRunKey); return; }
+  if (openCodeRunKey) { browserAgent.abortAll(); parallel.lanes.stop(openCodeRunKey); return; }
   if (!runId || !worker || state.task?.status === "stopping") return;
   if (codeBrowser) codeBrowser.grant = undefined;
   browserAgent.abortAll();
@@ -1817,7 +1818,9 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
-        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
+        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission,
+        // The person's browser switches now (the runner gives them to Claude Code only); every request is checked again when it arrives.
+        ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}) } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
@@ -4127,11 +4130,18 @@ async function replyToBrowserSnapshot(event: Extract<WorkerEvent, { type: "brows
 const browserAgent = createBrowserAgentBridge({
   enabled: () => browserTools().agent,
   webEnabled: () => browserTools().web,
-  run: () => ({
-    runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
-    running: Boolean(state.busy && state.task?.status === "running"), apiExecution: state.task?.execution?.executionMode === "tomverse_api",
-    suspended, scope: currentCodeBrowserScope(),
-  }),
+  run: () => {
+    // The open provider CLI task runs in a lane of its own; its run started with the Desktop browser server when the switch was on.
+    const cli = openCodeRunKey ? parallel.lanes.task(openCodeRunKey) : null;
+    if (openCodeRunKey && cli?.liveCli) {
+      return { runId: openCodeRunKey, taskId: cli.id ?? null, running: cli.status === "running", toolsGiven: true, suspended, scope: currentCodeBrowserScope() };
+    }
+    return {
+      runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
+      running: Boolean(state.busy && state.task?.status === "running"), toolsGiven: state.task?.execution?.executionMode === "tomverse_api",
+      suspended, scope: currentCodeBrowserScope(),
+    };
+  },
   tab: (id) => codeBrowser?.tabs.get(id),
   tabs: () => [...(codeBrowser?.tabs ?? [])],
   open: (tab, url) => runCodeBrowser({ type: "open", tab, url }, "agent"),
@@ -5253,6 +5263,12 @@ const parallel = createParallelHost({
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
   }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active),
+  // The open provider CLI task's browser server; browserAgent.run() names that task as the live run, so another lane is refused there.
+  browserAgent: async (_lane, event) => {
+    let answer: BrowserAgentReply | null = null;
+    await finishForegroundTool(browserAgent.handle(event, (_run, _request, reply) => { answer = reply; }));
+    return answer;
+  },
   schedule: {
     openProject: () => projectRoot?.path ?? null,
     gitProject: () => codeGitProject !== null && codeGitProject !== "unavailable",

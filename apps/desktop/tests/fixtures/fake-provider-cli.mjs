@@ -226,6 +226,30 @@ function claude() {
       out({ type: "result", subtype: "success", is_error: false, result: "finished" });
       return;
     }
+    if (prompt.includes("[browser-panel]")) {
+      // As Claude Code does with --mcp-config: the Desktop's browser server of this run, called over MCP.
+      const server = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.tomverse_browser;
+      const url = /\[browser-panel\] (\S+)/.exec(prompt)[1];
+      let text = "No browser server.";
+      if (server) {
+        const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+        const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+        const client = new Client({ name: "fake-claude", version: "1.0.0" });
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+        const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
+        const opened = await client.callTool({ name: "browser_navigate", arguments: { url } });
+        const read = await client.callTool({ name: "browser_read", arguments: {} });
+        const clicked = await client.callTool({ name: "browser_click", arguments: { selector: "#more" } });
+        const after = await client.callTool({ name: "browser_read", arguments: {} });
+        await client.close();
+        const said = (result) => result.content.map((part) => part.text ?? "").join(" ");
+        text = "Browser page says: " + (/Fixture page marker \d+/.exec(said(read))?.[0] ?? "nothing") + "; after the click: " + (/Second page/.exec(said(after))?.[0] ?? "nothing");
+        record({ prompt, wirePrompt: first.message.content[0].text, tools, opened, clicked });
+      } else record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "browser-panel", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (scenario === "claude-gone") {
       // The CLI asks, then ends without waiting for the answer.
       out({ type: "control_request", request_id: "r-gone", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" }, tool_use_id: "t-gone" } });

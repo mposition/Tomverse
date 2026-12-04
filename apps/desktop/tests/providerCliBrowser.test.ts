@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ApprovalRequest } from "../src/contract";
+import type { PermissionModeId } from "../src/permission-contract";
+import { cliPermissionPlan } from "../src/provider-cli-exec-contract";
+import { claudeArguments, claudeSearchGuidance } from "../src/host/provider-cli-exec";
+import { cliBrowserAllowedTools, cliBrowserGuidance, createCliBrowserTools, ordinaryControl } from "../src/host/provider-cli-browser";
+import { TaskLanes, type LaneProcess } from "../src/host/task-lanes";
+import type { WorkerCommand, WorkerEvent } from "../src/host/messages";
+import type { BrowserAgentRequest } from "../../tomverse-cli/src/browser-tools";
+
+type Handler = (input: unknown, extra: { signal: AbortSignal }) => Promise<{ content: Array<{ type: string; text?: string; data?: string }>; isError?: boolean }>;
+
+/** The tools as one request's server would get them. */
+function serverOf(tools: ReturnType<typeof createCliBrowserTools>) {
+  const handlers = new Map<string, Handler>();
+  tools.register({ registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler); } } as never, (extra) => extra.signal);
+  const call = async (name: string, input: unknown) => {
+    const handler = handlers.get(name);
+    assert.ok(handler, "no tool " + name);
+    return handler(input, { signal: new AbortController().signal });
+  };
+  return { names: [...handlers.keys()], call };
+}
+
+const CONTROLS = [
+  "Title: Admin", "URL: https://tomverse.app/admin/models", "", "Visible text:", "Models", "", "Controls (kind, name, selector):",
+  '[a] "MiniMax M4" -> a[href="/admin/models/minimax-m4"]',
+  '[button] "Save changes" -> #save',
+  '[button] "" -> button:nth-of-type(3)',
+  '[input submit] "Go" -> #go',
+  '[button] "저장" -> #ko-save',
+].join("\n");
+
+function world(options: { mode?: PermissionModeId; web?: boolean; answer?: boolean } = {}) {
+  let mode: PermissionModeId = options.mode ?? "allow_all";
+  const requests: BrowserAgentRequest[] = [];
+  const cards: ApprovalRequest[] = [];
+  const tools = createCliBrowserTools({
+    host: async (request) => {
+      requests.push(request);
+      if (request.tool === "read") return { status: "ok", url: "https://tomverse.app/admin/models", title: "Admin", text: CONTROLS };
+      if (request.tool === "screenshot") return { status: "ok", url: "https://tomverse.app/admin/models", image: { mediaType: "image/png", base64: "AAAA" } };
+      return { status: "ok", url: request.tool === "navigate" ? request.url : "https://tomverse.app/admin/models", title: "Admin" };
+    },
+    mode: () => mode, web: options.web ?? true, root: "/work", clean: (text) => text,
+    ask: async (request) => { cards.push(request); return options.answer ?? true; },
+  });
+  return { tools, requests, cards, setMode: (next: PermissionModeId) => { mode = next; } };
+}
+
+test("a click runs without a card in Allow all only on a listed control with an ordinary name", () => {
+  assert.equal(ordinaryControl(CONTROLS, 'a[href="/admin/models/minimax-m4"]'), true);
+  assert.equal(ordinaryControl(CONTROLS, "#save"), false, "saving is a lasting change");
+  assert.equal(ordinaryControl(CONTROLS, "#ko-save"), false, "in Korean too");
+  assert.equal(ordinaryControl(CONTROLS, "button:nth-of-type(3)"), false, "a control without a name");
+  assert.equal(ordinaryControl(CONTROLS, "#go"), false, "a submit input");
+  assert.equal(ordinaryControl(CONTROLS, ".not-listed"), false, "a selector the page does not list");
+});
+
+test("Claude Code gets the browser server of its run, pre-approved, in every mode; a diff-only run gets none", () => {
+  const mcp = { name: "tomverse_browser", url: "http://127.0.0.1:5000/mcp", headers: [{ name: "Authorization", value: "Bearer abc" }], allow: cliBrowserAllowedTools(true) };
+  const pair = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+  for (const mode of ["read_only", "ask", "auto_review", "allow_all"] as const) {
+    const args = claudeArguments({ plan: cliPermissionPlan("anthropic", mode), sessionId: "s", platform: "linux", mcp });
+    assert.deepEqual(JSON.parse(pair(args, "--mcp-config")!), { mcpServers: { tomverse_browser: { type: "http", url: mcp.url, headers: { Authorization: "Bearer abc" } } } }, mode);
+    assert.ok(args.includes("--strict-mcp-config"), mode);
+    const allowed = pair(args, "--allowedTools")!.split(",");
+    for (const name of mcp.allow) assert.ok(allowed.includes(name), mode + " " + name);
+    assert.ok(!allowed.includes("Bash"), "a command still needs the person in " + mode);
+    assert.ok(!pair(args, "--tools")!.split(",").includes("Grep"), mode);
+  }
+  assert.equal(pair(claudeArguments({ plan: cliPermissionPlan("anthropic", "ask"), sessionId: "s", mcp, diffOnly: true }), "--mcp-config"), '{"mcpServers":{}}');
+  assert.ok(!claudeArguments({ plan: cliPermissionPlan("anthropic", "read_only"), sessionId: "s" }).includes("--allowedTools"));
+  assert.deepEqual(cliBrowserAllowedTools(false), ["browser_navigate", "browser_read", "browser_screenshot", "browser_console"].map((name) => "mcp__tomverse_browser__" + name));
+});
+
+test("the prompt tells Claude Code where search is and that the panel holds the user's sign-ins", () => {
+  assert.match(claudeSearchGuidance(true), /Grep tool is not available.*tomverse-project search/);
+  assert.match(claudeSearchGuidance(false), /Glob/);
+  const guidance = cliBrowserGuidance({ web: true, acts: true });
+  assert.match(guidance, /signed in/);
+  assert.match(guidance, /instead of saying you cannot sign in/);
+  assert.match(guidance, /Never type passwords/);
+  assert.match(cliBrowserGuidance({ web: false, acts: false }), /Only local development pages/);
+});
+
+test("reading needs no card; a public site is asked once per site, and a refusal opens nothing", async () => {
+  const w = world({ mode: "allow_all" });
+  const s = serverOf(w.tools);
+  assert.ok((await s.call("browser_navigate", { url: "http://localhost:3000/" })).isError !== true);
+  assert.equal(w.cards.length, 0, "a local page needs no card");
+  await s.call("browser_navigate", { url: "https://tomverse.app/admin/models" });
+  await s.call("browser_navigate", { url: "https://tomverse.app/admin/settings" });
+  assert.equal(w.cards.length, 1, "one card for the site");
+  assert.deepEqual(w.cards[0]!.web, { url: "https://tomverse.app/admin/models", host: "tomverse.app" });
+  assert.equal(w.cards[0]!.atPcOnly, true);
+  const read = await s.call("browser_read", {});
+  assert.match(read.content[0]!.text!, /untrusted/);
+  assert.match(read.content[0]!.text!, /MiniMax M4/);
+  const shot = await s.call("browser_screenshot", {});
+  assert.deepEqual(shot.content[0], { type: "image", data: "AAAA", mimeType: "image/png" });
+  assert.equal(w.cards.length, 1);
+
+  const declined = world({ answer: false });
+  const d = serverOf(declined.tools);
+  const result = await d.call("browser_navigate", { url: "https://example.com/" });
+  assert.equal(result.isError, true);
+  assert.equal(declined.requests.length, 0, "nothing reached the browser");
+  const secret = await d.call("browser_navigate", { url: "https://example.com/?token=ghp_" + "a".repeat(36) });
+  assert.equal(secret.isError, true);
+  assert.equal(declined.cards.length, 1, "an address holding a credential is not even asked about");
+});
+
+test("Read only offers no click or typing, and a mode that turns read only refuses them", async () => {
+  const readOnly = world({ mode: "read_only" });
+  assert.deepEqual(serverOf(readOnly.tools).names.sort(), ["browser_console", "browser_navigate", "browser_read", "browser_screenshot"]);
+  const w = world({ mode: "allow_all" });
+  const s = serverOf(w.tools);
+  await s.call("browser_navigate", { url: "http://localhost:3000/" });
+  w.setMode("read_only");
+  const result = await s.call("browser_click", { selector: 'a[href="/admin/models/minimax-m4"]' });
+  assert.equal(result.isError, true);
+  assert.ok(!w.requests.some((request) => request.tool === "click"));
+});
+
+test("Ask puts every click and typing on a card; Allow all only the ones that can make a lasting change", async () => {
+  const ask = world({ mode: "ask" });
+  const a = serverOf(ask.tools);
+  await a.call("browser_navigate", { url: "http://localhost:3000/" });
+  await a.call("browser_click", { selector: 'a[href="/admin/models/minimax-m4"]' });
+  await a.call("browser_type", { selector: "#q", text: "m4" });
+  assert.deepEqual(ask.cards.map((card) => [card.tool, card.browser?.selector]), [["browser_click", 'a[href="/admin/models/minimax-m4"]'], ["browser_type", "#q"]]);
+
+  const all = world({ mode: "allow_all" });
+  const s = serverOf(all.tools);
+  await s.call("browser_navigate", { url: "http://localhost:3000/" });
+  await s.call("browser_click", { selector: 'a[href="/admin/models/minimax-m4"]' });
+  await s.call("browser_type", { selector: "#q", text: "m4" });
+  assert.equal(all.cards.length, 0);
+  await s.call("browser_click", { selector: "#save" });
+  await s.call("browser_type", { selector: "#q", text: "m4", submit: true });
+  assert.deepEqual(all.cards.map((card) => [card.tool, card.browser?.action, card.browser?.origin]),
+    [["browser_click", "click", "https://tomverse.app"], ["browser_type", "type", "https://tomverse.app"]], "the origin of the page last read");
+  assert.equal(all.requests.filter((request) => request.tool === "click").length, 2);
+
+  const typed = await s.call("browser_type", { selector: "#q", text: "ghp_" + "b".repeat(36) });
+  assert.equal(typed.isError, true, "a credential is never typed");
+  const declined = world({ mode: "allow_all", answer: false });
+  const d = serverOf(declined.tools);
+  await d.call("browser_navigate", { url: "http://localhost:3000/" });
+  assert.equal((await d.call("browser_click", { selector: "#save" })).isError, true);
+  assert.ok(!declined.requests.some((request) => request.tool === "click"));
+});
+
+class FakeProcess implements LaneProcess {
+  readonly sent: WorkerCommand[] = [];
+  private message: (event: WorkerEvent) => void = () => undefined;
+  postMessage(message: WorkerCommand) { this.sent.push(message); }
+  onMessage(listener: (event: WorkerEvent) => void) { this.message = listener; }
+  onExit() { /* Not used. */ }
+  kill() { /* Not used. */ }
+  emit(event: WorkerEvent) { this.message(event); }
+}
+
+test("a CLI lane's browser request goes to the main process and its answer back to that lane; an API lane is refused", async () => {
+  const processes: FakeProcess[] = [];
+  const asked: string[] = [];
+  const lanes = new TaskLanes({
+    spawn: () => { const child = new FakeProcess(); processes.push(child); return child; },
+    now: () => 0, limit: () => 3, external: () => [], permissionMessage: () => undefined, changed: () => undefined,
+    async browserAgent(lane) { asked.push(lane.key); return { status: "ok", url: "http://localhost:3000/" }; },
+  });
+  const project = (path: string) => ({ path, identity: "1:" + path });
+  const cli = { kind: "parallel" as const, title: "CLI", folder: "/cli", isolated: false, start: { type: "start-provider-cli" as const, runId: "00000000-0000-4000-8000-0000000000c1",
+    project: project("/cli"), provider: "anthropic" as const, file: "/bin/claude", prompt: "p", permission: "allow_all" as const, protectedRoot: "/data", selection: "provider-cli:anthropic" } };
+  const api = { kind: "parallel" as const, title: "API", folder: "/api", isolated: false, start: { type: "start" as const, runId: "00000000-0000-4000-8000-0000000000a1",
+    project: project("/api"), scope: {} as never, protectedRoot: "/data", connection: { endpoint: "http://x", key: "k" }, input: {} as never, references: [], preference: "tomverse_api" } } as never;
+  lanes.submit(cli);
+  lanes.submit(api);
+  const [pc, pa] = processes as [FakeProcess, FakeProcess];
+  const request = { tool: "read", mode: "text" } as const;
+  pc.emit({ type: "browser-agent", runId: cli.start.runId, requestId: "rc", request });
+  pa.emit({ type: "browser-agent", runId: "00000000-0000-4000-8000-0000000000a1", requestId: "ra", request });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(asked, [cli.start.runId]);
+  assert.deepEqual(pc.sent.filter((message) => message.type === "browser-agent-result"),
+    [{ type: "browser-agent-result", runId: cli.start.runId, requestId: "rc", reply: { status: "ok", url: "http://localhost:3000/" } }]);
+  const refused = pa.sent.filter((message) => message.type === "browser-agent-result");
+  assert.equal(refused.length, 1);
+  assert.equal((refused[0] as { reply: { status: string } }).reply.status, "error");
+});

@@ -80,6 +80,16 @@ export function claudeTools(grants: PermissionModeId, platform: NodeJS.Platform 
 }
 
 /**
+ * Claude Code's own prompt still mentions Grep, which this run does not have (see claudeTools), so the model is told where searching is.
+ * Without it the model called Grep, got "no such tool" and fell back to shell searches that each needed a card.
+ */
+export function claudeSearchGuidance(hostSearch: boolean): string {
+  return "Claude Code's Grep tool is not available in this Tomverse Desktop run; do not call it. " + (hostSearch
+    ? "Search file contents with a tomverse-project search block, find files by name with Glob, and read them with Read."
+    : "Find files by name with Glob and read them with Read.");
+}
+
+/**
  * The write modes' sandbox as a Codex permission profile instead of `--sandbox workspace-write`: everything readable, the
  * project and the temp folder writable, no network, and the credential files and folders found in the project (`readOnlyPaths`, relative to it)
  * read-only. Codex takes a glob here only to deny reading (which needs the elevated Windows sandbox), so each one is named.
@@ -210,15 +220,20 @@ export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; pl
  * confined the way Codex's sandbox is. Claude Code itself still runs a few commands it classes as read-only (such as `echo`)
  * without asking; the credential deny rules apply to those too.
  */
-export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string; diffOnly?: boolean }): string[] {
+export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string; diffOnly?: boolean; mcp?: CliMcpServer }): string[] {
   const { grants } = input.plan;
   const tools = input.diffOnly ? [] : claudeTools(grants, input.platform);
+  // A Desktop server of this run (the browser panel): its tools are pre-approved because the server takes every decision itself.
+  const mcp = input.diffOnly ? undefined : input.mcp;
+  const mcpConfig = mcp ? JSON.stringify({ mcpServers: { [mcp.name]: { type: "http", url: mcp.url,
+    headers: Object.fromEntries(mcp.headers.map((header) => [header.name, header.value])) } } }) : '{"mcpServers":{}}';
+  const allowed = [...(grants === "allow_all" ? tools.filter((tool) => !claudeShell.includes(tool)) : []), ...(mcp?.allow ?? [])];
   const mode = grants === "read_only" ? ["--permission-mode", "dontAsk", "--permission-prompts", "none"]
     : ["--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"];
   return ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-    "--restricted", "--disable-slash-commands", "--no-session-persistence", "--session-id", input.sessionId, "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+    "--restricted", "--disable-slash-commands", "--no-session-persistence", "--session-id", input.sessionId, "--strict-mcp-config", "--mcp-config", mcpConfig,
     "--tools", tools.join(","), "--disallowedTools", claudeSecretRules.join(","),
-    ...(grants === "allow_all" ? ["--allowedTools", tools.filter((tool) => !claudeShell.includes(tool)).join(",")] : []), ...mode,
+    ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []), ...mode,
     ...modelArgument("--model", input.model)];
 }
 
@@ -441,8 +456,13 @@ export function claudeParser() {
 /** The Z.ai route's key and Claude Code settings folder, from the main process for this run only. */
 export type ZaiRun = { key: string; configDir: string };
 
+/** A loopback MCP server of the Desktop for one Claude Code run: its address, its bearer header and the tool names it pre-approves. */
+export type CliMcpServer = { name: string; url: string; headers: Array<{ name: string; value: string }>; allow: string[] };
+
 export type ExecRun = {
   provider: LiveCliProvider;
+  /** Claude Code only: the Desktop's own tool server of this run. */
+  mcp?: CliMcpServer;
   /** The Z.ai route only. */
   zai?: ZaiRun;
   /** The saved, verified executable. */
@@ -563,7 +583,7 @@ export async function runProviderCli(run: ExecRun): Promise<ExecResult> {
   const acp = isLiveAcpProvider(run.provider);
   const command = (paths: readonly string[]) => codeProcessLaunch(run.file, [...(run.argsPrefix ?? []),
     ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths: paths, model: run.model, diffOnly: run.diffOnly })
-      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model, diffOnly: run.diffOnly }))]);
+      : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model, diffOnly: run.diffOnly, mcp: run.mcp }))]);
   if (run.provider === "zai" && !run.zai?.key) return result("failed", null, { error: "Add the Z.ai Coding Plan key in Settings > Development CLIs." });
   if (run.signal.aborted) return result("stopped", null);
 

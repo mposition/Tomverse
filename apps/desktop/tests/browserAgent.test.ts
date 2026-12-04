@@ -12,7 +12,7 @@ import { forgetPicks, pictureFor, rememberPick } from "../src/host/browser-pick-
 
 const TAB = "11111111-1111-4111-8111-111111111111";
 const base: AgentGateInput = {
-  enabled: true, eventRunId: "run-1", activeRunId: "run-1", taskId: "s-20261126-000000-aaaaaa", taskRunning: true, apiExecution: true,
+  enabled: true, eventRunId: "run-1", activeRunId: "run-1", taskId: "s-20261126-000000-aaaaaa", taskRunning: true, toolsGiven: true,
   suspended: false, scope: "scope-a", tool: "read", pickedScreenshot: false, agent: undefined,
 };
 const own = { tab: TAB, taskId: base.taskId!, scope: "scope-a", runId: "run-1", control: "active" as const };
@@ -45,7 +45,7 @@ test("a request is refused unless the tools are on, the run is the live one, and
   assert.match(agentRequestRefusal({ ...base, agent: own, enabled: false })!, /not turned on/);
   assert.match(agentRequestRefusal({ ...base, agent: own, scope: null })!, /not available/);
   assert.match(agentRequestRefusal({ ...base, agent: own, taskId: null })!, /not available/);
-  for (const change of [{ eventRunId: "run-0" }, { activeRunId: null }, { taskRunning: false }, { apiExecution: false }, { suspended: true }]) {
+  for (const change of [{ eventRunId: "run-0" }, { activeRunId: null }, { taskRunning: false }, { toolsGiven: false }, { suspended: true }]) {
     assert.match(agentRequestRefusal({ ...base, agent: own, ...change })!, /not running/, JSON.stringify(change));
   }
   assert.match(agentRequestRefusal({ ...base })!, /No browser page is open/);
@@ -119,7 +119,7 @@ function harness(options: { run?: Partial<BridgeRun>; enabled?: boolean; web?: b
   const replies: Array<{ runId: string; requestId: string; reply: BrowserAgentReply }> = [];
   const published: BrowserState[] = [];
   const picked: ElementPick[] = [];
-  let run: BridgeRun = { runId: "run-1", taskId: "s-20261126-000000-aaaaaa", running: true, apiExecution: true, suspended: false, scope: "scope-a", ...options.run };
+  let run: BridgeRun = { runId: "run-1", taskId: "s-20261126-000000-aaaaaa", running: true, toolsGiven: true, suspended: false, scope: "scope-a", ...options.run };
   let url = "";
   let blocked: string | null = null;
   const tabs = new Map<string, BridgeTab>();

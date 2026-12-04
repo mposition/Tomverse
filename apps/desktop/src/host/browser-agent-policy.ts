@@ -22,8 +22,8 @@ export type AgentGateInput = {
   activeRunId: string | null;
   taskId: string | null;
   taskRunning: boolean;
-  /** The task runs on the Tomverse API path (the only path that has these tools). */
-  apiExecution: boolean;
+  /** The run was given these tools: the Tomverse API path, or a provider CLI run started with the Desktop browser server. */
+  toolsGiven: boolean;
   suspended: boolean;
   scope: string | null;
   tool: "navigate" | "read" | "click" | "type" | "screenshot" | "console";
@@ -36,7 +36,7 @@ export type AgentGateInput = {
 export function agentRequestRefusal(input: AgentGateInput): string | null {
   if (!input.enabled) return "The browser tools are not turned on.";
   if (!input.scope || !input.taskId) return "The browser is not available for this task.";
-  if (input.eventRunId !== input.activeRunId || !input.taskRunning || !input.apiExecution || input.suspended) return "The task is not running.";
+  if (input.eventRunId !== input.activeRunId || !input.taskRunning || !input.toolsGiven || input.suspended) return "The task is not running.";
   const own = input.agent && input.agent.taskId === input.taskId && input.agent.scope === input.scope ? input.agent : undefined;
   if (own?.control === "stopped") return "The user took control of the browser. Ask them before using it again.";
   if (input.tool === "navigate" || input.pickedScreenshot) return null;
