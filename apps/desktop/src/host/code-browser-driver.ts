@@ -36,6 +36,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const clamp = (value: number) => Math.max(1, Math.min(MAX_CLIP, Math.round(value)));
 
 const MOVED = "The tab moved to another page than the one the user approved. Nothing was done; read the page again.";
+const STOPPED = "The user stopped the agent's control of the tab, so the rest of the act was not sent.";
 const CUT_SHORT = "The tab started moving to another page during the act, so the rest of it was not sent. Read the page again to see what happened.";
 
 export function createBrowserDriver(contents: WebContents, tab: string, view: { size(): { width: number; height: number }; failed(): boolean }) {
@@ -126,7 +127,7 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
    * or another site when only the site was approved) marks the act as moved, and still() reads the committed address too, so
    * no input goes to a page the person did not approve, even when the tab moves after the first check.
    */
-  const watchApproved = (origin: string, url?: string) => {
+  const watchApproved = (origin: string, url: string | undefined, signal: AbortSignal) => {
     const fits = (target: string) => sameApprovedSite(origin, target) && (url === undefined || samePage(url, target));
     let moved = false;
     // Electron passes the navigation as the event's details (url, isMainFrame); the older positional arguments follow it and are
@@ -141,11 +142,24 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
     return {
       still,
       /**
+       * A navigation that started before the watch (while the card was open, say) fired no event here and still shows the old
+       * address until it commits: the act waits for the tab to stop loading, so such a navigation has committed or failed, and is
+       * refused if the main frame is still loading then.
+       */
+      async settled(): Promise<string | null> {
+        if (contents.isLoading()) await waitStop(5_000);
+        if (signal.aborted) return STOPPED;
+        if (contents.isLoadingMainFrame()) return "The page is still loading, so nothing was done. Read the page again once it has loaded.";
+        return still() ? null : MOVED;
+      },
+      /**
        * Sends one input event right after the page check, with nothing awaited in between: the session was attached by ready()
        * before the act, and a session lost meanwhile (DevTools opened, say) sends nothing rather than attaching again first.
        * Returns the failure to report, or null once the event went out.
        */
       async send(onMove: string, method: string, params: Record<string, unknown>): Promise<string | null> {
+        // The person may stop the agent or take the tab over between two events: the rest of the act is not sent then.
+        if (signal.aborted) return STOPPED;
         if (!still()) return onMove;
         if (!contents.debugger.isAttached()) return "The browser tab's control was lost, so the rest of the act was not sent. Read the page again.";
         await contents.debugger.sendCommand(method, params);
@@ -187,9 +201,12 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       if (url !== undefined && !samePage(url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
-      await ready();
-      const guard = watchApproved(origin, url);
+      // The watch starts before anything is awaited, so no navigation from here on is missed.
+      const guard = watchApproved(origin, url, signal);
       try {
+        const unsettled = await guard.settled();
+        if (unsettled) return fail(unsettled);
+        await ready();
         const spot = await evalPage<Spot>(locateScript(selector, false));
         signal.throwIfAborted();
         if ("error" in spot) return fail(spot.error);
@@ -214,14 +231,17 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       if (input.url !== undefined && !samePage(input.url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
-      await ready();
-      const guard = watchApproved(input.origin, input.url);
+      const guard = watchApproved(input.origin, input.url, signal);
       try {
+        const unsettled = await guard.settled();
+        if (unsettled) return fail(unsettled);
+        await ready();
         const spot = await evalPage<Spot>(locateScript(input.selector, true));
         signal.throwIfAborted();
         if ("error" in spot) return fail(spot.error);
         // Each step that changes the page (clearing and focusing, the text, Enter) goes out only while the tab is on the approved
         // page; the focus script is sent with nothing awaited after the check.
+        if (signal.aborted) return fail(STOPPED);
         if (!guard.still()) return fail(MOVED);
         if (!await evalPage<boolean>(focusScript(input.selector, input.clear))) return fail("The field could not be focused.");
         signal.throwIfAborted();
