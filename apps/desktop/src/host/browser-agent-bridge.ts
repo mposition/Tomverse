@@ -30,9 +30,12 @@ export type BridgeDeps = {
   publishPick(pick: ElementPick): void;
   reply(runId: string, requestId: string, reply: BrowserAgentReply): void;
   clean(text: string): string;
+  /** The person's permission mode lets the agent click and type now (not Read only). Read again before every input event. */
+  mayAct?(): boolean;
 };
 
 const fail = (message: string): BrowserAgentReply => ({ status: "error", message });
+const READ_ONLY_NOW = "The user switched to Read only, so nothing was clicked or typed.";
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export function createBrowserAgentBridge(deps: BridgeDeps) {
@@ -109,8 +112,9 @@ export function createBrowserAgentBridge(deps: BridgeDeps) {
     if (request.tool === "console") return view.driver.console(request.clear);
     await waitForSize(view, signal);
     let reply: BrowserAgentReply;
-    if (request.tool === "click") reply = await view.driver.click(request.selector, request.origin, signal, request.url);
-    else if (request.tool === "type") reply = await view.driver.type(request, signal);
+    if ((request.tool === "click" || request.tool === "type") && deps.mayAct && !deps.mayAct()) return fail(READ_ONLY_NOW);
+    if (request.tool === "click") reply = await view.driver.click(request.selector, request.origin, signal, request.url, deps.mayAct);
+    else if (request.tool === "type") reply = await view.driver.type(request, signal, deps.mayAct);
     else return view.driver.screenshot(request.selector, signal);
     const moved = view.takeBlocked();
     return reply.status === "ok" && moved ? blockedReply(moved) : reply;

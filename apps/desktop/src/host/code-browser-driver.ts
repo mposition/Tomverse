@@ -36,6 +36,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const clamp = (value: number) => Math.max(1, Math.min(MAX_CLIP, Math.round(value)));
 
 const MOVED = "The tab moved to another page than the one the user approved. Nothing was done; read the page again.";
+const READ_ONLY_NOW = "The user switched to Read only, so the rest of the act was not sent.";
 const STOPPED = "The user stopped the agent's control of the tab, so the rest of the act was not sent.";
 const CUT_SHORT = "The tab started moving to another page during the act, so the rest of it was not sent. Read the page again to see what happened.";
 
@@ -127,7 +128,7 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
    * or another site when only the site was approved) marks the act as moved, and still() reads the committed address too, so
    * no input goes to a page the person did not approve, even when the tab moves after the first check.
    */
-  const watchApproved = (origin: string, url: string | undefined, signal: AbortSignal) => {
+  const watchApproved = (origin: string, url: string | undefined, signal: AbortSignal, allowed?: () => boolean) => {
     const fits = (target: string) => sameApprovedSite(origin, target) && (url === undefined || samePage(url, target));
     let moved = false;
     // Electron passes the navigation as the event's details (url, isMainFrame); the older positional arguments follow it and are
@@ -149,6 +150,7 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       async settled(): Promise<string | null> {
         if (contents.isLoading()) await waitStop(5_000);
         if (signal.aborted) return STOPPED;
+        if (allowed && !allowed()) return READ_ONLY_NOW;
         if (contents.isLoadingMainFrame()) return "The page is still loading, so nothing was done. Read the page again once it has loaded.";
         return still() ? null : MOVED;
       },
@@ -160,6 +162,8 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       async send(onMove: string, method: string, params: Record<string, unknown>): Promise<string | null> {
         // The person may stop the agent or take the tab over between two events: the rest of the act is not sent then.
         if (signal.aborted) return STOPPED;
+        // The person's mode is read here too: switching to Read only while an act is under way sends nothing more.
+        if (allowed && !allowed()) return READ_ONLY_NOW;
         if (!still()) return onMove;
         if (!contents.debugger.isAttached()) return "The browser tab's control was lost, so the rest of the act was not sent. Read the page again.";
         await contents.debugger.sendCommand(method, params);
@@ -196,13 +200,13 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       signal.throwIfAborted();
       return ok({ text: formatPageText(page, contents.getURL()) });
     },
-    async click(selector: string, origin: string, signal: AbortSignal, url?: string): Promise<BrowserAgentReply> {
+    async click(selector: string, origin: string, signal: AbortSignal, url?: string, allowed?: () => boolean): Promise<BrowserAgentReply> {
       if (!sameApprovedSite(origin, contents.getURL())) return fail("The page is no longer on the site the user approved. Nothing was done.");
       if (url !== undefined && !samePage(url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
       // The watch starts before anything is awaited, so no navigation from here on is missed.
-      const guard = watchApproved(origin, url, signal);
+      const guard = watchApproved(origin, url, signal, allowed);
       try {
         const unsettled = await guard.settled();
         if (unsettled) return fail(unsettled);
@@ -226,12 +230,12 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       await settle();
       return ok();
     },
-    async type(input: { selector: string; origin: string; url?: string; text: string; clear: boolean; submit: boolean }, signal: AbortSignal): Promise<BrowserAgentReply> {
+    async type(input: { selector: string; origin: string; url?: string; text: string; clear: boolean; submit: boolean }, signal: AbortSignal, allowed?: () => boolean): Promise<BrowserAgentReply> {
       if (!sameApprovedSite(input.origin, contents.getURL())) return fail("The page is no longer on the site the user approved. Nothing was done.");
       if (input.url !== undefined && !samePage(input.url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
-      const guard = watchApproved(input.origin, input.url, signal);
+      const guard = watchApproved(input.origin, input.url, signal, allowed);
       try {
         const unsettled = await guard.settled();
         if (unsettled) return fail(unsettled);
@@ -242,6 +246,7 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
         // Each step that changes the page (clearing and focusing, the text, Enter) goes out only while the tab is on the approved
         // page; the focus script is sent with nothing awaited after the check.
         if (signal.aborted) return fail(STOPPED);
+        if (allowed && !allowed()) return fail(READ_ONLY_NOW);
         if (!guard.still()) return fail(MOVED);
         if (!await evalPage<boolean>(focusScript(input.selector, input.clear))) return fail("The field could not be focused.");
         signal.throwIfAborted();

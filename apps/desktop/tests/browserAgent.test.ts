@@ -114,7 +114,7 @@ test("every string of a reply passes the host's credential filter, and an error 
 // ---- the bridge, with the browser replaced by a fake ----------------------------------------------
 
 type Calls = string[];
-function harness(options: { run?: Partial<BridgeRun>; enabled?: boolean; web?: boolean } = {}) {
+function harness(options: { run?: Partial<BridgeRun>; enabled?: boolean; web?: boolean; mayAct?: () => boolean } = {}) {
   const calls: Calls = [];
   const replies: Array<{ runId: string; requestId: string; reply: BrowserAgentReply }> = [];
   const published: BrowserState[] = [];
@@ -156,6 +156,7 @@ function harness(options: { run?: Partial<BridgeRun>; enabled?: boolean; web?: b
     publishPick: (pick) => picked.push(pick),
     reply: (runId, requestId, reply) => replies.push({ runId, requestId, reply }),
     clean: (text) => text.replaceAll("tvk_secret", "[removed]"),
+    ...(options.mayAct ? { mayAct: options.mayAct } : {}),
   };
   const bridge = createBrowserAgentBridge(deps);
   let counter = 0;
@@ -537,4 +538,19 @@ test("an act runs only on the page that was approved, fragment included", () => 
   assert.equal(samePage("http://localhost:3000/admin?tab=a", "http://localhost:3000/admin?tab=b"), false);
   assert.equal(samePage("not a url", "http://localhost:3000/"), false);
   assert.equal(browserAgentRequest.safeParse({ tool: "click", selector: "#a", origin: "http://localhost:3000", url: "http://localhost:3000/a" }).success, true);
+});
+
+test("Read only chosen after the approval stops the click and the typing in the main process too", async () => {
+  let readOnly = false;
+  const h = harness({ mayAct: () => !readOnly });
+  await h.ask({ tool: "navigate", url: "http://localhost:3000/" });
+  readOnly = true;
+  for (const request of [{ tool: "click", selector: "#add", origin: "http://localhost:3000" },
+    { tool: "type", selector: "#q", origin: "http://localhost:3000", text: "x", clear: false, submit: false }] as const) {
+    assert.match(((await h.ask(request)) as { message: string }).message, /Read only/);
+  }
+  assert.ok(!h.calls.some((call) => call.startsWith("click")), "nothing reached the tab");
+  readOnly = false;
+  await h.ask({ tool: "click", selector: "#add", origin: "http://localhost:3000" });
+  assert.deepEqual(h.calls.slice(-1), ["click #add http://localhost:3000"]);
 });

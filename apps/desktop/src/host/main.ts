@@ -4149,6 +4149,8 @@ const browserAgent = createBrowserAgentBridge({
   publishPick: (pick) => { if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send("desktop:code-browser-pick", pick); },
   reply: (replyRunId, requestId, reply) => { if (worker && runId === replyRunId) send({ type: "browser-agent-result", runId: replyRunId, requestId, reply }); },
   clean: (text) => { const key = codeConnection()?.key; return key ? cleanText(text, key) : text; },
+  // The mode the person has now, read before every input event: Read only stops a click or typing already approved.
+  mayAct: () => permissionHost.current !== "read_only",
 });
 
 // The computer tools: one window the person chose for the task (computer-host.ts holds every check; the person's switch is off by default).
