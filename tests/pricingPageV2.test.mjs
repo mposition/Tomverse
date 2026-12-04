@@ -40,6 +40,17 @@ test("pricing page copy is complete in every language and keeps its placeholders
   }
 });
 
+test("every plan card states the same file attachment limits", () => {
+  for (const locale of SEO_LOCALES) {
+    const { ticks } = pricingPageContent[locale].plans;
+    const maxLimit = ticks.max[2];
+    for (const pattern of [/10/, /50\s?Mi?[Bo]/i, /100\s?Mi?[Bo]/i]) assert.match(maxLimit, pattern, `${locale}: Max attachment limit`);
+    for (const plan of ["free", "pro"]) {
+      assert.ok(ticks[plan].some((tick) => tick.includes(maxLimit)), `${locale}: ${plan} card lacks the attachment limit`);
+    }
+  }
+});
+
 test("pricing page copy states no price, credit figure or discount of its own", () => {
   for (const locale of SEO_LOCALES) {
     const copy = pricingPageContent[locale];
