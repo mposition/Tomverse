@@ -4,7 +4,6 @@
 .project-create--sidebar { align-self: stretch; }
 .project-create--sidebar > .soft { width: 100%; }
 .project-create--sidebar .project-popover { bottom: calc(100% + 8px); left: 0; right: auto; }
-.project-create--welcome .project-popover { top: calc(100% + 8px); bottom: auto; left: 0; right: auto; }
 .project-message { margin: 8px 0 0; font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
 
 .project-popover { position: absolute; z-index: 5; bottom: calc(100% + 8px); left: 0; display: grid; gap: 10px; min-width: 240px; max-width: min(24rem, 86vw);

@@ -110,9 +110,9 @@ export function CreateProjectPanel({ language, disabled, run, onDone, onMessage 
 
 const runProjects = (input: CodeProjectInput) => window.desktop.codeProjects(input);
 
-/** "Create project ▾": on the Code start screen and at the bottom of the history column. */
-export function CreateProjectMenu({ language, disabled, variant, onOpened }: {
-  language: Language; disabled: boolean; variant: "welcome" | "sidebar"; onOpened: (changed: boolean) => void;
+/** "Create project": at the bottom of the history column. */
+export function CreateProjectMenu({ language, disabled, onOpened }: {
+  language: Language; disabled: boolean; onOpened: (changed: boolean) => void;
 }) {
   const copy = desktopCodeProjectsCopy[language];
   const [open, setOpen] = useState(false);
@@ -120,10 +120,10 @@ export function CreateProjectMenu({ language, disabled, variant, onOpened }: {
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   useDismiss(open, () => setOpen(false), root, trigger);
-  return <div className={`project-create project-create--${variant}`} ref={root}>
-    <button ref={trigger} type="button" className={variant === "sidebar" ? "soft open-folder" : "soft"} data-testid={`create-project-${variant}`} disabled={disabled}
+  return <div className="project-create project-create--sidebar" ref={root}>
+    <button ref={trigger} type="button" className="soft open-folder" data-testid="create-project-sidebar" disabled={disabled}
       aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen(!open); setMessage(""); }}>
-      {variant === "welcome" && <Folder size={19} />} {copy.createProject} {variant === "welcome" && <ChevronDown size={14} />}
+      {copy.createProject}
     </button>
     {open && <div className="project-popover" data-testid="create-project-popover">
       <CreateProjectPanel language={language} disabled={disabled} run={runProjects} onMessage={setMessage}
