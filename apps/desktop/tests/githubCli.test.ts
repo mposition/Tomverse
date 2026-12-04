@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { gitInspectionForShell, isGithubSignInProbe, readCliGitProposal, rejectedCliGitProposal, splitCliGitProposal } from "../src/host/provider-cli-github";
+import { gitInspectionForShell, gitPrGuidance, isGithubSignInProbe, readCliGitProposal, rejectedCliGitProposal, splitCliGitProposal } from "../src/host/provider-cli-github";
 import {
   createPullRequest, checkRunReference, cleanExternalText, createFixtureGhRunner, createGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
   readPullRequestWithGh, type GhRunner,
@@ -63,6 +63,11 @@ test("only complete typed Git proposals with a draft PR and supported labels ent
   assert.equal(readCliGitProposal(fenced(action) + "\n" + fenced(action)), null);
   for (const invalid of [{ kind: "publish" }, { ...action, approved: true }, { ...action, pullRequest: { ...pr, draft: false } },
     { ...action, pullRequest: { ...pr, labels: ["auto-merge"] } }]) assert.equal(readCliGitProposal(fenced(invalid)), null);
+});
+
+test("PR guidance sends the model to the repository rules for labels, language and the checks it reports", () => {
+  for (const part of ["AGENTS.md", "CLAUDE.md", "ci:hold", "language", "current base"]) assert.ok(gitPrGuidance.includes(part), part);
+  assert.ok(!gitPrGuidance.includes("omit labels unless required"));
 });
 
 test("a closing Git block that cannot become a card has a fixed reason, never the block's values", () => {
