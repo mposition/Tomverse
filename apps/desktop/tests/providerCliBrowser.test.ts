@@ -34,7 +34,7 @@ const CONTROLS = [
 
 type Answer = "once" | "run" | "deny";
 
-function world(options: { mode?: PermissionModeId; web?: boolean; answer?: Answer; deny?: string; onCard?: () => void } = {}) {
+function world(options: { mode?: PermissionModeId; web?: boolean; answer?: Answer; deny?: string; onCard?: () => void; refusal?: () => string | null } = {}) {
   let mode: PermissionModeId = options.mode ?? "allow_all";
   let current = "about:blank";
   const requests: BrowserAgentRequest[] = [];
@@ -48,7 +48,7 @@ function world(options: { mode?: PermissionModeId; web?: boolean; answer?: Answe
       return { status: "ok", url: current, title: "Admin" };
     },
     mode: () => mode, web: options.web ?? true, root: "/work", clean: (text) => text,
-    siteRefusal: (_url, host) => options.deny === host ? "Denied by your project permission rule: web_fetch(" + host + ")." : null,
+    siteRefusal: (_url, host) => options.refusal?.() ?? (options.deny === host ? "Denied by your project permission rule: web_fetch(" + host + ")." : null),
     ask: async (request) => { cards.push(request); options.onCard?.(); return options.answer ?? "once"; },
   });
   return { tools, requests, cards, setMode: (next: PermissionModeId) => { mode = next; } };
@@ -196,6 +196,18 @@ test("on a public site every click and typing is a card, in Allow all too; a den
   assert.match(result.content[0]!.text!, /Denied by your project permission rule/);
   assert.equal(denied.cards.length, 0);
   assert.equal(denied.requests.length, 0);
+
+  // The rules are checked at every open, a site approved earlier in the run included: unreadable rules refuse it.
+  let refusal: string | null = null;
+  const later = world({ mode: "allow_all", refusal: () => refusal });
+  const l = serverOf(later.tools);
+  await l.call("browser_navigate", { url: "https://tomverse.app/admin" });
+  refusal = "The permission rules could not be read, so no public site is opened.";
+  const again = await l.call("browser_navigate", { url: "https://tomverse.app/admin/models" });
+  assert.equal(again.isError, true);
+  assert.match(again.content[0]!.text!, /could not be read/);
+  assert.equal(later.cards.length, 1);
+  assert.equal(later.requests.filter((request) => request.tool === "navigate").length, 1);
 });
 
 class FakeProcess implements LaneProcess {

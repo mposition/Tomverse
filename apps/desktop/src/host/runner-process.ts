@@ -802,6 +802,9 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       // A deny rule for the site (web_fetch, the rule the API run applies to browser_navigate) refuses it; unreadable rules refuse every site.
       siteRefusal: (url, host) => {
         try {
+          // PermissionRuleStore.effective() throws when a rules file cannot be read (it never yields evaluate's "unreadable",
+          // which evaluate would answer with a card); the catch below refuses every public site then, a site approved earlier
+          // in the run included, so no site opens without its rules having been checked.
           const verdict = evaluatePermission({ approvalId: "browser", toolCallId: "browser", toolName: "browser_navigate", input: { url }, web: { url, host } },
             { mode: "ask", rules: projectRules() });
           return verdict.kind === "deny" ? verdict.reason : null;
