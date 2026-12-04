@@ -153,8 +153,9 @@ export function createCliBrowserTools(deps: CliBrowserDeps) {
     }
     // The person may have changed the mode while the card was open: it is read again right before the page is touched.
     if (deps.mode() === "read_only") return failure("Read-only mode: nothing is clicked or typed.");
-    const reply = await call(action === "click" ? { tool: "click", selector: input.selector, origin: at.origin }
-      : { tool: "type", selector: input.selector, origin: at.origin, text: input.text ?? "", clear: input.clear ?? false, submit: input.submit ?? false }, signal);
+    // The tab must still be on the page the card showed, not only on its site (it may move while the card is open).
+    const reply = await call(action === "click" ? { tool: "click", selector: input.selector, origin: at.origin, url: at.url }
+      : { tool: "type", selector: input.selector, origin: at.origin, url: at.url, text: input.text ?? "", clear: input.clear ?? false, submit: input.submit ?? false }, signal);
     if (reply?.status !== "ok") return refused(reply);
     return ok(`Done. The tab is on ${clean(reply.url)}${reply.title ? " (" + clean(reply.title) + ")" : ""}. Read the page again to see the result.`);
   };

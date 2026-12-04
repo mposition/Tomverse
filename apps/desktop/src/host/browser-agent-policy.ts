@@ -73,3 +73,12 @@ export function agentMayUsePage(approvedHosts: ReadonlySet<string> | undefined, 
 export function sameApprovedSite(approvedOrigin: string, pageUrl: string): boolean {
   try { return new URL(pageUrl).origin === approvedOrigin; } catch { return false; }
 }
+
+/** The same page as the one approved: the same address, apart from its fragment (a fragment change does not load another page). */
+export function samePage(approved: string, current: string) {
+  try {
+    const a = new URL(approved), b = new URL(current);
+    a.hash = ""; b.hash = "";
+    return a.href === b.href;
+  } catch { return false; }
+}

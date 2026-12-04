@@ -6,7 +6,7 @@ import { agentWebUrl, browserCommand, classifyBrowserAddress, elementPickId, loo
 import { appendElementComments, attachedPickIds, MAX_ATTACHED_PICTURES, MAX_ELEMENT_COMMENTS, serializeElementComments, type ElementComment } from "../src/element-comment";
 import { createBrowserAgentBridge, type BridgeDeps, type BridgeRun, type BridgeTab } from "../src/host/browser-agent-bridge";
 import { cleanReply, formatAxTree, formatPageText, MAX_CONSOLE_ENTRIES, pushConsoleEntry, type ConsoleEntry } from "../src/host/browser-agent-format";
-import { agentMayUsePage, agentNavigateTarget, agentRequestRefusal, sameApprovedSite, type AgentGateInput } from "../src/host/browser-agent-policy";
+import { agentMayUsePage, agentNavigateTarget, agentRequestRefusal, sameApprovedSite, samePage, type AgentGateInput } from "../src/host/browser-agent-policy";
 import { locateScript } from "../src/host/browser-agent-page";
 import { forgetPicks, pictureFor, rememberPick } from "../src/host/browser-pick-store";
 
@@ -130,8 +130,8 @@ function harness(options: { run?: Partial<BridgeRun>; enabled?: boolean; web?: b
     waitForLoad: async () => undefined,
     where: () => ({ url, title: "Fixture" }),
     read: async (mode: string) => (calls.push("read " + mode), { status: "ok", url, text: "Counter: 0" } as BrowserAgentReply),
-    click: async (selector: string, origin: string, signal: AbortSignal) => {
-      calls.push(`click ${selector} ${origin}`);
+    click: async (selector: string, origin: string, signal: AbortSignal, page?: string) => {
+      calls.push(`click ${selector} ${origin}${page ? " " + page : ""}`);
       if (release) await new Promise<void>((resolve, reject) => { release = resolve; signal.addEventListener("abort", () => reject(signal.reason), { once: true }); });
       return { status: "ok", url } as BrowserAgentReply;
     },
@@ -263,6 +263,8 @@ test("a click is passed with the approved site; a picked element's picture is se
   await h.ask({ tool: "navigate", url: "http://localhost:3000/" });
   await h.ask({ tool: "click", selector: "#add", origin: "http://localhost:3000" });
   assert.deepEqual(h.calls.slice(-1), ["click #add http://localhost:3000"]);
+  await h.ask({ tool: "click", selector: "#add", origin: "http://localhost:3000", url: "http://localhost:3000/" });
+  assert.deepEqual(h.calls.slice(-1), ["click #add http://localhost:3000 http://localhost:3000/"], "the approved page goes to the driver");
   rememberPick("pick-0123abcd", { mediaType: "image/png", base64: "AAEC", url: "http://localhost:3000/" });
   const fresh = harness();
   const picture = await fresh.ask({ tool: "screenshot", pick: "pick-0123abcd" });
@@ -526,4 +528,12 @@ test("the panel's switch command for public sites is typed", () => {
   assert.ok(browserCommand.safeParse({ type: "agent-web", enabled: true }).success);
   assert.equal(browserCommand.safeParse({ type: "agent-web" }).success, false);
   assert.equal(browserCommand.safeParse({ type: "agent-web", enabled: true, extra: 1 }).success, false);
+});
+
+test("an act runs only on the page that was approved, apart from its fragment", () => {
+  assert.equal(samePage("http://localhost:3000/admin?tab=a", "http://localhost:3000/admin?tab=a#top"), true);
+  assert.equal(samePage("http://localhost:3000/page-a", "http://localhost:3000/page-b"), false);
+  assert.equal(samePage("http://localhost:3000/admin?tab=a", "http://localhost:3000/admin?tab=b"), false);
+  assert.equal(samePage("not a url", "http://localhost:3000/"), false);
+  assert.equal(browserAgentRequest.safeParse({ tool: "click", selector: "#a", origin: "http://localhost:3000", url: "http://localhost:3000/a" }).success, true);
 });

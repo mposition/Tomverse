@@ -130,6 +130,8 @@ test("every click and typing is a card in every mode that acts, local pages incl
     assert.deepEqual(w.cards.map((card) => [card.tool, card.browser?.selector, card.browser?.origin, card.canRemember]),
       [["browser_click", 'a[href="/admin/models/minimax-m4"]', "http://localhost:3000", true], ["browser_type", "#q", "http://localhost:3000", true]], mode);
     assert.ok(!w.requests.some((request) => request.tool === "read"), "no page name decides a card");
+    assert.deepEqual(w.requests.filter((request) => request.tool === "click").map((request) => "url" in request && request.url), ["http://localhost:3000/"],
+      "the click names the page the card showed, so a tab that moved on the same site does nothing");
   }
 
   const run = world({ mode: "allow_all", answer: "run" });

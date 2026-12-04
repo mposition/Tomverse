@@ -4,7 +4,7 @@ import type { BrowserAgentReply } from "../../../tomverse-cli/src/browser-tools"
 import type { ElementPick } from "../browser-contract";
 import { describePickedFunction, elementBoxScript, focusScript, locateScript, readTextScript } from "./browser-agent-page";
 import { formatAxTree, formatPageText, pushConsoleEntry, type AxNode, type ConsoleEntry } from "./browser-agent-format";
-import { sameApprovedSite } from "./browser-agent-policy";
+import { sameApprovedSite, samePage } from "./browser-agent-policy";
 import { rememberPick } from "./browser-pick-store";
 
 /**
@@ -34,6 +34,8 @@ function shrinkJpeg(base64: string): string {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const clamp = (value: number) => Math.max(1, Math.min(MAX_CLIP, Math.round(value)));
+
+const MOVED = "The tab moved to another page while the user was deciding. Nothing was done; read the page again.";
 
 export function createBrowserDriver(contents: WebContents, tab: string, view: { size(): { width: number; height: number }; failed(): boolean }) {
   const entries: ConsoleEntry[] = [];
@@ -143,8 +145,9 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       signal.throwIfAborted();
       return ok({ text: formatPageText(page, contents.getURL()) });
     },
-    async click(selector: string, origin: string, signal: AbortSignal): Promise<BrowserAgentReply> {
+    async click(selector: string, origin: string, signal: AbortSignal, url?: string): Promise<BrowserAgentReply> {
       if (!sameApprovedSite(origin, contents.getURL())) return fail("The page is no longer on the site the user approved. Nothing was done.");
+      if (url !== undefined && !samePage(url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
       const spot = await evalPage<Spot>(locateScript(selector, false));
@@ -156,8 +159,9 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       await settle();
       return ok();
     },
-    async type(input: { selector: string; origin: string; text: string; clear: boolean; submit: boolean }, signal: AbortSignal): Promise<BrowserAgentReply> {
+    async type(input: { selector: string; origin: string; url?: string; text: string; clear: boolean; submit: boolean }, signal: AbortSignal): Promise<BrowserAgentReply> {
       if (!sameApprovedSite(input.origin, contents.getURL())) return fail("The page is no longer on the site the user approved. Nothing was done.");
+      if (input.url !== undefined && !samePage(input.url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
       const spot = await evalPage<Spot>(locateScript(input.selector, true));

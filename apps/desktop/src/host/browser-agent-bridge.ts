@@ -109,7 +109,7 @@ export function createBrowserAgentBridge(deps: BridgeDeps) {
     if (request.tool === "console") return view.driver.console(request.clear);
     await waitForSize(view, signal);
     let reply: BrowserAgentReply;
-    if (request.tool === "click") reply = await view.driver.click(request.selector, request.origin, signal);
+    if (request.tool === "click") reply = await view.driver.click(request.selector, request.origin, signal, request.url);
     else if (request.tool === "type") reply = await view.driver.type(request, signal);
     else return view.driver.screenshot(request.selector, signal);
     const moved = view.takeBlocked();

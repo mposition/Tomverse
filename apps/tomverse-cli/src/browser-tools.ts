@@ -19,14 +19,16 @@ export const BROWSER_ACT_TOOLS = ["browser_click", "browser_type"] as const;
 
 const selector = z.string().trim().min(1).max(500);
 const origin = z.string().min(1).max(200);
+/** The page the person approved the act on (optional): the tab must still be on it, not only on its site. */
+const approvedUrl = z.string().min(1).max(2048).optional();
 /** The id of an element the person picked in the browser panel; the host holds the picture. */
 export const elementPickId = z.string().regex(/^pick-[0-9a-f]{8}$/);
 
 export const browserAgentRequest = z.discriminatedUnion("tool", [
     z.object({ tool: z.literal("navigate"), url: z.string().trim().min(1).max(2048) }).strict(),
     z.object({ tool: z.literal("read"), mode: z.enum(["text", "tree"]) }).strict(),
-    z.object({ tool: z.literal("click"), selector, origin }).strict(),
-    z.object({ tool: z.literal("type"), selector, origin, text: z.string().max(4000), clear: z.boolean(), submit: z.boolean() }).strict(),
+    z.object({ tool: z.literal("click"), selector, origin, url: approvedUrl }).strict(),
+    z.object({ tool: z.literal("type"), selector, origin, url: approvedUrl, text: z.string().max(4000), clear: z.boolean(), submit: z.boolean() }).strict(),
     z.object({ tool: z.literal("screenshot"), selector: selector.optional(), pick: elementPickId.optional() }).strict()
         .refine((request) => !(request.selector && request.pick), "Choose a selector or a picked element, not both."),
     z.object({ tool: z.literal("console"), clear: z.boolean() }).strict(),
