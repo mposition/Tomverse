@@ -13,7 +13,7 @@ import type { ApprovalRequest } from "../contract";
  *
  * - Reading (read, screenshot, console) and opening a local page need no card, in every mode.
  * - Opening a public site asks the person once per site for the run, in every mode (as web_fetch and the API run do); a deny rule
- *   of the person's permission rules for the site (a web_fetch rule) refuses it without a card.
+ *   of the person's permission rules for the site (a web_fetch rule) refuses it without a card, and an ask rule asks at every open.
  * - Read only: nothing is clicked or typed.
  * - Every other mode: each click and each typing is a card, as for the API agent. A web app can post, pay or delete from any control
  *   or from typing alone, and a local development server can reach real services, so no page name or address skips the person. On a
@@ -64,8 +64,11 @@ export type CliBrowserDeps = {
   mode(): PermissionModeId;
   /** The person's second switch was on when the run started (the host checks it again at every address). */
   web: boolean;
-  /** Why the person's permission rules refuse this site (a deny rule for web_fetch), or null; read at every public address. */
-  siteRefusal(url: string, host: string): string | null;
+  /**
+   * What the person's permission rules say about this site (web_fetch rules), read at every public address: refuse (a deny
+   * rule, or rules that cannot be read), askEachTime (an ask rule: no approval of the run skips it), or null (the per-site card).
+   */
+  siteRule(url: string, host: string): { refuse: string } | { askEachTime: true } | null;
   /** Puts a card to the person: "once", "run" (allow for this run, offered only where canRemember is set) or "deny". */
   ask(request: ApprovalRequest, signal: AbortSignal): Promise<"once" | "run" | "deny">;
   root: string;
@@ -102,13 +105,14 @@ export function createCliBrowserTools(deps: CliBrowserDeps) {
       const target = classifyWebUrl(url);
       if (!target.ok) return failure(target.reason);
       if (clean(url) !== url || detectSecrets(url).length) return failure("The address contains a credential, so it is not opened.");
-      const refusal = deps.siteRefusal(target.url.href, target.host);
-      if (refusal) return failure(refusal);
-      if (!sites.has(target.host)) {
+      const rule = deps.siteRule(target.url.href, target.host);
+      if (rule && "refuse" in rule) return failure(rule.refuse);
+      const eachTime = rule !== null;
+      if (eachTime || !sites.has(target.host)) {
         if (await card({ tool: "browser_navigate", web: { url: clean(target.url.href), host: clean(target.host) } }, signal) !== "once") {
           return failure("The user did not allow opening " + target.host + ". Do not try another way to reach it.");
         }
-        sites.add(target.host);
+        if (!eachTime) sites.add(target.host);
       }
     }
     const reply = await call({ tool: "navigate", url }, signal);

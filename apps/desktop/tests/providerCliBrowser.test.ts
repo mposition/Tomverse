@@ -34,7 +34,7 @@ const CONTROLS = [
 
 type Answer = "once" | "run" | "deny";
 
-function world(options: { mode?: PermissionModeId; web?: boolean; answer?: Answer; deny?: string; onCard?: () => void; refusal?: () => string | null } = {}) {
+function world(options: { mode?: PermissionModeId; web?: boolean; answer?: Answer; deny?: string; onCard?: () => void; refusal?: () => string | null; askHost?: string } = {}) {
   let mode: PermissionModeId = options.mode ?? "allow_all";
   let current = "about:blank";
   const requests: BrowserAgentRequest[] = [];
@@ -48,7 +48,10 @@ function world(options: { mode?: PermissionModeId; web?: boolean; answer?: Answe
       return { status: "ok", url: current, title: "Admin" };
     },
     mode: () => mode, web: options.web ?? true, root: "/work", clean: (text) => text,
-    siteRefusal: (_url, host) => options.refusal?.() ?? (options.deny === host ? "Denied by your project permission rule: web_fetch(" + host + ")." : null),
+    siteRule: (_url, host) => {
+      const refuse = options.refusal?.() ?? (options.deny === host ? "Denied by your project permission rule: web_fetch(" + host + ")." : null);
+      return refuse ? { refuse } : options.askHost === host ? { askEachTime: true as const } : null;
+    },
     ask: async (request) => { cards.push(request); options.onCard?.(); return options.answer ?? "once"; },
   });
   return { tools, requests, cards, setMode: (next: PermissionModeId) => { mode = next; } };
@@ -208,6 +211,15 @@ test("on a public site every click and typing is a card, in Allow all too; a den
   assert.match(again.content[0]!.text!, /could not be read/);
   assert.equal(later.cards.length, 1);
   assert.equal(later.requests.filter((request) => request.tool === "navigate").length, 1);
+
+  // An ask rule for the site asks at every open: no approval of the run skips it.
+  const asks = world({ mode: "allow_all", askHost: "tomverse.app" });
+  const a = serverOf(asks.tools);
+  await a.call("browser_navigate", { url: "https://tomverse.app/admin" });
+  await a.call("browser_navigate", { url: "https://tomverse.app/admin/models" });
+  await a.call("browser_navigate", { url: "https://example.com/" });
+  await a.call("browser_navigate", { url: "https://example.com/docs" });
+  assert.deepEqual(asks.cards.map((card) => card.web?.host), ["tomverse.app", "tomverse.app", "example.com"]);
 });
 
 class FakeProcess implements LaneProcess {

@@ -800,15 +800,18 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const browserTools = claude && command.browserAgent && !command.project.remote ? createCliBrowserTools({
       host: (request, signal) => requestBrowserAgent(control, request, signal), web: command.browserWeb === true,
       // A deny rule for the site (web_fetch, the rule the API run applies to browser_navigate) refuses it; unreadable rules refuse every site.
-      siteRefusal: (url, host) => {
+      siteRule: (url, host) => {
         try {
           // PermissionRuleStore.effective() throws when a rules file cannot be read (it never yields evaluate's "unreadable",
           // which evaluate would answer with a card); the catch below refuses every public site then, a site approved earlier
           // in the run included, so no site opens without its rules having been checked.
           const verdict = evaluatePermission({ approvalId: "browser", toolCallId: "browser", toolName: "browser_navigate", input: { url }, web: { url, host } },
             { mode: "ask", rules: projectRules() });
-          return verdict.kind === "deny" ? verdict.reason : null;
-        } catch { return "The permission rules could not be read, so no public site is opened."; }
+          if (verdict.kind === "deny") return { refuse: verdict.reason };
+          // Anything that asks but the ordinary "a site you approved" boundary (an ask rule, say) is asked at every open.
+          if (verdict.kind === "human" && !(verdict.policy.source === "boundary" && verdict.policy.detail === "web_host")) return { askEachTime: true };
+          return null;
+        } catch { return { refuse: "The permission rules could not be read, so no public site is opened." }; }
       },
       // The stricter of the run's grant and the person's mode now; Allow all also needs a project without restrictive rules.
       mode: () => permissionSetting?.mode === "read_only" ? "read_only" : runMode === "allow_all" && !canInspect() ? "ask" : runMode,
