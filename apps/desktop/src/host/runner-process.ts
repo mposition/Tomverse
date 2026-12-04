@@ -36,6 +36,7 @@ import { nativePatches, openNativeEdits, verifiedContinuationEdits } from "./nat
 import type { ClaudeTurnObservation } from "./claude-turn";
 import { codeProcessLaunch } from "./code-process-launch";
 import { codeMemoryFor } from "./code-memory";
+import { cliMemoryGuidance, keepMemoryNotes, MEMORY_SEARCHES_PER_TURN, memorySearchResult, splitMemoryNotes, splitMemorySearch } from "./provider-cli-memory";
 import type { BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tools";
 import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-tools";
 import { createReviewWorker } from "./review-worker";
@@ -739,6 +740,12 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective();
     };
     const gitRequested = !!command.githubSignIn && !command.project.remote && command.permission !== "read_only";
+    // The same notes file as the Tomverse API runtime (and a worktree task uses the project it was made from), so a fact one CLI
+    // learned reaches the next task whichever CLI or model runs it. A private task (no saved history) and a remote one keep none.
+    const memory = task.savedLocally && !command.project.remote
+      ? codeMemoryFor(process.env.TOMVERSE_DESKTOP_CODE_MEMORY, command.sourceProject ?? command.project, clean) : undefined;
+    let memorySearches = 0;
+    const keptNotes: string[] = [];
     let gitActionsClosed = false;
     const usedGitActions = new Set<AgentGitAction["kind"]>();
     let rejectedGitReplies = 0;
@@ -793,7 +800,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       } catch { return "Desktop could not verify this project action. Check the selected project and its permission rules."; }
     };
     const acpResults: { request: LocalAction; result: string }[] = [];
-    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null; gitRejected: string | null } = { local: null, ssh: null, write: null, git: null, gitRejected: null };
+    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null; gitRejected: string | null; memorySearch: string | null } = { local: null, ssh: null, write: null, git: null, gitRejected: null, memorySearch: null };
     let runMode = command.permission;
     // The browser panel for Claude Code (the person's default-off switch, read by the main process): a loopback server of this run
     // whose tools take every decision themselves (provider-cli-browser.ts); the main process checks each request against the live run.
@@ -829,6 +836,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       proposals.write = null;
       proposals.git = null;
       proposals.gitRejected = null;
+      proposals.memorySearch = null;
+      const memoryGuidance = cliMemoryGuidance(memory);
       const offerWrite = command.provider === "openai" && runMode === "ask";
       const writable = cliPermissionPlan(command.provider, runMode).grants !== "read_only";
       return runProviderCli({
@@ -839,13 +848,32 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []),
           ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
-          ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
+          ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : []),
+          ...(memoryGuidance ? ["--- Tomverse Code project memory ---", memoryGuidance] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
           if (["message", "delta", "command", "tool", "files"].includes(event.type)) {
             proposals.git = null;
             proposals.gitRejected = null;
             proposals.local = null;
+            proposals.memorySearch = null;
+          }
+          if (event.type === "message" && memory) {
+            // Notes are kept without a card, as remember_fact is; the block never shows in the answer.
+            const noted = splitMemoryNotes(event.text);
+            if (noted) {
+              keptNotes.push(...keepMemoryNotes(memory, noted.notes));
+              event = { ...event, text: noted.prose };
+            }
+            const search = memorySearches < MEMORY_SEARCHES_PER_TURN ? splitMemorySearch(event.text) : null;
+            if (search) {
+              proposals.memorySearch = search.query;
+              transcript.clearStreaming();
+              if (search.prose) transcript.apply({ ...event, text: search.prose });
+              refreshSoon();
+              return;
+            }
+            if (noted && !noted.prose) { transcript.clearStreaming(); refreshSoon(); return; }
           }
           if (event.type === "message") {
             const local = splitLocalProposal(event.text);
@@ -1005,11 +1033,22 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean, source);
     };
-    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || acpResults.length) && !control.abort.signal.aborted; pass++) {
+    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || proposals.memorySearch || acpResults.length) && !control.abort.signal.aborted; pass++) {
       const signal = control.abort.signal;
       if (pass >= 6) {
         leading.push({ role: "assistant", text: "This turn reached its approval limit. Review the completed steps before continuing." });
         break;
+      }
+      const memoryQuery = proposals.memorySearch;
+      if (memoryQuery && memory) {
+        preserveTranscript();
+        memorySearches++;
+        const found = memory.search(memoryQuery);
+        leading.push({ role: "event", text: clean(`Memory search · ${memoryQuery} · ${found.length}`) });
+        refresh();
+        currentPrompt += "\n\n" + clean(memorySearchResult(memoryQuery, found));
+        result = await runCli(currentPrompt);
+        continue;
       }
       const local = proposals.local;
       if (local || acpResults.length) {
@@ -1058,7 +1097,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           const reply: AgentGitResult | null = permitted ? await requestGitAction(control, action, signal) : { status: "denied" };
           if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
           evidence = JSON.stringify(reply ?? { status: "unknown" });
-          gitActionsClosed = reply?.status !== "committed";
+          // A commit or a branch leaves the turn open for the pull request that follows; anything else ends this turn's Git actions.
+          gitActionsClosed = reply?.status !== "committed" && reply?.status !== "branched";
           leading.push({ role: "event", text: clean(describeGitResult(reply)) });
         }
         refresh();
@@ -1141,6 +1181,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     transcript.clearStreaming();
     task.entries = [...leading, ...transcript.entries];
     task.changes = changes();
+    if (keptNotes.length) task.entries.push({ role: "event", text: clean(`Memory · ${keptNotes.join(" · ")}`) });
     if (result.notice) task.entries.push(desktopCodeNotice(result.notice));
     if (result.status === "failed" || result.status === "unknown") {
       const detail = clean([result.error, result.stderr.trim()].filter(Boolean).join("\n")).slice(0, 1_500);
@@ -1814,7 +1855,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       // Installed plugins are read from the same Tomverse folder the settings screens use (the worker's own environment has no TOMVERSE_HOME).
       extensions: !continuation && savedCap === undefined ? discoverForRuntime(workspace.root) : undefined,
       memory: !continuation && savedCap === undefined && task.savedLocally && !usesCodePlugin
-        ? codeMemoryFor(process.env.TOMVERSE_DESKTOP_CODE_MEMORY, command.project, clean) : undefined,
+        ? codeMemoryFor(process.env.TOMVERSE_DESKTOP_CODE_MEMORY, command.sourceProject ?? command.project, clean) : undefined,
       taskPlan: mode === "ask" ? undefined : mode,
       progressInstructions: mode === "ask" ? TASK_LIST_GUIDANCE : undefined,
       codePlugin: usesCodePlugin ? (action, signal) => requestCodePlugin(control, action, signal) : undefined,

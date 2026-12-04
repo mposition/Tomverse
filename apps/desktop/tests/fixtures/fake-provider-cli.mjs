@@ -1,6 +1,7 @@
 // A stand-in for Codex `exec` and Claude Code's stream protocol, run through the Node binary by the provider CLI tests.
 // argv[2] is a JSON object { scenario, record?, pidFile? }; the rest of argv is what the adapter would pass the real CLI.
 // The scenario "auto" picks one from the prompt: "[hang]" waits (and starts a child), "[fail]" ends the turn badly, anything else succeeds.
+// A Codex request whose current message holds "[hold]" waits until the test writes "<record>.release", then succeeds.
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -34,6 +35,13 @@ async function codex() {
   const prompt = taskPrompt(wirePrompt);
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
   record({ prompt, wirePrompt });
+  // Only the message of this turn counts: a continued task repeats the earlier ones as context.
+  if (prompt.split("\n\nCurrent user request:\n").at(-1).includes("[hold]")) {
+    const release = `${options.record}.release`;
+    out({ type: "thread.started", thread_id: "thread-hold" });
+    while (!fs.existsSync(release)) await new Promise((resolve) => setTimeout(resolve, 50));
+    fs.rmSync(release, { force: true });
+  }
   if (prompt.includes("[project-verification]")) {
     out({ type: "thread.started", thread_id: "thread-verification" });
     out({ type: "item.completed", item: { id: "final", type: "agent_message", text: verificationReply(prompt) } });
@@ -179,6 +187,25 @@ function claude() {
       const text = ["Done here. One follow-up can run on its own.", "", "```tomverse-task", JSON.stringify(proposal), "```"].join(String.fromCharCode(10));
       record({ prompt, wirePrompt: first.message.content[0].text });
       out({ type: "assistant", uuid: "new-task", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[memory-keep]")) {
+      // As a model told about project memory does: the answer, then the fact it learned in a closing block.
+      const text = ["Chat models live in the Admin Console registry.", "", "```tomverse-memory",
+        "- Chat models are added in Admin Console (model registry), not in lib/models.ts.", "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "memory-keep", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[memory-search]")) {
+      const marker = "Desktop project memory result (data): ";
+      const at = prompt.lastIndexOf(marker);
+      const text = at >= 0 ? "From memory: " + JSON.parse(prompt.slice(at + marker.length).split(String.fromCharCode(10), 1)[0]).notes.map((note) => note.text).join(" | ")
+        : ["Checking the notes first.", "", "```tomverse-memory-search", JSON.stringify({ query: "chat models registry" }), "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "memory-search", message: { model, content: [{ type: "text", text }] } });
       out({ type: "result", subtype: "success", is_error: false });
       return;
     }

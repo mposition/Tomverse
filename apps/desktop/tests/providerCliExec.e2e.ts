@@ -54,9 +54,11 @@ test("an existing task switches trusted CLI channels and uses the API only after
 
 test("Claude Code reads and clicks in the Desktop browser panel through its run's browser server, only with the switch on", cliFixture, () => exerciseProviderCli("browser"));
 
+test("a message sent while a CLI turn runs waits in an editable queue and continues the same task in order", cliFixture, () => exerciseProviderCli("queue"));
+
 test("Code acknowledges a delayed send immediately and reports the host GitHub sign-in without another shell approval", cliFixture, () => exerciseProviderCli("github"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github" | "browser") {
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github" | "browser" | "queue") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -284,6 +286,73 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       } finally { site.close(); }
       return;
     }
+    if (scenario === "queue") {
+      // A CLI reads one prompt per run, so a message written while it works waits in the window's queue and goes out as the
+      // next turn of the same task, in order, once the turn completes. "Send now" stops the turn and sends that message first.
+      const release = () => writeFile(`${record}.release`, "");
+      const editor = page.getByRole("textbox", { name: "Code request" });
+      const queue = page.getByTestId("code-queue");
+      const users = async () => (await state()).task?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : []) ?? [];
+      const current = async () => { try { return (await seen()).prompt.split("\n\nCurrent user request:\n").at(-1) ?? ""; } catch { return ""; } };
+      const enqueue = async (text: string) => {
+        await editor.fill(text);
+        await page.getByRole("button", { name: "Queue", exact: true }).click();
+        await expect(editor).toHaveValue("");
+        await expect(queue.getByText(text, { exact: true })).toBeVisible();
+      };
+      await setPermission("allow_all");
+      await chooseCli("GPT 6.2 Astra");
+      await send("First turn [hold]");
+      await expect.poll(current, { timeout: 30_000 }).toContain("First turn [hold]");
+      assert.equal((await state()).busy, true);
+      await expect(page.getByRole("button", { name: "Stop Code task", exact: true })).toBeVisible();
+      await enqueue("Queued one");
+      await enqueue("Queued two [hold]");
+      await expect(queue).toContainText("Queued · 2");
+      await expect(queue).toContainText("The CLI reads one message per turn.");
+      await queue.getByRole("button", { name: "Edit queued message" }).first().click();
+      await queue.getByRole("textbox", { name: "Edit queued message" }).fill("Queued one, edited");
+      await queue.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(queue.getByText("Queued one, edited", { exact: true })).toBeVisible();
+      // Nothing reached the CLI while its turn ran.
+      assert.match(await current(), /First turn \[hold\]/);
+      assert.deepEqual(await users(), ["First turn [hold]"]);
+      // The queue survives a reload of the window while the turn still runs.
+      await page.reload();
+      await expect(queue).toContainText("Queued · 2");
+      await release();
+      await expect.poll(users, { timeout: 60_000 }).toEqual(["First turn [hold]", "Queued one, edited", "Queued two [hold]"]);
+      await expect.poll(current, { timeout: 30_000 }).toContain("Queued two [hold]");
+      await expect(queue).toHaveCount(0);
+      const taskId = (await state()).task?.id;
+      assert.ok(taskId);
+
+      // Stop the running turn and send the chosen message first; the other one follows when that turn completes.
+      await enqueue("Queued three");
+      await enqueue("Queued four");
+      await queue.locator("li").filter({ hasText: "Queued four" }).getByRole("button", { name: "Stop the turn and send this now" }).click();
+      await expect.poll(users, { timeout: 60_000 }).toEqual(["First turn [hold]", "Queued one, edited", "Queued two [hold]", "Queued four", "Queued three"]);
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      assert.equal((await state()).task?.status, "completed");
+      assert.equal((await state()).task?.id, taskId, "every queued message continued the same task");
+      assert.match(await current(), /Queued three/);
+      await expect(queue).toHaveCount(0);
+
+      // A turn the person stops keeps the queue: nothing is sent until they send or remove it.
+      await send("Last turn [hold]");
+      await expect.poll(current, { timeout: 30_000 }).toContain("Last turn [hold]");
+      await enqueue("Held message");
+      await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
+      await expect.poll(async () => (await state()).task?.status, { timeout: 60_000 }).toBe("stopped");
+      await expect(queue).toContainText("The turn did not finish, so these were not sent.");
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      assert.equal((await users()).at(-1), "Last turn [hold]");
+      assert.match(await current(), /Last turn \[hold\]/);
+      await queue.getByRole("button", { name: "Remove queued message" }).click();
+      await expect(queue).toHaveCount(0);
+      assert.equal((await state()).busy, false);
+      return;
+    }
     if (scenario === "github") {
       const check = "Route to a Claude catalogue alias [github-status] and check the GitHub login";
       const editor = page.getByRole("textbox", { name: "Code request" });
@@ -434,6 +503,22 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       assert.equal(started?.execution?.executionMode, "provider_cli");
       assert.equal(started?.execution?.provider, "anthropic");
       assert.deepEqual(started?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : []), ["Fix the fixture sidebar width and add its test. [follow-up]"]);
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      // Project memory: a CLI keeps a fact at the end of its answer; the block is not shown, and the next task starts with it.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Where are chat models configured? [memory-keep]");
+      assert.match((await seen()).wirePrompt, /--- Tomverse Code project memory ---[\s\S]*fenced tomverse-memory block/);
+      await expect(page.getByText("Chat models live in the Admin Console registry.", { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await expect(page.getByText("tomverse-memory")).toHaveCount(0);
+      assert.ok((await state()).task?.entries.some((entry) => entry.role === "event" && /^Memory · Chat models are added in Admin Console/.test(entry.text)));
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Which file holds the chat model list? [memory-search]");
+      await expect(page.getByText("From memory: Chat models are added in Admin Console (model registry), not in lib/models.ts.", { exact: true }))
+        .toBeVisible({ timeout: 30_000 });
+      assert.match((await seen()).wirePrompt, /<project-memory>\n- Chat models are added in Admin Console/, "a new task starts with the kept note");
       await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
       await newTask();
       await chooseCli("GPT 6.2 Astra");

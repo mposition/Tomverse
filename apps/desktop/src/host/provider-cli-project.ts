@@ -64,7 +64,8 @@ export function localActionForShell(approval: CliApproval): LocalAction | null {
     ...(input.data.timeout && { timeoutMs: Math.min(300_000, input.data.timeout) }) }).data ?? null : null;
 }
 
-function availablePath(value: string, workspace: Workspace) {
+/** An ordinary project path a host read may show: not a credential file and not under a folder project reads skip. */
+export function availablePath(value: string, workspace: Workspace) {
   return !namesCredential(value, workspace.root) && !value.split(/[\\/]/).some(part => SKIPPED_DIRS.has(part.toLowerCase()));
 }
 

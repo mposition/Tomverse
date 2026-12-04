@@ -768,6 +768,8 @@ summary.code-task-list-row:hover .code-task-list-title { text-decoration: underl
 .execution-memory ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .execution-memory li { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .execution-memory li > span { min-width: 0; overflow-wrap: anywhere; }
+.execution-memory-add { display: flex; gap: 6px; }
+.execution-memory-add input { flex: 1; min-width: 0; }
 .code-background { display: grid; gap: 4px; margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
 .code-background small { color: var(--muted); }
 .code-background ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }

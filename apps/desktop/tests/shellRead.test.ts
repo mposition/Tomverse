@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -172,4 +172,123 @@ test("the CLI's view of a host-answered line is a done command with its results,
   const [failed] = parse({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", is_error: true,
     content: "FAIL\n" + shellReadNote([]) }] } });
   assert.equal((failed as { state: string }).state, "failed");
+});
+
+test("the reported git grep line is one host plan, with literal paths and the exclusion kept", () => {
+  const root = "H:\\Project\\ai-chat-hub";
+  const command = `cd "H:/Project/ai-chat-hub" && git grep -n -i -E "glm[-_ ]?5[.-]?4|minimax[-_ ]?m4" -- . ':!node_modules' | head -80`;
+  const plan = readOnlyShellPlan(bash(command), root, "win32");
+  assert.ok(plan);
+  assert.deepEqual(plan.items[1]!.step, { kind: "git", grep: "lines", args: ["grep", "--no-color", "--no-textconv", "--no-full-name", "-z", "-I", "-n", "-i", "-E",
+    "-e", "glm[-_ ]?5[.-]?4|minimax[-_ ]?m4", "--", ":(literal).", ":(exclude)node_modules"] });
+  assert.deepEqual(plan.items[1]!.filters, [{ kind: "head", lines: 80 }]);
+  for (const served of ["git grep -rn foo", "git grep -C3 -e foo -e bar src", "git grep -l foo -- '*.ts'", "git grep --count foo",
+    "git grep -nw foo -- src ':^src/vendor'", "git grep --max-count 2 foo", "git --no-pager grep foo", "sed -n '5,20p' notes.txt", "sed -n 3p notes.txt"]) {
+    assert.ok(readOnlyShellPlan(bash(served), "/work/project", "linux"), served);
+  }
+});
+
+test("git grep that hides file names, reads a pattern file, runs a program or leaves the project keeps the card", () => {
+  for (const command of ["git grep -h foo", "git grep --heading foo", "git grep -z foo", "git grep --null foo", "git grep -f .env",
+    "git grep -O foo", "git grep --open-files-in-pager=vi foo", "git grep --no-index foo", "git grep --full-name foo", "git grep -q foo",
+    "git grep --recurse-submodules foo", "git grep -p foo", "git grep --textconv foo", "git grep foo -- ../other", "git grep foo -- '../*.ts'",
+    "git grep foo -- '/etc/*'", "git grep foo -- .env", "git grep foo -- ':(top)src'", "git grep foo -- ':!:(top)x'", "git grep -C x foo", "git grep -e foo --and -e bar", "git grep --not -e foo",
+    "git grep", "sed -i 's/a/b/' notes.txt", "sed -n '1,5p' .env", "sed -n '1,5p' ../x", "sed -n '5,1p' notes.txt", "sed -n 1p",
+    "sed -n '1,3p;w out' notes.txt"]) {
+    assert.equal(readOnlyShellPlan(bash(command), "/work/project", "linux"), null, command);
+  }
+});
+
+test("git grep runs with Git, drops credential files from lines and names, and sed prints a line range", async () => {
+  const root = project();
+  const proj = bindProjectRoot(root);
+  const run = async (command: string) => {
+    const plan = readOnlyShellPlan(bash(command), root);
+    assert.ok(plan, command);
+    return runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
+      git: (folder, args, scoped) => readGitInFolder(proj, folder, args, scoped) }, new AbortController().signal);
+  };
+  const [match] = await run("git grep -n -e 'line 30'");
+  assert.deepEqual([match!.exitCode, match!.output], [0, "notes.txt:30:line 30"]);
+  // .env is untracked and not ignored, so --untracked searches it; its lines and its name never reach the CLI.
+  const [lines] = await run("git grep -n --untracked -e TOKEN -e 'line 1$'");
+  assert.deepEqual([lines!.exitCode, lines!.output], [0, "notes.txt:1:line 1"]);
+  const [names] = await run("git grep -l --untracked -e TOKEN -e 'line 1$'");
+  assert.equal(names!.output, "notes.txt");
+  const [onlySecret] = await run("git grep --untracked TOKEN");
+  assert.deepEqual([onlySecret!.exitCode, onlySecret!.output], [1, ""]);
+  // A group separator stays between groups of one shown file and never marks where a credential file's lines were.
+  const [groups] = await run("git grep -n -C1 -e 'line 5$' -e 'line 15$'");
+  const rows = (from: number) => [from, from + 1, from + 2].map(n => "notes.txt:" + n + ":line " + n).join("\n");
+  assert.equal(groups!.output, rows(4) + "\n--\n" + rows(14));
+  const [guess] = await run("git grep --untracked -n -C1 -e 'line 30$' -e TOKEN");
+  assert.equal(guess!.output, "notes.txt:29:line 29\nnotes.txt:30:line 30");
+  const [none] = await run("git grep nothing-matches-this");
+  assert.deepEqual([none!.exitCode, none!.output], [1, ""]);
+  const [excluded] = await run("git grep -c line -- . ':!notes.txt'");
+  assert.deepEqual([excluded!.exitCode, excluded!.output], [1, ""]);
+  assert.equal((await run(`cd locales && git grep -n "export const"`))[1]!.output, "desktopCodeProjects.ts:1:export const a = 1;");
+  const [range] = await run("sed -n '2,3p' notes.txt");
+  assert.equal(range!.output, "line 2\nline 3");
+  const [past] = await run("sed -n '40,50p' notes.txt");
+  assert.deepEqual([past!.exitCode, past!.output], [0, ""]);
+});
+
+test("git grep never shows a hard link to a credential file, and a name with a line break fails the read", async () => {
+  const root = project();
+  const proj = bindProjectRoot(root);
+  linkSync(join(root, ".env"), join(root, "plain.txt"));
+  const host = (git: (folder: string, args: string[], scoped: boolean) => Promise<string>) =>
+    ({ project: proj, workspace: () => new Workspace(root), redact: (text: string) => text, git });
+  const run = async (command: string, git = (folder: string, args: string[], scoped: boolean) => readGitInFolder(proj, folder, args, scoped)) => {
+    const plan = readOnlyShellPlan(bash(command), root);
+    assert.ok(plan, command);
+    return runReadOnlyShell(plan, host(git), new AbortController().signal);
+  };
+  const [linked] = await run("git grep -n --untracked TOKEN");
+  assert.deepEqual([linked!.exitCode, linked!.output], [1, ""]);
+  const [listed] = await run("git grep -l --untracked TOKEN");
+  assert.deepEqual([listed!.exitCode, listed!.output], [1, ""]);
+  // A name such as "secrets/.env<newline>notes.txt" ends in an ordinary name: the read fails rather than judging that piece.
+  const crafted = async (_folder: string, args: string[]) => args.includes("-l") ? "secrets/.env\nnotes.txt\0" : "secrets/.env\nnotes.txt\x001\0TOKEN=abc\n";
+  const [broken] = await run("git grep -n TOKEN", crafted);
+  assert.equal(broken!.exitCode, 128);
+  assert.doesNotMatch(broken!.output, /abc/);
+  // A line whose name is not in the listing of the same search is never shown.
+  const [stray] = await run("git grep -n TOKEN", async (_folder, args) => args.includes("-l") ? "notes.txt\0" : "notes.txt\x001\0x\nother.txt\x001\0TOKEN=abc\n");
+  assert.deepEqual([stray!.exitCode, /abc/.test(stray!.output)], [128, false]);
+  assert.equal(readOnlyShellPlan(bash("git grep --cached TOKEN"), root), null);
+});
+
+test("git grep hides folders project reads skip, and sed fails on a file the read refuses", async () => {
+  const root = project();
+  const proj = bindProjectRoot(root);
+  mkdirSync(join(root, ".cache"));
+  writeFileSync(join(root, ".cache", "kept.txt"), "CACHED value\n");
+  writeFileSync(join(root, "visible.txt"), "CACHED value\n");
+  writeFileSync(join(root, "data.bin"), Buffer.from([0, 1, 2, 0, 10]));
+  execFileSync("git", ["add", ".cache", "visible.txt"], { cwd: root, stdio: "pipe" });
+  const run = async (command: string) => {
+    const plan = readOnlyShellPlan(bash(command), root);
+    assert.ok(plan, command);
+    return runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
+      git: (folder, args, scoped) => readGitInFolder(proj, folder, args, scoped) }, new AbortController().signal);
+  };
+  const [lines] = await run("git grep -n CACHED");
+  assert.deepEqual([lines!.exitCode, lines!.output], [0, "visible.txt:1:CACHED value"]);
+  const [inside] = await run("git grep -n CACHED -- . ':!visible.txt'");
+  assert.deepEqual([inside!.exitCode, inside!.output], [1, ""]);
+  const [binary, after] = await run("sed -n 1p data.bin && pwd");
+  assert.equal(binary!.exitCode, 1);
+  assert.equal(after!.skipped, true);
+  // A range longer than one read, by lines or by bytes, says the file continues.
+  writeFileSync(join(root, "long.txt"), Array.from({ length: 900 }, (_, i) => "row " + (i + 1)).join("\n") + "\n");
+  writeFileSync(join(root, "wide.txt"), Array.from({ length: 20 }, () => "x".repeat(1_000)).join("\n") + "\n");
+  const [long] = await run("sed -n '1,900p' long.txt");
+  assert.match(long!.output, /\n\[file continues\]$/);
+  const [wide] = await run("sed -n '1,20p' wide.txt");
+  // A body at the byte limit plus the mark goes over the output limit, which marks the cut in its own words.
+  assert.match(wide!.output, /\n\[(file continues|output truncated)\]$/);
+  const [whole] = await run("sed -n '1,3p' long.txt");
+  assert.equal(whole!.output, "row 1\nrow 2\nrow 3");
 });

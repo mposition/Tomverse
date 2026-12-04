@@ -35,7 +35,8 @@ import { withWorkspaceReferences, type Workspace } from "./workspace.js";
 import { terminalReadTool, type TerminalReadReply, type TerminalReadRequest } from "./terminal-read.js";
 import { taskSshGuidance, taskSshInput, type TaskSshInput, type TaskSshReply } from "./task-ssh.js";
 
-const GIT_READ_ONLY_MODE = "Read-only mode: nothing is committed or pushed. Do not ask again; say what you would have committed.";
+const MEMORY_SEARCH_HINT = "Use search_memory to find them.";
+const GIT_READ_ONLY_MODE ="Read-only mode: nothing is committed or pushed. Do not ask again; say what you would have committed.";
 
 /**
  * The coding loop. The model plans, picks tools and summarises; this file
@@ -388,7 +389,7 @@ export class Runner {
 
     constructor(private readonly options: RunnerOptions) {
         this.nested = options.nestedInstructions ? new NestedInstructions(options.workspace) : undefined;
-        this.memoryBlock = options.memory?.prompt() ?? null;
+        this.memoryBlock = options.memory?.prompt({ searchHint: MEMORY_SEARCH_HINT }) ?? null;
         const window = options.journal.state.model.contextWindowTokens || 128_000;
         this.background = new BackgroundCommands({
             extraEnv: options.commandEnv,
@@ -403,6 +404,7 @@ export class Runner {
             ...(options.backgroundCommands ? { background: this.background } : {}),
             ...(this.nested ? { instructionsFor: (path: string) => this.nested!.forFile(path) } : {}),
             ...(options.memory && !options.journal.state.readOnly && options.taskPlan !== "plan" ? { remember: (fact: string) => options.memory!.add(fact) } : {}),
+            ...(options.memory ? { searchMemory: (query: string) => options.memory!.search(query) } : {}),
             ...(options.images ? { attachImage: (image: ImageAttachment) => {
                 if (this.pendingImages.length < MAX_IMAGES_PER_STEP) this.pendingImages.push(image);
             } } : {}),
@@ -966,7 +968,7 @@ export class Runner {
         }
         this.stopContinuations = 0;
         // Notes kept since the last task are part of this one.
-        this.memoryBlock = this.options.memory?.prompt() ?? null;
+        this.memoryBlock = this.options.memory?.prompt({ searchHint: MEMORY_SEARCH_HINT }) ?? null;
         const references = context?.references ?? [];
         const message = withWorkspaceReferences(prompt, references);
         this.markTurn("prompt", journal.state.tasks.length, context?.visiblePrompt ?? prompt);
