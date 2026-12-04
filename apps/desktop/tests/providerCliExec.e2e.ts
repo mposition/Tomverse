@@ -310,6 +310,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.getByText(/Received host check\./).first()).toBeVisible({ timeout: 30_000 });
       assert.equal(await readFile(join(root, "acp-verified"), "utf8"), "ok");
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // Allow all approves an agent's draft PR without a card (gitIntegration tests); the card is checked under "ask each time".
+      await setPermission("ask");
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await send("Create a draft PR [pr-proposal]");
