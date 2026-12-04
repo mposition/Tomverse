@@ -60,10 +60,10 @@ test("Create project registers folders, the picker lists, searches and favourite
     const page = await app.firstWindow();
     await page.getByRole("button", { name: "Code", exact: true }).click();
 
-    // The start screen offers "Create project", not "Open folder".
+    // The start screen offers "Create project" from the history column, not "Open folder".
     await expect(page.getByRole("button", { name: /Open (local )?folder/i })).toHaveCount(0);
     await expect(picker(page)).toContainText("Choose a project");
-    await page.getByTestId("create-project-welcome").click();
+    await page.getByTestId("create-project-sidebar").click();
     await page.getByTestId("project-existing-folder").click();
     await expect(picker(page)).toContainText("alpha");
     assert.equal((await state(page)).root, w.alpha);
@@ -502,7 +502,7 @@ test("a new folder is made inside the chosen parent with git init, and an earlie
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await expect.poll(async () => (await state(page)).codeProjects?.items.map((item) => item.folder)).toEqual([w.beta]);
 
-    await page.getByTestId("create-project-welcome").click();
+    await page.getByTestId("create-project-sidebar").click();
     await page.getByTestId("project-new-folder").click();
     await expect(page.getByTestId("project-new-form")).toContainText("You pick the parent folder next.");
     await page.getByTestId("project-new-name").fill("a/b");
