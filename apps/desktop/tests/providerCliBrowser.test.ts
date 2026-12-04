@@ -32,18 +32,21 @@ const CONTROLS = [
   '[button] "저장" -> #ko-save',
 ].join("\n");
 
-function world(options: { mode?: PermissionModeId; web?: boolean; answer?: boolean } = {}) {
+function world(options: { mode?: PermissionModeId; web?: boolean; answer?: boolean; deny?: string } = {}) {
   let mode: PermissionModeId = options.mode ?? "allow_all";
+  let current = "about:blank";
   const requests: BrowserAgentRequest[] = [];
   const cards: ApprovalRequest[] = [];
   const tools = createCliBrowserTools({
     host: async (request) => {
       requests.push(request);
-      if (request.tool === "read") return { status: "ok", url: "https://tomverse.app/admin/models", title: "Admin", text: CONTROLS };
-      if (request.tool === "screenshot") return { status: "ok", url: "https://tomverse.app/admin/models", image: { mediaType: "image/png", base64: "AAAA" } };
-      return { status: "ok", url: request.tool === "navigate" ? request.url : "https://tomverse.app/admin/models", title: "Admin" };
+      if (request.tool === "navigate") current = request.url;
+      if (request.tool === "read") return { status: "ok", url: current, title: "Admin", text: CONTROLS };
+      if (request.tool === "screenshot") return { status: "ok", url: current, image: { mediaType: "image/png", base64: "AAAA" } };
+      return { status: "ok", url: current, title: "Admin" };
     },
     mode: () => mode, web: options.web ?? true, root: "/work", clean: (text) => text,
+    siteRefusal: (_url, host) => options.deny === host ? "Denied by your project permission rule: web_fetch(" + host + ")." : null,
     ask: async (request) => { cards.push(request); return options.answer ?? true; },
   });
   return { tools, requests, cards, setMode: (next: PermissionModeId) => { mode = next; } };
@@ -124,7 +127,7 @@ test("Read only offers no click or typing, and a mode that turns read only refus
   assert.ok(!w.requests.some((request) => request.tool === "click"));
 });
 
-test("Ask puts every click and typing on a card; Allow all only the ones that can make a lasting change", async () => {
+test("Ask puts every click and typing on a card; Allow all on a local page only the ones that can make a lasting change", async () => {
   const ask = world({ mode: "ask" });
   const a = serverOf(ask.tools);
   await a.call("browser_navigate", { url: "http://localhost:3000/" });
@@ -141,7 +144,7 @@ test("Ask puts every click and typing on a card; Allow all only the ones that ca
   await s.call("browser_click", { selector: "#save" });
   await s.call("browser_type", { selector: "#q", text: "m4", submit: true });
   assert.deepEqual(all.cards.map((card) => [card.tool, card.browser?.action, card.browser?.origin]),
-    [["browser_click", "click", "https://tomverse.app"], ["browser_type", "type", "https://tomverse.app"]], "the origin of the page last read");
+    [["browser_click", "click", "http://localhost:3000"], ["browser_type", "type", "http://localhost:3000"]]);
   assert.equal(all.requests.filter((request) => request.tool === "click").length, 2);
 
   const typed = await s.call("browser_type", { selector: "#q", text: "ghp_" + "b".repeat(36) });
@@ -151,6 +154,25 @@ test("Ask puts every click and typing on a card; Allow all only the ones that ca
   await d.call("browser_navigate", { url: "http://localhost:3000/" });
   assert.equal((await d.call("browser_click", { selector: "#save" })).isError, true);
   assert.ok(!declined.requests.some((request) => request.tool === "click"));
+});
+
+test("on a public site every click and typing is a card, in Allow all too; a deny rule refuses the site without one", async () => {
+  const w = world({ mode: "allow_all" });
+  const s = serverOf(w.tools);
+  await s.call("browser_navigate", { url: "https://tomverse.app/admin/models" });
+  await s.call("browser_click", { selector: 'a[href="/admin/models/minimax-m4"]' });
+  await s.call("browser_type", { selector: "#q", text: "m4" });
+  assert.deepEqual(w.cards.map((card) => [card.tool, card.browser?.origin ?? card.web?.host]),
+    [["browser_navigate", "tomverse.app"], ["browser_click", "https://tomverse.app"], ["browser_type", "https://tomverse.app"]]);
+  assert.ok(!w.requests.some((request) => request.tool === "read"), "no read decides a public click");
+
+  const denied = world({ mode: "allow_all", deny: "tomverse.app" });
+  const d = serverOf(denied.tools);
+  const result = await d.call("browser_navigate", { url: "https://tomverse.app/admin" });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]!.text!, /Denied by your project permission rule/);
+  assert.equal(denied.cards.length, 0);
+  assert.equal(denied.requests.length, 0);
 });
 
 class FakeProcess implements LaneProcess {

@@ -43,6 +43,7 @@ import { createGitDraftWorker } from "./git-draft-worker";
 import { claudeSearchGuidance, CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
 import { CLI_BROWSER_SERVER, cliBrowserAllowedTools, cliBrowserGuidance, createCliBrowserTools } from "./provider-cli-browser";
 import { startNativeMcpServer } from "./native-mcp-server";
+import { evaluate as evaluatePermission } from "../../../tomverse-cli/src/permissions.js";
 import { inspectLocalGit, readGitInFolder, readLocalGitView } from "./git-worktree";
 import { readOnlyShellPlan, runReadOnlyShell, shellReadNote } from "./provider-cli-shell-read";
 import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, scriptGuidance, splitLocalProposal, searchProject, type LocalAction } from "./provider-cli-project";
@@ -798,6 +799,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     // whose tools take every decision themselves (provider-cli-browser.ts); the main process checks each request against the live run.
     const browserTools = claude && command.browserAgent && !command.project.remote ? createCliBrowserTools({
       host: (request, signal) => requestBrowserAgent(control, request, signal), web: command.browserWeb === true,
+      // A deny rule for the site (web_fetch, the rule the API run applies to browser_navigate) refuses it; unreadable rules refuse every site.
+      siteRefusal: (url, host) => {
+        try {
+          const verdict = evaluatePermission({ approvalId: "browser", toolCallId: "browser", toolName: "browser_navigate", input: { url }, web: { url, host } },
+            { mode: "ask", rules: projectRules() });
+          return verdict.kind === "deny" ? verdict.reason : null;
+        } catch { return "The permission rules could not be read, so no public site is opened."; }
+      },
       // The stricter of the run's grant and the person's mode now; Allow all also needs a project without restrictive rules.
       mode: () => permissionSetting?.mode === "read_only" ? "read_only" : runMode === "allow_all" && !canInspect() ? "ask" : runMode,
       ask, root: command.project.path, clean }) : undefined;
