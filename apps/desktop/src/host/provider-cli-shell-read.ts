@@ -195,11 +195,12 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
 // file (-f), opens a pager or program (-O), leaves the work tree (--no-index, revisions, --recurse-submodules) or names paths
 // from the repository root (--full-name) is absent, so the card stays. -q is absent too: its exit code alone would tell
 // whether a credential file matches, and the host can only filter printed lines. --cached is absent: it searches index
-// content, which the work-tree file checks below cannot vouch for.
+// content, which the work-tree file checks below cannot vouch for. --and, --or and --not are absent: patterns are passed
+// after the other options, which keeps their meaning only while their order among the options does not matter.
 const grepFlags = new Set(["i", "ignore-case", "n", "line-number", "w", "word-regexp", "v", "invert-match", "E", "extended-regexp",
   "F", "fixed-strings", "G", "basic-regexp", "P", "perl-regexp", "l", "files-with-matches", "name-only", "L", "files-without-match",
   "c", "count", "o", "only-matching", "I", "untracked", "exclude-standard", "all-match", "r", "recursive", "H",
-  "column", "and", "or", "not", "no-color"]);
+  "column", "no-color"]);
 const grepCounts = new Set(["A", "B", "C", "after-context", "before-context", "context", "m", "max-count", "max-depth"]);
 const grepNames = new Set(["l", "files-with-matches", "name-only", "L", "files-without-match"]);
 const excludePath = /^[\w@.,+=\\/ *?-]{1,512}$/;

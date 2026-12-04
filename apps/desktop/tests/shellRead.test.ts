@@ -192,7 +192,7 @@ test("git grep that hides file names, reads a pattern file, runs a program or le
   for (const command of ["git grep -h foo", "git grep --heading foo", "git grep -z foo", "git grep --null foo", "git grep -f .env",
     "git grep -O foo", "git grep --open-files-in-pager=vi foo", "git grep --no-index foo", "git grep --full-name foo", "git grep -q foo",
     "git grep --recurse-submodules foo", "git grep -p foo", "git grep --textconv foo", "git grep foo -- ../other", "git grep foo -- '../*.ts'",
-    "git grep foo -- '/etc/*'", "git grep foo -- .env", "git grep foo -- ':(top)src'", "git grep foo -- ':!:(top)x'", "git grep -C x foo",
+    "git grep foo -- '/etc/*'", "git grep foo -- .env", "git grep foo -- ':(top)src'", "git grep foo -- ':!:(top)x'", "git grep -C x foo", "git grep -e foo --and -e bar", "git grep --not -e foo",
     "git grep", "sed -i 's/a/b/' notes.txt", "sed -n '1,5p' .env", "sed -n '1,5p' ../x", "sed -n '5,1p' notes.txt", "sed -n 1p",
     "sed -n '1,3p;w out' notes.txt"]) {
     assert.equal(readOnlyShellPlan(bash(command), "/work/project", "linux"), null, command);
