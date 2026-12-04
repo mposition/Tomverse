@@ -126,6 +126,20 @@ test("clause numbers use larger near-white digits on a stronger chip", () => {
   assert.match(decls.background, /rgb\(21 93 251 \/ \.32\)/);
 });
 
+test("on a phone the effective date sits above the title, clear of the consent bar", () => {
+  const phone = {};
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*640px/.test(at.params)) return;
+    at.walkRules((rule) => rule.walkDecls((decl) => { (phone[rule.selector] ??= {})[decl.prop] = decl.value; }));
+  });
+  assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap"]?.display, "flex");
+  assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap"]?.["flex-direction"], "column");
+  // Everything but the crumb, tabs and date line moves after them.
+  assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap > :not(.crumb, .pol-tabs, .legal-meta)"]?.order, "1");
+  const frame = source("components/marketing/v2/policy/LegalDocumentPage.tsx");
+  assert.match(frame, /<div className="legal-meta">\s*\{date \? <span className="live"/);
+});
+
 test("only the contents list scrolls, so the support card under it is never clipped", () => {
   const pages = postcss.parse(source("components/marketing/v2/v2-pages.css"));
   const rule = (selector) => {
@@ -176,5 +190,9 @@ test("the safety page tells where a share link's expiry date is shown, and the s
   assert.match(policyPageContent.en.safety.share.note, /expiry date/);
   // The period itself is a deployment setting, so the copy names no number of days.
   for (const locale of SEO_LOCALES) assert.doesNotMatch(policyPageContent[locale].safety.share.note, /\d/, locale);
+  // The document's security section says the same, not only "expires automatically".
+  const securityBody = (locale) => infoPages.safety[locale].sections[1].body;
+  assert.match(securityBody("en"), /expires automatically on the expiry date shown on the shared page/);
+  assert.match(securityBody("ko"), /공유된 페이지에 표시된 만료일에 자동으로 만료/);
   assert.match(source("components/share/SharedConversationView.tsx"), /t\("share\.expires"\)[\s\S]{0,40}formatDate\(expiresAt, lang\)/);
 });

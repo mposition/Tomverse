@@ -73,6 +73,12 @@
   .tv-page.tv-policy .toc-wide { display: none; }
   .tv-page.tv-policy .toc-fold { display: block; }
   .tv-page.tv-policy .legal-items li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  /* On a phone the title and lead fill the first screen, so the effective date and section
+     count sit right under the tabs, above the title, where the consent bar cannot cover them. */
+  .tv-page.tv-policy .legal-hero .wrap { display: flex; flex-direction: column; }
+  .tv-page.tv-policy .legal-hero .wrap > :not(.crumb, .pol-tabs, .legal-meta) { order: 1; }
+  .tv-page.tv-policy .legal-hero .crumb, .tv-page.tv-policy .legal-hero .policy-motion { align-self: flex-start; }
+  .tv-page.tv-policy .legal-hero .legal-meta { margin: 0 0 24px; }
 }
 
 /* ===== Safety ===== */
