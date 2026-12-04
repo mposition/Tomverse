@@ -77,7 +77,7 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
    * folder, and its approval card goes to the shared queue (`ask`) under that task's name. A ticket is granted only by that card's answer, or by Allow all as approvesWithoutCard says.
    */
   async function agentFor(target: () => { folder: string; managed: boolean } | null, ask: (request: ApprovalRequest) => Promise<Decision["action"]>, value: unknown, canUseCliGit?: () => boolean,
-    allowAll?: () => boolean): Promise<AgentGitResult> {
+    allowAll?: () => boolean, active?: () => boolean): Promise<AgentGitResult> {
     const selected = target();
     if (!selected) return { status: "error", code: "no-project" };
     const boundTarget = () => {
@@ -110,12 +110,12 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
       savedLinks: () => [], linkPull: async () => undefined, readPublic: async () => null,
       agentSwitch: { read: () => readAgentGitSwitch(switchFile), write: () => undefined },
     });
-    return laneHost.agent(value);
+    return laneHost.agent(value, active);
   }
 
   return {
     handle: (value: unknown) => host.handle(value),
-    agent: (value: unknown) => host.agent(value),
+    agent: (value: unknown, active?: () => boolean) => host.agent(value, active),
     agentFor,
     switchFile,
     /** The approval window's answer. Only "once" approves: a git card cannot be remembered. True when the answer was for a Git card. */

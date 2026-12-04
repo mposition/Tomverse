@@ -373,3 +373,20 @@ test("Allow all asks for a push that adds a credential-named file whose content 
   assert.deepEqual(await push, { status: "denied", code: "denied" });
   assert.equal(git(bare, "rev-parse", "feature"), git(work, "rev-parse", "HEAD~1"));
 });
+
+test("Allow all pushes nothing for a run that stopped while the push was being checked", async () => {
+  const { bare, shown, integration } = setup("allow-all-stopped", () => true);
+  await integration.handle({ type: "agent-actions", enabled: true });
+  // The run ended while the push was checked: the check right before the push (after the unseen approval) sees it.
+  let reads = 0;
+  assert.deepEqual(await integration.agent({ kind: "publish" }, () => { reads += 1; return false; }), { status: "denied", code: "denied" });
+  assert.equal(reads > 0, true);
+  assert.equal(remote(bare).includes("feature"), false);
+  const other = setup("allow-all-stopped-lane");
+  await other.integration.handle({ type: "agent-actions", enabled: true });
+  const lane = await other.integration.agentFor(() => ({ folder: other.work, managed: true }), async () => assert.fail("no card"),
+    { kind: "publish" }, undefined, () => true, () => false);
+  assert.deepEqual(lane, { status: "denied", code: "denied" });
+  assert.equal(remote(other.bare).includes("feature"), false);
+  assert.equal(shown.length, 0);
+});

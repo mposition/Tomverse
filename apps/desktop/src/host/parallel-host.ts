@@ -39,7 +39,7 @@ export type ParallelEnv = {
   pumpApprovals(): void;
   newWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow;
   gitAction(lane: { key: string; folder: string; title: string; isolated: boolean; project: LaneSpec["start"]["project"]; canUseCliGit?: () => boolean;
-    allowAll?: () => boolean }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
+    allowAll?: () => boolean; active?: () => boolean }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
   schedule: {
     openProject(): string | null;
     gitProject(): boolean;

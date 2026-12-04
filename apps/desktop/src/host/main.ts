@@ -5173,7 +5173,7 @@ async function replyToGitAction(event: Extract<WorkerEvent, { type: "git-action"
   const allowed = () => Boolean(child && worker === child && runId === event.runId && event.runId !== discardedRunId && state.busy && !closing && !signingOut);
   let result: AgentGitResult = { status: "error" };
   if (allowed()) {
-    try { result = await gitIntegration.agent(event.action); }
+    try { result = await gitIntegration.agent(event.action, allowed); }
     catch { result = { status: "error" }; }
     if (!allowed() && result.status !== "denied") result = { status: "error" };
   }
@@ -5252,7 +5252,7 @@ const parallel = createParallelHost({
   gitAction: (lane, action, ask) => gitIntegration.agentFor(() => {
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
-  }, ask, action, lane.canUseCliGit, lane.allowAll),
+  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active),
   schedule: {
     openProject: () => projectRoot?.path ?? null,
     gitProject: () => codeGitProject !== null && codeGitProject !== "unavailable",

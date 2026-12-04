@@ -103,7 +103,9 @@ export type LaneDeps = {
   /** An agent's commit or push from a lane: `ask` puts the approval card in the shared queue under this lane's name. */
   gitAction?(lane: { key: string; folder: string; title: string; isolated: boolean; project: StartCommand["project"]; canUseCliGit?: () => boolean;
     /** The lane runs with Allow all, as the main process holds it: an agent's commit, push and draft pull request need no card. */
-    allowAll?: () => boolean }, action: AgentGitAction,
+    allowAll?: () => boolean;
+    /** The lane is still running and was not asked to stop: checked right before the commit, the push and the pull request. */
+    active?: () => boolean }, action: AgentGitAction,
     ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
 };
 
@@ -258,7 +260,8 @@ export class TaskLanes {
       try { result = await this.deps.gitAction({ key: lane.key, folder: lane.spec.folder, title: lane.spec.title, isolated: lane.spec.isolated,
         project: lane.workspace.project, ...(cli ? { canUseCliGit } : {}),
         // A lane with its own fixed mode (a schedule) runs unattended: its pushes keep the card.
-        allowAll: () => !lane.spec.permission && !lane.workspace.project.remote && this.deps.permissionMessage(lane.workspace)?.mode === "allow_all" }, event.action, (request) => this.ask(lane, request)); }
+        allowAll: () => !lane.spec.permission && !lane.workspace.project.remote && this.deps.permissionMessage(lane.workspace)?.mode === "allow_all",
+        active: () => lane.state === "running" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted }, event.action, (request) => this.ask(lane, request)); }
       catch { result = { status: "error" }; }
     }
     if (lane.state !== "running") return;

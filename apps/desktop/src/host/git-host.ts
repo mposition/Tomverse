@@ -88,14 +88,15 @@ export function createGitHost(deps: GitHostDeps) {
   }
 
   /** An agent tool call. Disabled unless the person switched it on; every call opens an approval card the agent cannot answer. */
-  async function agent(raw: unknown): Promise<AgentGitResult> {
+  /** `active`: the run that asked is still the one running; checked right before the commit, the push and the pull request. */
+  async function agent(raw: unknown, active?: () => boolean): Promise<AgentGitResult> {
     if (!deps.agentSwitch.read()) return { status: "disabled" };
     const parsed = agentGitAction.safeParse(raw);
     if (!parsed.success) return { status: "error" };
     const ctx = await context();
     if (!ctx) return { status: "error", code: "no-git" };
     const action = parsed.data;
-    const agentApprovals = { ...approvals, stillAllowed: () => deps.agentSwitch.read() && (deps.canAct?.() ?? true) && !!deps.target() };
+    const agentApprovals = { ...approvals, stillAllowed: () => deps.agentSwitch.read() && (deps.canAct?.() ?? true) && (active?.() ?? true) && !!deps.target() };
     if (action.kind === "commit") {
       let paths = action.paths;
       if (deps.canAct) {
