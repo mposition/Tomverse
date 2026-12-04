@@ -73,6 +73,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
       locked: "Pro 及以上专属模型 {n} 个",
       notes: ["高费用模型在 Free 中每月有使用次数限制。每日使用上限为 {daily}。", "所有模型都从同一份每月积分中扣除。", "Premium 等级模型受每月积分和公平使用政策约束。"],
       catalogLink: "查看各模型的基础积分",
+      limited: "每月限额",
     },
     calc: {
       eyebrow: "积分计算器",
@@ -207,6 +208,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
       locked: "Pro 以上專屬模型 {n} 個",
       notes: ["高費用模型在 Free 中每月有使用次數限制。每日使用上限為 {daily}。", "所有模型都從同一份每月點數中扣除。", "Premium 等級模型受每月點數和公平使用政策約束。"],
       catalogLink: "查看各模型的基本點數",
+      limited: "每月限額",
     },
     calc: {
       eyebrow: "點數計算器",
@@ -366,6 +368,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         "Les modèles de catégorie Premium suivent vos crédits mensuels et la politique d’usage équitable.",
       ],
       catalogLink: "Voir les crédits de base de chaque modèle",
+      limited: "Limite mensuelle",
     },
     calc: {
       eyebrow: "Calculateur de crédits",
@@ -568,6 +571,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         "Modelle der Kategorie Premium unterliegen Ihren Monats-Credits und der Fair-Use-Richtlinie.",
       ],
       catalogLink: "Basis-Credits aller Modelle ansehen",
+      limited: "Monatslimit",
     },
     calc: {
       eyebrow: "Credit-Rechner",
@@ -775,6 +779,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         "Los modelos de categoría Premium siguen tus créditos mensuales y la política de uso justo.",
       ],
       catalogLink: "Ver los créditos base de cada modelo",
+      limited: "Límite mensual",
     },
     calc: {
       eyebrow: "Calculadora de créditos",
@@ -977,6 +982,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         "Modelos da categoria Premium seguem seus créditos mensais e a Política de Uso Justo.",
       ],
       catalogLink: "Ver os créditos-base de cada modelo",
+      limited: "Limite mensal",
     },
     calc: {
       eyebrow: "Calculadora de créditos",

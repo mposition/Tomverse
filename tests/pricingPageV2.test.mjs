@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import postcss from "postcss";
 import { SEO_LOCALES } from "../lib/seo.ts";
-import { INPUT_CREDIT_MULTIPLIERS, MODEL_USAGE_CREDIT_WEIGHTS } from "../lib/models.ts";
+import { INPUT_CREDIT_MULTIPLIERS, MODEL_USAGE_CREDIT_WEIGHTS, PUBLIC_MODELS as MODELS, canUseModelWithPlan } from "../lib/models.ts";
+import { countsTowardFreeMonthlyLimit } from "../components/marketing/v2/pricing/freeModelLimit.ts";
 import { WEB_SEARCH_SURCHARGE_CREDITS } from "../lib/webSearchCredits.ts";
 import { pricingPageContent } from "../components/marketing/v2/pricing/pricingPageContent.ts";
 import { CALCULATOR_BANDS, calculateSend, requestsPerMonth } from "../components/marketing/v2/pricing/creditCalculatorMath.ts";
@@ -110,6 +111,20 @@ test("Free's limits are stated from data and the contract's wording", () => {
   assert.doesNotMatch(source("PlanModelsDialog.tsx"), /premium/);
   assert.match(page, /limits\[id\]\.dailyCredits === 0/);
   assert.match(page, /billing\.planLimits\(id\)/);
+});
+
+test("Free's model list marks the higher-cost models that count toward its monthly limit", () => {
+  const free = MODELS.filter((model) => model.enabled && canUseModelWithPlan("Free", model));
+  const marked = free.filter((model) => countsTowardFreeMonthlyLimit("Free", model));
+  assert.ok(marked.length > 0, "no Free model is marked");
+  for (const model of marked) assert.notEqual(model.usageClass, "standard", model.id);
+  for (const model of free.filter((entry) => entry.usageClass !== "standard")) {
+    assert.ok(countsTowardFreeMonthlyLimit("Free", model) || model.minimumPlan !== "Free", model.id);
+  }
+  // Pro and Max have no per-model limit, so their lists carry no mark.
+  for (const plan of ["Pro", "Max"]) assert.ok(MODELS.every((model) => !countsTowardFreeMonthlyLimit(plan, model)), plan);
+  for (const locale of SEO_LOCALES) assert.ok(pricingPageContent[locale].models.limited.trim(), locale);
+  assert.match(source("PlanModelsDialog.tsx"), /countsTowardFreeMonthlyLimit\(plan, model\)/);
 });
 
 test("the calculator charges what a send is charged", () => {
