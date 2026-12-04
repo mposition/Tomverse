@@ -267,6 +267,9 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await page.keyboard.press("Escape");
       await send("Run the trusted test [project-verification]");
       await expect(page.getByText(/Host verification received:/).first()).toBeVisible();
+      // The explanation before the closing block stays; the block itself never ends the run as code.
+      await expect(page.getByText("Running the trusted verification script.").first()).toBeVisible();
+      await expect(page.locator("pre").filter({ hasText: /"kind":"script"/ })).toHaveCount(0);
       assert.equal(await readFile(join(root, "verified.txt"), "utf8"), "once");
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
@@ -322,6 +325,19 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.locator("summary").filter({ hasText: /^Git · invalid-proposal · A push is accepted only/ })).toBeVisible();
       await expect(page.getByText("Desktop needs a draft PR, so nothing was pushed.", { exact: true })).toBeVisible();
       await expect(page.getByText("Pushing the base branch first.", { exact: true })).toBeVisible();
+      // The Git result line follows the message that proposed it, not the top of the turn.
+      const explanationY = (await page.getByText("Pushing the base branch first.", { exact: true }).boundingBox())!.y;
+      const resultY = (await page.locator("summary").filter({ hasText: /^Git · invalid-proposal/ }).boundingBox())!.y;
+      assert.ok(resultY > explanationY, `Git result at ${resultY} should follow its proposal at ${explanationY}`);
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // A commit asked for in a later turn of the same task opens its card; it is never answered without one.
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await writeFile(join(root, "commit-note.txt"), "note");
+      await send("Commit this change [commit-proposal]");
+      await expect.poll(async () => (await state()).taskApproval?.git?.commit?.message, { timeout: 30_000 }).toBe("Add fixture note");
+      await expect(page.getByText("Verified. Please approve the commit below.", { exact: true })).toBeVisible();
+      await answerCard("Skip action");
+      await expect(page.getByText(/^Commit outcome: \{"status":"denied"/)).toBeVisible();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
       await chooseCli("Claude Fixture Opus");

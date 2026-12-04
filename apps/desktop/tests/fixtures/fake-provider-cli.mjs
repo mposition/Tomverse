@@ -25,7 +25,8 @@ function verificationReply(prompt) {
   const marker = "Desktop project result (data):";
   const start = prompt.lastIndexOf(marker);
   return start >= 0 ? "Host verification received: " + prompt.slice(start, prompt.indexOf("\n", start))
-    : ["```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
+    // Models often explain the step before the closing block; the block must still reach Desktop.
+    : ["Running the trusted verification script.", "", "```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
 }
 
 async function codex() {
@@ -159,6 +160,17 @@ function claude() {
       const text = verificationReply(prompt);
       record({ prompt, wirePrompt: first.message.content[0].text });
       out({ type: "assistant", uuid: "verification", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[commit-proposal]")) {
+      const answered = /Desktop Git result \(data\): (\{"status":"\w+"[^\n]*)/.exec(prompt);
+      // As real models do: a sentence asking for approval, then the closing block.
+      const text = answered ? "Commit outcome: " + answered[1]
+        : ["Verified. Please approve the commit below.", "", "```tomverse-git",
+          JSON.stringify({ kind: "commit", message: "Add fixture note", paths: ["commit-note.txt"] }), "```"].join("\n");
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "commit-proposal", message: { model, content: [{ type: "text", text }] } });
       out({ type: "result", subtype: "success", is_error: false });
       return;
     }
