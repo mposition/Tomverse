@@ -10,7 +10,7 @@ import { BACKGROUND_READ_BYTES, type BackgroundCommands, type BackgroundInfo } f
 import { assertBoundFile, currentDigest, pathIdentity, planPatch, PatchError, removeFile, writeFileReplacing, type PatchEdit, type PlannedEdit } from "./patch.js";
 import { canonicalDigest, JournalError, sha256, type Journal } from "./session.js";
 import { PathError, type Workspace } from "./workspace.js";
-import type { MemoryResult } from "./memory.js";
+import type { MemoryEntry, MemoryResult } from "./memory.js";
 import { classifyWebUrl, fetchWebPage, frameWebContent, WebError, type HostResolver, type WebTransport } from "./web.js";
 import type { RemoteWorkspace } from "./remote-workspace.js";
 import { remoteReadTools, remoteWriteTools } from "./remote-tools.js";
@@ -49,6 +49,8 @@ export type ToolContext = {
     instructionsFor?: (path: string) => { files: string[]; text: string } | null;
     /** Keeps one short note about the project for later tasks; without it remember_fact does not exist (memory is off, or the session is read-only). */
     remember?: (fact: string) => MemoryResult;
+    /** Finds notes kept about the project beyond those the task started with; without it search_memory does not exist (memory is off). */
+    searchMemory?: (query: string) => MemoryEntry[];
     /** Hands an image file to the next model request (the Runner puts it in a message of the user's role); without it view_image does not exist. */
     attachImage?: (image: ImageAttachment) => void;
     /** The commands this task keeps running in the background; without it the background tools do not exist. */
@@ -582,6 +584,21 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                     if (saved.status === "rejected") return { status: "error", error: saved.reason };
                     if (saved.status === "saved") ctx.onActivity(`remembered: ${saved.entry.text}`);
                     return { status: saved.status === "saved" ? "ok" : "duplicate", id: saved.entry.id, notes: saved.count };
+                } catch (error) {
+                    return toolError(error);
+                }
+            },
+        });
+    }
+    if (ctx.searchMemory) {
+        const searchMemory = ctx.searchMemory;
+        tools.search_memory = tool({
+            description: "Search the notes kept about this project in earlier sessions (by the Tomverse API or any connected CLI) beyond those shown at the start. Give words, not a sentence: where something lives, a command, a decision. Needs no approval; the notes may be out of date.",
+            inputSchema: z.object({ query: z.string().min(1).max(200) }),
+            execute: async (input) => {
+                try {
+                    ctx.signal().throwIfAborted();
+                    return { status: "ok", notes: searchMemory(input.query).map((note) => ({ text: note.text, at: note.at })) };
                 } catch (error) {
                     return toolError(error);
                 }

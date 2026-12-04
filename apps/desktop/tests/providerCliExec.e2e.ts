@@ -434,6 +434,22 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       assert.equal(started?.execution?.provider, "anthropic");
       assert.deepEqual(started?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : []), ["Fix the fixture sidebar width and add its test. [follow-up]"]);
       await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      // Project memory: a CLI keeps a fact at the end of its answer; the block is not shown, and the next task starts with it.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Where are chat models configured? [memory-keep]");
+      assert.match((await seen()).wirePrompt, /--- Tomverse Code project memory ---[\s\S]*fenced tomverse-memory block/);
+      await expect(page.getByText("Chat models live in the Admin Console registry.", { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await expect(page.getByText("tomverse-memory")).toHaveCount(0);
+      assert.ok((await state()).task?.entries.some((entry) => entry.role === "event" && /^Memory · Chat models are added in Admin Console/.test(entry.text)));
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Which file holds the chat model list? [memory-search]");
+      await expect(page.getByText("From memory: Chat models are added in Admin Console (model registry), not in lib/models.ts.", { exact: true }))
+        .toBeVisible({ timeout: 30_000 });
+      assert.match((await seen()).wirePrompt, /<project-memory>\n- Chat models are added in Admin Console/, "a new task starts with the kept note");
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
       await newTask();
       await chooseCli("GPT 6.2 Astra");
       await send("Check the gh sign-in");
