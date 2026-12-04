@@ -36,6 +36,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const clamp = (value: number) => Math.max(1, Math.min(MAX_CLIP, Math.round(value)));
 
 const MOVED = "The tab moved to another page than the one the user approved. Nothing was done; read the page again.";
+const CUT_SHORT = "The tab started moving to another page during the act, so the rest of it was not sent. Read the page again to see what happened.";
 
 export function createBrowserDriver(contents: WebContents, tab: string, view: { size(): { width: number; height: number }; failed(): boolean }) {
   const entries: ConsoleEntry[] = [];
@@ -179,7 +180,9 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
         await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: spot.x, y: spot.y });
         if (!guard.still()) return fail(MOVED);
         await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
-        // The release always follows a press: a lone release is no click, and a held button would stay pressed.
+        // The press itself may move the tab (a handler that navigates on mousedown): then the release is not sent, so no
+        // mouseup handler of a page the person did not approve runs.
+        if (!guard.still()) return fail(CUT_SHORT);
         await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
       } finally { guard.end(); }
       await settle();
@@ -199,12 +202,15 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
         if (!guard.still()) return fail(MOVED);
         if (!await evalPage<boolean>(focusScript(input.selector, input.clear))) return fail("The field could not be focused.");
         signal.throwIfAborted();
-        if (!guard.still()) return fail(MOVED);
+        // From here the field was focused (and cleared if asked), so a move is reported as an act cut short.
+        if (!guard.still()) return fail(CUT_SHORT);
         if (input.text) await cdp("Input.insertText", { text: input.text });
         if (input.submit) {
-          if (!guard.still()) return fail(MOVED);
+          if (!guard.still()) return fail(CUT_SHORT);
           const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
           await cdp("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...key });
+          // As for a click: when Enter moved the tab, its key-up is not sent to the next page.
+          if (!guard.still()) return fail(CUT_SHORT);
           await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...key });
         }
       } finally { guard.end(); }
