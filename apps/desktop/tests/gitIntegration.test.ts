@@ -413,3 +413,35 @@ test("An unseen approval lapses when Allow all is switched off before the push o
   assert.equal(git(work, "rev-parse", "HEAD"), before);
   assert.equal(shown.length, 0);
 });
+
+test("An unseen commit takes only the selected files, and leaves staging done during it in the person's index", async () => {
+  let calls = 0;
+  let stageAt = 0;
+  const holder: { work?: string } = {};
+  const { work, shown, integration } = setup("allow-all-concurrent", () => {
+    calls += 1;
+    if (calls === stageAt) {
+      writeFileSync(join(holder.work!, "theirs.txt"), "theirs " + calls + "\n");
+      git(holder.work!, "add", "theirs.txt");
+    }
+    return true;
+  });
+  holder.work = work;
+  await integration.handle({ type: "agent-actions", enabled: true });
+  // Read 3 follows the second plan: their file is copied into the private index, and is not what the agent selected.
+  writeFileSync(join(work, "mine.txt"), "mine\n");
+  const before = git(work, "rev-parse", "HEAD");
+  stageAt = 3;
+  assert.deepEqual(await integration.agent({ kind: "commit", message: "mine", paths: ["mine.txt"] }), { status: "error", code: "changed" });
+  assert.equal(git(work, "rev-parse", "HEAD"), before);
+  assert.equal(git(work, "show", ":theirs.txt"), "theirs 3");
+  git(work, "reset", "-q", "--", "theirs.txt");
+
+  // Read 4 comes right before `git commit`: the commit holds only mine.txt, and their staging stays in their index.
+  calls = 0;
+  stageAt = 4;
+  assert.equal((await integration.agent({ kind: "commit", message: "mine", paths: ["mine.txt"] })).status, "committed");
+  assert.equal(git(work, "show", "--pretty=format:", "--name-only", "HEAD"), "mine.txt");
+  assert.equal(git(work, "show", ":theirs.txt"), "theirs 4");
+  assert.equal(shown.length, 0);
+});

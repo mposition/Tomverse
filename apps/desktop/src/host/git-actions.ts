@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { copyFileSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
@@ -196,8 +196,37 @@ async function privateIndex(ctx: GitContext) {
   if (!where) return null;
   const index = resolve(ctx.top, where);
   const path = index + ".tomverse-" + randomUUID();
-  try { copyFileSync(index, path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null; }
-  return { path, remove() { try { rmSync(path, { force: true }); } catch { /* a leftover copy is harmless */ } } };
+  let copied: Buffer | null = null;
+  try { copied = readFileSync(index); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null; }
+  try { if (copied) writeFileSync(path, copied, { flag: "wx" }); } catch { return null; }
+  const digest = (bytes: Buffer | null) => bytes ? createHash("sha256").update(bytes).digest("hex") : "none";
+  const taken = digest(copied);
+  const remove = () => { try { rmSync(path, { force: true }); } catch { /* a leftover copy is harmless */ } };
+  return {
+    path, remove,
+    /**
+     * After the commit: the person's index becomes the copy (which matches the new commit for the committed paths) only if nobody
+     * changed it since it was copied, checked and replaced under Git's own `index.lock`, so no Git command can stage in between.
+     * Otherwise it is left exactly as it is.
+     */
+    adopt() {
+      let lock: number;
+      try { lock = openSync(index + ".lock", "wx"); } catch { return false; }
+      try {
+        let now: Buffer | null = null;
+        try { now = readFileSync(index); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+        if (digest(now) !== taken) throw new Error("index changed");
+        writeSync(lock, readFileSync(path));
+        closeSync(lock);
+        renameSync(index + ".lock", index);
+        return true;
+      } catch {
+        try { closeSync(lock); } catch { /* already closed */ }
+        try { rmSync(index + ".lock", { force: true }); } catch { /* nothing to remove */ }
+        return false;
+      }
+    },
+  };
 }
 
 /**
@@ -261,7 +290,7 @@ async function publishUnseenSafe(ctx: GitContext, view: NonNullable<GitApprovalV
 }
 
 /** What a commit Allow all approved unseen is about to record, read from the index after `git add`: the file may have changed since. */
-async function stagedUnseenSafe(ctx: GitContext, index: string) {
+async function stagedUnseenSafe(ctx: GitContext, index: string, selected: ReadonlySet<string>) {
   // `:<old mode> <new mode> <old id> <new id> <status>` NUL `<path>` NUL, for every staged change against HEAD.
   const raw = await ctx.run(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev"], { timeoutMs: 30_000, index });
   if (raw.code !== 0 || raw.truncated) return false;
@@ -270,7 +299,8 @@ async function stagedUnseenSafe(ctx: GitContext, index: string) {
   for (let at = 0; at + 1 < fields.length; at += 2) {
     const [, newMode, , newId] = fields[at]!.split(" ");
     const path = fields[at + 1]!;
-    if (acpSecretPath(path)) return false;
+    // Only what the agent selected: a file someone staged after the plan, copied in with the index, is not committed unseen.
+    if (!selected.has(path) || acpSecretPath(path)) return false;
     if (newMode === "160000") return false; // A submodule commit is not read here.
     if (newId && /[1-9a-f]/.test(newId)) { if (!objectId.test(newId)) return false; ids.push(newId); }
   }
@@ -325,15 +355,16 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
     const added = await ctx.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: pathList, timeoutMs: 60_000, ...index });
     if (added.code !== 0) return fail("commit-failed");
     // What `git add` recorded may differ from what was checked before it: read again, in the copy, before anything is committed.
-    if (own && !await stagedUnseenSafe(ctx, own.path).catch(() => false)) return fail("changed");
+    if (own && !await stagedUnseenSafe(ctx, own.path, new Set(input.paths)).catch(() => false)) return fail("changed");
     if (approvals && !stillOn(approvals, unseen)) return fail("denied");
     const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000, ...index });
     if (committed.code !== 0) {
       if (/tell me who you are|empty ident|unable to auto-detect/i.test(committed.stderr)) return fail("identity");
       return fail(/nothing (?:added )?to commit/i.test(committed.stdout + committed.stderr) ? "nothing-to-commit" : "commit-failed");
     }
-    // The person's own index: the committed paths now match the new commit, as after an ordinary commit; nothing else changes.
-    if (own) await ctx.run(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: pathList, timeoutMs: 60_000 });
+    // The person's own index takes the copy, so the committed paths match the new commit as after an ordinary commit, only when
+    // nobody staged anything meanwhile; otherwise it stays as they left it (`git status` may then list the committed paths).
+    own?.adopt();
   } finally { own?.remove(); }
   const sha = await text(ctx, ["rev-parse", "--verify", "HEAD"]);
   return sha ? { status: "ok", sha } : fail("commit-failed");
