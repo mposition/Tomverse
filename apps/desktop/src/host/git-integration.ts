@@ -47,7 +47,10 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
 
   async function request(view: GitApprovalView, ticket: string, unseen?: UnseenCheck) {
     if (approvesWithoutCard(view) && environment.allowAll?.() === true && unseen && await unseen.safe().catch(() => false) &&
-      environment.allowAll() === true) return (unseen.granted = ledger.grant(ticket));
+      environment.allowAll() === true) {
+      unseen.holds = () => environment.allowAll?.() === true;
+      return (unseen.granted = ledger.grant(ticket));
+    }
     if (waiting || !environment.canAsk()) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       const approval: ApprovalRequest = { id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit", canRemember: false, git: view };
@@ -99,7 +102,10 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
       requestApproval: async (view, ticket, unseen) => {
         if (canUseCliGit && !canUseCliGit()) return false;
         if (approvesWithoutCard(view) && allowAll?.() === true && unseen && await unseen.safe().catch(() => false) && allowAll() === true &&
-          readAgentGitSwitch(switchFile) && boundTarget() && (!canUseCliGit || canUseCliGit())) return (unseen.granted = ledger.grant(ticket));
+          readAgentGitSwitch(switchFile) && boundTarget() && (!canUseCliGit || canUseCliGit())) {
+          unseen.holds = () => allowAll() === true && readAgentGitSwitch(switchFile) && !!boundTarget() && (!canUseCliGit || canUseCliGit());
+          return (unseen.granted = ledger.grant(ticket));
+        }
         const answer = await ask({ id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit",
           canRemember: false, git: view, ...(canUseCliGit && { atPcOnly: true, inlineCodeApproval: true }) });
         if (answer !== "once" || !readAgentGitSwitch(switchFile) || !boundTarget() || (canUseCliGit && !canUseCliGit())) return false;

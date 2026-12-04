@@ -390,3 +390,18 @@ test("Allow all pushes nothing for a run that stopped while the push was being c
   assert.equal(remote(other.bare).includes("feature"), false);
   assert.equal(shown.length, 0);
 });
+
+test("An unseen approval lapses when Allow all is switched off before the push or the commit", async () => {
+  let reads = 0;
+  // Two reads grant the ticket (before and after the content check); the mode is switched off right after.
+  const { work, bare, shown, integration } = setup("allow-all-lapse", () => { reads += 1; return reads <= 2; });
+  await integration.handle({ type: "agent-actions", enabled: true });
+  assert.deepEqual(await integration.agent({ kind: "publish" }), { status: "denied", code: "denied" });
+  assert.equal(remote(bare).includes("feature"), false);
+  reads = 0;
+  const before = git(work, "rev-parse", "HEAD");
+  writeFileSync(join(work, "m.txt"), "m\n");
+  assert.deepEqual(await integration.agent({ kind: "commit", message: "m", paths: ["m.txt"] }), { status: "denied", code: "denied" });
+  assert.equal(git(work, "rev-parse", "HEAD"), before);
+  assert.equal(shown.length, 0);
+});

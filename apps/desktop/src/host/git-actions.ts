@@ -29,9 +29,12 @@ export type GitContext = {
 /**
  * Opens the card for a ticket the main process issued and resolves true only when the person approved it. `unseen.safe` says whether
  * what the action would send holds no credential-named file and no secret; only then may Allow all approve an agent's action unseen,
- * and the requester then sets `unseen.granted` so the action checks again what it actually records.
+ * and the requester then sets `unseen.granted` so the action checks again what it actually records, and `unseen.holds`, read right before
+ * each Git step: an approval given unseen lasts only while what granted it (Allow all, the asking run) still holds.
  */
-export type UnseenCheck = { safe(): Promise<boolean>; granted: boolean };
+export type UnseenCheck = { safe(): Promise<boolean>; granted: boolean; holds?(): boolean };
+/** Read right before each step that records or sends: the asking run is still current, and an unseen approval still holds. */
+const stillOn = (approvals: GitApprovals, unseen?: UnseenCheck) => approvals.stillAllowed?.() !== false && (!unseen?.granted || unseen.holds?.() === true);
 export type ApprovalRequester = (view: GitApprovalView, ticket: string, unseen?: UnseenCheck) => Promise<boolean>;
 export type GitApprovals = { ledger: ApprovalLedger; request: ApprovalRequester; stillAllowed?(): boolean };
 
@@ -317,7 +320,7 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
     if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
     const again = await commitPlan(ctx, input);
     if ("status" in again) { approvals.ledger.revoke(ticket); return again; }
-    if (!await ctx.checkConfig() || approvals.stillAllowed?.() === false) { approvals.ledger.revoke(ticket); return fail("denied"); }
+    if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
     if (!approvals.ledger.redeem(ticket, again.digest)) return fail("changed");
   }
   // A commit approved without a card keeps a copy of the index: if what `git add` staged is not what was checked, the person's own
@@ -327,6 +330,7 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
   const added = await ctx.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: input.paths.join("\0") + "\0", timeoutMs: 60_000 });
   if (added.code !== 0) { kept?.restore(); return fail("commit-failed"); }
   if (kept && !await stagedUnseenSafe(ctx).catch(() => false)) { kept.restore(); return fail("changed"); }
+  if (approvals && !stillOn(approvals, unseen)) { kept?.restore(); return fail("denied"); }
   kept?.discard();
   const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000 });
   if (committed.code !== 0) {
@@ -444,15 +448,13 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   if (origin === "agent" && first.view.pullRequest?.conflictCount && !first.view.pullRequest.baseStale) return fail("pr-conflicts");
   const ticket = approvals.ledger.issue(first.digest);
   let approved = false;
-  try {
-    approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket,
-      { safe: () => publishUnseenSafe(ctx, first.view), granted: false });
-  }
+  const unseen: UnseenCheck = { safe: () => publishUnseenSafe(ctx, first.view), granted: false };
+  try { approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket, unseen); }
   catch { approved = false; }
   if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
   const second = await publishPlan(ctx, input, freshBase);
   if ("status" in second) { approvals.ledger.revoke(ticket); return second; }
-  if (!await ctx.checkConfig() || approvals.stillAllowed?.() === false) { approvals.ledger.revoke(ticket); return fail("denied"); }
+  if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
   if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");
   const { view } = second;
   const pushed = await ctx.run(["push", "--porcelain", "--no-verify", "--no-recurse-submodules", view.remote.name, view.head + ":refs/heads/" + view.remoteBranch],
@@ -462,7 +464,7 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   await ctx.run(["branch", "--set-upstream-to=" + view.remote.name + "/" + view.remoteBranch, view.localBranch]);
   const result: GitPublishResult = { status: "ok", remote: view.remote.name, branch: view.remoteBranch, sha: view.head };
   if (second.draft && second.repo && ctx.gh) {
-    result.pullRequest = approvals.stillAllowed?.() === false ? { state: "failed" }
+    result.pullRequest = !stillOn(approvals, unseen) ? { state: "failed" }
       : await createPullRequest(ctx.gh, second.repo, view.remoteBranch, second.draft, ctx.top);
   }
   return result;
