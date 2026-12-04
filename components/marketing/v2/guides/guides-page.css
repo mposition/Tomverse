@@ -32,6 +32,10 @@
 .tv-page .gd-demo-play { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; border: 0; cursor: pointer; box-shadow: inset 0 0 0 1px var(--ghost-line); }
 .tv-page .gd-demo-play:hover { background: var(--brand); }
 .tv-page .gd-demo-play:focus-visible { outline: 2px solid var(--brand-hi); outline-offset: 2px; }
+/* The recording shows the real model picker and prompt, which are unreadable in the half-width
+   column beside the copy, so on this guide the video sits under the copy at the full width. */
+.tv-page[data-guide="compare-ai-models"] .gd-top { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+.tv-page[data-guide="compare-ai-models"] .gd-copy { max-width: 900px; }
 
 /* Row headings and model outputs: the generator that built the shared sheet skips every
    selector that names a <header>, so these rules live here. */
