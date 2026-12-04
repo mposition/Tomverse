@@ -36,6 +36,9 @@ type Copy = {
   queueUp: string;
   queueDown: string;
   queueFailed: string;
+  queueCliHint: string;
+  queueHeld: string;
+  queueStopAndSend: string;
   effortMinimal: string;
   effortMedium: string;
   effortXhigh: string;
@@ -163,6 +166,9 @@ export const desktopCodeEngineCopy = {
     queueUp: "Move earlier",
     queueDown: "Move later",
     queueFailed: "The message could not be queued.",
+    queueCliHint: "The CLI reads one message per turn. These are sent in order when the current turn finishes.",
+    queueHeld: "The turn did not finish, so these were not sent. Send, edit or remove them.",
+    queueStopAndSend: "Stop the turn and send this now",
     effortMinimal: "Minimal",
     effortMedium: "Medium",
     effortXhigh: "Extra high",
@@ -288,6 +294,9 @@ export const desktopCodeEngineCopy = {
     queueUp: "앞으로 이동",
     queueDown: "뒤로 이동",
     queueFailed: "메시지를 대기열에 추가하지 못했습니다.",
+    queueCliHint: "CLI는 turn마다 메시지 하나만 읽습니다. 현재 turn이 끝나면 순서대로 보냅니다.",
+    queueHeld: "turn이 끝까지 진행되지 않아 보내지 않았습니다. 보내거나 수정하거나 삭제하세요.",
+    queueStopAndSend: "현재 turn을 멈추고 지금 보내기",
     effortMinimal: "최소",
     effortMedium: "중간",
     effortXhigh: "매우 높음",
@@ -413,6 +422,9 @@ export const desktopCodeEngineCopy = {
     queueUp: "前移",
     queueDown: "后移",
     queueFailed: "无法将消息加入队列。",
+    queueCliHint: "CLI 每一轮只读取一条消息。当前这一轮结束后将按顺序发送。",
+    queueHeld: "这一轮未完成，因此尚未发送。可以发送、编辑或删除。",
+    queueStopAndSend: "停止当前这一轮并立即发送",
     effortMinimal: "最低",
     effortMedium: "中等",
     effortXhigh: "极高",
@@ -538,6 +550,9 @@ export const desktopCodeEngineCopy = {
     queueUp: "前移",
     queueDown: "後移",
     queueFailed: "無法將訊息加入佇列。",
+    queueCliHint: "CLI 每一輪只讀取一則訊息。目前這一輪結束後將依序傳送。",
+    queueHeld: "這一輪未完成，因此尚未傳送。可以傳送、編輯或刪除。",
+    queueStopAndSend: "停止目前這一輪並立即傳送",
     effortMinimal: "最低",
     effortMedium: "中等",
     effortXhigh: "極高",
@@ -663,6 +678,9 @@ export const desktopCodeEngineCopy = {
     queueUp: "Monter",
     queueDown: "Descendre",
     queueFailed: "Le message n'a pas pu être mis en file.",
+    queueCliHint: "La CLI lit un message par tour. Ces messages sont envoyés dans l'ordre à la fin du tour en cours.",
+    queueHeld: "Le tour ne s'est pas terminé : ces messages n'ont pas été envoyés. Envoyez-les, modifiez-les ou supprimez-les.",
+    queueStopAndSend: "Arrêter le tour et envoyer maintenant",
     effortMinimal: "Minimal",
     effortMedium: "Moyen",
     effortXhigh: "Très élevé",
@@ -788,6 +806,9 @@ export const desktopCodeEngineCopy = {
     queueUp: "Nach vorn",
     queueDown: "Nach hinten",
     queueFailed: "Die Nachricht konnte nicht eingereiht werden.",
+    queueCliHint: "Die CLI liest pro Durchgang eine Nachricht. Diese werden der Reihe nach gesendet, wenn der aktuelle Durchgang endet.",
+    queueHeld: "Der Durchgang wurde nicht abgeschlossen, daher wurde nichts gesendet. Senden, bearbeiten oder entfernen Sie die Nachrichten.",
+    queueStopAndSend: "Durchgang stoppen und jetzt senden",
     effortMinimal: "Minimal",
     effortMedium: "Mittel",
     effortXhigh: "Sehr hoch",
@@ -913,6 +934,9 @@ export const desktopCodeEngineCopy = {
     queueUp: "Subir",
     queueDown: "Bajar",
     queueFailed: "No se pudo poner el mensaje en cola.",
+    queueCliHint: "La CLI lee un mensaje por turno. Se envían en orden cuando termine el turno actual.",
+    queueHeld: "El turno no terminó, así que no se enviaron. Envíalos, edítalos o elimínalos.",
+    queueStopAndSend: "Detener el turno y enviar ahora",
     effortMinimal: "Mínimo",
     effortMedium: "Medio",
     effortXhigh: "Muy alto",
@@ -1038,6 +1062,9 @@ export const desktopCodeEngineCopy = {
     queueUp: "Subir",
     queueDown: "Descer",
     queueFailed: "Não foi possível colocar a mensagem na fila.",
+    queueCliHint: "A CLI lê uma mensagem por turno. Elas são enviadas em ordem quando o turno atual terminar.",
+    queueHeld: "O turno não terminou, então elas não foram enviadas. Envie, edite ou remova-as.",
+    queueStopAndSend: "Parar o turno e enviar agora",
     effortMinimal: "Mínimo",
     effortMedium: "Médio",
     effortXhigh: "Muito alto",
