@@ -358,3 +358,18 @@ test("Allow all asks for a commit whose message holds a secret, and refuses a fi
   assert.equal(git(work, "show", ":late.txt"), "partly staged", "the person's own staging comes back as it was");
   assert.equal(shown.length, 1);
 });
+
+test("Allow all asks for a push that adds a credential-named file whose content the remote already holds", async () => {
+  const { work, bare, shown, integration } = setup("allow-all-reused-blob", () => true);
+  await integration.handle({ type: "agent-actions", enabled: true });
+  git(work, "push", "-q", "origin", "feature");
+  // Same bytes as a.txt, which the remote has: the new tree names `.env`, the blob itself is not sent again.
+  writeFileSync(join(work, ".env"), "a\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "env");
+  const push = integration.agent({ kind: "publish" });
+  await Promise.race([until(() => shown.length === 1), push.then((r) => { throw new Error("ran without a card: " + JSON.stringify(r)); })]);
+  integration.dismiss();
+  assert.deepEqual(await push, { status: "denied", code: "denied" });
+  assert.equal(git(bare, "rev-parse", "feature"), git(work, "rev-parse", "HEAD~1"));
+});

@@ -240,7 +240,13 @@ async function publishUnseenSafe(ctx: GitContext, view: NonNullable<GitApprovalV
     if (types.code !== 0 || types.truncated) return false;
     held = types.stdout.split("\n").map((line) => line.split(" ")).filter(([, type]) => type === "commit").map(([sha]) => sha!);
   }
-  const listed = await ctx.run(["rev-list", "--objects", "--stdin"], { input: [view.head, ...held.map((sha) => "^" + sha)].join("\n") + "\n", timeoutMs: 60_000 });
+  const revisions = { input: [view.head, ...held.map((sha) => "^" + sha)].join("\n") + "\n", timeoutMs: 60_000 };
+  // rev-list names each object once, by the first path it met: a new `.env` whose content the address already holds is not listed.
+  // Every path each new commit writes, against each of its parents (merges included), is judged by name here.
+  const written = await ctx.run(["log", "--stdin", "-m", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=d"], revisions);
+  if (written.code !== 0 || written.truncated) return false;
+  if (written.stdout.split("\0").filter(Boolean).some((path) => acpSecretPath(path.replace(/^\n+/, "")))) return false;
+  const listed = await ctx.run(["rev-list", "--objects", "--stdin"], revisions);
   if (listed.code !== 0 || listed.truncated) return false;
   const ids: string[] = [];
   for (const line of listed.stdout.split("\n").filter(Boolean)) {
