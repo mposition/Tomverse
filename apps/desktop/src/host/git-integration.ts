@@ -23,18 +23,30 @@ export type GitIntegrationEnvironment = {
   linkPull(url: string): Promise<void>;
   readPublic(link: PullLink): Promise<PullEvidence | null>;
   afterBranchChange(): void;
+  /** The open task runs with Allow all, as the main process itself holds it: an agent's commit, push and draft pull request need no card. */
+  allowAll?(): boolean;
 };
 
 /**
+ * What Allow all approves without a card (owner decision 2026-12-04): an agent's commit, and its push with no pull request or a draft one.
+ * Every check before and after the card still runs (no default branch, one remote address, no secrets, the digest the plan was bound to).
+ */
+export function approvesWithoutCard(view: GitApprovalView) {
+  return view.origin === "agent" && (view.kind === "commit" || (view.kind === "publish" && view.publish?.pullRequest?.draft !== false));
+}
+
+/**
  * The Electron side of the Git panel and the agent's commit and push tools: opens the approval window, and treats its answer as the only
- * way a ticket is granted. Nothing the renderer sends can grant one.
+ * way a ticket is granted, except an agent's action Allow all approves (approvesWithoutCard). Nothing the renderer sends can grant one.
  */
 export function createGitIntegration(environment: GitIntegrationEnvironment) {
   const ledger = new ApprovalLedger();
   const switchFile = join(environment.userData, "git-agent-actions.json");
   let waiting: { id: string; ticket: string; settle: (approved: boolean) => void } | null = null;
 
-  function request(view: GitApprovalView, ticket: string) {
+  async function request(view: GitApprovalView, ticket: string, unseenSafe?: () => Promise<boolean>) {
+    if (approvesWithoutCard(view) && environment.allowAll?.() === true && unseenSafe && await unseenSafe().catch(() => false) &&
+      environment.allowAll() === true) return ledger.grant(ticket);
     if (waiting || !environment.canAsk()) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       const approval: ApprovalRequest = { id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit", canRemember: false, git: view };
@@ -61,9 +73,10 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
 
   /**
    * An agent's commit or push from a task that runs next to the open one: the same host and the same ticket ledger, but on that task's own
-   * folder, and its approval card goes to the shared queue (`ask`) under that task's name. A ticket is granted only by that card's answer.
+   * folder, and its approval card goes to the shared queue (`ask`) under that task's name. A ticket is granted only by that card's answer, or by Allow all as approvesWithoutCard says.
    */
-  async function agentFor(target: () => { folder: string; managed: boolean } | null, ask: (request: ApprovalRequest) => Promise<Decision["action"]>, value: unknown, canUseCliGit?: () => boolean): Promise<AgentGitResult> {
+  async function agentFor(target: () => { folder: string; managed: boolean } | null, ask: (request: ApprovalRequest) => Promise<Decision["action"]>, value: unknown, canUseCliGit?: () => boolean,
+    allowAll?: () => boolean): Promise<AgentGitResult> {
     const selected = target();
     if (!selected) return { status: "error", code: "no-project" };
     const boundTarget = () => {
@@ -82,8 +95,10 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
     }
     const laneHost = createGitHost({
       target: boundTarget, busy: () => false, ledger, canAct: canUseCliGit,
-      requestApproval: async (view, ticket) => {
+      requestApproval: async (view, ticket, unseenSafe) => {
         if (canUseCliGit && !canUseCliGit()) return false;
+        if (approvesWithoutCard(view) && allowAll?.() === true && unseenSafe && await unseenSafe().catch(() => false) && allowAll() === true &&
+          readAgentGitSwitch(switchFile) && boundTarget() && (!canUseCliGit || canUseCliGit())) return ledger.grant(ticket);
         const answer = await ask({ id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit",
           canRemember: false, git: view, ...(canUseCliGit && { atPcOnly: true, inlineCodeApproval: true }) });
         if (answer !== "once" || !readAgentGitSwitch(switchFile) || !boundTarget() || (canUseCliGit && !canUseCliGit())) return false;

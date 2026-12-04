@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import type { ApprovalRequest } from "../src/contract";
-import { createGitIntegration } from "../src/host/git-integration";
+import { approvesWithoutCard, createGitIntegration } from "../src/host/git-integration";
 
 const scratch = mkdtempSync(join(tmpdir(), "tomverse-git-integration-"));
 after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
@@ -16,7 +16,7 @@ function git(cwd: string, ...args: string[]) {
   return result.stdout.trim();
 }
 
-function setup(name: string) {
+function setup(name: string, allowAll?: () => boolean) {
   const work = join(scratch, name);
   const bare = join(scratch, name + "-remote");
   mkdirSync(work);
@@ -43,6 +43,7 @@ function setup(name: string) {
     showApproval: (request) => { shown.push(request); pending = true; },
     clearPending: () => { pending = false; },
     savedLinks: () => [], linkPull: async () => undefined, readPublic: async () => null, afterBranchChange: () => undefined,
+    ...(allowAll ? { allowAll } : {}),
   });
   return { work, bare, shown, integration, setBusy: (value: boolean) => { busy = value; } };
 }
@@ -197,4 +198,84 @@ test("A task's agent git tool stays off until the person switches it on", async 
   const one = setup("lane-off");
   assert.deepEqual(await one.integration.agentFor(() => ({ folder: one.work, managed: true }), async () => "once", { kind: "publish" }), { status: "disabled" });
   assert.equal(remote(one.bare).includes("feature"), false);
+});
+
+// Built at run time so the repository holds no token-shaped literal.
+const fakeToken = () => "gh" + "p_" + "A1b2C3d4".repeat(5);
+
+test("Allow all: the agent's commit and push run without a card, the person's own push still opens one", async () => {
+  let allowAll = true;
+  const { work, bare, shown, integration } = setup("allow-all", () => allowAll);
+  await integration.handle({ type: "agent-actions", enabled: true });
+  writeFileSync(join(work, "g.txt"), "g\n");
+  assert.equal((await integration.agent({ kind: "commit", message: "Add g", paths: ["g.txt"] })).status, "committed");
+  assert.equal((await integration.agent({ kind: "publish" })).status, "published");
+  assert.match(remote(bare), /refs\/heads\/feature/);
+  assert.equal(shown.length, 0);
+
+  writeFileSync(join(work, "h.txt"), "h\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "more");
+  const own = integration.handle({ type: "publish" });
+  await until(() => shown.length === 1);
+  assert.equal(shown[0]?.git?.origin, "user");
+  integration.dismiss();
+  assert.deepEqual(await own, { status: "error", code: "denied" });
+
+  allowAll = false;
+  const asked = integration.agent({ kind: "publish" });
+  await until(() => shown.length === 2);
+  assert.equal(shown[1]?.git?.origin, "agent");
+  integration.dismiss();
+  assert.deepEqual(await asked, { status: "denied", code: "denied" });
+});
+
+test("Allow all still shows the card when what would be sent names a credential file or holds a secret", async () => {
+  const { work, bare, shown, integration } = setup("allow-all-secret", () => true);
+  await integration.handle({ type: "agent-actions", enabled: true });
+  writeFileSync(join(work, ".env"), "A=1\n");
+  const named = integration.agent({ kind: "commit", message: "env", paths: [".env"] });
+  await until(() => shown.length === 1);
+  integration.dismiss();
+  assert.deepEqual(await named, { status: "denied", code: "denied" });
+
+  writeFileSync(join(work, "config.ts"), "export const token = \"" + fakeToken() + "\";\n");
+  const content = integration.agent({ kind: "commit", message: "config", paths: ["config.ts"] });
+  await until(() => shown.length === 2);
+  integration.dismiss();
+  assert.deepEqual(await content, { status: "denied", code: "denied" });
+
+  // A secret committed earlier (by anyone) rides along in the push: the push asks.
+  git(work, "add", "config.ts");
+  git(work, "commit", "-q", "-m", "by hand");
+  const push = integration.agent({ kind: "publish" });
+  await until(() => shown.length === 3);
+  integration.dismiss();
+  assert.deepEqual(await push, { status: "denied", code: "denied" });
+  assert.equal(remote(bare).includes("feature"), false);
+});
+
+test("A task's push under Allow all runs without asking; a lane that is not Allow all asks", async () => {
+  const one = setup("lane-allow-all");
+  await one.integration.handle({ type: "agent-actions", enabled: true });
+  const target = () => ({ folder: one.work, managed: true });
+  const asked: ApprovalRequest[] = [];
+  const ask = async (request: ApprovalRequest) => { asked.push(request); return "deny" as const; };
+  assert.deepEqual(await one.integration.agentFor(target, ask, { kind: "publish" }, undefined, () => false), { status: "denied", code: "denied" });
+  assert.equal(asked.length, 1);
+  assert.equal((await one.integration.agentFor(target, ask, { kind: "publish" }, undefined, () => true)).status, "published");
+  assert.equal(asked.length, 1);
+  assert.match(remote(one.bare), /refs\/heads\/feature/);
+});
+
+test("Only an agent's commit, push or draft pull request is approved without a card", () => {
+  const publish = (draft?: boolean) => ({ kind: "publish" as const, origin: "agent" as const, repository: "r", publish: {
+    remote: { name: "origin", url: "u" }, localBranch: "f", remoteBranch: "f", head: "h", commits: [], moreCommits: 0, uncommitted: 0,
+    ...(draft === undefined ? {} : { pullRequest: { repo: "o/r", head: "f", base: "develop", title: "t", body: "", draft } }) } });
+  assert.equal(approvesWithoutCard({ kind: "commit", origin: "agent", repository: "r" }), true);
+  assert.equal(approvesWithoutCard(publish()), true);
+  assert.equal(approvesWithoutCard(publish(true)), true);
+  assert.equal(approvesWithoutCard(publish(false)), false);
+  assert.equal(approvesWithoutCard({ kind: "commit", origin: "user", repository: "r" }), false);
+  assert.equal(approvesWithoutCard({ ...publish(true), origin: "user" }), false);
 });

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { isAbsolute, resolve } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type {
   AgentGitResult, GitApprovalView, GitErrorCode, GitFailure, GitFileStatus, GitPublishInput, GitPublishResult, GitStatusResult, PullRequestDraft,
@@ -7,6 +9,7 @@ import type {
 import { assertNoWorktreeOverrides } from "./git-worktree";
 import { ApprovalLedger, digestOf } from "./git-approval-ledger";
 import { cleanExternalText, createPullRequest, githubRepoOfRemote, readGhStatus, type GhRunner } from "./github-cli";
+import { acpSecretPath } from "./provider-cli-acp";
 import { resolveProgram, runProgram, type ProcessResult } from "./tool-process";
 
 export type GitRun = (args: readonly string[], options?: { input?: string; timeoutMs?: number }) => Promise<ProcessResult>;
@@ -23,8 +26,11 @@ export type GitContext = {
   /** The GitHub repository an address names. Replaceable so tests can use a local bare remote as "GitHub". */
   githubRepo: (url: string) => string | null;
 };
-/** Opens the card for a ticket the main process issued and resolves true only when the person approved it. */
-export type ApprovalRequester = (view: GitApprovalView, ticket: string) => Promise<boolean>;
+/**
+ * Opens the card for a ticket the main process issued and resolves true only when the person approved it. `unseenSafe` says whether
+ * what the action would send holds no credential-named file and no secret; only then may Allow all approve an agent's action unseen.
+ */
+export type ApprovalRequester = (view: GitApprovalView, ticket: string, unseenSafe?: () => Promise<boolean>) => Promise<boolean>;
 export type GitApprovals = { ledger: ApprovalLedger; request: ApprovalRequester; stillAllowed?(): boolean };
 
 const MAX_FILES = 500;
@@ -152,6 +158,36 @@ export async function createBranch(ctx: GitContext, name: string): Promise<{ sta
   return created.code === 0 ? { status: "ok", branch: name } : fail("unavailable");
 }
 
+const MAX_UNSEEN_FILE = 1024 * 1024;
+const MAX_UNSEEN_TOTAL = 4 * 1024 * 1024;
+const unseenSecret = (path: string, text: string) => acpSecretPath(path) || detectSecrets(text).length > 0;
+
+/** The files an agent's commit would record, read from the worktree: none may be named like a credential or hold a secret. */
+function commitUnseenSafe(ctx: GitContext, paths: string[]) {
+  let total = 0;
+  for (const path of paths) {
+    if (acpSecretPath(path)) return false;
+    let stat;
+    try { stat = lstatSync(join(ctx.top, path)); } catch { continue; } // A deletion records no content.
+    if (!stat.isFile()) { if (stat.isSymbolicLink()) continue; return false; }
+    total += stat.size;
+    if (stat.size > MAX_UNSEEN_FILE || total > MAX_UNSEEN_TOTAL) return false;
+    try { if (unseenSecret(path, readFileSync(join(ctx.top, path), "latin1"))) return false; } catch { return false; }
+  }
+  return true;
+}
+
+/** Every commit a push would send that the remote does not have yet, with its patch: no credential-named path, no secret, not too large. */
+async function publishUnseenSafe(ctx: GitContext, head: string, remote: string) {
+  const range = [head, "--not", "--remotes=" + remote];
+  const [names, patch] = await Promise.all([
+    ctx.run(["log", "--format=", "--name-only", "-z", "--no-renames", ...range], { timeoutMs: 30_000 }),
+    ctx.run(["log", "--format=", "-p", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", ...range], { timeoutMs: 30_000 }),
+  ]);
+  if (names.code !== 0 || patch.code !== 0 || names.truncated || patch.truncated) return false;
+  return !names.stdout.split("\0").map((name) => name.trim()).filter(Boolean).some((name) => acpSecretPath(name)) && !detectSecrets(patch.stdout).length;
+}
+
 const label = (file: GitFileStatus) => (file.index !== " " && file.index !== "?" ? file.index : file.worktree);
 
 async function commitPlan(ctx: GitContext, input: { message: string; paths: string[] }) {
@@ -182,7 +218,7 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
     if (!approvals) return fail("denied");
     const ticket = approvals.ledger.issue(plan.digest);
     let approved = false;
-    try { approved = await approvals.request({ kind: "commit", origin, repository: ctx.top, commit: plan.view }, ticket); }
+    try { approved = await approvals.request({ kind: "commit", origin, repository: ctx.top, commit: plan.view }, ticket, async () => commitUnseenSafe(ctx, input.paths)); }
     catch { approved = false; }
     if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
     const again = await commitPlan(ctx, input);
@@ -308,7 +344,10 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   if (origin === "agent" && first.view.pullRequest?.conflictCount && !first.view.pullRequest.baseStale) return fail("pr-conflicts");
   const ticket = approvals.ledger.issue(first.digest);
   let approved = false;
-  try { approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket); }
+  try {
+    approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket,
+      () => publishUnseenSafe(ctx, first.view.head, first.view.remote.name));
+  }
   catch { approved = false; }
   if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
   const second = await publishPlan(ctx, input, freshBase);

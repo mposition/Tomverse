@@ -31,7 +31,7 @@ export type GitHostDeps = {
 const fail = (code: GitFailure["code"]): GitFailure => ({ status: "error", code });
 const sameLink = (a: string, b: string) => githubPullUrl(a)?.url.toLowerCase() === githubPullUrl(b)?.url.toLowerCase();
 
-/** The one place renderer commands and agent tool calls become Git and `gh` work. Each action that leaves the app opens an approval card first. */
+/** The one place renderer commands and agent tool calls become Git and `gh` work. Each action that leaves the app opens an approval card first, unless Allow all approves an agent's own (git-integration). */
 export function createGitHost(deps: GitHostDeps) {
   const approvals: GitApprovals = { ledger: deps.ledger, request: deps.requestApproval };
 
