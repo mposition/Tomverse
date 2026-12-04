@@ -4,7 +4,7 @@ import { agentGitAction, gitCommand, type AgentGitResult, type GitCommand, type 
 import { githubPullUrl, type PullEvidence, type PullLink } from "../github-pr-contract";
 import type { ApprovalLedger } from "./git-approval-ledger";
 import {
-  agentResult, commitChanges, createBranch, openGitContext, publishBranch, readGitStatus, type ApprovalRequester, type GitApprovals, type GitContext,
+  agentResult, commitChanges, createBranch, openGitContext, publishBranch, readGitStatus, rebuildBranch, type ApprovalRequester, type GitApprovals, type GitContext,
 } from "./git-actions";
 import { readFailedCheckLog, readGhStatus, readPullRequestWithGh, type GhRunner } from "./github-cli";
 
@@ -105,6 +105,11 @@ export function createGitHost(deps: GitHostDeps) {
         paths = paths.map(path => relative(ctx.top, resolve(folder, path)).split(sep).join("/"));
       }
       return agentResult(await commitChanges(ctx, { message: action.message, paths }, "agent", agentApprovals));
+    }
+    if (action.kind === "branch") {
+      const result = await rebuildBranch(ctx, { name: action.name, base: action.base, remote: action.remote, commits: action.commits }, agentApprovals);
+      if (result.status === "ok") deps.afterBranchChange?.();
+      return agentResult(result);
     }
     const result = await publishBranch(ctx, { remote: action.remote, remoteBranch: action.remoteBranch, pullRequest: action.pullRequest }, "agent", agentApprovals);
     if (result.status === "ok" && result.pullRequest && "url" in result.pullRequest) await deps.linkPull(result.pullRequest.url).catch(() => undefined);

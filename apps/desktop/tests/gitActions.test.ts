@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { agentGitAction, gitBranchName, gitCommand, type GitApprovalView } from "../src/git-actions-contract";
-import { commitChanges, createBranch, openGitContext, publishBranch, readGitStatus, type GitApprovals, type GitContext } from "../src/host/git-actions";
+import { agentResult, commitChanges, createBranch, openGitContext, publishBranch, readGitStatus, rebuildBranch, type GitApprovals, type GitContext } from "../src/host/git-actions";
 import { ApprovalLedger } from "../src/host/git-approval-ledger";
 import type { GhRunner } from "../src/host/github-cli";
-import { describeGitResult } from "../src/host/provider-cli-github";
+import { describeGitResult, readCliGitProposal } from "../src/host/provider-cli-github";
 
 const scratch = mkdtempSync(join(tmpdir(), "tomverse-git-actions-"));
 after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
@@ -476,6 +476,98 @@ test("An agent's commit needs the same card, and a denied or changed card commit
   assert.equal(done.status, "ok");
   assert.deepEqual(ok.views[0]?.commit, { message: "Agent change", files: [{ path: "a.txt", status: "M" }] });
   assert.equal(git(work, "log", "-1", "--format=%s"), "Agent change");
+});
+
+/** A branch behind the remote's main carrying other work, then this task's commit; main moved on in a file neither touches. */
+async function staleBranchWithTask() {
+  const repo = await repository();
+  const { work, bare } = repo;
+  const other = await featureCommit(work, repo.ctx, "other.txt");
+  writeFileSync(join(work, "task.txt"), "task\n");
+  git(work, "add", "task.txt");
+  spawnSync("git", ["-c", "user.name=Task Author", "-c", "user.email=task@example.com", "commit", "-q", "-m", "Task change\n\nWhy it changed."],
+    { cwd: work, env: { ...env, GIT_CONFIG_NOSYSTEM: "1" } });
+  const task = git(work, "rev-parse", "HEAD");
+  const upstream = folder("upstream");
+  git(upstream, "clone", "-q", bare, ".");
+  writeFileSync(join(upstream, "b.txt"), "newer main\n");
+  git(upstream, "commit", "-q", "-am", "Main moves on");
+  git(upstream, "push", "-q", "origin", "main");
+  return { ...repo, other, task, upstreamMain: git(upstream, "rev-parse", "HEAD") };
+}
+
+test("An agent's branch is built from the freshly fetched base with only the named commits, then checked out; nothing is pushed", async () => {
+  const { work, bare, ctx, other, task, upstreamMain } = await staleBranchWithTask();
+  const before = remoteRefs(bare);
+  const agent = approvals();
+  const built = await rebuildBranch(ctx, { name: "task-only", base: "main", commits: [task] }, agent);
+  assert.equal(built.status, "ok");
+  assert.deepEqual(agent.views[0]?.branch && { ...agent.views[0].branch, commits: agent.views[0].branch.commits.map(({ subject, author }) => [subject, author]) },
+    { name: "task-only", base: "main", baseHead: upstreamMain, from: "feature", commits: [["Task change", "Task Author"]] });
+  assert.equal(agent.views[0]?.kind, "branch");
+  assert.equal(git(work, "branch", "--show-current"), "task-only");
+  // On the base the remote has now, not the stale local one; the other work's commit is not on it; the author and message are kept.
+  assert.equal(git(work, "rev-parse", "HEAD^"), upstreamMain);
+  assert.equal(git(work, "log", "-1", "--format=%an|%B"), "Task Author|Task change\n\nWhy it changed.");
+  assert.notEqual(spawnSync("git", ["merge-base", "--is-ancestor", other, "HEAD"], { cwd: work }).status, 0);
+  assert.equal(readFileSync(join(work, "task.txt"), "utf8"), "task\n");
+  assert.equal(git(work, "rev-parse", "feature"), task);
+  assert.equal(remoteRefs(bare), before);
+  assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
+  assert.match(describeGitResult(agentResult(built)), /^Git branch · task-only from main · [0-9a-f]{12} · 1 replayed$/);
+});
+
+test("An agent's branch is refused before any card for a dirty tree, an existing or default name, an unknown commit, a merge driver, and a conflict", async () => {
+  const { work, ctx, task } = await staleBranchWithTask();
+  const head = git(work, "rev-parse", "HEAD");
+  const tried = approvals();
+  const refused = async (input: Parameters<typeof rebuildBranch>[1]) => (await rebuildBranch(ctx, input, tried));
+  writeFileSync(join(work, "a.txt"), "uncommitted\n");
+  assert.deepEqual(await refused({ name: "x", base: "main", commits: [task] }), { status: "error", code: "uncommitted" });
+  git(work, "checkout", "-q", "--", "a.txt");
+  assert.deepEqual(await refused({ name: "feature", base: "main", commits: [task] }), { status: "error", code: "branch-exists" });
+  assert.deepEqual(await refused({ name: "main", base: "main", commits: [task] }), { status: "error", code: "default-branch" });
+  assert.deepEqual(await refused({ name: "x", base: "main", commits: ["0123456789abcdef"] }), { status: "error", code: "unknown-commit" });
+  assert.deepEqual(await refused({ name: "x", base: "main", commits: [task, task] }), { status: "error", code: "unknown-commit" });
+  git(work, "config", "merge.custom.driver", "touch ran-driver");
+  assert.deepEqual(await refused({ name: "x", base: "main", commits: [task] }), { status: "error", code: "config-blocked" });
+  git(work, "config", "--unset", "merge.custom.driver");
+  // A change to the same line main changed does not replay: nothing is created.
+  writeFileSync(join(work, "b.txt"), "task edit\n");
+  git(work, "commit", "-q", "-am", "Edit b");
+  const clash = git(work, "rev-parse", "HEAD");
+  assert.deepEqual(await refused({ name: "x", base: "main", commits: [clash] }), { status: "error", code: "pick-conflicts" });
+  assert.equal(tried.views.length, 0);
+  assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/x"], { cwd: work }).status, 1);
+  assert.equal(git(work, "rev-parse", "HEAD^"), head);
+  assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
+});
+
+test("An agent's branch whose commits are all in the base, a denied card, or a tree changed while the card is open creates nothing", async () => {
+  const { work, bare, ctx, task } = await staleBranchWithTask();
+  const landed = folder("landed");
+  git(landed, "clone", "-q", bare, ".");
+  writeFileSync(join(landed, "task.txt"), "task\n");
+  git(landed, "add", "task.txt");
+  git(landed, "commit", "-q", "-m", "Same change already merged");
+  git(landed, "push", "-q", "origin", "main");
+  assert.deepEqual(await rebuildBranch(ctx, { name: "x", base: "main", commits: [task] }, approvals()), { status: "error", code: "already-in-base" });
+  git(landed, "reset", "-q", "--hard", "HEAD^");
+  git(landed, "push", "-q", "--force", "origin", "main");
+  assert.deepEqual(await rebuildBranch(ctx, { name: "x", base: "main", commits: [task] }, approvals(false)), { status: "error", code: "denied" });
+  const dirtied = approvals(() => { writeFileSync(join(work, "a.txt"), "edited while the card was open\n"); });
+  assert.deepEqual(await rebuildBranch(ctx, { name: "x", base: "main", commits: [task] }, dirtied), { status: "error", code: "uncommitted" });
+  assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/x"], { cwd: work }).status, 1);
+  assert.equal(git(work, "branch", "--show-current"), "feature");
+});
+
+test("A CLI's tomverse-git branch block is a proposal; a malformed commit list is not", () => {
+  const block = (json: unknown) => "Ready.\n\n\x60\x60\x60tomverse-git\n" + JSON.stringify(json) + "\n\x60\x60\x60";
+  assert.deepEqual(readCliGitProposal(block({ kind: "branch", name: "fix/x", base: "develop", commits: ["edecef8a974d9587155c76bbfc4596882192a71c"] })),
+    { kind: "branch", name: "fix/x", base: "develop", commits: ["edecef8a974d9587155c76bbfc4596882192a71c"] });
+  assert.equal(readCliGitProposal(block({ kind: "branch", name: "fix/x", base: "develop", commits: ["HEAD~1"] })), null);
+  assert.equal(readCliGitProposal(block({ kind: "branch", name: "fix/x", base: "develop", commits: [] })), null);
+  assert.equal(agentGitAction.safeParse({ kind: "branch", name: "fix/x", base: "develop", commits: ["abcdef1"], force: true }).success, false);
 });
 
 test("The approval ledger issues one-time tickets that only a grant and the same fingerprint redeem", () => {

@@ -1020,7 +1020,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           const reply: AgentGitResult | null = permitted ? await requestGitAction(control, action, signal) : { status: "denied" };
           if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
           evidence = JSON.stringify(reply ?? { status: "unknown" });
-          gitActionsClosed = reply?.status !== "committed";
+          // A commit or a branch leaves the turn open for the pull request that follows; anything else ends this turn's Git actions.
+          gitActionsClosed = reply?.status !== "committed" && reply?.status !== "branched";
           leading.push({ role: "event", text: clean(describeGitResult(reply)) });
         }
         refresh();
