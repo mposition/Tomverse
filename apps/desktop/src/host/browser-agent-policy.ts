@@ -74,11 +74,10 @@ export function sameApprovedSite(approvedOrigin: string, pageUrl: string): boole
   try { return new URL(pageUrl).origin === approvedOrigin; } catch { return false; }
 }
 
-/** The same page as the one approved: the same address, apart from its fragment (a fragment change does not load another page). */
+/**
+ * The same page as the one approved: the same address, fragment included. A hash-routed app shows another screen at
+ * another fragment (#/view, #/delete), so a moved fragment is another page; the agent reads the page again and asks anew.
+ */
 export function samePage(approved: string, current: string) {
-  try {
-    const a = new URL(approved), b = new URL(current);
-    a.hash = ""; b.hash = "";
-    return a.href === b.href;
-  } catch { return false; }
+  try { return new URL(approved).href === new URL(current).href; } catch { return false; }
 }

@@ -35,7 +35,7 @@ function shrinkJpeg(base64: string): string {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const clamp = (value: number) => Math.max(1, Math.min(MAX_CLIP, Math.round(value)));
 
-const MOVED = "The tab moved to another page while the user was deciding. Nothing was done; read the page again.";
+const MOVED = "The tab moved to another page than the one the user approved. Nothing was done; read the page again.";
 
 export function createBrowserDriver(contents: WebContents, tab: string, view: { size(): { width: number; height: number }; failed(): boolean }) {
   const entries: ConsoleEntry[] = [];

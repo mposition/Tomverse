@@ -530,8 +530,9 @@ test("the panel's switch command for public sites is typed", () => {
   assert.equal(browserCommand.safeParse({ type: "agent-web", enabled: true, extra: 1 }).success, false);
 });
 
-test("an act runs only on the page that was approved, apart from its fragment", () => {
-  assert.equal(samePage("http://localhost:3000/admin?tab=a", "http://localhost:3000/admin?tab=a#top"), true);
+test("an act runs only on the page that was approved, fragment included", () => {
+  assert.equal(samePage("http://localhost:3000/admin?tab=a", "http://localhost:3000/admin?tab=a"), true);
+  assert.equal(samePage("http://localhost:3000/#/view", "http://localhost:3000/#/delete"), false, "a hash-routed app shows another screen");
   assert.equal(samePage("http://localhost:3000/page-a", "http://localhost:3000/page-b"), false);
   assert.equal(samePage("http://localhost:3000/admin?tab=a", "http://localhost:3000/admin?tab=b"), false);
   assert.equal(samePage("not a url", "http://localhost:3000/"), false);
