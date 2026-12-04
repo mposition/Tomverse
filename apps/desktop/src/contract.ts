@@ -160,6 +160,8 @@ export const codeMemoryInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("clear") }).strict(),
   z.object({ action: z.literal("remove"), id: z.string().regex(/^m-[0-9a-f]{8}$/) }).strict(),
   z.object({ action: z.literal("set-enabled"), enabled: z.boolean() }).strict(),
+  // A note the person writes, kept like one the agent wrote (the same length and credential checks).
+  z.object({ action: z.literal("add"), text: z.string().trim().min(1).max(300) }).strict(),
 ]);
 export type CodeMemoryInput = z.infer<typeof codeMemoryInput>;
 /** Skills, commands and agent definitions of the open project and the user's own folders, and the import from Claude Code / Codex. */
@@ -187,7 +189,7 @@ export type CodeExtensionsView = {
   imported?: { written: string[]; skipped: number };
 };
 /** The agent's notes about the open project, and whether Code keeps notes at all. */
-export type CodeMemoryView = { enabled: boolean; project: boolean; entries: Array<{ id: string; text: string; at: string }> };
+export type CodeMemoryView = { enabled: boolean; project: boolean; entries: Array<{ id: string; text: string; at: string }>; rejected?: true };
 export const decisions = z.object({
   id: z.uuid(),
   action: z.enum(["once", "run", "deny"]),

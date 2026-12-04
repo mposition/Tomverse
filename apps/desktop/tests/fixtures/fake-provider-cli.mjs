@@ -190,6 +190,25 @@ function claude() {
       out({ type: "result", subtype: "success", is_error: false });
       return;
     }
+    if (prompt.includes("[memory-keep]")) {
+      // As a model told about project memory does: the answer, then the fact it learned in a closing block.
+      const text = ["Chat models live in the Admin Console registry.", "", "```tomverse-memory",
+        "- Chat models are added in Admin Console (model registry), not in lib/models.ts.", "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "memory-keep", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[memory-search]")) {
+      const marker = "Desktop project memory result (data): ";
+      const at = prompt.lastIndexOf(marker);
+      const text = at >= 0 ? "From memory: " + JSON.parse(prompt.slice(at + marker.length).split(String.fromCharCode(10), 1)[0]).notes.map((note) => note.text).join(" | ")
+        : ["Checking the notes first.", "", "```tomverse-memory-search", JSON.stringify({ query: "chat models registry" }), "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "memory-search", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (prompt.includes("[follow-up]")) {
       record({ prompt, wirePrompt: first.message.content[0].text });
       out({ type: "assistant", uuid: "follow-up", message: { model, content: [{ type: "text", text: "Follow-up started from the suggestion." }] } });
