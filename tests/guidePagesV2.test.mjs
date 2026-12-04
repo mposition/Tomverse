@@ -205,6 +205,12 @@ test("guide interface copy is complete in every language", () => {
   assert.equal(guidesUiCopy.en.allFormats, "See all formats");
 });
 
+test("English file demo reports the venue as not yet announced, as the notice says", () => {
+  assert.deepEqual(guidesUiCopy.en.fileDemo.items.at(-1), ["Venue", "Not yet announced"]);
+  assert.equal(guidesUiCopy.en.facts.legend.at(-1), "Venue not yet announced");
+  assert.ok(!JSON.stringify(guidesUiCopy.en).includes("ndecided"));
+});
+
 test("guide tab names match the footer's guide list", () => {
   const chrome = read("components/marketing/MarketingChrome.tsx");
   for (const locale of SEO_LOCALES) {

@@ -92,10 +92,10 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
         ["Confirm attendance ", "by 3 November", "."],
         ["The venue will be ", "announced later", "."],
       ],
-      items: [["Meeting date", "7 November at 2 pm"], ["What to bring", "One book and notes"], ["Reply deadline", "By 3 November"], ["Venue", "Undecided"]],
+      items: [["Meeting date", "7 November at 2 pm"], ["What to bring", "One book and notes"], ["Reply deadline", "By 3 November"], ["Venue", "Not yet announced"]],
     },
     facts: {
-      legend: ["7 November at 2 pm", "One book and notes", "3 November reply", "Venue undecided"],
+      legend: ["7 November at 2 pm", "One book and notes", "3 November reply", "Venue not yet announced"],
       gpt: ["7 November at 2 pm", "one book you have read and your notes", "by 3 November", "venue announced later"],
       claude: ["7 November at 2 pm", "a book you have read, along with notes", "by 3 November", "the venue is not yet announced"],
     },
