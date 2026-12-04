@@ -217,6 +217,12 @@ test("git grep runs with Git, drops credential files from lines and names, and s
   assert.equal(names!.output, "notes.txt");
   const [onlySecret] = await run("git grep --untracked TOKEN");
   assert.deepEqual([onlySecret!.exitCode, onlySecret!.output], [1, ""]);
+  // A group separator stays between groups of one shown file and never marks where a credential file's lines were.
+  const [groups] = await run("git grep -n -C1 -e 'line 5$' -e 'line 15$'");
+  const rows = (from: number) => [from, from + 1, from + 2].map(n => "notes.txt:" + n + ":line " + n).join("\n");
+  assert.equal(groups!.output, rows(4) + "\n--\n" + rows(14));
+  const [guess] = await run("git grep --untracked -n -C1 -e 'line 30$' -e TOKEN");
+  assert.equal(guess!.output, "notes.txt:29:line 29\nnotes.txt:30:line 30");
   const [none] = await run("git grep nothing-matches-this");
   assert.deepEqual([none!.exitCode, none!.output], [1, ""]);
   const [excluded] = await run("git grep -c line -- . ':!notes.txt'");

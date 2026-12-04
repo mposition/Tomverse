@@ -413,14 +413,22 @@ function grepNameList(raw: string) {
 /**
  * git grep -z output with the file name ended by NUL. `names` is the name listing of the same search: every line must
  * start with one of them, so a line is never judged by a piece of a name. Lines from a file `keep` refuses are dropped,
- * and NUL is shown as `:`, as Git separates fields without -z.
+ * and NUL is shown as `:`, as Git separates fields without -z. A context separator `--` is kept only between two groups
+ * of the same shown file: one next to another file's lines would tell whether that file matched.
  */
 function grepLines(raw: string, names: ReadonlySet<string>, keep: (file: string) => boolean) {
-  return raw.split("\n").filter(line => {
+  const rows = raw.split("\n");
+  const files = rows.map(line => {
     const end = line.indexOf("\0");
-    if (end < 0 && line === "--") return true;
+    if (end < 0 && line === "--") return null;
     if (end < 0 || !names.has(line.slice(0, end))) throw new Error("Unexpected git grep output.");
-    return keep(line.slice(0, end));
+    return line.slice(0, end);
+  });
+  return rows.filter((_, index) => {
+    const file = files[index];
+    if (file !== null) return keep(file!);
+    const before = files[index - 1];
+    return before !== null && before !== undefined && before === files[index + 1] && keep(before);
   }).map(line => line.replaceAll("\0", ":")).join("\n");
 }
 
