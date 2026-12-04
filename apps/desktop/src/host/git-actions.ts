@@ -13,7 +13,9 @@ import { acpSecretPath } from "./provider-cli-acp";
 import { resolveProgram, runProgram, type ProcessResult } from "./tool-process";
 
 /** `index`: a separate index file the command reads and writes instead of the repository's own (GIT_INDEX_FILE). */
-export type GitRun = (args: readonly string[], options?: { input?: string; timeoutMs?: number; index?: string }) => Promise<ProcessResult>;
+export type GitRun = (args: readonly string[], options?: { input?: string; timeoutMs?: number; index?: string; author?: GitAuthor }) => Promise<ProcessResult>;
+/** The author a replayed commit keeps: the original commit's, never a value the agent sent. */
+export type GitAuthor = { name: string; email: string; date: string };
 export type GitContext = {
   /** The repository's top folder: every command runs here, so the paths `git status` prints mean what they say. */
   top: string;
@@ -68,7 +70,8 @@ export async function openGitContext(folder: string, options: {
   const executable = resolveProgram("git", env, folder);
   if (!executable) return null;
   const runIn = (cwd: string): GitRun => (args, run) => runProgram(executable, [...baseArguments(options.hooksOff), ...args],
-    { cwd, env: run?.index ? { ...env, GIT_INDEX_FILE: run.index } : env, timeoutMs: run?.timeoutMs ?? 20_000,
+    { cwd, env: { ...env, ...(run?.index ? { GIT_INDEX_FILE: run.index } : {}),
+      ...(run?.author ? { GIT_AUTHOR_NAME: run.author.name, GIT_AUTHOR_EMAIL: run.author.email, GIT_AUTHOR_DATE: run.author.date } : {}) }, timeoutMs: run?.timeoutMs ?? 20_000,
       ...(run?.input === undefined ? {} : { input: run.input }) });
   const probe = await runIn(folder)(["rev-parse", "--show-toplevel"]);
   if (probe.code !== 0 || !probe.stdout.trim()) return null;
@@ -447,12 +450,16 @@ async function fetchBase(ctx: GitContext, input: GitPublishInput): Promise<strin
   const branch = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const chosen = branch ? (await remoteChoice(ctx, branch, input.remote)).chosen : null;
   if (!chosen || chosen.addresses !== 1 || !supportedRemote(chosen.url)) return null;
-  const base = input.pullRequest.base;
+  return fetchInto(ctx, chosen.url, input.pullRequest.base);
+}
+
+/** `base` fetched from `url` into a private ref of its own (the caller deletes it), or null when it could not be fetched. */
+async function fetchInto(ctx: GitContext, url: string, base: string): Promise<string | null> {
   if ((await ctx.run(["check-ref-format", "refs/heads/" + base])).code !== 0) return null;
   const ref = "refs/tomverse/pr-base/" + randomUUID();
   // From the address the branch is pushed to, which is also the PR's repository (a remote's fetch address may differ). An empty
   // --refmap keeps Git from moving any remote-tracking branch on the side.
-  const fetched = await ctx.run(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", chosen.url,
+  const fetched = await ctx.run(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", url,
     "refs/heads/" + base + ":" + ref], { timeoutMs: 60_000 });
   return fetched.code === 0 && await text(ctx, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]) ? ref : null;
 }
@@ -502,8 +509,109 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   return result;
 }
 
-export const agentResult = (result: { status: "ok"; sha: string } | GitPublishResult | GitFailure): AgentGitResult => {
+/** `git merge-tree --write-tree --merge-base`, which the replay needs, is Git 2.40 or later. */
+export function gitReplays(version: string | null) {
+  const found = /git version (\d+)\.(\d+)/.exec(version ?? "");
+  return !!found && (Number(found[1]) > 2 || (Number(found[1]) === 2 && Number(found[2]) >= 40));
+}
+
+export type GitBranchInput = { name: string; base: string; remote?: string; commits: string[] };
+export type GitBranchResult = { status: "ok"; branch: string; base: string; sha: string; replayed: number; skipped: number };
+const MAX_BRANCH_MESSAGE = 64 * 1024;
+
+/**
+ * The plan for an agent's branch, read twice (before and after the card): the base as just fetched, the named commits replayed on it
+ * in order without touching the working tree (`merge-tree` and `commit-tree`, as a cherry-pick would), and a commit whose change is
+ * already in the base skipped. Only commits with one parent are replayed. The digest binds the card to the base and the commits;
+ * the new commits' IDs differ between the two reads (their commit time), so they are not part of it.
+ */
+async function branchPlan(ctx: GitContext, input: GitBranchInput, baseRef: string) {
+  if ((await ctx.run(["show-ref", "--verify", "--quiet", "refs/heads/" + input.name])).code === 0) return fail("branch-exists");
+  const status = await ctx.run(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all"]);
+  if (status.code !== 0) return fail("unavailable");
+  if (status.stdout.length) return fail("uncommitted");
+  // A merge driver configured for the repository is a program: the replay would run it.
+  const drivers = await ctx.run(["config", "--get-regexp", "^merge\\..+\\.driver$"]);
+  if (drivers.code !== 1 || !await ctx.checkConfig()) return fail("config-blocked");
+  const baseHead = await text(ctx, ["rev-parse", "--verify", "--quiet", baseRef + "^{commit}"]);
+  const from = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (!baseHead) return fail("unavailable");
+  const picked: Array<{ sha: string; parent: string; subject: string; author: GitAuthor; message: string }> = [];
+  for (const id of input.commits) {
+    const sha = await text(ctx, ["rev-parse", "--verify", "--quiet", id + "^{commit}"]);
+    if (!sha || picked.some((commit) => commit.sha === sha)) return fail("unknown-commit");
+    const parents = (await text(ctx, ["rev-list", "--parents", "-n", "1", sha, "--"]))?.split(" ") ?? [];
+    if (parents.length !== 2) return fail("unknown-commit");
+    const meta = (await text(ctx, ["log", "-1", "--no-show-signature", "--format=%an%x00%ae%x00%ad%x00%s", "--date=raw", sha, "--"]))?.split("\0");
+    const body = await ctx.run(["log", "-1", "--no-show-signature", "--format=%B", sha, "--"]);
+    if (!meta || meta.length !== 4 || body.code !== 0 || body.stdout.length > MAX_BRANCH_MESSAGE) return fail("unavailable");
+    picked.push({ sha, parent: parents[1]!, subject: meta[3]!, author: { name: meta[0]!, email: meta[1]!, date: meta[2]! }, message: body.stdout });
+  }
+  let head = baseHead;
+  let replayed = 0;
+  for (const commit of picked) {
+    const merged = await ctx.run(["merge-tree", "--write-tree", "--no-messages", "--merge-base=" + commit.parent, head, commit.sha], { timeoutMs: 60_000 });
+    if (merged.code === 1) return fail("pick-conflicts");
+    const tree = merged.code === 0 ? merged.stdout.split("\n")[0]!.trim() : "";
+    if (!objectId.test(tree)) return fail("unavailable");
+    if (tree === await text(ctx, ["rev-parse", "--verify", "--quiet", head + "^{tree}"])) continue;
+    const made = await ctx.run(["commit-tree", "--no-gpg-sign", tree, "-p", head, "-F", "-"], { input: commit.message, author: commit.author });
+    const sha = made.code === 0 ? made.stdout.trim() : "";
+    if (!objectId.test(sha)) return fail(/identity|user\.(?:name|email)|tell me who you are/i.test(made.stderr) ? "identity" : "unavailable");
+    head = sha;
+    replayed += 1;
+  }
+  if (!replayed) return fail("already-in-base");
+  const view: NonNullable<GitApprovalView["branch"]> = { name: input.name, base: input.base, baseHead, from,
+    commits: picked.map(({ sha, subject, author }) => ({ sha, subject: cleanExternalText(subject, 300), author: cleanExternalText(author.name, 120) })) };
+  return { view, head, replayed, skipped: picked.length - replayed, digest: digestOf({ kind: "branch", name: input.name, base: input.base, baseHead, from,
+    commits: picked.map(({ sha }) => sha) }) };
+}
+
+/**
+ * An agent's branch for a pull request (agentGitAction "branch"): a CLI whose sandbox keeps the Git data read-only cannot build it.
+ * The base is fetched from the remote's one push address, the card shows the base commit and the commits replayed, and after the
+ * approval the plan is read again: a different base or commit list refuses it. The branch is created and checked out in one step,
+ * only if it does not exist; the working tree has no tracked change, so nothing of the person's is touched. Nothing is pushed.
+ */
+export async function rebuildBranch(ctx: GitContext, input: GitBranchInput, approvals: GitApprovals): Promise<GitBranchResult | GitFailure> {
+  if (ctx.managed) return fail("managed-worktree");
+  if (ctx.blocked || !await ctx.checkConfig()) return fail("config-blocked");
+  if ((await ctx.run(["check-ref-format", "--branch", input.name])).code !== 0) return fail("invalid-name");
+  if (!gitReplays(await text(ctx, ["version"]))) return fail("git-too-old");
+  const current = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  const chosen = (await remoteChoice(ctx, current, input.remote)).chosen;
+  if (!chosen) return fail("no-remote");
+  if (chosen.addresses !== 1 || !supportedRemote(chosen.url)) return fail("remote-unsupported");
+  if (input.name === input.base || input.name === await defaultBranchOf(ctx, chosen.name)) return fail("default-branch");
+  const baseRef = await fetchInto(ctx, chosen.url, input.base);
+  if (!baseRef) return fail("unavailable");
+  try {
+    const first = await branchPlan(ctx, input, baseRef);
+    if ("status" in first) return first;
+    const ticket = approvals.ledger.issue(first.digest);
+    const unseen: UnseenCheck = { safe: async () => true, granted: false };
+    let approved = false;
+    try { approved = await approvals.request({ kind: "branch", origin: "agent", repository: ctx.top, branch: first.view }, ticket, unseen); }
+    catch { approved = false; }
+    if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
+    const second = await branchPlan(ctx, input, baseRef);
+    if ("status" in second) { approvals.ledger.revoke(ticket); return second; }
+    if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
+    if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");
+    // One step: Git creates the branch only if it does not exist and the checkout succeeds, so a failure leaves no branch behind.
+    // An ignored file of the person's (a local config, data) that the base tracks stops the checkout instead of being replaced.
+    const switched = await ctx.run(["switch", "--no-guess", "--no-track", "--no-overwrite-ignore", "-c", input.name, second.head], { timeoutMs: 60_000 });
+    if (switched.code !== 0) return fail(/already exists/i.test(switched.stderr) ? "branch-exists" : "unavailable");
+    return { status: "ok", branch: input.name, base: input.base, sha: second.head, replayed: second.replayed, skipped: second.skipped };
+  } finally {
+    await ctx.run(["update-ref", "--stdin"], { input: "delete " + baseRef + "\n" });
+  }
+}
+
+export const agentResult = (result: { status: "ok"; sha: string } | GitPublishResult | GitBranchResult | GitFailure): AgentGitResult => {
   if (result.status === "ok") {
+    if ("replayed" in result) return { status: "branched", branch: result.branch, base: result.base, sha: result.sha, replayed: result.replayed, skipped: result.skipped };
     return "remote" in result ? { status: "published", remote: result.remote, branch: result.branch, sha: result.sha, ...(result.pullRequest ? { pullRequest: result.pullRequest } : {}) }
       : { status: "committed", sha: result.sha };
   }

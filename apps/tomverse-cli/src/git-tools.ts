@@ -8,11 +8,14 @@ import { z } from "zod";
  */
 export type GitToolAction =
     | { kind: "commit"; message: string; paths: string[] }
-    | { kind: "publish"; remote?: string; remoteBranch?: string; pullRequest?: { title: string; body: string; base: string; draft: boolean; labels?: "ci:hold"[] } };
+    | { kind: "publish"; remote?: string; remoteBranch?: string; pullRequest?: { title: string; body: string; base: string; draft: boolean; labels?: "ci:hold"[] } }
+    /** Desktop's provider CLIs only (a tomverse-git block): a new branch from the fetched base with only these commits replayed. */
+    | { kind: "branch"; name: string; base: string; remote?: string; commits: string[] };
 
 export type GitToolReply =
     | { status: "committed"; sha: string }
     | { status: "published"; remote: string; branch: string; sha: string; pullRequest?: { state: string; url?: string } }
+    | { status: "branched"; branch: string; base: string; sha: string; replayed: number; skipped: number }
     | { status: "denied" | "disabled" | "error"; code?: string };
 
 export type GitToolHost = (action: GitToolAction, signal: AbortSignal) => Promise<GitToolReply | null>;

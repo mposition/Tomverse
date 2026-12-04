@@ -279,6 +279,28 @@ test("Only an agent's commit, push or draft pull request is approved without a c
   assert.equal(approvesWithoutCard(publish(false)), false);
   assert.equal(approvesWithoutCard({ kind: "commit", origin: "user", repository: "r" }), false);
   assert.equal(approvesWithoutCard({ ...publish(true), origin: "user" }), false);
+  assert.equal(approvesWithoutCard({ kind: "branch", origin: "agent", repository: "r" }), true);
+});
+
+test("Allow all builds an agent's branch from the base without a card; otherwise its card names the base and the commits", async () => {
+  let allowAll = true;
+  const { work, shown, integration } = setup("allow-all-branch", () => allowAll);
+  await integration.handle({ type: "agent-actions", enabled: true });
+  const task = git(work, "rev-parse", "HEAD");
+  const built = await integration.agent({ kind: "branch", name: "task-only", base: "main", commits: [task] });
+  assert.equal(built.status, "branched");
+  assert.equal(shown.length, 0);
+  assert.equal(git(work, "branch", "--show-current"), "task-only");
+  assert.equal(git(work, "rev-parse", "HEAD^"), git(work, "rev-parse", "main"));
+
+  allowAll = false;
+  const asked = integration.agent({ kind: "branch", name: "task-two", base: "main", commits: [task] });
+  await until(() => shown.length === 1);
+  assert.equal(shown[0]?.tool, "git branch");
+  assert.deepEqual(shown[0]?.git?.branch?.commits.map(({ sha }) => sha), [task]);
+  integration.dismiss();
+  assert.deepEqual(await asked, { status: "denied", code: "denied" });
+  assert.equal(git(work, "branch", "--show-current"), "task-only");
 });
 
 test("Allow all asks for a push whose secret hides in a merge, a binary file or a message, or that tracking refs claim is pushed", async () => {

@@ -29,11 +29,14 @@ export type GitIntegrationEnvironment = {
 };
 
 /**
- * What Allow all approves without a card (owner decision 2026-12-04): an agent's commit, and its push with no pull request or a draft one.
+ * What Allow all approves without a card (owner decision 2026-12-04): an agent's commit, its branch for a pull request (local only), and its
+ * push with no pull request or a draft one.
  * Every check before and after the card still runs (no default branch, one remote address, no secrets, the digest the plan was bound to).
  */
+const gitCardTool = (view: GitApprovalView) => view.kind === "publish" ? "git push" : view.kind === "branch" ? "git branch" : "git commit";
+
 export function approvesWithoutCard(view: GitApprovalView) {
-  return view.origin === "agent" && (view.kind === "commit" || (view.kind === "publish" && view.publish?.pullRequest?.draft !== false));
+  return view.origin === "agent" && (view.kind === "commit" || view.kind === "branch" || (view.kind === "publish" && view.publish?.pullRequest?.draft !== false));
 }
 
 /**
@@ -53,7 +56,7 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
     }
     if (waiting || !environment.canAsk()) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
-      const approval: ApprovalRequest = { id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit", canRemember: false, git: view };
+      const approval: ApprovalRequest = { id: randomUUID(), root: view.repository, tool: gitCardTool(view), canRemember: false, git: view };
       const settle = (approved: boolean) => {
         if (waiting?.id !== approval.id) return;
         waiting = null;
@@ -106,7 +109,7 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
           unseen.holds = () => allowAll() === true && readAgentGitSwitch(switchFile) && !!boundTarget() && (!canUseCliGit || canUseCliGit());
           return (unseen.granted = ledger.grant(ticket));
         }
-        const answer = await ask({ id: randomUUID(), root: view.repository, tool: view.kind === "publish" ? "git push" : "git commit",
+        const answer = await ask({ id: randomUUID(), root: view.repository, tool: gitCardTool(view),
           canRemember: false, git: view, ...(canUseCliGit && { atPcOnly: true, inlineCodeApproval: true }) });
         if (answer !== "once" || !readAgentGitSwitch(switchFile) || !boundTarget() || (canUseCliGit && !canUseCliGit())) return false;
         return ledger.grant(ticket);
