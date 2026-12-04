@@ -994,7 +994,7 @@ export const infoPages = {
       },
       {
         "title": "보안과 데이터 처리",
-        "body": "답변을 만드는 AI 공급자는 그 답변에 필요한 질문과 자료를 처리합니다. Auto를 쓰면 Tomverse가 공급자를 고르고, 대화 제목 만들기 같은 일부 보조 단계는 Tomverse가 정한 공급자가 처리합니다. 대화를 잠그면 비밀번호를 입력해야 열고 공유·다운로드할 수 있으며, 잠금은 대화를 암호화하지 않고, 이미 만든 공유 링크도 닫지 않습니다. 공유 링크는 만든 시점의 대화 텍스트를 보여 주고, 일정 기간 뒤 자동으로 만료되며, 공유를 끄면 삭제됩니다. 공급자와 국가, 보관과 삭제는 개인정보 처리방침에서 확인하세요.",
+        "body": "답변을 만드는 AI 공급자는 그 답변에 필요한 질문과 자료를 처리합니다. Auto를 쓰면 Tomverse가 공급자를 고르고, 대화 제목 만들기 같은 일부 보조 단계는 Tomverse가 정한 공급자가 처리합니다. 대화를 잠그면 비밀번호를 입력해야 열고 공유·다운로드할 수 있으며, 잠금은 대화를 암호화하지 않고, 이미 만든 공유 링크도 닫지 않습니다. 공유 링크는 만든 시점의 대화 텍스트를 보여 주고, 공유된 페이지에 표시된 만료일에 자동으로 만료되며, 공유를 끄면 삭제됩니다. 공급자와 국가, 보관과 삭제는 개인정보 처리방침에서 확인하세요.",
         "link": { "label": "개인정보 처리방침 보기", "href": "/privacy" }
       },
       {
@@ -1015,7 +1015,7 @@ export const infoPages = {
       },
       {
         "title": "Security and data handling",
-        "body": "The AI provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses. Locking a conversation means its password is needed to open, share or download it; locking does not encrypt it or close a share link that already exists. A share link shows the conversation's text as it was when you created it, expires automatically and is deleted when you turn sharing off. Read the privacy policy for providers, countries, retention and deletion.",
+        "body": "The AI provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses. Locking a conversation means its password is needed to open, share or download it; locking does not encrypt it or close a share link that already exists. A share link shows the conversation's text as it was when you created it, expires automatically on the expiry date shown on the shared page and is deleted when you turn sharing off. Read the privacy policy for providers, countries, retention and deletion.",
         "link": { "label": "Read the privacy policy", "href": "/privacy" }
       },
       {
@@ -1078,7 +1078,7 @@ export const infoPages = {
       },
       {
         "title": "Sécurité et traitement des données",
-        "body": "Le fournisseur d’IA qui rédige une réponse traite la question et les documents nécessaires. Avec Auto, Tomverse choisit ce fournisseur, et certaines étapes d’assistance, comme les titres de conversation, utilisent un fournisseur choisi par Tomverse. Une conversation verrouillée ne s’ouvre, ne se partage et ne se télécharge qu’avec son mot de passe ; le verrou ne la chiffre pas et ne ferme pas un lien de partage déjà créé. Un lien de partage montre le texte tel qu’il était à sa création, expire automatiquement et est supprimé quand vous désactivez le partage. Consultez la politique de confidentialité pour les fournisseurs, les pays, la conservation et la suppression.",
+        "body": "Le fournisseur d’IA qui rédige une réponse traite la question et les documents nécessaires. Avec Auto, Tomverse choisit ce fournisseur, et certaines étapes d’assistance, comme les titres de conversation, utilisent un fournisseur choisi par Tomverse. Une conversation verrouillée ne s’ouvre, ne se partage et ne se télécharge qu’avec son mot de passe ; le verrou ne la chiffre pas et ne ferme pas un lien de partage déjà créé. Un lien de partage montre le texte tel qu’il était à sa création, expire automatiquement à la date d’expiration affichée sur la page partagée et est supprimé quand vous désactivez le partage. Consultez la politique de confidentialité pour les fournisseurs, les pays, la conservation et la suppression.",
         "link": { "label": "Lire la politique de confidentialité", "href": "/privacy" }
       },
       {
@@ -1141,7 +1141,7 @@ export const infoPages = {
       },
       {
         "title": "Segurança e tratamento de dados",
-        "body": "O provedor de IA que escreve uma resposta processa a pergunta e o material necessários. Com Auto, a Tomverse escolhe esse provedor, e algumas etapas auxiliares, como os títulos das conversas, usam um provedor escolhido pela Tomverse. Uma conversa bloqueada só abre, é compartilhada ou baixada com a senha; o bloqueio não a criptografa nem fecha um link de compartilhamento já existente. Um link de compartilhamento mostra o texto como estava ao ser criado, expira automaticamente e é excluído quando você desativa o compartilhamento. Veja a política de privacidade para provedores, países, retenção e exclusão.",
+        "body": "O provedor de IA que escreve uma resposta processa a pergunta e o material necessários. Com Auto, a Tomverse escolhe esse provedor, e algumas etapas auxiliares, como os títulos das conversas, usam um provedor escolhido pela Tomverse. Uma conversa bloqueada só abre, é compartilhada ou baixada com a senha; o bloqueio não a criptografa nem fecha um link de compartilhamento já existente. Um link de compartilhamento mostra o texto como estava ao ser criado, expira automaticamente na data de expiração mostrada na página compartilhada e é excluído quando você desativa o compartilhamento. Veja a política de privacidade para provedores, países, retenção e exclusão.",
         "link": { "label": "Ler a política de privacidade", "href": "/privacy" }
       },
       {
@@ -1485,11 +1485,11 @@ export const focusedSafetyPages = {
     "ko": {
       "eyebrow": "안전과 데이터 처리",
       "title": "보안과 데이터 처리",
-      "description": "답변을 만드는 AI 공급자는 그 답변에 필요한 질문과 자료를 처리합니다. Auto를 쓰면 Tomverse가 공급자를 고르고, 대화 제목 만들기 같은 일부 보조 단계는 Tomverse가 정한 공급자가 처리합니다. 대화를 잠그면 비밀번호를 입력해야 열고 공유·다운로드할 수 있으며, 잠금은 대화를 암호화하지 않고, 이미 만든 공유 링크도 닫지 않습니다. 공유 링크는 만든 시점의 대화 텍스트를 보여 주고, 일정 기간 뒤 자동으로 만료되며, 공유를 끄면 삭제됩니다. 공급자와 국가, 보관과 삭제는 개인정보 처리방침에서 확인하세요.",
+      "description": "답변을 만드는 AI 공급자는 그 답변에 필요한 질문과 자료를 처리합니다. Auto를 쓰면 Tomverse가 공급자를 고르고, 대화 제목 만들기 같은 일부 보조 단계는 Tomverse가 정한 공급자가 처리합니다. 대화를 잠그면 비밀번호를 입력해야 열고 공유·다운로드할 수 있으며, 잠금은 대화를 암호화하지 않고, 이미 만든 공유 링크도 닫지 않습니다. 공유 링크는 만든 시점의 대화 텍스트를 보여 주고, 공유된 페이지에 표시된 만료일에 자동으로 만료되며, 공유를 끄면 삭제됩니다. 공급자와 국가, 보관과 삭제는 개인정보 처리방침에서 확인하세요.",
       "sections": [
         {
           "title": "보안과 데이터 처리",
-          "body": "답변을 만드는 AI 공급자는 그 답변에 필요한 질문과 자료를 처리합니다. Auto를 쓰면 Tomverse가 공급자를 고르고, 대화 제목 만들기 같은 일부 보조 단계는 Tomverse가 정한 공급자가 처리합니다. 대화를 잠그면 비밀번호를 입력해야 열고 공유·다운로드할 수 있으며, 잠금은 대화를 암호화하지 않고, 이미 만든 공유 링크도 닫지 않습니다. 공유 링크는 만든 시점의 대화 텍스트를 보여 주고, 일정 기간 뒤 자동으로 만료되며, 공유를 끄면 삭제됩니다. 공급자와 국가, 보관과 삭제는 개인정보 처리방침에서 확인하세요.",
+          "body": "답변을 만드는 AI 공급자는 그 답변에 필요한 질문과 자료를 처리합니다. Auto를 쓰면 Tomverse가 공급자를 고르고, 대화 제목 만들기 같은 일부 보조 단계는 Tomverse가 정한 공급자가 처리합니다. 대화를 잠그면 비밀번호를 입력해야 열고 공유·다운로드할 수 있으며, 잠금은 대화를 암호화하지 않고, 이미 만든 공유 링크도 닫지 않습니다. 공유 링크는 만든 시점의 대화 텍스트를 보여 주고, 공유된 페이지에 표시된 만료일에 자동으로 만료되며, 공유를 끄면 삭제됩니다. 공급자와 국가, 보관과 삭제는 개인정보 처리방침에서 확인하세요.",
           "link": { "label": "개인정보 처리방침 보기", "href": "/privacy" }
         }
       ]
@@ -1497,11 +1497,11 @@ export const focusedSafetyPages = {
     "en": {
       "eyebrow": "Safety and data handling",
       "title": "Security and data handling",
-      "description": "The AI provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses. Locking a conversation means its password is needed to open, share or download it; locking does not encrypt it or close a share link that already exists. A share link shows the conversation's text as it was when you created it, expires automatically and is deleted when you turn sharing off. Read the privacy policy for providers, countries, retention and deletion.",
+      "description": "The AI provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses. Locking a conversation means its password is needed to open, share or download it; locking does not encrypt it or close a share link that already exists. A share link shows the conversation's text as it was when you created it, expires automatically on the expiry date shown on the shared page and is deleted when you turn sharing off. Read the privacy policy for providers, countries, retention and deletion.",
       "sections": [
         {
           "title": "Security and data handling",
-          "body": "The AI provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses. Locking a conversation means its password is needed to open, share or download it; locking does not encrypt it or close a share link that already exists. A share link shows the conversation's text as it was when you created it, expires automatically and is deleted when you turn sharing off. Read the privacy policy for providers, countries, retention and deletion.",
+          "body": "The AI provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses. Locking a conversation means its password is needed to open, share or download it; locking does not encrypt it or close a share link that already exists. A share link shows the conversation's text as it was when you created it, expires automatically on the expiry date shown on the shared page and is deleted when you turn sharing off. Read the privacy policy for providers, countries, retention and deletion.",
           "link": { "label": "Read the privacy policy", "href": "/privacy" }
         }
       ]
@@ -1533,11 +1533,11 @@ export const focusedSafetyPages = {
     "fr": {
       "eyebrow": "Sécurité et traitement des données",
       "title": "Sécurité et traitement des données",
-      "description": "Le fournisseur d’IA qui rédige une réponse traite la question et les documents nécessaires. Avec Auto, Tomverse choisit ce fournisseur, et certaines étapes d’assistance, comme les titres de conversation, utilisent un fournisseur choisi par Tomverse. Une conversation verrouillée ne s’ouvre, ne se partage et ne se télécharge qu’avec son mot de passe ; le verrou ne la chiffre pas et ne ferme pas un lien de partage déjà créé. Un lien de partage montre le texte tel qu’il était à sa création, expire automatiquement et est supprimé quand vous désactivez le partage. Consultez la politique de confidentialité pour les fournisseurs, les pays, la conservation et la suppression.",
+      "description": "Le fournisseur d’IA qui rédige une réponse traite la question et les documents nécessaires. Avec Auto, Tomverse choisit ce fournisseur, et certaines étapes d’assistance, comme les titres de conversation, utilisent un fournisseur choisi par Tomverse. Une conversation verrouillée ne s’ouvre, ne se partage et ne se télécharge qu’avec son mot de passe ; le verrou ne la chiffre pas et ne ferme pas un lien de partage déjà créé. Un lien de partage montre le texte tel qu’il était à sa création, expire automatiquement à la date d’expiration affichée sur la page partagée et est supprimé quand vous désactivez le partage. Consultez la politique de confidentialité pour les fournisseurs, les pays, la conservation et la suppression.",
       "sections": [
         {
           "title": "Sécurité et traitement des données",
-          "body": "Le fournisseur d’IA qui rédige une réponse traite la question et les documents nécessaires. Avec Auto, Tomverse choisit ce fournisseur, et certaines étapes d’assistance, comme les titres de conversation, utilisent un fournisseur choisi par Tomverse. Une conversation verrouillée ne s’ouvre, ne se partage et ne se télécharge qu’avec son mot de passe ; le verrou ne la chiffre pas et ne ferme pas un lien de partage déjà créé. Un lien de partage montre le texte tel qu’il était à sa création, expire automatiquement et est supprimé quand vous désactivez le partage. Consultez la politique de confidentialité pour les fournisseurs, les pays, la conservation et la suppression.",
+          "body": "Le fournisseur d’IA qui rédige une réponse traite la question et les documents nécessaires. Avec Auto, Tomverse choisit ce fournisseur, et certaines étapes d’assistance, comme les titres de conversation, utilisent un fournisseur choisi par Tomverse. Une conversation verrouillée ne s’ouvre, ne se partage et ne se télécharge qu’avec son mot de passe ; le verrou ne la chiffre pas et ne ferme pas un lien de partage déjà créé. Un lien de partage montre le texte tel qu’il était à sa création, expire automatiquement à la date d’expiration affichée sur la page partagée et est supprimé quand vous désactivez le partage. Consultez la politique de confidentialité pour les fournisseurs, les pays, la conservation et la suppression.",
           "link": { "label": "Lire la politique de confidentialité", "href": "/privacy" }
         }
       ]
@@ -1569,11 +1569,11 @@ export const focusedSafetyPages = {
     "pt": {
       "eyebrow": "Segurança e tratamento de dados",
       "title": "Segurança e tratamento de dados",
-      "description": "O provedor de IA que escreve uma resposta processa a pergunta e o material necessários. Com Auto, a Tomverse escolhe esse provedor, e algumas etapas auxiliares, como os títulos das conversas, usam um provedor escolhido pela Tomverse. Uma conversa bloqueada só abre, é compartilhada ou baixada com a senha; o bloqueio não a criptografa nem fecha um link de compartilhamento já existente. Um link de compartilhamento mostra o texto como estava ao ser criado, expira automaticamente e é excluído quando você desativa o compartilhamento. Veja a política de privacidade para provedores, países, retenção e exclusão.",
+      "description": "O provedor de IA que escreve uma resposta processa a pergunta e o material necessários. Com Auto, a Tomverse escolhe esse provedor, e algumas etapas auxiliares, como os títulos das conversas, usam um provedor escolhido pela Tomverse. Uma conversa bloqueada só abre, é compartilhada ou baixada com a senha; o bloqueio não a criptografa nem fecha um link de compartilhamento já existente. Um link de compartilhamento mostra o texto como estava ao ser criado, expira automaticamente na data de expiração mostrada na página compartilhada e é excluído quando você desativa o compartilhamento. Veja a política de privacidade para provedores, países, retenção e exclusão.",
       "sections": [
         {
           "title": "Segurança e tratamento de dados",
-          "body": "O provedor de IA que escreve uma resposta processa a pergunta e o material necessários. Com Auto, a Tomverse escolhe esse provedor, e algumas etapas auxiliares, como os títulos das conversas, usam um provedor escolhido pela Tomverse. Uma conversa bloqueada só abre, é compartilhada ou baixada com a senha; o bloqueio não a criptografa nem fecha um link de compartilhamento já existente. Um link de compartilhamento mostra o texto como estava ao ser criado, expira automaticamente e é excluído quando você desativa o compartilhamento. Veja a política de privacidade para provedores, países, retenção e exclusão.",
+          "body": "O provedor de IA que escreve uma resposta processa a pergunta e o material necessários. Com Auto, a Tomverse escolhe esse provedor, e algumas etapas auxiliares, como os títulos das conversas, usam um provedor escolhido pela Tomverse. Uma conversa bloqueada só abre, é compartilhada ou baixada com a senha; o bloqueio não a criptografa nem fecha um link de compartilhamento já existente. Um link de compartilhamento mostra o texto como estava ao ser criado, expira automaticamente na data de expiração mostrada na página compartilhada e é excluído quando você desativa o compartilhamento. Veja a política de privacidade para provedores, países, retenção e exclusão.",
           "link": { "label": "Ler a política de privacidade", "href": "/privacy" }
         }
       ]
