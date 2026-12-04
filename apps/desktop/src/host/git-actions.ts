@@ -269,7 +269,8 @@ async function publishUnseenSafe(ctx: GitContext, view: NonNullable<GitApprovalV
   const revisions = { input: [view.head, ...held.map((sha) => "^" + sha)].join("\n") + "\n", timeoutMs: 60_000 };
   // rev-list names each object once, by the first path it met: a new `.env` whose content the address already holds is not listed.
   // Every path each new commit writes, against each of its parents (merges included), is judged by name here.
-  const written = await ctx.run(["log", "--stdin", "-m", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=d"], revisions);
+  // `--root`: a new root commit lists every file it writes, whatever the person's log.showRoot setting.
+  const written = await ctx.run(["log", "--stdin", "--root", "-m", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=d"], revisions);
   if (written.code !== 0 || written.truncated) return false;
   if (written.stdout.split("\0").filter(Boolean).some((path) => acpSecretPath(path.replace(/^\n+/, "")))) return false;
   const listed = await ctx.run(["rev-list", "--objects", "--stdin"], revisions);

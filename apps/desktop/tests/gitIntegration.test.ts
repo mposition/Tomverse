@@ -445,3 +445,19 @@ test("An unseen commit takes only the selected files, and leaves staging done du
   assert.equal(git(work, "show", ":theirs.txt"), "theirs 4");
   assert.equal(shown.length, 0);
 });
+
+test("Allow all asks for a push of a new root commit that names a credential file with content the remote holds", async () => {
+  const { work, shown, integration } = setup("allow-all-root", () => true);
+  await integration.handle({ type: "agent-actions", enabled: true });
+  git(work, "config", "log.showRoot", "false");
+  git(work, "checkout", "-q", "--orphan", "fresh");
+  git(work, "rm", "-q", "-r", "--cached", ".");
+  for (const name of ["a.txt", "f.txt"]) rmSync(join(work, name), { force: true });
+  writeFileSync(join(work, ".env"), "a\n");
+  git(work, "add", ".env");
+  git(work, "commit", "-q", "-m", "root");
+  const push = integration.agent({ kind: "publish" });
+  await Promise.race([until(() => shown.length === 1), push.then((r) => { throw new Error("ran without a card: " + JSON.stringify(r)); })]);
+  integration.dismiss();
+  assert.deepEqual(await push, { status: "denied", code: "denied" });
+});
