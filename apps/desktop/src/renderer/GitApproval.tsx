@@ -8,9 +8,10 @@ const fill = (text: string, values: Record<string, string | number>) => text.rep
 /** What the approval window shows for a commit or a push: built by the main process from the repository, shown as plain text. */
 export function GitApprovalSection({ git, language }: { git: GitApprovalView; language: Language }) {
   const copy = desktopGitCopy[language];
-  const { commit, publish } = git;
-  return <section className="git-approval" aria-label={git.kind === "publish" ? copy.approvalPublishHeading : copy.approvalCommitHeading} data-testid="git-approval">
-    <h2>{git.kind === "publish" ? copy.approvalPublishHeading : copy.approvalCommitHeading}</h2>
+  const { commit, publish, branch } = git;
+  const heading = git.kind === "publish" ? copy.approvalPublishHeading : git.kind === "branch" ? copy.approvalBranchHeading : copy.approvalCommitHeading;
+  return <section className="git-approval" aria-label={heading} data-testid="git-approval">
+    <h2>{heading}</h2>
     <p role="note"><strong>{git.origin === "agent" ? copy.approvalByAgent : copy.approvalByYou}</strong></p>
     <dl><dt>{copy.approvalRepository}</dt><dd><code>{git.repository}</code></dd></dl>
     {commit && <>
@@ -51,6 +52,16 @@ export function GitApprovalSection({ git, language }: { git: GitApprovalView; la
         </dl>
       </>}
     </>}
-    <p role="note">{copy.approvalNote}</p>
+    {branch && <>
+      <dl>
+        <dt>{copy.approvalLocalBranch}</dt><dd><code>{branch.name}</code></dd>
+        <dt>{copy.approvalBranchBase}</dt><dd><code>{branch.base}</code></dd>
+        <dt>{copy.approvalBranchBaseHead}</dt><dd><code>{branch.baseHead}</code></dd>
+        {branch.from && <><dt>{copy.approvalBranchFrom}</dt><dd><code>{branch.from}</code></dd></>}
+      </dl>
+      <h3>{fill(copy.approvalBranchCommits, { count: branch.commits.length })}</h3>
+      <ul>{branch.commits.map((row) => <li key={row.sha}><code>{row.sha.slice(0, 10)}</code> {row.subject} <small>({row.author})</small></li>)}</ul>
+    </>}
+    <p role="note">{branch ? copy.approvalBranchNote : copy.approvalNote}</p>
   </section>;
 }
