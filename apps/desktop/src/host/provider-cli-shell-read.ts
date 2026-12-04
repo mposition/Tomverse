@@ -370,7 +370,7 @@ export function readOnlyShellPlan(approval: CliApproval, root: string, platform:
       const from = Number(range[1]);
       const to = range[2] === undefined ? from : Number(range[2]);
       if (from < 1 || to < from) return null;
-      return { kind: "read", paths: [path], from, to: Math.min(to, from + MAX_LINES - 1) };
+      return { kind: "read", paths: [path], from, to };
     }
     if (name === "git") {
       const args = rest[0] === "--no-pager" ? rest.slice(1) : rest;
@@ -457,9 +457,14 @@ function readFile(host: ShellReadHost, path: string, options: { head?: number; t
     if (!("text" in whole) || typeof whole.text !== "string" || typeof whole.totalLines !== "number") throw new Error("unavailable");
     const total = whole.totalLines;
     if (options.from > total) return { text: "", lines: 0, newlines: 0, truncated: false };
-    const value = read(options.from, Math.min(options.to ?? options.from, total));
+    // At most MAX_LINES lines (and the read's byte limit) are returned; a range cut short is marked, as a cut cat is.
+    const want = Math.min(options.to ?? options.from, total);
+    const end = Math.min(want, options.from + MAX_LINES - 1);
+    const value = read(options.from, end);
     if (!("text" in value) || typeof value.text !== "string") throw new Error("unavailable");
-    return { text: value.text, lines: 0, newlines: 0, truncated: false };
+    // The read's `truncated` means more lines follow; a byte cut shows as fewer lines or a body at the 8,000-byte limit.
+    const cut = end < want || (typeof value.endLine === "number" && value.endLine < end) || Buffer.byteLength(value.text) >= 8_000 - 3;
+    return { text: value.text, lines: 0, newlines: 0, truncated: cut };
   }
   let value = read(1, options.head);
   if (!("text" in value) || typeof value.text !== "string") throw new Error("unavailable");

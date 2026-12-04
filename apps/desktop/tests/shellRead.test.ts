@@ -275,4 +275,14 @@ test("git grep hides folders project reads skip, and sed fails on a file the rea
   const [binary, after] = await run("sed -n 1p data.bin && pwd");
   assert.equal(binary!.exitCode, 1);
   assert.equal(after!.skipped, true);
+  // A range longer than one read, by lines or by bytes, says the file continues.
+  writeFileSync(join(root, "long.txt"), Array.from({ length: 900 }, (_, i) => "row " + (i + 1)).join("\n") + "\n");
+  writeFileSync(join(root, "wide.txt"), Array.from({ length: 20 }, () => "x".repeat(1_000)).join("\n") + "\n");
+  const [long] = await run("sed -n '1,900p' long.txt");
+  assert.match(long!.output, /\n\[file continues\]$/);
+  const [wide] = await run("sed -n '1,20p' wide.txt");
+  // A body at the byte limit plus the mark goes over the output limit, which marks the cut in its own words.
+  assert.match(wide!.output, /\n\[(file continues|output truncated)\]$/);
+  const [whole] = await run("sed -n '1,3p' long.txt");
+  assert.equal(whole!.output, "row 1\nrow 2\nrow 3");
 });
