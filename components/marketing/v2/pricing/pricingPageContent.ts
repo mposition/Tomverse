@@ -43,6 +43,8 @@ export type PricingPageCopy = {
     /** Four short lines per plan. */
     ticks: { free: string[]; pro: string[]; max: string[] };
     lockedNote: string;
+    /** The policy name inside the Max tick that links to the terms fair-use section. */
+    fairUseLink: string;
     /** "per month" as it follows a price. */
     period: string;
     periodYear: string;
@@ -184,6 +186,7 @@ const ko: PricingPageCopy = {
       max: ["모든 사용 가능 모델 이용", "Premium 등급 모델 사용에는 월 크레딧 및 공정 사용 정책 적용", "첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB", "고급 모델과 긴 문서를 자주 쓰는 경우에 적합"],
     },
     lockedNote: "Pro 이상 전용 모델은 쓸 수 없습니다.",
+    fairUseLink: "공정 사용 정책",
     period: "월",
     periodYear: "년",
     creditUnit: { one: "크레딧", other: "크레딧" },
@@ -359,6 +362,7 @@ const en: PricingPageCopy = {
       ],
     },
     lockedNote: "Models for Pro and above are not available.",
+    fairUseLink: "Fair Use Policy",
     period: "per month",
     periodYear: "per year",
     creditUnit: { one: "credit", other: "credits" },

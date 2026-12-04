@@ -42,6 +42,8 @@ export type MarketingInfoCopy = {
   sectionNavCollapsible?: boolean;
   keepWords?: boolean;
   mobileAccordion?: boolean;
+  // Only the about page stretches its intro to the first screen while the consent bar shows.
+  firstScreen?: boolean;
   sections: MarketingInfoSection[];
   cta?: {
     label: string;
@@ -103,8 +105,11 @@ export function MarketingInfoPage({
         lang={localizedPage ? lang : "en"}
         className={`mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:py-20 ${page.keepWords ? "break-keep [overflow-wrap:anywhere]" : ""} ${readableBody ? "[overflow-wrap:anywhere]" : ""}`}
       >
-        {/* first-screen: header (at least 72px) + section top padding (at least 56px). */}
-        <div data-testid="marketing-info-first-screen" className="first-screen max-w-3xl [--first-screen-above:128px]">
+        {/* first-screen (about only): header (at least 72px) + section top padding (at least 56px). */}
+        <div
+          data-testid={page.firstScreen ? "marketing-info-first-screen" : "marketing-info-intro"}
+          className={`max-w-3xl ${page.firstScreen ? "first-screen [--first-screen-above:128px]" : ""}`}
+        >
           <p className="text-sm font-bold uppercase tracking-[0.2em] text-blue-600 dark:text-blue-400">{page.eyebrow}</p>
           <h1 className={`mt-4 text-4xl font-black leading-tight sm:text-6xl ${page.mobileAccordion ? "[overflow-wrap:anywhere]" : ""}`}>{page.title}</h1>
           <p className="mt-5 text-lg leading-8 text-zinc-600 dark:text-zinc-300">{page.description}</p>
