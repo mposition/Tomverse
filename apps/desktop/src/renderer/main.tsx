@@ -1260,7 +1260,7 @@ ${text}` : text;
             {currentHistory}
           </details>}
         </div>
-        <CreateProjectMenu language={language} variant="sidebar" disabled={!canSwitchCodeTask} onOpened={codeProjectOpened} />
+        <CreateProjectMenu language={language} disabled={!canSwitchCodeTask} onOpened={codeProjectOpened} />
       </>}
       <div className="resize" role="separator" tabIndex={0} aria-label={copy.resizeHistory} aria-orientation="vertical"
         onPointerDown={resizeHistory} onKeyDown={(event) => {
@@ -1354,11 +1354,10 @@ ${text}` : text;
               language={language} openSettings={() => openSettings("execution")} onRewound={surface === "code" ? changeDraft : undefined} insertReview={surface === "code" && !snapshot?.remote ? insertIntoDraft : undefined} openProposedTask={surface === "code" ? (text) => void openProposedTask(text) : undefined}
               engine={surface === "code" ? <CodeEngineBar task={task} language={language} idle={!busy && online} /> : null} /> : !pendingCode && <section className="welcome">
               <h2>{copy.build}</h2>
-              <div className="project-picker">
-                <CreateProjectMenu language={language} variant="welcome" disabled={Boolean(busy)} onOpened={codeProjectOpened} />
-                {snapshot?.project && <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{projectLabel}</span>}
-                {snapshot?.project && !snapshot.remote && <span>{copy.localProject}</span>}
-              </div>
+              {snapshot?.project && <div className="project-picker">
+                <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{projectLabel}</span>
+                {!snapshot.remote && <span>{copy.localProject}</span>}
+              </div>}
               {snapshot?.remoteEnabled && <RemoteProjectPicker language={language} disabled={Boolean(busy)} />}
             </section>}
             {pendingCode && <ol className="thread code-thread" data-testid="pending-code-send">
