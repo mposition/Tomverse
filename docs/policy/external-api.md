@@ -525,8 +525,8 @@ Default off (`EXTERNAL_API_ROUTE_ONLY_ENABLED`, section 2). Code:
   With no model Smart Adaptive may default to, the answer is 404
   `model_not_found`.
 - **Once per user turn.** The last message must be the person's (400
-  `invalid_request` otherwise). Desktop can send a bounded summary of the same task with a follow-up
-  and restrict candidates to locally runnable catalogue IDs with `localModelIds`. The selected CLI
+  `invalid_request` otherwise). Desktop restricts candidates to locally runnable catalogue IDs with `localModelIds`
+  on every Smart Adaptive CLI turn (a new task too) and sends a bounded summary of the same task with a follow-up. The selected CLI
   handles the tool calls for that turn. A pick that cannot take the request (its window, images
   or features) is answered 400 `unsupported_request`, never recommended, since
   nothing after this route refuses it as the completions route would. The

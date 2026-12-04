@@ -33,8 +33,8 @@ import { routeSmartAdaptive, smartAdaptiveCandidates, smartAdaptiveRouterAllowed
  * Smart Adaptive request (smartAdaptiveRouterAllowed): a closed gate picks the
  * default model with no router call.
  *
- * Each user turn can request a fresh choice. A CLI follow-up narrows candidates to the
- * locally executable models. Tool calls within that turn keep the selected executor.
+ * Each user turn can request a fresh choice. Desktop narrows candidates to the locally
+ * executable models, for a new task and a CLI follow-up alike. Tool calls within that turn keep the selected executor.
  * A model is recommended only if it can take the request (its window, images
  * and features); otherwise the answer says none fits. Nothing is remembered for
  * the conversation either: that memory is written only once admission accepted

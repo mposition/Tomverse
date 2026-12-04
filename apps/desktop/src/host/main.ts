@@ -5703,10 +5703,11 @@ function registerIpc() {
       const providers = picturesOf(prompt).pictures?.length ? [] : (state.providerCliExec ?? []).filter((provider) =>
         !cliReadOnlyRefused(provider, permission) && (Boolean(provider !== "zai" && state.providerCliModels?.[provider]?.length) ||
         (!isLiveAcpProvider(provider) && state.models.some((model) => model.provider === liveCliCatalogProvider[provider] && model.providerModelId))));
-      const localModelIds = previous ? state.models.filter((model) => model.providerModelId && cliModelArgumentPattern.test(model.providerModelId) &&
+      // The router picks only among the models these CLIs can run (new tasks too), so a pick never names a model the CLI lacks.
+      const localModelIds = state.models.filter((model) => model.providerModelId && cliModelArgumentPattern.test(model.providerModelId) &&
         providers.some((item) => liveCliCatalogProvider[item] === model.provider && (!isLiveAcpProvider(item) ||
-          state.providerCliModels?.[item]?.some(({ id }) => id === model.providerModelId)))).map(({ id }) => id) : undefined;
-      if (localModelIds?.length === 0) throw new ProviderCliStartError("cliStartModelUnavailable");
+          state.providerCliModels?.[item]?.some(({ id }) => id === model.providerModelId)))).map(({ id }) => id);
+      if (localModelIds.length === 0) throw new ProviderCliStartError("cliStartModelUnavailable");
       const session = chatSession.signal;
       const paths = state.cliPaths;
       let result;
@@ -5722,9 +5723,9 @@ function registerIpc() {
         result = z.object({ model: z.string().min(1).max(160), provider: z.string().min(1).max(80),
           providerModel: z.string().max(160).optional(), execution: z.enum(["cli", "api"]) })
           .parse(await gateway.routeCodeTask(prompt, providers.map((provider) => liveCliCatalogProvider[provider]), session,
-            previous && localModelIds ? { context: liveCliContext(previous, cleanHistory, true), localModelIds } : undefined));
+            previous ? { context: liveCliContext(previous, cleanHistory, true), localModelIds } : { localModelIds }));
       } catch (error) {
-        if (previous && error instanceof GatewayError && error.extra.code === "model_not_found") throw new ProviderCliStartError("cliStartModelUnavailable");
+        if (error instanceof GatewayError && (error.extra.code === "model_not_found" || error.extra.code === "unsupported_request")) throw new ProviderCliStartError("cliStartModelUnavailable");
         throw error;
       } finally { choosing = false; }
       if (session.aborted || projectRoot !== sourceProject || codeConnection() !== connection || !worker || state.busy || pendingMutation ||
@@ -5743,7 +5744,7 @@ function registerIpc() {
         ? provider !== "zai" && localModels?.some(({ id }) => id === providerModel) ? liveCliLocalModelId(provider, providerModel)
           : !isLiveAcpProvider(provider) ? liveCliModelId(provider, selected.id) : undefined
         : undefined;
-      if (!model || (previous && !localModelIds?.includes(selected.id))) throw new ProviderCliStartError("cliStartModelUnavailable");
+      if (!model || !localModelIds.includes(selected.id)) throw new ProviderCliStartError("cliStartModelUnavailable");
       await startProviderCliTask(sourceProject, { ...draft, model, prompt }, "provider_cli", references, copiedPaths, previous ?? undefined);
       if (handoffId) removeWorkspaceHandoff(handoffId);
       return;

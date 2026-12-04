@@ -86,8 +86,10 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       if (body.excludeModelId === "fake-coder") return { model: catalogueAlias.id, provider: "anthropic", providerModel: catalogueAlias.tomverse.provider_model_id, execution: "cli" };
       if (prompt.includes("Route to a Claude catalogue alias [hang]") || prompt.includes("Route to a Claude catalogue alias [github-status]")) await parallelRoute;
       const model = prompt.includes("Route to Vibe") ? vibeModel : prompt.includes("Route to a Claude catalogue alias")
-        ? catalogueAlias : body.localModelIds ? routedCodex : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
-      return model
+        ? catalogueAlias : (body.messages as unknown[]).length > 1 ? routedCodex : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
+      // Like the server, a pick outside the models the connected CLIs can run is never offered for the CLI.
+      const runnable = model && (body.localModelIds as string[] | undefined)?.includes(model.id);
+      return runnable
         ? { model: model.id, provider: model.tomverse.provider, providerModel: model.tomverse.provider_model_id, execution: "cli", routedBy: "router" }
         : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" };
     },
@@ -1110,8 +1112,11 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
     const choices = gateway.requests.filter(({ url }) => url === "/api/code/v1/route");
     assert.equal(choices.length, 5);
-    assert.deepEqual(choices[1]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
+    const { localModelIds, ...vibeChoice } = choices[1]?.body as { localModelIds?: string[] };
+    assert.deepEqual(vibeChoice, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
       localClis: ["openai", "anthropic", "mistral"], nameableOnly: true });
+    // A new task is routed only among the models the connected CLIs can run: Vibe lists vibe/large, not vibe/newer.
+    assert.ok(localModelIds?.includes(vibeModel.id) && localModelIds.includes(catalogueAlias.id) && !localModelIds.includes(absentModel.id));
     await newTask();
     await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
     await chooseCodeModel(page, { model: "smart-adaptive" });
