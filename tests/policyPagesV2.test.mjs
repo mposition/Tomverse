@@ -118,6 +118,14 @@ test("policy page text stays at or above the 11px floor and uses the locale font
   assert.doesNotMatch(css, /font-family:\s*["']?Geist/);
 });
 
+test("clause numbers use larger near-white digits on a stronger chip", () => {
+  const decls = {};
+  root.walkRules((r) => { if (r.selector === ".tv-page.tv-policy .legal-sec > h2 span") r.walkDecls((d) => { decls[d.prop] = d.value; }); });
+  assert.equal(decls.color, "var(--ink)");
+  assert.ok(parseFloat(decls["font-size"]) * 16 >= 14, decls["font-size"]);
+  assert.match(decls.background, /rgb\(21 93 251 \/ \.32\)/);
+});
+
 test("on a phone the effective date sits above the title, clear of the consent bar", () => {
   const phone = {};
   root.walkAtRules("media", (at) => {
