@@ -253,3 +253,26 @@ test("git grep never shows a hard link to a credential file, and a name with a l
   assert.deepEqual([stray!.exitCode, /abc/.test(stray!.output)], [128, false]);
   assert.equal(readOnlyShellPlan(bash("git grep --cached TOKEN"), root), null);
 });
+
+test("git grep hides folders project reads skip, and sed fails on a file the read refuses", async () => {
+  const root = project();
+  const proj = bindProjectRoot(root);
+  mkdirSync(join(root, ".cache"));
+  writeFileSync(join(root, ".cache", "kept.txt"), "CACHED value\n");
+  writeFileSync(join(root, "visible.txt"), "CACHED value\n");
+  writeFileSync(join(root, "data.bin"), Buffer.from([0, 1, 2, 0, 10]));
+  execFileSync("git", ["add", ".cache", "visible.txt"], { cwd: root, stdio: "pipe" });
+  const run = async (command: string) => {
+    const plan = readOnlyShellPlan(bash(command), root);
+    assert.ok(plan, command);
+    return runReadOnlyShell(plan, { project: proj, workspace: () => new Workspace(root), redact: text => text,
+      git: (folder, args, scoped) => readGitInFolder(proj, folder, args, scoped) }, new AbortController().signal);
+  };
+  const [lines] = await run("git grep -n CACHED");
+  assert.deepEqual([lines!.exitCode, lines!.output], [0, "visible.txt:1:CACHED value"]);
+  const [inside] = await run("git grep -n CACHED -- . ':!visible.txt'");
+  assert.deepEqual([inside!.exitCode, inside!.output], [1, ""]);
+  const [binary, after] = await run("sed -n 1p data.bin && pwd");
+  assert.equal(binary!.exitCode, 1);
+  assert.equal(after!.skipped, true);
+});

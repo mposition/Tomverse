@@ -5,7 +5,7 @@ import type { Workspace } from "../../../tomverse-cli/src/workspace.js";
 import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { acpSecretPath, namesCredential } from "./provider-cli-acp";
 import { SHELL_READ_MARKER, type CliApproval } from "./provider-cli-exec";
-import { projectFileResult } from "./provider-cli-project";
+import { availablePath, projectFileResult } from "./provider-cli-project";
 
 /**
  * Allow all, Claude Code shell: a read-only inspection command (cd into the project, ls, cat, head, tail, wc -l, pwd and
@@ -425,16 +425,16 @@ function grepLines(raw: string, names: ReadonlySet<string>, keep: (file: string)
 }
 
 /**
- * A file whose matches may reach the CLI: a single-link regular file (a hard link to a credential file under another name
- * is refused, as project file reads refuse it) that is not a credential file.
+ * A file whose matches may reach the CLI, judged as a project file read judges it: inside the project with no links on the
+ * way, a single-link regular file (a hard link to a credential file under another name is refused), not a credential file
+ * and not under a folder project reads skip (.tomverse, .cache and the rest).
  */
-function grepKeeps(project: string, folder: string, file: string) {
-  const path = join(project, folder, file);
+function grepKeeps(workspace: Workspace, folder: string, file: string) {
   try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.nlink !== 1) return false;
+    const entry = workspace.resolve(join(folder, file), "write");
+    const stat = lstatSync(entry.absolute);
+    return stat.isFile() && stat.nlink === 1 && availablePath(entry.relative, workspace);
   } catch { return false; }
-  return !namesCredential(path, project);
 }
 
 /** `open`: the text came from a file whose last line has no newline, so wc -l does not count that line. */
@@ -453,7 +453,9 @@ function readFile(host: ShellReadHost, path: string, options: { head?: number; t
   if (options.from !== undefined) {
     // sed prints nothing past the end of the file.
     const whole = read(1, 1);
-    const total = "totalLines" in whole && typeof whole.totalLines === "number" ? whole.totalLines : 0;
+    // A file the read refuses (binary, too large) fails the step, as it does for cat and head.
+    if (!("text" in whole) || typeof whole.text !== "string" || typeof whole.totalLines !== "number") throw new Error("unavailable");
+    const total = whole.totalLines;
     if (options.from > total) return { text: "", lines: 0, newlines: 0, truncated: false };
     const value = read(options.from, Math.min(options.to ?? options.from, total));
     if (!("text" in value) || typeof value.text !== "string") throw new Error("unavailable");
@@ -518,7 +520,8 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
           return file.text + (file.truncated ? "\n[file continues]" : "");
         }).join("\n");
       } else if (step.grep) {
-        const keep = (file: string) => grepKeeps(host.project.path, folder, file);
+        const workspace = host.workspace();
+        const keep = (file: string) => grepKeeps(workspace, folder, file);
         // The name listing of the same search comes first: -l after the given options makes any of them list names.
         const listing = step.grep === "names" ? step.args : [...step.args.slice(0, step.args.indexOf("-I") + 1), "-l", ...step.args.slice(step.args.indexOf("-I") + 1)];
         const names = grepNameList(await host.git(folder, listing, false));
