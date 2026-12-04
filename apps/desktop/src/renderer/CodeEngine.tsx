@@ -1,6 +1,6 @@
 import { independentReviewRoute, type IndependentReviewRoute } from "../independent-review-contract";
 import { useState, type FormEvent } from "react";
-import { ArrowDown, ArrowUp, Pencil, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Pencil, SendHorizontal, X } from "lucide-react";
 import type { Language } from "../../../../lib/language";
 import { desktopCodeEngineCopy } from "../../../../locales/desktopCodeEngine";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
@@ -186,17 +186,20 @@ export function SubagentPanel({ task, language }: { task: Task; language: Langua
   </section>;
 }
 
-/** Messages held for after the current turn: edit, reorder or remove them while the task runs. */
-export function QueuePanel({ task, language, live }: { task: Task; language: Language; live: boolean }) {
+/**
+ * Messages held for after the current turn: edit, reorder or remove them while the task runs. The Tomverse API keeps its
+ * queue in the run (`run` asks the host); a CLI task keeps it in this window (`run` changes it here) and can also send one now.
+ */
+export function QueuePanel({ items, language, live, hint, run: change, sendNow }: { items: ReadonlyArray<{ id: string; text: string }>;
+  language: Language; live: boolean; hint: string; run: (operation: QueueOperation) => Promise<boolean> | boolean;
+  sendNow?: { label: string; disabled: boolean; send: (itemId: string) => void } }) {
   const copy = desktopCodeEngineCopy[language];
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [failed, setFailed] = useState(false);
-  const queued = task.queued ?? [];
-  if (!queued.length || !task.id) return null;
-  const taskId = task.id;
+  if (!items.length) return null;
   async function run(operation: QueueOperation) {
     try {
-      const done = await window.desktop.queueMessage(taskId, operation);
+      const done = await change(operation);
       setFailed(!done);
       return done;
     } catch {
@@ -208,11 +211,11 @@ export function QueuePanel({ task, language, live }: { task: Task; language: Lan
     event.preventDefault();
     if (editing?.text.trim() && await run({ kind: "edit", itemId: editing.id, text: editing.text })) setEditing(null);
   }
-  const heading = copy.queueHeading.replace("{count}", String(queued.length));
-  return <section className="code-queue" aria-label={heading}>
+  const heading = copy.queueHeading.replace("{count}", String(items.length));
+  return <section className="code-queue" aria-label={heading} data-testid="code-queue">
     <strong>{heading}</strong>
-    <small>{live ? copy.queueHint : copy.queueLeft}</small>
-    <ol>{queued.map((item, index) => <li key={item.id}>
+    <small>{hint}</small>
+    <ol>{items.map((item, index) => <li key={item.id}>
       {editing?.id === item.id
         ? <form onSubmit={(event) => void save(event)}>
           <textarea aria-label={copy.queueEdit} value={editing.text} maxLength={MAX_CODE_PROMPT_CHARACTERS}
@@ -223,9 +226,11 @@ export function QueuePanel({ task, language, live }: { task: Task; language: Lan
         : <>
           <span>{item.text}</span>
           {live && <span className="code-queue-actions">
+            {sendNow && <button className="icon" type="button" aria-label={sendNow.label} title={sendNow.label} disabled={sendNow.disabled}
+              onClick={() => sendNow.send(item.id)}><SendHorizontal size={13} /></button>}
             <button className="icon" type="button" aria-label={copy.queueUp} title={copy.queueUp} disabled={index === 0}
               onClick={() => void run({ kind: "move", itemId: item.id, direction: -1 })}><ArrowUp size={13} /></button>
-            <button className="icon" type="button" aria-label={copy.queueDown} title={copy.queueDown} disabled={index === queued.length - 1}
+            <button className="icon" type="button" aria-label={copy.queueDown} title={copy.queueDown} disabled={index === items.length - 1}
               onClick={() => void run({ kind: "move", itemId: item.id, direction: 1 })}><ArrowDown size={13} /></button>
             <button className="icon" type="button" aria-label={copy.queueEdit} title={copy.queueEdit}
               onClick={() => setEditing({ id: item.id, text: item.text })}><Pencil size={13} /></button>
