@@ -898,6 +898,8 @@ function Desktop() {
     proposedStart.current = null;
     if (prompt === pending.text && canSendCode) composerForm.current?.requestSubmit();
     else requestAnimationFrame(() => composer.current?.focus());
+    // changeDraft and insertIntoDraft are re-created each render; the effect runs on the listed state changes only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [proposedTick, task, requesting, prompt, canSendCode]);
 
   function closeCodeHistorySearch() {
