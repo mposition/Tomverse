@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { copyFileSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
@@ -180,44 +180,98 @@ function commitUnseenSafe(ctx: GitContext, input: { message: string; paths: stri
   return true;
 }
 
-/** Names (NUL-separated) and text (patches, messages) Git printed: no credential-named path, no secret, nothing cut off. */
-function printedSafe(names: ProcessResult, printed: ProcessResult) {
-  if (names.code !== 0 || printed.code !== 0 || names.truncated || printed.truncated) return false;
-  return !names.stdout.split("\0").map((name) => name.trim()).filter(Boolean).some((name) => acpSecretPath(name)) && !detectSecrets(printed.stdout).length;
+const objectId = /^[0-9a-f]{40,64}$/;
+
+/** A byte copy of the index beside it, put back on restore; null when the index path cannot be read. */
+async function keepIndex(ctx: GitContext) {
+  const where = await text(ctx, ["rev-parse", "--git-path", "index"]);
+  if (!where) return null;
+  const index = resolve(ctx.top, where);
+  const copy = index + ".tomverse-" + randomUUID();
+  let existed = true;
+  try { copyFileSync(index, copy); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    existed = false;
+  }
+  const discard = () => { try { rmSync(copy, { force: true }); } catch { /* a leftover copy is harmless */ } };
+  return {
+    restore() {
+      try { if (existed) copyFileSync(copy, index); else rmSync(index, { force: true }); } catch { /* reported as the action's failure */ }
+      discard();
+    },
+    discard,
+  };
 }
 
 /**
- * Every commit a push would send that the push address does not hold, read from that address itself (`ls-remote`; remote-tracking
- * refs may be stale or name another address): each commit's message and its patch against every parent (merges included), with
- * binary files printed as text. The pull request's title and body are checked too.
+ * The objects themselves, as Git stores them (a commit with its message, a file's whole content, binary or not), read in one batch:
+ * none may hold a secret. Checked whole, not as a patch, so a secret written over two lines still matches. Too much to read is refused.
+ */
+async function objectsSafe(ctx: GitContext, ids: string[]) {
+  if (!ids.length) return true;
+  const sizes = await ctx.run(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], { input: ids.join("\n") + "\n", timeoutMs: 30_000 });
+  if (sizes.code !== 0 || sizes.truncated) return false;
+  let total = 0;
+  for (const line of sizes.stdout.split("\n").filter(Boolean)) {
+    const [, type, size] = line.split(" ");
+    if (type !== "commit" && type !== "blob") return false;
+    total += Number(size);
+    if (!(Number(size) <= MAX_UNSEEN_FILE) || total > MAX_UNSEEN_TOTAL - 64 * 1024) return false;
+  }
+  const read = await ctx.run(["cat-file", "--batch"], { input: ids.join("\n") + "\n", timeoutMs: 60_000 });
+  return read.code === 0 && !read.truncated && !detectSecrets(read.stdout).length;
+}
+
+/**
+ * Every object a push would send: what `head` reaches and the push address does not hold, read from that address itself (`ls-remote`;
+ * remote-tracking refs may be stale or name another address). That is what Git packs, merges and binary files included: every commit
+ * (its message) and every file (its path and whole content). A branch the address deletes between this read and the push may make Git
+ * send commits the address held a moment ago; their content was already there, so nothing new leaves. The pull request's title and
+ * body are checked too.
  */
 async function publishUnseenSafe(ctx: GitContext, view: NonNullable<GitApprovalView["publish"]>) {
   if (view.pullRequest && detectSecrets(view.pullRequest.title + "\n" + view.pullRequest.body).length) return false;
   const heads = await ctx.run(["ls-remote", "--heads", "--", view.remote.url], { timeoutMs: 60_000 });
   if (heads.code !== 0 || heads.truncated) return false;
-  const remoteHeads = [...new Set(heads.stdout.split("\n").map((line) => line.split("\t")[0]?.trim() ?? "").filter((sha) => /^[0-9a-f]{40,64}$/.test(sha)))];
+  const remoteHeads = [...new Set(heads.stdout.split("\n").map((line) => line.split("\t")[0]?.trim() ?? "").filter((sha) => objectId.test(sha)))];
   let held: string[] = [];
   if (remoteHeads.length) {
     const types = await ctx.run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: remoteHeads.join("\n") + "\n", timeoutMs: 30_000 });
     if (types.code !== 0 || types.truncated) return false;
     held = types.stdout.split("\n").map((line) => line.split(" ")).filter(([, type]) => type === "commit").map(([sha]) => sha!);
   }
-  const revisions = { input: [view.head, ...held.map((sha) => "^" + sha)].join("\n") + "\n", timeoutMs: 60_000 };
-  const log = ["log", "--stdin", "-m", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
-  const [names, printed] = await Promise.all([
-    ctx.run([...log, "--format=", "--name-only", "-z"], revisions),
-    ctx.run([...log, "--format=%B", "-p", "--text"], revisions),
-  ]);
-  return printedSafe(names, printed);
+  const listed = await ctx.run(["rev-list", "--objects", "--stdin"], { input: [view.head, ...held.map((sha) => "^" + sha)].join("\n") + "\n", timeoutMs: 60_000 });
+  if (listed.code !== 0 || listed.truncated) return false;
+  const ids: string[] = [];
+  for (const line of listed.stdout.split("\n").filter(Boolean)) {
+    const space = line.indexOf(" ");
+    const id = space < 0 ? line : line.slice(0, space);
+    // A path Git cannot print on one line is not judged in part.
+    if (!objectId.test(id)) return false;
+    if (space >= 0 && line.length > space + 1 && acpSecretPath(line.slice(space + 1))) return false;
+    ids.push(id);
+  }
+  // Trees hold only names, checked above; commits and files are read whole.
+  const kinds = await ctx.run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: ids.join("\n") + "\n", timeoutMs: 30_000 });
+  if (kinds.code !== 0 || kinds.truncated) return false;
+  return objectsSafe(ctx, kinds.stdout.split("\n").map((line) => line.split(" ")).filter(([, type]) => type !== "tree").map(([id]) => id!).filter(Boolean));
 }
 
 /** What a commit Allow all approved unseen is about to record, read from the index after `git add`: the file may have changed since. */
 async function stagedUnseenSafe(ctx: GitContext) {
-  const diff = ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
-  const [names, printed] = await Promise.all([
-    ctx.run([...diff, "--name-only", "-z"], { timeoutMs: 30_000 }), ctx.run([...diff, "--text"], { timeoutMs: 30_000 }),
-  ]);
-  return printedSafe(names, printed);
+  // `:<old mode> <new mode> <old id> <new id> <status>` NUL `<path>` NUL, for every staged change against HEAD.
+  const raw = await ctx.run(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev"], { timeoutMs: 30_000 });
+  if (raw.code !== 0 || raw.truncated) return false;
+  const fields = raw.stdout.split("\0");
+  const ids: string[] = [];
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const [, newMode, , newId] = fields[at]!.split(" ");
+    const path = fields[at + 1]!;
+    if (acpSecretPath(path)) return false;
+    if (newMode === "160000") return false; // A submodule commit is not read here.
+    if (newId && /[1-9a-f]/.test(newId)) { if (!objectId.test(newId)) return false; ids.push(newId); }
+  }
+  return objectsSafe(ctx, ids);
 }
 
 const label = (file: GitFileStatus) => (file.index !== " " && file.index !== "?" ? file.index : file.worktree);
@@ -260,13 +314,14 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
     if (!await ctx.checkConfig() || approvals.stillAllowed?.() === false) { approvals.ledger.revoke(ticket); return fail("denied"); }
     if (!approvals.ledger.redeem(ticket, again.digest)) return fail("changed");
   }
+  // A commit approved without a card keeps a copy of the index: if what `git add` staged is not what was checked, the person's own
+  // staging (a partly staged file included) comes back exactly as it was.
+  const kept = unseen?.granted ? await keepIndex(ctx) : undefined;
+  if (kept === null) return fail("unavailable");
   const added = await ctx.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: input.paths.join("\0") + "\0", timeoutMs: 60_000 });
-  if (added.code !== 0) return fail("commit-failed");
-  if (unseen?.granted && !await stagedUnseenSafe(ctx).catch(() => false)) {
-    // Approved without a card, but what was staged is not what was checked: unstage it (the add above replaced its earlier staging).
-    await ctx.run(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: input.paths.join("\0") + "\0", timeoutMs: 60_000 });
-    return fail("changed");
-  }
+  if (added.code !== 0) { kept?.restore(); return fail("commit-failed"); }
+  if (kept && !await stagedUnseenSafe(ctx).catch(() => false)) { kept.restore(); return fail("changed"); }
+  kept?.discard();
   const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000 });
   if (committed.code !== 0) {
     if (/tell me who you are|empty ident|unable to auto-detect/i.test(committed.stderr)) return fail("identity");

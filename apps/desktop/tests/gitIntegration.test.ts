@@ -320,6 +320,14 @@ test("Allow all asks for a push whose secret hides in a merge, a binary file or 
   git(work, "update-ref", "refs/remotes/origin/feature", "HEAD");
   git(work, "commit", "-q", "--allow-empty", "-m", "clean on top");
   await pushAsks("stale tracking ref");
+
+  // A secret written over two lines matches in the file, not in a patch (each line gets a "+").
+  git(work, "update-ref", "-d", "refs/remotes/origin/feature");
+  git(work, "reset", "-q", "--hard", "HEAD~2");
+  writeFileSync(join(work, "auth.txt"), "authorization:\nbearer " + "Zq9".repeat(8) + "\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "two lines");
+  await pushAsks("secret over two lines");
 });
 
 test("Allow all asks for a commit whose message holds a secret, and refuses a file that changes into one after the check", async () => {
@@ -333,6 +341,8 @@ test("Allow all asks for a commit whose message holds a secret, and refuses a fi
   });
   holder.work = work;
   await integration.handle({ type: "agent-actions", enabled: true });
+  writeFileSync(join(work, "late.txt"), "partly staged\n");
+  git(work, "add", "late.txt");
   writeFileSync(join(work, "late.txt"), "clean\n");
   const message = integration.agent({ kind: "commit", message: "key " + fakeToken(), paths: ["late.txt"] });
   await until(() => shown.length === 1);
@@ -345,6 +355,6 @@ test("Allow all asks for a commit whose message holds a secret, and refuses a fi
   // The second allowAll() read comes after the content check: the file turns into a secret before `git add`.
   assert.deepEqual(await integration.agent({ kind: "commit", message: "late", paths: ["late.txt"] }), { status: "error", code: "changed" });
   assert.equal(git(work, "rev-parse", "HEAD"), before);
-  assert.equal(git(work, "diff", "--cached", "--name-only"), "", "nothing stays staged");
+  assert.equal(git(work, "show", ":late.txt"), "partly staged", "the person's own staging comes back as it was");
   assert.equal(shown.length, 1);
 });
