@@ -194,10 +194,11 @@ function gitStep(input: string[], checkPath: (path: string) => boolean): ShellRe
 // git grep options served. Anything that hides file names (-h, --heading, -z is added by the host), reads patterns from a
 // file (-f), opens a pager or program (-O), leaves the work tree (--no-index, revisions, --recurse-submodules) or names paths
 // from the repository root (--full-name) is absent, so the card stays. -q is absent too: its exit code alone would tell
-// whether a credential file matches, and the host can only filter printed lines.
+// whether a credential file matches, and the host can only filter printed lines. --cached is absent: it searches index
+// content, which the work-tree file checks below cannot vouch for.
 const grepFlags = new Set(["i", "ignore-case", "n", "line-number", "w", "word-regexp", "v", "invert-match", "E", "extended-regexp",
   "F", "fixed-strings", "G", "basic-regexp", "P", "perl-regexp", "l", "files-with-matches", "name-only", "L", "files-without-match",
-  "c", "count", "o", "only-matching", "I", "untracked", "cached", "exclude-standard", "all-match", "r", "recursive", "H",
+  "c", "count", "o", "only-matching", "I", "untracked", "exclude-standard", "all-match", "r", "recursive", "H",
   "column", "and", "or", "not", "no-color"]);
 const grepCounts = new Set(["A", "B", "C", "after-context", "before-context", "context", "m", "max-count", "max-depth"]);
 const grepNames = new Set(["l", "files-with-matches", "name-only", "L", "files-without-match"]);
@@ -259,7 +260,8 @@ function grepStep(args: string[], checkPath: (path: string) => boolean): ShellRe
   // Without a path Git searches the current folder, which is inside the project; an exclusion alone names it too.
   if (pathspecs.every(path => path.startsWith(":(exclude)"))) pathspecs.unshift(":(literal).");
   return { kind: "git", grep: names ? "names" : "lines",
-    args: ["grep", "--no-color", "--no-textconv", "-z", "-I", ...options, ...patterns.flatMap(value => ["-e", value]), "--", ...pathspecs] };
+    // --no-full-name: a repository's grep.fullName would print names from the repository root, not the folder they are judged from.
+    args: ["grep", "--no-color", "--no-textconv", "--no-full-name", "-z", "-I", ...options, ...patterns.flatMap(value => ["-e", value]), "--", ...pathspecs] };
 }
 
 /** Maps a Git Bash or Windows spelling of a folder to an absolute path, or null when it cannot be one. */
@@ -400,16 +402,38 @@ export type ShellReadHost = {
   redact: (text: string) => string;
 };
 
+/** The NUL-ended file names of a git grep -z name listing; a name with a line break fails the read, as lines could not be told apart. */
+function grepNameList(raw: string) {
+  const names = raw.split("\0").filter(Boolean);
+  if (names.some(name => /[\r\n]/.test(name))) throw new Error("A matching file name holds a line break.");
+  return names;
+}
+
 /**
- * git grep -z output with the file name ended by NUL: lines from a credential file (or its name, in a name listing) are
- * dropped, and NUL is shown as `:`, as Git separates fields without -z.
+ * git grep -z output with the file name ended by NUL. `names` is the name listing of the same search: every line must
+ * start with one of them, so a line is never judged by a piece of a name. Lines from a file `keep` refuses are dropped,
+ * and NUL is shown as `:`, as Git separates fields without -z.
  */
-function grepOutput(raw: string, kind: "lines" | "names", keep: (file: string) => boolean) {
-  if (kind === "names") return raw.split("\0").filter(file => file && keep(file)).join("\n");
+function grepLines(raw: string, names: ReadonlySet<string>, keep: (file: string) => boolean) {
   return raw.split("\n").filter(line => {
     const end = line.indexOf("\0");
-    return end < 0 ? line === "--" : keep(line.slice(0, end));
+    if (end < 0 && line === "--") return true;
+    if (end < 0 || !names.has(line.slice(0, end))) throw new Error("Unexpected git grep output.");
+    return keep(line.slice(0, end));
   }).map(line => line.replaceAll("\0", ":")).join("\n");
+}
+
+/**
+ * A file whose matches may reach the CLI: a single-link regular file (a hard link to a credential file under another name
+ * is refused, as project file reads refuse it) that is not a credential file.
+ */
+function grepKeeps(project: string, folder: string, file: string) {
+  const path = join(project, folder, file);
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.nlink !== 1) return false;
+  } catch { return false; }
+  return !namesCredential(path, project);
 }
 
 /** `open`: the text came from a file whose last line has no newline, so wc -l does not count that line. */
@@ -493,10 +517,14 @@ export async function runReadOnlyShell(plan: ShellReadPlan, host: ShellReadHost,
           return file.text + (file.truncated ? "\n[file continues]" : "");
         }).join("\n");
       } else if (step.grep) {
-        const raw = await host.git(folder, step.args, false);
-        output = grepOutput(raw, step.grep, file => !namesCredential(join(host.project.path, folder, file), host.project.path));
-        // Matches only in credential files read as no match, so the exit code says nothing about them either.
-        if (raw && !output) code = 1;
+        const keep = (file: string) => grepKeeps(host.project.path, folder, file);
+        // The name listing of the same search comes first: -l after the given options makes any of them list names.
+        const listing = step.grep === "names" ? step.args : [...step.args.slice(0, step.args.indexOf("-I") + 1), "-l", ...step.args.slice(step.args.indexOf("-I") + 1)];
+        const names = grepNameList(await host.git(folder, listing, false));
+        const kept = names.filter(keep);
+        output = step.grep === "names" ? kept.join("\n") : kept.length ? grepLines(await host.git(folder, step.args, false), new Set(names), keep) : "";
+        // Matches only in refused files read as no match, so the exit code says nothing about them either.
+        if (names.length && !output) code = 1;
       } else {
         output = await host.git(folder, step.args, step.scoped === true);
       }

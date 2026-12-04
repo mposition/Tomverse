@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -179,7 +179,7 @@ test("the reported git grep line is one host plan, with literal paths and the ex
   const command = `cd "H:/Project/ai-chat-hub" && git grep -n -i -E "glm[-_ ]?5[.-]?4|minimax[-_ ]?m4" -- . ':!node_modules' | head -80`;
   const plan = readOnlyShellPlan(bash(command), root, "win32");
   assert.ok(plan);
-  assert.deepEqual(plan.items[1]!.step, { kind: "git", grep: "lines", args: ["grep", "--no-color", "--no-textconv", "-z", "-I", "-n", "-i", "-E",
+  assert.deepEqual(plan.items[1]!.step, { kind: "git", grep: "lines", args: ["grep", "--no-color", "--no-textconv", "--no-full-name", "-z", "-I", "-n", "-i", "-E",
     "-e", "glm[-_ ]?5[.-]?4|minimax[-_ ]?m4", "--", ":(literal).", ":(exclude)node_modules"] });
   assert.deepEqual(plan.items[1]!.filters, [{ kind: "head", lines: 80 }]);
   for (const served of ["git grep -rn foo", "git grep -C3 -e foo -e bar src", "git grep -l foo -- '*.ts'", "git grep --count foo",
@@ -226,4 +226,30 @@ test("git grep runs with Git, drops credential files from lines and names, and s
   assert.equal(range!.output, "line 2\nline 3");
   const [past] = await run("sed -n '40,50p' notes.txt");
   assert.deepEqual([past!.exitCode, past!.output], [0, ""]);
+});
+
+test("git grep never shows a hard link to a credential file, and a name with a line break fails the read", async () => {
+  const root = project();
+  const proj = bindProjectRoot(root);
+  linkSync(join(root, ".env"), join(root, "plain.txt"));
+  const host = (git: (folder: string, args: string[], scoped: boolean) => Promise<string>) =>
+    ({ project: proj, workspace: () => new Workspace(root), redact: (text: string) => text, git });
+  const run = async (command: string, git = (folder: string, args: string[], scoped: boolean) => readGitInFolder(proj, folder, args, scoped)) => {
+    const plan = readOnlyShellPlan(bash(command), root);
+    assert.ok(plan, command);
+    return runReadOnlyShell(plan, host(git), new AbortController().signal);
+  };
+  const [linked] = await run("git grep -n --untracked TOKEN");
+  assert.deepEqual([linked!.exitCode, linked!.output], [1, ""]);
+  const [listed] = await run("git grep -l --untracked TOKEN");
+  assert.deepEqual([listed!.exitCode, listed!.output], [1, ""]);
+  // A name such as "secrets/.env<newline>notes.txt" ends in an ordinary name: the read fails rather than judging that piece.
+  const crafted = async (_folder: string, args: string[]) => args.includes("-l") ? "secrets/.env\nnotes.txt\0" : "secrets/.env\nnotes.txt\x001\0TOKEN=abc\n";
+  const [broken] = await run("git grep -n TOKEN", crafted);
+  assert.equal(broken!.exitCode, 128);
+  assert.doesNotMatch(broken!.output, /abc/);
+  // A line whose name is not in the listing of the same search is never shown.
+  const [stray] = await run("git grep -n TOKEN", async (_folder, args) => args.includes("-l") ? "notes.txt\0" : "notes.txt\x001\0x\nother.txt\x001\0TOKEN=abc\n");
+  assert.deepEqual([stray!.exitCode, /abc/.test(stray!.output)], [128, false]);
+  assert.equal(readOnlyShellPlan(bash("git grep --cached TOKEN"), root), null);
 });
