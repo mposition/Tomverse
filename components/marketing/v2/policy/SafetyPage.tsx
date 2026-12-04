@@ -152,6 +152,10 @@ export function SafetyPage({ content, documents }: {
                 <span className="sf-badge" aria-hidden="true"><Icon /></span>
                 <h3>{section.title}</h3>
                 <p><LinkedText text={section.body} links={section.bodyLinks} href={href} /></p>
+                {section.bullets ? <ul className="sf-topics">{section.bullets.map((bullet) => {
+                  const [topic, detail] = bullet.split(/:\s(.*)/s);
+                  return <li key={bullet}>{detail ? <><strong>{topic}</strong>{detail}</> : bullet}</li>;
+                })}</ul> : null}
                 {links.map((link) => <Link key={link.href} className="sf-more" href={href(link.href)}>{link.label}<span aria-hidden="true"> →</span></Link>)}
               </article>;
             })}
