@@ -28,6 +28,7 @@ const en = {
   customReady: "Enter your own server URL", customUrlRefused: "This address cannot be used. Enter a public HTTPS MCP server URL.",
   customLimit: "You have reached the custom server limit. Disconnect one before adding another.",
   customOAuthUnsupported: "This server does not offer OAuth with dynamic client registration. Try a bearer token instead.",
+  registrationRefused: "This service only lets apps it has approved connect, and it has not approved Tomverse yet. It cannot be connected from Tomverse for now; trying again will not help.",
 };
 type Copy = typeof en;
 const ko: Copy = {
@@ -58,6 +59,7 @@ const ko: Copy = {
   customReady: "내 서버 URL 입력", customUrlRefused: "사용할 수 없는 주소입니다. 공개 HTTPS MCP 서버 URL을 입력하세요.",
   customLimit: "사용자 지정 서버 개수 한도에 도달했습니다. 기존 연결을 해제한 뒤 추가하세요.",
   customOAuthUnsupported: "이 서버는 동적 클라이언트 등록 OAuth를 제공하지 않습니다. Bearer 토큰으로 연결해 보세요.",
+  registrationRefused: "이 서비스는 직접 승인한 앱만 연결을 허용하며, 아직 Tomverse를 승인하지 않았습니다. 지금은 Tomverse에서 연결할 수 없고, 다시 시도해도 결과는 같습니다.",
 };
 export const mcpConnectorCopy: Record<Language, Copy> = {
   en, ko,

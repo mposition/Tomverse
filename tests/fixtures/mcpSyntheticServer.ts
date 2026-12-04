@@ -10,7 +10,7 @@ export const SYNTHETIC_DOCUMENTS = [
 ];
 export const SYNTHETIC_GOLD = { dueDate: "30 October", owner: "Mina", blocker: "billing QA" };
 
-export async function startMcpSyntheticServer(options: { basicClientAuth?: boolean; noScope?: boolean; grantedScope?: string } = {}) {
+export async function startMcpSyntheticServer(options: { basicClientAuth?: boolean; noScope?: boolean; grantedScope?: string; refuseRegistration?: boolean } = {}) {
   let writes = 0;
   let requests = 0;
   let paused: Promise<void> | null = null, resume: (() => void) | null = null;
@@ -24,6 +24,9 @@ export async function startMcpSyntheticServer(options: { basicClientAuth?: boole
     const origin = `http://${req.headers.host}`;
     const url = new URL(req.url || "/", origin);
     const json = (status: number, data: unknown) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
+    if (url.pathname === "/register" && req.method === "POST" && options.refuseRegistration) {
+      res.writeHead(403, { "content-type": "text/plain" }); res.end("Forbidden"); return;
+    }
     if (url.pathname === "/register" && req.method === "POST") {
       let body = ""; for await (const chunk of req) body += chunk;
       const metadata = JSON.parse(body);

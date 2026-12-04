@@ -67,7 +67,7 @@ export type ConnectorInput = z.infer<typeof connectorInput>;
 export const CONNECTOR_FAILURE_CODES = [
   "outcome_unknown", "previous_outcome_unknown", "invalid_custom_url", "unsafe_endpoint", "unsafe_address",
   "custom_server_limit", "oauth_discovery_failed", "sign_in_required", "oauth_flow_expired", "oauth_issuer_mismatch",
-  "connector_disabled", "oauth_flow_limit", "request_failed",
+  "connector_disabled", "oauth_flow_limit", "oauth_registration_refused", "request_failed",
 ] as const;
 export type ConnectorFailureCode = (typeof CONNECTOR_FAILURE_CODES)[number];
 export const connectorResult = z.discriminatedUnion("kind", [
@@ -90,6 +90,7 @@ export function connectorFailureKey(code: ConnectorFailureCode) {
     case "invalid_custom_url": case "unsafe_endpoint": case "unsafe_address": return "customUrlRefused";
     case "custom_server_limit": return "customLimit";
     case "oauth_discovery_failed": return "customOAuthUnsupported";
+    case "oauth_registration_refused": return "registrationRefused";
     case "sign_in_required": return "signIn";
     case "oauth_flow_expired": return "expired";
     case "oauth_issuer_mismatch": case "connector_disabled": return "serverSetup";
