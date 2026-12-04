@@ -6,7 +6,7 @@ import test from "node:test";
 import { planCommand } from "../../tomverse-cli/src/commands.js";
 import { Workspace } from "../../tomverse-cli/src/workspace.js";
 import { captureProjectScripts, managedScriptPlan, runProjectScript, trustedScriptPlan } from "../src/host/project-scripts";
-import { localActionForShell, ordinaryFileRequest, projectFileResult, readLocalProposal, searchProject } from "../src/host/provider-cli-project";
+import { localActionForShell, ordinaryFileRequest, projectFileResult, readLocalProposal, searchProject, splitLocalProposal } from "../src/host/provider-cli-project";
 import { bindProjectRoot } from "../src/host/project-root";
 
 const makeRoot = () => mkdtempSync(join(tmpdir(), "desktop-verification-"));
@@ -64,4 +64,15 @@ test("host inspection accepts concrete reads and Git views without authorizing a
     assert.equal(localActionForShell(request("Bash", extra)), null);
   }
   assert.equal(readLocalProposal('plain text {"kind":"script","name":"test"}'), null);
+  const fence = "\x60\x60\x60";
+  // The explanation before a closing block stays as prose; the block is still a request (the run used to end here).
+  assert.deepEqual(splitLocalProposal("Checking the tree.\n\n" + fence + 'tomverse-project\n{"kind":"git","view":"status"}\n' + fence),
+    { proposal: { kind: "git", view: "status" }, prose: "Checking the tree." });
+  assert.deepEqual(splitLocalProposal(fence + 'tomverse-project\n{"kind":"list"}\n' + fence), { proposal: { kind: "list" }, prose: "" });
+  for (const text of [
+    "Text " + fence + 'tomverse-project\n{"kind":"list"}\n' + fence,
+    fence + 'tomverse-project\n{"kind":"list"}\n' + fence + "\nMore text after the block.",
+    fence + 'tomverse-project\n{"kind":"list"}\n' + fence + "\n" + fence + 'tomverse-project\n{"kind":"list"}\n' + fence,
+    "Intro\n" + fence + 'tomverse-project\n{"kind":"git","view":"push"}\n' + fence,
+  ]) assert.equal(splitLocalProposal(text), null, text);
 });

@@ -344,6 +344,8 @@ const HANDLERS: Record<AuthoredArtifactKind, KindHandler> = {
       "and fixed costs, compute break-even revenue as fixed costs / (1 - " +
       "variable cost ratio) rather than reusing total costs, and show the cost " +
       "assumptions and that formula on the break-even slide. " +
+      "Deliver what each slide title promises: a title naming risks lists each main risk " +
+      "with its response ('risk: response'). " +
       "Label hypothetical figures as illustrative assumptions, keep their " +
       "arithmetic consistent and never present them as the user's actual figures. " +
       "Never write file bytes, base64 or a download link yourself.",

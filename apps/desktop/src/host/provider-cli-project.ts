@@ -22,10 +22,26 @@ const localAction = z.discriminatedUnion("kind", [
 export type LocalAction = z.infer<typeof localAction>;
 export const localGuidance = 'For local project inspection, end the pass with just a fenced tomverse-project JSON block. Examples: {"kind":"git","view":"status"} (also branch, diff-stat or log), {"kind":"list","path":"."}, {"kind":"search","text":"symbol","path":"src"} (literal search, returns file and line), {"kind":"read","path":"src/example.ts","startLine":1,"endLine":80}. Desktop returns the real result in this turn. Prefer this to issuing shell commands that require a card.';
 export const scriptGuidance = 'For verification scripts trusted by the person, use the same tomverse-project block with {"kind":"script","folder":".","name":"test"}. folder is a project-relative npm package folder. Wait for the host exit status. Never retry an unknown or declined execution.';
-export function readLocalProposal(text: string): LocalAction | null {
-  const block = /^\x60{3}tomverse-project[ \t]*\r?\n([\s\S]{1,1800})\r?\n\x60{3}$/.exec(text.trim());
+/**
+ * A tomverse-project block that ends a CLI message, and the explanation written before it. Models often say what they will
+ * check first; without this the whole message read as a final answer and the run ended with the block shown as code.
+ * A message with a second tomverse-project block is ambiguous and is not a request.
+ */
+export function splitLocalProposal(text: string): { proposal: LocalAction; prose: string } | null {
+  const message = text.trim();
+  const fence = "\x60\x60\x60tomverse-project";
+  const start = message.lastIndexOf(fence);
+  if (start < 0 || (start > 0 && message[start - 1] !== "\n") || message.slice(0, start).includes(fence)) return null;
+  const block = /^\x60{3}tomverse-project[ \t]*\r?\n([\s\S]{1,1800})\r?\n\x60{3}$/.exec(message.slice(start));
   if (!block) return null;
-  try { return localAction.safeParse(JSON.parse(block[1]!)).data ?? null; } catch { return null; }
+  try {
+    const proposal = localAction.safeParse(JSON.parse(block[1]!)).data;
+    return proposal ? { proposal, prose: message.slice(0, start).trim() } : null;
+  } catch { return null; }
+}
+
+export function readLocalProposal(text: string): LocalAction | null {
+  return splitLocalProposal(text)?.proposal ?? null;
 }
 
 const gitCommands = new Map<string, LocalGitView>([

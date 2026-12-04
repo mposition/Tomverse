@@ -70,3 +70,34 @@ test("on phones the hero tag sits on its own dark chip and point titles read as 
   assert.equal(title?.["text-transform"], "none");
   assert.match(title?.font ?? "", /^700 1rem\/1\.\d+ var\(--font-body\)$/);
 });
+
+test("capability card tags keep readable line spacing when they wrap on narrow phones", () => {
+  let font = null;
+  root.walkRules((rule) => {
+    if (rule.selector === ".tv-home .cap .k") rule.walkDecls("font", (decl) => { font = decl.value; });
+  });
+  const lineHeight = Number(/\/(\d*\.?\d+)\s/.exec(font ?? "")?.[1]);
+  assert.ok(lineHeight >= 1.4, `cap tag font ${font}`);
+});
+
+test("every colour in the blue hero headline keeps 7:1 contrast on the stage", () => {
+  let decls = null;
+  root.walkRules((rule) => {
+    if (rule.selector === ".tv-home .hero h1 .blue") decls = Object.fromEntries(rule.nodes.filter((n) => n.type === "decl").map((n) => [n.prop, n.value]));
+  });
+  assert.ok(decls, "no blue headline rule");
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5]
+      .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const stage = luminance("#111318");
+  const colours = [decls.color, ...(decls.background.match(/#[0-9a-f]{6}/gi) ?? [])];
+  assert.ok(colours.length >= 3, `colours ${colours}`);
+  for (const colour of colours) {
+    assert.match(colour, /^#[0-9a-f]{6}$/i);
+    const ratio = (luminance(colour) + 0.05) / (stage + 0.05);
+    assert.ok(ratio >= 7, `${colour} only ${ratio.toFixed(2)}:1`);
+  }
+});

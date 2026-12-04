@@ -167,6 +167,16 @@ test("the presentation tool derives break-even from fixed costs and the variable
   assert.match(description, /show the cost assumptions and that formula on the break-even slide/);
 });
 
+test("the presentation tool fills a risk slide with each risk and its response", () => {
+  // A deck once titled its last slide schedule and risk management but listed
+  // only the schedule and metrics, with no risks or responses.
+  const description = buildGeneratedArtifactToolConfig(collector()).tools[
+    ARTIFACT_TOOL_NAMES.presentation
+  ].description;
+  assert.match(description, /Deliver what each slide title promises/);
+  assert.match(description, /lists each main risk with its response \('risk: response'\)/);
+});
+
 test("document headings describe the full schedule and respect the requested time span", () => {
   const description = buildGeneratedArtifactToolConfig(collector()).tools[ARTIFACT_TOOL_NAMES.document].description;
   assert.match(description, /Match every heading and table caption to the full time span/);
