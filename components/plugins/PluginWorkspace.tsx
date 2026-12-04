@@ -86,7 +86,7 @@ export function PluginWorkspace() {
       const code = e instanceof Error ? e.message : "";
       setError(["outcome_unknown", "previous_outcome_unknown"].includes(code) ? c.unknown :
         ["invalid_custom_url", "unsafe_endpoint", "unsafe_address"].includes(code) ? c.customUrlRefused :
-        code === "custom_server_limit" ? c.customLimit : code === "oauth_discovery_failed" ? c.customOAuthUnsupported : c.error);
+        code === "custom_server_limit" ? c.customLimit : code === "oauth_discovery_failed" ? c.customOAuthUnsupported : code === "oauth_registration_refused" ? c.registrationRefused : c.error);
       await refresh().catch(() => {});
     }
     finally { setBusy(false); setCredential(""); }

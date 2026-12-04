@@ -93,6 +93,8 @@ async function runOAuth(input: { flowId: string; userId: string; server: McpServ
   };
   const endpoints = [oauth.tokenUrl, ...(oauth.registrationUrl ? [oauth.registrationUrl] : [])];
   const registeredEndpoints = new Set(endpoints.map(url => new URL(url).href));
+  // Only a registration endpoint distinct from the token endpoint identifies a registration request by URL.
+  const registrationEndpoint = oauth.registrationUrl && new URL(oauth.registrationUrl).href !== new URL(oauth.tokenUrl).href ? new URL(oauth.registrationUrl).href : undefined;
   let oauthRequests = 0;
   const outcome = await auth(provider, { serverUrl: input.server.url, scope: oauth.scope, authorizationCode: input.code,
     fetchFn: async (url, init) => {
@@ -103,7 +105,14 @@ async function runOAuth(input: { flowId: string; userId: string; server: McpServ
       const basic = target === new URL(oauth.tokenUrl).href && oauth.tokenAuthMethod === "client_secret_basic" && info && "client_secret" in info && info.client_secret
         ? `Basic ${Buffer.from(`${info.client_id}:${info.client_secret}`, "latin1").toString("base64")}` : undefined;
       const fetcher = guardedMcpFetch({ ...input.server, url: target }, null, signal, true, basic);
-      return fetcher(url, githubOAuthTokenRequest(input.server, target, init));
+      try { return await fetcher(url, githubOAuthTokenRequest(input.server, target, init)); }
+      catch (error) {
+        // The guarded fetch reports 401/403 as reauth_required. At dynamic registration that is a
+        // provider admitting only clients it approved (Figma's remote MCP): the person is told the
+        // service refuses Tomverse, since retrying cannot help.
+        if (target === registrationEndpoint && error instanceof McpConnectorError && error.code === "reauth_required") throw new McpConnectorError("oauth_registration_refused", 403);
+        throw error;
+      }
     } });
   return { outcome, redirect, secrets: state };
 }
@@ -146,7 +155,11 @@ export async function startMcpOAuth(userId: string, serverId: string, redirectUr
     }
     if (!result.redirect) throw new McpConnectorError("oauth_redirect_missing");
     return { status: "authorization_required", authorizationUrl: result.redirect };
-  } catch { await prisma.mcpOAuthFlow.updateMany({ where: { id: flow.id }, data: { state: "failed", secretCiphertext: null } }); throw new McpConnectorError("oauth_authorization_failed", 502); }
+  } catch (error) {
+    await prisma.mcpOAuthFlow.updateMany({ where: { id: flow.id }, data: { state: "failed", secretCiphertext: null } });
+    if (error instanceof McpConnectorError && error.code === "oauth_registration_refused") throw error;
+    throw new McpConnectorError("oauth_authorization_failed", 502);
+  }
 }
 
 function flowPolicyCurrent(server: McpServerPolicy, digest: string, scopes?: string[]) {
