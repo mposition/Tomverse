@@ -57,7 +57,8 @@ export type CommandResult = {
  * is not started: a sandbox never falls back to running without itself.
  */
 export type CommandLaunchContext = { cwd: string; env: Record<string, string> };
-export type CommandLaunchResult = { file: string; args: readonly string[]; env?: Record<string, string> };
+/** `cleanup`: removes what the wrapper left for this one start (a sandbox spec holding the environment); run once the program has ended or could not start. */
+export type CommandLaunchResult = { file: string; args: readonly string[]; env?: Record<string, string>; cleanup?: () => void };
 export type CommandLaunch = (file: string, args: readonly string[], context?: CommandLaunchContext) => CommandLaunchResult;
 
 export class CommandError extends Error {}
@@ -299,15 +300,27 @@ const posixDescendants = async (pid: number): Promise<number[] | null> => {
 /** Starts the planned program with the small command environment, as its own process group on POSIX so the whole tree can be ended. */
 export const spawnPlanned = (plan: CommandPlan, extraEnv: string[] = [], launchCommand?: CommandLaunch, granted: Record<string, string> = {}): ChildProcess => {
     const launch: CommandLaunchResult = launchCommand?.(plan.file, plan.args, { cwd: plan.cwd, env: commandEnv(extraEnv, process.env, granted) }) ?? plan;
-    return spawn(launch.file, launch.args, {
-        cwd: plan.cwd,
-        env: commandEnv(extraEnv, process.env, { ...granted, ...launch.env }),
-        stdio: ["ignore", "pipe", "pipe"],
-        shell: false,
-        windowsHide: true,
-        // Its own process group on POSIX, so the whole tree can be ended.
-        detached: process.platform !== "win32",
-    });
+    const cleanup = launch.cleanup;
+    let child: ChildProcess;
+    try {
+        child = spawn(launch.file, launch.args, {
+            cwd: plan.cwd,
+            env: commandEnv(extraEnv, process.env, { ...granted, ...launch.env }),
+            stdio: ["ignore", "pipe", "pipe"],
+            shell: false,
+            windowsHide: true,
+            // Its own process group on POSIX, so the whole tree can be ended.
+            detached: process.platform !== "win32",
+        });
+    } catch (error) {
+        cleanup?.();
+        throw error;
+    }
+    if (cleanup) {
+        child.once("exit", cleanup);
+        child.once("error", cleanup);
+    }
+    return child;
 };
 
 /** Ends a process tree at once and without waiting, for the moment the CLI itself is exiting (an exit handler cannot await). */

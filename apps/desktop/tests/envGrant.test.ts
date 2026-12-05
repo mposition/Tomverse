@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { envGrantGuidance, envGrantRequest, envGrantResult, grantableNames, readGrantedValues, redactableValues, withoutGrantedValues } from "../src/host/env-grant";
+import { envGrantGuidance, envGrantRequest, envGrantResult, grantableNames, readGrantedValues, redactableValues, withoutGrantedEdges, withoutGrantedValues } from "../src/host/env-grant";
 import { readLocalProposal } from "../src/host/provider-cli-project";
 
 test("only plain variable names are asked for, and names that change how programs start are never granted", () => {
@@ -13,12 +13,16 @@ test("only plain variable names are asked for, and names that change how program
   assert.deepEqual(grantableNames(["NODE_OPTIONS", "ELECTRON_RUN_AS_NODE", "PATH", "LD_PRELOAD", "GIT_SSH_COMMAND", "MY_TOKEN", "my_token", "API_KEY"], "win32"),
     ["MY_TOKEN", "API_KEY"]);
   assert.deepEqual(grantableNames(["MY_TOKEN", "my_token"], "linux"), ["MY_TOKEN", "my_token"]);
+  // Only names the command environment withholds as secrets or Tomverse settings, and never one that steers a program, a provider CLI, Git or gh.
+  assert.deepEqual(grantableNames(["PLAIN_NAME", "JAVA_TOOL_OPTIONS", "DOTNET_STARTUP_HOOKS", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "TOMVERSE_DESKTOP_AUTH_ENABLED", "TOMVERSE_AMUX_SECRET"], "linux"),
+    ["TOMVERSE_AMUX_SECRET"]);
 });
 
 test("values come from the given environment, case-insensitively on Windows, and unset names are reported by name only", () => {
-  const env = { Tomverse_Intake_Secret: "s3cret-value", EMPTY_ONE: "" };
-  assert.deepEqual(readGrantedValues(["TOMVERSE_INTAKE_SECRET", "EMPTY_ONE", "MISSING_ONE", "NODE_OPTIONS"], env, "win32"),
-    { values: { TOMVERSE_INTAKE_SECRET: "s3cret-value" }, missing: ["EMPTY_ONE", "MISSING_ONE"] });
+  const env = { Tomverse_Intake_Secret: "s3cret-value", EMPTY_SECRET: "", SHORT_SECRET: "abc" };
+  // A value shorter than six characters is not handed over: it could not be kept out of what the task shows.
+  assert.deepEqual(readGrantedValues(["TOMVERSE_INTAKE_SECRET", "EMPTY_SECRET", "SHORT_SECRET", "MISSING_SECRET", "NODE_OPTIONS"], env, "win32"),
+    { values: { TOMVERSE_INTAKE_SECRET: "s3cret-value" }, missing: ["EMPTY_SECRET", "SHORT_SECRET", "MISSING_SECRET"] });
   assert.deepEqual(readGrantedValues(["TOMVERSE_INTAKE_SECRET"], env, "linux"), { values: {}, missing: ["TOMVERSE_INTAKE_SECRET"] });
 });
 
@@ -26,6 +30,10 @@ test("granted values are removed from shown text, short values are left alone, a
   const values = { A: "s3cret-value", B: "abc" };
   assert.deepEqual(redactableValues(values), ["s3cret-value"]);
   assert.equal(withoutGrantedValues("token=s3cret-value; abc", redactableValues(values)), "token=[granted value withheld]; abc");
+  // A value split across two output windows shows in neither.
+  assert.equal(withoutGrantedEdges("cret-value; next line", ["s3cret-value"]), "; next line");
+  assert.equal(withoutGrantedEdges("output then s3cr", ["s3cret-value"]), "output then ");
+  assert.equal(withoutGrantedEdges("plain text", ["s3cret-value"]), "plain text");
   const request = { names: ["A", "C"], reason: "r" };
   const granted = envGrantResult(request, { approved: true, values: { A: "" } });
   assert.deepEqual(JSON.parse(granted), { kind: "env", status: "granted", granted: ["A"], notSet: ["C"],

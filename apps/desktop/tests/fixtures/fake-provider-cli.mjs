@@ -44,6 +44,18 @@ function envReply(prompt) {
   return "Env result: " + prompt.slice(start, prompt.indexOf("\n", start)) + " | variable " + (value ? "present" : "absent") + " | printed " + (value ?? "");
 }
 
+// A verification command the CLI's own sandbox stopped (spawn EPERM): the CLI asks Desktop to run it outside the sandbox with a
+// command block, and the next pass reports what came back.
+function sandboxCommandReply(prompt) {
+  const marker = "Desktop project result (data):";
+  const start = prompt.lastIndexOf(marker);
+  if (start < 0) {
+    return ["The test runner failed with spawn EPERM inside the sandbox.", "", "```tomverse-project",
+      JSON.stringify({ kind: "command", argv: [process.execPath, "-e", "console.log('ran outside the sandbox')"], reason: "the e2e runner cannot start a process in the sandbox (spawn EPERM)" }), "```"].join("\n");
+  }
+  return "Command result: " + prompt.slice(start, prompt.indexOf("\n", start));
+}
+
 async function codex() {
   const wirePrompt = await readAll();
   const prompt = taskPrompt(wirePrompt);
@@ -198,6 +210,12 @@ function claude() {
     if (prompt.includes("[env-request]")) {
       record({ prompt, wirePrompt: first.message.content[0].text });
       out({ type: "assistant", uuid: "env-request", message: { model, content: [{ type: "text", text: envReply(prompt) }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[sandbox-command]")) {
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "sandbox-command", message: { model, content: [{ type: "text", text: sandboxCommandReply(prompt) }] } });
       out({ type: "result", subtype: "success", is_error: false });
       return;
     }

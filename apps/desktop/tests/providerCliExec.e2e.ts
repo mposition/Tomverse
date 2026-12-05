@@ -469,6 +469,24 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect((await openCard()).getByTestId("approval-env-grant")).toContainText("TOMVERSE_FIXTURE_GRANTED");
       await answerCard("Deny");
       await expect(page.getByText(/Env result: .*"status":"declined".*\| variable absent \| printed\s*$/).first()).toBeVisible({ timeout: 30_000 });
+      // A verification command the CLI's sandbox stopped (spawn EPERM): the CLI asks with a command block, Desktop shows that one command
+      // on a card that says it runs outside the sandbox, and only after Allow once runs it here and gives the exit code and output back.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Run the e2e check [sandbox-command]");
+      const commandCard = await openCard();
+      await expect(commandCard.getByTestId("approval-outside-sandbox")).toBeVisible();
+      await expect(commandCard.locator("body")).toContainText("ran outside the sandbox");
+      await answerCard("Allow once");
+      await expect(page.getByText(/Command result: .*"status":"ran".*"exitCode":0.*ran outside the sandbox/).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(/Outside the sandbox · .* · exit 0/).first()).toBeAttached();
+      assert.match((await seen()).wirePrompt, /\{"kind":"command","command":"npm test"/);
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Run the e2e check again [sandbox-command]");
+      await expect((await openCard()).getByTestId("approval-outside-sandbox")).toBeVisible();
+      await answerCard("Deny");
+      await expect(page.getByText(/Command result: .*"status":"declined"/).first()).toBeVisible({ timeout: 30_000 });
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await writeFile(join(root, "package.json"), JSON.stringify({ name: "desktop-trust-fixture", scripts: { test: "node verify.cjs" } }));

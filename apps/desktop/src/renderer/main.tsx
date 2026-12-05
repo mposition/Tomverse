@@ -1979,6 +1979,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
           {compactCommand && request.explanation && <p>{request.explanation}</p>}
         </details>
         {request.command.background && <p role="note"><strong>{engineCopy.approvalBackground}</strong></p>}
+        {request.outsideSandbox && <p role="note" data-testid="approval-outside-sandbox"><strong>{engineCopy.approvalOutsideSandbox}</strong></p>}
       </section>}
       {request.files?.map((file) => <section key={file.path} className="diff" aria-label={file.path}>
         <h2>{file.path} · {file.action === "create" || file.action === "update" || file.action === "delete" ? copy[file.action] : file.action}</h2>

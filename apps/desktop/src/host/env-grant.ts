@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isProtectedEnvName } from "../../../tomverse-cli/src/env.js";
 
 /**
  * Environment variables a Code task asks the person for, when a command needs one that the command environment withholds
@@ -17,15 +18,25 @@ export type EnvGrantRequest = z.infer<typeof envGrantRequest>;
 export const envGrantAction = envGrantRequest.extend({ kind: z.literal("env") }).strict();
 export type EnvGrantAction = z.infer<typeof envGrantAction>;
 
-/** Names that change how a program starts or where it finds programs: never handed over, whatever the card said. */
-const NEVER_GRANTED = /^(?:ELECTRON_.*|NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|NODE_EXTRA_CA_CERTS|LD_.*|DYLD_.*|PATH|PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|PSMODULEPATH|BASH_ENV|ENV|PYTHONSTARTUP|PYTHONPATH|PERL5OPT|RUBYOPT|GIT_.*|SSH_ASKPASS)$/i;
+/**
+ * Names that change how a program starts, where it finds programs, or which account, endpoint or settings a provider CLI, Git or
+ * gh uses (a granted ANTHROPIC_AUTH_TOKEN would move a subscription run onto a paid key): never handed over, whatever the card said.
+ */
+const NEVER_GRANTED = /^(?:ELECTRON_.*|NODE_.*|NPM_CONFIG_.*|LD_.*|DYLD_.*|PATH|PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|PSMODULEPATH|BASH_ENV|ENV|PYTHON.*|PERL.*|RUBY.*|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|DOTNET_.*|CORECLR_.*|COR_.*|GIT_.*|GH_.*|GITHUB_.*|SSH_.*|ANTHROPIC_.*|CLAUDE_.*|OPENAI_.*|CODEX_.*|AZURE_OPENAI_.*|GEMINI_.*|GOOGLE_.*|ZAI_.*|ZHIPU.*|MOONSHOT_.*|KIMI_.*|DEEPSEEK_.*|XAI_.*|MISTRAL_.*|OPENROUTER_.*|GROQ_.*|CURSOR_.*|COPILOT_.*|AMP_.*|TOMVERSE_DESKTOP_.*|TOMVERSE_HOME|TOMVERSE_API_.*)$/i;
 
-/** The requested names that can be granted, once each (case-insensitively on Windows), in the order asked. */
+/** Granted values are this long at least (shorter ones could not be kept out of what the task shows) and at most. */
+const VALUE_MIN = 6;
+const VALUE_MAX = 4_096;
+
+/**
+ * The requested names that can be granted, once each (case-insensitively on Windows), in the order asked: only names the command
+ * environment withholds as a secret or a Tomverse setting (`isProtectedEnvName`), and none of NEVER_GRANTED.
+ */
 export function grantableNames(names: readonly string[], platform: NodeJS.Platform = process.platform): string[] {
   const seen = new Set<string>();
   return names.filter((name) => {
     const key = platform === "win32" ? name.toLowerCase() : name;
-    if (NEVER_GRANTED.test(name) || seen.has(key)) return false;
+    if (!isProtectedEnvName(name) || NEVER_GRANTED.test(name) || seen.has(key)) return false;
     seen.add(key);
     return true;
   });
@@ -39,20 +50,38 @@ export function readGrantedValues(names: readonly string[], env: NodeJS.ProcessE
   for (const name of grantableNames(names, platform)) {
     const key = platform === "win32" ? lower.get(name.toLowerCase()) : Object.hasOwn(env, name) ? name : undefined;
     const value = key === undefined ? undefined : env[key];
-    if (typeof value === "string" && value.length > 0 && value.length <= 32_768) values[name] = value;
+    if (typeof value === "string" && value.length >= VALUE_MIN && value.length <= VALUE_MAX) values[name] = value;
     else missing.push(name);
   }
   return { values, missing };
 }
 
-/** Values long enough to remove from what a task shows and saves without wiping ordinary words. */
-export const redactableValues = (values: Record<string, string>) => Object.values(values).filter((value) => value.length >= 6);
+/** Every granted value (each one is at least VALUE_MIN long), to remove from what a task shows and saves. */
+export const redactableValues = (values: Record<string, string>) => Object.values(values).filter((value) => value.length >= VALUE_MIN);
 
 /** Removes every granted value from text the task shows or keeps. */
 export function withoutGrantedValues(text: string, values: readonly string[]) {
   let out = text;
   for (const value of values) if (out.includes(value)) out = out.split(value).join("[granted value withheld]");
   return out;
+}
+
+/**
+ * For a window cut out of longer text (an output preview): removes the start when it is the end of a granted value and the
+ * end when it is the start of one, so a value split across two windows shows in neither. Run withoutGrantedValues first.
+ */
+export function withoutGrantedEdges(text: string, values: readonly string[]) {
+  let start = 0;
+  let end = text.length;
+  for (const value of values) {
+    for (let length = Math.min(value.length - 1, end - start); length > 0; length--) {
+      if (text.startsWith(value.slice(-length), start)) { start += length; break; }
+    }
+    for (let length = Math.min(value.length - 1, end - start); length > 0; length--) {
+      if (text.slice(0, end).endsWith(value.slice(0, length))) { end -= length; break; }
+    }
+  }
+  return text.slice(start, end);
 }
 
 /** What the model is told: names only. */

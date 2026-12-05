@@ -563,6 +563,8 @@ export type ApprovalRequest = {
    * task's reason, never a value. Approved at this computer only; the values reach the commands of the rest of that turn.
    */
   envGrant?: { names: string[]; reason: string };
+  /** The command runs on this computer outside the CLI's own sandbox (host-command.ts); the card says so. */
+  outsideSandbox?: true;
   /** A provider CLI that reads without asking is about to start in a project holding credential files: the CLI and those files. */
   credentialStart?: { cli: string; paths: string[]; more: number };
   /** A web search through Tomverse, charged to the account: the queries it would send. */
