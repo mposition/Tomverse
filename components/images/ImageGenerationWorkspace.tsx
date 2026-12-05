@@ -605,7 +605,7 @@ export function ImageGenerationWorkspace({
         return t("chat.imageGenerationErrorConflict");
       case "IMAGE_PROMPT_TOO_LONG":
         return interpolateCopy(t("chat.imageGenerationPromptTooLong"), {
-          max: IMAGE_PROMPT_MAX_TOKENS,
+          max: Number.isSafeInteger(detailRecord.maxTokens) ? Number(detailRecord.maxTokens) : IMAGE_PROMPT_MAX_TOKENS,
         });
       case "IMAGE_GENERATION_DISABLED":
         return t("chat.imageGenerationDisabledNotice");

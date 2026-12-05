@@ -2,12 +2,13 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import sharp from "sharp";
-import { DIRECT_RASTER_MODELS, isDirectRasterProvider, RECRAFT_SIZE, type DirectRasterProvider } from "@/lib/directRasterModels";
+import { DIRECT_RASTER_MODELS, isDirectRasterProvider, promptOverByteLimit, RECRAFT_SIZE, type DirectRasterProvider } from "@/lib/directRasterModels";
 import { FAL_BRIA_BACKGROUND_REMOVAL, IMAGE_PHOTO_TOOL_SIZE, imagePhotoToolContract, RECRAFT_BACKGROUND_REMOVAL } from "@/lib/imagePhotoTools";
 import { IDEOGRAM_MODEL_ID, IDEOGRAM_OUTPUT_COST_MICRO_USD, IDEOGRAM_SIZE, isIdeogramAssetUrl } from "@/lib/ideogramImageRequest";
 
 import {
   IMAGE_GENERATION_MODEL_ID,
+  IMAGE_PROMPT_BUDGET_MICRO_USD,
   IMAGE_PROMPT_MAX_TOKENS,
   imageModelSupportsEdit,
   type ImageQuality,
@@ -53,6 +54,7 @@ import { resolveProviderApiKey } from "@/lib/modelRegistryShared";
 import {
   IMAGE_PROVIDER_RETRY_DELAYS_MS,
   IMAGE_PROVIDER_TIMEOUT_MS,
+  IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS,
   type ImageGenerationFailurePhase,
 } from "@/lib/imageGenerationStateCore";
 import {
@@ -557,8 +559,8 @@ export const generateImageForMeasurement = async (
   model: ImageModelProfile,
   input: { prompt: string; size: ImageSize; quality: ImageQuality }
 ): Promise<ImageProviderResult> => {
-  // The providers whose adapters honour `retry: false` (Qwen never retries).
-  if (!["openai", "google", "qwen"].includes(model.provider)) {
+  // The providers whose adapters honour `retry: false` (Qwen and MiniMax never retry).
+  if (!["openai", "google", "qwen", "minimax"].includes(model.provider)) {
     throw new ImageProviderError("provider_failed", `No billing measurement for provider ${model.provider}.`);
   }
   return dispatchImageRequest(model, { ...input, retry: false });
@@ -1487,9 +1489,14 @@ const generateWithDirectRaster = async (
     throw new ImageProviderError("provider_failed", "Unsupported direct image generation option.");
   }
   const isSeedream = provider === "byteplus";
-  const apiKey = (isSeedream ? process.env.ARK_API_KEY : process.env.RECRAFT_API_TOKEN)?.trim();
+  const isMiniMax = provider === "minimax";
+  // Refused at request time (lib/imageGenerationService.ts); checked again before the paid call.
+  if (promptOverByteLimit(input.prompt, [provider])) {
+    throw new ImageProviderError("provider_failed", "The prompt exceeds the provider's byte limit.");
+  }
+  const apiKey = (isSeedream ? process.env.ARK_API_KEY : isMiniMax ? resolveProviderApiKey("minimax") : process.env.RECRAFT_API_TOKEN)?.trim();
   if (!apiKey) throw new ImageProviderError("provider_failed", "Image provider API key is not configured.");
-  const recraftEdit = !isSeedream && Boolean(input.editImage);
+  const recraftEdit = provider === "recraft" && Boolean(input.editImage);
   let editImage = input.editImage;
   if (recraftEdit && editImage) {
     // This endpoint derives its shape from the single input; keep the photo
@@ -1511,6 +1518,9 @@ const generateWithDirectRaster = async (
     // On Seedream 5.5, layer decomposition is the one-to-many image mode.
     ...(isSeedream
       ? { output_format: "png", background: "opaque", layer_decomposition: false, watermark: false }
+      // MiniMax rewrites the prompt by default and bills the rewrite; off keeps the
+      // priced bound and sends the user's prompt as written.
+      : isMiniMax ? { output_format: "png", n: 1, disable_prompt_enhanced: true }
       : { image_format: "png", n: 1 }),
   };
   // The audit stores only the prepared photo's dimensions, digest and byte count.
@@ -1524,10 +1534,12 @@ const generateWithDirectRaster = async (
   };
   const endpoint = isSeedream
     ? "https://ark.ap-southeast.bytepluses.com/api/v3/images/generations"
+    : isMiniMax ? "https://api.minimax.io/v1/images/generations"
     : recraftEdit
       ? "https://external.api.recraft.ai/v1/images/imageToImage"
       : "https://external.api.recraft.ai/v1/images/generations";
-  const signal = AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
+  // MiniMax may take minutes; this single submission gets the attempt's whole provider window.
+  const signal = AbortSignal.timeout(isMiniMax ? IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS : PROVIDER_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(endpoint, {
@@ -1546,34 +1558,63 @@ const generateWithDirectRaster = async (
   const payload = await readResponseToBuffer(response, response.ok ? maxEncodedLength + 64 * 1024 : 64 * 1024, signal)
     .then(bytes => JSON.parse(bytes.toString("utf8"))).catch(() => null);
   const item = Array.isArray(payload?.data) && payload.data.length === 1 ? payload.data[0] : null;
-  const rawId = response.headers.get("x-request-id") ?? (isSeedream ? null : item?.image_id);
+  const rawId = response.headers.get("x-request-id") ??
+    (isSeedream ? null : isMiniMax ? payload?.request_id : item?.image_id);
   const requestId = typeof rawId === "string" && /^[A-Za-z0-9_.:-]{1,180}$/.test(rawId) ? rawId : null;
+  // Recraft reports the request's cost in API units (1,000 micro-USD each). Read before
+  // the answer is judged, so a billed answer that is then refused -- an error body
+  // that still carries usage, or an unusable image -- tells the failure what it cost.
+  const units = payload?.credits;
+  const tokenCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const usage = isMiniMax ? payload?.usage : null;
+  // MiniMax bills tokens, so its usage prices the whole request: input at the
+  // text rate (no photo is sent) and output at the image rate.
+  const miniMaxInput = tokenCount(usage?.input_tokens);
+  const miniMaxOutput = tokenCount(usage?.output_tokens);
+  // A known output count is kept even when the input count is missing: the
+  // prompt then stands at the reserved prompt budget.
+  const reportedCostMicroUsd = provider === "recraft"
+    ? Number.isSafeInteger(units) && units >= 0 && Number.isSafeInteger(units * 1000) ? units * 1000 : null
+    : isMiniMax && miniMaxOutput !== null
+      ? Math.ceil(miniMaxOutput * DIRECT_RASTER_MODELS.minimax.outputImageUsdPerMillionTokens +
+          (miniMaxInput === null ? IMAGE_PROMPT_BUDGET_MICRO_USD : miniMaxInput * DIRECT_RASTER_MODELS.minimax.inputTextUsdPerMillionTokens))
+      : null;
   if (!response.ok || payload?.error || item?.error) {
     const errorBody = item?.error ? item : payload;
-    const phase = /sensitive(content|image)|riskcontrol|content_?moderated/i.test(String(errorBody?.error?.code ?? ""))
+    // MiniMax: 422 for a flagged prompt or every image withheld; per image, 1026
+    // (prompt) and 1027 (output) are its safety codes, unbilled per MiniMax; a usage
+    // report on the error still wins (above).
+    const miniMaxModeration = isMiniMax &&
+      (response.status === 422 || [1026, 1027].includes(Number(errorBody?.error?.code)));
+    const phase = miniMaxModeration || /sensitive(content|image)|riskcontrol|content_?moderated/i.test(String(errorBody?.error?.code ?? ""))
       ? "provider_moderation_rejected" : response.ok || response.status === 402
         ? "provider_failed" : classifyImageProviderFailure(response.status, errorBody);
-    throw new ImageProviderError(phase, "Direct image provider rejected the request.", response.status, requestId, requestParams);
+    const rejected = new ImageProviderError(phase, "Direct image provider rejected the request.", response.status, requestId, requestParams);
+    rejected.reportedCostMicroUsd = reportedCostMicroUsd;
+    if (isMiniMax) rejected.providerUsage = numericUsage(usage);
+    throw rejected;
   }
   const b64 = item?.b64_json;
   const bytes = typeof b64 === "string" && b64.length <= maxEncodedLength ? Buffer.from(b64, "base64") : null;
   const dimensions = bytes && bytes.byteLength <= FAL_MAX_ASSET_BYTES ? readImageDimensions(bytes, "image/png") : null;
-  // Recraft reports the request's cost in API units (1,000 micro-USD each); read before the image is judged,
-  // so a billed answer that is then refused still tells the failure what it cost.
-  const units = payload?.credits;
-  const reportedCostMicroUsd = !isSeedream && Number.isSafeInteger(units) && units >= 0 && Number.isSafeInteger(units * 1000)
-    ? units * 1000 : null;
   if (!bytes || !dimensions || `${dimensions.width}x${dimensions.height}` !== input.size) {
     const error = new ImageProviderError("provider_failed", "Direct provider returned an unusable image.", response.status, requestId, requestParams);
     error.afterGeneration = true;
     error.reportedCostMicroUsd = reportedCostMicroUsd;
+    if (isMiniMax) error.providerUsage = numericUsage(usage);
     throw error;
   }
+  // Seedream and Recraft include the prompt in the image price, and so does a
+  // MiniMax reported cost: settlement charges it at no less than that report. With
+  // no output count, MiniMax's prompt settles from its reported text tokens, else
+  // at the reserved prompt bound, and its output at the price (the measured count).
+  const inputTokens = !isMiniMax || reportedCostMicroUsd !== null ? 0
+    : tokenCount(usage?.input_tokens_details?.text_tokens) ?? miniMaxInput ?? IMAGE_PROMPT_MAX_TOKENS;
   return {
-    imageBytes: bytes, mimeType: "image/png", inputTokens: 0, outputTokens: 0, thinkingTokens: 0,
+    imageBytes: bytes, mimeType: "image/png", inputTokens, outputTokens: miniMaxOutput ?? 0, thinkingTokens: 0,
     providerRequestId: requestId, provenance: [...model.provenance],
     outputWidth: dimensions.width, outputHeight: dimensions.height, requestParams,
-    providerUsage: isSeedream ? numericUsage(payload.usage) : numericUsage({ credits: payload.credits }),
+    providerUsage: isSeedream || isMiniMax ? numericUsage(payload.usage) : numericUsage({ credits: payload.credits }),
     ...(reportedCostMicroUsd === null ? {} : { reportedCostMicroUsd }),
   };
 };

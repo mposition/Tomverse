@@ -373,7 +373,7 @@ export const adminModelCatalogMessages = defineAdminMessages({
       unsupported: "This provider has no measurement method.",
       method: {
         output_limit: "Output limit (Google): does the sent output limit hold text and thinking, and does an image still come back?",
-        tokens_per_image: "Tokens per image (OpenAI): how many image output tokens each quality and size bills.",
+        tokens_per_image: "Tokens per image (OpenAI, MiniMax): how many image output tokens each quality and size bills.",
         per_image: "Per image (Qwen): is it billed per image with no token or thinking usage, on the request we send?",
       },
       planTitle: "Plan",
@@ -818,7 +818,7 @@ export const adminModelCatalogMessages = defineAdminMessages({
       unsupported: "이 provider에는 실측 방법이 없습니다.",
       method: {
         output_limit: "출력 한도 (Google): 보낸 출력 한도가 텍스트와 thinking을 붙잡는지, 그때도 이미지가 나오는지 잽니다.",
-        tokens_per_image: "장당 토큰 (OpenAI): 품질·크기마다 이미지 출력 토큰이 몇 개 청구되는지 잽니다.",
+        tokens_per_image: "장당 토큰 (OpenAI, MiniMax): 품질·크기마다 이미지 출력 토큰이 몇 개 청구되는지 잽니다.",
         per_image: "장당 과금 (Qwen): 우리가 보내는 요청으로 장당 과금되고 토큰·thinking 사용량이 없는지 잽니다.",
       },
       planTitle: "계획",

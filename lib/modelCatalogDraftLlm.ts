@@ -16,6 +16,7 @@ import { APICallError, generateText, jsonSchema, NoObjectGeneratedError, Output,
 import type { JSONSchema7 } from "@ai-sdk/provider";
 
 import { getActiveAiModel } from "@/lib/activeAiModel";
+import { DIRECT_RASTER_MODELS, isDirectRasterProvider } from "@/lib/directRasterModels";
 import {
   IMAGE_PROMPT_BUDGET_MICRO_USD,
   IMAGE_COST_PER_CREDIT_CEILING_MICRO_USD,
@@ -424,12 +425,19 @@ export const imageDraftFromAnswer = (
       .filter((entry) => !answeredKeys.has(keyOf(entry)))
       .map((entry) => ({ quality: entry.quality, size: entry.size, outputCostMicroUsd: null, outputTokens: null })),
   ];
+  // A direct raster request has one fixed shape (lib/directRasterModels.ts): the
+  // draft offers only the options its adapter can send, never below the cost the
+  // contract was read at, so the judge does not refuse a draft the form cannot trim.
+  const contract = isDirectRasterProvider(provider) ? DIRECT_RASTER_MODELS[provider] : null;
+  const contractSizes: readonly string[] = contract?.sizes ?? [];
   const options = candidates.flatMap((option) => {
+    if (contract && (option.quality !== "medium" || !contractSizes.includes(option.size))) return [];
     // The larger of what the pages state and what the measurement found.
     const documented = imageOptionCostMicroUsd(option.outputCostMicroUsd, option.outputTokens, rate);
     const fromMeasurement = measuredCost(option.quality, option.size);
     if (documented === null && fromMeasurement === null) return [];
-    return [{ quality: option.quality, size: option.size, cost: Math.max(documented ?? 0, fromMeasurement ?? 0) }];
+    const cost = Math.max(documented ?? 0, fromMeasurement ?? 0, contract?.outputCostMicroUsd ?? 0);
+    return [{ quality: option.quality, size: option.size, cost }];
   });
   if (options.length === 0) {
     const reason = typeof value?.noPriceReason === "string" ? value.noPriceReason.replace(/\s+/g, " ").trim().slice(0, 300) : "";

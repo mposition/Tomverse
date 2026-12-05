@@ -238,6 +238,9 @@ test("a stated thinking cap is a bound only where the request can hold it", () =
   assert.equal(imageThinkingBilling("recraft", "bria/rmbg-3"), null);
   assert.equal(imageThinkingBilling("recraft", "recraft-remove-background"), "not_billed");
   assert.equal(imageThinkingBilling("recraft", undefined), null);
+  // MiniMax's billing was read for H3 Image only; Highspeed is priced differently.
+  assert.equal(imageThinkingBilling("minimax", "MiniMax-H3-Image"), "not_billed");
+  assert.equal(imageThinkingBilling("minimax", "MiniMax-H3-Image-Highspeed"), null);
   assert.equal(imageThinkingCapMinimumMicroUsd("ideogram"), null);
   assert.equal(imageThinkingCapMinimumMicroUsd("google"), null);
 });
