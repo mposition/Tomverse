@@ -1,6 +1,6 @@
 // A stand-in reviewer CLI: reads the prompt on stdin, or from the file named
 // after the mode ("promptfile <path>"), and answers per mode.
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 
 const mode = process.argv[2];
@@ -29,7 +29,7 @@ if (mode === "accept" || mode === "promptfile") {
   const key = process.env.ANTHROPIC_AUTH_TOKEN ?? process.env.ANTHROPIC_API_KEY ?? "";
   process.stdout.write(block({ verdict: "accept", findings: [{ severity: "nit",
     summary: `base=${process.env.ANTHROPIC_BASE_URL} ` +
-      `key=${createHash("sha256").update(key).digest("hex").slice(0, 12)} ` +
+      `key=${scryptSync(key, "fake-reviewer", 6).toString("hex")} ` +
       `model=${process.env.ANTHROPIC_DEFAULT_OPUS_MODEL} profile=${dir !== "" && existsSync(dir) ? dir : "none"} ` +
       `argv=${key !== "" && process.argv.slice(3).join(" ").includes(key)}` }] }));
 } else if (mode === "noisy") {
