@@ -109,7 +109,9 @@ export function createIndependentReviews(deps: {
   return {
     finish(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal) {
       const opened = open(taskId, root, candidate, signal, "finish");
-      if (!opened?.fresh) return;
+      if (!opened) return;
+      // The run ended with the changes its pull request review already covered: that review now closes the run, so a later run starts anew.
+      if (!opened.fresh) { opened.entry.stage = "finish"; return; }
       const { entry } = opened;
       if (entry.input && entry.view.status === "running") void start(entry);
       else deps.changed();

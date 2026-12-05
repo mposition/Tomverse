@@ -147,7 +147,7 @@ function readProjectFile(absolute: string, realRoot: string): { bytes: Buffer; e
   try {
     const opened = fstatSync(handle, { bigint: true });
     if (!opened.isFile() || opened.nlink > 1n || opened.size > BigInt(MAX_SNAPSHOT_FILE_BYTES)) return null;
-    const sameFile = (path: string) => { const info = lstatSync(path, { bigint: true }); return info.isFile() && info.ino === opened.ino && info.dev === opened.dev; };
+    const sameFile = (path: string) => { const info = lstatSync(path, { bigint: true }); return info.isFile() && info.nlink === 1n && info.ino === opened.ino && info.dev === opened.dev; };
     const real = realpathSync.native(absolute);
     if (!inProjectFolder(realRoot, real) || !sameFile(real)) return null;
     const bytes = readFileSync(handle);

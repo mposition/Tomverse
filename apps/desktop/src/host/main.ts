@@ -5336,7 +5336,8 @@ const parallel = createParallelHost({
   },
   pumpApprovals: () => setImmediate(pumpApprovals),
   newWindow,
-  gitAction: (lane, action, ask, review) => gateGitReview(review, interactiveCodeRuns.get(lane.key)?.owner, lane.active, () => gitIntegration.agentFor(() => {
+  // A parallel API task has no interactive run record: its review is held to the signed-in session, like its end-of-run review.
+  gitAction: (lane, action, ask, review) => gateGitReview(review, interactiveCodeRuns.get(lane.key)?.owner ?? chatSession.signal, lane.active, () => gitIntegration.agentFor(() => {
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
   }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active)),

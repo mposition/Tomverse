@@ -175,10 +175,20 @@ test("a task that ended with the changes already reviewed before its pull reques
   await tick();
   assert.equal(diffs.length, 1);
   assert.equal(reviews.view("task", "root")?.status, "done");
-  // The same changes asked for again return the review, and a change made after the review is reviewed once more.
+  // A later run asking about the same changes gets the review back; that run sent nothing, so its end reviews a new change.
   assert.equal((await reviews.review("task", "root", candidate, signal()))?.status, "done");
   assert.equal(diffs.length, 1);
-  // A change made after a paid API review is not charged again on its own: it waits for the person's retry or a connected CLI.
+  reviews.finish("task", "root", { ...candidate, diff: diff + "\n+later" }, signal());
+  await tick();
+  assert.deepEqual(diffs, [diff, diff + "\n+later"]);
+});
+
+test("a change made after a paid API review in the same run waits for the person, and the next run is sent as usual", async () => {
+  const diffs: string[] = [];
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(input, _signal, name) { diffs.push(input.diff); name("Reviewer"); return { result: { ...goodResult, findings: [] } }; } });
+  const candidate: IndependentReviewCandidate = { route: "api", providers: ["openai"], diff };
+  assert.equal((await reviews.review("task", "root", candidate, signal()))?.status, "done");
   reviews.finish("task", "root", { ...candidate, diff: diff + "\n+more" }, signal());
   await tick();
   assert.deepEqual(reviews.view("task", "root"), { status: "failed", route: "api", reason: "api-again", canRetry: true, canSwitch: true });
@@ -186,9 +196,20 @@ test("a task that ended with the changes already reviewed before its pull reques
   assert.equal(reviews.decide("task", "root", "retry"), true);
   await tick();
   assert.deepEqual(diffs, [diff, diff + "\n+more"]);
-  // The next run starts its own count: its review before the pull request is sent as usual.
   assert.equal((await reviews.review("task", "root", { ...candidate, diff: diff + "\n+next" }, signal()))?.status, "done");
   assert.equal(diffs.length, 3);
+});
+
+test("a run that ends with the changes its pull request review covered closes that run, so the next run's review is sent", async () => {
+  const diffs: string[] = [];
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(input, _signal, name) { diffs.push(input.diff); name("Reviewer"); return { result: { ...goodResult, findings: [] } }; } });
+  const candidate: IndependentReviewCandidate = { route: "api", providers: ["openai"], diff };
+  assert.equal((await reviews.review("task", "root", candidate, signal()))?.status, "done");
+  reviews.finish("task", "root", candidate, signal());
+  await tick();
+  assert.equal((await reviews.review("task", "root", { ...candidate, diff: diff + "\n+next" }, signal()))?.status, "done");
+  assert.deepEqual(diffs, [diff, diff + "\n+next"]);
 });
 
 test("a connected CLI reviews the changes again at the run's end, and an unresolved API charge before the pull request stays unresolved", async () => {
