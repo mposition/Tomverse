@@ -164,8 +164,9 @@ function ProjectSettings({ project, language, onBack, onChanged, setMessage, mod
       <span>{copy.settingsFolder}</span><code title={project.folder}>{project.folder}</code>
       <button className="soft" type="button" disabled={working} onClick={() => void call({ action: "relocate", id: project.id }).then(onChanged)}>{copy.settingsChangeFolder}</button>
     </div>}
-    {(mode === "all" || mode === "location") && <label>{copy.settingsLocation}
-      <select data-testid="project-settings-location" value={project.defaultLocation} disabled={working}
+    {(mode === "all" || mode === "location") && <label>{mode === "all" && copy.settingsLocation}
+      <select data-testid="project-settings-location" value={project.defaultLocation} disabled={working} autoFocus={mode === "location"}
+        aria-label={mode === "location" ? copy.settingsLocation : undefined}
         onChange={(event) => void call({ action: "set-location", id: project.id, location: event.currentTarget.value as CodeProjectLocation })}>
         <option value="local">{copy.locationLocal}</option>
         <option value="cloud" disabled>{copy.locationCloud}</option>
@@ -177,7 +178,7 @@ function ProjectSettings({ project, language, onBack, onChanged, setMessage, mod
       ? <div className="project-confirm" role="alertdialog" aria-label={copy.remove} data-testid="project-remove-confirm">
         <p>{copy.removeConfirm.replace("{name}", () => project.name)}</p>
         <div className="project-actions">
-          <button className="soft" type="button" onClick={() => mode === "remove" ? onBack() : setConfirming(false)}>{copy.cancel}</button>
+          <button className="soft" type="button" data-testid="project-remove-cancel" autoFocus onClick={() => mode === "remove" ? onBack() : setConfirming(false)}>{copy.cancel}</button>
           <button className="soft danger" type="button" data-testid="project-remove-accept" disabled={working}
             onClick={() => void call({ action: "remove", id: project.id }).then((ok) => { if (ok) { onChanged(); onBack(); } })}>{copy.removeAccept}</button>
         </div>

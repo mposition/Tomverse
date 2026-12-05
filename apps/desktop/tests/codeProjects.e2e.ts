@@ -139,6 +139,21 @@ test("Create project registers folders, the picker lists, searches and favourite
     await page.getByTestId("project-settings-done").click();
     await expect(picker(page)).toContainText("Alpha app");
     assert.equal((await state(page)).project, "alpha");
+    // Default environment opens on its control, named once; Escape closes it.
+    await project("Alpha app").locator(".code-sidebar-project-header").click({ button: "right" });
+    await project("Alpha app").getByRole("button", { name: "Default environment", exact: true }).click();
+    await expect(page.getByTestId("project-settings-location")).toBeFocused();
+    await expect(page.getByTestId("project-settings").getByText("Default environment", { exact: true })).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("project-settings")).toHaveCount(0);
+    // Remove from list asks first, with Cancel focused; Cancel keeps the project.
+    await project("Alpha app").locator(".code-sidebar-project-header").click({ button: "right" });
+    await project("Alpha app").getByRole("button", { name: "Remove from list", exact: true }).click();
+    await expect(page.getByTestId("project-remove-confirm")).toBeVisible();
+    await expect(page.getByTestId("project-remove-cancel")).toBeFocused();
+    await page.getByTestId("project-remove-cancel").click();
+    await expect(page.getByTestId("project-remove-confirm")).toHaveCount(0);
+    await expect(sidebarProjectNames(page)).toHaveText(["Alpha app", "beta", "repo"]);
 
     // A new conversation starts in the chosen project, whichever one that is.
     await selectCodeMode(page, "ask");
