@@ -129,9 +129,12 @@ test("Create project registers folders, the picker lists, searches and favourite
     await expect(page.getByTestId("code-project-popover")).toHaveCount(0);
     await expect(picker(page)).toBeFocused();
 
-    // Sidebar settings rename the project; the folder keeps its name.
-    await project("alpha").getByRole("button", { name: "Settings for alpha", exact: true }).click();
-    await project("alpha").getByRole("button", { name: "Project settings", exact: true }).click();
+    // The project context menu exposes settings actions directly.
+    await project("alpha").locator(".code-sidebar-project-header").click({ button: "right" });
+    await expect(project("alpha").getByRole("button", { name: "Change folder", exact: true })).toBeVisible();
+    await expect(project("alpha").getByRole("button", { name: "Default environment", exact: true })).toBeVisible();
+    await expect(project("alpha").getByRole("button", { name: "Remove from list", exact: true })).toBeVisible();
+    await project("alpha").getByRole("button", { name: "Rename", exact: true }).click();
     await page.getByTestId("project-settings-name").fill("Alpha app");
     await page.getByTestId("project-settings-done").click();
     await expect(picker(page)).toContainText("Alpha app");
