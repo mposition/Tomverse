@@ -21,6 +21,7 @@ const providersWithLogos = [
   "ideogram",
   "byteplus",
   "recraft",
+  "minimax",
 ];
 
 test("every provider logo points at a file in public/", () => {

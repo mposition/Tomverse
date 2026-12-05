@@ -39,7 +39,6 @@
 .tv-page .m-tile { width: 44px; height: 44px; border-radius: 13px; background: #fff; padding: 8px; display: grid; place-items: center; flex: none; }
 .tv-page .m-tile img { width: 100%; height: 100%; object-fit: contain; }
 .tv-page .m-tile.mark { background: var(--panel-2); color: var(--ink); padding: 0; font: 800 .75rem/1 var(--font-display); }
-.tv-page .m-tile.mark[data-provider="minimax"] { background: #b91c1c; color: #fff; }
 .tv-page .m-main { min-width: 0; }
 .tv-page .m-card h3, .tv-page .m-band h3 { font-size: 1rem; font-weight: 800; letter-spacing: -.01em; line-height: 1.3; overflow-wrap: anywhere; }
 .tv-page .m-sub { font-size: .75rem; line-height: 1.5; color: var(--ink-3); margin-top: 2px; overflow-wrap: anywhere; }

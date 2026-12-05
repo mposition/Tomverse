@@ -164,5 +164,6 @@ test("share rows scale to the largest row and keep a sliver for a tiny non-zero 
 
 test("a provider shows its logo, or its letter mark when it has none", () => {
   assert.match(renderToStaticMarkup(<AdminProviderMark provider="openai" />), /model-icons\/chatgpt\.png/);
-  assert.match(renderToStaticMarkup(<AdminProviderMark provider="minimax" />), />MM</);
+  assert.match(renderToStaticMarkup(<AdminProviderMark provider="minimax" />), /model-icons\/minimax\.png/);
+  assert.match(renderToStaticMarkup(<AdminProviderMark provider="sail" />), />SA</);
 });
