@@ -186,12 +186,20 @@ test("phone point titles are set as readable sentences, not as small uppercase t
   assert.match(title.font, /^700 1rem\/1\.\d+ var\(--font-body\)$/);
 });
 
+test("the English security card splits providers, lock and share links into labelled topics", () => {
+  const section = infoPages.safety.en.sections.find((item) => item.title === "Security and data handling");
+  assert.deepEqual(section.bullets.map((bullet) => bullet.split(": ")[0]), ["AI providers", "Conversation lock", "Share links"]);
+  assert.match(section.body, /privacy policy/);
+  assert.match(source("components/marketing/v2/policy/SafetyPage.tsx"), /section\.bullets \? <ul className="sf-topics">/);
+  assert.match(source("components/marketing/v2/policy/policy-page.css"), /\.sf-topics \{/);
+});
+
 test("the safety page tells where a share link's expiry date is shown, and the shared page shows it", () => {
   assert.match(policyPageContent.en.safety.share.note, /expiry date/);
   // The period itself is a deployment setting, so the copy names no number of days.
   for (const locale of SEO_LOCALES) assert.doesNotMatch(policyPageContent[locale].safety.share.note, /\d/, locale);
   // The document's security section says the same, not only "expires automatically".
-  const securityBody = (locale) => infoPages.safety[locale].sections[1].body;
+  const securityBody = (locale) => [infoPages.safety[locale].sections[1].body, ...(infoPages.safety[locale].sections[1].bullets ?? [])].join(" ");
   assert.match(securityBody("en"), /expires automatically on the expiry date shown on the shared page/);
   assert.match(securityBody("ko"), /공유된 페이지에 표시된 만료일에 자동으로 만료/);
   assert.match(source("components/share/SharedConversationView.tsx"), /t\("share\.expires"\)[\s\S]{0,40}formatDate\(expiresAt, lang\)/);
