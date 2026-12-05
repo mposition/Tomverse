@@ -78,6 +78,8 @@ test("capability card tags keep readable line spacing when they wrap on narrow p
   });
   const lineHeight = Number(/\/(\d*\.?\d+)\s/.exec(font ?? "")?.[1]);
   assert.ok(lineHeight >= 1.4, `cap tag font ${font}`);
+  const size = Number(/(\d*\.?\d+)rem\//.exec(font ?? "")?.[1]);
+  assert.ok(size >= 0.8125, `cap tag font ${font} stays at least the section eyebrow size`);
 });
 
 test("every colour in the blue hero headline keeps 7:1 contrast on the stage", () => {
