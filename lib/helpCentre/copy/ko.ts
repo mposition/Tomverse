@@ -13,6 +13,7 @@ export const ko: HelpLocaleCopy = {
     heroTitleLead: "무엇을",
     heroTitleAccent: "도와드릴까요?",
     heroSubtitle: "궁금한 점을 그대로 물어보세요. Tomverse 도움말 문서에서 찾아 단계별로 답하고, 바로 이동할 화면까지 알려 드립니다.",
+    heroSubtitleGuest: "Tomverse 도움말 가이드를 검색하면 단계별 안내와 이동할 화면을 알려 드립니다. 도움말 비서에게 직접 질문하는 기능은 로그인 후 사용할 수 있습니다.",
     askPlaceholder: "예: 이미지를 만든 다음 배경만 바꾸려면 어떻게 하나요?",
     askButton: "질문하기",
     askMetaLead: "도움말 비서 · 도움말 문서를 근거로 답하고 출처를 보여 드립니다",

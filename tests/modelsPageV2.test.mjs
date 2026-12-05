@@ -59,7 +59,12 @@ test("the plan, grade and capability filters are described in every language", (
       assert.ok(label.trim(), `${locale}: filter label`);
     }
     assert.match(list.count, /\{shown\}.*\{total\}/, `${locale}: count shows shown and total`);
+    // A credit category named "Reasoning" sits beside the "Reasoning support"
+    // feature filter; the note says the first is a cost tier and points at the second.
+    assert.match(list.gradeNote, /\{feature\}/, `${locale}: grade note points at the feature filter`);
   }
+  assert.match(page, /copy\.list\.gradeNote/);
+  assert.match(page, /data-testid="models-grade-note"/);
 });
 
 test("the page reads models from the public catalogue, not from the static list", () => {
