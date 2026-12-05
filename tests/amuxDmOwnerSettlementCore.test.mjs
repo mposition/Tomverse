@@ -284,6 +284,20 @@ test("an answer decides only by its kind's fixed words, with the delivery's prec
   assert.deepEqual(amuxDmOwnerSettlementAnswerOf({ kind: "stopped", judgmentKind: "edit_confirm",
     outputKind: "select", optionId: "retry", operatorAnswer: "닫기" }), { decision: "close" },
     "the person's edit wins");
+  // A person's edit may give the reason after the word (AMUX-PUBLIC-006, 2026-12-05).
+  const edit = (operatorAnswer, kind = "stopped") => amuxDmOwnerSettlementAnswerOf({ kind, judgmentKind: "edit_confirm",
+    outputKind: "select", optionId: "close", operatorAnswer });
+  assert.deepEqual(edit("Retry, because the test checks points.note, which the dependency never changed."),
+    { decision: "retry" });
+  assert.deepEqual(edit("재시도: 기준을 고쳐서 다시"), { decision: "retry" });
+  assert.deepEqual(edit("complete.\nIts work is already in."), { decision: "complete" });
+  assert.deepEqual(edit("approve; the patch is right", "t2_pr"), { decision: "approve" });
+  assert.deepEqual(edit("retry\r\nThe dependency never changed the note."), { decision: "retry" });
+  assert.equal(edit("retry it, probably"), null, "the first word, not any word");
+  assert.equal(edit("Do not retry, close it."), null);
+  assert.equal(edit("approve, it is fine"), null, "still only the kind's words");
+  // The Decision Maker's own text is still the word alone.
+  assert.equal(ask("stopped", { outputKind: "free_text", dmAnswer: "Retry, the test is wrong." }), null);
 });
 
 test("the app applies the answer as the system, through the chain writer, and a person who answers first wins", () => {
@@ -295,8 +309,9 @@ test("the app applies the answer as the system, through the chain writer, and a 
   assert.match(service, /FOR UPDATE OF s, w NOWAIT/);
   // One judgment of "the Task moved", in every step: the sync's sweep, the
   // answer (and a remake's claim), the guard inside the idea's own commit,
-  // the cancel of a moved claim, and the close after the idea.
-  assert.equal((service.match(/amuxDmOwnerSettlementMoved\(row\)/g) ?? []).length, 5);
+  // the cancel of a moved claim, the close after the idea, and a person's retry
+  // of one handed to them.
+  assert.equal((service.match(/amuxDmOwnerSettlementMoved\(row\)/g) ?? []).length, 6);
   assert.doesNotMatch(service, /IS DISTINCT FROM s\."attemptId"|row\.status !== row\.taskStatus/,
     "no second copy of the judgment");
   assert.equal((service.match(/\$\{SETTLEMENT_FACTS\}/g) ?? []).length, 2, "and one read of its facts");

@@ -5,8 +5,10 @@ import Link from "next/link";
 import { Bot, Radio } from "lucide-react";
 
 import { useAdminMessages } from "@/components/admin/AdminLocaleProvider";
+import { readAdminApiFailure } from "@/lib/adminApiOutcome";
 import { adminFetch } from "@/lib/adminFetch";
 import { adminAmuxOwnerQueueMessages } from "@/lib/adminMessages/amuxOwnerQueue";
+import { adminRecentAuthenticationHref } from "@/lib/adminReauthenticationCore";
 import { formatAestDateTime } from "@/lib/adminUiCore";
 import {
   AMUX_DM_RELAY_RUNBOOK_URL, amuxOwnerQueueDmButton,
@@ -50,7 +52,8 @@ const reasonText = (reasons: DmReasonCopy, fallback: (code: string) => string, c
  * calling, the button gives way to the relay check: a card sent now would wait
  * for nothing. Pressing it changes nothing with the DM directly
  * (/api/admin/amux/owner-queue/dm-request); the list is read again after it,
- * whatever came back.
+ * whatever came back. A settlement handed to a person offers the person's own
+ * retry instead, which runs the Task again at once.
  */
 export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChanged, settlementShown = false }: {
   taskId: string;
@@ -68,13 +71,15 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
 }) {
   const copy = useAdminMessages(adminAmuxOwnerQueueMessages);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<"done" | "refused" | "failed" | null>(null);
+  const [notice, setNotice] = useState<"done" | "retried" | "reauth" | "refused" | "retryRefused" | "failed" | null>(null);
   if (!dm) return null;
   // Absent (not read) or null (the read failed): the relay is not judged down.
   const button = amuxOwnerQueueDmButton(dm, relay ?? null);
   if (settlementShown && dm.source === "settlement" && dm.state !== "switch_off" && dm.state !== "not_eligible" &&
     button === null) return null;
-  const reason = reasonText(copy.dmRequest.reason, copy.dmRequest.reasonFallback, dm.reason);
+  // A handoff the person runs again is told in the settlement's own handoff words.
+  const reason = dm.action === "retry" ? reasonText(copy.dm.handoff, () => copy.dm.handoffFallback, dm.reason)
+    : reasonText(copy.dmRequest.reason, copy.dmRequest.reasonFallback, dm.reason);
   const press = async () => {
     if (!dm.action || !dm.sourceId || (dm.source !== "result_review" && dm.source !== "settlement")) return;
     setBusy(true);
@@ -84,7 +89,11 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ taskId, source: dm.source, action: dm.action, sourceId: dm.sourceId }),
       });
-      setNotice(response.ok ? "done" : response.status === 409 ? "refused" : "failed");
+      // A refusal is read with the console's one reader: a stale step-up (428) links to sign in again.
+      const failure = response.ok ? null : await readAdminApiFailure(response, { fallback: "" });
+      setNotice(failure === null ? (dm.action === "retry" ? "retried" : "done") :
+        failure.requiresReauthentication ? "reauth" :
+        response.status === 409 ? (dm.action === "retry" ? "retryRefused" : "refused") : "failed");
     } catch {
       setNotice("failed");
     } finally {
@@ -120,17 +129,23 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
           <button type="button" onClick={() => void press()} disabled={busy}
             data-testid="amux-owner-queue-dm-request-button" data-action={button}
             className="inline-flex min-h-9 items-center rounded-xl border border-blue-500/50 bg-blue-500/15 px-3 text-sm font-bold text-blue-100 hover:bg-blue-500/25 disabled:opacity-50">
-            {busy ? copy.dmRequest.busy : button === "resend" ? copy.dmRequest.resend : copy.dmRequest.request}
+            {busy ? copy.dmRequest.busy : button === "resend" ? copy.dmRequest.resend
+              : button === "retry" ? copy.dmRequest.retry : copy.dmRequest.request}
           </button>
         ) : null}
       </div>
       {button === "relay_check" ? <p className="mt-1 text-xs text-zinc-500">{copy.dmRequest.relay.checkHint}</p> : null}
       {notice ? (
-        <p className={`mt-2 text-sm ${notice === "done" ? "text-emerald-300" : "text-amber-200"}`}
-          role="status" data-testid="amux-owner-queue-dm-request-notice">{copy.dmRequest[notice]}</p>
+        <p className={`mt-2 text-sm ${notice === "done" || notice === "retried" ? "text-emerald-300" : "text-amber-200"}`}
+          role="status" data-testid="amux-owner-queue-dm-request-notice">{notice === "reauth" ? (
+            <Link className="underline" href={adminRecentAuthenticationHref("/admin/amux-execution?tab=review")}>
+              {copy.dmRequest.reauth}</Link>) : copy.dmRequest[notice]}</p>
       ) : null}
       {button === "resend" || button === "request" ? (
         <p className="mt-1 text-xs text-zinc-500">{copy.dmRequest.confirmNote}</p>
+      ) : button === "retry" ? (
+        <p className="mt-1 text-xs text-zinc-500" data-testid="amux-owner-queue-dm-request-retry-note">
+          {copy.dmRequest.retryNote}</p>
       ) : null}
     </div>
   );

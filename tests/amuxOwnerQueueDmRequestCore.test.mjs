@@ -97,7 +97,19 @@ test("a settlement row: an open one waits, unreadable is sent again, cancelled a
   assert.deepEqual([amuxOwnerQueueDmView(row({}), on).state, amuxOwnerQueueDmView(row({}), on).action], ["waiting_relay", null]);
   assert.equal(amuxOwnerQueueDmView(row({ handoffReason: "evidence_unavailable" }), on).action, "resend");
   assert.equal(amuxOwnerQueueDmView(row({ handoffReason: "evidence_unavailable" }), { killSwitch: true }).action, null);
-  assert.equal(amuxOwnerQueueDmView(row({ handoffReason: "dm_undecided" }), on).action, null);
+  // Handed to a person for any other reason: no DM answer settles it, so the person runs it again,
+  // with or without a filed card, and the kill switch does not hold the person's own decision.
+  for (const over of [{ handoffReason: "dm_undecided" }, { handoffReason: "answer_unreadable", localCardId: "c",
+    request: { requestId: "r", result: "proposal" } }]) {
+    for (const switches of [on, { killSwitch: true }]) {
+      const dm = amuxOwnerQueueDmView(row(over), switches);
+      assert.deepEqual([dm.action, dm.reason, dm.sourceId], ["retry", over.handoffReason, "s1"]);
+      assert.equal(amuxOwnerQueueDmButton(dm, stale), "retry", "the person's retry waits for no relay");
+    }
+  }
+  // A result review handed to a person has no such path here.
+  assert.equal(amuxOwnerQueueDmView(facts({ review: { id: "v1", localCardId: null, request: null,
+    handoffReason: "answer_unreadable" } }), on).action, null);
   assert.deepEqual([amuxOwnerQueueDmView(row({ state: "cancelled", cancelReason: "task_moved" }), on).state,
     amuxOwnerQueueDmView(row({ state: "cancelled", cancelReason: "task_moved" }), on).reason], ["settled", "task_moved"]);
   assert.equal(amuxOwnerQueueDmView(row({ state: "applied" }), on).reason, "applied");
@@ -166,7 +178,13 @@ test("the screen reads the relay record the alert writes", () => {
 test("the owner's press is one transaction under the audit chain lock, with the person's audit entry", () => {
   const service = read("lib/amux/ownerQueueDmRequestService.ts");
   assert.match(service, /takeAuditChainLock\(tx\)/);
-  assert.equal((service.match(/await audit\(/g) ?? []).length, 4);
+  assert.equal((service.match(/await audit\(/g) ?? []).length, 5);
+  // A retry only runs a settlement handed to a person, under its row lock, and closes it as the person's decision.
+  assert.match(service, /input\.action === "retry"[^]*retryAmuxHandedOffDmOwnerSettlementWithin\(tx,/);
+  const settlement = read("lib/amux/dmOwnerSettlementService.ts");
+  const retry = settlement.slice(settlement.indexOf("export async function retryAmuxHandedOffDmOwnerSettlementWithin"));
+  assert.match(retry, /lockSettlement\(tx, input\.settlementId\)[^]*!row\.handedOff\)\s*return/);
+  assert.match(retry, /"cancelReason" = \$\{AMUX_DM_OWNER_SETTLEMENT_PERSON_DECIDED\}/);
   assert.match(service, /writeAdminAuditLog\(\{ tx, session: input\.session/);
   // A resend only clears a once-unreadable handoff on a row with no card.
   assert.equal((service.match(/"localCardId" IS NULL AND "handoffReason" = \$\{AMUX_OWNER_QUEUE_DM_RESENDABLE_HANDOFF\}/g) ?? []).length, 2);
