@@ -96,6 +96,7 @@ import { createIndependentReviews, reviewThroughApi, reviewThroughCli } from "./
 import { independentReviewDecision, type IndependentReviewCandidate } from "../independent-review-contract";
 import { desktopIndependentReviewCopy } from "../../../../locales/desktopIndependentReview";
 import { readProviderCliModels, runtimeProcessEnvironment } from "./provider-cli-exec";
+import { readGrantedValues } from "./env-grant";
 import { loginShellKind } from "./provider-cli-login";
 import { probeIsolatedClaudeAccount } from "./claude-account";
 import { probeIsolatedAcpAccount, probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
@@ -1629,7 +1630,9 @@ function answer(decision: Decision) {
     return true;
   }
   if (!pending || !runId || pending.id !== decision.id || (decision.action === "run" && !pending.canRemember)) return false;
-  send({ type: "answer", runId, decision });
+  // An approved environment card: the values come from this process's own environment, never from the window.
+  const envValues = decision.action === "once" && pending.envGrant ? readGrantedValues(pending.envGrant.names).values : undefined;
+  send({ type: "answer", runId, decision, ...(envValues ? { envValues } : {}) });
   pending = null;
   if (inlineApprovalRun) {
     inlineApprovalRun = null;

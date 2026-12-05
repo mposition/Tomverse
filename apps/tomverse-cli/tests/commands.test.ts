@@ -145,3 +145,19 @@ test("exactly one of argv or command; sane timeouts", () => {
     assert.equal(planCommand({ argv: [node] }, cwd, 120_000).timeoutMs, 120_000);
     void readFileSync;
 });
+
+test("a granted variable reaches the planned command and its approval, while the name filter still holds without a grant", async () => {
+    const cwd = tempDir("cmd-granted");
+    process.env.TOMVERSE_GRANT_FIXTURE_SECRET = "from-the-host-env";
+    try {
+        const withheld = planCommand({ argv: [node, "-e", "process.stdout.write(process.env.TOMVERSE_GRANT_FIXTURE_SECRET ?? 'absent')"] }, cwd, 10_000, ["TOMVERSE_GRANT_FIXTURE_SECRET"]);
+        assert.equal(withheld.envNames.includes("TOMVERSE_GRANT_FIXTURE_SECRET"), false);
+        assert.equal((await runCommand(withheld, never, undefined, ["TOMVERSE_GRANT_FIXTURE_SECRET"])).stdout, "absent");
+        const granted = { TOMVERSE_GRANT_FIXTURE_SECRET: "approved-value" };
+        const plan = planCommand({ argv: [node, "-e", "process.stdout.write(process.env.TOMVERSE_GRANT_FIXTURE_SECRET ?? 'absent')"] }, cwd, 10_000, [], granted);
+        assert.equal(plan.envNames.includes("TOMVERSE_GRANT_FIXTURE_SECRET"), true, "the approval card lists the granted name");
+        assert.equal((await runCommand(plan, never, undefined, [], undefined, granted)).stdout, "approved-value");
+    } finally {
+        delete process.env.TOMVERSE_GRANT_FIXTURE_SECRET;
+    }
+});

@@ -98,7 +98,8 @@ const resolveWindowsProgram = (program: string, cwd: string, env: Record<string,
 
 const quoteForDisplay = (arg: string) => (/^[A-Za-z0-9_./:=@%+,-]+$/.test(arg) ? arg : JSON.stringify(arg));
 
-export const planCommand = (input: CommandInput, cwd: string, defaultTimeoutMs: number, extraEnv: string[] = []): CommandPlan => {
+/** `granted`: variables the person approved for this task on an environment card, set over the filtered environment. */
+export const planCommand = (input: CommandInput, cwd: string, defaultTimeoutMs: number, extraEnv: string[] = [], granted: Record<string, string> = {}): CommandPlan => {
     const hasArgv = Array.isArray(input.argv) && input.argv.length > 0;
     const hasCommand = typeof input.command === "string" && input.command.trim().length > 0;
     if (hasArgv === hasCommand) throw new CommandError("Give exactly one of argv (a program and its arguments) or command (a shell line).");
@@ -107,7 +108,7 @@ export const planCommand = (input: CommandInput, cwd: string, defaultTimeoutMs: 
     const background = input.background === true;
     if (background && requested !== undefined) throw new CommandError("A background command has no time limit: leave out timeoutSeconds, and stop it with stop_background.");
     const timeoutMs = background ? 0 : Math.min(MAX_TIMEOUT_MS, requested ? Math.round(requested * 1000) : defaultTimeoutMs);
-    const env = commandEnv(extraEnv);
+    const env = commandEnv(extraEnv, process.env, granted);
     const envNames = Object.keys(env).sort();
     if (hasArgv) {
         const argv = input.argv!;
@@ -296,11 +297,11 @@ const posixDescendants = async (pid: number): Promise<number[] | null> => {
 };
 
 /** Starts the planned program with the small command environment, as its own process group on POSIX so the whole tree can be ended. */
-export const spawnPlanned = (plan: CommandPlan, extraEnv: string[] = [], launchCommand?: CommandLaunch): ChildProcess => {
-    const launch: CommandLaunchResult = launchCommand?.(plan.file, plan.args, { cwd: plan.cwd, env: commandEnv(extraEnv) }) ?? plan;
+export const spawnPlanned = (plan: CommandPlan, extraEnv: string[] = [], launchCommand?: CommandLaunch, granted: Record<string, string> = {}): ChildProcess => {
+    const launch: CommandLaunchResult = launchCommand?.(plan.file, plan.args, { cwd: plan.cwd, env: commandEnv(extraEnv, process.env, granted) }) ?? plan;
     return spawn(launch.file, launch.args, {
         cwd: plan.cwd,
-        env: commandEnv(extraEnv, process.env, launch.env),
+        env: commandEnv(extraEnv, process.env, { ...granted, ...launch.env }),
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,
@@ -323,7 +324,7 @@ export const killTreeSync = (pid: number) => {
 };
 
 export const runCommand = (plan: CommandPlan, signal: AbortSignal, onOutput?: (stream: "stdout" | "stderr", text: string) => void,
-    extraEnv: string[] = [], launchCommand?: CommandLaunch) =>
+    extraEnv: string[] = [], launchCommand?: CommandLaunch, granted: Record<string, string> = {}) =>
     new Promise<CommandResult>((resolve) => {
         const started = Date.now();
         const stdout = new BoundedCapture();
@@ -335,7 +336,7 @@ export const runCommand = (plan: CommandPlan, signal: AbortSignal, onOutput?: (s
         let killing: Promise<void> | null = null;
         let child: ChildProcess;
         try {
-            child = spawnPlanned(plan, extraEnv, launchCommand);
+            child = spawnPlanned(plan, extraEnv, launchCommand, granted);
         } catch (error) {
             resolve({ exitCode: null, signal: null, timedOut: false, cancelled: false, durationMs: 0, stdout: "", stderr: "", stdoutOmittedBytes: 0, stderrOmittedBytes: 0, residualProcesses: [], processTreeChecked: true, spawnError: String((error as Error).message) });
             return;

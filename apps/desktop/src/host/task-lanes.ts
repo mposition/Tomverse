@@ -7,6 +7,7 @@ import type { LaneKind, LaneOutcome, LaneRow } from "../parallel-contract";
 import { approvalWaitExpired } from "../schedule-policy";
 import { desktopCodeNotice } from "./desktop-notice";
 import type { WorkerCommand, WorkerEvent } from "./messages";
+import { readGrantedValues } from "./env-grant";
 
 /**
  * Tasks that run next to the open one. Each lane is one task in one runtime process of its own (the runtime keeps one run per process),
@@ -238,7 +239,8 @@ export class TaskLanes {
       if (lane.stopRequestedAt !== undefined || lane.spec.owner?.aborted) return;
       const request = event.request;
       this.addApproval(lane, request, (action, note) => {
-        try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action, ...(note ? { note } : {}) } }); }
+        const envValues = action === "once" && request.envGrant ? readGrantedValues(request.envGrant.names).values : undefined;
+        try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action, ...(note ? { note } : {}) }, ...(envValues ? { envValues } : {}) }); }
         catch { /* The runtime ended; the exit handler finishes the lane. */ }
       });
     } else if (event.type === "finished") {

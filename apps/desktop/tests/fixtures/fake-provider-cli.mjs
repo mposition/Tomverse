@@ -31,6 +31,19 @@ function verificationReply(prompt) {
     : ["Running the trusted verification script.", "", "```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
 }
 
+// A command that needs a variable the command environment withholds: the CLI asks Desktop for it with an env block, and the next
+// pass reports whether the variable arrived. It also prints the value, which Desktop must not show.
+function envReply(prompt) {
+  const marker = "Desktop project result (data):";
+  const start = prompt.lastIndexOf(marker);
+  if (start < 0) {
+    return ["The submit command needs a withheld variable.", "", "```tomverse-project",
+      JSON.stringify({ kind: "env", names: ["TOMVERSE_FIXTURE_GRANTED"], reason: "npm run amux:idea needs the intake secret" }), "```"].join("\n");
+  }
+  const value = process.env.TOMVERSE_FIXTURE_GRANTED;
+  return "Env result: " + prompt.slice(start, prompt.indexOf("\n", start)) + " | variable " + (value ? "present" : "absent") + " | printed " + (value ?? "");
+}
+
 async function codex() {
   const wirePrompt = await readAll();
   const prompt = taskPrompt(wirePrompt);
@@ -182,6 +195,12 @@ function claude() {
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
     const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : "claude-test";
     out({ type: "system", subtype: "init", session_id: first.session_id, model, permissionMode: "default" });
+    if (prompt.includes("[env-request]")) {
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "env-request", message: { model, content: [{ type: "text", text: envReply(prompt) }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (prompt.includes("[project-verification]")) {
       const text = verificationReply(prompt);
       record({ prompt, wirePrompt: first.message.content[0].text });

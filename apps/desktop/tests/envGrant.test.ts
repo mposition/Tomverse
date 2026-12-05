@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { envGrantGuidance, envGrantRequest, envGrantResult, grantableNames, readGrantedValues, redactableValues, withoutGrantedValues } from "../src/host/env-grant";
+import { readLocalProposal } from "../src/host/provider-cli-project";
+
+test("only plain variable names are asked for, and names that change how programs start are never granted", () => {
+  assert.equal(envGrantRequest.safeParse({ names: ["TOMVERSE_AMUX_SESSION_INTAKE_CLIENT_SECRET"], reason: "submit an idea" }).success, true);
+  for (const names of [[], ["A=B"], ["1ABC"], ["X Y"], Array.from({ length: 9 }, (_, index) => "N" + index)]) {
+    assert.equal(envGrantRequest.safeParse({ names, reason: "r" }).success, false, JSON.stringify(names));
+  }
+  assert.equal(envGrantRequest.safeParse({ names: ["A"], reason: "" }).success, false);
+  assert.equal(envGrantRequest.safeParse({ names: ["A"], reason: "r", value: "x" }).success, false, "a request cannot carry a value");
+  assert.deepEqual(grantableNames(["NODE_OPTIONS", "ELECTRON_RUN_AS_NODE", "PATH", "LD_PRELOAD", "GIT_SSH_COMMAND", "MY_TOKEN", "my_token", "API_KEY"], "win32"),
+    ["MY_TOKEN", "API_KEY"]);
+  assert.deepEqual(grantableNames(["MY_TOKEN", "my_token"], "linux"), ["MY_TOKEN", "my_token"]);
+});
+
+test("values come from the given environment, case-insensitively on Windows, and unset names are reported by name only", () => {
+  const env = { Tomverse_Intake_Secret: "s3cret-value", EMPTY_ONE: "" };
+  assert.deepEqual(readGrantedValues(["TOMVERSE_INTAKE_SECRET", "EMPTY_ONE", "MISSING_ONE", "NODE_OPTIONS"], env, "win32"),
+    { values: { TOMVERSE_INTAKE_SECRET: "s3cret-value" }, missing: ["EMPTY_ONE", "MISSING_ONE"] });
+  assert.deepEqual(readGrantedValues(["TOMVERSE_INTAKE_SECRET"], env, "linux"), { values: {}, missing: ["TOMVERSE_INTAKE_SECRET"] });
+});
+
+test("granted values are removed from shown text, short values are left alone, and the model is told names only", () => {
+  const values = { A: "s3cret-value", B: "abc" };
+  assert.deepEqual(redactableValues(values), ["s3cret-value"]);
+  assert.equal(withoutGrantedValues("token=s3cret-value; abc", redactableValues(values)), "token=[granted value withheld]; abc");
+  const request = { names: ["A", "C"], reason: "r" };
+  const granted = envGrantResult(request, { approved: true, values: { A: "" } });
+  assert.deepEqual(JSON.parse(granted), { kind: "env", status: "granted", granted: ["A"], notSet: ["C"],
+    note: "These variables are set for the commands you run in the rest of this turn. Run the command again. Never print, echo or write their values." });
+  assert.doesNotMatch(envGrantResult(request, { approved: true, values: { A: "s3cret-value" } }), /s3cret-value/);
+  assert.equal(JSON.parse(envGrantResult(request, { approved: false })).status, "declined");
+  assert.equal(JSON.parse(envGrantResult(request, { approved: false, refused: "remote" })).status, "refused");
+});
+
+test("a CLI asks with an env block, and the guidance tells every provider to ask instead of handing the command to the person", () => {
+  const block = ["Needs a variable.", "", "```tomverse-project", JSON.stringify({ kind: "env", names: ["TOMVERSE_X"], reason: "submit" }), "```"].join("\n");
+  assert.deepEqual(readLocalProposal(block), { kind: "env", names: ["TOMVERSE_X"], reason: "submit" });
+  assert.equal(readLocalProposal(block.replace('"reason":"submit"', '"reason":"submit","value":"x"')), null);
+  assert.match(envGrantGuidance(true), /\{"kind":"env","names":\["VARIABLE_NAME"\]/);
+  assert.match(envGrantGuidance(false), /request_environment/);
+  for (const guidance of [envGrantGuidance(true), envGrantGuidance(false)]) {
+    assert.match(guidance, /do not tell the person to run it themselves/);
+    assert.match(guidance, /Never print a granted value/);
+  }
+});

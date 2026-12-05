@@ -65,6 +65,8 @@ type Copy = {
   approvalWebSearchNote: string;
   approvalCredentialStartHeading: string;
   approvalCredentialStartNote: string;
+  approvalEnvHeading: string;
+  approvalEnvNote: string;
   approvalCredentialStartMore: string;
   approvalBrowserClick: string;
   approvalBrowserType: string;
@@ -198,6 +200,8 @@ export const desktopCodeEngineCopy = {
     approvalWebSearchNote: "These queries go to Tomverse's web search, and the search is charged to your credits: one price for the call, nothing if no search is served. The results go to the model as untrusted reference material. \"Allow for this run\" allows web searches until the task ends; each one is still charged.",
     approvalCredentialStartHeading: "Credential files this CLI can read",
     approvalCredentialStartNote: "{cli} runs some reads or commands under its own rules without asking, so it can read these files and send what they hold to its provider's model. Once the task starts, Desktop cannot stop that. Allow only if that is fine; otherwise move the files out of the project, or use Codex or Claude Code.",
+    approvalEnvHeading: "Environment variables for this task's commands",
+    approvalEnvNote: "The task asks for these variables from this computer's environment. If you allow, its commands get their values for the rest of this turn; the values are not shown here, in the task or in its history. Reason given by the task:",
     approvalCredentialStartMore: "and {count} more",
     approvalBrowserClick: "Click in the browser tab",
     approvalBrowserType: "Type in the browser tab",
@@ -329,6 +333,8 @@ export const desktopCodeEngineCopy = {
     approvalWebSearchNote: "이 검색어는 Tomverse 웹 검색으로 보내지며, 검색은 크레딧으로 청구됩니다. 호출 한 번에 한 가격이고, 검색이 하나도 처리되지 않으면 청구되지 않습니다. 결과는 신뢰할 수 없는 참고 자료로 모델에 전달됩니다. \"이번 실행에서 허용\"을 고르면 작업이 끝날 때까지 웹 검색을 허용하며, 검색마다 계속 청구됩니다.",
     approvalCredentialStartHeading: "이 CLI가 읽을 수 있는 자격 증명 파일",
     approvalCredentialStartNote: "{cli}는 자체 규칙에 따라 일부 읽기나 명령을 묻지 않고 실행하므로, 이 파일을 읽고 그 내용을 공급자 모델로 보낼 수 있습니다. 작업이 시작되면 Desktop은 이를 막을 수 없습니다. 괜찮을 때만 허용하세요. 아니면 파일을 프로젝트 밖으로 옮기거나 Codex나 Claude Code를 쓰세요.",
+    approvalEnvHeading: "이 작업의 명령에 줄 환경 변수",
+    approvalEnvNote: "작업이 이 컴퓨터의 환경에서 아래 변수를 요청합니다. 허용하면 이번 턴이 끝날 때까지 작업의 명령이 그 값을 받습니다. 값은 여기, 작업, 기록 어디에도 보이지 않습니다. 작업이 밝힌 이유:",
     approvalCredentialStartMore: "외 {count}개",
     approvalBrowserClick: "브라우저 탭에서 클릭",
     approvalBrowserType: "브라우저 탭에 입력",
@@ -460,6 +466,8 @@ export const desktopCodeEngineCopy = {
     approvalWebSearchNote: "这些搜索词会发送到 Tomverse 网页搜索，搜索会从你的积分中扣费：每次调用一个价格，如果没有完成任何搜索则不扣费。结果会作为不可信的参考资料发送给模型。选择“允许本次运行”后，在任务结束前都会允许网页搜索，每次搜索仍会扣费。",
     approvalCredentialStartHeading: "此 CLI 可读取的凭据文件",
     approvalCredentialStartNote: "{cli} 会按自身规则不经询问执行部分读取或命令，因此可能读取这些文件，并把其中内容发送给其提供商的模型。任务开始后，Desktop 无法阻止。仅在可以接受时允许；否则请把这些文件移出项目，或改用 Codex 或 Claude Code。",
+    approvalEnvHeading: "此任务命令所需的环境变量",
+    approvalEnvNote: "任务请求此电脑环境中的以下变量。允许后，本轮剩余的命令会获得这些值；这些值不会显示在此处、任务或其历史中。任务给出的原因：",
     approvalCredentialStartMore: "以及另外 {count} 个",
     approvalBrowserClick: "在浏览器标签页中点击",
     approvalBrowserType: "在浏览器标签页中输入",
@@ -591,6 +599,8 @@ export const desktopCodeEngineCopy = {
     approvalWebSearchNote: "這些搜尋字詞會傳送到 Tomverse 網頁搜尋，搜尋會從你的點數中扣款：每次呼叫一個價格，如果沒有完成任何搜尋則不扣款。結果會作為不可信的參考資料傳送給模型。選擇「允許本次執行」後，在工作結束前都會允許網頁搜尋，每次搜尋仍會扣款。",
     approvalCredentialStartHeading: "此 CLI 可讀取的憑證檔案",
     approvalCredentialStartNote: "{cli} 會依自身規則不經詢問執行部分讀取或指令，因此可能讀取這些檔案，並把其中內容傳送給其供應商的模型。工作開始後，Desktop 無法阻止。僅在可以接受時允許；否則請把這些檔案移出專案，或改用 Codex 或 Claude Code。",
+    approvalEnvHeading: "此工作指令所需的環境變數",
+    approvalEnvNote: "工作要求此電腦環境中的以下變數。允許後，本輪剩餘的指令會取得這些值；這些值不會顯示在此處、工作或其記錄中。工作提供的原因：",
     approvalCredentialStartMore: "以及另外 {count} 個",
     approvalBrowserClick: "在瀏覽器分頁中點擊",
     approvalBrowserType: "在瀏覽器分頁中輸入",
@@ -722,6 +732,8 @@ export const desktopCodeEngineCopy = {
     approvalWebSearchNote: "Ces requêtes sont envoyées à la recherche web de Tomverse, et la recherche est débitée de vos crédits : un prix par appel, rien si aucune recherche n'aboutit. Les résultats sont envoyés au modèle comme source de référence non fiable. « Autoriser pour cette exécution » autorise les recherches web jusqu'à la fin de la tâche ; chacune reste débitée.",
     approvalCredentialStartHeading: "Fichiers d’identifiants que ce CLI peut lire",
     approvalCredentialStartNote: "{cli} effectue certaines lectures ou commandes selon ses propres règles sans demander : il peut donc lire ces fichiers et envoyer leur contenu au modèle de son fournisseur. Une fois la tâche lancée, Desktop ne peut pas l’en empêcher. N’autorisez que si cela vous convient ; sinon, sortez ces fichiers du projet ou utilisez Codex ou Claude Code.",
+    approvalEnvHeading: "Variables d’environnement pour les commandes de cette tâche",
+    approvalEnvNote: "La tâche demande ces variables de l’environnement de cet ordinateur. Si vous autorisez, ses commandes reçoivent leurs valeurs jusqu’à la fin de ce tour ; les valeurs ne sont affichées ni ici, ni dans la tâche, ni dans son historique. Raison donnée par la tâche :",
     approvalCredentialStartMore: "et {count} de plus",
     approvalBrowserClick: "Cliquer dans l’onglet du navigateur",
     approvalBrowserType: "Saisir dans l’onglet du navigateur",
@@ -853,6 +865,8 @@ export const desktopCodeEngineCopy = {
     approvalWebSearchNote: "Diese Suchanfragen gehen an die Websuche von Tomverse, und die Suche wird Ihren Credits belastet: ein Preis pro Aufruf, nichts, wenn keine Suche ausgeführt wird. Die Ergebnisse gehen als nicht vertrauenswürdiges Referenzmaterial an das Modell. „Für diesen Lauf zulassen“ erlaubt Websuchen bis zum Ende der Aufgabe; jede wird weiterhin berechnet.",
     approvalCredentialStartHeading: "Dateien mit Zugangsdaten, die dieses CLI lesen kann",
     approvalCredentialStartNote: "{cli} führt einige Lesezugriffe oder Befehle nach eigenen Regeln ohne Nachfrage aus und kann daher diese Dateien lesen und ihren Inhalt an das Modell seines Anbieters senden. Sobald die Aufgabe läuft, kann Desktop das nicht verhindern. Erlaube es nur, wenn das in Ordnung ist; andernfalls verschiebe die Dateien aus dem Projekt oder nutze Codex oder Claude Code.",
+    approvalEnvHeading: "Umgebungsvariablen für die Befehle dieser Aufgabe",
+    approvalEnvNote: "Die Aufgabe fragt nach diesen Variablen aus der Umgebung dieses Computers. Wenn du es erlaubst, erhalten ihre Befehle die Werte bis zum Ende dieses Durchgangs; die Werte erscheinen weder hier noch in der Aufgabe oder ihrem Verlauf. Begründung der Aufgabe:",
     approvalCredentialStartMore: "und {count} weitere",
     approvalBrowserClick: "Im Browser-Tab klicken",
     approvalBrowserType: "Im Browser-Tab eingeben",
@@ -984,6 +998,8 @@ export const desktopCodeEngineCopy = {
     approvalWebSearchNote: "Estas consultas se envían a la búsqueda web de Tomverse, y la búsqueda se cobra de tus créditos: un precio por llamada, nada si no se completa ninguna búsqueda. Los resultados se envían al modelo como material de referencia no fiable. «Permitir durante esta ejecución» permite las búsquedas web hasta que termine la tarea; cada una se sigue cobrando.",
     approvalCredentialStartHeading: "Archivos de credenciales que este CLI puede leer",
     approvalCredentialStartNote: "{cli} ejecuta algunas lecturas o comandos según sus propias reglas sin preguntar, así que puede leer estos archivos y enviar su contenido al modelo de su proveedor. Una vez iniciada la tarea, Desktop no puede impedirlo. Permítelo solo si te parece bien; si no, saca los archivos del proyecto o usa Codex o Claude Code.",
+    approvalEnvHeading: "Variables de entorno para los comandos de esta tarea",
+    approvalEnvNote: "La tarea pide estas variables del entorno de este equipo. Si lo permites, sus comandos reciben sus valores durante el resto de este turno; los valores no se muestran aquí, en la tarea ni en su historial. Motivo indicado por la tarea:",
     approvalCredentialStartMore: "y {count} más",
     approvalBrowserClick: "Hacer clic en la pestaña del navegador",
     approvalBrowserType: "Escribir en la pestaña del navegador",
@@ -1115,6 +1131,8 @@ export const desktopCodeEngineCopy = {
     approvalWebSearchNote: "Estas consultas vão para a pesquisa na web do Tomverse, e a pesquisa é cobrada dos seus créditos: um preço por chamada, nada se nenhuma pesquisa for atendida. Os resultados vão para o modelo como material de referência não confiável. \"Permitir para esta execução\" permite pesquisas na web até o fim da tarefa; cada uma continua sendo cobrada.",
     approvalCredentialStartHeading: "Ficheiros de credenciais que este CLI pode ler",
     approvalCredentialStartNote: "{cli} executa algumas leituras ou comandos segundo as suas próprias regras sem pedir confirmação, por isso pode ler estes ficheiros e enviar o seu conteúdo para o modelo do seu fornecedor. Depois de a tarefa começar, o Desktop não pode impedir isso. Permita apenas se estiver tudo bem; caso contrário, retire os ficheiros do projeto ou use Codex ou Claude Code.",
+    approvalEnvHeading: "Variáveis de ambiente para os comandos desta tarefa",
+    approvalEnvNote: "A tarefa pede estas variáveis do ambiente deste computador. Se permitir, os seus comandos recebem os valores até ao fim desta vez; os valores não aparecem aqui, na tarefa nem no seu histórico. Motivo indicado pela tarefa:",
     approvalCredentialStartMore: "e mais {count}",
     approvalBrowserClick: "Clicar no separador do navegador",
     approvalBrowserType: "Escrever no separador do navegador",

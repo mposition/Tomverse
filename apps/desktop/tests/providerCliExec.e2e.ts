@@ -446,6 +446,29 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       assert.doesNotMatch((await seen()).wirePrompt, /provider shell has a separate environment/);
       await expect(page.getByText("GitHub read · github.com/example/private-docs/docs/AEO-03.md@main").first()).toBeAttached();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // A command that needs a variable the command environment withholds: the CLI asks with an env block, Desktop shows the names
+      // and the reason on a card even in Allow all, and only after the person allows it do the next pass's commands get the value.
+      // The value itself never shows: not on the card, and not when the CLI prints it.
+      await app!.evaluate(() => { process.env.TOMVERSE_FIXTURE_GRANTED = "granted-fixture-value"; });
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Submit the idea [env-request]");
+      const envCard = (await openCard()).getByTestId("approval-env-grant");
+      await expect(envCard).toContainText("TOMVERSE_FIXTURE_GRANTED");
+      await expect(envCard).toContainText("npm run amux:idea needs the intake secret");
+      await expect(envCard).not.toContainText("granted-fixture-value");
+      await answerCard("Allow once");
+      await expect(page.getByText(/Env result: .*"status":"granted".*\| variable present \| printed \[granted value withheld\]/).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText("Environment · TOMVERSE_FIXTURE_GRANTED").first()).toBeAttached();
+      await expect(page.getByText(/granted-fixture-value/)).toHaveCount(0);
+      assert.match((await seen()).wirePrompt, /\{"kind":"env","names":\["VARIABLE_NAME"\]/);
+      // Declined: nothing is passed.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Submit again [env-request]");
+      await expect((await openCard()).getByTestId("approval-env-grant")).toContainText("TOMVERSE_FIXTURE_GRANTED");
+      await answerCard("Deny");
+      await expect(page.getByText(/Env result: .*"status":"declined".*\| variable absent \| printed\s*$/).first()).toBeVisible({ timeout: 30_000 });
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await writeFile(join(root, "package.json"), JSON.stringify({ name: "desktop-trust-fixture", scripts: { test: "node verify.cjs" } }));

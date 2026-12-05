@@ -81,7 +81,8 @@ export type WorkerCommand =
   | { type: "computer-agent-result"; runId: string; requestId: string; reply: ComputerAgentReply }
   | { type: "terminal-read-result"; runId: string; requestId: string; reply: TerminalReadReply | null }
   | { type: "git-action-result"; runId: string; requestId: string; result: AgentGitResult }
-  | { type: "answer"; runId: string; decision: Decision }
+  /** envValues: set by the main process from its own environment for an approved envGrant card, never by the window. */
+  | { type: "answer"; runId: string; decision: Decision; envValues?: Record<string, string> }
   | { type: "follow-up"; runId: string; requestId: string; text: string; pictures?: PickedPicture[] }
   | { type: "queue"; runId: string; requestId: string; operation: QueueOperation }
   | { type: "stop-background"; runId: string; handle: string }
