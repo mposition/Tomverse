@@ -82,7 +82,7 @@ export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream
     if (ready) toDesktop(message);
     // Before ready only a few small messages wait (an early question); anything past that is dropped, not held.
     else {
-      const size = JSON.stringify(message).length;
+      const size = Buffer.byteLength(JSON.stringify(message));
       if (queued.length < 32 && queuedBytes + size <= MAX_QUEUED) { queued.push(message); queuedBytes += size; }
     }
   }, () => finish(1), MAX_FROM_CHROME));
