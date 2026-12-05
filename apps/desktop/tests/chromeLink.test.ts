@@ -113,30 +113,32 @@ test("a host that does not know the secret never joins Desktop", async () => {
   } finally { await d.close(); }
 });
 
-test("a process that took the pipe name without the secret gets nothing from the extension", async () => {
-  const token = randomBytes(8).toString("hex");
-  const path = pipePath(token);
-  const dir = mkdtempSync(join(tmpdir(), "tomverse-chrome-squat-"));
-  const seen: unknown[] = [];
-  const squatter = createServer((socket) => {
-    socket.on("data", frameReader((message) => {
-      seen.push(message);
-      if ((message as { t?: string }).t === "hello") socket.write(encodeFrame({ t: "challenge", nonce: "a".repeat(64), proof: "b".repeat(64) }));
-    }, () => undefined));
+for (const [how, reply] of [["a forged proof", { t: "challenge", nonce: "a".repeat(64), proof: "b".repeat(64) }], ["no proof at all", { t: "ready" }]] as const) {
+  test(`a process that took the pipe name without the secret gets nothing from the extension (${how})`, { timeout: 20_000 }, async () => {
+    const token = randomBytes(8).toString("hex");
+    const path = pipePath(token);
+    const dir = mkdtempSync(join(tmpdir(), "tomverse-chrome-squat-"));
+    const seen: unknown[] = [];
+    const squatter = createServer((socket) => {
+      socket.on("data", frameReader((message) => {
+        seen.push(message);
+        if ((message as { t?: string }).t === "hello") socket.write(encodeFrame(reply));
+      }, () => undefined));
+    });
+    await new Promise<void>((resolve) => squatter.listen(path, resolve));
+    const sessionFile = join(dir, "session.json");
+    writeFileSync(sessionFile, JSON.stringify({ version: 1, pipe: path, secret: newSecret(), extensionId: CHROME_EXTENSION_ID } satisfies ChromeSession));
+    try {
+      const h = host(["--session", sessionFile, chromeExtensionOrigin()]);
+      h.send({ t: "ask", id: "q1", text: "private question" });
+      assert.equal(await h.exited, 1);
+      assert.deepEqual(seen.map((message) => (message as { t: string }).t), ["hello"], "only the hello, never the extension's messages");
+    } finally {
+      await new Promise<void>((resolve) => squatter.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
-  await new Promise<void>((resolve) => squatter.listen(path, resolve));
-  const sessionFile = join(dir, "session.json");
-  writeFileSync(sessionFile, JSON.stringify({ version: 1, pipe: path, secret: newSecret(), extensionId: CHROME_EXTENSION_ID } satisfies ChromeSession));
-  try {
-    const h = host(["--session", sessionFile, chromeExtensionOrigin()]);
-    h.send({ t: "ask", id: "q1", text: "private question" });
-    assert.equal(await h.exited, 1);
-    assert.deepEqual(seen.map((message) => (message as { t: string }).t), ["hello"], "only the hello, never the extension's messages");
-  } finally {
-    await new Promise<void>((resolve) => squatter.close(() => resolve()));
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+}
 
 test("without Desktop running the host says so and ends", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tomverse-chrome-none-"));

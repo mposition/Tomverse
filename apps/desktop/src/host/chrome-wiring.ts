@@ -49,7 +49,7 @@ export function chromeAskText(ask: Pick<ChromeAsk, "text" | "page">): string {
   return `${ask.text}\n\n(Asked from the user's Chrome. The tab they are looking at: ${title ? title + " — " : ""}${address}. It is their own tab: open the address with browser_navigate if you need the page.)`;
 }
 
-const PROGRAM = /^tomverse-chrome-host-[0-9a-f]{16}.exe$/;
+const PROGRAM = /^tomverse-chrome-host-[0-9a-f]{16}\.exe$/;
 
 /**
  * Copies the host program next to the launcher under a name made from its content: a copy Chrome is running stays locked and is left

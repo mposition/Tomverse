@@ -31,6 +31,8 @@ static class TomverseChromeHost {
   static Stream stdout;
   static NamedPipeClientStream pipe;
   static bool ready;
+  // Set once Desktop's proof checks out: a ready that comes before it is refused.
+  static bool proven;
   static bool ended;
   static readonly List<byte[]> queued = new List<byte[]>();
 
@@ -92,19 +94,19 @@ static class TomverseChromeHost {
             !SameProof(ProofOf(secret, "desktop", nonce), Text(frame, "proof"))) {
           return Finish(1, "desktop-unavailable");
         }
+        proven = true;
         ToDesktop(Encode("{\"t\":\"auth\",\"proof\":" + Quote(ProofOf(secret, "host", desktopNonce)) + "}"));
         continue;
       }
-      if (type == "ready") {
+      if (type == "ready" && proven) {
         handshake.Dispose();
-        List<byte[]> waiting;
+        ToChrome(Encoding.UTF8.GetBytes("{\"t\":\"host\",\"status\":\"connected\"}"));
+        // The queue goes out under the lock that turns ready on, so a message Chrome sends meanwhile follows it in order.
         lock (stateLock) {
           ready = true;
-          waiting = new List<byte[]>(queued);
+          foreach (byte[] item in queued) ToDesktop(Frame(item));
           queued.Clear();
         }
-        ToChrome(Encoding.UTF8.GetBytes("{\"t\":\"host\",\"status\":\"connected\"}"));
-        foreach (byte[] item in waiting) ToDesktop(Frame(item));
         continue;
       }
       return Finish(1, "desktop-unavailable");

@@ -45,6 +45,8 @@ export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream
   try { pipe = (io.connect ?? ((path) => connect(path)))(session.pipe); } catch { finish(1, "desktop-unavailable"); return; }
   const nonce = newNonce();
   let ready = false;
+  // Set once Desktop's proof checks out: a ready that comes before it is refused.
+  let proven = false;
   const queued: unknown[] = [];
   const toDesktop: Out = (message) => { if (!pipe.destroyed) pipe.write(encodeFrame(message)); };
   const timer = setTimeout(() => { pipe.destroy(); finish(1, "desktop-unavailable"); }, 5_000);
@@ -58,10 +60,11 @@ export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream
     if (frame.t === "challenge" && typeof frame.nonce === "string" && /^[0-9a-f]{64}$/.test(frame.nonce)) {
       // Desktop proves it holds the secret before anything from Chrome reaches it.
       if (!sameProof(proofOf(secret, "desktop", nonce), frame.proof)) { pipe.destroy(); finish(1, "desktop-unavailable"); return; }
+      proven = true;
       toDesktop({ t: "auth", proof: proofOf(secret, "host", frame.nonce) });
       return;
     }
-    if (frame.t === "ready") {
+    if (frame.t === "ready" && proven) {
       clearTimeout(timer);
       ready = true;
       toChrome({ t: "host", status: "connected" });
