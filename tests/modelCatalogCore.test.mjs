@@ -158,6 +158,29 @@ test("direct raster profiles require exact provider terms, supported options and
   }
 });
 
+test("a runtime MiniMax H3 Image profile is admitted only at the 1K PNG floor and with 30 credits or more", () => {
+  const seed = getImageModel("dola-seedream-5-5-261028");
+  const price = { size: "1024x1024", quality: "medium", credits: 30, outputCostMicroUsd: 21_790 };
+  const minimax = {
+    ...seed, id: "MiniMax-H3-Image", apiModelId: "MiniMax-H3-Image", provider: "minimax", name: "MiniMax H3 Image",
+    sizes: ["1024x1024"], prices: [price], disabledReason: null,
+    priceVerification: {
+      verifiedAt: "2026-12-05", thinkingCapMicroUsd: 0,
+      sources: ["https://platform.minimax.io/docs/pricing/overview", "https://platform.minimax.io/docs/api-reference/image-generation-h3-generations"],
+    },
+  };
+  assert.deepEqual(judge()(minimax), { admitted: true });
+  // Output floor plus the prompt budget is 26,790 micro-USD: 29 credits break the 900 ceiling.
+  assert.equal(minimumCreditsForImageOption(minimax, price), 30);
+  assert.equal(judge(false)(minimax).admitted, false);
+  for (const override of [
+    { apiModelId: "MiniMax-H3-Image-Highspeed" }, { qualities: ["high"] }, { sizes: ["1536x1024"] },
+    { prices: [{ ...price, size: "1536x1024" }] }, { prices: [{ ...price, outputCostMicroUsd: 21_789 }] },
+    { prices: [{ ...price, credits: 29 }] },
+    { deliveryMimeType: undefined, outputMimeTypes: ["image/jpeg", "image/png"] },
+  ]) assert.equal(judge()({ ...minimax, ...override }).admitted, false, JSON.stringify(override));
+});
+
 test("direct Ideogram requires an approved square price and a provider budget before admission", () => {
   const seed = getImageModel("ideogram-4-6");
   assert.equal(judge()(seed).admitted, true);

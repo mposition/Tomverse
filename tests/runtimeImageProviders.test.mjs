@@ -23,11 +23,20 @@ test("only providers with an image adapter can be added at runtime", () => {
 });
 
 test("qwen has an image adapter, so a discovered Qwen image model gets a catalogue draft", () => {
-  assert.deepEqual([...RUNTIME_IMAGE_PROVIDERS], ["openai", "google", "xai", "fal", "qwen", "bfl", "ideogram", "byteplus", "recraft"]);
+  assert.deepEqual([...RUNTIME_IMAGE_PROVIDERS], ["openai", "google", "xai", "fal", "qwen", "bfl", "ideogram", "byteplus", "recraft", "minimax"]);
   assert.equal(isRuntimeImageProvider("qwen"), true);
   const parsed = imageFullProfileSchema.safeParse(runtimeImageProfileTemplate("qwen", "qwen-image-2.0"));
   assert.equal(parsed.success, true);
   assert.equal(parsed.data.provider, "qwen");
+});
+
+test("a MiniMax image model starts as the one 1K medium PNG option its adapter can send", () => {
+  assert.equal(isRuntimeImageProvider("minimax"), true);
+  const parsed = imageFullProfileSchema.parse(runtimeImageProfileTemplate("minimax", "MiniMax-H3-Image"));
+  assert.equal(parsed.provider, "minimax");
+  assert.deepEqual(parsed.sizes, ["1024x1024"]);
+  assert.deepEqual(parsed.qualities, ["medium"]);
+  assert.equal(parsed.deliveryMimeType, "image/png");
 });
 
 test("a discovery link round-trips into the catalogue's draft request", () => {

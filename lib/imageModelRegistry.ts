@@ -32,7 +32,7 @@ import {
  * lookup, provider health and readiness. Keeping the name attached to that
  * meaning is what makes adding a gateway safe -- nothing has to be re-read.
  */
-export type ImageModelProvider = "openai" | "google" | "xai" | "fal" | "qwen" | "bfl" | "ideogram" | "byteplus" | "recraft";
+export type ImageModelProvider = "openai" | "google" | "xai" | "fal" | "qwen" | "bfl" | "ideogram" | DirectRasterProvider;
 
 /**
  * Who made the model, which is a different question and is about to stop having
@@ -814,7 +814,7 @@ const IDEOGRAM_46: ImageModelProfile = {
   },
 };
 
-function directRasterProfile(provider: DirectRasterProvider, name: string, useCase: "edit" | "detail", routingNote: string): ImageModelProfile {
+function directRasterProfile(provider: Exclude<DirectRasterProvider, "minimax">, name: string, useCase: "edit" | "detail", routingNote: string): ImageModelProfile {
   const contract = DIRECT_RASTER_MODELS[provider];
   return {
     id: contract.apiModelId,
@@ -1104,6 +1104,8 @@ const IMAGE_PROVIDER_THINKING_BILLING: Readonly<
   ideogram: "not_billed",
   byteplus: "not_billed",
   recraft: "not_billed",
+  // Prompt enhancement is the only billed rewrite, and the request turns it off.
+  minimax: "not_billed",
 };
 
 /**

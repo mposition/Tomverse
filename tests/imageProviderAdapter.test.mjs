@@ -730,6 +730,70 @@ for (const spec of [
   });
 }
 
+test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and keeps its usage", async t => {
+  const seed = IMAGE_MODEL_REGISTRY.find(model => model.id === "dola-seedream-5-5-261028");
+  const model = {
+    ...seed, id: "MiniMax-H3-Image", apiModelId: "MiniMax-H3-Image", provider: "minimax", name: "MiniMax H3 Image",
+    sizes: ["1024x1024"], disabledReason: null,
+    prices: [{ size: "1024x1024", quality: "medium", credits: 30, outputCostMicroUsd: 21_790 }],
+  };
+  const request = { prompt: "private brief", modelId: model.id, quality: "medium", size: "1024x1024" };
+  const sharp = (await import("sharp")).default;
+  const square = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: "yellow" } }).png().toBuffer();
+  const item = { b64_json: square.toString("base64"), size: "1024x1024", revised_prompt: "private brief" };
+  const usage = { generated_images: 1, input_tokens: 12, output_tokens: 4096, output_tokens_details: { image_tokens: 4096 } };
+  const network = t.mock.method(globalThis, "fetch");
+  setActiveImageModelCatalog([model]);
+  try {
+    await withEnv("MINIMAX_API_KEY", "", () => assert.rejects(generateImageWithProvider(request), /key is not configured/));
+    await withEnv("MINIMAX_API_KEY", "minimax-test-key", async () => {
+      await assert.rejects(generateImageWithProvider({ ...request, quality: "high" }), /Unsupported direct/);
+      await assert.rejects(generateImageWithProvider({ ...request, size: "1536x1024" }), /Unsupported direct/);
+      const editImage = { bytes: Buffer.from("photo"), width: 10, height: 10, mimeType: "image/png", sha256: "a".repeat(64) };
+      await assert.rejects(generateImageWithProvider({ ...request, editImage }), /cannot edit/);
+      assert.equal(network.mock.callCount(), 0);
+
+      network.mock.mockImplementation(async (url, init) => {
+        assert.equal(url, "https://api.minimax.io/v1/images/generations");
+        assert.equal(init.method, "POST");
+        assert.equal(init.redirect, "error");
+        assert.equal(init.headers.Authorization, "Bearer minimax-test-key");
+        return Response.json({ created: 1, data: [item], output_format: "png", usage, request_id: "mm-req-1" });
+      });
+      const result = await generateImageWithProvider(request);
+      assert.deepEqual(JSON.parse(network.mock.calls.at(-1).arguments[1].body), {
+        model: "MiniMax-H3-Image", prompt: "private brief", size: "1024x1024", response_format: "b64_json",
+        output_format: "png", n: 1, disable_prompt_enhanced: true,
+      });
+      assert.deepEqual(result.imageBytes, square);
+      assert.equal(result.mimeType, "image/png");
+      assert.equal(result.providerRequestId, "mm-req-1");
+      assert.equal(result.providerUsage.output_tokens, 4096);
+      assert.equal(result.providerUsage["output_tokens_details.image_tokens"], 4096);
+      assert.ok(!Object.hasOwn(result.requestParams, "prompt"));
+
+      const small = (await sharp({ create: { width: 64, height: 64, channels: 3, background: "red" } }).png().toBuffer()).toString("base64");
+      for (const [reply, phase, produced] of [
+        [() => Response.json({ data: [{ b64_json: small }] }), "provider_failed", true],
+        [() => Response.json({ data: [item, item] }), "provider_failed", true],
+        [() => Response.json({ data: [{ url: "https://example.com/h3-image/output-0.jpg" }] }), "provider_failed", true],
+        [() => Response.json({ error: { code: 1026, message: "sensitive" } }, { status: 422 }), "provider_moderation_rejected", false],
+        [() => Response.json({ data: [{ error: { code: 1027, message: "withheld" } }] }), "provider_moderation_rejected", false],
+        [() => Response.json({ error: { code: 1008, message: "balance" } }, { status: 402 }), "provider_failed", false],
+        [() => Response.json({ error: { code: 1002 } }, { status: 429 }), "provider_rate_limited", false],
+        [() => { throw new Error("connection lost"); }, "provider_failed", false],
+      ]) {
+        network.mock.mockImplementation(reply);
+        const before = network.mock.callCount();
+        await assert.rejects(generateImageWithProvider(request), error => error.failurePhase === phase && error.afterGeneration === produced);
+        assert.equal(network.mock.callCount(), before + 1, phase);
+      }
+    });
+  } finally {
+    resetActiveImageModelCatalog();
+  }
+});
+
 const ideogramRequest = { modelId: "ideogram-4-6", prompt: "Grand opening", size: "1024x1024", quality: "medium" };
 const ideogramAsset = "https://ideogram.ai/api/images/ephemeral/sample.png";
 const ideogramItem = { is_image_safe: true, resolution: "1024x1024", url: ideogramAsset };

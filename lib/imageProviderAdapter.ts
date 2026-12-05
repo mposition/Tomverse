@@ -1487,9 +1487,10 @@ const generateWithDirectRaster = async (
     throw new ImageProviderError("provider_failed", "Unsupported direct image generation option.");
   }
   const isSeedream = provider === "byteplus";
-  const apiKey = (isSeedream ? process.env.ARK_API_KEY : process.env.RECRAFT_API_TOKEN)?.trim();
+  const isMiniMax = provider === "minimax";
+  const apiKey = (isSeedream ? process.env.ARK_API_KEY : isMiniMax ? process.env.MINIMAX_API_KEY : process.env.RECRAFT_API_TOKEN)?.trim();
   if (!apiKey) throw new ImageProviderError("provider_failed", "Image provider API key is not configured.");
-  const recraftEdit = !isSeedream && Boolean(input.editImage);
+  const recraftEdit = provider === "recraft" && Boolean(input.editImage);
   let editImage = input.editImage;
   if (recraftEdit && editImage) {
     // This endpoint derives its shape from the single input; keep the photo
@@ -1511,6 +1512,9 @@ const generateWithDirectRaster = async (
     // On Seedream 5.5, layer decomposition is the one-to-many image mode.
     ...(isSeedream
       ? { output_format: "png", background: "opaque", layer_decomposition: false, watermark: false }
+      // MiniMax rewrites the prompt by default and bills the rewrite; off keeps the
+      // priced bound and sends the user's prompt as written.
+      : isMiniMax ? { output_format: "png", n: 1, disable_prompt_enhanced: true }
       : { image_format: "png", n: 1 }),
   };
   // The audit stores only the prepared photo's dimensions, digest and byte count.
@@ -1524,6 +1528,7 @@ const generateWithDirectRaster = async (
   };
   const endpoint = isSeedream
     ? "https://ark.ap-southeast.bytepluses.com/api/v3/images/generations"
+    : isMiniMax ? "https://api.minimax.io/v1/images/generations"
     : recraftEdit
       ? "https://external.api.recraft.ai/v1/images/imageToImage"
       : "https://external.api.recraft.ai/v1/images/generations";
@@ -1546,11 +1551,16 @@ const generateWithDirectRaster = async (
   const payload = await readResponseToBuffer(response, response.ok ? maxEncodedLength + 64 * 1024 : 64 * 1024, signal)
     .then(bytes => JSON.parse(bytes.toString("utf8"))).catch(() => null);
   const item = Array.isArray(payload?.data) && payload.data.length === 1 ? payload.data[0] : null;
-  const rawId = response.headers.get("x-request-id") ?? (isSeedream ? null : item?.image_id);
+  const rawId = response.headers.get("x-request-id") ??
+    (isSeedream ? null : isMiniMax ? payload?.request_id : item?.image_id);
   const requestId = typeof rawId === "string" && /^[A-Za-z0-9_.:-]{1,180}$/.test(rawId) ? rawId : null;
   if (!response.ok || payload?.error || item?.error) {
     const errorBody = item?.error ? item : payload;
-    const phase = /sensitive(content|image)|riskcontrol|content_?moderated/i.test(String(errorBody?.error?.code ?? ""))
+    // MiniMax: 422 for a flagged prompt or every image withheld; per image, 1026
+    // (prompt) and 1027 (output) are its safety codes. Unbilled either way.
+    const miniMaxModeration = isMiniMax &&
+      (response.status === 422 || [1026, 1027].includes(Number(errorBody?.error?.code)));
+    const phase = miniMaxModeration || /sensitive(content|image)|riskcontrol|content_?moderated/i.test(String(errorBody?.error?.code ?? ""))
       ? "provider_moderation_rejected" : response.ok || response.status === 402
         ? "provider_failed" : classifyImageProviderFailure(response.status, errorBody);
     throw new ImageProviderError(phase, "Direct image provider rejected the request.", response.status, requestId, requestParams);
@@ -1561,7 +1571,7 @@ const generateWithDirectRaster = async (
   // Recraft reports the request's cost in API units (1,000 micro-USD each); read before the image is judged,
   // so a billed answer that is then refused still tells the failure what it cost.
   const units = payload?.credits;
-  const reportedCostMicroUsd = !isSeedream && Number.isSafeInteger(units) && units >= 0 && Number.isSafeInteger(units * 1000)
+  const reportedCostMicroUsd = provider === "recraft" && Number.isSafeInteger(units) && units >= 0 && Number.isSafeInteger(units * 1000)
     ? units * 1000 : null;
   if (!bytes || !dimensions || `${dimensions.width}x${dimensions.height}` !== input.size) {
     const error = new ImageProviderError("provider_failed", "Direct provider returned an unusable image.", response.status, requestId, requestParams);
@@ -1573,7 +1583,7 @@ const generateWithDirectRaster = async (
     imageBytes: bytes, mimeType: "image/png", inputTokens: 0, outputTokens: 0, thinkingTokens: 0,
     providerRequestId: requestId, provenance: [...model.provenance],
     outputWidth: dimensions.width, outputHeight: dimensions.height, requestParams,
-    providerUsage: isSeedream ? numericUsage(payload.usage) : numericUsage({ credits: payload.credits }),
+    providerUsage: isSeedream || isMiniMax ? numericUsage(payload.usage) : numericUsage({ credits: payload.credits }),
     ...(reportedCostMicroUsd === null ? {} : { reportedCostMicroUsd }),
   };
 };

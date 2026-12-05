@@ -100,6 +100,7 @@ export const DEFAULT_PRICE_SOURCES: Readonly<Record<string, readonly string[]>> 
   openai: ["https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/guides/image-generation"],
   google: ["https://aistudio.google.com/docs/pricing"],
   qwen: ["https://www.alibabacloud.com/help/en/model-studio/model-pricing"],
+  minimax: [DIRECT_RASTER_MODELS.minimax.pricing, DIRECT_RASTER_MODELS.minimax.docs],
 };
 
 export const defaultPriceSources = (provider: string): readonly string[] =>

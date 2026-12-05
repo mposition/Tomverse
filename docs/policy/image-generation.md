@@ -623,8 +623,9 @@ gate 없이 노출되는 배포 창은 금지된다. UI 비노출은 보안 경�
 | Ideogram 4.6 (`ideogram-4-6`, 직접) | 기본 켜짐 (2026-11-25) | 1024×1024 Low $0.03 / Medium $0.06 / High $0.10 | Draft 50 / Standard 90 / Final 150크레딧 |
 | Seedream 5.5 (`dola-seedream-5-5-261028`, BytePlus 직접) | 기본 켜짐 (2026-11-25) | 정사각·가로·세로 출력 한 장 $0.020, 참조 사진 한 장 $0.008 | Standard 생성·사진 한 장 편집 각각 45크레딧 |
 | Recraft V4 Pro (`recraftv4_pro`, Recraft 직접) | 기본 켜짐 (2026-11-25) | 2048×2048 래스터 출력 한 장 $0.25 | Standard 2K PNG 350크레딧 |
+| MiniMax H3 Image (`MiniMax-H3-Image`, MiniMax 직접) | 미등록 — 런타임 카탈로그로만 추가 (어댑터 2026-12-05) | 토큰 과금. 가격표의 1K 텍스트→이미지 예시 총액 $0.02179를 출력 원가 하한으로 사용 | 실제 생성 1장 확인·판매 크레딧 승인(최소 30)·`IMAGE_PROVIDER_MINIMAX_COST_*` |
 
-세 공급자의 승인 판매가는 기본 카탈로그에 포함되며, 명시적인 관리자 보류·끄기가 우선한다.
+Ideogram·Seedream·Recraft 세 공급자의 승인 판매가는 기본 카탈로그에 포함되며, 명시적인 관리자 보류·끄기가 우선한다.
 운영 서버에는 공급자별 키와 일·월 예산이 필요하다. 예산 변수명은
 `IMAGE_PROVIDER_{IDEOGRAM,BYTEPLUS,RECRAFT}_COST_MICROUSD_PER_{DAY,MONTH}`이다.
 
@@ -632,6 +633,16 @@ Seedream 키는 [BytePlus 싱가포르 ModelArk 콘솔](https://ai.byteplus.com/
 Tomverse 프로젝트에 발급해 `ARK_API_KEY`로 저장한다. 사진 편집에는 기존 편집 스위치가 적용된다.
 Recraft는 `RECRAFT_API_TOKEN`을 사용한다. 두 API 모두 요청당 한 번 호출하며 반환된 PNG의 원본 크기를 검증한다.
 [BytePlus 가격](https://ai.byteplus.com/ark/region:ap-southeast-1/docs/model-pricing) · [Recraft 가격](https://www.recraft.ai/docs/api-reference/pricing)
+
+MiniMax H3 Image는 채팅과 같은 `MINIMAX_API_KEY`로 `POST https://api.minimax.io/v1/images/generations`를
+한 번 호출한다. 1024×1024 PNG 한 장(`n: 1`, `response_format: b64_json`)만 요청하고, 기본으로 켜져 있는
+프롬프트 보강은 `disable_prompt_enhanced: true`로 끈다. 보강은 따로 과금되는 재작성이라 상한을 둘 수 없고,
+Tomverse에는 이미 Prompt Refiner가 있다. MiniMax는 토큰 단위로 과금하므로(1M당 입력 텍스트 $2.30, 출력 이미지 $3.80)
+가격표가 1K 텍스트→이미지 총액으로 보여 주는 $0.02179를 출력 원가 하한(21,790µUSD)으로 두고, 프롬프트는
+기존 프롬프트 예산(1,000토큰을 $5/M로 계산)이 덮는다. 최악 비용이 26,790µUSD라 크레딧당 900µUSD 상한에서
+최소 판매가는 30크레딧이다. 코드 registry에는 행이 없고, 운영자가 카탈로그 탭에서 공급자 `minimax`로 추가한다.
+HTTP 422와 장별 오류 1026(프롬프트)·1027(결과물)은 검열 거절로 분류하며 과금되지 않는다. 편집(`/v1/images/edits`)은 범위 밖이다.
+[MiniMax 이미지 API](https://platform.minimax.io/docs/api-reference/image-generation-h3-generations) · [MiniMax 가격](https://platform.minimax.io/docs/pricing/overview)
 
 Ideogram은 서버의 `IDEOGRAM_API_KEY`로 4.6 생성 API에 `quality`를 보내며,
 1024×1024 텍스트 생성 한 장을 제공한다. `IMAGE_IDEOGRAM_EDIT_ENABLED`가 켜졌을 때는
