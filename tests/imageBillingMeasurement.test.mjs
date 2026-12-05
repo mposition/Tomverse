@@ -103,6 +103,7 @@ test("measurement is off unless the owner switch is set", () => {
 test("each provider has its one method; the plan schema refuses a mismatch", () => {
   assert.equal(measurementMethodFor("google"), "output_limit");
   assert.equal(measurementMethodFor("openai"), "tokens_per_image");
+  assert.equal(measurementMethodFor("minimax"), "tokens_per_image");
   assert.equal(measurementMethodFor("qwen"), "per_image");
   assert.equal(measurementMethodFor("fal"), null);
   assert.equal(
@@ -314,6 +315,9 @@ test("confirmed terms open only the provider whose request holds them", () => {
   assert.equal(billingTermsApplyTo("qwen", perImage), perImage);
   assert.equal(billingTermsApplyTo("openai", perImage), null);
   assert.equal(billingTermsApplyTo("fal", measured), null);
+  // MiniMax's one fixed request holds a per-option count as OpenAI's does.
+  assert.equal(billingTermsApplyTo("minimax", flareTerms), flareTerms);
+  assert.equal(billingTermsApplyTo("minimax", measured), null);
   // Wan: no bound from the code table, 0 once per-image billing is confirmed.
   assert.equal(imageThinkingCapMinimumMicroUsd("qwen", "wan2.7-image"), null);
   assert.equal(imageThinkingCapMinimumMicroUsd("qwen", "wan2.7-image", perImage), 0);
@@ -570,4 +574,23 @@ test("drafts: a direct raster provider keeps only the options its adapter sends,
     () => imageDraftFromAnswer({ ...answer, options: [option("high", "1536x1024", 50_000)] }, sources, "MiniMax-H3-Image", "minimax"),
     (error) => error.code === "draft_rejected"
   );
+});
+
+test("MiniMax is measured by its image tokens on the one request its adapter sends", () => {
+  const plan = {
+    method: "tokens_per_image", provider: "minimax", apiModelId: "MiniMax-H3-Image",
+    options: [{ quality: "medium", size: "1024x1024" }], samplesPerOption: 3, imageOutputUsdPerMTok: 3.8, maxCostMicroUsd: 1_000_000,
+  };
+  assert.equal(measurementPlanSchema.safeParse(plan).success, true);
+  assert.equal(planProblem(plan), null);
+  assert.equal(planProblem({ ...plan, options: [{ quality: "high", size: "1024x1024" }] }), "unsupported_option");
+  assert.equal(planProblem({ ...plan, options: [{ quality: "medium", size: "1536x1024" }] }), "unsupported_option");
+  assert.equal(planProblem({ ...plan, apiModelId: "MiniMax-H3-Image-Highspeed" }), "unsupported_option");
+  assert.equal(suggestsMeasurement("minimax", ["worst_case_cost_unbounded"]), true);
+  // The samples' output tokens become the confirmed count the judge requires.
+  const samples = [0, 1, 2].map((index) => ({
+    index, quality: "medium", size: "1024x1024", delivered: true, failure: null, outputTokens: 5_700, usage: { output_tokens: 5_700 },
+  }));
+  const verdict = measurementVerdict(plan, samples);
+  assert.deepEqual(verdict.terms, { kind: "tokens_per_image", imageOutputUsdPerMTok: 3.8, tokens: [{ quality: "medium", size: "1024x1024", tokens: 5_700 }] });
 });

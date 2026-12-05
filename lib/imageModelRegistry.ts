@@ -233,11 +233,12 @@ export type ConfirmedImageBillingTerms =
 
 export type ConfirmedImageBillingKind = ConfirmedImageBillingTerms["kind"];
 
-/** The one provider each kind can describe: the request that provider's adapter sends is what holds it. */
-export const IMAGE_BILLING_TERMS_PROVIDER: Readonly<Record<ConfirmedImageBillingKind, ImageModelProvider>> = {
-  per_image_no_thinking: "qwen",
-  measured_output_limit: "google",
-  tokens_per_image: "openai",
+/** The providers each kind can describe: the request that provider's adapter sends is what holds it. */
+export const IMAGE_BILLING_TERMS_PROVIDER: Readonly<Record<ConfirmedImageBillingKind, readonly ImageModelProvider[]>> = {
+  per_image_no_thinking: ["qwen"],
+  measured_output_limit: ["google"],
+  // MiniMax's adapter sends one fixed 1K request, so its count holds too.
+  tokens_per_image: ["openai", "minimax"],
 };
 
 /** Confirmed terms that this provider's request can hold, else null. */
@@ -245,7 +246,7 @@ export const billingTermsApplyTo = (
   provider: unknown,
   terms: ConfirmedImageBillingTerms | null | undefined
 ): ConfirmedImageBillingTerms | null =>
-  terms && IMAGE_BILLING_TERMS_PROVIDER[terms.kind] === provider ? terms : null;
+  terms && (IMAGE_BILLING_TERMS_PROVIDER[terms.kind] as readonly unknown[]).includes(provider) ? terms : null;
 
 const OPENAI_GPT_IMAGE_2: ImageModelProfile = {
   id: "gpt-image-2",

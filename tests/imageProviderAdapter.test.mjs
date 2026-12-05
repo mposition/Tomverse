@@ -793,13 +793,17 @@ test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and k
       const reply = body => async () => Response.json({ data: [item], request_id: "mm-req-2", ...body });
       network.mock.mockImplementation(reply({ usage: { ...usage, output_tokens: 6_000 } }));
       assert.equal((await generateImageWithProvider(request)).reportedCostMicroUsd, Math.ceil(12 * 2.3 + 6_000 * 3.8));
-      // Without both counts there is no reported cost: the prompt settles from the
+      // A known output count is kept when the input count is not: the prompt stands at its budget.
+      network.mock.mockImplementation(reply({ usage: { input_tokens: -1, output_tokens: 6_000 } }));
+      const outputOnly = await generateImageWithProvider(request);
+      assert.equal(outputOnly.reportedCostMicroUsd, Math.ceil(6_000 * 3.8 + 5_000));
+      assert.equal(outputOnly.inputTokens, 0);
+      // Without an output count there is no reported cost: the prompt settles from the
       // text tokens, then the input total, then the reserved prompt bound -- never zero.
       for (const [reported, tokens] of [
         [{ usage: { input_tokens: 12, input_tokens_details: { text_tokens: 10 } } }, 10],
         [{ usage: { input_tokens: 7 } }, 7],
         [{}, 1_000],
-        [{ usage: { input_tokens: -1, output_tokens: 4096 } }, 1_000],
       ]) {
         network.mock.mockImplementation(reply(reported));
         const answer = await generateImageWithProvider(request);
@@ -1145,4 +1149,20 @@ test("a Recraft answer that is billed and then refused still says what it cost",
   } finally {
     resetActiveImageModelCatalog();
   }
+});
+
+test("a MiniMax measurement sends the adapter's one priced request and reads its image tokens", async t => {
+  const { measurementCandidate } = await import("../lib/imageBillingMeasurement.ts");
+  const plan = {
+    method: "tokens_per_image", provider: "minimax", apiModelId: "MiniMax-H3-Image",
+    options: [{ quality: "medium", size: "1024x1024" }], samplesPerOption: 1, imageOutputUsdPerMTok: 3.8, maxCostMicroUsd: 1_000_000,
+  };
+  const sharp = (await import("sharp")).default;
+  const square = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: "blue" } }).png().toBuffer();
+  const network = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ data: [{ b64_json: square.toString("base64") }], usage: { input_tokens: 9, output_tokens: 5_700 } }));
+  const result = await withEnv("MINIMAX_API_KEY", "minimax-test-key", () =>
+    generateImageForMeasurement(measurementCandidate(plan), { prompt: "p", size: "1024x1024", quality: "medium" }));
+  assert.equal(network.mock.callCount(), 1);
+  assert.equal(result.outputTokens, 5_700);
 });

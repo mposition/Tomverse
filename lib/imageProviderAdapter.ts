@@ -8,6 +8,7 @@ import { IDEOGRAM_MODEL_ID, IDEOGRAM_OUTPUT_COST_MICRO_USD, IDEOGRAM_SIZE, isIde
 
 import {
   IMAGE_GENERATION_MODEL_ID,
+  IMAGE_PROMPT_BUDGET_MICRO_USD,
   IMAGE_PROMPT_MAX_TOKENS,
   imageModelSupportsEdit,
   type ImageQuality,
@@ -558,8 +559,8 @@ export const generateImageForMeasurement = async (
   model: ImageModelProfile,
   input: { prompt: string; size: ImageSize; quality: ImageQuality }
 ): Promise<ImageProviderResult> => {
-  // The providers whose adapters honour `retry: false` (Qwen never retries).
-  if (!["openai", "google", "qwen"].includes(model.provider)) {
+  // The providers whose adapters honour `retry: false` (Qwen and MiniMax never retry).
+  if (!["openai", "google", "qwen", "minimax"].includes(model.provider)) {
     throw new ImageProviderError("provider_failed", `No billing measurement for provider ${model.provider}.`);
   }
   return dispatchImageRequest(model, { ...input, retry: false });
@@ -1583,11 +1584,13 @@ const generateWithDirectRaster = async (
   // text rate (no photo is sent) and output at the image rate.
   const miniMaxInput = tokenCount(usage?.input_tokens);
   const miniMaxOutput = tokenCount(usage?.output_tokens);
+  // A known output count is kept even when the input count is missing: the
+  // prompt then stands at the reserved prompt budget.
   const reportedCostMicroUsd = provider === "recraft"
     ? Number.isSafeInteger(units) && units >= 0 && Number.isSafeInteger(units * 1000) ? units * 1000 : null
-    : isMiniMax && miniMaxInput !== null && miniMaxOutput !== null
-      ? Math.ceil(miniMaxInput * DIRECT_RASTER_MODELS.minimax.inputTextUsdPerMillionTokens +
-          miniMaxOutput * DIRECT_RASTER_MODELS.minimax.outputImageUsdPerMillionTokens)
+    : isMiniMax && miniMaxOutput !== null
+      ? Math.ceil(miniMaxOutput * DIRECT_RASTER_MODELS.minimax.outputImageUsdPerMillionTokens +
+          (miniMaxInput === null ? IMAGE_PROMPT_BUDGET_MICRO_USD : miniMaxInput * DIRECT_RASTER_MODELS.minimax.inputTextUsdPerMillionTokens))
       : null;
   if (!bytes || !dimensions || `${dimensions.width}x${dimensions.height}` !== input.size) {
     const error = new ImageProviderError("provider_failed", "Direct provider returned an unusable image.", response.status, requestId, requestParams);
@@ -1597,8 +1600,8 @@ const generateWithDirectRaster = async (
   }
   // Seedream and Recraft include the prompt in the image price, and so does a
   // MiniMax reported cost: settlement charges it at no less than that report. With
-  // no full usage, MiniMax's prompt settles from its reported text tokens, else at
-  // the reserved prompt bound, and its output at the catalogue floor.
+  // no output count, MiniMax's prompt settles from its reported text tokens, else
+  // at the reserved prompt bound, and its output at the price (the measured count).
   const inputTokens = !isMiniMax || reportedCostMicroUsd !== null ? 0
     : tokenCount(usage?.input_tokens_details?.text_tokens) ?? miniMaxInput ?? IMAGE_PROMPT_MAX_TOKENS;
   return {

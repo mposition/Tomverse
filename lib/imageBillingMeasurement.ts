@@ -47,6 +47,7 @@ import {
   type ImageModelProfile,
 } from "@/lib/imageModelRegistry";
 import { imageProviderBudgetBucketKey, resolveImageProviderBudget } from "@/lib/imageProviderBudget";
+import { DIRECT_RASTER_MODELS } from "@/lib/directRasterModels";
 import { generateImageForMeasurement, ImageProviderError } from "@/lib/imageProviderAdapter";
 import { invalidateImageModelCatalog } from "@/lib/modelCatalog";
 import { billingTermsKey, isOfficialSourceUrl, latestBillingTerms } from "@/lib/modelCatalogCore";
@@ -92,12 +93,16 @@ export const measurementCandidate = (plan: MeasurementPlan): ImageModelProfile =
     disabledReason: null,
     sizes: [...new Set(requests.map((request) => request.size))],
     qualities: [...new Set(requests.map((request) => request.quality))],
-    prices: [],
+    // MiniMax's adapter calls only a priced contract option; the floor stands in for the price it measures.
+    prices: plan.provider === "minimax"
+      ? requests.slice(0, 1).map((request) => ({ ...request, credits: 0, outputCostMicroUsd: DIRECT_RASTER_MODELS.minimax.outputCostMicroUsd }))
+      : [],
     latencyClass: "balanced",
     provenance: [],
     outputMimeTypes:
-      plan.provider === "openai" ? ["image/png"] : ["image/jpeg", "image/png", "image/webp"],
+      plan.provider === "openai" || plan.provider === "minimax" ? ["image/png"] : ["image/jpeg", "image/png", "image/webp"],
     ...(plan.provider === "google" ? { deliveryMimeType: "image/jpeg", maxOutputTokens: plan.maxOutputTokens } : {}),
+    ...(plan.provider === "minimax" ? { deliveryMimeType: "image/png" } : {}),
     pricingVersion: "measurement",
     priceVerification: { verifiedAt: null, sources: [], thinkingCapMicroUsd: null },
   };
@@ -125,7 +130,9 @@ export const startImageBillingMeasurement = async (input: {
   if (!imageBillingMeasurementEnabled(env)) throw new MeasurementRefusal("measurement_disabled");
   const plan = measurementPlanSchema.parse(input.plan);
   const problem = planProblem(plan);
-  if (problem) throw new MeasurementRefusal("max_cost_below_worst_case", [problem], 400);
+  if (problem) {
+    throw new MeasurementRefusal(problem.startsWith("max_cost_below_worst_case") ? "max_cost_below_worst_case" : "invalid_plan", [problem], 400);
+  }
   const limits = resolveImageProviderBudget(env, { provider: plan.provider }).limits;
   if (!limits) throw new MeasurementRefusal("provider_budget_missing", [plan.provider]);
   const now = input.now ?? new Date();

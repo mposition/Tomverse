@@ -311,7 +311,7 @@ export const reasonMessage = (code: string, detail = ""): ReasonMessage => {
  * provider the measurement has a method for.
  */
 export const suggestsMeasurement = (provider: string, codes: readonly string[], detail = "") =>
-  ["google", "openai", "qwen"].includes(provider) &&
+  ["google", "openai", "qwen", "minimax"].includes(provider) &&
   codes.some((code) => {
     const key = reasonMessage(code, detail).key;
     return key === "worstCaseUnbounded" || key === "noPriceFound";

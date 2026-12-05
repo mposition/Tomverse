@@ -161,7 +161,7 @@ test("direct raster profiles require exact provider terms, supported options and
   }
 });
 
-test("a runtime MiniMax H3 Image profile is admitted only at the 1K PNG floor and with 30 credits or more", () => {
+test("a runtime MiniMax H3 Image profile is admitted only with a confirmed token count, at the 1K PNG floor and 30 credits or more", () => {
   const seed = getImageModel("dola-seedream-5-5-261028");
   const price = { size: "1024x1024", quality: "medium", credits: 30, outputCostMicroUsd: 21_790 };
   const minimax = {
@@ -171,8 +171,20 @@ test("a runtime MiniMax H3 Image profile is admitted only at the 1K PNG floor an
       verifiedAt: "2026-12-05", thinkingCapMicroUsd: 0,
       sources: ["https://platform.minimax.io/docs/pricing/overview", "https://platform.minimax.io/docs/api-reference/image-generation-h3-generations"],
     },
+    // A confirmed measurement: 5,700 image tokens at $3.80/M is 21,660, under the floor.
+    billingTerms: { kind: "tokens_per_image", imageOutputUsdPerMTok: 3.8, tokens: [{ quality: "medium", size: "1024x1024", tokens: 5_700 }] },
   };
   assert.deepEqual(judge()(minimax), { admitted: true });
+  // The floor is not a bound by itself: no count, a count for another option, a lower rate, or a
+  // count that prices past the option all refuse.
+  for (const billingTerms of [
+    undefined,
+    { ...minimax.billingTerms, tokens: [{ quality: "high", size: "1024x1024", tokens: 5_700 }] },
+    { ...minimax.billingTerms, imageOutputUsdPerMTok: 3.7 },
+    { ...minimax.billingTerms, tokens: [{ quality: "medium", size: "1024x1024", tokens: 6_000 }] },
+    { kind: "per_image_no_thinking" },
+  ]) assert.equal(judge()({ ...minimax, billingTerms }).admitted, false, JSON.stringify(billingTerms));
+  assert.ok(judge()({ ...minimax, billingTerms: undefined }).reasons.includes("worst_case_cost_unbounded"));
   // Output floor plus the prompt budget is 26,790 micro-USD: 29 credits break the 900 ceiling.
   assert.equal(minimumCreditsForImageOption(minimax, price), 30);
   assert.equal(judge(false)(minimax).admitted, false);

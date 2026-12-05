@@ -623,7 +623,7 @@ gate 없이 노출되는 배포 창은 금지된다. UI 비노출은 보안 경�
 | Ideogram 4.6 (`ideogram-4-6`, 직접) | 기본 켜짐 (2026-11-25) | 1024×1024 Low $0.03 / Medium $0.06 / High $0.10 | Draft 50 / Standard 90 / Final 150크레딧 |
 | Seedream 5.5 (`dola-seedream-5-5-261028`, BytePlus 직접) | 기본 켜짐 (2026-11-25) | 정사각·가로·세로 출력 한 장 $0.020, 참조 사진 한 장 $0.008 | Standard 생성·사진 한 장 편집 각각 45크레딧 |
 | Recraft V4 Pro (`recraftv4_pro`, Recraft 직접) | 기본 켜짐 (2026-11-25) | 2048×2048 래스터 출력 한 장 $0.25 | Standard 2K PNG 350크레딧 |
-| MiniMax H3 Image (`MiniMax-H3-Image`, MiniMax 직접) | 미등록 — 런타임 카탈로그로만 추가 (어댑터 2026-12-05) | 토큰 과금. 가격표의 1K 텍스트→이미지 예시 총액 $0.02179를 출력 원가 하한으로 사용 | 실제 생성 1장 확인·판매 크레딧 승인(최소 30)·`IMAGE_PROVIDER_MINIMAX_COST_*` |
+| MiniMax H3 Image (`MiniMax-H3-Image`, MiniMax 직접) | 미등록 — 런타임 카탈로그로만 추가 (어댑터 2026-12-05) | 토큰 과금. 가격표의 1K 텍스트→이미지 예시 총액 $0.02179를 출력 원가 하한으로 사용하고, 장당 출력 토큰은 실측 확정(`tokens_per_image`)이 있어야 승인 | 실측(유료)과 조건 확정·판매 크레딧 승인(최소 30)·`IMAGE_PROVIDER_MINIMAX_COST_*` |
 
 Ideogram·Seedream·Recraft 세 공급자의 승인 판매가는 기본 카탈로그에 포함되며, 명시적인 관리자 보류·끄기가 우선한다.
 운영 서버에는 공급자별 키와 일·월 예산이 필요하다. 예산 변수명은
@@ -648,8 +648,10 @@ Tomverse에는 이미 Prompt Refiner가 있다. MiniMax는 토큰 단위로 과�
 `image_reported_cost_over_price`로 기록). 이 "보고 비용이 정산이 센 금액을 넘으면 그 차액을 공급자 예산에 더한다" 규칙은
 요청 총액을 보고하는 다른 생성(xAI, Recraft)에도 같이 적용된다. 출력 토큰이 없으면 프롬프트는 입력 텍스트 토큰을 공용 단가($5/M)로,
 그것도 없으면 예약한 프롬프트 상한(1,000토큰, 5,000µUSD)으로 매기고 출력은 하한으로 둔다. 최악 비용이 26,790µUSD라 크레딧당 900µUSD 상한에서
-최소 판매가는 30크레딧이다. 1K 이미지의 출력 토큰 수는 공개되지 않았으므로 첫 실제 생성의 `usage`로 하한을 확인하고,
-보고 비용이 하한을 계속 넘으면 판매 크레딧을 다시 정한다. 코드 registry에는 행이 없고, 운영자가 카탈로그 탭에서 공급자 `minimax`로 추가한다.
+최소 판매가는 30크레딧이다(실측 토큰 × $3.80/M가 하한보다 크면 그만큼 올라간다). 1K 이미지의 출력 토큰 수는 공개되지 않았으므로
+하한만으로는 최악 비용이 아니다. 판정은 아래 "실측"의 `tokens_per_image` 조건이 확정되고, 그 단가가 $3.80/M 이상이며, 모든 가격 옵션의
+토큰 수가 있을 때만 MiniMax 모델을 승인한다(없으면 `worst_case_cost_unbounded`, 화면이 실측을 제안). 가격은 실측 토큰 × 단가 이상이어야 한다.
+MiniMax 실측 계획은 어댑터가 보내는 요청(`MiniMax-H3-Image`, medium 1024×1024)만 받는다. 코드 registry에는 행이 없고, 운영자가 카탈로그 탭에서 공급자 `minimax`로 추가한다.
 HTTP 422와 장별 오류 1026(프롬프트)·1027(결과물)은 검열 거절로 분류하며 과금되지 않는다. 편집(`/v1/images/edits`)은 범위 밖이다.
 MiniMax는 클라이언트에 최대 600초를 기다리라고 안내하고, 연결이 끊겨도 끝난 이미지는 과금한다. 이 호출은 재시도하지 않으므로
 한 시도의 공급자 창 전체(150초 × 3 + 재시도 간격 4초 = 454초, `IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS`)를 시간 제한으로 쓴다.
@@ -896,7 +898,7 @@ env, 그리고 Admin 카탈로그의 켜기. seed는 `operational_hold`·가격 
 |---|---|---|---|
 | `per_image_no_thinking` | qwen | 어댑터가 보내는 요청 그대로 표본 생성, 모든 표본이 이미지 1장이고 생성 토큰 사용량 보고가 없음 | `qwen-image-` 밖의 모델(예: `wan2.7-image`)도 thinking cap 0 |
 | `measured_output_limit` | google | 정한 `max_output_tokens`, thinking level 없이 표본 생성, 모든 표본이 이미지를 반환하고 텍스트·thinking이 한도의 2배 이하 | 위 "측정된 한도 + 여유"와 같은 규칙. 런타임 모델은 그 한도를 보낸다. 코드 seed 모델과 다른 한도는 확정 거절 |
-| `tokens_per_image` | openai | 품질×크기 옵션별 표본, 응답의 `usage.output_tokens` | 초안이 "문서의 이미지 출력 토큰 단가 × 실측 토큰 수"로 장당 원가를 계산. 같은 옵션에서 값이 흔들리면 최댓값의 2배 |
+| `tokens_per_image` | openai, minimax | 품질×크기 옵션별 표본(MiniMax는 medium 1024×1024 하나), 응답의 `usage.output_tokens` | 초안이 "문서의 이미지 출력 토큰 단가 × 실측 토큰 수"로 장당 원가를 계산. 같은 옵션에서 값이 흔들리면 최댓값의 2배 |
 
 - **유료 호출이다.** env `IMAGE_BILLING_MEASUREMENT_ENABLED`가 켜져 있을 때만(기본 꺼짐,
   켜는 것은 운영자 결정) 운영자가 화면에서 표본 수와 최대 비용을 보고 승인해야 시작된다.

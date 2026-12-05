@@ -10,6 +10,7 @@
 
 import { z } from "zod";
 
+import { DIRECT_RASTER_MODELS } from "@/lib/directRasterModels";
 import { IMAGE_PROMPT_BUDGET_MICRO_USD } from "@/lib/imageGenerationPricing";
 import { GOOGLE_IMAGE_OUTPUT_LIMIT_MARGIN, type ConfirmedImageBillingTerms } from "@/lib/imageModelRegistry";
 
@@ -104,11 +105,11 @@ export const measurementPlanSchema = z.discriminatedUnion("method", [
       maxCostMicroUsd,
     })
     .strict(),
-  // OpenAI: how many image output tokens one image of each quality and size bills.
+  // OpenAI and MiniMax: how many image output tokens one image of each quality and size bills.
   z
     .object({
       method: z.literal("tokens_per_image"),
-      provider: z.literal("openai"),
+      provider: z.enum(["openai", "minimax"]),
       apiModelId,
       options: z
         .array(z.object({ quality, size }).strict())
@@ -138,7 +139,9 @@ export type MeasurementMethod = MeasurementPlan["method"];
 
 /** The method a provider's billing is measured by, or null where none applies. */
 export const measurementMethodFor = (provider: string): MeasurementMethod | null =>
-  provider === "google" ? "output_limit" : provider === "openai" ? "tokens_per_image" : provider === "qwen" ? "per_image" : null;
+  provider === "google" ? "output_limit"
+    : provider === "openai" || provider === "minimax" ? "tokens_per_image"
+    : provider === "qwen" ? "per_image" : null;
 
 export type SampleRequest = { quality: "low" | "medium" | "high"; size: "1024x1024" | "1536x1024" | "1024x1536" };
 
@@ -177,8 +180,18 @@ export const planWorstCaseMicroUsd = (plan: MeasurementPlan): number =>
   sampleRequests(plan).length * sampleCeilingMicroUsd(plan);
 
 /** Why a plan cannot be started as approved, or null. */
-export const planProblem = (plan: MeasurementPlan): string | null =>
-  planWorstCaseMicroUsd(plan) > plan.maxCostMicroUsd ? `max_cost_below_worst_case:${planWorstCaseMicroUsd(plan)}` : null;
+export const planProblem = (plan: MeasurementPlan): string | null => {
+  // MiniMax's adapter sends only its contract's request (lib/directRasterModels.ts).
+  if (plan.method === "tokens_per_image" && plan.provider === "minimax") {
+    const contract = DIRECT_RASTER_MODELS.minimax;
+    const sizes: readonly string[] = contract.sizes;
+    if (plan.apiModelId !== contract.apiModelId ||
+        plan.options.some((option) => option.quality !== "medium" || !sizes.includes(option.size))) {
+      return "unsupported_option";
+    }
+  }
+  return planWorstCaseMicroUsd(plan) > plan.maxCostMicroUsd ? `max_cost_below_worst_case:${planWorstCaseMicroUsd(plan)}` : null;
+};
 
 /** What one sample did, from the provider's response; the image itself is never kept. */
 export type MeasurementSample = {
