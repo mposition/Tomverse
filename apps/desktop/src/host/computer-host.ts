@@ -42,8 +42,8 @@ export type ComputerHostDeps = {
   now(): number;
   /** Moves the Tomverse window out of the agent's display (minimizes it) before the agent looks or acts. */
   stepAside?(): Promise<void>;
-  /** Brings the Tomverse window back after it stepped aside (the person stopped the agent). */
-  comeBack?(): void;
+  /** Brings the Tomverse window back after it stepped aside (the person stopped the agent); `quiet`: without taking the focus. */
+  comeBack?(options?: { quiet?: boolean }): void;
 };
 
 const fail = (message: string): ComputerAgentReply => ({ status: "error", message });
@@ -108,12 +108,16 @@ export function createComputerHost(deps: ComputerHostDeps) {
     if (request.tool === "screenshot") {
       await deps.stepAside?.();
       signal.throwIfAborted();
-      const { image, foreground } = await os.capture(COMPUTER_IMAGE_EDGE);
+      const { image, foreground, shown } = await os.capture(COMPUTER_IMAGE_EDGE);
       signal.throwIfAborted();
-      const denied = foreground && windowDenial(foreground, deps.ownPids());
-      if (denied && NEVER_SEEN.has(denied)) {
+      // Anywhere on the screen, with the keyboard or not: those pixels would leave the computer with the picture.
+      const secret = [foreground, ...shown].some((window) => {
+        const denied = window && windowDenial(window, deps.ownPids());
+        return !!denied && NEVER_SEEN.has(denied);
+      });
+      if (secret) {
         shot = undefined;
-        return fail("A password manager or a system sign-in prompt has the keyboard, so no picture was taken. Ask the user to finish it first.");
+        return fail("A password manager or a system sign-in prompt is on the screen, so the picture was not used. Ask the user to close or minimize it first.");
       }
       shot = { imageWidth: image.imageWidth, imageHeight: image.imageHeight, width: image.width, height: image.height };
       return { status: "ok", width: image.imageWidth, height: image.imageHeight, image: { mediaType: image.mediaType, base64: image.base64 } };
@@ -146,6 +150,7 @@ export function createComputerHost(deps: ComputerHostDeps) {
       : !Number.isFinite(last.inputTick) || tickDistance(last.inputTick, reference.sentTick) > INPUT_TICK_MS;
     if (personInput) {
       stopAgent("user-input", self);
+      deps.comeBack?.({ quiet: true });
       return fail("The user used the mouse or keyboard, so the agent stopped. Wait for the user to hand control back.");
     }
     signal.throwIfAborted();
@@ -163,6 +168,7 @@ export function createComputerHost(deps: ComputerHostDeps) {
     // The pointer or the focus was changed under the input: that was the person, so it ends like any other use of the mouse.
     if (isUserIntervention(reason)) {
       stopAgent("user-input", self);
+      deps.comeBack?.({ quiet: true });
       const stopped = "The user used the mouse or keyboard, so the agent stopped. Wait for the user to hand control back.";
       return fail(partial ? `${stopped} ${partialText(reason, part)}`.slice(0, 500) : `${stopped} Nothing was done.`);
     }

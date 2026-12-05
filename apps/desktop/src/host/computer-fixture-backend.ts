@@ -14,15 +14,16 @@ export const FIXTURE_BROWSER: ScreenWindow = { app: "chrome", cls: "Chrome_Widge
 /** `inputTick`: when the system last saw input, on the same clock as `clock`. `userInput(agoMs)`: the person's input, `agoMs` before now. */
 export type FixtureComputer = ComputerBackend & {
   done: BackendAction[];
-  /** `under`: the window under a point (the browser on the right half of the screen); `focus`: the window with the keyboard. */
-  state: { inputTick: number; focus: ScreenWindow | null; under(x: number, y: number): ScreenWindow };
+  /** `under`: the window under a point (the browser on the right half of the screen); `focus`: the window with the keyboard; `shown`: what can be seen. */
+  state: { inputTick: number; focus: ScreenWindow | null; under(x: number, y: number): ScreenWindow; shown: ScreenWindow[] };
   userInput(agoMs?: number): void;
 };
 
 /** `clock`: the system's millisecond tick; a test passes the one its host clock runs on, so both move together. */
 export function createFixtureBackend(clock: () => number = () => Date.now() >>> 0): FixtureComputer {
   const done: BackendAction[] = [];
-  const state: FixtureComputer["state"] = { inputTick: (clock() - 60_000) >>> 0, focus: FIXTURE_APP, under: (x) => (x < 800 ? FIXTURE_APP : FIXTURE_BROWSER) };
+  const state: FixtureComputer["state"] = { inputTick: (clock() - 60_000) >>> 0, focus: FIXTURE_APP, under: (x) => (x < 800 ? FIXTURE_APP : FIXTURE_BROWSER),
+    shown: [FIXTURE_APP, FIXTURE_BROWSER] };
   const denied = (window: ScreenWindow | null, deny: { programs: readonly string[]; classes: readonly string[]; pids: readonly number[] }) =>
     !window || deny.pids.includes(window.pid) || deny.programs.includes(window.app) || deny.classes.includes(window.cls);
   return {
@@ -30,7 +31,7 @@ export function createFixtureBackend(clock: () => number = () => Date.now() >>> 
     userInput(agoMs = 0) { state.inputTick = (clock() - agoMs) >>> 0; },
     async capture() {
       const image: ScreenImage = { mediaType: "image/png", base64: PIXEL, imageWidth: 800, imageHeight: 450, width: 1600, height: 900 };
-      return { image, foreground: state.focus };
+      return { image, foreground: state.focus, shown: [...state.shown] };
     },
     async act(size, action, deny, signal): Promise<ActOutcome> {
       signal?.throwIfAborted();

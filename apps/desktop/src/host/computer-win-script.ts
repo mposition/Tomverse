@@ -35,6 +35,13 @@ public static class Cu {
   [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
   [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }
   [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
 
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -81,9 +88,30 @@ public static class Cu {
   static void LoadDeny(Dictionary<string, object> r) {
     DenyApps.Clear(); DenyClasses.Clear(); DenyPids.Clear();
     var deny = (Dictionary<string, object>)r["deny"];
-    foreach (object name in (object[])deny["programs"]) DenyApps.Add((string)name);
-    foreach (object cls in (object[])deny["classes"]) DenyClasses.Add((string)cls);
-    foreach (object pid in (object[])deny["pids"]) DenyPids.Add(Convert.ToInt32(pid));
+    // Any list shape the serializer gives (object[] today, ArrayList for some versions) is read the same way.
+    foreach (object name in (System.Collections.IEnumerable)deny["programs"]) DenyApps.Add((string)name);
+    foreach (object cls in (System.Collections.IEnumerable)deny["classes"]) DenyClasses.Add((string)cls);
+    foreach (object pid in (System.Collections.IEnumerable)deny["pids"]) DenyPids.Add(Convert.ToInt32(pid));
+  }
+
+  // Every top-level window that can be seen on the primary display (shown, not minimized, not cloaked, on the screen), read after
+  // the picture: the host keeps a picture from leaving while a password manager or a sign-in prompt is anywhere on it.
+  static List<object> Shown(int sw, int sh) {
+    var seen = new HashSet<string>();
+    var list = new List<object>();
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h) || IsIconic(h)) return true;
+      int cloaked;
+      if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
+      RECT r;
+      if (!GetWindowRect(h, out r)) return true;
+      if (r.Right - r.Left < 2 || r.Bottom - r.Top < 2 || r.Right <= 0 || r.Bottom <= 0 || r.Left >= sw || r.Top >= sh) return true;
+      var w = new Dictionary<string, object>();
+      Describe(h, w, "");
+      if (seen.Add(w["App"] + "|" + w["Cls"] + "|" + w["Pid"])) list.Add(w);
+      return true;
+    }, IntPtr.Zero);
+    return list;
   }
 
   // The same rule as windowDenial in computer-deny.ts: Tomverse's own processes, a program on the list or with no name, a class on the list.
@@ -103,7 +131,13 @@ public static class Cu {
     IntPtr fg = Focus();
     if (fg != IntPtr.Zero) Describe(fg, d, "fg");
     using (var full = new Bitmap(sw, sh, PixelFormat.Format32bppRgb)) {
-      using (var g = Graphics.FromImage(full)) g.CopyFromScreen(0, 0, 0, 0, new Size(sw, sh), CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
+      // SourceCopy alone: .NET Framework rejects a combined value of this enum, and with the desktop composited, layered windows are
+      // in the picture anyway.
+      using (var g = Graphics.FromImage(full)) g.CopyFromScreen(0, 0, 0, 0, new Size(sw, sh), CopyPixelOperation.SourceCopy);
+      // Read after the picture too, so a window that came up while it was taken is judged with the rest.
+      IntPtr after = Focus();
+      if (after != IntPtr.Zero && after != fg) Describe(after, d, "fg2");
+      d["shown"] = Shown(sw, sh);
       int outW = sw, outH = sh, edge = Math.Max(sw, sh);
       if (edge > maxEdge) { outW = Math.Max(1, (int)((long)sw * maxEdge / edge)); outH = Math.Max(1, (int)((long)sh * maxEdge / edge)); }
       using (var small = new Bitmap(outW, outH, PixelFormat.Format24bppRgb)) {

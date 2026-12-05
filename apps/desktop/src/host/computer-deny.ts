@@ -3,10 +3,10 @@ import type { DenyList } from "./computer-backend";
 /**
  * The windows the agent never operates on the screen. This is the only list: the Windows script checks it, in the same call and
  * right before every input, against the window under the point (a click or scroll) or the window with the keyboard (typing and keys),
- * and the host checks the window with the keyboard before a screenshot. It is by program (the executable name) and window class,
+ * and the host checks every window that can be seen on the display, and the one with the keyboard, before a picture leaves. It is by program (the executable name) and window class,
  * never by title, because a title is whatever the program writes.
  *
- * Why these: a terminal or shell would run commands without the command approvals (and the desktop shell starts programs from a
+ * Why these: a terminal, a shell or a code editor (each has a terminal inside it) would run commands without the command approvals (and the desktop shell starts programs from a
  * click); a browser may hold a signed-in account, a bank or a payment page (web pages are the browser tools' job); a password
  * manager and system settings hold secrets and security controls; remote desktop and screen sharing tools act on another
  * computer; the system's own prompts (UAC, sign-in, credential dialogs) are the person's. Tomverse Desktop itself is refused by
@@ -26,8 +26,15 @@ export const DENIED_PROGRAMS: ReadonlyArray<readonly [name: string, why: DenyRea
   ["yakuake", "terminal"], ["terminology", "terminal"], ["sakura", "terminal"], ["kgx", "terminal"], ["gnome-console", "terminal"],
   ["ptyxis", "terminal"], ["blackbox", "terminal"], ["wezterm", "terminal"], ["cool-retro-term", "terminal"], ["zsh", "terminal"],
   ["fish", "terminal"], ["sh", "terminal"], ["dash", "terminal"], ["ksh", "terminal"], ["tcsh", "terminal"], ["tmux", "terminal"],
-  // Browsers
-  ["chrome", "browser"], ["msedge", "browser"], ["firefox", "browser"], ["brave", "browser"], ["opera", "browser"], ["opera_gx", "browser"],
+  // Code editors and IDEs: each has a terminal inside it, and a run step in it would skip the command approvals
+  ["code", "editor"], ["code - insiders", "editor"], ["code-insiders", "editor"], ["codium", "editor"], ["vscodium", "editor"],
+  ["cursor", "editor"], ["windsurf", "editor"], ["kiro", "editor"], ["trae", "editor"], ["positron", "editor"], ["zed", "editor"],
+  ["devenv", "editor"], ["idea64", "editor"], ["idea", "editor"], ["pycharm64", "editor"], ["webstorm64", "editor"], ["rider64", "editor"],
+  ["clion64", "editor"], ["goland64", "editor"], ["phpstorm64", "editor"], ["rubymine64", "editor"], ["rustrover64", "editor"],
+  ["datagrip64", "editor"], ["dataspell64", "editor"], ["fleet", "editor"], ["studio64", "editor"], ["eclipse", "editor"],
+  ["sublime_text", "editor"], ["emacs", "editor"], ["gvim", "editor"], ["nvim-qt", "editor"], ["neovide", "editor"],
+  // Browsers, and the browser engine other programs embed
+  ["msedgewebview2", "browser"], ["chrome", "browser"], ["msedge", "browser"], ["firefox", "browser"], ["brave", "browser"], ["opera", "browser"], ["opera_gx", "browser"],
   ["vivaldi", "browser"], ["iexplore", "browser"], ["arc", "browser"], ["chromium", "browser"], ["tor", "browser"], ["waterfox", "browser"],
   ["librewolf", "browser"], ["zen", "browser"], ["yandex", "browser"], ["duckduckgo", "browser"],
   ["google-chrome", "browser"], ["google-chrome-stable", "browser"], ["google-chrome-beta", "browser"], ["chromium-browser", "browser"],
@@ -85,7 +92,7 @@ export const DENIED_CLASSES: ReadonlyArray<readonly [cls: string, why: DenyReaso
   ["Credential Dialog Xaml Host", "prompt"], ["Credential UI", "prompt"],
 ];
 
-export type DenyReason = "terminal" | "browser" | "secrets" | "system" | "prompt" | "shell" | "remote" | "self";
+export type DenyReason = "terminal" | "editor" | "browser" | "secrets" | "system" | "prompt" | "shell" | "remote" | "self";
 
 export type DeniableWindow = { app: string; cls: string; pid: number };
 

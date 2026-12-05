@@ -33,8 +33,12 @@ export type ActOutcome = {
 export type LastInput = { idleMs: number; inputTick: number };
 
 export interface ComputerBackend {
-  /** The primary display and the window that has the keyboard (null when none does). */
-  capture(maxEdge: number): Promise<{ image: ScreenImage; foreground: ScreenWindow | null }>;
+  /**
+   * The primary display, the window that has the keyboard (null when none does), and every window that can be seen on the display,
+   * read after the picture (`shown`, with the window that had the keyboard by then): the host keeps a picture from leaving while a
+   * password manager or a sign-in prompt is anywhere on it.
+   */
+  capture(maxEdge: number): Promise<{ image: ScreenImage; foreground: ScreenWindow | null; shown: ScreenWindow[] }>;
   /**
    * Does the action only if, at that moment and in the same call, the display is the size of the last picture (`size`) and the
    * window the input lands in (the one under the point, or the one with the keyboard) is not on `deny`; the pointer and that window

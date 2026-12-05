@@ -21,11 +21,24 @@ const actSection = (() => {
 })();
 const between = (from: string, to: string) => actSection.slice(actSection.indexOf(from), actSection.indexOf(to));
 
-test("the script captures the primary display only and sends no window list, no window picture and no window activation", () => {
+test("the script captures the primary display only and sends no window picture and no window activation", () => {
   assert.match(WINDOWS_COMPUTER_SCRIPT, /CopyFromScreen\(0, 0, 0, 0, new Size\(sw, sh\)/);
-  for (const gone of ["PrintWindow", "EnumWindows", "SetForegroundWindow", "keybd_event", "op == \"list\"", "op == \"info\""]) {
+  // .NET Framework refuses a combined CopyPixelOperation, so the picture is a plain source copy.
+  assert.match(WINDOWS_COMPUTER_SCRIPT, /new Size\(sw, sh\), CopyPixelOperation\.SourceCopy\);/);
+  for (const gone of ["PrintWindow", "SetForegroundWindow", "keybd_event", "op == \"list\"", "op == \"info\""]) {
     assert.ok(!WINDOWS_COMPUTER_SCRIPT.includes(gone), gone);
   }
+});
+
+test("the windows that can be seen are read after the picture, so the host can keep a secret window's pixels from leaving", () => {
+  const capture = WINDOWS_COMPUTER_SCRIPT.slice(WINDOWS_COMPUTER_SCRIPT.indexOf("static Dictionary<string, object> Capture("));
+  assert.ok(capture.indexOf('d["shown"] = Shown(sw, sh);') > capture.indexOf("CopyFromScreen("), "the list is read after the picture");
+  assert.ok(capture.indexOf('Describe(after, d, "fg2")') > capture.indexOf("CopyFromScreen("), "and the keyboard is looked at again");
+  const shown = WINDOWS_COMPUTER_SCRIPT.slice(WINDOWS_COMPUTER_SCRIPT.indexOf("static List<object> Shown("), WINDOWS_COMPUTER_SCRIPT.indexOf("static bool Denied("));
+  for (const part of ["IsWindowVisible(h)", "IsIconic(h)", "DwmGetWindowAttribute(h, 14,", "GetWindowRect(h, out r)"]) assert.ok(shown.includes(part), part);
+  // The deny list is read as any list the serializer gives.
+  assert.equal((WINDOWS_COMPUTER_SCRIPT.match(/\(System\.Collections\.IEnumerable\)deny\[/g) ?? []).length, 3);
+  assert.ok(!WINDOWS_COMPUTER_SCRIPT.includes("(object[])"));
 });
 
 test("every action loads the deny list it was sent and checks the window at the point, or with the keyboard, before any input", () => {

@@ -115,7 +115,11 @@ export function createWindowsBackend(options: { powershell?: string; args?: stri
       if (typeof answer.base64 !== "string") throw new Error("The screen could not be captured.");
       const image: ScreenImage = { mediaType: answer.mediaType === "image/jpeg" ? "image/jpeg" : "image/png", base64: answer.base64,
         imageWidth: Number(answer.imageW), imageHeight: Number(answer.imageH), width: Number(answer.physW), height: Number(answer.physH) };
-      return { image, foreground: windowOf(answer, "fg") };
+      // Without the list of what is on the screen the picture cannot be checked, so it is not returned.
+      if (!Array.isArray(answer.shown)) throw new Error("The screen could not be checked.");
+      const shown = (answer.shown as unknown[]).map((entry) => entry && typeof entry === "object" ? windowOf(entry as Record<string, unknown>, "") : null);
+      const after = windowOf(answer, "fg2");
+      return { image, foreground: windowOf(answer, "fg"), shown: [...shown.filter((entry): entry is ScreenWindow => !!entry), ...(after ? [after] : [])] };
     },
     async act(size, action: BackendAction, deny, signal?: AbortSignal): Promise<ActOutcome> {
       const answer = await call("act", { w: size.width, h: size.height, deny, ...action }, CALL_TIMEOUT_MS, signal);

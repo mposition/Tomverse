@@ -81,7 +81,7 @@ export function partialText(reason: string, part: { typed: number; delivered: nu
 }
 
 const DENIED: Record<string, string> = {
-  self: "Tomverse Desktop", terminal: "a terminal", browser: "a browser (use the browser_* tools for web pages)", secrets: "a password manager",
+  self: "Tomverse Desktop", terminal: "a terminal", editor: "a code editor (its terminal would skip the command approvals)", browser: "a browser (use the browser_* tools for web pages)", secrets: "a password manager",
   system: "system settings", prompt: "a system prompt", shell: "the desktop or the taskbar", remote: "a remote-control program",
 };
 

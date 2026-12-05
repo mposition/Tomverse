@@ -4251,12 +4251,17 @@ const computer = createDesktopComputer({
   comeBack: computerComeBack,
 });
 
-/** Brings the Tomverse window back after it stepped aside for the agent: the run ended, the person pressed the stop key, or a card needs them. */
-function computerComeBack() {
+/**
+ * Brings the Tomverse window back after it stepped aside for the agent: the run ended, the person pressed the stop key, or a card
+ * needs them. `quiet`: the person took the mouse or keyboard for another program, so the window comes back without the focus.
+ */
+function computerComeBack(options?: { quiet?: boolean }) {
   if (!computerSteppedAside) return;
   computerSteppedAside = false;
   const window = mainWindow;
-  if (window && !window.isDestroyed() && window.isMinimized()) window.restore();
+  if (!window || window.isDestroyed() || !window.isMinimized()) return;
+  if (options?.quiet) window.showInactive();
+  else window.restore();
 }
 
 /** The panel is the person's, in Chat, Review and Code alike: it needs no project and no Code connection, only the signed-in account (or none). */

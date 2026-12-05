@@ -11,11 +11,12 @@ const OWN = 777;
 
 // ── The deny list ─────────────────────────────────────────────────────────
 
-test("windows the agent never operates: terminals, browsers, password managers, system, prompts, remote control, the desktop shell and Tomverse itself", () => {
+test("windows the agent never operates: terminals, code editors, browsers, password managers, system, prompts, remote control, the desktop shell and Tomverse itself", () => {
   const denied = (app: string, cls = "Anything", pid = 1) => windowDenial({ app, cls, pid }, [OWN]);
   for (const [app, why] of [
     ["cmd", "terminal"], ["powershell", "terminal"], ["pwsh", "terminal"], ["WindowsTerminal", "terminal"], ["wsl", "terminal"], ["bash.exe", "terminal"],
-    ["chrome", "browser"], ["msedge", "browser"], ["firefox", "browser"], ["brave", "browser"], ["Opera", "browser"],
+    ["Code", "editor"], ["Code - Insiders", "editor"], ["Cursor", "editor"], ["Windsurf", "editor"], ["devenv", "editor"], ["idea64", "editor"],
+    ["chrome", "browser"], ["msedge", "browser"], ["firefox", "browser"], ["brave", "browser"], ["Opera", "browser"], ["msedgewebview2", "browser"],
     ["1Password", "secrets"], ["Bitwarden", "secrets"], ["KeePassXC", "secrets"], ["lastpass", "secrets"],
     ["SystemSettings", "system"], ["regedit", "system"], ["taskmgr", "system"], ["mmc", "system"], ["ApplicationFrameHost", "system"],
     ["consent", "prompt"], ["LogonUI", "prompt"], ["CredentialUIBroker", "prompt"], ["explorer", "shell"],
@@ -37,7 +38,7 @@ test("the deny list is one list with no duplicates, in lower case, and the backe
   assert.equal(new Set(names).size, names.length);
   assert.ok(names.every((name) => name === name.toLowerCase() && !name.endsWith(".exe")));
   assert.equal(new Set(DENIED_CLASSES.map(([cls]) => cls)).size, DENIED_CLASSES.length);
-  for (const required of ["cmd", "powershell", "pwsh", "windowsterminal", "chrome", "msedge", "firefox", "1password", "bitwarden", "keepass", "systemsettings", "taskmgr", "regedit", "consent", "logonui", "explorer"]) {
+  for (const required of ["cmd", "powershell", "pwsh", "windowsterminal", "code", "cursor", "msedgewebview2", "chrome", "msedge", "firefox", "1password", "bitwarden", "keepass", "systemsettings", "taskmgr", "regedit", "consent", "logonui", "explorer"]) {
     assert.ok(names.includes(required), required);
   }
   const list = denyList([OWN]);
@@ -105,7 +106,7 @@ function rig(over: { enabled?: boolean; backend?: boolean; stopKey?: boolean; cl
     reply: (_run, _request, reply) => replies.push(reply), clean: over.clean ?? ((text) => text),
     registerStopKey: (handler) => { if (over.stopKey === false) return false; stopHandler = handler; return true; },
     unregisterStopKey: () => { stopHandler = undefined; }, now: () => clock,
-    stepAside: async () => { moves.push("aside"); }, comeBack: () => { moves.push("back"); },
+    stepAside: async () => { moves.push("aside"); }, comeBack: (options) => { moves.push(options?.quiet ? "back-quiet" : "back"); },
   };
   const host = createComputerHost(deps);
   const ask = async (request: unknown, runId = "run") => { const before = replies.length; await host.handle({ runId, requestId: "r" + before, request }); return replies.slice(before); };
@@ -184,14 +185,21 @@ test("input that would land in a window the agent never operates is refused at t
   assert.equal(errorOf(await r.ask(ENTER)), "ok");
 });
 
-test("no picture is taken while a password manager or a system sign-in prompt has the keyboard", async () => {
-  for (const focus of [{ app: "1Password", cls: "X", pid: 9 }, { app: "CredentialUIBroker", cls: "X", pid: 9 }, { app: "LogonUI", cls: "X", pid: 9 }]) {
-    const r = rig();
-    await r.ask({ tool: "screenshot" });
-    r.backend.state.focus = focus;
-    assert.match(errorOf(await r.ask({ tool: "screenshot" })), /no picture was taken/, focus.app);
-    // The earlier picture is forgotten too: nothing can be acted on until a picture is taken again.
-    assert.match(errorOf(await r.ask(click(1, 1))), /screenshot first/, focus.app);
+test("no picture is used while a password manager or a system sign-in prompt is on the screen, with the keyboard or not", async () => {
+  for (const secret of [{ app: "1Password", cls: "X", pid: 9 }, { app: "CredentialUIBroker", cls: "X", pid: 9 }, { app: "LogonUI", cls: "X", pid: 9 }]) {
+    for (const where of ["focus", "shown"] as const) {
+      const r = rig();
+      await r.ask({ tool: "screenshot" });
+      if (where === "focus") r.backend.state.focus = secret;
+      else r.backend.state.shown = [FIXTURE_APP, secret, FIXTURE_BROWSER];
+      assert.match(errorOf(await r.ask({ tool: "screenshot" })), /is on the screen, so the picture was not used/, `${secret.app} ${where}`);
+      // The earlier picture is forgotten too: nothing can be acted on until a picture is taken again.
+      assert.match(errorOf(await r.ask(click(1, 1))), /screenshot first/, secret.app);
+      // Once it is closed or minimized, the screen can be seen again.
+      r.backend.state.focus = FIXTURE_APP;
+      r.backend.state.shown = [FIXTURE_APP, FIXTURE_BROWSER];
+      assert.equal((await r.ask({ tool: "screenshot" }))[0]!.status, "ok");
+    }
   }
   // A browser in front is only refused for input; its picture may be taken.
   const r = rig();
@@ -232,6 +240,8 @@ test("the person touching the mouse or keyboard stops the agent; their approval 
   assert.equal(r.host.state().control, "stopped");
   assert.equal(r.host.state().notice, "user-input");
   assert.equal(r.backend.done.length, 2);
+  // Tomverse comes back where the person can hand control back, without taking the keyboard from what they are doing.
+  assert.equal(r.moves.at(-1), "back-quiet");
   // Even when the person is idle again, the agent stays stopped until they hand control back.
   r.backend.userInput(60_000);
   assert.match(errorOf(await r.ask(ENTER)), /stopped the agent/);
