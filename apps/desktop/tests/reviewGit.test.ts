@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -228,6 +228,7 @@ test("after Desktop rebuilds the branch on a newer base, the review restarts fro
   git(root, "cherry-pick", task);
   const sha = git(root, "rev-parse", "HEAD");
   const moved = await reanchorTaskReviewBase(base, { sha, replayed: 1 });
+  assert.ok(typeof moved === "object");
   assert.notEqual(moved.head, start);
   const patch = await readTaskReviewPatch(project, moved);
   assert.ok("diff" in patch);
@@ -236,6 +237,29 @@ test("after Desktop rebuilds the branch on a newer base, the review restarts fro
   assert.doesNotMatch(patch.diff, /newer base|other work in progress/);
   disposeTaskReviewBase(moved);
   disposeTaskReviewBase(moved);
+});
+
+test("a tracked file reached through a linked directory outside the project is never snapshotted, and a rebuild that cannot be re-anchored is not reviewed", { skip: !gitAvailable }, async (t) => {
+  const { temp, root } = makeRepo(t);
+  const project = bindProjectRoot(root);
+  // A force-added file in an ignored folder; the folder is then replaced by a link to a folder outside the project.
+  writeFileSync(join(root, ".gitignore"), "linked\n");
+  mkdirSync(join(root, "linked"));
+  writeFileSync(join(root, "linked", "a.txt"), "inside\n");
+  git(root, "add", ".gitignore");
+  git(root, "add", "-f", "linked/a.txt");
+  git(root, "commit", "-q", "-m", "ignored folder");
+  const outside = join(temp, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "a.txt"), "outside bytes\n");
+  rmSync(join(root, "linked"), { recursive: true, force: true });
+  symlinkSync(outside, join(root, "linked"), process.platform === "win32" ? "junction" : "dir");
+  assert.equal(await captureTaskReviewBase(project), "dirty");
+  rmSync(join(root, "linked"), { recursive: true, force: true });
+  git(root, "checkout", "--", "linked/a.txt");
+  const base = await captureTaskReviewBase(project);
+  assert.ok(typeof base === "object");
+  assert.equal(await reanchorTaskReviewBase(base, { sha: "0".repeat(40), replayed: 1 }), "workspace");
 });
 
 test("automatic review captures only changes since the clean starting commit, including new files and edits committed during the task", { skip: !gitAvailable }, async (t) => {

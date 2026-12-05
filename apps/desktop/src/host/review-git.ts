@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -153,6 +153,7 @@ async function snapshotTree(base: { executable: string; root: string; store: str
   if (changed.length > MAX_SNAPSHOT_PATHS) return null;
   const present: Array<{ path: string; executable: boolean }> = [];
   const removed: string[] = [];
+  const realRoot = realpathSync.native(root);
   for (const path of changed) {
     if (path.includes("\uFFFD") || /[\u0000-\u001f]/.test(path)) return null;
     const absolute = join(root, path);
@@ -160,6 +161,10 @@ async function snapshotTree(base: { executable: string; root: string; store: str
     let info: ReturnType<typeof lstatSync> | undefined;
     try { info = lstatSync(absolute); } catch { removed.push(path); continue; }
     if (!info.isFile() || info.size > MAX_SNAPSHOT_FILE_BYTES) return null;
+    // lstat and git follow a linked directory on the way to the file: its real location must still be inside the project.
+    let real: string;
+    try { real = realpathSync.native(absolute); } catch { return null; }
+    if (!inProjectFolder(realRoot, real)) return null;
     present.push({ path, executable: (Number(info.mode) & 0o111) !== 0 });
   }
   const blobs = present.length
@@ -243,17 +248,21 @@ export function disposeTaskReviewBase(base: { store: string } | string | undefin
  * After Desktop rebuilt the branch on a freshly fetched base (the agent "branch" action), HEAD no longer descends from where the task
  * started, and the task's own changes are the replayed commits. The snapshot restarts from the commit they were replayed onto, with
  * the uncommitted changes of other work as they were when the task started (not the folder now, which also holds the task's own
- * uncommitted edits) on top, so the review still sends every change of the task and only those.
+ * uncommitted edits) on top, so the review still sends every change of the task and only those. When that cannot be built the task is
+ * not reviewed ("workspace"): the old starting point would also send the new base's own commits.
  */
-export async function reanchorTaskReviewBase<T>(base: T, branched: { sha: string; replayed: number }): Promise<T> {
+export async function reanchorTaskReviewBase<T>(base: T, branched: { sha: string; replayed: number }): Promise<T | "workspace"> {
   if (!base || typeof base !== "object" || !("store" in base)) return base;
   const current = base as unknown as TaskReviewGit;
+  let tree: string | null = null;
+  let start = "";
   try {
-    const start = (await git(current.executable, current.root, ["rev-parse", "--verify", "--quiet", branched.sha + "~" + branched.replayed + "^{commit}"])).trim();
-    if (!/^[0-9a-f]{40,64}$/.test(start)) return base;
-    const tree = await overlayTree(current, start);
-    return (tree ? { ...current, head: start, tree } : base) as T;
-  } catch { return base; }
+    start = (await git(current.executable, current.root, ["rev-parse", "--verify", "--quiet", branched.sha + "~" + branched.replayed + "^{commit}"])).trim();
+    if (/^[0-9a-f]{40,64}$/.test(start)) tree = await overlayTree(current, start);
+  } catch { tree = null; }
+  if (tree) return { ...current, head: start, tree } as T;
+  disposeTaskReviewBase(current);
+  return "workspace";
 }
 
 /**
