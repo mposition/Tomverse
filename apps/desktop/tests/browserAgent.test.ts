@@ -6,13 +6,13 @@ import { agentWebUrl, browserCommand, classifyBrowserAddress, elementPickId, loo
 import { appendElementComments, attachedPickIds, MAX_ATTACHED_PICTURES, MAX_ELEMENT_COMMENTS, serializeElementComments, type ElementComment } from "../src/element-comment";
 import { createBrowserAgentBridge, type BridgeDeps, type BridgeRun, type BridgeTab } from "../src/host/browser-agent-bridge";
 import { cleanReply, formatAxTree, formatPageText, MAX_CONSOLE_ENTRIES, pushConsoleEntry, type ConsoleEntry } from "../src/host/browser-agent-format";
-import { agentMayUsePage, agentNavigateTarget, agentRequestRefusal, sameApprovedSite, type AgentGateInput } from "../src/host/browser-agent-policy";
+import { agentMayUsePage, agentNavigateTarget, agentRequestRefusal, sameApprovedSite, samePage, type AgentGateInput } from "../src/host/browser-agent-policy";
 import { locateScript } from "../src/host/browser-agent-page";
 import { forgetPicks, pictureFor, rememberPick } from "../src/host/browser-pick-store";
 
 const TAB = "11111111-1111-4111-8111-111111111111";
 const base: AgentGateInput = {
-  enabled: true, eventRunId: "run-1", activeRunId: "run-1", taskId: "s-20261126-000000-aaaaaa", taskRunning: true, apiExecution: true,
+  enabled: true, eventRunId: "run-1", activeRunId: "run-1", taskId: "s-20261126-000000-aaaaaa", taskRunning: true, toolsGiven: true,
   suspended: false, scope: "scope-a", tool: "read", pickedScreenshot: false, agent: undefined,
 };
 const own = { tab: TAB, taskId: base.taskId!, scope: "scope-a", runId: "run-1", control: "active" as const };
@@ -45,7 +45,7 @@ test("a request is refused unless the tools are on, the run is the live one, and
   assert.match(agentRequestRefusal({ ...base, agent: own, enabled: false })!, /not turned on/);
   assert.match(agentRequestRefusal({ ...base, agent: own, scope: null })!, /not available/);
   assert.match(agentRequestRefusal({ ...base, agent: own, taskId: null })!, /not available/);
-  for (const change of [{ eventRunId: "run-0" }, { activeRunId: null }, { taskRunning: false }, { apiExecution: false }, { suspended: true }]) {
+  for (const change of [{ eventRunId: "run-0" }, { activeRunId: null }, { taskRunning: false }, { toolsGiven: false }, { suspended: true }]) {
     assert.match(agentRequestRefusal({ ...base, agent: own, ...change })!, /not running/, JSON.stringify(change));
   }
   assert.match(agentRequestRefusal({ ...base })!, /No browser page is open/);
@@ -114,12 +114,12 @@ test("every string of a reply passes the host's credential filter, and an error 
 // ---- the bridge, with the browser replaced by a fake ----------------------------------------------
 
 type Calls = string[];
-function harness(options: { run?: Partial<BridgeRun>; enabled?: boolean; web?: boolean } = {}) {
+function harness(options: { run?: Partial<BridgeRun>; enabled?: boolean; web?: boolean; mayAct?: () => boolean } = {}) {
   const calls: Calls = [];
   const replies: Array<{ runId: string; requestId: string; reply: BrowserAgentReply }> = [];
   const published: BrowserState[] = [];
   const picked: ElementPick[] = [];
-  let run: BridgeRun = { runId: "run-1", taskId: "s-20261126-000000-aaaaaa", running: true, apiExecution: true, suspended: false, scope: "scope-a", ...options.run };
+  let run: BridgeRun = { runId: "run-1", taskId: "s-20261126-000000-aaaaaa", running: true, toolsGiven: true, suspended: false, scope: "scope-a", ...options.run };
   let url = "";
   let blocked: string | null = null;
   const tabs = new Map<string, BridgeTab>();
@@ -130,8 +130,8 @@ function harness(options: { run?: Partial<BridgeRun>; enabled?: boolean; web?: b
     waitForLoad: async () => undefined,
     where: () => ({ url, title: "Fixture" }),
     read: async (mode: string) => (calls.push("read " + mode), { status: "ok", url, text: "Counter: 0" } as BrowserAgentReply),
-    click: async (selector: string, origin: string, signal: AbortSignal) => {
-      calls.push(`click ${selector} ${origin}`);
+    click: async (selector: string, origin: string, signal: AbortSignal, page?: string) => {
+      calls.push(`click ${selector} ${origin}${page ? " " + page : ""}`);
       if (release) await new Promise<void>((resolve, reject) => { release = resolve; signal.addEventListener("abort", () => reject(signal.reason), { once: true }); });
       return { status: "ok", url } as BrowserAgentReply;
     },
@@ -156,6 +156,7 @@ function harness(options: { run?: Partial<BridgeRun>; enabled?: boolean; web?: b
     publishPick: (pick) => picked.push(pick),
     reply: (runId, requestId, reply) => replies.push({ runId, requestId, reply }),
     clean: (text) => text.replaceAll("tvk_secret", "[removed]"),
+    ...(options.mayAct ? { mayAct: options.mayAct } : {}),
   };
   const bridge = createBrowserAgentBridge(deps);
   let counter = 0;
@@ -263,6 +264,8 @@ test("a click is passed with the approved site; a picked element's picture is se
   await h.ask({ tool: "navigate", url: "http://localhost:3000/" });
   await h.ask({ tool: "click", selector: "#add", origin: "http://localhost:3000" });
   assert.deepEqual(h.calls.slice(-1), ["click #add http://localhost:3000"]);
+  await h.ask({ tool: "click", selector: "#add", origin: "http://localhost:3000", url: "http://localhost:3000/" });
+  assert.deepEqual(h.calls.slice(-1), ["click #add http://localhost:3000 http://localhost:3000/"], "the approved page goes to the driver");
   rememberPick("pick-0123abcd", { mediaType: "image/png", base64: "AAEC", url: "http://localhost:3000/" });
   const fresh = harness();
   const picture = await fresh.ask({ tool: "screenshot", pick: "pick-0123abcd" });
@@ -526,4 +529,28 @@ test("the panel's switch command for public sites is typed", () => {
   assert.ok(browserCommand.safeParse({ type: "agent-web", enabled: true }).success);
   assert.equal(browserCommand.safeParse({ type: "agent-web" }).success, false);
   assert.equal(browserCommand.safeParse({ type: "agent-web", enabled: true, extra: 1 }).success, false);
+});
+
+test("an act runs only on the page that was approved, fragment included", () => {
+  assert.equal(samePage("http://localhost:3000/admin?tab=a", "http://localhost:3000/admin?tab=a"), true);
+  assert.equal(samePage("http://localhost:3000/#/view", "http://localhost:3000/#/delete"), false, "a hash-routed app shows another screen");
+  assert.equal(samePage("http://localhost:3000/page-a", "http://localhost:3000/page-b"), false);
+  assert.equal(samePage("http://localhost:3000/admin?tab=a", "http://localhost:3000/admin?tab=b"), false);
+  assert.equal(samePage("not a url", "http://localhost:3000/"), false);
+  assert.equal(browserAgentRequest.safeParse({ tool: "click", selector: "#a", origin: "http://localhost:3000", url: "http://localhost:3000/a" }).success, true);
+});
+
+test("Read only chosen after the approval stops the click and the typing in the main process too", async () => {
+  let readOnly = false;
+  const h = harness({ mayAct: () => !readOnly });
+  await h.ask({ tool: "navigate", url: "http://localhost:3000/" });
+  readOnly = true;
+  for (const request of [{ tool: "click", selector: "#add", origin: "http://localhost:3000" },
+    { tool: "type", selector: "#q", origin: "http://localhost:3000", text: "x", clear: false, submit: false }] as const) {
+    assert.match(((await h.ask(request)) as { message: string }).message, /Read only/);
+  }
+  assert.ok(!h.calls.some((call) => call.startsWith("click")), "nothing reached the tab");
+  readOnly = false;
+  await h.ask({ tool: "click", selector: "#add", origin: "http://localhost:3000" });
+  assert.deepEqual(h.calls.slice(-1), ["click #add http://localhost:3000"]);
 });

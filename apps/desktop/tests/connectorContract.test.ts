@@ -70,6 +70,8 @@ test("failure codes keep the web page's wording and unknown codes become a gener
   assert.equal(connectorFailureKey("previous_outcome_unknown"), "unknown");
   for (const code of ["invalid_custom_url", "unsafe_endpoint", "unsafe_address"] as const) assert.equal(connectorFailureKey(code), "customUrlRefused");
   assert.equal(connectorFailureKey("oauth_discovery_failed"), "customOAuthUnsupported");
+  assert.equal(connectorFailureKey("oauth_registration_refused"), "registrationRefused");
+  assert.equal(connectorFailureCode("oauth_registration_refused"), "oauth_registration_refused");
   assert.equal(connectorFailureKey("oauth_flow_expired"), "expired");
   assert.equal(connectorFailureKey("connector_disabled"), "serverSetup");
   assert.equal(connectorFailureKey("request_failed"), "error");

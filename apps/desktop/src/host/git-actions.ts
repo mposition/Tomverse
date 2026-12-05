@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { isAbsolute, resolve } from "node:path";
+import { closeSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
 import type {
   AgentGitResult, GitApprovalView, GitErrorCode, GitFailure, GitFileStatus, GitPublishInput, GitPublishResult, GitStatusResult, PullRequestDraft,
@@ -7,9 +9,13 @@ import type {
 import { assertNoWorktreeOverrides } from "./git-worktree";
 import { ApprovalLedger, digestOf } from "./git-approval-ledger";
 import { cleanExternalText, createPullRequest, githubRepoOfRemote, readGhStatus, type GhRunner } from "./github-cli";
+import { acpSecretPath } from "./provider-cli-acp";
 import { resolveProgram, runProgram, type ProcessResult } from "./tool-process";
 
-export type GitRun = (args: readonly string[], options?: { input?: string; timeoutMs?: number }) => Promise<ProcessResult>;
+/** `index`: a separate index file the command reads and writes instead of the repository's own (GIT_INDEX_FILE). */
+export type GitRun = (args: readonly string[], options?: { input?: string; timeoutMs?: number; index?: string; author?: GitAuthor }) => Promise<ProcessResult>;
+/** The author a replayed commit keeps: the original commit's, never a value the agent sent. */
+export type GitAuthor = { name: string; email: string; date: string };
 export type GitContext = {
   /** The repository's top folder: every command runs here, so the paths `git status` prints mean what they say. */
   top: string;
@@ -23,8 +29,16 @@ export type GitContext = {
   /** The GitHub repository an address names. Replaceable so tests can use a local bare remote as "GitHub". */
   githubRepo: (url: string) => string | null;
 };
-/** Opens the card for a ticket the main process issued and resolves true only when the person approved it. */
-export type ApprovalRequester = (view: GitApprovalView, ticket: string) => Promise<boolean>;
+/**
+ * Opens the card for a ticket the main process issued and resolves true only when the person approved it. `unseen.safe` says whether
+ * what the action would send holds no credential-named file and no secret; only then may Allow all approve an agent's action unseen,
+ * and the requester then sets `unseen.granted` so the action checks again what it actually records, and `unseen.holds`, read right before
+ * each Git step: an approval given unseen lasts only while what granted it (Allow all, the asking run) still holds.
+ */
+export type UnseenCheck = { safe(): Promise<boolean>; granted: boolean; holds?(): boolean };
+/** Read right before each step that records or sends: the asking run is still current, and an unseen approval still holds. */
+const stillOn = (approvals: GitApprovals, unseen?: UnseenCheck) => approvals.stillAllowed?.() !== false && (!unseen?.granted || unseen.holds?.() === true);
+export type ApprovalRequester = (view: GitApprovalView, ticket: string, unseen?: UnseenCheck) => Promise<boolean>;
 export type GitApprovals = { ledger: ApprovalLedger; request: ApprovalRequester; stillAllowed?(): boolean };
 
 const MAX_FILES = 500;
@@ -56,7 +70,9 @@ export async function openGitContext(folder: string, options: {
   const executable = resolveProgram("git", env, folder);
   if (!executable) return null;
   const runIn = (cwd: string): GitRun => (args, run) => runProgram(executable, [...baseArguments(options.hooksOff), ...args],
-    { cwd, env, timeoutMs: run?.timeoutMs ?? 20_000, ...(run?.input === undefined ? {} : { input: run.input }) });
+    { cwd, env: { ...env, ...(run?.index ? { GIT_INDEX_FILE: run.index } : {}),
+      ...(run?.author ? { GIT_AUTHOR_NAME: run.author.name, GIT_AUTHOR_EMAIL: run.author.email, GIT_AUTHOR_DATE: run.author.date } : {}) }, timeoutMs: run?.timeoutMs ?? 20_000,
+      ...(run?.input === undefined ? {} : { input: run.input }) });
   const probe = await runIn(folder)(["rev-parse", "--show-toplevel"]);
   if (probe.code !== 0 || !probe.stdout.trim()) return null;
   const top = resolve(probe.stdout.trim());
@@ -152,6 +168,151 @@ export async function createBranch(ctx: GitContext, name: string): Promise<{ sta
   return created.code === 0 ? { status: "ok", branch: name } : fail("unavailable");
 }
 
+const MAX_UNSEEN_FILE = 1024 * 1024;
+const MAX_UNSEEN_TOTAL = 4 * 1024 * 1024;
+/** A secret in the text, or in it with NUL bytes removed: a token saved as UTF-16 has a NUL after each ASCII letter. */
+const holdsSecret = (text: string) => detectSecrets(text).length > 0 || (text.includes("\0") && detectSecrets(text.replaceAll("\0", "")).length > 0);
+const unseenSecret = (path: string, text: string) => acpSecretPath(path) || holdsSecret(text);
+
+/** The files an agent's commit would record, read from the worktree: none may be named like a credential or hold a secret. */
+function commitUnseenSafe(ctx: GitContext, input: { message: string; paths: string[] }) {
+  if (detectSecrets(input.message).length) return false;
+  let total = 0;
+  for (const path of input.paths) {
+    if (acpSecretPath(path)) return false;
+    let stat;
+    try { stat = lstatSync(join(ctx.top, path)); } catch { continue; } // A deletion records no content.
+    if (!stat.isFile()) { if (stat.isSymbolicLink()) continue; return false; }
+    total += stat.size;
+    if (stat.size > MAX_UNSEEN_FILE || total > MAX_UNSEEN_TOTAL) return false;
+    try { if (unseenSecret(path, readFileSync(join(ctx.top, path), "latin1"))) return false; } catch { return false; }
+  }
+  return true;
+}
+
+const objectId = /^[0-9a-f]{40,64}$/;
+
+/**
+ * For a commit approved without a card: Git's own `index.lock` on the person's index, held from the copy to the end, and a private
+ * copy of the index that `git add`, its check and `git commit` use (GIT_INDEX_FILE). While the lock is held no Git command can stage
+ * into the person's index, so it is exactly the copy: a refused commit releases the lock and leaves it untouched; a commit replaces
+ * it with the copy (`adopt`), so the committed paths match the new commit as after an ordinary commit. Null when the lock is taken.
+ */
+async function lockedIndex(ctx: GitContext) {
+  const where = await text(ctx, ["rev-parse", "--git-path", "index"]);
+  if (!where) return null;
+  const index = resolve(ctx.top, where);
+  const lockPath = index + ".lock";
+  const path = index + ".tomverse-" + randomUUID();
+  let lock: number | null;
+  try { lock = openSync(lockPath, "wx"); } catch { return null; }
+  // The lock file is ours until it is renamed over the index: whatever fails before that, it is removed so Git is not left blocked.
+  let ownsLockFile = true;
+  const release = () => {
+    if (lock !== null) { try { closeSync(lock); } catch { /* already closed */ } lock = null; }
+    if (ownsLockFile) { ownsLockFile = false; try { rmSync(lockPath, { force: true }); } catch { /* gone */ } }
+    try { rmSync(path, { force: true }); } catch { /* a leftover copy is harmless */ }
+  };
+  try {
+    let copied: Buffer | null = null;
+    try { copied = readFileSync(index); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    if (copied) writeFileSync(path, copied, { flag: "wx" });
+  } catch { release(); return null; }
+  return {
+    path, release,
+    adopt() {
+      if (lock === null) return false;
+      try {
+        writeSync(lock, readFileSync(path));
+        closeSync(lock);
+        lock = null;
+        renameSync(lockPath, index);
+        ownsLockFile = false;
+        return true;
+      } catch { return false; } finally { release(); }
+    },
+  };
+}
+
+/**
+ * The objects themselves, as Git stores them (a commit with its message, a file's whole content, binary or not), read in one batch:
+ * none may hold a secret. Checked whole, not as a patch, so a secret written over two lines still matches. Too much to read is refused.
+ */
+async function objectsSafe(ctx: GitContext, ids: string[]) {
+  if (!ids.length) return true;
+  const sizes = await ctx.run(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], { input: ids.join("\n") + "\n", timeoutMs: 30_000 });
+  if (sizes.code !== 0 || sizes.truncated) return false;
+  let total = 0;
+  for (const line of sizes.stdout.split("\n").filter(Boolean)) {
+    const [, type, size] = line.split(" ");
+    if (type !== "commit" && type !== "blob") return false;
+    total += Number(size);
+    if (!(Number(size) <= MAX_UNSEEN_FILE) || total > MAX_UNSEEN_TOTAL - 64 * 1024) return false;
+  }
+  const read = await ctx.run(["cat-file", "--batch"], { input: ids.join("\n") + "\n", timeoutMs: 60_000 });
+  return read.code === 0 && !read.truncated && !holdsSecret(read.stdout);
+}
+
+/**
+ * Every object a push would send: what `head` reaches and the push address does not hold, read from that address itself (`ls-remote`;
+ * remote-tracking refs may be stale or name another address). That is what Git packs, merges and binary files included: every commit
+ * (its message) and every file (its path and whole content). A branch the address deletes between this read and the push may make Git
+ * send commits the address held a moment ago; their content was already there, so nothing new leaves. The pull request's title and
+ * body are checked too.
+ */
+async function publishUnseenSafe(ctx: GitContext, view: NonNullable<GitApprovalView["publish"]>) {
+  if (view.pullRequest && detectSecrets(view.pullRequest.title + "\n" + view.pullRequest.body).length) return false;
+  const heads = await ctx.run(["ls-remote", "--heads", "--", view.remote.url], { timeoutMs: 60_000 });
+  if (heads.code !== 0 || heads.truncated) return false;
+  const remoteHeads = [...new Set(heads.stdout.split("\n").map((line) => line.split("\t")[0]?.trim() ?? "").filter((sha) => objectId.test(sha)))];
+  let held: string[] = [];
+  if (remoteHeads.length) {
+    const types = await ctx.run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: remoteHeads.join("\n") + "\n", timeoutMs: 30_000 });
+    if (types.code !== 0 || types.truncated) return false;
+    held = types.stdout.split("\n").map((line) => line.split(" ")).filter(([, type]) => type === "commit").map(([sha]) => sha!);
+  }
+  const revisions = { input: [view.head, ...held.map((sha) => "^" + sha)].join("\n") + "\n", timeoutMs: 60_000 };
+  // rev-list names each object once, by the first path it met: a new `.env` whose content the address already holds is not listed.
+  // Every path each new commit writes, against each of its parents (merges included), is judged by name here.
+  // `--root`: a new root commit lists every file it writes, whatever the person's log.showRoot setting.
+  const written = await ctx.run(["log", "--stdin", "--root", "-m", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=d"], revisions);
+  if (written.code !== 0 || written.truncated) return false;
+  if (written.stdout.split("\0").filter(Boolean).some((path) => acpSecretPath(path.replace(/^\n+/, "")))) return false;
+  const listed = await ctx.run(["rev-list", "--objects", "--stdin"], revisions);
+  if (listed.code !== 0 || listed.truncated) return false;
+  const ids: string[] = [];
+  for (const line of listed.stdout.split("\n").filter(Boolean)) {
+    const space = line.indexOf(" ");
+    const id = space < 0 ? line : line.slice(0, space);
+    // A path Git cannot print on one line is not judged in part.
+    if (!objectId.test(id)) return false;
+    if (space >= 0 && line.length > space + 1 && acpSecretPath(line.slice(space + 1))) return false;
+    ids.push(id);
+  }
+  // Trees hold only names, checked above; commits and files are read whole.
+  const kinds = await ctx.run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: ids.join("\n") + "\n", timeoutMs: 30_000 });
+  if (kinds.code !== 0 || kinds.truncated) return false;
+  return objectsSafe(ctx, kinds.stdout.split("\n").map((line) => line.split(" ")).filter(([, type]) => type !== "tree").map(([id]) => id!).filter(Boolean));
+}
+
+/** What a commit Allow all approved unseen is about to record, read from the index after `git add`: the file may have changed since. */
+async function stagedUnseenSafe(ctx: GitContext, index: string, selected: ReadonlySet<string>) {
+  // `:<old mode> <new mode> <old id> <new id> <status>` NUL `<path>` NUL, for every staged change against HEAD.
+  const raw = await ctx.run(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev"], { timeoutMs: 30_000, index });
+  if (raw.code !== 0 || raw.truncated) return false;
+  const fields = raw.stdout.split("\0");
+  const ids: string[] = [];
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const [, newMode, , newId] = fields[at]!.split(" ");
+    const path = fields[at + 1]!;
+    // Only what the agent selected: a file someone staged after the plan, copied in with the index, is not committed unseen.
+    if (!selected.has(path) || acpSecretPath(path)) return false;
+    if (newMode === "160000") return false; // A submodule commit is not read here.
+    if (newId && /[1-9a-f]/.test(newId)) { if (!objectId.test(newId)) return false; ids.push(newId); }
+  }
+  return objectsSafe(ctx, ids);
+}
+
 const label = (file: GitFileStatus) => (file.index !== " " && file.index !== "?" ? file.index : file.worktree);
 
 async function commitPlan(ctx: GitContext, input: { message: string; paths: string[] }) {
@@ -178,25 +339,39 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
   if (ctx.blocked) return fail("config-blocked");
   const plan = await commitPlan(ctx, input);
   if ("status" in plan) return plan;
+  let unseen: UnseenCheck | undefined;
   if (origin === "agent") {
     if (!approvals) return fail("denied");
     const ticket = approvals.ledger.issue(plan.digest);
     let approved = false;
-    try { approved = await approvals.request({ kind: "commit", origin, repository: ctx.top, commit: plan.view }, ticket); }
+    unseen = { safe: async () => commitUnseenSafe(ctx, input), granted: false };
+    try { approved = await approvals.request({ kind: "commit", origin, repository: ctx.top, commit: plan.view }, ticket, unseen); }
     catch { approved = false; }
     if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
     const again = await commitPlan(ctx, input);
     if ("status" in again) { approvals.ledger.revoke(ticket); return again; }
-    if (!await ctx.checkConfig() || approvals.stillAllowed?.() === false) { approvals.ledger.revoke(ticket); return fail("denied"); }
+    if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
     if (!approvals.ledger.redeem(ticket, again.digest)) return fail("changed");
   }
-  const added = await ctx.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: input.paths.join("\0") + "\0", timeoutMs: 60_000 });
-  if (added.code !== 0) return fail("commit-failed");
-  const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000 });
-  if (committed.code !== 0) {
-    if (/tell me who you are|empty ident|unable to auto-detect/i.test(committed.stderr)) return fail("identity");
-    return fail(/nothing (?:added )?to commit/i.test(committed.stdout + committed.stderr) ? "nothing-to-commit" : "commit-failed");
-  }
+  const own = unseen?.granted ? await lockedIndex(ctx) : undefined;
+  if (own === null) return fail("busy");
+  const pathList = input.paths.join("\0") + "\0";
+  try {
+    const index = own ? { index: own.path } : {};
+    const added = await ctx.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: pathList, timeoutMs: 60_000, ...index });
+    if (added.code !== 0) return fail("commit-failed");
+    // What `git add` recorded may differ from what was checked before it: read again, in the copy, before anything is committed.
+    if (own && !await stagedUnseenSafe(ctx, own.path, new Set(input.paths)).catch(() => false)) return fail("changed");
+    if (approvals && !stillOn(approvals, unseen)) return fail("denied");
+    const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000, ...index });
+    if (committed.code !== 0) {
+      if (/tell me who you are|empty ident|unable to auto-detect/i.test(committed.stderr)) return fail("identity");
+      return fail(/nothing (?:added )?to commit/i.test(committed.stdout + committed.stderr) ? "nothing-to-commit" : "commit-failed");
+    }
+    // Under the lock nobody staged meanwhile: the person's index takes the copy. Should the file write fail, the committed paths are
+    // set to the new commit the ordinary way instead, so nothing staged undoes what was just committed.
+    if (own && !own.adopt()) await ctx.run(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: pathList, timeoutMs: 60_000 });
+  } finally { own?.release(); }
   const sha = await text(ctx, ["rev-parse", "--verify", "HEAD"]);
   return sha ? { status: "ok", sha } : fail("commit-failed");
 }
@@ -275,12 +450,16 @@ async function fetchBase(ctx: GitContext, input: GitPublishInput): Promise<strin
   const branch = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const chosen = branch ? (await remoteChoice(ctx, branch, input.remote)).chosen : null;
   if (!chosen || chosen.addresses !== 1 || !supportedRemote(chosen.url)) return null;
-  const base = input.pullRequest.base;
+  return fetchInto(ctx, chosen.url, input.pullRequest.base);
+}
+
+/** `base` fetched from `url` into a private ref of its own (the caller deletes it), or null when it could not be fetched. */
+async function fetchInto(ctx: GitContext, url: string, base: string): Promise<string | null> {
   if ((await ctx.run(["check-ref-format", "refs/heads/" + base])).code !== 0) return null;
   const ref = "refs/tomverse/pr-base/" + randomUUID();
   // From the address the branch is pushed to, which is also the PR's repository (a remote's fetch address may differ). An empty
   // --refmap keeps Git from moving any remote-tracking branch on the side.
-  const fetched = await ctx.run(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", chosen.url,
+  const fetched = await ctx.run(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", url,
     "refs/heads/" + base + ":" + ref], { timeoutMs: 60_000 });
   return fetched.code === 0 && await text(ctx, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]) ? ref : null;
 }
@@ -308,12 +487,13 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   if (origin === "agent" && first.view.pullRequest?.conflictCount && !first.view.pullRequest.baseStale) return fail("pr-conflicts");
   const ticket = approvals.ledger.issue(first.digest);
   let approved = false;
-  try { approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket); }
+  const unseen: UnseenCheck = { safe: () => publishUnseenSafe(ctx, first.view), granted: false };
+  try { approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket, unseen); }
   catch { approved = false; }
   if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
   const second = await publishPlan(ctx, input, freshBase);
   if ("status" in second) { approvals.ledger.revoke(ticket); return second; }
-  if (!await ctx.checkConfig() || approvals.stillAllowed?.() === false) { approvals.ledger.revoke(ticket); return fail("denied"); }
+  if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
   if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");
   const { view } = second;
   const pushed = await ctx.run(["push", "--porcelain", "--no-verify", "--no-recurse-submodules", view.remote.name, view.head + ":refs/heads/" + view.remoteBranch],
@@ -323,14 +503,115 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   await ctx.run(["branch", "--set-upstream-to=" + view.remote.name + "/" + view.remoteBranch, view.localBranch]);
   const result: GitPublishResult = { status: "ok", remote: view.remote.name, branch: view.remoteBranch, sha: view.head };
   if (second.draft && second.repo && ctx.gh) {
-    result.pullRequest = approvals.stillAllowed?.() === false ? { state: "failed" }
+    result.pullRequest = !stillOn(approvals, unseen) ? { state: "failed" }
       : await createPullRequest(ctx.gh, second.repo, view.remoteBranch, second.draft, ctx.top);
   }
   return result;
 }
 
-export const agentResult = (result: { status: "ok"; sha: string } | GitPublishResult | GitFailure): AgentGitResult => {
+/** `git merge-tree --write-tree --merge-base`, which the replay needs, is Git 2.40 or later. */
+export function gitReplays(version: string | null) {
+  const found = /git version (\d+)\.(\d+)/.exec(version ?? "");
+  return !!found && (Number(found[1]) > 2 || (Number(found[1]) === 2 && Number(found[2]) >= 40));
+}
+
+export type GitBranchInput = { name: string; base: string; remote?: string; commits: string[] };
+export type GitBranchResult = { status: "ok"; branch: string; base: string; sha: string; replayed: number; skipped: number };
+const MAX_BRANCH_MESSAGE = 64 * 1024;
+
+/**
+ * The plan for an agent's branch, read twice (before and after the card): the base as just fetched, the named commits replayed on it
+ * in order without touching the working tree (`merge-tree` and `commit-tree`, as a cherry-pick would), and a commit whose change is
+ * already in the base skipped. Only commits with one parent are replayed. The digest binds the card to the base and the commits;
+ * the new commits' IDs differ between the two reads (their commit time), so they are not part of it.
+ */
+async function branchPlan(ctx: GitContext, input: GitBranchInput, baseRef: string) {
+  if ((await ctx.run(["show-ref", "--verify", "--quiet", "refs/heads/" + input.name])).code === 0) return fail("branch-exists");
+  const status = await ctx.run(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all"]);
+  if (status.code !== 0) return fail("unavailable");
+  if (status.stdout.length) return fail("uncommitted");
+  // A merge driver configured for the repository is a program: the replay would run it.
+  const drivers = await ctx.run(["config", "--get-regexp", "^merge\\..+\\.driver$"]);
+  if (drivers.code !== 1 || !await ctx.checkConfig()) return fail("config-blocked");
+  const baseHead = await text(ctx, ["rev-parse", "--verify", "--quiet", baseRef + "^{commit}"]);
+  const from = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (!baseHead) return fail("unavailable");
+  const picked: Array<{ sha: string; parent: string; subject: string; author: GitAuthor; message: string }> = [];
+  for (const id of input.commits) {
+    const sha = await text(ctx, ["rev-parse", "--verify", "--quiet", id + "^{commit}"]);
+    if (!sha || picked.some((commit) => commit.sha === sha)) return fail("unknown-commit");
+    const parents = (await text(ctx, ["rev-list", "--parents", "-n", "1", sha, "--"]))?.split(" ") ?? [];
+    if (parents.length !== 2) return fail("unknown-commit");
+    const meta = (await text(ctx, ["log", "-1", "--no-show-signature", "--format=%an%x00%ae%x00%ad%x00%s", "--date=raw", sha, "--"]))?.split("\0");
+    const body = await ctx.run(["log", "-1", "--no-show-signature", "--format=%B", sha, "--"]);
+    if (!meta || meta.length !== 4 || body.code !== 0 || body.stdout.length > MAX_BRANCH_MESSAGE) return fail("unavailable");
+    picked.push({ sha, parent: parents[1]!, subject: meta[3]!, author: { name: meta[0]!, email: meta[1]!, date: meta[2]! }, message: body.stdout });
+  }
+  let head = baseHead;
+  let replayed = 0;
+  for (const commit of picked) {
+    const merged = await ctx.run(["merge-tree", "--write-tree", "--no-messages", "--merge-base=" + commit.parent, head, commit.sha], { timeoutMs: 60_000 });
+    if (merged.code === 1) return fail("pick-conflicts");
+    const tree = merged.code === 0 ? merged.stdout.split("\n")[0]!.trim() : "";
+    if (!objectId.test(tree)) return fail("unavailable");
+    if (tree === await text(ctx, ["rev-parse", "--verify", "--quiet", head + "^{tree}"])) continue;
+    const made = await ctx.run(["commit-tree", "--no-gpg-sign", tree, "-p", head, "-F", "-"], { input: commit.message, author: commit.author });
+    const sha = made.code === 0 ? made.stdout.trim() : "";
+    if (!objectId.test(sha)) return fail(/identity|user\.(?:name|email)|tell me who you are/i.test(made.stderr) ? "identity" : "unavailable");
+    head = sha;
+    replayed += 1;
+  }
+  if (!replayed) return fail("already-in-base");
+  const view: NonNullable<GitApprovalView["branch"]> = { name: input.name, base: input.base, baseHead, from,
+    commits: picked.map(({ sha, subject, author }) => ({ sha, subject: cleanExternalText(subject, 300), author: cleanExternalText(author.name, 120) })) };
+  return { view, head, replayed, skipped: picked.length - replayed, digest: digestOf({ kind: "branch", name: input.name, base: input.base, baseHead, from,
+    commits: picked.map(({ sha }) => sha) }) };
+}
+
+/**
+ * An agent's branch for a pull request (agentGitAction "branch"): a CLI whose sandbox keeps the Git data read-only cannot build it.
+ * The base is fetched from the remote's one push address, the card shows the base commit and the commits replayed, and after the
+ * approval the plan is read again: a different base or commit list refuses it. The branch is created and checked out in one step,
+ * only if it does not exist; the working tree has no tracked change, so nothing of the person's is touched. Nothing is pushed.
+ */
+export async function rebuildBranch(ctx: GitContext, input: GitBranchInput, approvals: GitApprovals): Promise<GitBranchResult | GitFailure> {
+  if (ctx.managed) return fail("managed-worktree");
+  if (ctx.blocked || !await ctx.checkConfig()) return fail("config-blocked");
+  if ((await ctx.run(["check-ref-format", "--branch", input.name])).code !== 0) return fail("invalid-name");
+  if (!gitReplays(await text(ctx, ["version"]))) return fail("git-too-old");
+  const current = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  const chosen = (await remoteChoice(ctx, current, input.remote)).chosen;
+  if (!chosen) return fail("no-remote");
+  if (chosen.addresses !== 1 || !supportedRemote(chosen.url)) return fail("remote-unsupported");
+  if (input.name === input.base || input.name === await defaultBranchOf(ctx, chosen.name)) return fail("default-branch");
+  const baseRef = await fetchInto(ctx, chosen.url, input.base);
+  if (!baseRef) return fail("unavailable");
+  try {
+    const first = await branchPlan(ctx, input, baseRef);
+    if ("status" in first) return first;
+    const ticket = approvals.ledger.issue(first.digest);
+    const unseen: UnseenCheck = { safe: async () => true, granted: false };
+    let approved = false;
+    try { approved = await approvals.request({ kind: "branch", origin: "agent", repository: ctx.top, branch: first.view }, ticket, unseen); }
+    catch { approved = false; }
+    if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
+    const second = await branchPlan(ctx, input, baseRef);
+    if ("status" in second) { approvals.ledger.revoke(ticket); return second; }
+    if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
+    if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");
+    // One step: Git creates the branch only if it does not exist and the checkout succeeds, so a failure leaves no branch behind.
+    // An ignored file of the person's (a local config, data) that the base tracks stops the checkout instead of being replaced.
+    const switched = await ctx.run(["switch", "--no-guess", "--no-track", "--no-overwrite-ignore", "-c", input.name, second.head], { timeoutMs: 60_000 });
+    if (switched.code !== 0) return fail(/already exists/i.test(switched.stderr) ? "branch-exists" : "unavailable");
+    return { status: "ok", branch: input.name, base: input.base, sha: second.head, replayed: second.replayed, skipped: second.skipped };
+  } finally {
+    await ctx.run(["update-ref", "--stdin"], { input: "delete " + baseRef + "\n" });
+  }
+}
+
+export const agentResult = (result: { status: "ok"; sha: string } | GitPublishResult | GitBranchResult | GitFailure): AgentGitResult => {
   if (result.status === "ok") {
+    if ("replayed" in result) return { status: "branched", branch: result.branch, base: result.base, sha: result.sha, replayed: result.replayed, skipped: result.skipped };
     return "remote" in result ? { status: "published", remote: result.remote, branch: result.branch, sha: result.sha, ...(result.pullRequest ? { pullRequest: result.pullRequest } : {}) }
       : { status: "committed", sha: result.sha };
   }

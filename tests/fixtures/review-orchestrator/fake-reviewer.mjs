@@ -1,5 +1,6 @@
 // A stand-in reviewer CLI: reads the prompt on stdin, or from the file named
 // after the mode ("promptfile <path>"), and answers per mode.
+import { scryptSync } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 
 const mode = process.argv[2];
@@ -22,6 +23,15 @@ if (mode === "accept" || mode === "promptfile") {
   process.stdout.write("I think it is fine.\n");
 } else if (mode === "env") {
   process.stdout.write(block({ verdict: "accept", findings: [{ severity: "nit", summary: `leak=${process.env.REVIEW_ORCH_SECRET_PROBE ?? "none"}` }] }));
+} else if (mode === "planenv") {
+  // A coding-plan reviewer: which plan variables it got, never their values.
+  const dir = process.env.CLAUDE_CONFIG_DIR ?? "";
+  const key = process.env.ANTHROPIC_AUTH_TOKEN ?? process.env.ANTHROPIC_API_KEY ?? "";
+  process.stdout.write(block({ verdict: "accept", findings: [{ severity: "nit",
+    summary: `base=${process.env.ANTHROPIC_BASE_URL} ` +
+      `key=${scryptSync(key, "fake-reviewer", 6).toString("hex")} ` +
+      `model=${process.env.ANTHROPIC_DEFAULT_OPUS_MODEL} profile=${dir !== "" && existsSync(dir) ? dir : "none"} ` +
+      `argv=${key !== "" && process.argv.slice(3).join(" ").includes(key)}` }] }));
 } else if (mode === "noisy") {
   process.stderr.write("x".repeat(256 * 1024));
   process.stdout.write(block({ verdict: "accept", findings: [] }));

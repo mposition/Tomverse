@@ -17,6 +17,7 @@ import { createCodeBrowserView } from "./code-browser-view";
 import { admitTypedAddress, browserProfile } from "./code-browser-policy";
 import { flushBrowserProfiles, openBrowserProfile } from "./code-browser-profile";
 import { createBrowserAgentBridge } from "./browser-agent-bridge";
+import type { BrowserAgentReply } from "../../../tomverse-cli/src/browser-tools";
 import { pictureFor } from "./browser-pick-store";
 import { createDesktopComputer } from "./computer-wiring";
 import { createFixtureBackend } from "./computer-fixture-backend";
@@ -1629,7 +1630,7 @@ function answer(decision: Decision) {
 }
 
 function stop() {
-  if (openCodeRunKey) { parallel.lanes.stop(openCodeRunKey); return; }
+  if (openCodeRunKey) { browserAgent.abortAll(); parallel.lanes.stop(openCodeRunKey); return; }
   if (!runId || !worker || state.task?.status === "stopping") return;
   if (codeBrowser) codeBrowser.grant = undefined;
   browserAgent.abortAll();
@@ -1817,7 +1818,9 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
-        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
+        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission,
+        // The person's browser switches now (the runner gives them to Claude Code only); every request is checked again when it arrives.
+        ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}) } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
@@ -4127,11 +4130,18 @@ async function replyToBrowserSnapshot(event: Extract<WorkerEvent, { type: "brows
 const browserAgent = createBrowserAgentBridge({
   enabled: () => browserTools().agent,
   webEnabled: () => browserTools().web,
-  run: () => ({
-    runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
-    running: Boolean(state.busy && state.task?.status === "running"), apiExecution: state.task?.execution?.executionMode === "tomverse_api",
-    suspended, scope: currentCodeBrowserScope(),
-  }),
+  run: () => {
+    // The open provider CLI task runs in a lane of its own; its run started with the Desktop browser server when the switch was on.
+    const cli = openCodeRunKey ? parallel.lanes.task(openCodeRunKey) : null;
+    if (openCodeRunKey && cli?.liveCli) {
+      return { runId: openCodeRunKey, taskId: cli.id ?? null, running: cli.status === "running", toolsGiven: true, suspended, scope: currentCodeBrowserScope() };
+    }
+    return {
+      runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
+      running: Boolean(state.busy && state.task?.status === "running"), toolsGiven: state.task?.execution?.executionMode === "tomverse_api",
+      suspended, scope: currentCodeBrowserScope(),
+    };
+  },
   tab: (id) => codeBrowser?.tabs.get(id),
   tabs: () => [...(codeBrowser?.tabs ?? [])],
   open: (tab, url) => runCodeBrowser({ type: "open", tab, url }, "agent"),
@@ -4139,6 +4149,8 @@ const browserAgent = createBrowserAgentBridge({
   publishPick: (pick) => { if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send("desktop:code-browser-pick", pick); },
   reply: (replyRunId, requestId, reply) => { if (worker && runId === replyRunId) send({ type: "browser-agent-result", runId: replyRunId, requestId, reply }); },
   clean: (text) => { const key = codeConnection()?.key; return key ? cleanText(text, key) : text; },
+  // The mode the person has now, read before every input event: Read only stops a click or typing already approved.
+  mayAct: () => permissionHost.current !== "read_only",
 });
 
 // The computer tools: one window the person chose for the task (computer-host.ts holds every check; the person's switch is off by default).
@@ -5154,6 +5166,7 @@ const gitIntegration = createGitIntegration({
       if (projectRoot === project) { codeGitProject = git; refreshWorktreeDraft(); broadcast(); }
     }, () => undefined);
   },
+  allowAll: () => Boolean(projectRoot && !isRemoteShadow(projectRoot.path)) && permissionHost.runtimeMessage().mode === "allow_all",
 });
 
 // A model's draft of a commit message or a pull request: a read-only Ask run in the Code runtime, charged like a Code task.
@@ -5172,7 +5185,7 @@ async function replyToGitAction(event: Extract<WorkerEvent, { type: "git-action"
   const allowed = () => Boolean(child && worker === child && runId === event.runId && event.runId !== discardedRunId && state.busy && !closing && !signingOut);
   let result: AgentGitResult = { status: "error" };
   if (allowed()) {
-    try { result = await gitIntegration.agent(event.action); }
+    try { result = await gitIntegration.agent(event.action, allowed); }
     catch { result = { status: "error" }; }
     if (!allowed() && result.status !== "denied") result = { status: "error" };
   }
@@ -5251,7 +5264,13 @@ const parallel = createParallelHost({
   gitAction: (lane, action, ask) => gitIntegration.agentFor(() => {
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
-  }, ask, action, lane.canUseCliGit),
+  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active),
+  // The open provider CLI task's browser server; browserAgent.run() names that task as the live run, so another lane is refused there.
+  browserAgent: async (_lane, event) => {
+    let answer: BrowserAgentReply | null = null;
+    await finishForegroundTool(browserAgent.handle(event, (_run, _request, reply) => { answer = reply; }));
+    return answer;
+  },
   schedule: {
     openProject: () => projectRoot?.path ?? null,
     gitProject: () => codeGitProject !== null && codeGitProject !== "unavailable",
@@ -5703,10 +5722,11 @@ function registerIpc() {
       const providers = picturesOf(prompt).pictures?.length ? [] : (state.providerCliExec ?? []).filter((provider) =>
         !cliReadOnlyRefused(provider, permission) && (Boolean(provider !== "zai" && state.providerCliModels?.[provider]?.length) ||
         (!isLiveAcpProvider(provider) && state.models.some((model) => model.provider === liveCliCatalogProvider[provider] && model.providerModelId))));
-      const localModelIds = previous ? state.models.filter((model) => model.providerModelId && cliModelArgumentPattern.test(model.providerModelId) &&
+      // The router picks only among the models these CLIs can run (new tasks too), so a pick never names a model the CLI lacks.
+      const localModelIds = state.models.filter((model) => model.providerModelId && cliModelArgumentPattern.test(model.providerModelId) &&
         providers.some((item) => liveCliCatalogProvider[item] === model.provider && (!isLiveAcpProvider(item) ||
-          state.providerCliModels?.[item]?.some(({ id }) => id === model.providerModelId)))).map(({ id }) => id) : undefined;
-      if (localModelIds?.length === 0) throw new ProviderCliStartError("cliStartModelUnavailable");
+          state.providerCliModels?.[item]?.some(({ id }) => id === model.providerModelId)))).map(({ id }) => id);
+      if (localModelIds.length === 0) throw new ProviderCliStartError("cliStartModelUnavailable");
       const session = chatSession.signal;
       const paths = state.cliPaths;
       let result;
@@ -5722,9 +5742,9 @@ function registerIpc() {
         result = z.object({ model: z.string().min(1).max(160), provider: z.string().min(1).max(80),
           providerModel: z.string().max(160).optional(), execution: z.enum(["cli", "api"]) })
           .parse(await gateway.routeCodeTask(prompt, providers.map((provider) => liveCliCatalogProvider[provider]), session,
-            previous && localModelIds ? { context: liveCliContext(previous, cleanHistory, true), localModelIds } : undefined));
+            previous ? { context: liveCliContext(previous, cleanHistory, true), localModelIds } : { localModelIds }));
       } catch (error) {
-        if (previous && error instanceof GatewayError && error.extra.code === "model_not_found") throw new ProviderCliStartError("cliStartModelUnavailable");
+        if (error instanceof GatewayError && (error.extra.code === "model_not_found" || error.extra.code === "unsupported_request")) throw new ProviderCliStartError("cliStartModelUnavailable");
         throw error;
       } finally { choosing = false; }
       if (session.aborted || projectRoot !== sourceProject || codeConnection() !== connection || !worker || state.busy || pendingMutation ||
@@ -5743,7 +5763,7 @@ function registerIpc() {
         ? provider !== "zai" && localModels?.some(({ id }) => id === providerModel) ? liveCliLocalModelId(provider, providerModel)
           : !isLiveAcpProvider(provider) ? liveCliModelId(provider, selected.id) : undefined
         : undefined;
-      if (!model || (previous && !localModelIds?.includes(selected.id))) throw new ProviderCliStartError("cliStartModelUnavailable");
+      if (!model || !localModelIds.includes(selected.id)) throw new ProviderCliStartError("cliStartModelUnavailable");
       await startProviderCliTask(sourceProject, { ...draft, model, prompt }, "provider_cli", references, copiedPaths, previous ?? undefined);
       if (handoffId) removeWorkspaceHandoff(handoffId);
       return;

@@ -20,6 +20,7 @@ import {
   writeReviewDiff,
 } from "./git.mjs";
 import { antigravityAnswer, antigravityStdin } from "./antigravity.mjs";
+import { planProfileDir, planReviewerEnv, removePlanProfile } from "./plan.mjs";
 import { buildPrompt } from "./prompt.mjs";
 import { consumeManualQuota } from "./quota.mjs";
 import { Store, newJobId } from "./store.mjs";
@@ -238,7 +239,7 @@ export const promptForProvider = (provider, prompt) =>
 // (verdict "unknown"), which says nothing about the change either.
 // `reviewer_usage_limit`: the reviewer's plan is spent (usage-limit.mjs); the
 // provider is also held until its reset, whatever its quota probe reads.
-const VENDOR_FAILURES = /^(timeout|output_too_large|reviewer_spawn_failed|reviewer_exit_.+|reviewer_could_not_review|reviewer_usage_limit)$/;
+const VENDOR_FAILURES = /^(timeout|output_too_large|reviewer_spawn_failed|reviewer_exit_.+|reviewer_could_not_review|reviewer_usage_limit|plan_key_unavailable)$/;
 const LOCAL_FAILURES = new Set(["worktree_failed", "prompt_file_failed"]);
 
 const RETRY_BASE_MS = 60_000;
@@ -537,6 +538,20 @@ export class Orchestrator {
     const timeoutMs = (provider.timeoutSeconds ?? this.config.timeoutSeconds) * 1000;
     const maxOutput = this.config.maxOutputBytes;
     return new Promise((resolve) => {
+      // A coding-plan reviewer gets its key and a fresh, empty Claude profile
+      // of its own (profileDir), removed when the slot closes; without a key it
+      // does not run, and nothing of the slot is opened.
+      const profileDir = provider.plan ? planProfileDir(this.config.stateDir, job.id, slot.index) : null;
+      let env = reviewerEnv(provider);
+      if (profileDir) {
+        try { removePlanProfile(profileDir); env = planReviewerEnv(provider, profileDir); }
+        catch { env = null; }
+        if (!env) {
+          try { removePlanProfile(profileDir); } catch { /* nothing was made */ }
+          resolve({ verdict: "unknown", reason: "plan_key_unavailable", findings: [] });
+          return;
+        }
+      }
       const out = createWriteStream(this.store.reviewPath(job.id, slot.index));
       // An event-stream CLI (agy) keeps its raw stream beside the review; the
       // review file gets only its final answer, as for every other reviewer.
@@ -565,6 +580,7 @@ export class Orchestrator {
         clearTimeout(timer);
         this.killers.delete(kill);
         if (promptDir) rmSync(promptDir, { recursive: true, force: true });
+        if (profileDir) removePlanProfile(profileDir);
         out.end();
         raw?.end();
         err.end();
@@ -594,7 +610,7 @@ export class Orchestrator {
       try {
         child = spawn(provider.command, expandArgs(provider, workdir, promptFile ?? "", promptDir ?? ""), {
           cwd: workdir,
-          env: reviewerEnv(provider),
+          env,
           stdio: [promptFile ? "ignore" : "pipe", "pipe", "pipe"],
           detached: posix,
         });

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
-import { MEMORY_ENTRY_CHARS, MEMORY_MAX_ENTRIES, MEMORY_TOTAL_CHARS, ProjectMemory, looksLikeCredential, memoryFileFor } from "../src/memory.js";
+import { MEMORY_ENTRY_CHARS, MEMORY_MAX_ENTRIES, MEMORY_PROMPT_CHARS, MEMORY_SEARCH_RESULTS, MEMORY_TOTAL_CHARS, ProjectMemory, looksLikeCredential, memoryFileFor } from "../src/memory.js";
 import { requestTransmission } from "../src/transmission.js";
 import { FakeGateway, toolResultsSinceUser } from "./fakeGateway.js";
 import { makeRepo, makeRunner, tempDir } from "./helpers.js";
@@ -63,8 +63,32 @@ test("memory is bounded in notes and in size: the oldest are dropped", () => {
     assert.equal(notes[0]!.text, "note number 5");
     const big = memoryIn();
     const sentence = (n: number) => `${n}`.padEnd(MEMORY_ENTRY_CHARS - 1, "a ");
-    for (let i = 0; i < 40; i += 1) big.memory.add(sentence(i));
+    for (let i = 0; i < MEMORY_MAX_ENTRIES + 10; i += 1) big.memory.add(sentence(i));
     assert.ok(big.memory.list().reduce((sum, e) => sum + e.text.length, 0) <= MEMORY_TOTAL_CHARS);
+});
+
+test("a task starts with the newest notes that fit; the rest are found by a word search", () => {
+    const { memory } = memoryIn();
+    memory.add("Chat models are added in the Admin Console model registry (database), not in lib/models.ts.");
+    const filler = (n: number) => `filler note ${n} `.padEnd(MEMORY_ENTRY_CHARS - 10, "x");
+    for (let i = 0; i < Math.ceil(MEMORY_PROMPT_CHARS / (MEMORY_ENTRY_CHARS - 10)) + 3; i += 1) memory.add(filler(i));
+    const block = memory.prompt({ searchHint: "Use search_memory to find them." })!;
+    assert.ok(!block.includes("Admin Console"), "the oldest note is left out of the start");
+    assert.match(block, /\d+ older note\(s\) are not shown\. Use search_memory to find them\./);
+    const shown = block.split("\n").filter((line) => line.startsWith("- "));
+    assert.ok(shown.join("").length <= MEMORY_PROMPT_CHARS + shown.length * 2);
+    assert.match(shown.at(-1)!, /filler note \d+/, "newest last, as before");
+    // The search finds it by any of its words, case aside, and ranks the note with more of them first.
+    assert.deepEqual(memory.search("chat MODELS admin").map((note) => note.text.slice(0, 11)), ["Chat models"]);
+    memory.add("The admin screen also lists image models.");
+    assert.deepEqual(memory.search("admin chat models").map((note) => note.text.slice(0, 11)), ["Chat models", "The admin s"]);
+    assert.deepEqual(memory.search("   "), []);
+    assert.deepEqual(memory.search("nothing-like-this"), []);
+    assert.ok(memory.search("filler").length <= MEMORY_SEARCH_RESULTS);
+    // Everything fits: no line about older notes.
+    const small = memoryIn();
+    small.memory.add("One note.");
+    assert.ok(!/older note/.test(small.memory.prompt({ searchHint: "x" })!));
 });
 
 test("a damaged or foreign file is an empty memory; entries can be removed and cleared", () => {
@@ -134,6 +158,25 @@ test("through the agent: remember_fact keeps a note without approval, refuses a 
     }
 });
 
+test("through the agent: search_memory returns the kept notes that match, without approval", async () => {
+    const root = makeRepo();
+    const { memory } = memoryIn();
+    memory.add("Chat models are added in the Admin Console model registry, not in code.");
+    memory.add("Unit tests run with npm run test:unit.");
+    const gateway = await new FakeGateway({ script: (body) => (toolResultsSinceUser(body).length ? { text: "Found it." }
+        : { toolCalls: [{ name: "search_memory", args: { query: "chat models registry" } }] }) }).start();
+    try {
+        const run = await makeRunner(gateway, root, { prompter: null, runner: { memory } });
+        assert.equal(await run.runner.runTask("Where are chat models configured?"), "success");
+        const result = JSON.parse(gateway.completions.at(-1)!.body.messages.find((m: any) => m.role === "tool").content);
+        assert.equal(result.status, "ok");
+        assert.deepEqual(result.notes.map((note: any) => note.text), ["Chat models are added in the Admin Console model registry, not in code."]);
+        assert.equal(run.journal.state.approvals.length, 0);
+    } finally {
+        await gateway.stop();
+    }
+});
+
 test("with memory off nothing is read or written; a read-only session reads the notes but cannot write", async () => {
     const root = makeRepo();
     const { memory } = memoryIn();
@@ -153,6 +196,8 @@ test("with memory off nothing is read or written; a read-only session reads the 
         await readOnly.runner.runTask("Just read.");
         assert.match(gateway.completions[count]!.body.messages[0].content, /An earlier note\./);
         assert.ok(!gateway.completions[count]!.body.tools?.some((t: any) => t.function.name === "remember_fact"));
+        assert.ok(gateway.completions[count]!.body.tools?.some((t: any) => t.function.name === "search_memory"), "searching is reading");
+        assert.ok(!gateway.completions[0]!.body.tools.some((t: any) => t.function.name === "search_memory"), "off: no search either");
         assert.equal(readFileSync(memory.file, "utf8"), before, "the file was not touched");
     } finally {
         await gateway.stop();

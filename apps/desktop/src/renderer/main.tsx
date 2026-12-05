@@ -26,6 +26,7 @@ import { desktopReviewCopy } from "../../../../locales/desktopReview";
 import { desktopShellCopy } from "../../../../locales/desktopShell";
 import { desktopNextStepCopy } from "../../../../locales/desktopNextStep";
 import { nextStep } from "./nextStep";
+import { CLI_QUEUE_LIMIT, changeCliQueue, cliQueueStep, readCliQueue, writeCliQueue, type CliQueueItem } from "./cli-queue";
 import { desktopSettingsCopy } from "../../../../locales/desktopSettings";
 import { mobileCopy } from "../../../../locales/mobile";
 import { desktopCodeBrowserCopy } from "../../../../locales/desktopCodeBrowser";
@@ -461,8 +462,16 @@ function Desktop() {
   const [requesting, setRequesting] = useState(false);
   const [apiHandoffTask, setApiHandoffTask] = useState<string | null>(null);
   const [codeSubmission, setCodeSubmission] = useState<{ namespace: string | null; owner?: string; taskId?: string | null;
-    text: string; sentText: string; references: CodeReference[]; userCount: number; queued: boolean } | null>(null);
+    text: string; sentText: string; references: CodeReference[]; userCount: number; queued: boolean; fromQueue?: true } | null>(null);
   const sendingCode = useRef(false);
+  // Messages written while the person's own CLI runs a turn, by "<draft namespace>:<task id>"; they are saved with the drafts.
+  const cliQueues = useRef(new Map<string, CliQueueItem[]>());
+  const [, setCliQueueVersion] = useState(0);
+  // A queue this window sends by itself: it got a message during a run here, or the person asked to send one now (released).
+  const cliQueueArmed = useRef(new Set<string>());
+  const cliQueueReleased = useRef(new Set<string>());
+  // The queued turn just started: the next one waits until the task shows this turn's message and the run has ended.
+  const cliQueueSent = useRef<{ key: string; userCount: number } | null>(null);
   const [startingCodeTitle, setStartingCodeTitle] = useState("");
   const [proposedTick, setProposedTick] = useState(0);
   const [historyDraft, setHistoryDraft] = useState(false);
@@ -620,6 +629,8 @@ function Desktop() {
   const busy = snapshot?.busy || requesting;
   const canSwitchCodeTask = !requesting && (!snapshot?.busy || !!snapshot.activeCodeRun || !!snapshot.canBackgroundCodeTask);
   const dispatchingCode = !!codeSubmission && codeSubmission.namespace === (snapshot?.draftNamespace ?? null) && codeSubmission.owner === codeDraft;
+  // A held message goes out on its own: whatever the person is typing stays in the box.
+  const hidingDraft = dispatchingCode && !codeSubmission.fromQueue;
   // A new CLI task that is still being prepared does not hold the user on it: the project's other tasks stay open to them.
   const canOpenCodeTask = canSwitchCodeTask || (dispatchingCode && !!snapshot?.codeTaskPreparing);
   const pendingCode = dispatchingCode && codeSubmission.taskId === task?.id &&
@@ -793,6 +804,34 @@ function Desktop() {
   const queueTarget = task?.id && snapshot?.busy && (task.status === "running" || task.status === "approval") &&
     task.execution?.executionMode === "tomverse_api" && !codeHandoff && !codeReferences.length ? task.id : undefined;
   const canQueue = !!queueTarget && online && !requesting && !!prompt.trim();
+  const cliQueueKey = task?.liveCli && task.id && snapshot?.draftNamespace ? `${snapshot.draftNamespace}:${task.id}` : null;
+  const cliQueueItems = cliQueueKey ? cliQueues.current.get(cliQueueKey) ?? readCliQueue(codeDraft, cliQueueKey) : [];
+  // While the person's own CLI runs, the composer adds to the queue: the CLI reads no more input until its turn ends.
+  const cliQueueTarget = !!cliQueueKey && !!snapshot?.busy && !codeHandoff;
+  const canCliQueue = cliQueueTarget && online && !requesting && !!prompt.trim() && !codeReferences.length && cliQueueItems.length < CLI_QUEUE_LIMIT;
+  const userCount = task?.entries.filter((entry) => entry.role === "user").length ?? 0;
+  const cliQueueStarting = !!cliQueueKey && cliQueueSent.current?.key === cliQueueKey && userCount <= cliQueueSent.current.userCount;
+  const sshGrantMissing = !!snapshot?.remote && !snapshot.delegations?.some((grant) => grant.kind === "ssh" && grant.destination === snapshot.remote?.destination &&
+    grant.port === snapshot.remote?.port && grant.folder === snapshot.remote?.folder && grant.expiresAt > Date.now());
+  // A queue seen behind a running turn continues after it, also after the window reloaded; one found after a restart waits.
+  if (cliQueueKey && snapshot?.busy && cliQueueItems.length) cliQueueArmed.current.add(cliQueueKey);
+  const cliStep = cliQueueKey ? cliQueueStep({ items: cliQueueItems.length, running: !!busy || sendingCode.current || cliQueueStarting,
+    armed: cliQueueArmed.current.has(cliQueueKey) && !sshGrantMissing, released: cliQueueReleased.current.has(cliQueueKey),
+    status: task?.status, canContinue: !!continueLiveCliId && online }) : "wait";
+  if (cliQueueSent.current && !cliQueueStarting && !busy) cliQueueSent.current = null;
+  useEffect(() => {
+    if (!cliQueueKey) return;
+    // A turn that stopped, failed or ended without an outcome keeps what waits behind it until the person decides.
+    if (cliStep === "hold") {
+      cliQueueArmed.current.delete(cliQueueKey);
+      cliQueueReleased.current.delete(cliQueueKey);
+      return;
+    }
+    const first = cliQueueItems[0];
+    if (cliStep === "send" && first) void sendCliQueued(cliQueueKey, first.id);
+  // sendCliQueued reads the latest queue itself; the step and the first message are what change the decision.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cliStep, cliQueueKey, cliQueueItems[0]?.id]);
   // After a task ends, the empty composer suggests a fixed next step for its outcome: Tab fills it in, Esc hides it.
   const nextStepKey = task && !prompt && !busy && !pausedForInput && !codeHandoff && !codeReferences.length && online &&
     snapshot?.root && selectedModel ? nextStep(task) : null;
@@ -1045,27 +1084,32 @@ function Desktop() {
     composer.current?.focus();
   }
 
-  async function dispatchCode(action: (sentText: string) => Promise<ShellNotice | null | void>, queued = false) {
-    if (sendingCode.current) return;
+  /** Sends the draft, or with `fromQueue` a message the window held for this task, which leaves the draft, its files and references alone. */
+  async function dispatchCode(action: (sentText: string) => Promise<ShellNotice | null | void>, queued = false, fromQueue?: string) {
+    if (sendingCode.current) return false;
     sendingCode.current = true;
     const namespace = previousNamespace.current;
+    const text = fromQueue ?? prompt;
+    const plain = queued || fromQueue !== undefined;
     setNotice(null);
     setRequesting(true);
     nearBottom.current = true;
-    const sentText = queued ? prompt : withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope));
-    setCodeSubmission({ namespace, owner: codeDraft, text: prompt, sentText, references: queued ? [] : codeReferences, taskId: task?.id,
-      userCount: task?.entries.filter(entry => entry.role === "user").length ?? 0, queued });
+    const sentText = plain ? text : withPromptAttachments(prompt, promptAttachmentsFor(attachmentScope));
+    setCodeSubmission({ namespace, owner: codeDraft, text, sentText, references: plain ? [] : codeReferences, taskId: task?.id,
+      userCount, queued, ...(fromQueue !== undefined ? { fromQueue: true as const } : {}) });
     try {
       const issue = await action(sentText);
-      if (previousNamespace.current !== namespace || draftProject.current?.owner !== codeDraft) return;
-      if (issue) { setNotice(issue); return; }
-      if (promptValue.current === prompt) changeDraft("");
-      if (!queued) {
+      if (previousNamespace.current !== namespace || draftProject.current?.owner !== codeDraft) return false;
+      if (issue) { setNotice(issue); return false; }
+      if (fromQueue === undefined && promptValue.current === prompt) changeDraft("");
+      if (!plain) {
         clearPromptAttachments(attachmentScope);
         setCodeReferences([]);
       }
+      return true;
     } catch {
       if (previousNamespace.current === namespace && draftProject.current?.owner === codeDraft) setNotice("actionFailed");
+      return false;
     } finally {
       sendingCode.current = false;
       setCodeSubmission(null);
@@ -1079,6 +1123,53 @@ function Desktop() {
     await dispatchCode(async (text) => {
       if (!await window.desktop.queueMessage(queueTarget, { kind: "add", text })) throw new Error("The message was not queued.");
     }, true);
+  }
+
+  function setCliItems(key: string, items: CliQueueItem[]) {
+    cliQueues.current.set(key, items);
+    writeCliQueue(codeDraft, key, items);
+    setCliQueueVersion((version) => version + 1);
+  }
+
+  function changeCliItems(key: string, operation: Parameters<typeof changeCliQueue>[1]) {
+    const next = changeCliQueue(cliQueues.current.get(key) ?? readCliQueue(codeDraft, key), operation);
+    if (!next) return false;
+    setCliItems(key, next);
+    return true;
+  }
+
+  function queueCliDraft() {
+    if (!cliQueueKey || !canCliQueue || !changeCliItems(cliQueueKey, { kind: "add", text: prompt })) return;
+    cliQueueArmed.current.add(cliQueueKey);
+    changeDraft("");
+  }
+
+  /** Starts a held message as the next turn of the open CLI task. A start that is refused puts it back first and holds the queue. */
+  async function sendCliQueued(key: string, itemId: string) {
+    const items = cliQueues.current.get(key) ?? readCliQueue(codeDraft, key);
+    const item = items.find(({ id }) => id === itemId);
+    if (!item || key !== cliQueueKey || sendingCode.current) return;
+    cliQueueReleased.current.delete(key);
+    setCliItems(key, items.filter(({ id }) => id !== itemId));
+    cliQueueSent.current = { key, userCount };
+    const sent = await dispatchCode((text) => startCode(text, []), false, item.text);
+    if (sent) return;
+    cliQueueSent.current = null;
+    cliQueueArmed.current.delete(key);
+    setCliItems(key, [item, ...(cliQueues.current.get(key) ?? [])]);
+  }
+
+  /** While the CLI runs, "send now" stops the turn and sends this message first; once the task has stopped, it sends it at once. */
+  function sendCliNow(itemId: string) {
+    if (!cliQueueKey) return;
+    cliQueueArmed.current.add(cliQueueKey);
+    if (snapshot?.busy) {
+      changeCliItems(cliQueueKey, { kind: "front", itemId });
+      cliQueueReleased.current.add(cliQueueKey);
+      void act(() => window.desktop.stop());
+      return;
+    }
+    void sendCliQueued(cliQueueKey, itemId);
   }
 
   /** Adds text (review comments, a finding to fix) after what is already typed in the instruction box. */
@@ -1106,10 +1197,12 @@ ${text}` : text;
       await queueDraft();
       return;
     }
+    if (cliQueueTarget) {
+      queueCliDraft();
+      return;
+    }
     if (!canSendCode) return;
-    const remote = snapshot?.remote;
-    if (remote && !snapshot?.delegations?.some((grant) => grant.kind === "ssh" &&
-        grant.destination === remote.destination && grant.port === remote.port && grant.folder === remote.folder && grant.expiresAt > Date.now())) {
+    if (sshGrantMissing) {
       setDelegationForm("ssh");
       return;
     }
@@ -1122,24 +1215,28 @@ ${text}` : text;
     const { executionMode } = codeRoute;
     if (!selectedModel || (!hybridAdaptive && executionMode !== "tomverse_api" && !(cliRoute && executionMode === "provider_cli"))) return;
     if (!continueLiveCliId) setStartingCodeTitle(prompt.trim().replace(/\s+/g, " ").slice(0, 80) || copy.newTask);
-    await dispatchCode(async (text) => {
-      const issue = await window.desktop.start({ prompt: text, model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
-        // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
-        saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
-        handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: continueLiveCliId ? undefined : workspaceChoice,
-        continueLiveCliId,
-        ...(codeMode === "agent" && engine.independentReview ? { independentReview: engine.independentReview } : {}),
-        referenceIds: codeReferences.map(({ id }) => id),
-        ...(!cliRoute && engine.limits !== "standard" ? { limits: engine.limits } : {}),
-        ...(!cliRoute && engine.goal && codeMode === "agent" ? { goal: true } : {}),
-        ...(!cliRoute && engine.orchestrate && executionMode === "tomverse_api" ? { orchestrate: true } : {}),
-        permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
-      if (issue) return issue;
-      setApiHandoffTask(null);
-      setCodePlugin(undefined);
-      setWorkspaceSelection(undefined);
-      setHistoryDraft(false);
-    });
+    await dispatchCode((text) => startCode(text, codeReferences.map(({ id }) => id)));
+  }
+
+  async function startCode(text: string, referenceIds: string[]) {
+    const { executionMode } = codeRoute;
+    if (!selectedModel) throw new Error("No Code model is selected.");
+    const issue = await window.desktop.start({ prompt: text, model: selectedModel.id, mode: codeMode, effort: cliRoute ? "default" : effort,
+      // A Code task is always saved. The two that are not: a plugin run, which the host refuses to save, and the CLI fixture's own opt-in.
+      saveHistory: pluginConnectionId ? false : cliFixtureModel ? !!snapshot?.cliFixtureHistory && saveNativeHistory : true,
+      handoffId: codeHandoff?.id, executionMode: executionMode ?? undefined, pluginConnectionId, workspace: continueLiveCliId ? undefined : workspaceChoice,
+      continueLiveCliId,
+      ...(codeMode === "agent" && engine.independentReview ? { independentReview: engine.independentReview } : {}),
+      referenceIds,
+      ...(!cliRoute && engine.limits !== "standard" ? { limits: engine.limits } : {}),
+      ...(!cliRoute && engine.goal && codeMode === "agent" ? { goal: true } : {}),
+      ...(!cliRoute && engine.orchestrate && executionMode === "tomverse_api" ? { orchestrate: true } : {}),
+      permissionProfile: codeMode === "agent" && executionMode === "tomverse_api" ? snapshot?.projectPermissionProfile : undefined });
+    if (issue) return issue;
+    setApiHandoffTask(null);
+    setCodePlugin(undefined);
+    setWorkspaceSelection(undefined);
+    setHistoryDraft(false);
   }
 
   function resizeHistory(event: PointerEvent<HTMLDivElement>) {
@@ -1290,7 +1387,7 @@ ${text}` : text;
             {currentHistory}
           </details>}
         </div>
-        <CreateProjectMenu language={language} variant="sidebar" disabled={!canSwitchCodeTask} onOpened={codeProjectOpened} />
+        <CreateProjectMenu language={language} disabled={!canSwitchCodeTask} onOpened={codeProjectOpened} />
       </>}
       <div className="resize" role="separator" tabIndex={0} aria-label={copy.resizeHistory} aria-orientation="vertical"
         onPointerDown={resizeHistory} onKeyDown={(event) => {
@@ -1384,11 +1481,10 @@ ${text}` : text;
               language={language} openSettings={() => openSettings("execution")} onRewound={surface === "code" ? changeDraft : undefined} insertReview={surface === "code" && !snapshot?.remote ? insertIntoDraft : undefined} openProposedTask={surface === "code" ? (text) => void openProposedTask(text) : undefined}
               engine={surface === "code" ? <CodeEngineBar task={task} language={language} idle={!busy && online} /> : null} /> : !pendingCode && <section className="welcome">
               <h2>{copy.build}</h2>
-              <div className="project-picker">
-                <CreateProjectMenu language={language} variant="welcome" disabled={Boolean(busy)} onOpened={codeProjectOpened} />
-                {snapshot?.project && <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{projectLabel}</span>}
-                {snapshot?.project && !snapshot.remote && <span>{copy.localProject}</span>}
-              </div>
+              {snapshot?.project && <div className="project-picker">
+                <span className="project-label" title={snapshot.root ?? undefined}><Folder size={16} />{projectLabel}</span>
+                {!snapshot.remote && <span>{copy.localProject}</span>}
+              </div>}
               {snapshot?.remoteEnabled && <RemoteProjectPicker language={language} disabled={Boolean(busy)} />}
             </section>}
             {pendingCode && <ol className="thread code-thread" data-testid="pending-code-send">
@@ -1415,7 +1511,14 @@ ${text}` : text;
           {task && surface === "code" && <OrchestrationPanel task={task} language={language} live={!!snapshot?.busy && task.execution?.executionMode === "tomverse_api"} />}
           {task && surface === "code" && <SubagentPanel task={task} language={language} />}
           {surface === "code" && <CodeComputer language={language} />}
-          {task && surface === "code" && <QueuePanel task={task} language={language} live={!!queueTarget} />}
+          {task?.id && !task.liveCli && surface === "code" && <QueuePanel items={task.queued ?? []} language={language} live={!!queueTarget}
+            hint={queueTarget ? desktopCodeEngineCopy[language].queueHint : desktopCodeEngineCopy[language].queueLeft}
+            run={(operation) => window.desktop.queueMessage(task.id!, operation)} />}
+          {cliQueueKey && surface === "code" && <QueuePanel key={cliQueueKey} items={cliQueueItems} language={language} live
+            hint={cliStep === "hold" ? desktopCodeEngineCopy[language].queueHeld : desktopCodeEngineCopy[language].queueCliHint}
+            run={(operation) => changeCliItems(cliQueueKey, operation)}
+            sendNow={{ label: snapshot?.busy ? desktopCodeEngineCopy[language].queueStopAndSend : desktopCodeEngineCopy[language].sendNow,
+              disabled: requesting || !online || cliQueueStarting || (!snapshot?.busy && (!continueLiveCliId || sshGrantMissing)), send: sendCliNow }} />}
           {(historyDraft || task?.liveCli) && !busy && !unresolvedApiTask && !waitingForAnswer && !continueApi && !apiHandoffNeedsChoice && !continueLiveCliId && <p className="notice">{copy.newHistoryRequest}</p>}
           {snapshot?.remote && <RemoteProjectStatus language={language} remote={snapshot.remote} />}
           <CodeDelegationPanel key={accountDraft} language={language} ssh={snapshot?.remoteEnabled === true && Boolean(snapshot.remote)}
@@ -1459,10 +1562,10 @@ ${text}` : text;
               {codeHandoff && <HandoffDraft handoff={codeHandoff} busy={Boolean(busy)} language={language} />}
               <textarea ref={composer} aria-label={copy.codeRequest} aria-describedby={online ? "code-readiness" : "desktop-offline"}
                 placeholder={nextStepText && !dispatchingCode ? `${nextStepText}  [${desktopNextStepCopy[language].hint}]` : task ? copy.followUp : copy.firstRequest}
-                value={dispatchingCode ? "" : prompt} readOnly={dispatchingCode}
+                value={hidingDraft ? "" : prompt} readOnly={hidingDraft}
                 onChange={(event) => changeDraft(event.currentTarget.value)} maxLength={MAX_CODE_PROMPT_CHARACTERS}
                 onPaste={(event) => {
-                  if (dispatchingCode) return;
+                  if (hidingDraft) return;
                   const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
                   // A saved conversation can carry these project references with the next turn.
                   if (!images.length || !snapshot?.draftNamespace || !snapshot.root || snapshot.remote) return;
@@ -1481,7 +1584,7 @@ ${text}` : text;
                     event.preventDefault(); event.currentTarget.form?.requestSubmit();
                   }
                 }} />
-              {!dispatchingCode && !!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
+              {!hidingDraft && !!codeReferences.length && <ul className="attachment-draft" aria-label={copy.projectReferences}>
                 {codeReferences.map((reference) => <CodeReferenceItem key={reference.id} reference={reference} copy={copy} source="draft" id={reference.id}>
                   <button className="icon" type="button" disabled={requesting} aria-label={copy.removeReference.replace("{path}", () => reference.path)}
                     onClick={() => void act(async () => {
@@ -1490,7 +1593,7 @@ ${text}` : text;
                     })}><X size={13} /></button>
                 </CodeReferenceItem>)}
               </ul>}
-              {!dispatchingCode && <PromptAttachmentChips scope={attachmentScope} language={language} disabled={Boolean(busy)} />}
+              {!hidingDraft && <PromptAttachmentChips scope={attachmentScope} language={language} disabled={Boolean(busy)} />}
             </div>
             <div className="composer-actions">
               {snapshot?.draftNamespace && !snapshot.remote && <details className="model-menu code-attach-menu">
@@ -1543,9 +1646,10 @@ ${text}` : text;
                 ? <DraftDictation language={language} disabled={false} maxLength={MAX_CODE_PROMPT_CHARACTERS}
                   scope={snapshot.draftNamespace + ":command:" + (task?.id ?? "new")} draft={prompt} setDraft={changeDraft}
                   onCommand={speakCode} />
-                : <button className="send" type="submit" aria-label={snapshot?.busy || pausedForInput || continueApi ? copy.sendFollowUp : copy.sendCode}
-                  title={queueTarget ? desktopCodeEngineCopy[language].sendNow : undefined}
-                  disabled={!canSendCode && !(canQueue && !!task?.pendingFollowUp)}><ArrowUp size={19} /></button>}
+                : <button className="send" type="submit" aria-label={cliQueueTarget ? desktopCodeEngineCopy[language].queueAdd
+                    : snapshot?.busy || pausedForInput || continueApi ? copy.sendFollowUp : copy.sendCode}
+                  title={queueTarget ? desktopCodeEngineCopy[language].sendNow : cliQueueTarget ? desktopCodeEngineCopy[language].queueCliHint : undefined}
+                  disabled={!canSendCode && !(canQueue && !!task?.pendingFollowUp) && !canCliQueue}><ArrowUp size={19} /></button>}
               {snapshot?.busy && <button className="icon stop" type="button" aria-label={copy.stopCode} onClick={() => void act(() => window.desktop.stop())}><Square size={15} /></button>}
             </div>
           </form>

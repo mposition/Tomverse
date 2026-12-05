@@ -91,6 +91,22 @@ test("OAuth token redirects cannot forward credentials to a metadata endpoint", 
   assert.equal((await prisma.mcpConnection.findUniqueOrThrow({ where: { userId_serverId: { userId: alice, serverId: "synthetic" } } })).status, "disconnected");
 });
 
+test("a provider that refuses dynamic registration is reported as refusing Tomverse, not as a generic failure", async () => {
+  const refusing = await startMcpSyntheticServer({ refuseRegistration: true });
+  const owner = `mcp-refused-${randomUUID()}`;
+  const oldPort = process.env.MCP_CONNECTOR_SYNTHETIC_PORT;
+  process.env.MCP_CONNECTOR_SYNTHETIC_PORT = String(refusing.port);
+  await prisma.user.create({ data: { id: owner } });
+  try {
+    await assert.rejects(() => startMcpOAuth(owner, "synthetic", callback), { code: "oauth_registration_refused", status: 403 });
+    const flows = await prisma.mcpOAuthFlow.findMany({ where: { userId: owner } });
+    assert.equal(flows.length, 1); assert.equal(flows[0].state, "failed"); assert.equal(flows[0].secretCiphertext, null);
+    assert.equal(await prisma.mcpConnection.count({ where: { userId: owner } }), 0);
+  } finally {
+    process.env.MCP_CONNECTOR_SYNTHETIC_PORT = oldPort;
+    await prisma.user.deleteMany({ where: { id: owner } }); await refusing.close();
+  }
+});
 test("SDK confidential DCR uses bound Basic client authentication with an empty provider scope", async () => {
   const basic = await startMcpSyntheticServer({ basicClientAuth: true, noScope: true, grantedScope: "documents:read" });
   const owner = `mcp-basic-${randomUUID()}`;

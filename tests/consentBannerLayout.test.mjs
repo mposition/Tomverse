@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { infoPages } from "../components/marketing/marketingInfoContent.ts";
 
 const provider = readFileSync("components/analytics/AnalyticsProvider.tsx", "utf8");
 const globals = readFileSync("app/globals.css", "utf8");
@@ -97,8 +98,26 @@ test("help-centre and about opening content fills the screen above the bar only 
   const hub = readFileSync("components/help/HelpCentreHub.tsx", "utf8");
   assert.match(hub, /data-testid="help-centre-first-screen" className="first-screen [^"]*\[--first-screen-above:72px\]/);
   const info = readFileSync("components/marketing/MarketingInfoPage.tsx", "utf8");
-  assert.match(info, /data-testid="marketing-info-first-screen" className="first-screen [^"]*\[--first-screen-above:128px\]/);
+  // MarketingInfoPage applies the utility only when the page copy sets firstScreen.
+  assert.match(info, /data-testid=\{page\.firstScreen \? "marketing-info-first-screen" : "marketing-info-intro"\}/);
+  assert.match(info, /page\.firstScreen \? "first-screen \[--first-screen-above:128px\]" : ""/);
   // The sticky header must not be wrapped by the first-screen element, or it
   // would stop sticking once the first screen scrolls away.
   assert.doesNotMatch(hub, /className="first-screen[^"]*">\s*<MarketingHeader/);
+});
+
+test("only the about page opts into the first-screen stretch; faq and safety keep their natural height", () => {
+  // Owner decision 2026-12-03 (option A): the consent-bar stretch targets about and
+  // help-centre only. faq and safety share MarketingInfoPage, so they must not set it.
+  for (const [lang, copy] of Object.entries(infoPages.about)) {
+    assert.equal(copy.firstScreen, true, `about ${lang} sets firstScreen`);
+  }
+  for (const key of Object.keys(infoPages).filter((name) => name !== "about")) {
+    for (const [lang, copy] of Object.entries(infoPages[key])) {
+      assert.ok(!copy.firstScreen, `${key} ${lang} must not set firstScreen`);
+    }
+  }
+  for (const key of ["faq", "safety"]) {
+    assert.ok(Object.keys(infoPages[key]).length > 0, `${key} copy is present`);
+  }
 });

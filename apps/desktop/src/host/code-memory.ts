@@ -33,10 +33,12 @@ export function codeMemoryFor(directory: string | undefined, project: ProjectRoo
 
 /** What the settings screen shows and changes. */
 export function codeMemoryView(directory: string, project: ProjectRoot | null, change?:
-  { action: "clear" } | { action: "remove"; id: string } | { action: "set-enabled"; enabled: boolean } | { action: "read" }): CodeMemoryView {
+  { action: "clear" } | { action: "remove"; id: string } | { action: "set-enabled"; enabled: boolean } | { action: "read" } |
+  { action: "add"; text: string }): CodeMemoryView {
   if (change?.action === "set-enabled") setCodeMemoryEnabled(directory, change.enabled);
   const memory = project ? new ProjectMemory(codeMemoryFile(directory, project), project.path) : undefined;
   if (memory && change?.action === "clear") memory.clear();
   if (memory && change?.action === "remove") memory.remove(change.id);
-  return { enabled: codeMemoryEnabled(directory), project: !!project, entries: memory?.list() ?? [] };
+  const rejected = memory && change?.action === "add" && memory.add(change.text).status === "rejected";
+  return { enabled: codeMemoryEnabled(directory), project: !!project, entries: memory?.list() ?? [], ...(rejected ? { rejected: true as const } : {}) };
 }

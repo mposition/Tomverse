@@ -103,6 +103,22 @@ test("the file analysis result cards stay visible before the scroll reveal fires
   assert.ok(found, ".fx-item rules exist");
 });
 
+test("the example answer highlights add no gap before the punctuation that follows them", () => {
+  // The highlight bleeds past the phrase with padding; a matching negative margin keeps the
+  // inline advance at zero so "2 pm;" does not read as "2 pm ;".
+  const shared = postcss.parse(read("components/marketing/v2/v2-pages.css"));
+  const decls = {};
+  shared.walkRules(".tv-page .fact", (rule) => rule.walkDecls(/^(padding|margin)$/, (decl) => { decls[decl.prop] = decl.value; }));
+  const inline = (value) => {
+    const parts = (value ?? "0").trim().split(/\s+/).map((part) => Number.parseFloat(part) || 0);
+    return [parts[1] ?? parts[0], parts[3] ?? parts[1] ?? parts[0]];
+  };
+  const [padRight, padLeft] = inline(decls.padding);
+  const [marginRight, marginLeft] = inline(decls.margin);
+  assert.equal(padRight + marginRight, 0, `padding ${decls.padding} margin ${decls.margin}`);
+  assert.equal(padLeft + marginLeft, 0, `padding ${decls.padding} margin ${decls.margin}`);
+});
+
 test("the guides can be paused from the page root", () => {
   assert.match(css, /\.tv-page\[data-motion="paused"\]/);
   const page = read("components/marketing/v2/guides/GuidePage.tsx");
@@ -278,6 +294,19 @@ test("the guide tabs become one sideways scrolling row on phones", () => {
   assert.match(read("components/marketing/v2/guides/GuidePage.tsx"), /ref=\{tabsRef\} className="gd-tabs"/);
 });
 
+test("stacked guide rows keep the heading close to its body on phones", () => {
+  let row = null;
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*639px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      if (rule.selector !== ".tv-page .gd-row") return;
+      row = Object.fromEntries(rule.nodes.filter((node) => node.type === "decl").map((node) => [node.prop, node.value]));
+    });
+  });
+  assert.ok(row, "a phone rule for .gd-row exists");
+  assert.ok(Number.parseFloat(row.gap) <= 16, `phone row gap ${row.gap} is at most 16px`);
+});
+
 test("the phone tab row fades the edge that hides more guides", () => {
   const masks = {};
   root.walkAtRules("media", (at) => {
@@ -309,6 +338,16 @@ test("the demo video keeps its poster visible until a frame is decoded", () => {
   for (const lang of Object.keys(guidesUiCopy)) {
     assert.ok(guidesUiCopy[lang].demoLoading && guidesUiCopy[lang].demoPlay, `${lang} demo labels`);
   }
+});
+
+test("the compare-ai-models demo video spans the full width under the copy on desktop", () => {
+  let columns = null;
+  root.walkRules((rule) => {
+    if (rule.parent?.type === "atrule") return;
+    if (rule.selector === '.tv-page[data-guide="compare-ai-models"] .gd-top') rule.walkDecls("grid-template-columns", (decl) => { columns = decl.value; });
+  });
+  assert.equal(columns, "minmax(0, 1fr)");
+  assert.match(read("components/marketing/v2/guides/GuidePage.tsx"), /data-guide=\{slug\}/);
 });
 
 test("the Review workspace keeps the per-provider hint visible in the phone chip list", () => {

@@ -1,3 +1,4 @@
+import { REVIEW_PLANS, isReviewPlan } from "./plan.mjs";
 import { amuxUsageEndpoint } from "./amux-usage.mjs";
 import { readJson } from "./fsutil.mjs";
 import { isName } from "./assign.mjs";
@@ -134,7 +135,7 @@ export function validateConfig(raw) {
     if (provider.priority !== undefined && !(Number.isInteger(provider.priority) && provider.priority >= 0)) {
       errors.push(`${label}: priority must be a non-negative integer`);
     }
-    if (provider.quotaProbe !== undefined && !["amux", "claude", "codex", "cursor", "copilot", "antigravity", "manual"].includes(provider.quotaProbe)) {
+    if (provider.quotaProbe !== undefined && !["amux", "claude", "codex", "cursor", "copilot", "antigravity", "plan", "manual"].includes(provider.quotaProbe)) {
       errors.push(`${label}: quotaProbe must be amux, claude, codex, cursor, copilot, antigravity or manual`);
     }
     // Spending prepaid credit is the operator's switch, and only Codex reports it.
@@ -167,6 +168,26 @@ export function validateConfig(raw) {
     }
     if (provider.promptNote !== undefined && !(typeof provider.promptNote === "string" && provider.promptNote.length <= 4000)) {
       errors.push(`${label}: promptNote must be a string of at most 4000 characters`);
+    }
+    // A coding-plan reviewer (lib/plan.mjs): Claude Code on the plan's own
+    // endpoint and key. Its vendor is the plan's, its key a file of the review
+    // account, and its quota the plan's own read.
+    if (provider.plan !== undefined || provider.planKeyFile !== undefined || provider.quotaProbe === "plan") {
+      if (!isReviewPlan(provider.plan)) errors.push(`${label}: plan is zai or kimi`);
+      else if (provider.vendor !== REVIEW_PLANS[provider.plan].vendor) {
+        errors.push(`${label}: a ${provider.plan} plan reviewer's vendor is ${REVIEW_PLANS[provider.plan].vendor}`);
+      }
+      if (typeof provider.planKeyFile !== "string" || !provider.planKeyFile.startsWith("/") ||
+          provider.planKeyFile.split("/").includes("..")) {
+        errors.push(`${label}: planKeyFile is the absolute path of the plan key`);
+      }
+      if (provider.quotaProbe !== "plan") errors.push(`${label}: a plan reviewer reads its quota with quotaProbe plan`);
+      if (typeof provider.model !== "string" || !/^[A-Za-z0-9._-]{1,120}$/.test(provider.model)) {
+        errors.push(`${label}: a plan reviewer names its model`);
+      }
+      if (provider.io !== undefined || provider.passEnv?.length) {
+        errors.push(`${label}: a plan reviewer takes the prompt on stdin and no extra environment`);
+      }
     }
     if (provider.maxConcurrent !== undefined && !(Number.isInteger(provider.maxConcurrent) && provider.maxConcurrent >= 1)) {
       errors.push(`${label}: maxConcurrent`);

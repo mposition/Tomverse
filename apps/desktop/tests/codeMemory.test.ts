@@ -9,7 +9,7 @@ import { codeMemoryInput } from "../src/contract";
 const project = { path: "/work/demo", identity: "id-1" };
 const directory = () => join(mkdtempSync(join(tmpdir(), "tv-code-memory-")), "code-memory");
 
-test("memory input takes four actions and a note id of one shape, and nothing else", () => {
+test("memory input takes five actions and a note id of one shape, and nothing else", () => {
   assert.deepEqual(codeMemoryInput.parse({ action: "read" }), { action: "read" });
   assert.deepEqual(codeMemoryInput.parse({ action: "remove", id: "m-0a1b2c3d" }), { action: "remove", id: "m-0a1b2c3d" });
   assert.equal(codeMemoryInput.parse({ action: "set-enabled", enabled: false }).action, "set-enabled");
@@ -48,6 +48,21 @@ test("the settings view lists, removes and clears one project's notes and leaves
   assert.deepEqual(codeMemoryView(dir, other).entries.map((e) => e.text), ["theirs"]);
   assert.deepEqual(codeMemoryView(dir, null), { enabled: true, project: false, entries: [] });
   assert.ok(readdirSync(dir).some((name) => name.endsWith(".json")));
+});
+
+test("the person can add a note from settings; a long or secret-looking one is refused and nothing is written", () => {
+  const dir = directory();
+  const view = codeMemoryView(dir, project, { action: "add", text: "Chat models are added in Admin Console, not in code." });
+  assert.deepEqual(view.entries.map((e) => e.text), ["Chat models are added in Admin Console, not in code."]);
+  assert.equal(view.rejected, undefined);
+  assert.equal(codeMemoryView(dir, project, { action: "add", text: "token = ghp_abcdefghijklmnopqrstuv" }).rejected, true);
+  assert.equal(codeMemoryView(dir, project).entries.length, 1);
+  // A task of the same project reads it, whichever runtime or CLI runs the task.
+  assert.match(codeMemoryFor(dir, project, (text) => text)!.prompt()!, /Admin Console/);
+  assert.equal(codeMemoryInput.parse({ action: "add", text: "  a note  " }).action, "add");
+  for (const input of [{ action: "add", text: "" }, { action: "add", text: "x".repeat(301) }, { action: "add" }]) {
+    assert.throws(() => codeMemoryInput.parse(input), JSON.stringify(input));
+  }
 });
 
 test("a note that holds the account key is refused by the task's own redaction", () => {

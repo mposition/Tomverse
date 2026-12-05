@@ -4,7 +4,7 @@ import type { BrowserAgentReply } from "../../../tomverse-cli/src/browser-tools"
 import type { ElementPick } from "../browser-contract";
 import { describePickedFunction, elementBoxScript, focusScript, locateScript, readTextScript } from "./browser-agent-page";
 import { formatAxTree, formatPageText, pushConsoleEntry, type AxNode, type ConsoleEntry } from "./browser-agent-format";
-import { sameApprovedSite } from "./browser-agent-policy";
+import { sameApprovedSite, samePage } from "./browser-agent-policy";
 import { rememberPick } from "./browser-pick-store";
 
 /**
@@ -35,6 +35,11 @@ function shrinkJpeg(base64: string): string {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const clamp = (value: number) => Math.max(1, Math.min(MAX_CLIP, Math.round(value)));
 
+const MOVED = "The tab moved to another page than the one the user approved. Nothing was done; read the page again.";
+const READ_ONLY_NOW = "The user switched to Read only, so the rest of the act was not sent.";
+const STOPPED = "The user stopped the agent's control of the tab, so the rest of the act was not sent.";
+const CUT_SHORT = "The tab started moving to another page during the act, so the rest of it was not sent. Read the page again to see what happened.";
+
 export function createBrowserDriver(contents: WebContents, tab: string, view: { size(): { width: number; height: number }; failed(): boolean }) {
   const entries: ConsoleEntry[] = [];
   let picking = false;
@@ -50,14 +55,16 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
     const { width, height } = view.size();
     return width > 0 && height > 0 ? null : "The browser panel is hidden, so the page has no size. Ask the user to show it.";
   };
-  const cdp = async <T = any>(method: string, params?: Record<string, unknown>) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+  /** Attaches the tab's DevTools session once. The tab is not focused by the person; the page should still behave as if it were. */
+  const ready = async () => {
     const session = contents.debugger;
-    if (!session.isAttached()) {
-      session.attach("1.3");
-      // The tab is not focused by the person; the page should still behave as if it were.
-      await session.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => undefined);
-    }
-    return await session.sendCommand(method, params) as T;
+    if (session.isAttached()) return;
+    session.attach("1.3");
+    await session.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => undefined);
+  };
+  const cdp = async <T = any>(method: string, params?: Record<string, unknown>) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+    await ready();
+    return await contents.debugger.sendCommand(method, params) as T;
   };
   const waitStop = (ms: number) => new Promise<void>((resolve) => {
     if (!contents.isLoading()) { resolve(); return; }
@@ -116,6 +123,56 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
   });
   contents.debugger.on("detach", () => { picking = false; onPicking?.(); });
 
+  /**
+   * Watches the tab for the length of one act. A main-frame navigation that starts away from the approved page (another page,
+   * or another site when only the site was approved) marks the act as moved, and still() reads the committed address too, so
+   * no input goes to a page the person did not approve, even when the tab moves after the first check.
+   */
+  const watchApproved = (origin: string, url: string | undefined, signal: AbortSignal, allowed?: () => boolean) => {
+    const fits = (target: string) => sameApprovedSite(origin, target) && (url === undefined || samePage(url, target));
+    let moved = false;
+    // Electron passes the navigation as the event's details (url, isMainFrame); the older positional arguments follow it and are
+    // read too, so the act is stopped whichever form this Electron gives. A navigation whose target cannot be read stops it as well.
+    const started = (details: { url?: string; isMainFrame?: boolean }, url?: string, _inPlace?: boolean, isMainFrame?: boolean) => {
+      const target = typeof details?.url === "string" ? details.url : url;
+      const main = typeof details?.isMainFrame === "boolean" ? details.isMainFrame : isMainFrame !== false;
+      if (main && (typeof target !== "string" || !fits(target))) moved = true;
+    };
+    contents.on("did-start-navigation", started);
+    const still = () => !moved && fits(contents.getURL());
+    return {
+      still,
+      /**
+       * A navigation that started before the watch (while the card was open, say) fired no event here and still shows the old
+       * address until it commits: the act waits for the tab to stop loading, so such a navigation has committed or failed, and is
+       * refused if the main frame is still loading then.
+       */
+      async settled(): Promise<string | null> {
+        if (contents.isLoading()) await waitStop(5_000);
+        if (signal.aborted) return STOPPED;
+        if (allowed && !allowed()) return READ_ONLY_NOW;
+        if (contents.isLoadingMainFrame()) return "The page is still loading, so nothing was done. Read the page again once it has loaded.";
+        return still() ? null : MOVED;
+      },
+      /**
+       * Sends one input event right after the page check, with nothing awaited in between: the session was attached by ready()
+       * before the act, and a session lost meanwhile (DevTools opened, say) sends nothing rather than attaching again first.
+       * Returns the failure to report, or null once the event went out.
+       */
+      async send(onMove: string, method: string, params: Record<string, unknown>): Promise<string | null> {
+        // The person may stop the agent or take the tab over between two events: the rest of the act is not sent then.
+        if (signal.aborted) return STOPPED;
+        // The person's mode is read here too: switching to Read only while an act is under way sends nothing more.
+        if (allowed && !allowed()) return READ_ONLY_NOW;
+        if (!still()) return onMove;
+        if (!contents.debugger.isAttached()) return "The browser tab's control was lost, so the rest of the act was not sent. Read the page again.";
+        await contents.debugger.sendCommand(method, params);
+        return null;
+      },
+      end: () => { contents.off("did-start-navigation", started); },
+    };
+  };
+
   return {
     /** Where picked elements and the end of the picking mode are reported. */
     listen(handlers: { pick: (pick: ElementPick) => void; picking: () => void }) { onPick = handlers.pick; onPicking = handlers.picking; },
@@ -143,34 +200,68 @@ export function createBrowserDriver(contents: WebContents, tab: string, view: { 
       signal.throwIfAborted();
       return ok({ text: formatPageText(page, contents.getURL()) });
     },
-    async click(selector: string, origin: string, signal: AbortSignal): Promise<BrowserAgentReply> {
+    async click(selector: string, origin: string, signal: AbortSignal, url?: string, allowed?: () => boolean): Promise<BrowserAgentReply> {
       if (!sameApprovedSite(origin, contents.getURL())) return fail("The page is no longer on the site the user approved. Nothing was done.");
+      if (url !== undefined && !samePage(url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
-      const spot = await evalPage<Spot>(locateScript(selector, false));
-      signal.throwIfAborted();
-      if ("error" in spot) return fail(spot.error);
-      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: spot.x, y: spot.y });
-      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
-      await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
+      // The watch starts before anything is awaited, so no navigation from here on is missed.
+      const guard = watchApproved(origin, url, signal, allowed);
+      try {
+        const unsettled = await guard.settled();
+        if (unsettled) return fail(unsettled);
+        await ready();
+        const spot = await evalPage<Spot>(locateScript(selector, false));
+        signal.throwIfAborted();
+        if ("error" in spot) return fail(spot.error);
+        // The point was found on the approved page: each event goes out only while the tab is still on it. The press itself may
+        // move the tab (a handler that navigates on mousedown): then the release is not sent, so no mouseup handler of a page the
+        // person did not approve runs.
+        const steps: Array<[string, Record<string, unknown>]> = [
+          [MOVED, { type: "mouseMoved", x: spot.x, y: spot.y }],
+          [MOVED, { type: "mousePressed", x: spot.x, y: spot.y, button: "left", clickCount: 1 }],
+          [CUT_SHORT, { type: "mouseReleased", x: spot.x, y: spot.y, button: "left", clickCount: 1 }],
+        ];
+        for (const [onMove, params] of steps) {
+          const stopped = await guard.send(onMove, "Input.dispatchMouseEvent", params);
+          if (stopped) return fail(stopped);
+        }
+      } finally { guard.end(); }
       await settle();
       return ok();
     },
-    async type(input: { selector: string; origin: string; text: string; clear: boolean; submit: boolean }, signal: AbortSignal): Promise<BrowserAgentReply> {
+    async type(input: { selector: string; origin: string; url?: string; text: string; clear: boolean; submit: boolean }, signal: AbortSignal, allowed?: () => boolean): Promise<BrowserAgentReply> {
       if (!sameApprovedSite(input.origin, contents.getURL())) return fail("The page is no longer on the site the user approved. Nothing was done.");
+      if (input.url !== undefined && !samePage(input.url, contents.getURL())) return fail(MOVED);
       const refused = hidden();
       if (refused) return fail(refused);
-      const spot = await evalPage<Spot>(locateScript(input.selector, true));
-      signal.throwIfAborted();
-      if ("error" in spot) return fail(spot.error);
-      if (!await evalPage<boolean>(focusScript(input.selector, input.clear))) return fail("The field could not be focused.");
-      signal.throwIfAborted();
-      if (input.text) await cdp("Input.insertText", { text: input.text });
-      if (input.submit) {
+      const guard = watchApproved(input.origin, input.url, signal, allowed);
+      try {
+        const unsettled = await guard.settled();
+        if (unsettled) return fail(unsettled);
+        await ready();
+        const spot = await evalPage<Spot>(locateScript(input.selector, true));
+        signal.throwIfAborted();
+        if ("error" in spot) return fail(spot.error);
+        // Each step that changes the page (clearing and focusing, the text, Enter) goes out only while the tab is on the approved
+        // page; the focus script is sent with nothing awaited after the check.
+        if (signal.aborted) return fail(STOPPED);
+        if (allowed && !allowed()) return fail(READ_ONLY_NOW);
+        if (!guard.still()) return fail(MOVED);
+        if (!await evalPage<boolean>(focusScript(input.selector, input.clear))) return fail("The field could not be focused.");
+        signal.throwIfAborted();
+        // From here the field was focused (and cleared if asked), so a move is reported as an act cut short. As for a click,
+        // when Enter moved the tab its key-up is not sent to the next page.
         const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
-        await cdp("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...key });
-        await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...key });
-      }
+        const steps: Array<[string, Record<string, unknown>]> = [
+          ...(input.text ? [["Input.insertText", { text: input.text }] as [string, Record<string, unknown>]] : []),
+          ...(input.submit ? [["Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...key }], ["Input.dispatchKeyEvent", { type: "keyUp", ...key }]] as Array<[string, Record<string, unknown>]> : []),
+        ];
+        for (const [method, params] of steps) {
+          const stopped = await guard.send(CUT_SHORT, method, params);
+          if (stopped) return fail(stopped);
+        }
+      } finally { guard.end(); }
       await settle();
       return ok();
     },

@@ -39,6 +39,8 @@ export async function startNativeMcpServer(
     list?: (id: string, args: z.infer<typeof nativeListInput>, signal: AbortSignal) => Promise<string>;
     onPatchResult?: (id: string, success: boolean) => void;
     acceptTaskList?: (id: string) => void;
+    /** More tools that take their own decisions (the browser panel of a CLI run); each request's server gets them. */
+    register?: (server: McpServer, signalOf: (extra: { signal: AbortSignal }) => AbortSignal) => void;
   },
   signal: AbortSignal,
   proposalFor: (args: unknown, signal: AbortSignal, name: ToolName) => Promise<NativeMcpProposal | undefined>,
@@ -119,6 +121,7 @@ export async function startNativeMcpServer(
         return { content: [{ type: "text" as const, text: "Desktop rejected the task list." }], isError: true };
       }
     });
+    tools.register?.(server, (extra) => AbortSignal.any([lifetimeSignal, disconnect.signal, extra.signal]));
     const patch = tools.patch;
     if (patch) server.registerTool(nativePatchName, { description: patch.spec.description, inputSchema: patchSchema },
       async (args, extra) => {

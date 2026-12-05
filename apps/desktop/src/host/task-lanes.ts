@@ -28,6 +28,7 @@ type StartCommand = ApiStart | CliStart;
 export type LaneWorkspace = Pick<ApiStart, "type" | "project" | "sourceProject" | "scope" | "projectTrustKey"> |
   Pick<CliStart, "type" | "project" | "sourceProject" | "projectTrustKey">;
 type PermissionMessage = Extract<WorkerCommand, { type: "permissions" }>;
+type BrowserReply = Extract<WorkerCommand, { type: "browser-agent-result" }>["reply"];
 
 /**
  * The source project mode covers its managed checkout. OS-account script trust belongs only to the exact selected folder.
@@ -101,8 +102,17 @@ export type LaneDeps = {
   changed(): void;
   settled?(result: LaneResult): void;
   /** An agent's commit or push from a lane: `ask` puts the approval card in the shared queue under this lane's name. */
-  gitAction?(lane: { key: string; folder: string; title: string; isolated: boolean; project: StartCommand["project"]; canUseCliGit?: () => boolean }, action: AgentGitAction,
+  gitAction?(lane: { key: string; folder: string; title: string; isolated: boolean; project: StartCommand["project"]; canUseCliGit?: () => boolean;
+    /** The lane runs with Allow all, as the main process holds it: an agent's commit, push and draft pull request need no card. */
+    allowAll?: () => boolean;
+    /** The lane is still running and was not asked to stop: checked right before the commit, the push and the pull request. */
+    active?: () => boolean }, action: AgentGitAction,
     ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
+  /**
+   * A browser tool request of a provider CLI lane (its Desktop browser server). Answers with the reply, or null when it was dropped (the
+   * lane is not the open task, or its run ended); the main process holds every check. Other lanes are refused here.
+   */
+  browserAgent?(lane: { key: string }, event: Extract<WorkerEvent, { type: "browser-agent" }>): Promise<BrowserReply | null>;
 };
 
 /** How long a stopped task gets to end by itself before its process is killed. */
@@ -235,6 +245,8 @@ export class TaskLanes {
       this.finish(lane, this.shaped(lane, event.task), undefined, event.independentReview);
     } else if (event.type === "git-action") {
       void this.runGit(lane, event);
+    } else if (event.type === "browser-agent") {
+      void this.runBrowser(lane, event);
     }
     this.deps.changed();
   }
@@ -242,6 +254,17 @@ export class TaskLanes {
   private shaped(lane: Lane, task: Task): Task {
     const worktree = lane.spec.worktree;
     return worktree && worktree.path === task.root ? { ...task, worktree } : task;
+  }
+
+  private async runBrowser(lane: Lane, event: Extract<WorkerEvent, { type: "browser-agent" }>) {
+    let reply: BrowserReply | null = null;
+    if (this.deps.browserAgent && lane.workspace.type === "start-provider-cli" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted) {
+      try { reply = await this.deps.browserAgent({ key: lane.key }, event); } catch { reply = null; }
+    }
+    if (lane.state !== "running") return;
+    try { lane.process?.postMessage({ type: "browser-agent-result", runId: lane.key, requestId: event.requestId,
+      reply: reply ?? { status: "error", message: "The browser is available to the open task only." } }); }
+    catch { /* The runtime ended before the reply. */ }
   }
 
   private async runGit(lane: Lane, event: Extract<WorkerEvent, { type: "git-action" }>) {
@@ -254,7 +277,10 @@ export class TaskLanes {
     };
     if (this.deps.gitAction && (!cli || canUseCliGit())) {
       try { result = await this.deps.gitAction({ key: lane.key, folder: lane.spec.folder, title: lane.spec.title, isolated: lane.spec.isolated,
-        project: lane.workspace.project, ...(cli ? { canUseCliGit } : {}) }, event.action, (request) => this.ask(lane, request)); }
+        project: lane.workspace.project, ...(cli ? { canUseCliGit } : {}),
+        // A lane with its own fixed mode (a schedule) runs unattended: its pushes keep the card.
+        allowAll: () => !lane.spec.permission && !lane.workspace.project.remote && this.deps.permissionMessage(lane.workspace)?.mode === "allow_all",
+        active: () => lane.state === "running" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted }, event.action, (request) => this.ask(lane, request)); }
       catch { result = { status: "error" }; }
     }
     if (lane.state !== "running") return;

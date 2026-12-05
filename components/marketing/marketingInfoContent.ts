@@ -1015,7 +1015,12 @@ export const infoPages = {
       },
       {
         "title": "Security and data handling",
-        "body": "The AI provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses. Locking a conversation means its password is needed to open, share or download it; locking does not encrypt it or close a share link that already exists. A share link shows the conversation's text as it was when you created it, expires automatically on the expiry date shown on the shared page and is deleted when you turn sharing off. Read the privacy policy for providers, countries, retention and deletion.",
+        "body": "Who processes your conversation, what a lock does and how share links work. Read the privacy policy for providers, countries, retention and deletion.",
+        "bullets": [
+          "AI providers: the provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses.",
+          "Conversation lock: its password is needed to open, share or download a locked conversation. Locking does not encrypt it or close a share link that already exists.",
+          "Share links: a share link shows the conversation's text as it was when you created it, expires automatically on the expiry date shown on the shared page and is deleted when you turn sharing off."
+        ],
         "link": { "label": "Read the privacy policy", "href": "/privacy" }
       },
       {
@@ -1154,6 +1159,7 @@ export const infoPages = {
 },
   about: {
   "ko": {
+    firstScreen: true,
     "eyebrow": "Tomverse",
     "title": "Tomverse 소개",
     "description": "모델을 고르느라 질문을 미루거나, 여러 답변을 복사해 비교하느라 시간을 쓰지 않도록 만들고 있습니다. Tomverse Chat은 질문에 맞는 모델 선택과 질문 다듬기를 돕고, Tomverse Review는 서로 다른 답변을 나란히 살펴보고 검토할 수 있게 합니다.",
@@ -1177,6 +1183,7 @@ export const infoPages = {
     ]
   },
   "en": {
+    firstScreen: true,
     "eyebrow": "Tomverse",
     "title": "About Tomverse",
     "description": "We’re building Tomverse to reduce the effort of choosing models and comparing answers across separate tools. Tomverse Chat helps with model selection and clearer questions; Tomverse Review lets you read different answers together and examine their differences.",
@@ -1200,6 +1207,7 @@ export const infoPages = {
     ]
   },
   "zh": {
+    firstScreen: true,
     "eyebrow": "Tomverse",
     "title": "关于 Tomverse",
     "description": "我们希望减少选择模型和在不同工具间复制、比较回答的麻烦。Tomverse Chat 帮助选择模型、让问题更清楚；Tomverse Review 则把不同回答放在一起，便于阅读和比较。",
@@ -1223,6 +1231,7 @@ export const infoPages = {
     ]
   },
   "zh-Hant": {
+    firstScreen: true,
     "eyebrow": "Tomverse",
     "title": "關於 Tomverse",
     "description": "我們希望減少選擇模型，以及在不同工具之間複製、比較回答的麻煩。Tomverse Chat 協助選擇模型、讓問題更清楚；Tomverse Review 則把不同的回答放在一起，方便閱讀與比較。",
@@ -1246,6 +1255,7 @@ export const infoPages = {
     ]
   },
   "fr": {
+    firstScreen: true,
     "eyebrow": "Tomverse",
     "title": "À propos de Tomverse",
     "description": "Nous développons Tomverse pour simplifier le choix des modèles et la comparaison de réponses entre plusieurs outils. Tomverse Chat aide à choisir un modèle et à clarifier les questions ; Tomverse Review réunit les réponses pour en examiner les différences.",
@@ -1270,6 +1280,7 @@ export const infoPages = {
     ]
   },
   "de": {
+    firstScreen: true,
     "eyebrow": "Tomverse",
     "title": "Über Tomverse",
     "description": "Wir entwickeln Tomverse, um Modellwahl und Antwortvergleiche über mehrere Werkzeuge zu vereinfachen. Tomverse Chat hilft bei der Auswahl und bei klareren Fragen; Tomverse Review zeigt unterschiedliche Antworten zusammen und macht ihre Unterschiede sichtbar.",
@@ -1294,6 +1305,7 @@ export const infoPages = {
     ]
   },
   "es": {
+    firstScreen: true,
     "eyebrow": "Tomverse",
     "title": "Acerca de Tomverse",
     "description": "Creamos Tomverse para reducir el esfuerzo de elegir modelos y comparar respuestas entre herramientas. Tomverse Chat ayuda a elegir un modelo y formular preguntas más claras; Tomverse Review reúne distintas respuestas para examinar sus diferencias.",
@@ -1318,6 +1330,7 @@ export const infoPages = {
     ]
   },
   "pt": {
+    firstScreen: true,
     "eyebrow": "Tomverse",
     "title": "Sobre o Tomverse",
     "description": "Criamos o Tomverse para reduzir o esforço de escolher modelos e comparar respostas entre ferramentas. O Tomverse Chat ajuda na escolha e na clareza das perguntas; o Tomverse Review reúne respostas diferentes para examinar suas diferenças.",

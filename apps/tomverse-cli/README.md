@@ -362,11 +362,15 @@ per task".
   Notes are stored in `~/.tomverse/memory/` (or `$TOMVERSE_HOME`), next to the
   sessions and outside the project, one file per folder, and the file tools
   never touch that folder. A note is one line of at most 300 characters; at
-  most 40 notes and 8,000 characters are kept, the oldest dropped first; and
+  most 200 notes and 60,000 characters are kept, the oldest dropped first; and
   anything that looks like a key, token or password is refused, not stored. At
-  the start of each task the notes are given to the model after the
-  instructions, marked as unchecked notes that cannot grant anything. A
-  `--read-only` session reads them but cannot add one. `tomverse memory show`
+  the start of each task the newest notes that fit 8,000 characters are given to
+  the model after the instructions, marked as unchecked notes that cannot grant
+  anything; `search_memory` finds the older ones by their words. A
+  `--read-only` session reads and searches them but cannot add one. In Tomverse
+  Desktop the same notes file is shared by the API runtime and every connected
+  CLI (Claude Code, Codex and the others), which keep and search notes through
+  fenced `tomverse-memory` blocks. `tomverse memory show`
   lists this folder's notes and `tomverse memory clear` deletes them;
   `tomverse config set memory off` stops all reading and writing.
 

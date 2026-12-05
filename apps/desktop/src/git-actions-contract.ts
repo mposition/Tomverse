@@ -50,9 +50,18 @@ export const gitCommand = z.discriminatedUnion("type", [
 ]);
 export type GitCommand = z.infer<typeof gitCommand>;
 
-/** What the agent's own tools may ask. Same shapes as the person's, and each one opens the same approval card. */
+/** A commit the repository already holds, named by its full or abbreviated object ID. */
+export const gitCommitId = z.string().regex(/^[0-9a-f]{7,64}$/i);
+
+/**
+ * What the agent's own tools may ask. Commit and publish have the person's shapes. Branch is the agent's only: a new local branch
+ * from the base as just fetched, with only the named commits replayed on it in order, then checked out. A CLI whose sandbox keeps
+ * the repository's Git data read-only (Codex) cannot build that branch itself. Each one opens the same approval card.
+ */
 export const agentGitAction = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("commit"), message: gitCommitMessage, paths: z.array(gitFilePath).min(1).max(500) }).strict(),
+  z.object({ kind: z.literal("branch"), name: gitBranchName, base: gitBranchName, remote: gitRemoteName.optional(),
+    commits: z.array(gitCommitId).min(1).max(50) }).strict(),
   z.object({ kind: z.literal("publish"), ...gitPublishInput.shape }).strict(),
 ]);
 export type AgentGitAction = z.infer<typeof agentGitAction>;
@@ -62,7 +71,7 @@ export type GitErrorCode =
   | "staged-elsewhere" | "unknown-path" | "identity" | "commit-failed" | "detached" | "no-commits" | "no-remote" | "remote-unsupported"
   | "default-branch" | "config-blocked" | "nothing-to-publish" | "gh-missing" | "gh-signed-out" | "pr-needs-github" | "pr-same-branch" | "pr-conflicts"
   | "denied" | "changed" | "push-rejected" | "push-failed" | "disabled" | "not-linked" | "no-failed-check" | "log-unavailable"
-  | "draft-failed" | "draft-empty" | "model-unavailable";
+  | "draft-failed" | "draft-empty" | "model-unavailable" | "uncommitted" | "pick-conflicts" | "already-in-base" | "unknown-commit" | "git-too-old";
 
 export type GitFileStatus = { path: string; index: string; worktree: string };
 export type GitStatusResult =
@@ -117,14 +126,17 @@ export type GitResultMap = {
 export type AgentGitResult =
   | { status: "committed"; sha: string }
   | { status: "published"; remote: string; branch: string; sha: string; pullRequest?: PullRequestOutcome }
+  | { status: "branched"; branch: string; base: string; sha: string; replayed: number; skipped: number }
   | { status: "denied" | "disabled" | "error"; code?: GitErrorCode };
 
 /** What the approval window shows. It is built by the main process from the repository, never from renderer text. */
 export type GitApprovalView = {
-  kind: "commit" | "publish";
+  kind: "commit" | "publish" | "branch";
   origin: "user" | "agent";
   repository: string;
   commit?: { message: string; files: Array<{ path: string; status: string }> };
+  /** A branch the agent asked Desktop to build: from `base` at `baseHead` (just fetched), with these commits replayed in order. */
+  branch?: { name: string; base: string; baseHead: string; from: string | null; commits: Array<{ sha: string; subject: string; author: string }> };
   publish?: {
     remote: { name: string; url: string };
     localBranch: string; remoteBranch: string; head: string;

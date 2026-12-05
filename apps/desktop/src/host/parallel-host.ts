@@ -13,7 +13,7 @@ import {
 import type { SandboxFacts } from "../schedule-policy";
 import type { WorkerCommand } from "./messages";
 import { ScheduleEngine, type LaunchOutcome } from "./schedule-engine";
-import { TaskLanes, type LaneProcess, type LaneResult, type LaneSpec, type LaneWorkspace } from "./task-lanes";
+import { TaskLanes, type LaneDeps, type LaneProcess, type LaneResult, type LaneSpec, type LaneWorkspace } from "./task-lanes";
 
 /**
  * The Electron side of parallel tasks and scheduled runs: one runtime process per lane, the clock, the notifications, the windows a
@@ -38,7 +38,10 @@ export type ParallelEnv = {
   /** Shows the next waiting card in the approval window when nothing else is shown. */
   pumpApprovals(): void;
   newWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow;
-  gitAction(lane: { key: string; folder: string; title: string; isolated: boolean; project: LaneSpec["start"]["project"]; canUseCliGit?: () => boolean }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
+  gitAction(lane: { key: string; folder: string; title: string; isolated: boolean; project: LaneSpec["start"]["project"]; canUseCliGit?: () => boolean;
+    allowAll?: () => boolean; active?: () => boolean }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
+  /** A browser tool request of a provider CLI lane; the open task's only (see TaskLanes). */
+  browserAgent?: LaneDeps["browserAgent"];
   schedule: {
     openProject(): string | null;
     gitProject(): boolean;
@@ -102,6 +105,7 @@ export function createParallelHost(env: ParallelEnv) {
     changed: () => changed(),
     settled: (result) => { env.taskSaved(result.task, result.key, result.independentReview); engine.settled(result); },
     gitAction: env.gitAction,
+    browserAgent: env.browserAgent,
   });
 
   const engine: ScheduleEngine = new ScheduleEngine({

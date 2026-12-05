@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -48,9 +52,13 @@ test("consecutive Claude tools collapse without hiding replies, failures or comm
 
 test("an existing task switches trusted CLI channels and uses the API only after selection and send", cliFixture, () => exerciseProviderCli("handoff"));
 
+test("Claude Code reads and clicks in the Desktop browser panel through its run's browser server, only with the switch on", cliFixture, () => exerciseProviderCli("browser"));
+
+test("a message sent while a CLI turn runs waits in an editable queue and continues the same task in order", cliFixture, () => exerciseProviderCli("queue"));
+
 test("Code acknowledges a delayed send immediately and reports the host GitHub sign-in without another shell approval", cliFixture, () => exerciseProviderCli("github"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github") {
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github" | "browser" | "queue") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -86,8 +94,10 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       if (body.excludeModelId === "fake-coder") return { model: catalogueAlias.id, provider: "anthropic", providerModel: catalogueAlias.tomverse.provider_model_id, execution: "cli" };
       if (prompt.includes("Route to a Claude catalogue alias [hang]") || prompt.includes("Route to a Claude catalogue alias [github-status]")) await parallelRoute;
       const model = prompt.includes("Route to Vibe") ? vibeModel : prompt.includes("Route to a Claude catalogue alias")
-        ? catalogueAlias : body.localModelIds ? routedCodex : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
-      return model
+        ? catalogueAlias : (body.messages as unknown[]).length > 1 ? routedCodex : prompt.includes("Route to a model missing from the CLI") ? absentModel : undefined;
+      // Like the server, a pick outside the models the connected CLIs can run is never offered for the CLI.
+      const runnable = model && (body.localModelIds as string[] | undefined)?.includes(model.id);
+      return runnable
         ? { model: model.id, provider: model.tomverse.provider, providerModel: model.tomverse.provider_model_id, execution: "cli", routedBy: "router" }
         : { model: "fake-coder", provider: "openai", execution: "api", routedBy: "router" };
     },
@@ -212,6 +222,137 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; wirePrompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
+    if (scenario === "browser") {
+      const site = createServer((request, reply) => {
+        reply.setHeader("Content-Type", "text/html; charset=utf-8");
+        reply.end(request.url === "/more" ? "<title>More</title><p>Second page</p>"
+          : '<title>Fixture admin</title><p>Fixture page marker 42</p><p><a id="more" href="/more">More details</a></p>');
+      });
+      site.listen(0, "127.0.0.1");
+      await once(site, "listening");
+      const address = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
+      try {
+        await page.evaluate(() => window.desktop.codeBrowser({ type: "agent-tools", enabled: true }));
+        await expect.poll(async () => (await state()).codeBrowserAgent).toBe(true);
+        await setPermission("allow_all");
+        await chooseCli("Claude Fixture Opus");
+        await send("Check the admin page [browser-panel] " + address);
+        // Reading and opening the local page need no card; the click is a card in Allow all too, offering the run for this origin.
+        const click = await openCard();
+        await expect(click.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        await expect(click.getByText("#more", { exact: true })).toBeVisible();
+        await answerCard("Allow for this run");
+        await expect(page.getByText("Browser page says: Fixture page marker 42; after the click: Second page")).toBeVisible({ timeout: 40_000 });
+        const run = await seen() as Awaited<ReturnType<typeof seen>> & { tools: string[]; opened: { isError?: boolean }; clicked: { isError?: boolean } };
+        assert.deepEqual(run.tools, ["browser_click", "browser_console", "browser_navigate", "browser_read", "browser_screenshot", "browser_type"]);
+        assert.notEqual(run.opened.isError, true);
+        assert.notEqual(run.clicked.isError, true, "the approved click ran");
+        const allowed = run.args[run.args.indexOf("--allowedTools") + 1]!.split(",");
+        assert.ok(allowed.includes("mcp__tomverse_browser__browser_click"));
+        assert.ok(!allowed.includes("Bash"));
+        assert.match(run.wirePrompt, /keeps its own sign-ins/);
+        assert.match(run.wirePrompt, /Grep tool is not available/);
+        // The server's bearer reaches Claude Code in a private file of the run, never on its command line, and the file goes with the run.
+        assert.ok(!run.args.join(" ").includes("Bearer"));
+        const configFile = (run as unknown as { configFile: string }).configFile;
+        assert.match(configFile, /tomverse-mcp-[^\\/]+[\\/]mcp\.json$/);
+        await expect.poll(() => existsSync(configFile)).toBe(false);
+        await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+        // The tab moves to another page of the same site while the card is open: the approved click does nothing there.
+        await newTask();
+        await chooseCli("Claude Fixture Opus");
+        await send("Check the admin page once more [browser-panel] " + address);
+        const moved = await openCard();
+        await expect(moved.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        const tab = app!.windows().find((window) => !window.isClosed() && window.url() === address);
+        assert.ok(tab, "the panel's tab is a page of the app");
+        await tab.evaluate(() => { location.assign(new URL("/more", location.href).href); });
+        await expect.poll(() => tab.url()).toBe(address + "more");
+        await answerCard("Allow once");
+        await expect(page.getByText("after the click: Second page").last()).toBeVisible({ timeout: 40_000 });
+        const refused = await seen() as Awaited<ReturnType<typeof seen>> & { clicked: { isError?: boolean; content: Array<{ text?: string }> } };
+        assert.equal(refused.clicked.isError, true);
+        assert.match(refused.clicked.content.map((part) => part.text ?? "").join(" "), /moved to another page/);
+        // With the person's switch off, the next run has no browser server at all.
+        await newTask();
+        await page.evaluate(() => window.desktop.codeBrowser({ type: "agent-tools", enabled: false }));
+        await expect.poll(async () => (await state()).codeBrowserAgent).toBe(false);
+        await chooseCli("Claude Fixture Opus");
+        await send("Check the admin page again [browser-panel] " + address);
+        await expect(page.getByText("No browser server.")).toBeVisible({ timeout: 30_000 });
+        const off = await seen();
+        assert.equal(off.args[off.args.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
+        assert.doesNotMatch(off.wirePrompt, /tomverse_browser/);
+      } finally { site.close(); }
+      return;
+    }
+    if (scenario === "queue") {
+      // A CLI reads one prompt per run, so a message written while it works waits in the window's queue and goes out as the
+      // next turn of the same task, in order, once the turn completes. "Send now" stops the turn and sends that message first.
+      const release = () => writeFile(`${record}.release`, "");
+      const editor = page.getByRole("textbox", { name: "Code request" });
+      const queue = page.getByTestId("code-queue");
+      const users = async () => (await state()).task?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : []) ?? [];
+      const current = async () => { try { return (await seen()).prompt.split("\n\nCurrent user request:\n").at(-1) ?? ""; } catch { return ""; } };
+      const enqueue = async (text: string) => {
+        await editor.fill(text);
+        await page.getByRole("button", { name: "Queue", exact: true }).click();
+        await expect(editor).toHaveValue("");
+        await expect(queue.getByText(text, { exact: true })).toBeVisible();
+      };
+      await setPermission("allow_all");
+      await chooseCli("GPT 6.2 Astra");
+      await send("First turn [hold]");
+      await expect.poll(current, { timeout: 30_000 }).toContain("First turn [hold]");
+      assert.equal((await state()).busy, true);
+      await expect(page.getByRole("button", { name: "Stop Code task", exact: true })).toBeVisible();
+      await enqueue("Queued one");
+      await enqueue("Queued two [hold]");
+      await expect(queue).toContainText("Queued · 2");
+      await expect(queue).toContainText("The CLI reads one message per turn.");
+      await queue.getByRole("button", { name: "Edit queued message" }).first().click();
+      await queue.getByRole("textbox", { name: "Edit queued message" }).fill("Queued one, edited");
+      await queue.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(queue.getByText("Queued one, edited", { exact: true })).toBeVisible();
+      // Nothing reached the CLI while its turn ran.
+      assert.match(await current(), /First turn \[hold\]/);
+      assert.deepEqual(await users(), ["First turn [hold]"]);
+      // The queue survives a reload of the window while the turn still runs.
+      await page.reload();
+      await expect(queue).toContainText("Queued · 2");
+      await release();
+      await expect.poll(users, { timeout: 60_000 }).toEqual(["First turn [hold]", "Queued one, edited", "Queued two [hold]"]);
+      await expect.poll(current, { timeout: 30_000 }).toContain("Queued two [hold]");
+      await expect(queue).toHaveCount(0);
+      const taskId = (await state()).task?.id;
+      assert.ok(taskId);
+
+      // Stop the running turn and send the chosen message first; the other one follows when that turn completes.
+      await enqueue("Queued three");
+      await enqueue("Queued four");
+      await queue.locator("li").filter({ hasText: "Queued four" }).getByRole("button", { name: "Stop the turn and send this now" }).click();
+      await expect.poll(users, { timeout: 60_000 }).toEqual(["First turn [hold]", "Queued one, edited", "Queued two [hold]", "Queued four", "Queued three"]);
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      assert.equal((await state()).task?.status, "completed");
+      assert.equal((await state()).task?.id, taskId, "every queued message continued the same task");
+      assert.match(await current(), /Queued three/);
+      await expect(queue).toHaveCount(0);
+
+      // A turn the person stops keeps the queue: nothing is sent until they send or remove it.
+      await send("Last turn [hold]");
+      await expect.poll(current, { timeout: 30_000 }).toContain("Last turn [hold]");
+      await enqueue("Held message");
+      await page.getByRole("button", { name: "Stop Code task", exact: true }).click();
+      await expect.poll(async () => (await state()).task?.status, { timeout: 60_000 }).toBe("stopped");
+      await expect(queue).toContainText("The turn did not finish, so these were not sent.");
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      assert.equal((await users()).at(-1), "Last turn [hold]");
+      assert.match(await current(), /Last turn \[hold\]/);
+      await queue.getByRole("button", { name: "Remove queued message" }).click();
+      await expect(queue).toHaveCount(0);
+      assert.equal((await state()).busy, false);
+      return;
+    }
     if (scenario === "github") {
       const check = "Route to a Claude catalogue alias [github-status] and check the GitHub login";
       const editor = page.getByRole("textbox", { name: "Code request" });
@@ -308,6 +449,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.getByText(/Received host check\./).first()).toBeVisible({ timeout: 30_000 });
       assert.equal(await readFile(join(root, "acp-verified"), "utf8"), "ok");
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // Allow all approves an agent's draft PR without a card (gitIntegration tests); the card is checked under "ask each time".
+      await setPermission("ask");
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await send("Create a draft PR [pr-proposal]");
@@ -360,6 +503,22 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       assert.equal(started?.execution?.executionMode, "provider_cli");
       assert.equal(started?.execution?.provider, "anthropic");
       assert.deepEqual(started?.entries.flatMap((entry) => entry.role === "user" ? [entry.text] : []), ["Fix the fixture sidebar width and add its test. [follow-up]"]);
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      // Project memory: a CLI keeps a fact at the end of its answer; the block is not shown, and the next task starts with it.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Where are chat models configured? [memory-keep]");
+      assert.match((await seen()).wirePrompt, /--- Tomverse Code project memory ---[\s\S]*fenced tomverse-memory block/);
+      await expect(page.getByText("Chat models live in the Admin Console registry.", { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await expect(page.getByText("tomverse-memory")).toHaveCount(0);
+      assert.ok((await state()).task?.entries.some((entry) => entry.role === "event" && /^Memory · Chat models are added in Admin Console/.test(entry.text)));
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Which file holds the chat model list? [memory-search]");
+      await expect(page.getByText("From memory: Chat models are added in Admin Console (model registry), not in lib/models.ts.", { exact: true }))
+        .toBeVisible({ timeout: 30_000 });
+      assert.match((await seen()).wirePrompt, /<project-memory>\n- Chat models are added in Admin Console/, "a new task starts with the kept note");
       await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
       await newTask();
       await chooseCli("GPT 6.2 Astra");
@@ -1110,8 +1269,11 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     assert.deepEqual(gateway.completions.map(({ body }) => body.model), ["fake-coder"]);
     const choices = gateway.requests.filter(({ url }) => url === "/api/code/v1/route");
     assert.equal(choices.length, 5);
-    assert.deepEqual(choices[1]?.body, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
+    const { localModelIds, ...vibeChoice } = choices[1]?.body as { localModelIds?: string[] };
+    assert.deepEqual(vibeChoice, { messages: [{ role: "user", content: "Route to Vibe [simple]" }],
       localClis: ["openai", "anthropic", "mistral"], nameableOnly: true });
+    // A new task is routed only among the models the connected CLIs can run: Vibe lists vibe/large, not vibe/newer.
+    assert.ok(localModelIds?.includes(vibeModel.id) && localModelIds.includes(catalogueAlias.id) && !localModelIds.includes(absentModel.id));
     await newTask();
     await page.evaluate(() => window.desktop.setCodeExecutionPreference("provider_cli"));
     await chooseCodeModel(page, { model: "smart-adaptive" });

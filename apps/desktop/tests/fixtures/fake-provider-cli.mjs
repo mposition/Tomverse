@@ -1,6 +1,7 @@
 // A stand-in for Codex `exec` and Claude Code's stream protocol, run through the Node binary by the provider CLI tests.
 // argv[2] is a JSON object { scenario, record?, pidFile? }; the rest of argv is what the adapter would pass the real CLI.
 // The scenario "auto" picks one from the prompt: "[hang]" waits (and starts a child), "[fail]" ends the turn badly, anything else succeeds.
+// A Codex request whose current message holds "[hold]" waits until the test writes "<record>.release", then succeeds.
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -34,6 +35,13 @@ async function codex() {
   const prompt = taskPrompt(wirePrompt);
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
   record({ prompt, wirePrompt });
+  // Only the message of this turn counts: a continued task repeats the earlier ones as context.
+  if (prompt.split("\n\nCurrent user request:\n").at(-1).includes("[hold]")) {
+    const release = `${options.record}.release`;
+    out({ type: "thread.started", thread_id: "thread-hold" });
+    while (!fs.existsSync(release)) await new Promise((resolve) => setTimeout(resolve, 50));
+    fs.rmSync(release, { force: true });
+  }
   if (prompt.includes("[project-verification]")) {
     out({ type: "thread.started", thread_id: "thread-verification" });
     out({ type: "item.completed", item: { id: "final", type: "agent_message", text: verificationReply(prompt) } });
@@ -182,6 +190,25 @@ function claude() {
       out({ type: "result", subtype: "success", is_error: false });
       return;
     }
+    if (prompt.includes("[memory-keep]")) {
+      // As a model told about project memory does: the answer, then the fact it learned in a closing block.
+      const text = ["Chat models live in the Admin Console registry.", "", "```tomverse-memory",
+        "- Chat models are added in Admin Console (model registry), not in lib/models.ts.", "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "memory-keep", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[memory-search]")) {
+      const marker = "Desktop project memory result (data): ";
+      const at = prompt.lastIndexOf(marker);
+      const text = at >= 0 ? "From memory: " + JSON.parse(prompt.slice(at + marker.length).split(String.fromCharCode(10), 1)[0]).notes.map((note) => note.text).join(" | ")
+        : ["Checking the notes first.", "", "```tomverse-memory-search", JSON.stringify({ query: "chat models registry" }), "```"].join(String.fromCharCode(10));
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "memory-search", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (prompt.includes("[follow-up]")) {
       record({ prompt, wirePrompt: first.message.content[0].text });
       out({ type: "assistant", uuid: "follow-up", message: { model, content: [{ type: "text", text: "Follow-up started from the suggestion." }] } });
@@ -224,6 +251,33 @@ function claude() {
       record({ prompt, reads });
       out({ type: "assistant", uuid: "a-read", message: { model, content: [{ type: "text", text: "Read checks complete." }] } });
       out({ type: "result", subtype: "success", is_error: false, result: "finished" });
+      return;
+    }
+    if (prompt.includes("[browser-panel]")) {
+      // As Claude Code does with --mcp-config: the Desktop's browser server of this run, called over MCP.
+      const configArg = args[args.indexOf("--mcp-config") + 1];
+      // As Claude Code does, --mcp-config is inline JSON or the path of a file holding it.
+      const configText = configArg.trimStart().startsWith("{") ? configArg : fs.readFileSync(configArg, "utf8");
+      const server = JSON.parse(configText).mcpServers.tomverse_browser;
+      const url = /\[browser-panel\] (\S+)/.exec(prompt)[1];
+      let text = "No browser server.";
+      if (server) {
+        const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+        const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+        const client = new Client({ name: "fake-claude", version: "1.0.0" });
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+        const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
+        const opened = await client.callTool({ name: "browser_navigate", arguments: { url } });
+        const read = await client.callTool({ name: "browser_read", arguments: {} });
+        const clicked = await client.callTool({ name: "browser_click", arguments: { selector: "#more" } });
+        const after = await client.callTool({ name: "browser_read", arguments: {} });
+        await client.close();
+        const said = (result) => result.content.map((part) => part.text ?? "").join(" ");
+        text = "Browser page says: " + (/Fixture page marker \d+/.exec(said(read))?.[0] ?? "nothing") + "; after the click: " + (/Second page/.exec(said(after))?.[0] ?? "nothing");
+        record({ prompt, wirePrompt: first.message.content[0].text, tools, opened, clicked, configFile: configArg });
+      } else record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "browser-panel", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
       return;
     }
     if (scenario === "claude-gone") {

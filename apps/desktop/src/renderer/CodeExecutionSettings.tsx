@@ -60,9 +60,18 @@ function CodeMemorySettings({ language }: { language: Language }) {
   const [view, setView] = useState<CodeMemoryView | null>(null);
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [draft, setDraft] = useState("");
   async function run(input: CodeMemoryInput) {
-    try { setView(await window.desktop.codeMemory(input)); setFailed(false); }
-    catch { setFailed(true); }
+    try {
+      const next = await window.desktop.codeMemory(input);
+      setView(next);
+      setFailed(false);
+      if (input.action === "add" && !next.rejected) setDraft("");
+    } catch { setFailed(true); }
+  }
+  function add(event: FormEvent) {
+    event.preventDefault();
+    if (draft.trim()) void run({ action: "add", text: draft.trim() });
   }
   useEffect(() => {
     let current = true;
@@ -90,6 +99,12 @@ function CodeMemorySettings({ language }: { language: Language }) {
         </li>)}</ul>
         <button className="soft" type="button" onClick={() => void run({ action: "clear" })}>{copy.memoryClear}</button>
       </> : <p>{copy.memoryEmpty}</p>}
+      <form className="execution-memory-add" onSubmit={add}>
+        <input aria-label={copy.memoryAddLabel} placeholder={copy.memoryAddLabel} maxLength={300} value={draft}
+          onChange={(event) => setDraft(event.currentTarget.value)} />
+        <button className="soft" type="submit" disabled={!draft.trim()}>{copy.memoryAdd}</button>
+      </form>
+      {view.rejected && <p role="alert">{copy.memoryRejected}</p>}
     </div>}
     {failed && <p role="alert">{copy.memoryFailed}</p>}
   </>;

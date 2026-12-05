@@ -36,11 +36,15 @@ import { nativePatches, openNativeEdits, verifiedContinuationEdits } from "./nat
 import type { ClaudeTurnObservation } from "./claude-turn";
 import { codeProcessLaunch } from "./code-process-launch";
 import { codeMemoryFor } from "./code-memory";
+import { cliMemoryGuidance, keepMemoryNotes, MEMORY_SEARCHES_PER_TURN, memorySearchResult, splitMemoryNotes, splitMemorySearch } from "./provider-cli-memory";
 import type { BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tools";
 import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-tools";
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
-import { CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
+import { claudeSearchGuidance, CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
+import { CLI_BROWSER_SERVER, cliBrowserAllowedTools, cliBrowserGuidance, createCliBrowserTools } from "./provider-cli-browser";
+import { startNativeMcpServer } from "./native-mcp-server";
+import { evaluate as evaluatePermission } from "../../../tomverse-cli/src/permissions.js";
 import { inspectLocalGit, readGitInFolder, readLocalGitView } from "./git-worktree";
 import { readOnlyShellPlan, runReadOnlyShell, shellReadNote } from "./provider-cli-shell-read";
 import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, scriptGuidance, splitLocalProposal, searchProject, type LocalAction } from "./provider-cli-project";
@@ -625,6 +629,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   let refusedReadOnly = false;
   let refusedStart = false;
   let reviewBase: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined;
+  let browserServer: Awaited<ReturnType<typeof startNativeMcpServer>> | undefined;
   const reviewChecks = new Map<string, ReviewCheck>();
   let reviewCliPass = 0;
   const source = () => ({ cli: liveCliNames[command.provider], model: task.liveCliModel ?? undefined });
@@ -649,7 +654,15 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   };
   // The CLI can print faster than the window can draw: updates are sent at most this often.
   const refreshSoon = () => { timer ??= setTimeout(refresh, liveCliPublishMs); };
-  const askDecision = async (request: ApprovalRequest, signal: AbortSignal) => {
+  // One card at a time: the CLI's own requests and the browser server's can arrive together, and the run holds one open approval.
+  let asking: Promise<unknown> = Promise.resolve();
+  const askDecision = (request: ApprovalRequest, signal: AbortSignal) => {
+    const next = asking.then(() => askOne(request, signal));
+    asking = next.catch(() => undefined);
+    return next;
+  };
+  const askOne = async (request: ApprovalRequest, signal: AbortSignal): Promise<Pick<Decision, "action" | "note">> => {
+    if (signal.aborted) return { action: "deny" };
     const decision = await new Promise<Pick<Decision, "action" | "note">>((resolve) => {
       const cancel = () => settle("deny");
       const settle = (action: Decision["action"], note?: string) => {
@@ -727,6 +740,12 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         env: permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {} }).effective();
     };
     const gitRequested = !!command.githubSignIn && !command.project.remote && command.permission !== "read_only";
+    // The same notes file as the Tomverse API runtime (and a worktree task uses the project it was made from), so a fact one CLI
+    // learned reaches the next task whichever CLI or model runs it. A private task (no saved history) and a remote one keep none.
+    const memory = task.savedLocally && !command.project.remote
+      ? codeMemoryFor(process.env.TOMVERSE_DESKTOP_CODE_MEMORY, command.sourceProject ?? command.project, clean) : undefined;
+    let memorySearches = 0;
+    const keptNotes: string[] = [];
     let gitActionsClosed = false;
     const usedGitActions = new Set<AgentGitAction["kind"]>();
     let rejectedGitReplies = 0;
@@ -781,8 +800,32 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       } catch { return "Desktop could not verify this project action. Check the selected project and its permission rules."; }
     };
     const acpResults: { request: LocalAction; result: string }[] = [];
-    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null; gitRejected: string | null } = { local: null, ssh: null, write: null, git: null, gitRejected: null };
+    const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null; gitRejected: string | null; memorySearch: string | null } = { local: null, ssh: null, write: null, git: null, gitRejected: null, memorySearch: null };
     let runMode = command.permission;
+    // The browser panel for Claude Code (the person's default-off switch, read by the main process): a loopback server of this run
+    // whose tools take every decision themselves (provider-cli-browser.ts); the main process checks each request against the live run.
+    const browserTools = claude && command.browserAgent && !command.project.remote ? createCliBrowserTools({
+      host: (request, signal) => requestBrowserAgent(control, request, signal), web: command.browserWeb === true,
+      // A deny rule for the site (web_fetch, the rule the API run applies to browser_navigate) refuses it; unreadable rules refuse every site.
+      siteRule: (url, host) => {
+        try {
+          // PermissionRuleStore.effective() throws when a rules file cannot be read (it never yields evaluate's "unreadable",
+          // which evaluate would answer with a card); the catch below refuses every public site then, a site approved earlier
+          // in the run included, so no site opens without its rules having been checked.
+          const verdict = evaluatePermission({ approvalId: "browser", toolCallId: "browser", toolName: "browser_navigate", input: { url }, web: { url, host } },
+            { mode: "ask", rules: projectRules() });
+          if (verdict.kind === "deny") return { refuse: verdict.reason };
+          // Anything that asks but the ordinary "a site you approved" boundary (an ask rule, say) is asked at every open.
+          if (verdict.kind === "human" && !(verdict.policy.source === "boundary" && verdict.policy.detail === "web_host")) return { askEachTime: true };
+          return null;
+        } catch { return { refuse: "The permission rules could not be read, so no public site is opened." }; }
+      },
+      // The stricter of the run's grant and the person's mode now; Allow all also needs a project without restrictive rules.
+      mode: () => permissionSetting?.mode === "read_only" ? "read_only" : runMode === "allow_all" && !canInspect() ? "ask" : runMode,
+      ask: async (request, signal) => (await askDecision(request, signal)).action, root: command.project.path, clean }) : undefined;
+    browserServer = browserTools ? await startNativeMcpServer({ register: browserTools.register }, control.abort.signal, async () => undefined) : undefined;
+    const browserMcp = browserServer && { name: CLI_BROWSER_SERVER, url: browserServer.descriptor.url, headers: browserServer.descriptor.headers,
+      allow: cliBrowserAllowedTools(runMode !== "read_only") };
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
       const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
@@ -793,21 +836,44 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       proposals.write = null;
       proposals.git = null;
       proposals.gitRejected = null;
+      proposals.memorySearch = null;
+      const memoryGuidance = cliMemoryGuidance(memory);
       const offerWrite = command.provider === "openai" && runMode === "ask";
       const writable = cliPermissionPlan(command.provider, runMode).grants !== "read_only";
       return runProviderCli({
-        provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path,
+        provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path, mcp: browserMcp,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
+          ...(claude ? [claudeSearchGuidance(canInspect())] : []),
+          ...(browserMcp ? [cliBrowserGuidance({ web: command.browserWeb === true, acts: runMode !== "read_only" })] : []),
           ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []),
           ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
-          ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
+          ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : []),
+          ...(memoryGuidance ? ["--- Tomverse Code project memory ---", memoryGuidance] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
           if (["message", "delta", "command", "tool", "files"].includes(event.type)) {
             proposals.git = null;
             proposals.gitRejected = null;
             proposals.local = null;
+            proposals.memorySearch = null;
+          }
+          if (event.type === "message" && memory) {
+            // Notes are kept without a card, as remember_fact is; the block never shows in the answer.
+            const noted = splitMemoryNotes(event.text);
+            if (noted) {
+              keptNotes.push(...keepMemoryNotes(memory, noted.notes));
+              event = { ...event, text: noted.prose };
+            }
+            const search = memorySearches < MEMORY_SEARCHES_PER_TURN ? splitMemorySearch(event.text) : null;
+            if (search) {
+              proposals.memorySearch = search.query;
+              transcript.clearStreaming();
+              if (search.prose) transcript.apply({ ...event, text: search.prose });
+              refreshSoon();
+              return;
+            }
+            if (noted && !noted.prose) { transcript.clearStreaming(); refreshSoon(); return; }
           }
           if (event.type === "message") {
             const local = splitLocalProposal(event.text);
@@ -967,11 +1033,22 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean, source);
     };
-    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || acpResults.length) && !control.abort.signal.aborted; pass++) {
+    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || proposals.memorySearch || acpResults.length) && !control.abort.signal.aborted; pass++) {
       const signal = control.abort.signal;
       if (pass >= 6) {
         leading.push({ role: "assistant", text: "This turn reached its approval limit. Review the completed steps before continuing." });
         break;
+      }
+      const memoryQuery = proposals.memorySearch;
+      if (memoryQuery && memory) {
+        preserveTranscript();
+        memorySearches++;
+        const found = memory.search(memoryQuery);
+        leading.push({ role: "event", text: clean(`Memory search · ${memoryQuery} · ${found.length}`) });
+        refresh();
+        currentPrompt += "\n\n" + clean(memorySearchResult(memoryQuery, found));
+        result = await runCli(currentPrompt);
+        continue;
       }
       const local = proposals.local;
       if (local || acpResults.length) {
@@ -1020,7 +1097,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           const reply: AgentGitResult | null = permitted ? await requestGitAction(control, action, signal) : { status: "denied" };
           if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
           evidence = JSON.stringify(reply ?? { status: "unknown" });
-          gitActionsClosed = reply?.status !== "committed";
+          // A commit or a branch leaves the turn open for the pull request that follows; anything else ends this turn's Git actions.
+          gitActionsClosed = reply?.status !== "committed" && reply?.status !== "branched";
           leading.push({ role: "event", text: clean(describeGitResult(reply)) });
         }
         refresh();
@@ -1103,6 +1181,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     transcript.clearStreaming();
     task.entries = [...leading, ...transcript.entries];
     task.changes = changes();
+    if (keptNotes.length) task.entries.push({ role: "event", text: clean(`Memory · ${keptNotes.join(" · ")}`) });
     if (result.notice) task.entries.push(desktopCodeNotice(result.notice));
     if (result.status === "failed" || result.status === "unknown") {
       const detail = clean([result.error, result.stderr.trim()].filter(Boolean).join("\n")).slice(0, 1_500);
@@ -1125,6 +1204,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : []);
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
+    await browserServer?.close().catch(() => undefined);
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !refusedReadOnly && !refusedStart && !task.entries.slice(turnStart).some((entry) =>
       entry.role === "event" && (entry.notice === "workspaceBusy" || entry.notice === "cliCredentialProfileTooLong"))) {
@@ -1775,7 +1855,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       // Installed plugins are read from the same Tomverse folder the settings screens use (the worker's own environment has no TOMVERSE_HOME).
       extensions: !continuation && savedCap === undefined ? discoverForRuntime(workspace.root) : undefined,
       memory: !continuation && savedCap === undefined && task.savedLocally && !usesCodePlugin
-        ? codeMemoryFor(process.env.TOMVERSE_DESKTOP_CODE_MEMORY, command.project, clean) : undefined,
+        ? codeMemoryFor(process.env.TOMVERSE_DESKTOP_CODE_MEMORY, command.sourceProject ?? command.project, clean) : undefined,
       taskPlan: mode === "ask" ? undefined : mode,
       progressInstructions: mode === "ask" ? TASK_LIST_GUIDANCE : undefined,
       codePlugin: usesCodePlugin ? (action, signal) => requestCodePlugin(control, action, signal) : undefined,
