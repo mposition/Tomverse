@@ -40,6 +40,25 @@ test("pricing page copy is complete in every language and keeps its placeholders
   }
 });
 
+test("Free usage note keeps its daily placeholder and all-plan safeguard condition", () => {
+  const safeguardConditions = {
+    ko: /운영 안전장치는 모든 플랜에 적용됩니다/,
+    en: /operational safeguards .* apply to every plan/i,
+    zh: /运营保护措施适用于所有方案/,
+    "zh-Hant": /營運保護措施適用於所有方案/,
+    fr: /garde-fous opérationnels .* s’appliquent à tous les plans/,
+    de: /Betriebliche Schutzmaßnahmen .* gelten für alle Tarife/,
+    es: /salvaguardas operativas .* se aplican a todos los planes/,
+    pt: /Salvaguardas operacionais .* valem para todos os planos/i,
+  };
+  for (const locale of SEO_LOCALES) {
+    const note = pricingPageContent[locale].points.note;
+    const placeholders = [...note.matchAll(/\{\w+\}/g)].map(([placeholder]) => placeholder).sort();
+    assert.deepEqual(placeholders, ["{daily}"], `${locale}: Free usage note placeholders`);
+    assert.match(note, safeguardConditions[locale], `${locale}: all-plan safeguard condition missing`);
+  }
+});
+
 test("every plan card states the same file attachment limits", () => {
   for (const locale of SEO_LOCALES) {
     const { ticks } = pricingPageContent[locale].plans;
