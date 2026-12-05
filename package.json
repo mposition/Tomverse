@@ -462,7 +462,7 @@
     "js-tiktoken": "1.0.21",
     "katex": "^0.19.1",
     "lucide-react": "^1.80.0",
-    "mermaid": "^12.3.0",
+    "mermaid": "^12.4.1",
     "next": "16.4.6",
     "next-auth": "^4.24.15",
     "officeparser": "^8.9.0",
