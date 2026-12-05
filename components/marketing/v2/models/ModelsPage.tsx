@@ -217,6 +217,7 @@ export function ModelsPage() {
                   <Chip pressed={grade === "all"} onClick={() => setGrade("all")}>{copy.list.all}</Chip>
                   {grades.map((value) => <Chip key={value} pressed={grade === value} onClick={() => setGrade(value)}>{t(`modelUsageClasses.${value.toLowerCase()}`)}</Chip>)}
                 </div>
+                <p className="m-help" data-testid="models-grade-note">{fill(copy.list.gradeNote, { feature: copy.list.features.reasoning })}</p>
               </div>
               <div className="m-row" role="group" aria-label={copy.list.rows.feature}>
                 <span className="m-row-label" aria-hidden="true">{copy.list.rows.feature}</span>

@@ -31,6 +31,8 @@ export type ModelsPageCopy = {
     /** Chip labels for the plan a model's access starts with. */
     plans: { Guest: string; Free: string; Pro: string };
     planNote: string;
+    /** Says a credit category is a cost tier, not a capability; `{feature}` is the reasoning filter's label. */
+    gradeNote: string;
     features: { image: string; reasoning: string; oneCredit: string };
     tags: { image: string; reasoning: string; limited: string };
     count: string;
@@ -85,6 +87,7 @@ const ko: ModelsPageCopy = {
     all: "전체",
     plans: { Guest: "로그인 없이", Free: "무료 계정", Pro: "Pro 이상" },
     planNote: "로그인 없이: 게스트 사용 한도가 적용됩니다. 무료 계정: Tomverse 무료 계정이 필요합니다. Pro 이상: 유료 플랜이 필요합니다.",
+    gradeNote: "크레딧 등급은 크레딧을 얼마나 쓰는지에 따라 모델을 묶은 비용 분류입니다. 모델이 할 수 있는 일을 뜻하지 않으니, 추론할 수 있는 모델은 기능의 “{feature}”로 찾으세요.",
     features: { image: "이미지 입력", reasoning: "추론 기능", oneCredit: "1 크레딧" },
     tags: { image: "이미지 입력", reasoning: "추론", limited: "제공 제한" },
     count: "표시된 모델: {shown} / {total}",
@@ -141,6 +144,7 @@ const en: ModelsPageCopy = {
     all: "All",
     plans: { Guest: "No sign-in", Free: "Free account", Pro: "Pro or above" },
     planNote: "No sign-in: guest usage limits apply. Free account: requires a free Tomverse account. Pro or above: requires a paid plan.",
+    gradeNote: "Credit categories group models by how many credits they use. They describe cost, not abilities: to find models that can reason, use “{feature}” under Features.",
     features: { image: "Image input", reasoning: "Reasoning support", oneCredit: "1 credit" },
     tags: { image: "Image input", reasoning: "Reasoning", limited: "Limited availability" },
     count: "Models shown: {shown} / {total}",

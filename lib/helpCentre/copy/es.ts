@@ -12,6 +12,7 @@ export const es: HelpLocaleCopy = {
     heroTitleLead: "¿En qué",
     heroTitleAccent: "podemos ayudarte?",
     heroSubtitle: "Pregunta lo que quieras tal como se te ocurra. Buscamos en los documentos de ayuda de Tomverse, te respondemos paso a paso y te indicamos a qué pantalla ir.",
+    heroSubtitleGuest: "Busca en las guías de ayuda de Tomverse y encuentra la respuesta paso a paso, con la pantalla a la que ir. Preguntar al asistente de ayuda con tus propias palabras requiere iniciar sesión.",
     askPlaceholder: "Ejemplo: ¿cómo cambio solo el fondo después de crear una imagen?",
     askButton: "Preguntar",
     askMetaLead: "Asistente de ayuda · responde con los documentos de ayuda y muestra las fuentes",
