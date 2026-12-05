@@ -108,7 +108,7 @@ for (const theme of ["light", "dark"] as const) {
     const notice = page.getByTestId("chat-consent-notice");
     await expect(notice).toBeVisible({ timeout: 15_000 });
     // #4451: the phone sentence states the consent condition; desktop keeps its longer copy.
-    await expect(notice).toContainText(isMobile ? "동의하면 사용 통계를 수집합니다" : "기능 사용·유입 경로 통계를 수집해", { useInnerText: true });
+    await expect(notice).toContainText(isMobile ? "동의하면 사용·유입 경로 통계를 수집합니다" : "기능 사용·유입 경로 통계를 수집해", { useInnerText: true });
     await notice.scrollIntoViewIfNeeded();
     const metrics = await notice.evaluate(element => {
       const visible = (selector: string) => Array.from(element.querySelectorAll(selector)).filter(node => node.getBoundingClientRect().height > 0);
