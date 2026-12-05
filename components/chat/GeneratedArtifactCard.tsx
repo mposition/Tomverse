@@ -371,7 +371,7 @@ export function GeneratedArtifactCard({
         >
           {isBlocked ? t("chat.artifactSignInTitle") : artifact.filename}
         </p>
-        <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+        <p className="mt-0.5 text-[13px] text-zinc-600 dark:text-zinc-300">
           {isReady ? (
             <span data-testid="generated-artifact-meta">
               {typeLabel}
@@ -567,7 +567,7 @@ export function GeneratedArtifactList({
       aria-label={t("chat.artifactSectionLabel")}
       className="mt-3 border-t border-zinc-200 pt-3 dark:border-zinc-700/60"
     >
-      <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-zinc-400 dark:text-zinc-500">
+      <p data-testid="generated-artifact-section-label" className="mb-2 text-xs font-bold uppercase tracking-wide text-zinc-600 dark:text-zinc-300">
         {t("chat.artifactSectionLabel")}
       </p>
       {/*
