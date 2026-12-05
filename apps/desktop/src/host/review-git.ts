@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { gitEnv, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
@@ -26,12 +27,15 @@ export type ScopeDiffOptions = {
   worktreeBase?: { ref: string; commit: string };
 };
 
-async function git(executable: string, cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024) {
-  const { stdout } = await exec(executable, [...gitOptions, "-C", cwd, ...args], {
-    env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
-    windowsHide: true, encoding: "utf8", maxBuffer, timeout: 20_000,
-  });
-  return stdout;
+async function git(executable: string, cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024, input?: string) {
+  if (input === undefined) {
+    const { stdout } = await exec(executable, [...gitOptions, "-C", cwd, ...args], {
+      env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+      windowsHide: true, encoding: "utf8", maxBuffer, timeout: 20_000,
+    });
+    return stdout;
+  }
+  return await gitWithIndex(executable, cwd, undefined, args, input, maxBuffer);
 }
 
 const label = (ref: string) => ref.replace(/^refs\/heads\//, "");
@@ -101,8 +105,11 @@ export async function readScopeDiff(project: ProjectRoot, scope: "uncommitted" |
   } catch { return { status: "unavailable", reason: "failed" }; }
 }
 
-type TaskReviewGit = { executable: string; root: string; head: string };
+type TaskReviewGit = { executable: string; root: string; head: string; tree: string };
 const taskDiffOptions = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--relative"];
+/** A working tree with more changed files than this, or a changed file larger than this, is not snapshotted. */
+const MAX_SNAPSHOT_PATHS = 2_000;
+const MAX_SNAPSHOT_FILE_BYTES = 8 * 1024 * 1024;
 
 async function safeTaskReviewGit(project: ProjectRoot) {
   if (project.remote) return null;
@@ -113,58 +120,93 @@ async function safeTaskReviewGit(project: ProjectRoot) {
   return { executable: repo.executable, root: repo.root, head: repo.bases[0]!.commit };
 }
 
-/** A clean starting tree lets us distinguish this task's final changes from earlier local edits. */
+/** Git with a private index file, so the person's real index is never read or written. */
+async function gitWithIndex(executable: string, cwd: string, index: string | undefined, args: string[], input?: string, maxBuffer = 16 * 1024 * 1024) {
+  return await new Promise<string>((resolve, reject) => {
+    const child = execFile(executable, [...gitOptions, "-C", cwd, ...args], {
+      env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      windowsHide: true, encoding: "utf8", maxBuffer, timeout: 60_000,
+    }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    if (input !== undefined) child.stdin?.end(input);
+  });
+}
+
+/**
+ * The working tree as a Git tree object, without touching the real index or any file: HEAD's tree with every changed, deleted and
+ * untracked (not ignored) file of the working tree written over it. File contents are stored with --no-filters, so no clean filter
+ * or other program of the repository runs. A symbolic link, a file that is not a regular file, or a tree too large to copy gives null.
+ */
+async function snapshotTree(executable: string, root: string, head: string): Promise<string | null> {
+  const status = (await git(executable, root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"]))
+    .split("\0").filter(Boolean);
+  const changed = [...new Set(status.map((row) => row.slice(3)))];
+  if (changed.length > MAX_SNAPSHOT_PATHS) return null;
+  const present: string[] = [];
+  const removed: string[] = [];
+  for (const path of changed) {
+    if (path.includes("\uFFFD") || /[\u0000-\u001f]/.test(path)) return null;
+    const absolute = join(root, path);
+    if (!inProjectFolder(root, absolute)) return null;
+    let info: ReturnType<typeof lstatSync> | undefined;
+    try { info = lstatSync(absolute); } catch { removed.push(path); continue; }
+    if (!info.isFile() || info.size > MAX_SNAPSHOT_FILE_BYTES) return null;
+    present.push(path);
+  }
+  const blobs = present.length
+    ? (await git(executable, root, ["hash-object", "-w", "--no-filters", "--stdin-paths"], undefined, present.join("\n") + "\n")).trim().split("\n")
+    : [];
+  if (blobs.length !== present.length || blobs.some((id) => !/^[0-9a-f]{40,64}$/.test(id))) return null;
+  const folder = mkdtempSync(join(tmpdir(), "tomverse-review-"));
+  try {
+    const index = join(folder, "index");
+    await gitWithIndex(executable, root, index, ["read-tree", head]);
+    const modes = new Map((await gitWithIndex(executable, root, index, ["ls-files", "-s", "-z"])).split("\0").filter(Boolean)
+      .map((row) => [row.slice(row.indexOf("\t") + 1), row.slice(0, 6)] as const));
+    const zero = "0".repeat(blobs[0]?.length ?? 40);
+    const lines = [
+      ...present.map((path, i) => (modes.get(path) === "100755" ? "100755" : "100644") + " " + blobs[i] + "\t" + path),
+      ...removed.map((path) => "0 " + zero + "\t" + path),
+    ];
+    if (lines.length) await gitWithIndex(executable, root, index, ["update-index", "-z", "--index-info"], lines.join("\0") + "\0");
+    const tree = (await gitWithIndex(executable, root, index, ["write-tree"])).trim();
+    return /^[0-9a-f]{40,64}$/.test(tree) ? tree : null;
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Where a task's own changes start: the working tree as it is before the task, local edits of other work included, so that what
+ * the review sends is only what changed during the task.
+ */
 export async function captureTaskReviewBase(project: ProjectRoot): Promise<TaskReviewGit | "workspace" | "dirty"> {
   try {
     const repo = await safeTaskReviewGit(project);
     if (!repo) return "workspace";
-    const status = await git(repo.executable, repo.root, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
-    return status ? "dirty" : repo;
+    const tree = await snapshotTree(repo.executable, repo.root, repo.head);
+    return tree ? { ...repo, tree } : "dirty";
   } catch { return "workspace"; }
 }
 
-/** Includes changes the task committed and new files, without changing the real Git index. */
+/** What changed between the task's starting snapshot and the working tree now, committed or not, without changing the real Git index. */
 export async function readTaskReviewPatch(project: ProjectRoot, base: TaskReviewGit): Promise<{ diff: string } | { reason: "diff" | "secret" | "empty" }> {
   try {
     const current = await safeTaskReviewGit(project);
     if (!current || !same(current.root, base.root) || !same(current.executable, base.executable)) return { reason: "diff" };
     const { executable, root } = base;
-    await git(executable, root, ["merge-base", "--is-ancestor", base.head, current.head]);
-    const tracked = (await git(executable, root, ["diff", ...taskDiffOptions, "--name-only", "-z", base.head, "--"])).split("\0").filter(Boolean);
-    const added = (await git(executable, root, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(Boolean);
-    const paths = [...tracked, ...added];
+    const tree = await snapshotTree(executable, root, current.head);
+    if (!tree) return { reason: "diff" };
+    const paths = (await git(executable, root, ["diff", ...taskDiffOptions, "--name-only", "-z", base.tree, tree, "--"])).split("\0").filter(Boolean);
     if (!paths.length) return { reason: "empty" };
     if (paths.length > MAX_REVIEW_FILES) return { reason: "diff" };
     if (paths.some(isSecretPath)) return { reason: "secret" };
     if (paths.some((path) => path.includes("\uFFFD") || /[\u0000-\u001f]/.test(path))) return { reason: "diff" };
-    const trackedDiff = tracked.length ? await git(executable, root, ["--literal-pathspecs", "diff", ...taskDiffOptions,
-      "--src-prefix=a/", "--dst-prefix=b/", "-U3", base.head, "--", ...tracked],
-      MAX_REVIEW_DIFF_CHARACTERS + 1) : "";
-    if (trackedDiff.includes("\uFFFD") || /^(?:Binary files .* differ|Submodule |[+-]Subproject commit )/m.test(trackedDiff) ||
-        /^(?:new file mode|deleted file mode|old mode|new mode) (?:120000|160000)$/m.test(trackedDiff)) return { reason: "diff" };
-    const newFiles: ReviewFile[] = [];
-    for (const path of added) {
-      const absolute = join(root, path);
-      if (!inProjectFolder(root, absolute) || !same(absolute, realpathSync.native(absolute))) return { reason: "diff" };
-      const info = lstatSync(absolute);
-      if (!info.isFile() || info.size > MAX_REVIEW_DIFF_CHARACTERS) return { reason: "diff" };
-      const bytes = readFileSync(absolute);
-      const text = bytes.toString("utf8");
-      if (bytes.includes(0) || !Buffer.from(text, "utf8").equals(bytes)) return { reason: "diff" };
-      const file = diffTexts(path, null, text);
-      if (file.omitted || !file.hunks.length) return { reason: "diff" };
-      newFiles.push(file);
-    }
-    const [endingHead, endingTracked, endingUntracked] = await Promise.all([
-      git(executable, root, ["rev-parse", "--verify", "HEAD^{commit}"]),
-      git(executable, root, ["diff", ...taskDiffOptions, "--name-only", "-z", base.head, "--"]),
-      git(executable, root, ["ls-files", "--others", "--exclude-standard", "-z"]),
-    ]);
-    if (endingHead.trim() !== current.head || endingTracked !== (tracked.length ? tracked.join("\0") + "\0" : "") ||
-        endingUntracked !== (added.length ? added.join("\0") + "\0" : "")) return { reason: "diff" };
-    const rendered = reviewDiffText({ scope: "last-turn", files: newFiles });
-    if (rendered.truncated || tracked.length > 0 && !trackedDiff) return { reason: "diff" };
-    return { diff: [trackedDiff, rendered.text].filter(Boolean).join("\n") };
+    const diff = await git(executable, root, ["diff", ...taskDiffOptions, "--src-prefix=a/", "--dst-prefix=b/", "-U3", base.tree, tree, "--"],
+      MAX_REVIEW_DIFF_CHARACTERS + 1);
+    if (!diff || diff.length > MAX_REVIEW_DIFF_CHARACTERS || diff.includes("\uFFFD") ||
+        /^(?:Binary files .* differ|Submodule |[+-]Subproject commit )/m.test(diff) ||
+        /^(?:new file mode|deleted file mode|old mode|new mode) (?:120000|160000)$/m.test(diff)) return { reason: "diff" };
+    return { diff: diff.trimEnd() };
   } catch {
     return { reason: "diff" };
   }

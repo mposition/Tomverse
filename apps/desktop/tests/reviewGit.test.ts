@@ -128,13 +128,35 @@ test("a diff driver configured in the repository is never run", { skip: !gitAvai
   assert.throws(() => readFileSync(marker), /ENOENT/);
 });
 
+test("automatic review of a task that starts on a dirty tree sends only what changed during the task", { skip: !gitAvailable }, async (t) => {
+  const { root } = makeRepo(t);
+  const project = bindProjectRoot(root);
+  writeFileSync(join(root, "README.md"), "other work in progress\n");
+  writeFileSync(join(root, "draft.ts"), "export const draft = 1;\n");
+  const state = git(root, "status", "--porcelain");
+  const index = readFileSync(join(root, ".git", "index"));
+  const base = await captureTaskReviewBase(project);
+  assert.ok(typeof base === "object");
+  // A task that changed nothing (only Git or questions) has nothing to review.
+  assert.deepEqual(await readTaskReviewPatch(project, base), { reason: "empty" });
+  writeFileSync(join(root, "src", "task.ts"), "export const task = 1;\n");
+  writeFileSync(join(root, "draft.ts"), "export const draft = 2;\n");
+  const result = await readTaskReviewPatch(project, base);
+  assert.ok("diff" in result);
+  assert.match(result.diff, /\+export const task = 1;/);
+  assert.match(result.diff, /-export const draft = 1;\n\+export const draft = 2;/);
+  assert.doesNotMatch(result.diff, /other work in progress/);
+  assert.deepEqual(readFileSync(join(root, ".git", "index")), index);
+  assert.match(git(root, "status", "--porcelain"), /draft\.ts/);
+  assert.equal(state.includes("src/task.ts"), false);
+});
+
 test("automatic review captures only changes since the clean starting commit, including new files and edits committed during the task", { skip: !gitAvailable }, async (t) => {
   const { root } = makeRepo(t);
   const project = bindProjectRoot(root);
   const base = await captureTaskReviewBase(project);
   assert.ok(typeof base === "object");
   writeFileSync(join(root, "fresh.ts"), "export const fresh = 1;\n");
-  assert.equal(await captureTaskReviewBase(project), "dirty");
   writeFileSync(join(root, "README.md"), "updated readme\n");
   git(root, "add", "README.md");
   git(root, "commit", "-m", "task edit");
