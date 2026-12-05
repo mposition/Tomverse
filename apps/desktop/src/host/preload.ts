@@ -103,6 +103,12 @@ if (trustedWindow) {
       ipcRenderer.on("desktop:code-browser-pick", onPick);
       return () => ipcRenderer.removeListener("desktop:code-browser-pick", onPick);
     },
+    subscribeChromeAsk(listener: (ask: { id: string; text: string }) => void) {
+      const onAsk = (_event: Electron.IpcRendererEvent, ask: { id: string; text: string }) => listener(ask);
+      ipcRenderer.on("desktop:chrome-ask", onAsk);
+      return () => ipcRenderer.removeListener("desktop:chrome-ask", onAsk);
+    },
+    chromeAskResult: (id: string, ok: boolean) => ipcRenderer.invoke("desktop:chrome-ask-result", { id, ok }),
     codeComputer: (command: Parameters<DesktopApi["codeComputer"]>[0]) => ipcRenderer.invoke("desktop:code-computer", command),
     subscribeCodeComputer(listener: (state: ComputerState) => void) {
       const onState = (_event: Electron.IpcRendererEvent, state: ComputerState) => listener(state);

@@ -40,7 +40,7 @@ export type WorkerCommand =
   | { type: "desktop-session"; identity: string; token: string | null }
   | { type: "catalog"; requestId: string; connection: Connection }
   | { type: "start"; runId: string; projectTrustKey?: string; project: ProjectRoot; sourceProject?: ProjectRoot; scope: HistoryScope; protectedRoot: string; connection: Connection; input: StartInput;
-    references: WorkspaceReference[]; pictures?: PickedPicture[]; preference: CodeExecutionMode; browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; computerUse?: boolean; terminalRead?: boolean;
+    references: WorkspaceReference[]; pictures?: PickedPicture[]; preference: CodeExecutionMode; browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; browserChrome?: boolean; computerUse?: boolean; terminalRead?: boolean;
     /** The server offers the Code agent's paid web search (its desktopCodeWebSearch capability). */
     webSearch?: boolean; taskSsh?: boolean; delegation?: SshDelegation;
     cliHandoff?: { id: string; home: string; originHome: string; sequence: number; provider: LiveCliProvider; checkpointHash: string; context: string };
@@ -58,7 +58,7 @@ export type WorkerCommand =
     /** Test builds only: the gh-fixture.json that answers the run's GitHub reads instead of the installed gh. */
     ghFixture?: string;
     /** The person's browser switches when the run started (every provider CLI); the main process checks every request again. */
-    browserAgent?: boolean; browserWeb?: boolean;
+    browserAgent?: boolean; browserWeb?: boolean; browserChrome?: boolean;
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;
     modelName?: string;
@@ -70,7 +70,7 @@ export type WorkerCommand =
     zai?: { key: string; configDir: string } }
   | (Omit<NativeFixtureTask, "afterQuota"> & { type: "start-structured-cli-fixture"; provider: "qwen" | "moonshot" | "mistral" | "minimax" | "xai" | "google"; clientVersion: string })
   | (Omit<RecordedSession, "requestId"> & { type: "resume"; runId: string; projectTrustKey?: string; protectedRoot: string; connection: Connection; previous: Task;
-    browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; computerUse?: boolean; terminalRead?: boolean; webSearch?: boolean; taskSsh?: boolean;
+    browserSnapshot?: boolean; browserAgent?: boolean; browserWeb?: boolean; browserChrome?: boolean; computerUse?: boolean; terminalRead?: boolean; webSearch?: boolean; taskSsh?: boolean;
     afterClarification?: { requestId: string; text: string };
     nextTurn?: { requestId: string; text: string; references: WorkspaceReference[]; copiedPaths: string[]; recovery?: { seq: number; model: string } };
     afterQuota?: { requestId: string; refusedRequestId: string; text: string;

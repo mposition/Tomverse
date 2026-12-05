@@ -17,6 +17,8 @@ import { createCodeBrowserView } from "./code-browser-view";
 import { admitTypedAddress, browserProfile } from "./code-browser-policy";
 import { flushBrowserProfiles, openBrowserProfile } from "./code-browser-profile";
 import { createBrowserAgentBridge } from "./browser-agent-bridge";
+import { chromeFeed, createDesktopChrome } from "./chrome-wiring";
+import type { HostCommand } from "./chrome-registration";
 import type { BrowserAgentReply } from "../../../tomverse-cli/src/browser-tools";
 import { pictureFor } from "./browser-pick-store";
 import { createDesktopComputer } from "./computer-wiring";
@@ -1026,6 +1028,9 @@ function broadcast() {
   state.codeBrowserInspection = scope !== null && currentCodeBrowserScope() !== null && tools.inspection;
   state.codeBrowserAgent = tools.agent;
   state.codeBrowserWeb = tools.web;
+  state.codeBrowserChrome = desktopChrome.view();
+  desktopChrome.publish(() => chromeFeed({ task: state.task, busy: state.busy, approval: Boolean(state.taskApproval), agent: browserAgent.chromeControl(),
+    canAsk: Boolean(projectRoot) && !signingOut && !closing }));
   computer.host.refresh();
   state.codeTerminal = { available: terminalProjectOpen(), enabled: codeTerminalEnabled };
   state.remote = remoteHost.snapshot();
@@ -1827,7 +1832,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
         provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, ...(fixture ? { ghFixture: ghFixtureFile(fixture.profile) } : {}),
         // The person's browser switches now (the runner gives the panel to every provider CLI); every request is checked again when it arrives.
-        ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}) } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
+        ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}), ...(browserTools().chrome ? { browserChrome: true } : {}) } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
@@ -4134,6 +4139,47 @@ async function replyToBrowserSnapshot(event: Extract<WorkerEvent, { type: "brows
   }
 }
 
+/** How Chrome starts the native messaging host: the packaged program, or this Electron as Node in a development build. */
+function chromeHostCommand(): HostCommand | null {
+  if (app.isPackaged) {
+    const file = join(process.resourcesPath, process.platform === "win32" ? "tomverse-chrome-host.exe" : "tomverse-chrome-host");
+    return existsSync(file) ? { file, args: [] } : null;
+  }
+  return { file: process.execPath, args: [join(__dirname, "chrome-host.cjs")], env: { ELECTRON_RUN_AS_NODE: "1" } };
+}
+
+/** The side panel's questions wait here for the window to put them into the open task (preload: onChromeAsk / chromeAskResult). */
+const chromeAsks = new Map<string, (ok: boolean) => void>();
+function askFromChrome(text: string): Promise<{ ok: boolean; message?: string }> {
+  const window = mainWindow;
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed() || signingOut || closing) {
+    return Promise.resolve({ ok: false, message: "Open Tomverse Desktop to ask the task." });
+  }
+  const id = randomUUID();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { chromeAsks.delete(id); resolve({ ok: false, message: "Tomverse Desktop did not take the question. Open Code there and try again." }); }, 15_000);
+    chromeAsks.set(id, (ok) => {
+      clearTimeout(timer);
+      chromeAsks.delete(id);
+      resolve(ok ? { ok } : { ok, message: "Tomverse Desktop could not send the question to the open task now." });
+    });
+    window.webContents.send("desktop:chrome-ask", { id, text });
+  });
+}
+
+// "Let Code control Chrome too" (chrome-wiring.ts): off until the person turns it on; the agent's Chrome tab, the host registration
+// and the side panel. The bridge below sends the last step of a request there when browser_navigate asked for Chrome.
+const desktopChrome = createDesktopChrome({
+  userData: app.getPath("userData"), home: app.getPath("home"), platform: process.platform, tmp: tmpdir(),
+  hostCommand: chromeHostCommand,
+  reg: (args) => new Promise<void>((resolve, reject) => execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe"), args,
+    { windowsHide: true, timeout: 10_000 }, (error) => (error ? reject(error) : resolve()))),
+  agentOn: () => browserTools().agent,
+  bridge: () => browserAgent,
+  ask: askFromChrome,
+  changed: () => { if (!closing) broadcast(); },
+});
+
 // The agent's browser tools and the element picker; the checks that matter are in browser-agent-policy.ts.
 const browserAgent = createBrowserAgentBridge({
   enabled: () => browserTools().agent,
@@ -4159,6 +4205,7 @@ const browserAgent = createBrowserAgentBridge({
   clean: (text) => { const key = codeConnection()?.key; return key ? cleanText(text, key) : text; },
   // The mode the person has now, read before every input event: Read only stops a click or typing already approved.
   mayAct: () => permissionHost.current !== "read_only",
+  chrome: desktopChrome.target,
 });
 
 // The computer tools: one window the person chose for the task (computer-host.ts holds every check; the person's switch is off by default).
@@ -4204,7 +4251,9 @@ function browserTools() {
   const fixtureOwned = DESKTOP_FIXTURE_ALLOWED && !!fixture && codeConnection() === fixture;
   const tools = browserToolsFor({ switchOn: browserAgentSwitch.enabled, fixtureAgent: fixtureOwned && fixture?.browserAgent === true,
     fixtureInspection: fixtureOwned && fixture?.browserInspection === true });
-  return { ...tools, web: browserWebFor({ agent: tools.agent, switchOn: browserWebSwitch.enabled, fixtureWeb: fixtureOwned && fixture?.browserWeb === true }) };
+  return { ...tools, web: browserWebFor({ agent: tools.agent, switchOn: browserWebSwitch.enabled, fixtureWeb: fixtureOwned && fixture?.browserWeb === true }),
+    // The person's Chrome switch, meaningless without the browser tools themselves; every request is checked again when it arrives.
+    chrome: tools.agent && desktopChrome.view().enabled };
 }
 
 function closeCodeBrowser() {
@@ -4286,6 +4335,12 @@ async function runCodeBrowser(value: unknown, by: "person" | "agent" = "person")
       browserAgent.reset();
       if (codeBrowser) codeBrowser.grant = undefined;
     }
+    broadcast();
+    return;
+  }
+  if (command.type === "agent-chrome") {
+    await desktopChrome.set(command.enabled);
+    if (!command.enabled && browserAgent.chromeControl()) browserAgent.reset();
     broadcast();
     return;
   }
@@ -4443,14 +4498,15 @@ function loadCodeTerminal() {
   catch { codeTerminalEnabled = false; }
   browserAgentSwitch.load();
   browserWebSwitch.load();
+  void desktopChrome.load();
   computer.load();
 }
 
 /** The host tools a Code run gets, as the person's settings are now: the same for a new task and for one that resumes or continues. */
 function codeRunTools() {
   if (projectRoot?.remote) return {};
-  const { agent, inspection, web } = browserTools();
-  return { taskSsh: true, ...(inspection ? { browserSnapshot: true } : {}), ...(agent ? { browserAgent: true } : {}), ...(web ? { browserWeb: true } : {}), ...(computer.host.toolsAvailable() ? { computerUse: true } : {}), ...(codeTerminalEnabled && !projectRoot?.remote ? { terminalRead: true } : {}),
+  const { agent, inspection, web, chrome } = browserTools();
+  return { taskSsh: true, ...(inspection ? { browserSnapshot: true } : {}), ...(agent ? { browserAgent: true } : {}), ...(web ? { browserWeb: true } : {}), ...(chrome ? { browserChrome: true } : {}), ...(computer.host.toolsAvailable() ? { computerUse: true } : {}), ...(codeTerminalEnabled && !projectRoot?.remote ? { terminalRead: true } : {}),
     // The paid web search only where the server this app reached offers it; the route checks the key, plan and credits again.
     ...(state.capabilities?.codeWebSearch ? { webSearch: true } : {}) };
 }
@@ -5487,6 +5543,10 @@ function registerIpc() {
     return { ...state, handoff: currentHandoff() };
   });
   main("desktop:code-browser", (value) => runCodeBrowser(value));
+  main("desktop:chrome-ask-result", (value) => {
+    const { id, ok } = z.object({ id: z.uuid(), ok: z.boolean() }).strict().parse(value);
+    chromeAsks.get(id)?.(ok);
+  });
   main("desktop:code-computer", (value) => computer.host.command(value));
   main("desktop:code-terminal", (value) => terminalApi.run(value));
   main("desktop:location-arm", () => {
@@ -6551,6 +6611,7 @@ else {
     renewal?.controller.abort();
     terminalHost.closeAllSync();
     computer.host.dispose();
+    void desktopChrome.shutdown();
     parallel.shutdown();
     remoteControl.shutdown();
     browserSession = null;
