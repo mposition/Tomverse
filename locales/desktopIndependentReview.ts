@@ -24,7 +24,7 @@ const en = {
   actionFailed: "Your choice could not be applied. Try again.",
   reasons: {
     workspace: "This workspace could not provide a safe Git comparison.",
-    dirty: "Before the task the folder had too many changed files, a very large file or a link, so the task's own changes could not be separated. Use a Git worktree for this task to review it.",
+    dirty: "Desktop could not copy the folder's state at the start of the task (too many changed files, a very large file, a link or submodule, or a filter program configured in Git), so the task's own changes could not be separated.",
     diff: "A complete, supported diff could not be captured. It may be empty, too large, or contain unsupported files.",
     secret: "The changes may contain a credential. Review was withheld.",
     "no-checks": "Desktop could not confirm passing verification commands for this task.",
@@ -63,7 +63,7 @@ const ko: typeof en = {
   actionFailed: "선택을 적용하지 못했습니다. 다시 시도해 주세요.",
   reasons: {
     workspace: "이 작업 공간에서 안전하게 Git 변경분을 확인할 수 없습니다.",
-    dirty: "작업 시작 전 폴더에 바뀐 파일이 너무 많거나, 아주 큰 파일이나 링크가 있어 이번 작업의 변경만 떼어 내지 못했습니다. 검토하려면 Worktree를 켜고 작업하세요.",
+    dirty: "작업 시작 시점의 폴더 상태를 복사하지 못해 이번 작업의 변경만 떼어 내지 못했습니다. 바뀐 파일이 너무 많거나, 아주 큰 파일·링크·서브모듈이 있거나, Git에 filter 프로그램이 설정된 경우입니다.",
     diff: "검토할 전체 변경분을 가져오지 못했습니다. 변경이 없거나, 너무 크거나, 지원되지 않는 파일이 있을 수 있습니다.",
     secret: "변경분에 자격증명이 포함된 것으로 보여 전송을 보류했습니다.",
     "no-checks": "Desktop에서 이 작업의 검증 명령 통과를 확인하지 못했습니다.",

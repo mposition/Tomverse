@@ -213,8 +213,25 @@ export async function captureTaskReviewBase(project: ProjectRoot): Promise<TaskR
 /** Removes a task's snapshot folder once its review is read. */
 export function disposeTaskReviewBase(base: { store: string } | string | undefined) {
   if (!base || typeof base === "string") return;
-  stores.delete(base.store);
-  rmSync(base.store, { recursive: true, force: true });
+  // A file Windows still holds open (an antivirus scan, a Git process ending) can refuse the removal: the folder then stays listed
+  // and the exit handler tries again. This never throws.
+  try { rmSync(base.store, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); stores.delete(base.store); } catch { /* retried at exit */ }
+}
+
+/**
+ * After Desktop rebuilt the branch on a freshly fetched base (the agent "branch" action), HEAD no longer descends from where the task
+ * started, and the task's own changes are the replayed commits. The snapshot restarts from the commit they were replayed onto, with
+ * the same uncommitted changes of other work on top, so the review still sends only the task's changes.
+ */
+export async function reanchorTaskReviewBase<T>(base: T, branched: { sha: string; replayed: number }): Promise<T> {
+  if (!base || typeof base !== "object" || !("store" in base)) return base;
+  const current = base as unknown as TaskReviewGit;
+  try {
+    const start = (await git(current.executable, current.root, ["rev-parse", "--verify", "--quiet", branched.sha + "~" + branched.replayed + "^{commit}"])).trim();
+    if (!/^[0-9a-f]{40,64}$/.test(start)) return base;
+    const tree = await snapshotTree(current, start);
+    return (tree ? { ...current, head: start, tree } : base) as T;
+  } catch { return base; }
 }
 
 /**

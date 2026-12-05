@@ -1,4 +1,4 @@
-import { captureTaskReviewBase, disposeTaskReviewBase, readTaskReviewPatch } from "./review-git";
+import { captureTaskReviewBase, disposeTaskReviewBase, reanchorTaskReviewBase, readTaskReviewPatch } from "./review-git";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import { checkedReviewCandidate, independentReviewProviders, prePublishReview, reviewHasPassedChecks, verificationCommand, type ReviewCheck } from "./independent-review-core";
 import type { IndependentReviewRoute } from "../independent-review-contract";
@@ -1163,6 +1163,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           const reply: AgentGitResult | null = permitted ? await requestGitAction(control, action, signal, () => publishReview.request(action)) : { status: "denied" };
           if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
           evidence = JSON.stringify(reply ?? { status: "unknown" });
+          if (reply?.status === "branched") reviewBase = await reanchorTaskReviewBase(reviewBase, reply);
           reviewHeld = publishReview.settle(reply);
           // A commit or a branch leaves the turn open for the pull request that follows; anything else ends this turn's Git actions.
           // Findings of the review before the pull request also leave it open: the fixes are committed and the publish proposed again.
@@ -1947,6 +1948,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       codePlugin: usesCodePlugin ? (action, signal) => requestCodePlugin(control, action, signal) : undefined,
       git: !usesCodePlugin && !remote && readAgentGitSwitch(process.env.TOMVERSE_DESKTOP_GIT_AGENT_SWITCH) ? async (action, signal) => {
         const reply = await requestGitAction(control, action, signal, () => publishReview.request(action));
+        if (reply?.status === "branched") reviewBase = await reanchorTaskReviewBase(reviewBase, reply);
         publishReview.settle(reply);
         return reply;
       } : undefined,

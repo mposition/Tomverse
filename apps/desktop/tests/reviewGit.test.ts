@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { bindProjectRoot } from "../src/host/project-root";
-import { captureTaskReviewBase, disposeTaskReviewBase, readScopeDiff, readTaskReviewPatch } from "../src/host/review-git";
+import { captureTaskReviewBase, disposeTaskReviewBase, readScopeDiff, readTaskReviewPatch, reanchorTaskReviewBase } from "../src/host/review-git";
 import { planHunkRevert } from "../src/host/review-diff";
 
 const git = (root: string, ...args: string[]) => execFileSync("git",
@@ -202,6 +202,37 @@ test("automatic review sends nothing once HEAD leaves the line the task started 
   disposeTaskReviewBase(base);
   git(root, "config", "filter.custom.clean", "cat");
   assert.notEqual(typeof await captureTaskReviewBase(project), "object");
+});
+
+test("after Desktop rebuilds the branch on a newer base, the review restarts from that base and sends only the replayed commits", { skip: !gitAvailable }, async (t) => {
+  const { root } = makeRepo(t);
+  const project = bindProjectRoot(root);
+  const start = git(root, "rev-parse", "HEAD");
+  // The base moved on elsewhere; the task started on the older commit, with other work uncommitted in the folder.
+  git(root, "switch", "-q", "-c", "upstream");
+  writeFileSync(join(root, "src", "gone.ts"), "newer base\n");
+  git(root, "commit", "-q", "-am", "base moves on");
+  const newer = git(root, "rev-parse", "HEAD");
+  git(root, "switch", "-q", "main");
+  writeFileSync(join(root, "README.md"), "other work in progress\n");
+  const base = await captureTaskReviewBase(project);
+  assert.ok(typeof base === "object");
+  writeFileSync(join(root, "src", "task.ts"), "export const task = 1;\n");
+  git(root, "add", "src/task.ts");
+  git(root, "commit", "-q", "-m", "task");
+  const task = git(root, "rev-parse", "HEAD");
+  // What the branch action does: the task commit replayed on the newer base, checked out with the other work carried along.
+  git(root, "switch", "-q", "-c", "rebuilt", newer);
+  git(root, "cherry-pick", task);
+  const sha = git(root, "rev-parse", "HEAD");
+  const moved = await reanchorTaskReviewBase(base, { sha, replayed: 1 });
+  assert.notEqual(moved.head, start);
+  const patch = await readTaskReviewPatch(project, moved);
+  assert.ok("diff" in patch);
+  assert.match(patch.diff, /^\+export const task = 1;$/m);
+  assert.doesNotMatch(patch.diff, /newer base|other work in progress/);
+  disposeTaskReviewBase(moved);
+  disposeTaskReviewBase(moved);
 });
 
 test("automatic review captures only changes since the clean starting commit, including new files and edits committed during the task", { skip: !gitAvailable }, async (t) => {
