@@ -5,12 +5,9 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 
 import { isDmRequestId } from "@/lib/amux/decisionMakerRequestCore";
-import { readDecisionMakerEarlierBodies } from "@/lib/amux/decisionMakerBodyStore";
+import { readDecisionMakerRequestCardId, readEarlierDecisionMakerRequestsForTask } from "@/lib/amux/decisionMakerRequestStore";
+import { readDecisionMakerEarlierRequestBodies } from "@/lib/amux/decisionMakerBodyStore";
 import { readDecisionMakerJudgmentKinds } from "@/lib/amux/decisionMakerJudgmentStore";
-import {
-  readDecisionMakerNewestRequestsForCards,
-  readDecisionMakerRequestCardId,
-} from "@/lib/amux/decisionMakerRequestStore";
 import {
   DM_WORKSPACE_LEGACY_INLINE_MAX_BYTES,
   dmCardBodyContextText,
@@ -133,12 +130,12 @@ export type DmWorkspaceSource =
 
 /**
  * The request's card and the one row it was filed from. Null for a request
- * that does not exist. At most six statements past the boundary's own: the
+ * that does not exist. At most eight statements past the boundary's own: the
  * card id, the source row, then for a settlement its pull request's patch (a
  * review PR) or its run's change (any other), its Task's rejected reviews and
  * the cards it depends on; for a result review, its run's change and the
  * cards it depends on; and for every Task kind, the Decision Maker's earlier
- * requests about the same Task (owner decision 2026-12-05).
+ * requests about the same Task, three statements (owner decision 2026-12-05).
  */
 export async function readDecisionMakerWorkspaceSource(tx: Prisma.TransactionClient, requestId: string):
   Promise<DmWorkspaceSource | null> {
@@ -271,43 +268,27 @@ async function openDependencyResults(dependencies: readonly SealedDependency[]):
 }
 
 /**
- * The Decision Maker's requests about the same Task, other than this one, in
- * one statement, oldest first (owner decision 2026-12-05): every card the
- * Task's settlements, result reviews, questions and engineering T2 drafts were
- * filed as, each card's newest revision, its result, its proposal's text and
- * the person's judgment. The bodies are the request's own plain rows
- * (decisionMakerBodyStore.ts); none is opened here.
+ * The Decision Maker's requests about the same Task, other than this one,
+ * oldest first (owner decision 2026-12-05): every card the Task's
+ * settlements, result reviews, questions and engineering T2 drafts were filed
+ * as, each card's newest revision, its result, its proposal's text and the
+ * person's judgment. Each table through its own store, so three statements, or
+ * one with none earlier. The bodies are the request's own plain rows; none is
+ * opened here.
  */
 async function readEarlierJudgments(tx: Prisma.TransactionClient, taskId: string, cardId: string):
   Promise<EarlierJudgmentRow[]> {
-  const cards = await tx.$queryRaw<Array<{ cardId: string }>>`
-    WITH cards AS (
-      SELECT s."localCardId" AS "cardId" FROM "AmuxDmOwnerSettlement" s
-        WHERE s."taskId" = ${taskId} AND s."localCardId" IS NOT NULL
-      UNION SELECT v."localCardId" FROM "AmuxV22ResultReview" v
-        WHERE v."taskId" = ${taskId} AND v."localCardId" IS NOT NULL
-      UNION SELECT q."localCardId" FROM "AmuxV22TaskQuestion" q
-        WHERE q."taskId" = ${taskId} AND q."localCardId" IS NOT NULL
-      UNION SELECT e."localCardId" FROM "EngineeringAgentDmReview" e
-        JOIN "EngineeringAgentWorkItem" w ON w."id" = e."workItemId"
-        JOIN "EngineeringAgentRun" r ON r."id" = w."runId"
-        WHERE r."cardId" = ${taskId} AND e."localCardId" IS NOT NULL
-    )
-    SELECT "cardId" FROM cards`;
-  // Each Decision Maker table is read only by its own store.
-  const requests = await readDecisionMakerNewestRequestsForCards(tx, cards.map((row) => row.cardId), cardId);
+  const requests = await readEarlierDecisionMakerRequestsForTask(tx, taskId, cardId);
+  if (requests.length === 0) return [];
   const ids = requests.map((request) => request.id);
-  const [bodies, judgments] = await Promise.all([
-    readDecisionMakerEarlierBodies(tx, ids),
-    readDecisionMakerJudgmentKinds(tx, ids),
-  ]);
+  const bodies = await readDecisionMakerEarlierRequestBodies(tx, ids);
+  const judgments = await readDecisionMakerJudgmentKinds(tx, ids);
   return requests.map((request) => {
-    const body = bodies.find((row) => row.requestId === request.id);
+    const body = bodies.get(request.id);
     return { cardId: request.cardId, askedAt: request.createdAt, cardText: body?.cardText ?? null,
       resultKind: body?.resultKind ?? null, optionId: body?.optionId ?? null, answer: body?.answer ?? null,
       rationale: body?.rationale ?? null, escalationReason: body?.escalationReason ?? null,
-      judgment: judgments.find((row) => row.requestId === request.id)?.kind ?? null,
-      operatorAnswer: body?.operatorAnswer ?? null };
+      judgment: judgments.get(request.id) ?? null, operatorAnswer: body?.operatorAnswer ?? null };
   });
 }
 
