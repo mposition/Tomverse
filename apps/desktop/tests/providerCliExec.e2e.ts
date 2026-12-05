@@ -266,7 +266,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         await expect(moved.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
         const tab = app!.windows().find((window) => !window.isClosed() && window.url() === address);
         assert.ok(tab, "the panel's tab is a page of the app");
-        await tab.evaluate(() => { location.href = "/more"; });
+        await tab.evaluate(() => { location.assign(new URL("/more", location.href).href); });
         await expect.poll(() => tab.url()).toBe(address + "more");
         await answerCard("Allow once");
         await expect(page.getByText("after the click: Second page").last()).toBeVisible({ timeout: 40_000 });
