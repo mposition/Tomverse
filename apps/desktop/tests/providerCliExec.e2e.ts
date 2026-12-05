@@ -52,7 +52,7 @@ test("consecutive Claude tools collapse without hiding replies, failures or comm
 
 test("an existing task switches trusted CLI channels and uses the API only after selection and send", cliFixture, () => exerciseProviderCli("handoff"));
 
-test("Claude Code reads and clicks in the Desktop browser panel through its run's browser server, only with the switch on", cliFixture, () => exerciseProviderCli("browser"));
+test("Claude Code, Codex and an ACP CLI read and click in the Desktop browser panel through their run's browser server, only with the switch on", cliFixture, () => exerciseProviderCli("browser"));
 
 test("a message sent while a CLI turn runs waits in an editable queue and continues the same task in order", cliFixture, () => exerciseProviderCli("queue"));
 
@@ -122,7 +122,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await writeFile(sshLog, "");
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, projectFolders: [root, otherProject],
       sshFixture: { file: process.execPath, args: [fakeSsh, `--fake-log=${sshLog}`] },
-      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root) })] } }));
+      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root), mcpHttp: true })] } }));
     app = await launchNativeFixture(descriptor, 30_000);
     await app.evaluate(({ shell, dialog, clipboard }, origin) => {
       const realFetch = globalThis.fetch;
@@ -273,6 +273,40 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         const refused = await seen() as Awaited<ReturnType<typeof seen>> & { clicked: { isError?: boolean; content: Array<{ text?: string }> } };
         assert.equal(refused.clicked.isError, true);
         assert.match(refused.clicked.content.map((part) => part.text ?? "").join(" "), /moved to another page/);
+        type PanelRun = Awaited<ReturnType<typeof seen>> & { tools: string[]; clicked: { isError?: boolean } };
+        // Codex gets the same server, as `-c` settings with its bearer in the environment; its click is the same card.
+        await newTask();
+        await chooseCli("GPT 6.2 Astra");
+        await send("Check the admin page with Codex [browser-panel] " + address);
+        const codexClick = await openCard();
+        await expect(codexClick.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        await answerCard("Allow once");
+        await expect(page.getByText("Browser page says: Fixture page marker 42; after the click: Second page").last()).toBeVisible({ timeout: 40_000 });
+        const codexRun = await seen() as PanelRun;
+        assert.deepEqual(codexRun.tools, ["browser_click", "browser_console", "browser_navigate", "browser_read", "browser_screenshot", "browser_type"]);
+        assert.notEqual(codexRun.clicked.isError, true);
+        assert.ok(codexRun.args.some((arg) => arg.startsWith("mcp_servers.tomverse_browser.url=")));
+        assert.ok(!codexRun.args.join(" ").includes("Bearer"), "the bearer is never on Codex's command line");
+        assert.ok(codexRun.env.includes("TOMVERSE_BROWSER_MCP_HEADER_TOKEN_0"));
+        assert.match(codexRun.wirePrompt, /keeps its own sign-ins/);
+        // An ACP CLI (Mistral Vibe's stand-in, which reports HTTP MCP servers) gets it in session/new.
+        await newTask();
+        assert.deepEqual(await page.evaluate(path => window.desktop.trustCliPath({ provider: "mistral", path }), vibe), { status: "userTrusted" });
+        await expect.poll(async () => (await state()).providerCliExec).toContain("mistral");
+        await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+        await setPermission("ask");
+        await send("Check the admin page with Vibe [browser-panel] " + address);
+        const vibeClick = await openCard();
+        await expect(vibeClick.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        await answerCard("Allow once");
+        await expect(page.getByText("Browser page says: Fixture page marker 42; after the click: Second page").last()).toBeVisible({ timeout: 40_000 });
+        const vibeRun = await seen() as PanelRun & { sessionNew: { mcpServers: Array<{ type: string; name: string }> } };
+        assert.deepEqual(vibeRun.sessionNew.mcpServers.map(({ type, name }) => ({ type, name })), [{ type: "http", name: "tomverse_browser" }]);
+        assert.deepEqual(vibeRun.tools, ["browser_click", "browser_console", "browser_navigate", "browser_read", "browser_screenshot", "browser_type"]);
+        assert.notEqual(vibeRun.clicked.isError, true);
+        assert.ok(!vibeRun.args.join(" ").includes("Bearer"));
+        assert.match(vibeRun.prompt, /keeps its own sign-ins/);
+        await setPermission("allow_all");
         // With the person's switch off, the next run has no browser server at all.
         await newTask();
         await page.evaluate(() => window.desktop.codeBrowser({ type: "agent-tools", enabled: false }));

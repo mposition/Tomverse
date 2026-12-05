@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
+import { browserPanel } from "./fake-browser-panel.mjs";
 
 const options = JSON.parse(process.argv[2] ?? "{}");
 const args = process.argv.slice(3);
@@ -139,6 +140,21 @@ async function prompt(id, params) {
     out({ id, result: { stopReason: "end_turn" } });
     return;
   }
+  if (text.includes("[browser-panel]")) {
+    // As an ACP agent does with an HTTP server of session/new: connected with the headers it was given.
+    const server = state.sessionNew?.mcpServers?.find((entry) => entry.type === "http" && entry.name === "tomverse_browser");
+    let said = "No browser server.";
+    if (server) {
+      const panel = await browserPanel({ url: server.url, headers: Object.fromEntries(server.headers.map(({ name, value }) => [name, value])) },
+        /\[browser-panel\] (\S+)/.exec(text)[1], "fake-acp");
+      said = panel.text;
+      Object.assign(state, { tools: panel.tools, opened: panel.opened, clicked: panel.clicked });
+    }
+    notify(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: said } });
+    save();
+    out({ id, result: { stopReason: "end_turn" } });
+    return;
+  }
   if (tag === "progress") {
     notify(sessionId, { sessionUpdate: "plan", entries: [{ content: "Review the request", status: "completed" }, { content: "Read the marker", status: "in_progress" }] });
     notify(sessionId, { sessionUpdate: "tool_call", kind: "read", title: "Read file", toolCallId: "read", status: "in_progress", rawInput: { path: "notes.txt" } });
@@ -195,7 +211,7 @@ lines.on("line", (line) => {
   if (message.method === "initialize") {
     state.initialize = message.params;
     if (scenario === "silent") return;
-    out({ id: message.id, result: { protocolVersion: scenario === "badversion" ? 2 : 1, agentInfo: { name: "fake-acp", version: "0" }, agentCapabilities: {}, authMethods: [] } });
+    out({ id: message.id, result: { protocolVersion: scenario === "badversion" ? 2 : 1, agentInfo: { name: "fake-acp", version: "0" }, agentCapabilities: options.mcpHttp ? { mcpCapabilities: { http: true, sse: false } } : {}, authMethods: [] } });
   } else if (message.method === "session/new") {
     state.sessionNew = message.params;
     if (scenario === "auth") { out({ id: message.id, error: { code: -32000, message: "Authentication required" } }); save(); return; }

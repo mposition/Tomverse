@@ -7,7 +7,7 @@ import type { PermissionModeId } from "../permission-contract";
 import { LIVE_CLI_LIMITS, cliModelArgumentPattern, providerConfigFolders, type CliPermissionPlan, type LiveAcpProvider } from "../provider-cli-exec-contract";
 import type { CliProtocolModel } from "../code-execution";
 import { validSteps } from "../reported-task-list";
-import type { CliApproval, ExecEvent, ExecFile } from "./provider-cli-exec";
+import type { CliApproval, CliMcpServer, ExecEvent, ExecFile } from "./provider-cli-exec";
 
 /**
  * The live "ACP" adapter: Qwen Code, Grok Build, Kimi Code, Mistral Vibe, MiniMax Code and Antigravity run the person's own installed CLI as
@@ -734,6 +734,12 @@ export type AcpClientOptions = {
   provider: LiveAcpProvider;
   cwd: string;
   prompt: string;
+  /**
+   * The Desktop tool server of the run (the browser panel). It is given in session/new only to a CLI that says it can reach an HTTP
+   * MCP server (agentCapabilities.mcpCapabilities.http), and the prompt carries its guidance only then: Desktop serves it over HTTP
+   * alone, and a stdio stand-in would need a Node runtime the packaged app does not run (its RunAsNode fuse is off).
+   */
+  mcp?: CliMcpServer;
   model?: string;
   onCatalog?: (models: CliProtocolModel[]) => void;
   mode: PermissionModeId;
@@ -781,6 +787,7 @@ export function createAcpClient(options: AcpClientOptions) {
   const early: Json[] = [];
   /** The id of the session/new request, and how many early notifications came before its answer. */
   let sessionNewId = -1;
+  let served: CliMcpServer | undefined;
   let earlyBeforeAnswer = 0;
   /** More notifications came before the session existed than are kept: one about the mode may be among those dropped. */
   let earlyOverflow = false;
@@ -998,7 +1005,10 @@ export function createAcpClient(options: AcpClientOptions) {
     const info = isRecord(initialized.result) ? initialized.result : undefined;
     if (!info || initialized.error || info.protocolVersion !== 1) throw new Error(initialized.error ? errorText(initialized) : "The CLI did not answer as an ACP agent (protocol version 1).");
     sessionNewId = nextId;
-    const created = await request("session/new", { cwd: options.cwd, mcpServers: [] });
+    const capabilities = isRecord(info.agentCapabilities) && isRecord(info.agentCapabilities.mcpCapabilities) ? info.agentCapabilities.mcpCapabilities : {};
+    served = capabilities.http === true ? options.mcp : undefined;
+    const created = await request("session/new", { cwd: options.cwd,
+      mcpServers: served ? [{ type: "http", name: served.name, url: served.url, headers: served.headers.map(({ name, value }) => ({ name, value })) }] : [] });
     const session = isRecord(created.result) ? created.result : undefined;
     if (created.error || !session || typeof session.sessionId !== "string" || !session.sessionId) {
       const code = isRecord(created.error) ? created.error.code : undefined;
@@ -1043,7 +1053,9 @@ export function createAcpClient(options: AcpClientOptions) {
       : typeof modelState.current === "string" && modelState.models.has(modelState.current) ? { model: modelState.current } : {}) });
     clearTimeout(timer);
     prompted = true;
-    const done = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: options.prompt }] });
+    const done = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: served ? `${options.prompt}
+
+${served.guidance}` : options.prompt }] });
     flush();
     if (finished) return;
     if (done.error) return turn("failed", errorText(done));

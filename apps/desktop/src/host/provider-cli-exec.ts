@@ -203,7 +203,7 @@ export async function credentialStartCard(provider: LiveCliProvider, root: strin
  * On Windows the sandbox is named here: without the config file Codex has none there and refuses every command, reads
  * included. The unelevated sandbox needs no administrator setup.
  */
-export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; platform?: NodeJS.Platform; readOnlyPaths?: readonly string[]; model?: string; diffOnly?: boolean }): string[] {
+export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; platform?: NodeJS.Platform; readOnlyPaths?: readonly string[]; model?: string; diffOnly?: boolean; mcp?: CliMcpServer }): string[] {
   const { grants } = input.plan;
   const permission = grants === "read_only" ? ["--sandbox", "read-only"]
     : grants === "auto_review" || grants === "allow_all" ? codexWriteProfile(input.readOnlyPaths ?? []) : null;
@@ -211,7 +211,28 @@ export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; pl
   const windows = (input.platform ?? process.platform) === "win32" ? ["-c", 'windows.sandbox="unelevated"'] : [];
   return ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", ...windows, "-C", input.cwd, ...permission,
     ...(input.diffOnly ? ["--disable", "shell_tool", "--disable", "shell_snapshot", "--disable", "remote_control"] : []),
+    ...(input.mcp && !input.diffOnly ? codexMcp(input.mcp).args : []),
     ...modelArgument("--model", input.model), "-"];
+}
+
+/**
+ * A Desktop server of the run for Codex, as `-c` settings. Its headers hold the server's bearer, so they are never on the command
+ * line: each is named by an environment variable of the run (`env_http_headers`), and those variables are kept out of the
+ * environment of the commands Codex runs (the names hold TOKEN, which Codex's default filter drops, and are excluded by name too).
+ * The tools are called without Codex asking (`approve`; `codex exec` has no one to ask): the server takes every decision itself,
+ * and a card can wait for the person as long as the run does.
+ */
+export function codexMcp(mcp: CliMcpServer): { args: string[]; env: Record<string, string> } {
+  const key = `mcp_servers.${mcp.name}`;
+  const env = Object.fromEntries(mcp.headers.map((header, index) => [`TOMVERSE_BROWSER_MCP_HEADER_TOKEN_${index}`, header.value]));
+  const names = Object.keys(env);
+  const headers = mcp.headers.map((header, index) => `${JSON.stringify(header.name)}=${JSON.stringify(names[index])}`).join(",");
+  return {
+    args: ["-c", `${key}.url=${JSON.stringify(mcp.url)}`, "-c", `${key}.env_http_headers={${headers}}`,
+      "-c", `${key}.enabled_tools=${JSON.stringify(mcp.tools)}`, "-c", `${key}.default_tools_approval_mode="approve"`,
+      "-c", `${key}.tool_timeout_sec=86400`, "-c", `shell_environment_policy.exclude=${JSON.stringify(names)}`],
+    env,
+  };
 }
 
 /**
@@ -229,7 +250,8 @@ export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: str
   // Its config holds the server's bearer, so it is passed only as a private file (claudeMcpConfigFile), never on the command line.
   const mcp = input.diffOnly || !input.mcpConfigFile ? undefined : input.mcp;
   const mcpConfig = mcp ? input.mcpConfigFile! : '{"mcpServers":{}}';
-  const allowed = [...(grants === "allow_all" ? tools.filter((tool) => !claudeShell.includes(tool)) : []), ...(mcp?.allow ?? [])];
+  const allowed = [...(grants === "allow_all" ? tools.filter((tool) => !claudeShell.includes(tool)) : []),
+    ...(mcp?.tools.map((tool) => `mcp__${mcp.name}__${tool}`) ?? [])];
   const mode = grants === "read_only" ? ["--permission-mode", "dontAsk", "--permission-prompts", "none"]
     : ["--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"];
   return ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -476,11 +498,18 @@ export function claudeParser() {
 export type ZaiRun = { key: string; configDir: string };
 
 /** A loopback MCP server of the Desktop for one Claude Code run: its address, its bearer header and the tool names it pre-approves. */
-export type CliMcpServer = { name: string; url: string; headers: Array<{ name: string; value: string }>; allow: string[] };
+/**
+ * A Desktop tool server of the run (the browser panel). `tools` are its tool names, which every CLI is told to call without asking
+ * (the server takes every decision itself); `guidance` is added to the prompt only when the CLI is actually given the server.
+ */
+export type CliMcpServer = { name: string; url: string; headers: Array<{ name: string; value: string }>; tools: string[]; guidance: string };
 
 export type ExecRun = {
   provider: LiveCliProvider;
-  /** Claude Code only: the Desktop's own tool server of this run. */
+  /**
+   * The Desktop's own tool server of this run, for every CLI: Claude Code takes it as a private config file, Codex as `-c` settings
+   * with its bearer in the environment, an ACP CLI in `session/new` when it says it can reach an HTTP server.
+   */
   mcp?: CliMcpServer;
   /** The Z.ai route only. */
   zai?: ZaiRun;
@@ -608,8 +637,11 @@ async function runProviderCliWith(run: ExecRun, mcpConfigFile: string | undefine
     return result("failed", null, { error: "The project folder could not be read." });
   }
   const acp = isLiveAcpProvider(run.provider);
+  // The server the CLI is given on its command line (an ACP CLI is given it in session/new, when it can take it), and its guidance.
+  const offered = acp || run.diffOnly ? undefined : run.provider === "openai" || mcpConfigFile ? run.mcp : undefined;
+  const prompt = offered ? `${run.prompt}\n\n${offered.guidance}` : run.prompt;
   const command = (paths: readonly string[]) => codeProcessLaunch(run.file, [...(run.argsPrefix ?? []),
-    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths: paths, model: run.model, diffOnly: run.diffOnly })
+    ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths: paths, model: run.model, diffOnly: run.diffOnly, mcp: offered })
       : isLiveAcpProvider(run.provider) ? acpArguments(run.provider, plan.grants) : claudeArguments({ plan, sessionId, platform: run.platform, model: run.model, diffOnly: run.diffOnly, mcp: run.mcp, mcpConfigFile }))]);
   if (run.provider === "zai" && !run.zai?.key) return result("failed", null, { error: "Add the Z.ai Coding Plan key in Settings > Development CLIs." });
   if (run.signal.aborted) return result("stopped", null);
@@ -628,8 +660,8 @@ async function runProviderCliWith(run: ExecRun, mcpConfigFile: string | undefine
   let child: ChildProcess;
   try {
     child = spawn(launch.file, launch.args, {
-      cwd: run.cwd, env: cliExecEnvironment(run.env, run.provider, run.platform, run.zai), shell: false, windowsHide: true,
-      detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
+      cwd: run.cwd, env: { ...cliExecEnvironment(run.env, run.provider, run.platform, run.zai), ...(run.provider === "openai" && offered ? codexMcp(offered).env : {}) },
+      shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
     });
   } catch (error) {
     return startFailure((error as NodeJS.ErrnoException).code);
@@ -658,7 +690,7 @@ async function runProviderCliWith(run: ExecRun, mcpConfigFile: string | undefine
     }
     run.onEvent(event);
   };
-  const client = isLiveAcpProvider(run.provider) ? createAcpClient({ provider: run.provider, cwd: run.cwd, prompt: run.prompt, mode: run.mode, plan, send, emit, approve: run.approve ? async (request, signal) => (await run.approve?.(request, signal)) === true : undefined, signal: run.signal,
+  const client = isLiveAcpProvider(run.provider) ? createAcpClient({ provider: run.provider, cwd: run.cwd, prompt: run.prompt, ...(run.mcp && !run.diffOnly ? { mcp: run.mcp } : {}), mode: run.mode, plan, send, emit, approve: run.approve ? async (request, signal) => (await run.approve?.(request, signal)) === true : undefined, signal: run.signal,
     model: run.model, onCatalog: run.onCatalog, handshakeMs: run.limits?.handshake, confirmMs: run.limits?.confirm }) : undefined;
 
   const answer = (requestId: string, request: Json) => {
@@ -749,10 +781,10 @@ async function runProviderCliWith(run: ExecRun, mcpConfigFile: string | undefine
   if (client) {
     client.start();
   } else if (run.provider === "openai") {
-    stdin.end(run.prompt);
+    stdin.end(prompt);
   } else {
     send({ type: "user", session_id: sessionId, uuid: randomUUID(), parent_tool_use_id: null,
-      message: { role: "user", content: [{ type: "text", text: run.prompt }] } });
+      message: { role: "user", content: [{ type: "text", text: prompt }] } });
   }
 
   try {

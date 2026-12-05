@@ -7,9 +7,10 @@ import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import type { ApprovalRequest } from "../contract";
 
 /**
- * The browser panel for a provider CLI (Claude Code): the same host bridge the Tomverse API run uses (browser-agent-bridge.ts holds
- * the tab, the switches and every address rule), offered to the CLI as tools of a loopback MCP server of the run. The CLI pre-approves
- * these tools, so every decision about the person is taken here, whoever calls the server:
+ * The browser panel for a provider CLI (Claude Code, Codex and the ACP CLIs): the same host bridge the Tomverse API run uses (browser-agent-bridge.ts holds
+ * the tab, the switches and every address rule), offered to the CLI as tools of a loopback MCP server of the run. Each CLI is told to call
+ * these tools without asking (an ACP CLI may still ask its own question first), so every decision about the person is taken here,
+ * whoever calls the server:
  *
  * - Reading (read, screenshot, console) and opening a local page need no card, in every mode.
  * - Opening a public site asks the person once per site for the run, in every mode (as web_fetch and the API run do); a deny rule
@@ -26,9 +27,9 @@ export const CLI_BROWSER_SERVER = "tomverse_browser";
 const READ_TOOLS = ["browser_navigate", "browser_read", "browser_screenshot", "browser_console"] as const;
 const ACT_TOOLS = ["browser_click", "browser_type"] as const;
 
-/** The Claude Code names of the tools a run gets: pre-approved there, decided here. */
-export function cliBrowserAllowedTools(acts: boolean): string[] {
-  return [...READ_TOOLS, ...(acts ? ACT_TOOLS : [])].map((name) => `mcp__${CLI_BROWSER_SERVER}__${name}`);
+/** The tools a run gets. Each CLI is told to call them without asking its own question: the server takes every decision itself. */
+export function cliBrowserToolNames(acts: boolean): string[] {
+  return [...READ_TOOLS, ...(acts ? ACT_TOOLS : [])];
 }
 
 export function cliBrowserGuidance(input: { web: boolean; acts: boolean }) {

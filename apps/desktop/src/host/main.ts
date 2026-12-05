@@ -1819,7 +1819,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
         provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission,
-        // The person's browser switches now (the runner gives them to Claude Code only); every request is checked again when it arrives.
+        // The person's browser switches now (the runner gives the panel to every provider CLI); every request is checked again when it arrives.
         ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}) } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
