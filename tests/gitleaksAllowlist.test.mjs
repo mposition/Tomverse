@@ -58,6 +58,9 @@ const NON_SECRETS = [
   '        apiModel: "claude-haiku-4-5-20251001",',
   '        apiModelId: "mistral-medium-3-5",',
   '        aliasApiModel: "grok-4.20-non-reasoning",',
+  // A Chrome extension manifest's public key (RSA-2048 SPKI), assembled so no
+  // file holds a whole key-shaped value.
+  `  "key": "${["MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA", "u1hN0Qx7Zb", "AQAB"].join("")}",`,
   '        canonicalApiModel: "grok-4.20-non-reasoning-gv2",',
   '  assert.equal(mistral.apiModel, "mistral-medium-3-5");',
   // The two lib/modelPricing.ts profiles that actually tripped gitleaks on
@@ -89,6 +92,10 @@ const credentialLine = (constantName, ...valueParts) =>
   `const ${constantName} = "${valueParts.join("")}";`;
 
 const CANARIES = [
+  // The manifest key rule only admits an RSA public key: a PKCS#8 private key
+  // or an API token in the same field is still a finding.
+  `  "key": "${["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC", "u1hN0Qx7Zb"].join("")}",`,
+  `  "key": "${["sk", "_live_", "51HxYzAbCdEfGhIjKlMnOpQrStUvWx"].join("")}",`,
   credentialLine("STRIPE_SECRET_KEY", "sk", "_", "live", "_", "51HxYzAbCdEfGhIjKlMnOpQrStUvWx"),
   credentialLine("OPENAI_API_KEY", "sk", "-", "proj", "-", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"),
   credentialLine("AWS_SECRET_ACCESS_KEY", "wJalr", "XUtnFEMI", "-K7MDENG-bPxRfiCY", "EXAMPLEKEY"),

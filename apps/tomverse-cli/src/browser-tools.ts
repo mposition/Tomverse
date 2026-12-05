@@ -25,7 +25,8 @@ const approvedUrl = z.string().min(1).max(2048).optional();
 export const elementPickId = z.string().regex(/^pick-[0-9a-f]{8}$/);
 
 export const browserAgentRequest = z.discriminatedUnion("tool", [
-    z.object({ tool: z.literal("navigate"), url: z.string().trim().min(1).max(2048) }).strict(),
+    // target "chrome": open the page in a tab of the user's own Chrome (the Tomverse extension), when the person turned that on.
+    z.object({ tool: z.literal("navigate"), url: z.string().trim().min(1).max(2048), target: z.literal("chrome").optional() }).strict(),
     z.object({ tool: z.literal("read"), mode: z.enum(["text", "tree"]) }).strict(),
     z.object({ tool: z.literal("click"), selector, origin, url: approvedUrl }).strict(),
     z.object({ tool: z.literal("type"), selector, origin, url: approvedUrl, text: z.string().max(4000), clear: z.boolean(), submit: z.boolean() }).strict(),
@@ -64,6 +65,8 @@ const isLoopbackAddress = (value: string) => {
     } catch { return false; }
 };
 const TEXT_LIMIT = 40_000;
+/** What in: "chrome" means, shared by the API tool and the provider CLI tool. */
+export const CHROME_TARGET_NOTE = "Set to chrome to open the page in a tab of the user's own Chrome (where they are signed in to their sites) instead of the Desktop panel. The tab is the agent's own, in a Tomverse tab group; the user's other Chrome tabs are never read or touched. The other browser_* tools then work on that tab until browser_navigate opens a page without it.";
 const unavailable = { status: "error" as const, error: "The browser is not available for this task. The person may have stopped the agent's control or closed the panel." };
 
 export function createBrowserTools(options: {
@@ -74,9 +77,12 @@ export function createBrowserTools(options: {
     screenshots: boolean;
     /** The person also allowed public https sites: opening one is approved per site first. */
     web?: boolean;
+    /** The person also let the agent use a tab of their own Chrome (the Tomverse extension): browser_navigate takes in: "chrome". */
+    chrome?: boolean;
 }) {
     const { ctx, host } = options;
     const web = options.web === true;
+    const chrome = options.chrome === true;
     const PAGE_NOTE = web ? WEB_PAGE_NOTE : LOCAL_PAGE_NOTE;
     const clean = (text: string) => ctx.redactText?.(text) ?? text;
     let page: { url: string; origin: string } | undefined;
@@ -111,7 +117,8 @@ export function createBrowserTools(options: {
             description: web
                 ? "Open a page in the browser tab the user sees: a page of the local development server (an http://localhost, http://127.0.0.1 or http://[::1] address with a port) needs no approval; a public https site (standard port) needs the user's approval for each site (host). The tab stays on the sites the user approved: a page that moves to another site by itself (a redirect, a link, a form) is stopped, and opening that address here asks the user about that site. Do not put anything private in an address. " + PAGE_NOTE
                 : "Open a page of the local development server in the browser tab the user sees (an http://localhost, http://127.0.0.1 or http://[::1] address with a port; nothing else is allowed). Needs no approval. " + PAGE_NOTE,
-            inputSchema: z.object({ url: z.string().describe(web ? "An http loopback address with a port, for example http://localhost:3000/, or a public https address." : "An http loopback address with a port, for example http://localhost:3000/.") }).strict(),
+            inputSchema: z.object({ url: z.string().describe(web ? "An http loopback address with a port, for example http://localhost:3000/, or a public https address." : "An http loopback address with a port, for example http://localhost:3000/."),
+                in: z.literal("chrome").optional().describe(chrome ? CHROME_TARGET_NOTE : "Not available: the user has not turned on Chrome for the agent.") }).strict(),
             execute: async (input, { toolCallId }) => {
                 let digest: string | undefined;
                 if (web && !isLoopbackAddress(input.url)) {
@@ -127,7 +134,8 @@ export function createBrowserTools(options: {
                 }
                 ctx.onActivity(`browser_navigate ${input.url}`);
                 try {
-                    const reply = await ask({ tool: "navigate", url: input.url });
+                    if (input.in === "chrome" && !chrome) return { status: "error", error: "Chrome is not turned on for the agent; the page opens in the Desktop panel only." };
+                    const reply = await ask({ tool: "navigate", url: input.url, ...(input.in === "chrome" ? { target: "chrome" as const } : {}) });
                     const output = reply?.status === "ok" ? { status: "ok", url: clean(reply.url), ...(reply.title ? { title: clean(reply.title) } : {}), note: PAGE_NOTE } : failure(reply);
                     return digest ? endTool(ctx, toolCallId, reply?.status === "ok" ? "completed" : "failed", output) : output;
                 } catch (error) {

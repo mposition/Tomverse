@@ -10,7 +10,7 @@ import { localDevPackage } from "./local-dev-package.mjs";
 
 const appEntries = new Set([
   "package.json", "dist", "dist/host", "dist/host/main.cjs", "dist/host/preload.cjs",
-  "dist/host/runner-process.cjs", "dist/host/tomverse-icon.ico", "dist/host/tomverse-icon.png",
+  "dist/host/runner-process.cjs", "dist/host/chrome-host.cjs", "dist/host/tomverse-icon.ico", "dist/host/tomverse-icon.png",
   "dist/renderer", "dist/renderer/index.html", "dist/renderer/assets",
 ]);
 // The terminal's native module is unpacked next to the archive; nothing else is.
@@ -96,7 +96,7 @@ export async function inspectPortablePayload(bundle, platform, { localDev = fals
   assert.equal(expected.size + directories.size, 0, `Missing portable bundle entries: ${[...expected, ...directories].join(", ")}.`);
 
   const resources = new Set(["app.asar", "THIRD_PARTY_NOTICES.txt"]);
-  if (platform === "win32") resources.add("tomverse-icon.ico");
+  if (platform === "win32") { resources.add("tomverse-icon.ico"); resources.add("tomverse-chrome-host.exe"); }
   for (const entry of await readdir(join(bundle, "resources"), { withFileTypes: true })) {
     if (entry.isDirectory() && entry.name === "app.asar.unpacked") {
       for (const file of await readdir(join(bundle, "resources", entry.name), { recursive: true, withFileTypes: true })) {

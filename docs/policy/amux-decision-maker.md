@@ -129,6 +129,11 @@ approvedBy: mposition · approvedAt: 2026-10-17 · 정책 버전: 2
    운영자 확인 대기의 'DM 의견 요청' 버튼으로 카드 하나를 고르면 그 정리만 올린다(누른 사람의 감사 기록
    `amux.dm_owner_settlement.requested`). 근거를 한 번 읽지 못한(`evidence_unavailable`) 결과 검토·정리는 같은 칸의 'DM에 다시
    보내기'로 다시 대기에 넣는다. 답은 그대로 제안이고 운영자가 확정한다.
+   운영자 결정 2026-12-05(AMUX-PUBLIC-006): 그 밖의 사유로 사람에게 넘어간 열린(`open`) 정리 행은 DM 답으로 처리되지
+   않으므로 같은 칸에 'Task 다시 실행'을 낸다(`ops:write`와 최근 재인증). 누르면 Task가 다시 대기에 들어가고 escalation은
+   누른 사람 이름으로 닫히며, 정리 행은 `person_decided`로 취소된다(감사 기록 `amux.dm_owner_settlement.person_retried`).
+   remake를 이미 claim한(`claimed`) 행은 제외한다. 아이디어 접수 결과가 확인되지 않았을 수 있으므로 기존 사람 경로가 맡는다. '고쳐서 확정'의 답은 고정 단어
+   하나이거나, 고정 단어 바로 뒤에 쉼표·마침표·콜론·세미콜론·줄바꿈이 오는 글이다(그 뒤에 이유를 덧붙여도 된다).
 
 ## 0b. 운영자 결정 (2026-11-15) — DM은 로컬 CLI처럼 저장소 전체를 보고 판단한다
 

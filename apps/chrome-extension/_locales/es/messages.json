@@ -1,0 +1,70 @@
+{
+  "extensionName": {
+    "message": "Tomverse for Chrome"
+  },
+  "extensionDescription": {
+    "message": "Permite que el agente de Code de Tomverse Desktop use una pestaña de este Chrome y que preguntes a tu tarea de Code desde el panel lateral."
+  },
+  "actionTitle": {
+    "message": "Preguntar a Tomverse"
+  },
+  "send": {
+    "message": "Enviar"
+  },
+  "hint": {
+    "message": "Enter envía. Tu pregunta va a la tarea abierta en Tomverse Desktop."
+  },
+  "placeholder": {
+    "message": "Pregunta a la tarea de Code abierta…"
+  },
+  "noTask": {
+    "message": "Abre un proyecto en Code de Tomverse Desktop para preguntar aquí."
+  },
+  "status_connecting": {
+    "message": "Conectando con Tomverse Desktop…"
+  },
+  "status_disconnected": {
+    "message": "No conectado a Tomverse Desktop."
+  },
+  "status_not_installed": {
+    "message": "Activa «Permitir que Code controle también Chrome» en los ajustes de Tomverse Desktop."
+  },
+  "status_desktop_unavailable": {
+    "message": "Tomverse Desktop no está en ejecución. Ábrelo y déjalo abierto."
+  },
+  "status_desktop_closed": {
+    "message": "Tomverse Desktop cerró la conexión. Reconectando…"
+  },
+  "status_wrong_extension": {
+    "message": "Esta extensión no es la que permite Tomverse Desktop."
+  },
+  "approvalInDesktop": {
+    "message": "Tomverse Desktop espera tu aprobación. Apruébala o recházala en Desktop."
+  },
+  "agentUsing": {
+    "message": "El agente está usando su pestaña de Tomverse."
+  },
+  "agentStopped": {
+    "message": "Tomaste la pestaña de Tomverse del agente."
+  },
+  "takeOver": {
+    "message": "Tomar el control"
+  },
+  "resume": {
+    "message": "Dejar que el agente continúe"
+  },
+  "includePage": {
+    "message": "Incluir esta pestaña: $PAGE$",
+    "placeholders": {
+      "page": {
+        "content": "$1"
+      }
+    }
+  },
+  "sending": {
+    "message": "Enviando a Tomverse Desktop…"
+  },
+  "notSent": {
+    "message": "La pregunta no se envió. Revisa la tarea en Tomverse Desktop."
+  }
+}

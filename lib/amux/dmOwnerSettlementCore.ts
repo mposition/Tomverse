@@ -325,12 +325,15 @@ const ANSWER_WORDS: Readonly<Record<string, Exclude<AmuxDmOwnerSettlementDecisio
     "재시도": "retry", "완료": "complete", "닫기": "close", "승인": "approve",
   });
 const REMAKE = /^\s*remake[ \t]*(?::|\r?\n)\s*([\s\S]*\S)\s*$/i;
+/** The first word of an edited answer, when a comma, stop, colon, semicolon or line break ends it. */
+const LEADING_WORD = /^\s*([^\s,.:;]+)[ \t]*(?:[,.:;]|\r?\n)/;
 
 /**
  * What an answer says: the option a select chose, the DM's free text, or the
  * person's edited text, with the precedence the delivery candidate uses. Only
- * the kind's fixed words count, whole; a remake is the word remake and then
- * the new idea. Anything else is no answer, and the person decides.
+ * the kind's fixed words count, whole, or for a person's edited text first
+ * with a reason after a mark; a remake is the word remake and then the new
+ * idea. Anything else is no answer, and the person decides.
  */
 export function amuxDmOwnerSettlementAnswerOf(input: {
   kind: AmuxDmOwnerSettlementKind;
@@ -347,6 +350,12 @@ export function amuxDmOwnerSettlementAnswerOf(input: {
   const remake = REMAKE.exec(text);
   if (remake) return allowed.includes("remake") ? { decision: "remake", ideaText: remake[1]!.trim() } : null;
   const word = text.trim().toLowerCase();
-  const decision = Object.hasOwn(ANSWER_WORDS, word) ? ANSWER_WORDS[word]! : null;
+  // A person's edited answer often puts the reason after the choice ("Retry,
+  // because ...", "retry: ..."): its first word counts when a mark ends it
+  // (AMUX-PUBLIC-006, 2026-12-05, where a whole sentence was handed off).
+  // The Decision Maker's own text still has to be the word alone.
+  const lead = input.judgmentKind === "edit_confirm" ? LEADING_WORD.exec(text)?.[1]?.toLowerCase() : undefined;
+  const decision = Object.hasOwn(ANSWER_WORDS, word) ? ANSWER_WORDS[word]! :
+    lead !== undefined && Object.hasOwn(ANSWER_WORDS, lead) ? ANSWER_WORDS[lead]! : null;
   return decision && allowed.includes(decision) ? { decision } : null;
 }

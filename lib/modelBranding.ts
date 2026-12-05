@@ -47,13 +47,9 @@ export const getModelBrand = (provider: AiProvider | string): ModelBrand => {
       // https://www.recraft.ai/apps/icon.png
       return { mark: "R", className: "from-white to-zinc-100", image: "/model-icons/recraft.png" };
     case "minimax":
-      // MiniMax has no local image asset, so the letter mark needs a real
-      // brand-colour surface. A near-white gradient makes the shared white
-      // fallback text fail WCAG contrast on the public model catalogue.
-      return {
-        mark: "MM",
-        className: "bg-red-700 from-red-600 to-red-800",
-      };
+      // The wave mark from MiniMax's official avatar (https://github.com/MiniMax-AI.png,
+      // the same mark as https://www.minimax.io/favicon.ico) without its wordmark, 256 px.
+      return { mark: "MM", className: "from-white to-rose-50", image: "/model-icons/minimax.png" };
     default:
       // A solid surface under the gradient, as for MiniMax: contrast checks read
       // the background colour, and the shared white letter mark needs one.
