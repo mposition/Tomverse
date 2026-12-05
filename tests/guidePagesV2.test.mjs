@@ -103,6 +103,22 @@ test("the file analysis result cards stay visible before the scroll reveal fires
   assert.ok(found, ".fx-item rules exist");
 });
 
+test("the example answer highlights add no gap before the punctuation that follows them", () => {
+  // The highlight bleeds past the phrase with padding; a matching negative margin keeps the
+  // inline advance at zero so "2 pm;" does not read as "2 pm ;".
+  const shared = postcss.parse(read("components/marketing/v2/v2-pages.css"));
+  const decls = {};
+  shared.walkRules(".tv-page .fact", (rule) => rule.walkDecls(/^(padding|margin)$/, (decl) => { decls[decl.prop] = decl.value; }));
+  const inline = (value) => {
+    const parts = (value ?? "0").trim().split(/\s+/).map((part) => Number.parseFloat(part) || 0);
+    return [parts[1] ?? parts[0], parts[3] ?? parts[1] ?? parts[0]];
+  };
+  const [padRight, padLeft] = inline(decls.padding);
+  const [marginRight, marginLeft] = inline(decls.margin);
+  assert.equal(padRight + marginRight, 0, `padding ${decls.padding} margin ${decls.margin}`);
+  assert.equal(padLeft + marginLeft, 0, `padding ${decls.padding} margin ${decls.margin}`);
+});
+
 test("the guides can be paused from the page root", () => {
   assert.match(css, /\.tv-page\[data-motion="paused"\]/);
   const page = read("components/marketing/v2/guides/GuidePage.tsx");
