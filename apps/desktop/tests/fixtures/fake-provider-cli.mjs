@@ -12,7 +12,7 @@ const options = JSON.parse(process.argv[2] ?? "{}");
 const args = process.argv.slice(3);
 const out = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const record = (extra = {}) => {
-  if (options.record) fs.writeFileSync(options.record, JSON.stringify({ args, env: Object.keys(process.env).sort(), cwd: process.cwd(), ...extra }));
+  if (options.record) fs.writeFileSync(options.record, JSON.stringify({ args, env: Object.keys(process.env).sort(), noProxy: process.env.NO_PROXY, cwd: process.cwd(), ...extra }));
 };
 const readAll = () => new Promise((resolve) => {
   let text = "";
@@ -37,11 +37,11 @@ async function codex() {
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
   record({ prompt, wirePrompt });
   if (prompt.includes("[browser-panel]")) {
-    // As Codex does with `-c mcp_servers.<name>.*`: the URL on the command line, each header's value read from the variable it names.
+    // As Codex does with `-c mcp_servers.<name>.*`: the URL on the command line, the bearer read from the variable it names.
     const setting = (key) => { const arg = args.find((value) => value.startsWith(`mcp_servers.tomverse_browser.${key}=`)); return arg?.slice(arg.indexOf("=") + 1); };
     const url = setting("url");
-    const named = setting("env_http_headers");
-    const headers = named ? Object.fromEntries([...named.matchAll(/"([^"]+)"="([^"]+)"/g)].map(([, header, variable]) => [header, process.env[variable] ?? ""])) : {};
+    const named = setting("bearer_token_env_var");
+    const headers = named ? { Authorization: `Bearer ${process.env[JSON.parse(named)] ?? ""}` } : {};
     let text = "No browser server.";
     if (url) {
       const panel = await browserPanel({ url: JSON.parse(url), headers }, /\[browser-panel\] (\S+)/.exec(prompt)[1], "fake-codex");

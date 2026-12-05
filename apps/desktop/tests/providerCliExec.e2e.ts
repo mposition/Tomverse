@@ -287,7 +287,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         assert.notEqual(codexRun.clicked.isError, true);
         assert.ok(codexRun.args.some((arg) => arg.startsWith("mcp_servers.tomverse_browser.url=")));
         assert.ok(!codexRun.args.join(" ").includes("Bearer"), "the bearer is never on Codex's command line");
-        assert.ok(codexRun.env.includes("TOMVERSE_BROWSER_MCP_HEADER_TOKEN_0"));
+        assert.ok(codexRun.env.includes("TOMVERSE_BROWSER_MCP_TOKEN"));
         assert.match(codexRun.wirePrompt, /keeps its own sign-ins/);
         // An ACP CLI (Mistral Vibe's stand-in, which reports HTTP MCP servers) gets it in session/new.
         await newTask();

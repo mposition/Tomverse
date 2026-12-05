@@ -802,7 +802,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const acpResults: { request: LocalAction; result: string }[] = [];
     const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null; gitRejected: string | null; memorySearch: string | null } = { local: null, ssh: null, write: null, git: null, gitRejected: null, memorySearch: null };
     let runMode = command.permission;
-    // The browser panel for every provider CLI (the person's default-off switch, read by the main process): a loopback server of this
+    // The browser panel for every provider CLI (the person's switch, on by default, read by the main process): a loopback server of this
     // run whose tools take every decision themselves (provider-cli-browser.ts); the main process checks each request against the live run.
     // Each CLI adapter passes it on in its own way and adds the guidance only when the CLI was given it (provider-cli-exec.ts).
     const browserTools = command.browserAgent && !command.project.remote ? createCliBrowserTools({

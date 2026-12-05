@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { liveAcpProviders, type LiveAcpProvider } from "../src/provider-cli-exec-contract";
-import { claudeArguments, claudeMcpConfig, claudeSearchGuidance, codexArguments, codexMcp, runProviderCli, type CliMcpServer, type ExecEvent } from "../src/host/provider-cli-exec";
+import { claudeArguments, claudeMcpConfig, claudeSearchGuidance, codexArguments, codexMcp, runProviderCli, withLoopbackNoProxy, type CliMcpServer, type ExecEvent } from "../src/host/provider-cli-exec";
 import { acpSafety } from "../src/host/provider-cli-acp";
 import { startNativeMcpServer } from "../src/host/native-mcp-server";
 import { cliBrowserGuidance, cliBrowserToolNames, createCliBrowserTools } from "../src/host/provider-cli-browser";
@@ -94,6 +94,23 @@ test("the prompt tells Claude Code where search is and that the panel holds the 
   assert.match(guidance, /instead of saying you cannot sign in/);
   assert.match(guidance, /Never type passwords/);
   assert.match(cliBrowserGuidance({ web: false, acts: false }), /Only local development pages/);
+});
+
+test("a task that started with public sites off opens none, even when the switch is turned on later", async () => {
+  const w = world({ mode: "allow_all", web: false });
+  const s = serverOf(w.tools);
+  const result = await s.call("browser_navigate", { url: "https://tomverse.app/admin/models" });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]!.text!, /public websites were off/);
+  assert.equal(w.requests.length, 0, "the host, which reads the live switch, is never asked");
+  assert.equal(w.cards.length, 0);
+  assert.ok((await s.call("browser_navigate", { url: "http://localhost:3000/" })).isError !== true, "a local page still opens");
+});
+
+test("withLoopbackNoProxy keeps the person's exceptions and adds the loopback names once", () => {
+  assert.deepEqual(withLoopbackNoProxy({ HTTPS_PROXY: "http://proxy:8080", no_proxy: "corp.local, 127.0.0.1" }), {
+    HTTPS_PROXY: "http://proxy:8080", NO_PROXY: "corp.local,127.0.0.1,localhost,::1", no_proxy: "corp.local,127.0.0.1,localhost,::1" });
+  assert.equal(withLoopbackNoProxy({}).NO_PROXY, "127.0.0.1,localhost,::1");
 });
 
 test("reading needs no card; a public site is asked once per site, and a refusal opens nothing", async () => {
@@ -275,22 +292,26 @@ test("Codex gets the browser server as -c settings, its bearer only in the envir
     assert.ok(!args.join(" ").includes("Bearer") && !args.join(" ").includes("abc"), "the server's bearer is never on the command line: " + mode);
     assert.deepEqual(settings(args), [
       'mcp_servers.tomverse_browser.url="http://127.0.0.1:5000/mcp"',
-      'mcp_servers.tomverse_browser.env_http_headers={"Authorization"="TOMVERSE_BROWSER_MCP_HEADER_TOKEN_0"}',
+      'mcp_servers.tomverse_browser.bearer_token_env_var="TOMVERSE_BROWSER_MCP_TOKEN"',
       'mcp_servers.tomverse_browser.enabled_tools=["browser_navigate","browser_read","browser_screenshot","browser_console","browser_click","browser_type"]',
-      'mcp_servers.tomverse_browser.default_tools_approval_mode="approve"',
+      ...mcp.tools.map((tool) => `mcp_servers.tomverse_browser.tools.${tool}.approval_mode="approve"`),
       "mcp_servers.tomverse_browser.tool_timeout_sec=86400",
-      'shell_environment_policy.exclude=["TOMVERSE_BROWSER_MCP_HEADER_TOKEN_0"]',
+      'shell_environment_policy.exclude=["TOMVERSE_BROWSER_MCP_TOKEN"]',
     ], mode);
     assert.equal(args.at(-1), "-", "the prompt still comes on stdin");
   }
-  assert.deepEqual(codexMcp(mcp).env, { TOMVERSE_BROWSER_MCP_HEADER_TOKEN_0: "Bearer abc" });
-  assert.ok(/TOKEN/.test(Object.keys(codexMcp(mcp).env)[0]!), "Codex's own default filter keeps a TOKEN variable from its commands too");
+  assert.deepEqual(codexMcp(mcp)?.env, { TOMVERSE_BROWSER_MCP_TOKEN: "abc" }, "Codex adds the Bearer prefix itself; the name holds TOKEN, which its own default filter also keeps from its commands");
+  for (const headers of [[], [{ name: "X-Key", value: "abc" }], [{ name: "Authorization", value: "Basic abc" }], [...mcp.headers, { name: "X-Other", value: "1" }]]) {
+    const other = { ...mcp, headers };
+    assert.equal(codexMcp(other), null, "a server Codex could not authenticate to is not offered: " + JSON.stringify(headers));
+    assert.ok(!codexArguments({ cwd: "/work", plan: cliPermissionPlan("openai", "ask"), mcp: other }).some((arg) => arg.startsWith("mcp_servers.")));
+  }
   assert.ok(!codexArguments({ cwd: "/work", plan: cliPermissionPlan("openai", "read_only"), mcp, diffOnly: true }).some((arg) => arg.startsWith("mcp_servers.")), "a diff-only run gets none");
   assert.ok(!codexArguments({ cwd: "/work", plan: cliPermissionPlan("openai", "read_only") }).some((arg) => arg.startsWith("mcp_servers.")));
 });
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
-type Seen = { args: string[]; env: string[]; prompt?: string; wirePrompt?: string; tools?: string[]; sessionNew?: { mcpServers: Array<{ type: string; name: string; url: string; headers: Array<{ name: string; value: string }> }> } };
+type Seen = { args: string[]; env: string[]; noProxy?: string; prompt?: string; wirePrompt?: string; tools?: string[]; sessionNew?: { mcpServers: Array<{ type: string; name: string; url: string; headers: Array<{ name: string; value: string }> }> } };
 
 /** One run of a stand-in CLI against a real browser server of the run: what the CLI saw and what reached the host and the person. */
 async function panelRun(build: (mcp: CliMcpServer, record: string, directory: string) => Parameters<typeof runProviderCli>[0]) {
@@ -320,8 +341,9 @@ test("Codex reaches the panel through the server of its run, with the guidance, 
   assert.deepEqual(steps(w), ["navigate", "read", "click", "read"]);
   assert.equal(w.cards.length, 1, "the click asked the person");
   assert.ok(!seen.args.join(" ").includes("Bearer"));
-  assert.ok(seen.env.includes("TOMVERSE_BROWSER_MCP_HEADER_TOKEN_0"));
+  assert.ok(seen.env.includes("TOMVERSE_BROWSER_MCP_TOKEN"));
   assert.match(seen.wirePrompt!, /Never type passwords/);
+  for (const loopback of ["127.0.0.1", "localhost", "::1"]) assert.ok(seen.noProxy!.split(",").includes(loopback), "a proxy never sees the bearer: " + loopback);
 });
 
 const acpSession: Record<LiveAcpProvider, object> = {
@@ -343,6 +365,7 @@ for (const provider of liveAcpProviders) {
         assert.deepEqual(steps(w), ["navigate", "read", "click", "read"], provider);
         assert.equal(w.cards.length, 1, provider);
         assert.match(seen.prompt!, /browser panel is available/, provider);
+        assert.ok(seen.noProxy!.split(",").includes("127.0.0.1"), provider + ": a proxy never sees the bearer");
       } else {
         assert.deepEqual(seen.sessionNew!.mcpServers, [], provider);
         assert.equal(w.requests.length, 0, provider);

@@ -15,7 +15,7 @@ const options = JSON.parse(process.argv[2] ?? "{}");
 const args = process.argv.slice(3);
 const out = (value) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...value })}\n`);
 const notify = (sessionId, update) => out({ method: "session/update", params: { sessionId, update } });
-const state = { args, env: Object.keys(process.env).sort(), cwd: process.cwd(), outcomes: [] };
+const state = { args, env: Object.keys(process.env).sort(), noProxy: process.env.NO_PROXY, cwd: process.cwd(), outcomes: [] };
 const save = () => { if (options.record) fs.writeFileSync(options.record, JSON.stringify(state)); };
 
 const pending = new Map();

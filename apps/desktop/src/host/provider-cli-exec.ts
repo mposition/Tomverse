@@ -211,28 +211,44 @@ export function codexArguments(input: { cwd: string; plan: CliPermissionPlan; pl
   const windows = (input.platform ?? process.platform) === "win32" ? ["-c", 'windows.sandbox="unelevated"'] : [];
   return ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", ...windows, "-C", input.cwd, ...permission,
     ...(input.diffOnly ? ["--disable", "shell_tool", "--disable", "shell_snapshot", "--disable", "remote_control"] : []),
-    ...(input.mcp && !input.diffOnly ? codexMcp(input.mcp).args : []),
+    ...(input.mcp && !input.diffOnly ? codexMcp(input.mcp)?.args ?? [] : []),
     ...modelArgument("--model", input.model), "-"];
 }
 
+/** The variable that holds the browser server's bearer for Codex. Its name holds TOKEN, which Codex's default filter keeps from its commands. */
+export const CODEX_MCP_TOKEN_VARIABLE = "TOMVERSE_BROWSER_MCP_TOKEN";
+
 /**
- * A Desktop server of the run for Codex, as `-c` settings. Its headers hold the server's bearer, so they are never on the command
- * line: each is named by an environment variable of the run (`env_http_headers`), and those variables are kept out of the
- * environment of the commands Codex runs (the names hold TOKEN, which Codex's default filter drops, and are excluded by name too).
- * The tools are called without Codex asking (`approve`; `codex exec` has no one to ask): the server takes every decision itself,
- * and a card can wait for the person as long as the run does.
+ * A Desktop server of the run for Codex, as `-c` settings, with the keys the Codex fixture route already runs against the real CLI
+ * (codex-fixture-run.ts): `url`, `bearer_token_env_var`, `enabled_tools` and each tool's `approval_mode="approve"` (`codex exec` has
+ * no one to ask; the server takes every decision itself). The bearer is never on the command line: it is in the run's environment,
+ * under a name that is also excluded by name from the environment of the commands Codex runs. A card can wait for the person as long
+ * as the run does. A server whose only header is not a bearer is not offered.
  */
-export function codexMcp(mcp: CliMcpServer): { args: string[]; env: Record<string, string> } {
+export function codexMcp(mcp: CliMcpServer): { args: string[]; env: Record<string, string> } | null {
+  const [header, ...others] = mcp.headers;
+  if (!header || others.length > 0 || header.name.toLowerCase() !== "authorization" || !header.value.startsWith("Bearer ")) return null;
   const key = `mcp_servers.${mcp.name}`;
-  const env = Object.fromEntries(mcp.headers.map((header, index) => [`TOMVERSE_BROWSER_MCP_HEADER_TOKEN_${index}`, header.value]));
-  const names = Object.keys(env);
-  const headers = mcp.headers.map((header, index) => `${JSON.stringify(header.name)}=${JSON.stringify(names[index])}`).join(",");
   return {
-    args: ["-c", `${key}.url=${JSON.stringify(mcp.url)}`, "-c", `${key}.env_http_headers={${headers}}`,
-      "-c", `${key}.enabled_tools=${JSON.stringify(mcp.tools)}`, "-c", `${key}.default_tools_approval_mode="approve"`,
-      "-c", `${key}.tool_timeout_sec=86400`, "-c", `shell_environment_policy.exclude=${JSON.stringify(names)}`],
-    env,
+    args: ["-c", `${key}.url=${JSON.stringify(mcp.url)}`, "-c", `${key}.bearer_token_env_var=${JSON.stringify(CODEX_MCP_TOKEN_VARIABLE)}`,
+      "-c", `${key}.enabled_tools=${JSON.stringify(mcp.tools)}`,
+      ...mcp.tools.flatMap((tool) => ["-c", `${key}.tools.${tool}.approval_mode="approve"`]),
+      "-c", `${key}.tool_timeout_sec=86400`, "-c", `shell_environment_policy.exclude=${JSON.stringify([CODEX_MCP_TOKEN_VARIABLE])}`],
+    env: { [CODEX_MCP_TOKEN_VARIABLE]: header.value.slice("Bearer ".length) },
   };
+}
+
+/**
+ * The CLI reaches the browser server of its run on 127.0.0.1 with the bearer: a proxy the person set must never see that request,
+ * so the loopback names are added to the no-proxy list the CLI already has.
+ */
+export function withLoopbackNoProxy(env: Record<string, string>): Record<string, string> {
+  const result = { ...env };
+  for (const name of ["NO_PROXY", "no_proxy"]) {
+    result[name] = [...(env[name] ?? env.NO_PROXY ?? env.no_proxy ?? "").split(","), "127.0.0.1", "localhost", "::1"]
+      .map((entry) => entry.trim()).filter((entry, index, all) => entry && all.indexOf(entry) === index).join(",");
+  }
+  return result;
 }
 
 /**
@@ -636,8 +652,10 @@ async function runProviderCliWith(run: ExecRun, mcpConfigFile: string | undefine
     return result("failed", null, { error: "The project folder could not be read." });
   }
   const acp = isLiveAcpProvider(run.provider);
+  // A CLI that may be given the browser server (an ACP CLI learns of it in session/new) reaches it without a proxy.
+  const withBrowserServer = (env: Record<string, string>) => offered || (acp && run.mcp && !run.diffOnly) ? withLoopbackNoProxy(env) : env;
   // The server the CLI is given on its command line (an ACP CLI is given it in session/new, when it can take it), and its guidance.
-  const offered = acp || run.diffOnly ? undefined : run.provider === "openai" || mcpConfigFile ? run.mcp : undefined;
+  const offered = acp || run.diffOnly || !run.mcp ? undefined : run.provider === "openai" ? (codexMcp(run.mcp) ? run.mcp : undefined) : mcpConfigFile ? run.mcp : undefined;
   const prompt = offered ? `${run.prompt}\n\n${offered.guidance}` : run.prompt;
   const command = (paths: readonly string[]) => codeProcessLaunch(run.file, [...(run.argsPrefix ?? []),
     ...(run.provider === "openai" ? codexArguments({ cwd: run.cwd, plan, platform: run.platform, readOnlyPaths: paths, model: run.model, diffOnly: run.diffOnly, mcp: offered })
@@ -659,7 +677,7 @@ async function runProviderCliWith(run: ExecRun, mcpConfigFile: string | undefine
   let child: ChildProcess;
   try {
     child = spawn(launch.file, launch.args, {
-      cwd: run.cwd, env: { ...cliExecEnvironment(run.env, run.provider, run.platform, run.zai), ...(run.provider === "openai" && offered ? codexMcp(offered).env : {}) },
+      cwd: run.cwd, env: withBrowserServer({ ...cliExecEnvironment(run.env, run.provider, run.platform, run.zai), ...(run.provider === "openai" && offered ? codexMcp(offered)?.env : {}) }),
       shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
     });
   } catch (error) {
