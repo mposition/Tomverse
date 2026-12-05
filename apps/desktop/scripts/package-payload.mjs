@@ -10,7 +10,7 @@ import { localDevPackage } from "./local-dev-package.mjs";
 
 const appEntries = new Set([
   "package.json", "dist", "dist/host", "dist/host/main.cjs", "dist/host/preload.cjs",
-  "dist/host/runner-process.cjs", "dist/host/tomverse-icon.ico", "dist/host/tomverse-icon.png",
+  "dist/host/runner-process.cjs", "dist/host/chrome-host.cjs", "dist/host/tomverse-icon.ico", "dist/host/tomverse-icon.png",
   "dist/renderer", "dist/renderer/index.html", "dist/renderer/assets",
 ]);
 // The terminal's native module is unpacked next to the archive; nothing else is.
