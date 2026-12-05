@@ -948,7 +948,10 @@ function Desktop() {
   const [chromeTick, setChromeTick] = useState(0);
   useEffect(() => window.desktop.subscribeChromeAsk((ask) => {
     if (chromeAsk.current) { void window.desktop.chromeAskResult(ask.id, false); return; }
-    chromeAsk.current = { id: ask.id, text: ask.text.slice(0, MAX_CODE_PROMPT_CHARACTERS) };
+    const held = { id: ask.id, text: ask.text.slice(0, MAX_CODE_PROMPT_CHARACTERS) };
+    chromeAsk.current = held;
+    // Desktop tells the side panel "not taken" after 15 s; a question still held by then is dropped, never sent late.
+    setTimeout(() => { if (chromeAsk.current === held) chromeAsk.current = null; }, 13_000);
     // The question goes to the Code task, so Code comes to the front (only the stable setters of select matter for "code").
     select("code");
     setChromeTick((tick) => tick + 1);
@@ -964,12 +967,14 @@ function Desktop() {
       return;
     }
     chromeAsk.current = null;
+    // Only when send() will take it (sent, or queued behind the running turn); otherwise the side panel hears it was not sent.
     const form = composerForm.current;
-    if (form) form.requestSubmit();
-    void window.desktop.chromeAskResult(ask.id, Boolean(form));
+    const taken = Boolean(form) && Boolean(canSendCode || (canQueue && task?.pendingFollowUp) || cliQueueTarget);
+    if (taken) form!.requestSubmit();
+    void window.desktop.chromeAskResult(ask.id, taken);
     // changeDraft is re-created each render; the effect runs on the listed state changes only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chromeTick, prompt, surface]);
+  }, [chromeTick, prompt, surface, canSendCode]);
 
   function closeCodeHistorySearch() {
     setSearchOpen(false);
