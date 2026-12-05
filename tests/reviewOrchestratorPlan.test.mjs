@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -175,7 +175,7 @@ test("a plan review runs with its key in its environment only, and a missing key
     await orchestrator.idle();
     const slot = new Store(config.stateDir).readSlot(jobId, 0);
     assert.equal(slot.verdict, "accept", JSON.stringify(slot));
-    const keyHash = createHash("sha256").update(KEY).digest("hex").slice(0, 12);
+    const keyHash = scryptSync(KEY, "fake-reviewer", 6).toString("hex");
     assert.equal(slot.findings[0].summary, `base=https://api.z.ai/api/anthropic key=${keyHash} model=glm-5.3 ` +
       `profile=${join(config.stateDir, "plan-profiles", `${jobId}-0`)} argv=false`);
     // The run's profile is gone once the slot closed.

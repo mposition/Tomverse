@@ -12,8 +12,9 @@ export const CLI_QUEUE_LIMIT = 20;
 
 const itemPattern = /^q-[0-9a-f]{8}$/;
 
-export function newCliQueueId(random: () => number = Math.random) {
-  return `q-${Array.from({ length: 8 }, () => Math.floor(random() * 16).toString(16)).join("")}`;
+export function newCliQueueId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  return `q-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function validText(text: string) {
