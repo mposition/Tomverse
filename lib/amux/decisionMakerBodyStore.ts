@@ -239,6 +239,33 @@ export async function readDecisionMakerBodies(
   });
 }
 
+/**
+ * What the Decision Maker said about each of the given requests, for the
+ * earlier-judgments evidence in CONTEXT.md: the card text, the answer, the
+ * rationale, the escalation reason, the person's answer, and the result's
+ * kind and chosen option. One statement; reads only, text returned to the
+ * caller and never logged here.
+ */
+export async function readDecisionMakerEarlierBodies(
+  client: BodyReader,
+  requestIds: readonly string[],
+): Promise<Array<{
+  requestId: string; cardText: string | null; answer: string | null; rationale: string | null;
+  escalationReason: string | null; operatorAnswer: string | null; resultKind: string | null; optionId: string | null;
+}>> {
+  if (requestIds.length === 0) return [];
+  return client.$queryRaw`
+    SELECT r."id" AS "requestId", ct."text" AS "cardText", an."text" AS "answer", ra."text" AS "rationale",
+           es."text" AS "escalationReason", op."text" AS "operatorAnswer", x."resultKind", x."optionId"
+    FROM unnest(${[...requestIds]}::text[]) AS r("id")
+    LEFT JOIN "AmuxDecisionMakerResultDetail" x ON x."requestId" = r."id"
+    LEFT JOIN "AmuxDecisionMakerBody" ct ON ct."requestId" = r."id" AND ct."field" = 'card_text'
+    LEFT JOIN "AmuxDecisionMakerBody" an ON an."requestId" = r."id" AND an."field" = 'dm_answer'
+    LEFT JOIN "AmuxDecisionMakerBody" ra ON ra."requestId" = r."id" AND ra."field" = 'dm_rationale'
+    LEFT JOIN "AmuxDecisionMakerBody" es ON es."requestId" = r."id" AND es."field" = 'dm_escalation_reason'
+    LEFT JOIN "AmuxDecisionMakerBody" op ON op."requestId" = r."id" AND op."field" = 'operator_answer'`;
+}
+
 export type DecisionMakerCardTextRecord = {
   /** The card as it was routed, parsed back from the stored text. */
   card: DmCard;

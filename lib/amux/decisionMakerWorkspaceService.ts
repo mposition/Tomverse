@@ -5,7 +5,12 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 
 import { isDmRequestId } from "@/lib/amux/decisionMakerRequestCore";
-import { readDecisionMakerRequestCardId } from "@/lib/amux/decisionMakerRequestStore";
+import { readDecisionMakerEarlierBodies } from "@/lib/amux/decisionMakerBodyStore";
+import { readDecisionMakerJudgmentKinds } from "@/lib/amux/decisionMakerJudgmentStore";
+import {
+  readDecisionMakerNewestRequestsForCards,
+  readDecisionMakerRequestCardId,
+} from "@/lib/amux/decisionMakerRequestStore";
 import {
   DM_WORKSPACE_LEGACY_INLINE_MAX_BYTES,
   dmCardBodyContextText,
@@ -275,7 +280,7 @@ async function openDependencyResults(dependencies: readonly SealedDependency[]):
  */
 async function readEarlierJudgments(tx: Prisma.TransactionClient, taskId: string, cardId: string):
   Promise<EarlierJudgmentRow[]> {
-  return tx.$queryRaw<EarlierJudgmentRow[]>`
+  const cards = await tx.$queryRaw<Array<{ cardId: string }>>`
     WITH cards AS (
       SELECT s."localCardId" AS "cardId" FROM "AmuxDmOwnerSettlement" s
         WHERE s."taskId" = ${taskId} AND s."localCardId" IS NOT NULL
@@ -287,24 +292,23 @@ async function readEarlierJudgments(tx: Prisma.TransactionClient, taskId: string
         JOIN "EngineeringAgentWorkItem" w ON w."id" = e."workItemId"
         JOIN "EngineeringAgentRun" r ON r."id" = w."runId"
         WHERE r."cardId" = ${taskId} AND e."localCardId" IS NOT NULL
-    ), newest AS (
-      SELECT DISTINCT ON (m."cardId") m."id", m."cardId", m."createdAt"
-      FROM "AmuxDecisionMakerRequest" m JOIN cards c ON c."cardId" = m."cardId"
-      WHERE m."cardId" <> ${cardId}
-      ORDER BY m."cardId", m."questionRevision" DESC, m."createdAt" DESC
     )
-    SELECT n."cardId", n."createdAt" AS "askedAt", ct."text" AS "cardText", x."resultKind", x."optionId",
-      an."text" AS "answer", ra."text" AS "rationale", es."text" AS "escalationReason",
-      j."kind" AS "judgment", op."text" AS "operatorAnswer"
-    FROM newest n
-    LEFT JOIN "AmuxDecisionMakerResultDetail" x ON x."requestId" = n."id"
-    LEFT JOIN "AmuxDecisionMakerJudgment" j ON j."requestId" = n."id"
-    LEFT JOIN "AmuxDecisionMakerBody" ct ON ct."requestId" = n."id" AND ct."field" = 'card_text'
-    LEFT JOIN "AmuxDecisionMakerBody" an ON an."requestId" = n."id" AND an."field" = 'dm_answer'
-    LEFT JOIN "AmuxDecisionMakerBody" ra ON ra."requestId" = n."id" AND ra."field" = 'dm_rationale'
-    LEFT JOIN "AmuxDecisionMakerBody" es ON es."requestId" = n."id" AND es."field" = 'dm_escalation_reason'
-    LEFT JOIN "AmuxDecisionMakerBody" op ON op."requestId" = n."id" AND op."field" = 'operator_answer'
-    ORDER BY n."createdAt", n."cardId"`;
+    SELECT "cardId" FROM cards`;
+  // Each Decision Maker table is read only by its own store.
+  const requests = await readDecisionMakerNewestRequestsForCards(tx, cards.map((row) => row.cardId), cardId);
+  const ids = requests.map((request) => request.id);
+  const [bodies, judgments] = await Promise.all([
+    readDecisionMakerEarlierBodies(tx, ids),
+    readDecisionMakerJudgmentKinds(tx, ids),
+  ]);
+  return requests.map((request) => {
+    const body = bodies.find((row) => row.requestId === request.id);
+    return { cardId: request.cardId, askedAt: request.createdAt, cardText: body?.cardText ?? null,
+      resultKind: body?.resultKind ?? null, optionId: body?.optionId ?? null, answer: body?.answer ?? null,
+      rationale: body?.rationale ?? null, escalationReason: body?.escalationReason ?? null,
+      judgment: judgments.find((row) => row.requestId === request.id)?.kind ?? null,
+      operatorAnswer: body?.operatorAnswer ?? null };
+  });
 }
 
 /** The earlier requests as CONTEXT.md shows them, or null with none. */

@@ -329,6 +329,27 @@ export async function readDecisionMakerRequestCardId(tx: Prisma.TransactionClien
   return row?.cardId ?? null;
 }
 
+/**
+ * The newest request of each of the given cards other than `exceptCardId`
+ * (its newest question revision), oldest first, for the earlier-judgments
+ * evidence in CONTEXT.md. One statement; reads only.
+ */
+export async function readDecisionMakerNewestRequestsForCards(
+  tx: Prisma.TransactionClient,
+  cardIds: readonly string[],
+  exceptCardId: string,
+): Promise<Array<{ id: string; cardId: string; createdAt: Date }>> {
+  if (cardIds.length === 0) return [];
+  return tx.$queryRaw<Array<{ id: string; cardId: string; createdAt: Date }>>`
+    SELECT n."id", n."cardId", n."createdAt" FROM (
+      SELECT DISTINCT ON (m."cardId") m."id", m."cardId", m."createdAt"
+      FROM "AmuxDecisionMakerRequest" m
+      WHERE m."cardId" = ANY(${[...cardIds]}::text[]) AND m."cardId" <> ${exceptCardId}
+      ORDER BY m."cardId", m."questionRevision" DESC, m."createdAt" DESC
+    ) n
+    ORDER BY n."createdAt", n."cardId"`;
+}
+
 export async function readDecisionMakerRequestState(
   client: LedgerReader,
   requestId: string,

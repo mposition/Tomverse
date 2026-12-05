@@ -313,6 +313,20 @@ export async function recordDecisionMakerJudgment(
 }
 
 /**
+ * The kind of each of the given requests' judgments, for the earlier-judgments
+ * evidence in CONTEXT.md; a request with none is absent. One statement; reads only.
+ */
+export async function readDecisionMakerJudgmentKinds(
+  client: JudgmentReader,
+  requestIds: readonly string[],
+): Promise<Array<{ requestId: string; kind: string }>> {
+  if (requestIds.length === 0) return [];
+  return client.$queryRaw<Array<{ requestId: string; kind: string }>>`
+    SELECT "requestId", "kind" FROM "AmuxDecisionMakerJudgment"
+    WHERE "requestId" = ANY(${[...requestIds]}::text[])`;
+}
+
+/**
  * A request's judgment, in one statement; null when it has none. What
  * the delivery path and Admin read back. Reads only.
  */
