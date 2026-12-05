@@ -5,14 +5,14 @@ import type { GhRunner } from "./github-cli";
 
 /**
  * A file or folder of a GitHub repository, read by Desktop with the person's own `gh` sign-in on this computer: a private
- * repository the person can see included. It is a GET of one contents path, never a write, and Desktop never holds a token:
- * `gh` reads its own saved sign-in. Every CLI asks for it the same way (a tomverse-project block, or a plain `gh api` read
+ * repository the person can see included. It is one read query, never a write, and Desktop never holds a token: `gh` reads
+ * its own saved sign-in. Every CLI asks for it the same way (a tomverse-project block, or a plain `gh api` contents read
  * command that the host answers instead of the shell), so Codex, whose sandbox has no network, can read one too.
  */
 const repo = z.string().max(141).regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/)
   .refine((value) => ![".", ".."].includes(value.split("/")[1]!));
 /** A path in the repository, or "." for its root folder. */
-const path = z.string().min(1).max(512).regex(/^[^\0-\x1f?#\\]+$/)
+const path = z.string().min(1).max(512).regex(/^[^\0-\x1f?#\\:]+$/)
   .refine((value) => value === "." || (value.split("/").every((part) => part && part !== "." && part !== "..") && !isSecretPath(value)));
 const ref = z.string().max(200).regex(/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/).refine((value) => !value.includes("..") && !value.endsWith(".lock"));
 export const githubRead = z.object({ kind: z.literal("github"), repo, path, ref: ref.optional() }).strict();
@@ -22,58 +22,73 @@ export const githubReadGuidance = 'To read a file or folder of a GitHub reposito
 
 export const githubReadSummary = (read: GithubRead) => `github.com/${read.repo}/${read.path}${read.ref ? "@" + read.ref : ""}`;
 
-/**
- * The one `gh` call a read is: a GET of the contents path as JSON metadata (never the raw media type, which follows an
- * in-repository symlink to its target), so the host sees what the path really is before any content is returned.
- */
+const GIT_SYMLINK_MODE = 0o120000;
+// The Git object at the path, as stored: a symlink is a blob holding its target's name, never the target's content (the REST
+// contents endpoint follows an in-repository link to its target file). The parent folder's entry gives the path's mode.
+const QUERY = "query($owner:String!,$name:String!,$target:String!,$parent:String!){repository(owner:$owner,name:$name){" +
+  "target:object(expression:$target){__typename ...on Blob{text isBinary isTruncated} ...on Tree{entries{name path type mode}}} " +
+  "parent:object(expression:$parent){...on Tree{entries{name mode}}}}}";
+
+/** The one `gh` call a read is: a GraphQL read query, every value its own raw string field (`-f`, which never reads a file). */
 export function githubReadArgs(read: GithubRead): string[] {
-  const contents = read.path === "." ? "" : "/" + read.path.split("/").map(encodeURIComponent).join("/");
-  return ["api", "--method", "GET", `repos/${read.repo}/contents${contents}${read.ref ? "?ref=" + encodeURIComponent(read.ref) : ""}`];
+  const [owner, name] = read.repo.split("/") as [string, string];
+  const at = (read.ref ?? "HEAD") + ":";
+  const inRoot = read.path === "." ? "" : read.path;
+  const parent = inRoot.includes("/") ? inRoot.slice(0, inRoot.lastIndexOf("/")) : "";
+  return ["api", "graphql", "-f", "query=" + QUERY, "-f", "owner=" + owner, "-f", "name=" + name, "-f", "target=" + at + inRoot, "-f", "parent=" + at + parent];
 }
 
 const OUTPUT_LIMIT = 64 * 1024;
-const entry = z.object({ type: z.string(), name: z.string(), path: z.string() });
-const file = entry.extend({ type: z.literal("file"), encoding: z.string().optional(), content: z.string().optional() });
+const treeEntries = z.array(z.object({ name: z.string(), mode: z.number() }).passthrough());
+const answer = z.object({ data: z.object({ repository: z.object({
+  target: z.union([
+    z.object({ __typename: z.literal("Blob"), text: z.string().nullable(), isBinary: z.boolean().nullable(), isTruncated: z.boolean() }),
+    z.object({ __typename: z.literal("Tree"), entries: z.array(z.object({ name: z.string(), path: z.string(), type: z.string(), mode: z.number() })) }),
+    z.object({ __typename: z.string() }),
+  ]).nullable(),
+  parent: z.object({ entries: treeEntries.optional() }).nullable(),
+}).nullable() }) });
 
 /**
- * The read's result for the model, as JSON. A file is returned only when GitHub reports a plain file at exactly the requested
- * path (a symlink, a submodule, or a path that resolved elsewhere is refused), and a folder lists only names a project listing
- * would show. `withhold` sees the decoded text itself, before any JSON escaping. `gh`'s own error text never passes.
+ * The read's result for the model, as JSON. A file is returned only when its folder lists it as a regular file (a symlink,
+ * a submodule or anything unconfirmed is refused), and a folder lists only names a project listing would show. `withhold`
+ * sees the file's text itself, before any JSON escaping. `gh`'s own error text never passes: only a fixed reason by kind.
  */
 export async function readGithubFile(run: GhRunner | null, read: GithubRead,
     options: { signal?: AbortSignal; withhold?: (text: string) => boolean } = {}): Promise<string> {
   const source = { repo: read.repo, path: read.path, ...(read.ref ? { ref: read.ref } : {}) };
   const refuse = (error: string) => JSON.stringify({ ...source, error });
+  const notFound = "Not found, or the GitHub account signed in on this computer cannot see it. Check the repository, path and ref.";
   if (!run) return refuse("The GitHub CLI (gh) is not installed on this computer, so Desktop cannot read GitHub. Tell the person.");
   const result = await run(githubReadArgs(read), { timeoutMs: 30_000, signal: options.signal });
   options.signal?.throwIfAborted();
   if (result.code === 0) {
-    let body: unknown;
-    try { body = JSON.parse(result.stdout); } catch { return refuse("GitHub returned an answer Desktop could not read."); }
-    if (Array.isArray(body)) {
-      const entries = body.flatMap((item) => {
-        const listed = entry.safeParse(item);
-        return listed.success && !isSecretPath(listed.data.path) ? [{ name: listed.data.name, type: listed.data.type }] : [];
-      }).slice(0, 500);
+    let body: z.infer<typeof answer>;
+    try { body = answer.parse(JSON.parse(result.stdout)); } catch { return refuse("GitHub returned an answer Desktop could not read."); }
+    const target = body.data.repository?.target;
+    if (!target) return refuse(notFound);
+    if (target.__typename === "Tree" && "entries" in target) {
+      const entries = target.entries.filter((item) => !isSecretPath(item.path)).slice(0, 500).map((item) => ({ name: item.name,
+        type: item.mode === GIT_SYMLINK_MODE ? "symlink" : item.type === "tree" ? "dir" : item.type === "commit" ? "submodule" : "file" }));
       return JSON.stringify({ ...source, entries });
     }
-    const found = file.safeParse(body);
-    if (!found.success || found.data.path !== read.path) return refuse("This path is not a plain file in the repository (a symlink, submodule or other link), so Desktop did not read it.");
-    if (found.data.encoding !== "base64" || found.data.content === undefined) return refuse("This file is too large for Desktop to read from GitHub.");
-    const text = Buffer.from(found.data.content.replace(/\s+/g, ""), "base64").toString("utf8");
-    if (text.includes("\0")) return refuse("This is a binary file, so Desktop did not return it.");
-    if (options.withhold?.(text)) return refuse("The content looks like it holds a credential, so Desktop withheld it.");
-    const truncated = text.length > OUTPUT_LIMIT;
-    return JSON.stringify({ ...source, content: text.slice(0, OUTPUT_LIMIT), ...(truncated ? { truncated: true } : {}) });
+    if (target.__typename !== "Blob" || !("text" in target)) return refuse("This path is not a regular file or folder (a submodule or other link), so Desktop did not read it.");
+    const name = read.path.slice(read.path.lastIndexOf("/") + 1);
+    const listed = body.data.repository?.parent?.entries?.find((item) => item.name === name);
+    if (!listed || listed.mode === GIT_SYMLINK_MODE) return refuse("This path is a symlink or could not be confirmed as a regular file, so Desktop did not read it.");
+    if (target.isBinary || target.text === null) return refuse("This is a binary file, so Desktop did not return it.");
+    if (options.withhold?.(target.text)) return refuse("The content looks like it holds a credential, so Desktop withheld it.");
+    const truncated = target.isTruncated || target.text.length > OUTPUT_LIMIT;
+    return JSON.stringify({ ...source, content: target.text.slice(0, OUTPUT_LIMIT), ...(truncated ? { truncated: true } : {}) });
   }
   const detail = result.stderr.toLowerCase();
   const error = result.code === null ? "The GitHub CLI (gh) could not start on this computer."
     : /gh auth login|not logged|authentication|http 401|bad credentials/.test(detail)
       ? "The GitHub CLI on this computer is not signed in to github.com. Ask the person to run gh auth login in their own terminal, then try again."
-      : /http 404|not found/.test(detail) ? "Not found, or the GitHub account signed in on this computer cannot see it. Check the repository, path and ref."
+      : /http 404|not found|could not resolve/.test(detail) ? notFound
       : /http 403|rate limit/.test(detail) ? "GitHub refused the read (HTTP 403 or a rate limit)."
       : "Desktop could not read this from GitHub.";
-  return JSON.stringify({ ...source, error });
+  return refuse(error);
 }
 
 const acceptRaw = /^Accept:\s*application\/vnd\.github(?:\.v3)?\.raw(?:\+json)?$/i;

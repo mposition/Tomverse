@@ -362,8 +362,9 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       const pending = page.getByTestId("pending-code-send");
       await writeFile(join(profile, "gh-fixture.json"), JSON.stringify({ responses: [
         { args: "auth status", code: 0, stdout: "private-gh-account-detail", stderr: "private-gh-status-output" },
-        { args: "api --method GET repos/example/private-docs/contents/docs/AEO-03.md?ref=main", code: 0, stdout: JSON.stringify({
-          type: "file", name: "AEO-03.md", path: "docs/AEO-03.md", encoding: "base64", content: Buffer.from("# AEO-03 fixture body").toString("base64") }) },
+        { args: "api graphql", code: 0, stdout: JSON.stringify({ data: { repository: {
+          target: { __typename: "Blob", text: "# AEO-03 fixture body", isBinary: false, isTruncated: false },
+          parent: { entries: [{ name: "AEO-03.md", mode: 0o100644 }] } } } }) },
       ] }));
       await setPermission("allow_all");
       await send(check);

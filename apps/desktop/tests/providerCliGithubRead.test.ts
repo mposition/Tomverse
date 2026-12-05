@@ -26,12 +26,19 @@ test("a Code runtime gets the profile folders gh needs, never a token or a Tomve
   assert.equal(cliExecEnvironment(source, "openai", "win32").GH_TOKEN, undefined);
 });
 
-test("a GitHub read is one GET of a contents path, encoded, with a valid repository, path and ref", () => {
-  assert.deepEqual(githubReadArgs({ kind: "github", repo: "mposition/private-docs", path: "docs/product/work items/AEO-03.md", ref: "main" }),
-    ["api", "--method", "GET", "repos/mposition/private-docs/contents/docs/product/work%20items/AEO-03.md?ref=main"]);
-  assert.equal(githubReadArgs({ kind: "github", repo: "a/b", path: "README.md" }).at(-1), "repos/a/b/contents/README.md");
+test("a GitHub read is one GraphQL read query of the stored Git object, with a valid repository, path and ref", () => {
+  const fields = (args: string[]) => Object.fromEntries(args.slice(2).filter((_, index) => index % 2 === 1).map((field) => field.split(/=(.*)/s).slice(0, 2)));
+  const args = githubReadArgs({ kind: "github", repo: "mposition/private-docs", path: "docs/product/work items/AEO-03.md", ref: "main" });
+  assert.deepEqual(args.slice(0, 2), ["api", "graphql"]);
+  // Every value is a raw string field: -F would read a file for a value starting with @.
+  assert.deepEqual(args.slice(2).filter((_, index) => index % 2 === 0), ["-f", "-f", "-f", "-f", "-f"]);
+  const sent = fields(args);
+  assert.match(sent.query!, /^query\(/);
+  assert.doesNotMatch(sent.query!, /mutation/);
+  assert.deepEqual({ ...sent, query: undefined }, { query: undefined, owner: "mposition", name: "private-docs", target: "main:docs/product/work items/AEO-03.md", parent: "main:docs/product/work items" });
+  assert.deepEqual(fields(githubReadArgs({ kind: "github", repo: "a/b", path: "README.md" })).parent, "HEAD:");
   // "." is the repository root.
-  assert.equal(githubReadArgs({ kind: "github", repo: "a/b", path: ".", ref: "dev" }).at(-1), "repos/a/b/contents?ref=dev");
+  assert.equal(fields(githubReadArgs({ kind: "github", repo: "a/b", path: ".", ref: "dev" })).target, "dev:");
   const valid = (input: object) => githubRead.safeParse({ kind: "github", ...input }).success;
   assert.equal(valid({ repo: "owner/repo", path: "docs/a.md" }), true);
   assert.equal(valid({ repo: "owner/.github", path: "profile/README.md", ref: "feature/x-1" }), true);
@@ -79,29 +86,38 @@ test("a GitHub read returns the content, or a fixed reason that never repeats gh
   const read = { kind: "github", repo: "a/b", path: "docs/x.md", ref: "main" } as const;
   const calls: string[][] = [];
   const answer = (code: number | null, stdout: string, stderr = ""): GhRunner => async (args) => { calls.push([...args]); return { code, stdout, stderr }; };
-  const metadata = (text: string, more: object = {}) => JSON.stringify({ type: "file", name: "x.md", path: "docs/x.md", encoding: "base64",
-    content: Buffer.from(text).toString("base64").replace(/(.{60})/g, "$1\n"), ...more });
-  assert.deepEqual(JSON.parse(await readGithubFile(answer(0, metadata("# Title\nbody")), read)), { repo: "a/b", path: "docs/x.md", ref: "main", content: "# Title\nbody" });
+  const blob = (text: string | null, more: { mode?: number; isBinary?: boolean; isTruncated?: boolean; name?: string } = {}) => JSON.stringify({ data: { repository: {
+    target: { __typename: "Blob", text, isBinary: more.isBinary ?? false, isTruncated: more.isTruncated ?? false },
+    parent: { entries: [{ name: more.name ?? "x.md", mode: more.mode ?? 0o100644 }, { name: "other.md", mode: 0o100644 }] } } } });
+  const body = ["# Title", "body"].join("\n");
+  assert.deepEqual(JSON.parse(await readGithubFile(answer(0, blob(body)), read)), { repo: "a/b", path: "docs/x.md", ref: "main", content: body });
   assert.deepEqual(calls[0], githubReadArgs(read));
-  const large = JSON.parse(await readGithubFile(answer(0, metadata("x".repeat(70_000))), read));
+  const large = JSON.parse(await readGithubFile(answer(0, blob("x".repeat(70_000))), read));
   assert.equal(large.content.length, 64 * 1024);
   assert.equal(large.truncated, true);
-  // A symlink (or a path GitHub resolved to another file) is never followed to its target, a credential file included.
-  assert.match(JSON.parse(await readGithubFile(answer(0, metadata("SECRET=1", { path: ".env", name: ".env" })), read)).error, /not a plain file/);
-  assert.match(JSON.parse(await readGithubFile(answer(0, JSON.stringify({ type: "symlink", name: "x.md", path: "docs/x.md", target: "../.env" })), read)).error, /not a plain file/);
-  assert.match(JSON.parse(await readGithubFile(answer(0, JSON.stringify({ type: "submodule", name: "x.md", path: "docs/x.md" })), read)).error, /not a plain file/);
-  assert.match(JSON.parse(await readGithubFile(answer(0, metadata("", { encoding: "none", content: "" })), read)).error, /too large/);
+  assert.equal(JSON.parse(await readGithubFile(answer(0, blob("short", { isTruncated: true })), read)).truncated, true);
+  // A symlink is refused by its mode in the folder (its blob only names the target); an unlisted name is not trusted either.
+  assert.match(JSON.parse(await readGithubFile(answer(0, blob("../.env", { mode: 0o120000 })), read)).error, /symlink/);
+  assert.match(JSON.parse(await readGithubFile(answer(0, blob("x", { name: "else.md" })), read)).error, /could not be confirmed/);
+  assert.match(JSON.parse(await readGithubFile(answer(0, JSON.stringify({ data: { repository: { target: { __typename: "Commit" }, parent: null } } })), read)).error, /submodule/);
+  assert.match(JSON.parse(await readGithubFile(answer(0, blob(null, { isBinary: true })), read)).error, /binary/);
+  assert.match(JSON.parse(await readGithubFile(answer(0, JSON.stringify({ data: { repository: { target: null, parent: null } } })), read)).error, /Not found/);
+  assert.match(JSON.parse(await readGithubFile(answer(0, JSON.stringify({ data: { repository: null } })), read)).error, /Not found/);
   assert.match(JSON.parse(await readGithubFile(answer(0, "not json"), read)).error, /could not read/);
-  // The withhold check sees the decoded text, so a quoted assignment is not hidden by JSON escaping.
+  // The withhold check sees the file text itself, so a quoted assignment is not hidden by JSON escaping.
   const seen: string[] = [];
-  const withheld = JSON.parse(await readGithubFile(answer(0, metadata('API_KEY="abc"\n')), read, { withhold: (text) => { seen.push(text); return text.includes('"abc"'); } }));
-  assert.deepEqual(seen, ['API_KEY="abc"\n']);
+  const quoted = 'API_KEY="abc"' + "\n";
+  const withheld = JSON.parse(await readGithubFile(answer(0, blob(quoted)), read, { withhold: (text) => { seen.push(text); return text.includes('"abc"'); } }));
+  assert.deepEqual(seen, [quoted]);
   assert.match(withheld.error, /withheld/);
   assert.equal(withheld.content, undefined);
-  // A folder lists names only, never a credential file's.
-  assert.deepEqual(JSON.parse(await readGithubFile(answer(0, JSON.stringify([{ type: "file", name: "a.md", path: "docs/a.md" },
-    { type: "file", name: ".env", path: "docs/.env" }, { type: "dir", name: "sub", path: "docs/sub" }])), read)).entries,
-    [{ name: "a.md", type: "file" }, { name: "sub", type: "dir" }]);
+  // A folder lists names and kinds only, never a credential file's name.
+  assert.deepEqual(JSON.parse(await readGithubFile(answer(0, JSON.stringify({ data: { repository: { parent: null, target: { __typename: "Tree", entries: [
+    { name: "a.md", path: "docs/a.md", type: "blob", mode: 0o100644 }, { name: ".env", path: "docs/.env", type: "blob", mode: 0o100644 },
+    { name: "link", path: "docs/link", type: "blob", mode: 0o120000 }, { name: "sub", path: "docs/sub", type: "tree", mode: 0o40000 },
+    { name: "mod", path: "docs/mod", type: "commit", mode: 0o160000 }] } } } })), read)).entries,
+    [{ name: "a.md", type: "file" }, { name: "link", type: "symlink" }, { name: "sub", type: "dir" }, { name: "mod", type: "submodule" }]);
+  assert.match(JSON.parse(await readGithubFile(answer(1, "", "GraphQL: Could not resolve to a Repository with the name a/b."), read)).error, /Not found/);
   // Stopping the task stops the read.
   const stop = new AbortController();
   stop.abort();
