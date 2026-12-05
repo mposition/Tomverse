@@ -6,7 +6,7 @@ export type IndependentReviewRoute = z.infer<typeof independentReviewRoute>;
 
 export type IndependentReviewReason =
   | "workspace" | "dirty" | "diff" | "secret" | "no-checks" | "author"
-  | "no-cli" | "no-api" | "api-unconfirmed" | "timeout" | "provider" | "reviewer-independence" | "output" | "interrupted";
+  | "no-cli" | "no-api" | "api-unconfirmed" | "api-again" | "timeout" | "provider" | "reviewer-independence" | "output" | "interrupted";
 
 export type IndependentReviewView =
   | { status: "running"; route: IndependentReviewRoute; reviewer?: string }

@@ -210,6 +210,27 @@ export async function captureTaskReviewBase(project: ProjectRoot): Promise<TaskR
   }
 }
 
+/** The tree of `start` with the snapshot's own changes (from its head to its tree) written over it, in a private index. */
+async function overlayTree(base: TaskReviewGit, start: string): Promise<string | null> {
+  const fields = (await storeGit(base, ["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", base.head, base.tree])).split("\0");
+  const lines: string[] = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const meta = /^:(\d{6}) (\d{6}) ([0-9a-f]{40,64}) ([0-9a-f]{40,64}) ([ADMT])$/.exec(fields[i]!);
+    const path = fields[i + 1]!;
+    if (!meta || !path) return null;
+    lines.push(meta[5] === "D" ? "0 " + "0".repeat(meta[4]!.length) + "\t" + path : meta[2] + " " + meta[4] + "\t" + path);
+  }
+  const index = join(base.store, "index-" + process.hrtime.bigint().toString(36));
+  try {
+    await storeGit(base, ["read-tree", start], { index });
+    if (lines.length) await storeGit(base, ["update-index", "-z", "--index-info"], { index, input: lines.join("\0") + "\0" });
+    const tree = (await storeGit(base, ["write-tree"], { index })).trim();
+    return /^[0-9a-f]{40,64}$/.test(tree) ? tree : null;
+  } finally {
+    rmSync(index, { force: true });
+  }
+}
+
 /** Removes a task's snapshot folder once its review is read. */
 export function disposeTaskReviewBase(base: { store: string } | string | undefined) {
   if (!base || typeof base === "string") return;
@@ -221,7 +242,8 @@ export function disposeTaskReviewBase(base: { store: string } | string | undefin
 /**
  * After Desktop rebuilt the branch on a freshly fetched base (the agent "branch" action), HEAD no longer descends from where the task
  * started, and the task's own changes are the replayed commits. The snapshot restarts from the commit they were replayed onto, with
- * the same uncommitted changes of other work on top, so the review still sends only the task's changes.
+ * the uncommitted changes of other work as they were when the task started (not the folder now, which also holds the task's own
+ * uncommitted edits) on top, so the review still sends every change of the task and only those.
  */
 export async function reanchorTaskReviewBase<T>(base: T, branched: { sha: string; replayed: number }): Promise<T> {
   if (!base || typeof base !== "object" || !("store" in base)) return base;
@@ -229,7 +251,7 @@ export async function reanchorTaskReviewBase<T>(base: T, branched: { sha: string
   try {
     const start = (await git(current.executable, current.root, ["rev-parse", "--verify", "--quiet", branched.sha + "~" + branched.replayed + "^{commit}"])).trim();
     if (!/^[0-9a-f]{40,64}$/.test(start)) return base;
-    const tree = await snapshotTree(current, start);
+    const tree = await overlayTree(current, start);
     return (tree ? { ...current, head: start, tree } : base) as T;
   } catch { return base; }
 }

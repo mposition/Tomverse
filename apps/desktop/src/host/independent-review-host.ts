@@ -14,8 +14,12 @@ import { runReadOnlyAsk } from "./review-run";
 
 type ReviewInput = Extract<IndependentReviewCandidate, { diff: string }>;
 type ReviewResult = { result: ReviewModelResult } | { reason: IndependentReviewReason };
+/**
+ * stage: "publish" for the review before a pull request, "finish" for the one when the run ends. apiSent: a Tomverse API request (a
+ * charge) went out for this entry, or for the review before the pull request of the same run.
+ */
 type Entry = { owner: string; taskId: string; root: string; input?: ReviewInput; view: IndependentReviewView;
-  signal: AbortSignal; apiUnconfirmed?: true; diffHash?: string };
+  signal: AbortSignal; apiUnconfirmed?: true; apiSent?: true; diffHash?: string; stage: "publish" | "finish" };
 const reviewTimeout = 5 * 60_000;
 const maxEntries = 40;
 
@@ -34,6 +38,7 @@ export function createIndependentReviews(deps: {
     const input = entry.input;
     if (!input || !current(entry)) return;
     entry.view = { status: "running", route: input.route };
+    if (input.route === "api") entry.apiSent = true;
     deps.changed();
     const timeout = AbortSignal.timeout(reviewTimeout);
     const signal = AbortSignal.any([entry.signal, timeout]);
@@ -62,7 +67,7 @@ export function createIndependentReviews(deps: {
   }
 
   /** A new entry for the task, replacing the earlier one; the earlier one itself (not fresh) when the same changes were already reviewed, or are being reviewed, for it. */
-  function open(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal): { entry: Entry; fresh: boolean } | null {
+  function open(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal, stage: Entry["stage"]): { entry: Entry; fresh: boolean } | null {
     if (signal.aborted) return null;
     const owner = deps.owner();
     const id = key(owner, taskId, root);
@@ -70,9 +75,16 @@ export function createIndependentReviews(deps: {
     const earlier = entries.get(id);
     // The review before the pull request already covered exactly these changes: do not send them to a reviewer a second time.
     if (diffHash && earlier && current(earlier) && earlier.diffHash === diffHash && earlier.view.route === candidate.route) return { entry: earlier, fresh: false };
-    const entry: Entry = { taskId, root, owner, signal, diffHash,
+    // Within one run (the review before its pull request, then the one when it ends) the API is sent at most once on its own, and an
+    // unresolved charge stays unresolved: changed code after a paid review waits for the person's retry, or a switch to a connected CLI.
+    const sameRun = earlier && current(earlier) && earlier.stage === "publish" ? earlier : undefined;
+    const apiUnconfirmed = sameRun?.apiUnconfirmed;
+    const apiSent = sameRun?.apiSent;
+    const held = "diff" in candidate && candidate.route === "api" && (apiUnconfirmed || apiSent);
+    const entry: Entry = { taskId, root, owner, signal, diffHash, stage, apiUnconfirmed, apiSent,
       input: "diff" in candidate ? candidate : undefined,
       view: "reason" in candidate ? { status: "failed", route: candidate.route, reason: candidate.reason, canRetry: false }
+        : held ? { status: "failed", route: candidate.route, reason: apiUnconfirmed ? "api-unconfirmed" : "api-again", canRetry: !apiUnconfirmed, canSwitch: true }
         : { status: "running", route: candidate.route } };
     entries.delete(id);
     entries.set(id, entry);
@@ -85,10 +97,10 @@ export function createIndependentReviews(deps: {
 
   return {
     finish(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal) {
-      const opened = open(taskId, root, candidate, signal);
+      const opened = open(taskId, root, candidate, signal, "finish");
       if (!opened?.fresh) return;
       const { entry } = opened;
-      if (entry.input) void start(entry);
+      if (entry.input && entry.view.status === "running") void start(entry);
       else deps.changed();
     },
 
@@ -98,10 +110,10 @@ export function createIndependentReviews(deps: {
      * dropped (the run stopped, the account changed) or the changes carry no diff to send.
      */
     async review(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal) {
-      const opened = open(taskId, root, candidate, signal);
+      const opened = open(taskId, root, candidate, signal, "publish");
       if (!opened) return undefined;
       const { entry } = opened;
-      if (!opened.fresh || !entry.input) return entry.view;
+      if (!opened.fresh || !entry.input || entry.view.status !== "running") return entry.view;
       await start(entry);
       return current(entry) ? entry.view : undefined;
     },

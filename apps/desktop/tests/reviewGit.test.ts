@@ -221,6 +221,8 @@ test("after Desktop rebuilds the branch on a newer base, the review restarts fro
   git(root, "add", "src/task.ts");
   git(root, "commit", "-q", "-m", "task");
   const task = git(root, "rev-parse", "HEAD");
+  // The agent's own edit, not committed yet, travels with the switch like the other work does.
+  writeFileSync(join(root, "src", "draft.ts"), "export const draft = 2;\n");
   // What the branch action does: the task commit replayed on the newer base, checked out with the other work carried along.
   git(root, "switch", "-q", "-c", "rebuilt", newer);
   git(root, "cherry-pick", task);
@@ -230,6 +232,7 @@ test("after Desktop rebuilds the branch on a newer base, the review restarts fro
   const patch = await readTaskReviewPatch(project, moved);
   assert.ok("diff" in patch);
   assert.match(patch.diff, /^\+export const task = 1;$/m);
+  assert.match(patch.diff, /^\+export const draft = 2;$/m);
   assert.doesNotMatch(patch.diff, /newer base|other work in progress/);
   disposeTaskReviewBase(moved);
   disposeTaskReviewBase(moved);
