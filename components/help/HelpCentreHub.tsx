@@ -67,7 +67,7 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
             {ui.heroTitleLead}{" "}
             <span className="bg-gradient-to-r from-cyan-500 via-blue-500 to-purple-500 bg-clip-text text-transparent dark:from-cyan-400 dark:via-blue-400 dark:to-purple-400">{ui.heroTitleAccent}</span>
           </h1>
-          <p className="mt-4 max-w-2xl break-keep text-base leading-7 text-zinc-600 dark:text-zinc-400 sm:text-lg">{ui.heroSubtitle}</p>
+          <p className="mt-4 max-w-2xl break-keep text-base leading-7 text-zinc-600 dark:text-zinc-400 sm:text-lg">{canAsk ? ui.heroSubtitle : ui.heroSubtitleGuest}</p>
 
           <form onSubmit={submit} className="mt-8 w-full rounded-[22px] bg-gradient-to-r from-cyan-400 via-blue-400 to-purple-400 p-[1.5px]" data-testid="help-ask-form">
             <div className="rounded-[21px] bg-white px-4 pb-3 pt-4 text-left dark:bg-zinc-900 sm:px-5">

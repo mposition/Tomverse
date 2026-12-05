@@ -26,6 +26,18 @@ test("every guide id is unique and every category has guides", () => {
   for (const guide of HELP_GUIDES) assert.match(guide.id, /^[a-z0-9]+(-[a-z0-9]+)*$/);
 });
 
+test("the hub's first line does not promise the assistant to a visitor who cannot ask it", () => {
+  // The first line said "ask and the assistant answers" above a note saying
+  // asking needs a sign-in. A visitor who cannot ask gets the guest line.
+  for (const language of languages) {
+    const { heroSubtitle, heroSubtitleGuest } = HELP_COPY[language].ui;
+    assert.ok(heroSubtitleGuest.trim(), `${language} heroSubtitleGuest`);
+    assert.notEqual(heroSubtitleGuest, heroSubtitle, `${language} guest line differs`);
+  }
+  const hub = readFileSync(new URL("../components/help/HelpCentreHub.tsx", import.meta.url), "utf8");
+  assert.match(hub, /\{canAsk \? ui\.heroSubtitle : ui\.heroSubtitleGuest\}/);
+});
+
 test("every locale has every guide with the catalogue's step count", () => {
   assert.deepEqual(Object.keys(HELP_COPY).sort(), [...languages].sort());
   for (const language of languages) {
