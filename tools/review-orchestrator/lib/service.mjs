@@ -20,6 +20,7 @@ import {
   writeReviewDiff,
 } from "./git.mjs";
 import { antigravityAnswer, antigravityStdin } from "./antigravity.mjs";
+import { planProfileDir, planReviewerEnv, removePlanProfile } from "./plan.mjs";
 import { buildPrompt } from "./prompt.mjs";
 import { consumeManualQuota } from "./quota.mjs";
 import { Store, newJobId } from "./store.mjs";
@@ -565,6 +566,7 @@ export class Orchestrator {
         clearTimeout(timer);
         this.killers.delete(kill);
         if (promptDir) rmSync(promptDir, { recursive: true, force: true });
+        if (profileDir) removePlanProfile(profileDir);
         out.end();
         raw?.end();
         err.end();
@@ -577,6 +579,7 @@ export class Orchestrator {
         ? join(this.config.stateDir, "prompts", `${job.id}-${slot.index}`)
         : null;
       const promptFile = promptDir ? join(promptDir, "prompt.md") : null;
+      const profileDir = provider.plan ? planProfileDir(this.config.stateDir, job.id, slot.index) : null;
       if (promptFile) {
         try {
           mkdirSync(join(this.config.stateDir, "prompts"), { recursive: true, mode: 0o700 });
@@ -591,10 +594,22 @@ export class Orchestrator {
           return;
         }
       }
+      // A coding-plan reviewer gets its key and a fresh, empty Claude profile
+      // of its own (profileDir), removed when the slot closes; without a key it
+      // does not run.
+      let env = reviewerEnv(provider);
+      if (profileDir) {
+        try { removePlanProfile(profileDir); env = planReviewerEnv(provider, profileDir); }
+        catch { env = null; }
+        if (!env) {
+          done({ verdict: "unknown", reason: "plan_key_unavailable", findings: [] });
+          return;
+        }
+      }
       try {
         child = spawn(provider.command, expandArgs(provider, workdir, promptFile ?? "", promptDir ?? ""), {
           cwd: workdir,
-          env: reviewerEnv(provider),
+          env,
           stdio: [promptFile ? "ignore" : "pipe", "pipe", "pipe"],
           detached: posix,
         });
