@@ -21,22 +21,49 @@ export const githubReadGuidance = 'To read a file or folder of a GitHub reposito
 
 export const githubReadSummary = (read: GithubRead) => `github.com/${read.repo}/${read.path}${read.ref ? "@" + read.ref : ""}`;
 
-/** The one `gh` call a read is: a GET of the contents path, the raw file for a file and the listing for a folder. */
+/**
+ * The one `gh` call a read is: a GET of the contents path as JSON metadata (never the raw media type, which follows an
+ * in-repository symlink to its target), so the host sees what the path really is before any content is returned.
+ */
 export function githubReadArgs(read: GithubRead): string[] {
   const contents = read.path.split("/").map(encodeURIComponent).join("/");
-  return ["api", "--method", "GET", "-H", "Accept: application/vnd.github.raw", `repos/${read.repo}/contents/${contents}${read.ref ? "?ref=" + encodeURIComponent(read.ref) : ""}`];
+  return ["api", "--method", "GET", `repos/${read.repo}/contents/${contents}${read.ref ? "?ref=" + encodeURIComponent(read.ref) : ""}`];
 }
 
 const OUTPUT_LIMIT = 64 * 1024;
+const entry = z.object({ type: z.string(), name: z.string(), path: z.string() });
+const file = entry.extend({ type: z.literal("file"), encoding: z.string().optional(), content: z.string().optional() });
 
-/** The read's result for the model, as JSON. `gh`'s own error text never passes: only a fixed reason by kind. */
-export async function readGithubFile(run: GhRunner | null, read: GithubRead): Promise<string> {
+/**
+ * The read's result for the model, as JSON. A file is returned only when GitHub reports a plain file at exactly the requested
+ * path (a symlink, a submodule, or a path that resolved elsewhere is refused), and a folder lists only names a project listing
+ * would show. `withhold` sees the decoded text itself, before any JSON escaping. `gh`'s own error text never passes.
+ */
+export async function readGithubFile(run: GhRunner | null, read: GithubRead,
+    options: { signal?: AbortSignal; withhold?: (text: string) => boolean } = {}): Promise<string> {
   const source = { repo: read.repo, path: read.path, ...(read.ref ? { ref: read.ref } : {}) };
-  if (!run) return JSON.stringify({ ...source, error: "The GitHub CLI (gh) is not installed on this computer, so Desktop cannot read GitHub. Tell the person." });
-  const result = await run(githubReadArgs(read), { timeoutMs: 30_000 });
+  const refuse = (error: string) => JSON.stringify({ ...source, error });
+  if (!run) return refuse("The GitHub CLI (gh) is not installed on this computer, so Desktop cannot read GitHub. Tell the person.");
+  const result = await run(githubReadArgs(read), { timeoutMs: 30_000, signal: options.signal });
+  options.signal?.throwIfAborted();
   if (result.code === 0) {
-    const truncated = result.stdout.length > OUTPUT_LIMIT;
-    return JSON.stringify({ ...source, content: result.stdout.slice(0, OUTPUT_LIMIT), ...(truncated ? { truncated: true } : {}) });
+    let body: unknown;
+    try { body = JSON.parse(result.stdout); } catch { return refuse("GitHub returned an answer Desktop could not read."); }
+    if (Array.isArray(body)) {
+      const entries = body.flatMap((item) => {
+        const listed = entry.safeParse(item);
+        return listed.success && !isSecretPath(listed.data.path) ? [{ name: listed.data.name, type: listed.data.type }] : [];
+      }).slice(0, 500);
+      return JSON.stringify({ ...source, entries });
+    }
+    const found = file.safeParse(body);
+    if (!found.success || found.data.path !== read.path) return refuse("This path is not a plain file in the repository (a symlink, submodule or other link), so Desktop did not read it.");
+    if (found.data.encoding !== "base64" || found.data.content === undefined) return refuse("This file is too large for Desktop to read from GitHub.");
+    const text = Buffer.from(found.data.content.replace(/\s+/g, ""), "base64").toString("utf8");
+    if (text.includes("\0")) return refuse("This is a binary file, so Desktop did not return it.");
+    if (options.withhold?.(text)) return refuse("The content looks like it holds a credential, so Desktop withheld it.");
+    const truncated = text.length > OUTPUT_LIMIT;
+    return JSON.stringify({ ...source, content: text.slice(0, OUTPUT_LIMIT), ...(truncated ? { truncated: true } : {}) });
   }
   const detail = result.stderr.toLowerCase();
   const error = result.code === null ? "The GitHub CLI (gh) could not start on this computer."

@@ -7,11 +7,15 @@ import type { CliApproval } from "./provider-cli-exec";
 export type DesktopGithubSignIn = "ready" | "unconfirmed";
 export const mentionsGithub = (text: string) => /\b(?:github|gh|PRs?|pull[ -]requests?|git push)\b|깃허브|풀\s*리퀘스트|푸시/i.test(text.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]!);
 
-export function githubCliGuidance(state?: DesktopGithubSignIn) {
+/** `hostReads`: this run can ask Desktop for GitHub reads (a local project); a remote project is not told about them. */
+export function githubCliGuidance(state?: DesktopGithubSignIn, hostReads = true) {
   const status = state === "ready" ? "Desktop verified an active github.com login on this computer."
     : state === "unconfirmed" ? "Desktop could not confirm its github.com login for this turn."
     : "The Desktop github.com login has not been checked for this turn.";
-  return status + " Desktop reads GitHub and runs its Git panel with this computer's own gh sign-in: read a GitHub file or folder, a private repository included, with the tomverse-project github block described below. Never inspect token variables or GitHub CLI settings, and never ask the person to supply credentials or copy a file. Continue local work with project tools. For a requested PR, use the host Git proposal described below when available. Report publication only from its returned result.";
+  const reads = hostReads
+    ? " Desktop reads GitHub and runs its Git panel with this computer's own gh sign-in: read a GitHub file or folder, a private repository included, with the tomverse-project github block described below. Never inspect token variables or GitHub CLI settings, and never ask the person to supply credentials or copy a file."
+    : " Desktop's Git panel uses this computer's own gh sign-in. Never inspect token variables or GitHub CLI settings, or ask the person to supply credentials.";
+  return status + reads + " Continue local work with project tools. For a requested PR, use the host Git proposal described below when available. Report publication only from its returned result.";
 }
 
 const relativePath = z.string().max(512).regex(/^[A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*$/)
