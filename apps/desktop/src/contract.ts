@@ -13,7 +13,7 @@ import type {
   ChatTurnInput, ChatTurnProgress, ChatTurnResult, ChatUnlockImportedInput, ChatUnlockImportedResult, DesktopTextProduct, ReviewAnalysisRequest, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult, SaveArtifactInput,
 } from "./chat-contract";
 import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, ImageHistory, ImageRequest, ImageModelSuggestion } from "./images-contract";
-import type { PullEvidence, taskPullCommand } from "./github-pr-contract";
+import type { PullEvidence, TaskPull, taskPullCommand } from "./github-pr-contract";
 import type { GitApprovalView, GitCommand, GitResultMap } from "./git-actions-contract";
 import type { DictationClip, DictationReply } from "./dictation-contract";
 import type { VoiceConversationCapability, VoiceReply, VoiceRequestInput, VoiceStreamEvent } from "./voice-contract";
@@ -401,8 +401,11 @@ export type UpdateState = {
   stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
   detail?: DesktopDetail;
 };
-/** `pull`: the last known state of the newest GitHub pull request linked to the task, for its sidebar row. */
-export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number; pull?: PullEvidence["state"] };
+/**
+ * `pull`: the last known state of the newest GitHub pull request linked to the task (the Git dialog's evidence), for its sidebar row.
+ * `pullRequest`: the newest pull request the task itself opened, with its GitHub state as gh last read it.
+ */
+export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number; pull?: PullEvidence["state"]; pullRequest?: TaskPull };
 export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
   | { stage: "connected"; label: string; storage: "device" | "session"; draftNamespace: string }) & { detail?: DesktopDetail };
 /**

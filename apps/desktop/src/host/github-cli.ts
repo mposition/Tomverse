@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { commandEnv } from "../../../tomverse-cli/src/env.js";
-import { githubPullUrl, type PullLink } from "../github-pr-contract";
+import { githubPullUrl, type PullLink, type TaskPull } from "../github-pr-contract";
 import type { GhStatusResult, PrCheck, PrComment, PrDetails, PullRequestDraft, PullRequestOutcome } from "../git-actions-contract";
 import { resolveProgram, runProgram } from "./tool-process";
 
@@ -187,6 +187,48 @@ export async function readFailedCheckLog(run: GhRunner, link: PullLink, check: s
   if (log.code !== 0 || !log.stdout.trim()) return { status: "error", code: "log-unavailable" };
   const text = cleanExternalText(log.stdout, Number.MAX_SAFE_INTEGER).trimEnd();
   return text.length > LOG_LIMIT ? { status: "ok", text: text.slice(text.length - LOG_LIMIT), truncated: true } : { status: "ok", text, truncated: false };
+}
+
+export const taskPullFields = "number,url,state,isDraft,labels,statusCheckRollup";
+const taskPullView = z.object({
+  number: z.number().int().positive(), state: z.string(), isDraft: z.boolean().optional(),
+  labels: z.array(z.object({ name: z.string() })).nullish(), statusCheckRollup: z.array(z.unknown()).nullish(),
+});
+const rollupItem = z.object({ status: z.string().nullish(), conclusion: z.string().nullish(), state: z.string().nullish() });
+const failedChecks = new Set(["FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
+
+/**
+ * One summary of a pull request's checks (gh's statusCheckRollup: check runs and commit statuses alike): any failure fails it, then any
+ * check still running makes it pending, then a success passes it. Only skipped or cancelled checks, or none, give no summary.
+ */
+export function summarizeChecks(items: readonly unknown[]): TaskPull["ci"] {
+  let pending = false;
+  let passed = false;
+  for (const raw of items) {
+    const item = rollupItem.safeParse(raw);
+    if (!item.success) continue;
+    const result = (item.data.conclusion || item.data.state || "").toUpperCase();
+    if (failedChecks.has(result)) return "failed";
+    if ((item.data.status && item.data.status.toUpperCase() !== "COMPLETED") || !result || result === "PENDING" || result === "EXPECTED") pending = true;
+    else if (result === "SUCCESS") passed = true;
+  }
+  return pending ? "pending" : passed ? "passed" : undefined;
+}
+
+/** A task's pull request as its sidebar badge shows it: state, checks and labels, read with this computer's gh sign-in. Nothing is written. */
+export async function readTaskPullWithGh(run: GhRunner, url: string, now = Date.now()): Promise<TaskPull | "gh-missing" | "gh-error"> {
+  const ref = githubPullUrl(url);
+  if (!ref) return "gh-error";
+  const view = await run(["pr", "view", ref.url, "--json", taskPullFields], { timeoutMs: 20_000 });
+  if (view.code === null) return "gh-missing";
+  const parsed = view.code === 0 ? taskPullView.safeParse(parseJson(view.stdout)) : null;
+  if (!parsed?.success || parsed.data.number !== ref.number) return "gh-error";
+  const github = parsed.data.state.toUpperCase();
+  const state = github === "MERGED" ? "merged" : github === "CLOSED" ? "closed" : parsed.data.isDraft ? "draft" : "open";
+  // Checks of a merged or closed pull request no longer decide anything, so the badge shows none.
+  const ci = state === "draft" || state === "open" ? summarizeChecks(parsed.data.statusCheckRollup ?? []) : undefined;
+  const labels = [...new Set((parsed.data.labels ?? []).map(({ name }) => cleanExternalText(name, 100).trim()).filter(Boolean))].slice(0, 20);
+  return { url: ref.url, number: ref.number, state, ...(ci ? { ci } : {}), ...(labels.length ? { labels } : {}), checkedAt: now };
 }
 
 /** The repository a GitHub remote address names (https or ssh), or null for any other host. */
