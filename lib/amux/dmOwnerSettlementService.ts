@@ -8,6 +8,7 @@ import { AMUX_DM_PENDING_SCAN, AMUX_DM_TICK_LIMIT } from "@/lib/amux/decisionMak
 import { BoardImportError } from "@/lib/amux/boardImportCore";
 import { readDecisionMakerSwitchesOrThrow } from "@/lib/amux/decisionMakerSwitchStore";
 import { readAmuxCardTitle } from "./adminExecutionRead.ts";
+import { AMUX_OWNER_QUEUE_DM_RESENDABLE_HANDOFF } from "./ownerQueueDmRequestCore.ts";
 import { amuxDatabaseDiagnosticCode } from "./readFailureCore.ts";
 import {
   AMUX_DM_OWNER_SETTLEMENT_DECISIONS, amuxDmOwnerSettlementCard, amuxDmOwnerSettlementId,
@@ -549,7 +550,7 @@ export const AMUX_DM_OWNER_SETTLEMENT_PERSON_DECIDED = "person_decided";
 
 export type AmuxHandedOffSettlementRetry =
   | { retried: true; fromStatus: string; previousRevision: number; escalationsResolved: number }
-  | { retried: false; reason: "not_handed_off" | "task_moved" | "escalation_resolved" };
+  | { retried: false; reason: "not_handed_off" | "resendable" | "task_moved" | "escalation_resolved" };
 
 /**
  * A person runs again the Task of a settlement the Decision Maker's path handed
@@ -559,7 +560,9 @@ export type AmuxHandedOffSettlementRetry =
  * request. The Task write is the Decision Maker retry's above; the settlement
  * ends `cancelled` (`person_decided`), since `applied` records a Decision
  * Maker answer only. The caller holds the audit chain lock and writes the
- * person's own audit entry. Four statements: the lock, the Task, the
+ * person's own audit entry. A row whose evidence could not be read and that
+ * has no card is sent to the Decision Maker again instead (the resend), never
+ * run here. Five statements: the lock, the handoff's reason, the Task, the
  * escalations, the settlement.
  */
 export async function retryAmuxHandedOffDmOwnerSettlementWithin(tx: Prisma.TransactionClient, input: {
@@ -568,6 +571,10 @@ export async function retryAmuxHandedOffDmOwnerSettlementWithin(tx: Prisma.Trans
   const row = await lockSettlement(tx, input.settlementId);
   if (!row || row.taskId !== input.taskId || row.state !== "open" || !row.handedOff)
     return { retried: false, reason: "not_handed_off" };
+  const [handoff] = await tx.$queryRaw<Array<{ resendable: boolean }>>`
+    SELECT ("localCardId" IS NULL AND "handoffReason" = ${AMUX_OWNER_QUEUE_DM_RESENDABLE_HANDOFF}) AS "resendable"
+    FROM "AmuxDmOwnerSettlement" WHERE "id" = ${row.settlementId}`;
+  if (handoff?.resendable !== false) return { retried: false, reason: "resendable" };
   const moved = amuxDmOwnerSettlementMoved(row);
   if (moved) return { retried: false, reason: moved };
   const changed = await tx.amuxWorkItem.updateMany({

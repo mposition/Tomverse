@@ -48,7 +48,7 @@ export type AmuxOwnerQueueDmRequestInput = {
 
 export type AmuxOwnerQueueDmRequestResult =
   | { outcome: "done"; settlementId: string | null }
-  | { outcome: "refused"; reason: "not_resendable" | "not_eligible" | "invalid" | "not_handed_off" |
+  | { outcome: "refused"; reason: "not_resendable" | "not_eligible" | "invalid" | "not_handed_off" | "resendable" |
       "task_moved" | "escalation_resolved" };
 
 export async function requestAmuxOwnerQueueDm(input: AmuxOwnerQueueDmRequestInput):

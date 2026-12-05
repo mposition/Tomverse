@@ -1047,6 +1047,7 @@ test("a settlement the panel above already draws keeps only the button or the re
   assert.match(handed, /data-action="retry"/);
   assert.match(handed, />Run the Task again</);
   assert.match(handed, /amux-owner-queue-dm-request-retry-note/);
+  assert.match(handed, /was not one of the fixed choices/, "the handoff's own words, not its code");
   assert.doesNotMatch(handed, /amux-owner-queue-dm-request-relay-needed/);
   // A worker question is not the settlement panel's: it is drawn in full.
   assert.match(panel({ ...asked, source: "question" }), /amux-owner-queue-dm-request"/);

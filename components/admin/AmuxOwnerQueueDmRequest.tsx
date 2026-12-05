@@ -76,7 +76,9 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
   const button = amuxOwnerQueueDmButton(dm, relay ?? null);
   if (settlementShown && dm.source === "settlement" && dm.state !== "switch_off" && dm.state !== "not_eligible" &&
     button === null) return null;
-  const reason = reasonText(copy.dmRequest.reason, copy.dmRequest.reasonFallback, dm.reason);
+  // A handoff the person runs again is told in the settlement's own handoff words.
+  const reason = dm.action === "retry" ? reasonText(copy.dm.handoff, () => copy.dm.handoffFallback, dm.reason)
+    : reasonText(copy.dmRequest.reason, copy.dmRequest.reasonFallback, dm.reason);
   const press = async () => {
     if (!dm.action || !dm.sourceId || (dm.source !== "result_review" && dm.source !== "settlement")) return;
     setBusy(true);

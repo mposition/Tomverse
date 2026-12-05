@@ -852,6 +852,11 @@ test("the owner may still ask for one card from the owner queue; an unreadable o
       (inner, context) => recordAmuxDmOwnerSettlementsUnfilable(inner,
         { settlementIds: opened.unfilable, now: context.dbNow }));
     assert.deepEqual((await sync()).pending, []);
+    // Sent again, never run by the person: the retry refuses it and changes nothing.
+    assert.deepEqual(await press({ action: "retry", sourceId: card.settlementId }),
+      { outcome: "refused", reason: "resendable" });
+    assert.equal((await settlementRow(tx, card.settlementId))?.state, "open");
+    assert.equal((await escalationRow(tx, card.escalationId)).status, "open");
     assert.deepEqual(await press({ action: "resend", sourceId: card.settlementId }),
       { outcome: "done", settlementId: card.settlementId });
     const resent = await settlementRow(tx, card.settlementId);
