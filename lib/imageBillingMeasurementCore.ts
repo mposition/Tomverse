@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import { DIRECT_RASTER_MODELS } from "@/lib/directRasterModels";
 import { IMAGE_PROMPT_BUDGET_MICRO_USD } from "@/lib/imageGenerationPricing";
+import { IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS } from "@/lib/imageGenerationStateCore";
 import { GOOGLE_IMAGE_OUTPUT_LIMIT_MARGIN, type ConfirmedImageBillingTerms } from "@/lib/imageModelRegistry";
 
 const imageQualityEnum = z.enum(["low", "medium", "high"]);
@@ -59,11 +60,19 @@ export const MEASUREMENT_MAX_COST_MICRO_USD = 10_000_000;
  * How long one run may take, and the slowest one sample can be (a Qwen
  * generation and its download, 150 s each). A sample is sent only while the
  * time so far plus that worst case fits; the route's maxDuration (2,400 s)
- * is above it. The slowest plan -- 12 samples of 150 s, or 6 Qwen samples of
- * 300 s -- is 1,800 s.
+ * is above it. The slowest plan -- 12 samples of 150 s, 6 Qwen samples of
+ * 300 s, or 3 MiniMax samples of 454 s -- is 1,800 s.
  */
 export const MEASUREMENT_RUN_BUDGET_MS = 2_100_000;
 export const MEASUREMENT_SAMPLE_WORST_MS = 300_000;
+
+/**
+ * The slowest one sample of this plan can be. MiniMax's single submission may
+ * wait its whole attempt window (IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS, 454 s), so
+ * its last sample starts early enough to end inside the run budget.
+ */
+export const measurementSampleWorstMs = (plan: Pick<MeasurementPlan, "provider">): number =>
+  plan.provider === "minimax" ? Math.max(MEASUREMENT_SAMPLE_WORST_MS, IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS) : MEASUREMENT_SAMPLE_WORST_MS;
 
 /** The most samples one plan may send. */
 export const MEASUREMENT_MAX_SAMPLES = 12;

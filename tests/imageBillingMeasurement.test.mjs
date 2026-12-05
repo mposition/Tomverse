@@ -11,6 +11,9 @@ import {
   measurementPlanSchema,
   measurementVerdict,
   numericUsage,
+  measurementSampleWorstMs,
+  MEASUREMENT_RUN_BUDGET_MS,
+  MEASUREMENT_MAX_SAMPLES,
   planProblem,
   planWorstCaseMicroUsd,
   sampleCeilingMicroUsd,
@@ -598,6 +601,12 @@ test("MiniMax is measured by its image tokens on the one request its adapter sen
   assert.equal(sampleCostMicroUsd(plan, { ...delivered, reportedCostMicroUsd: 15_000 }), Math.ceil(5_700 * 3.8) + PROMPT);
   assert.equal(sampleCostMicroUsd(plan, { ...delivered, reportedCostMicroUsd: 40_000.2 }), 40_001);
   assert.equal(suggestsMeasurement("minimax", ["worst_case_cost_unbounded"]), true);
+  // A MiniMax sample may wait 454 s; the run starts its last one early enough to end in budget,
+  // and the largest MiniMax plan (one option x 3 samples) fits inside the route's 2,400 s.
+  assert.equal(measurementSampleWorstMs(plan), 454_000);
+  assert.equal(measurementSampleWorstMs({ provider: "openai" }), 300_000);
+  assert.ok(3 * measurementSampleWorstMs(plan) <= MEASUREMENT_RUN_BUDGET_MS && MEASUREMENT_RUN_BUDGET_MS < 2_400_000);
+  assert.ok(MEASUREMENT_MAX_SAMPLES >= 3);
   // The samples' output tokens become the confirmed count the judge requires.
   const samples = [0, 1, 2].map((index) => ({
     index, quality: "medium", size: "1024x1024", delivered: true, failure: null, outputTokens: 5_700, usage: { output_tokens: 5_700 },
