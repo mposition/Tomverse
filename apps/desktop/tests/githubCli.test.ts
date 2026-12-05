@@ -106,8 +106,8 @@ test("a PR that exists after a label failure is reported with its URL and missin
 });
 
 test("a created PR is read back, so the result reports the draft state and labels GitHub has, or says they were not confirmed", async () => {
-  const pr = { title: "A PR", draft: true, base: "develop", body: "", labels: ["ci:hold"] };
-  const answer = (view: { code: number; stdout: string }) => async (args: string[]) => {
+  const pr = { title: "A PR", draft: true, base: "develop", body: "", labels: ["ci:hold" as const] };
+  const answer = (view: { code: number; stdout: string }) => async (args: readonly string[]) => {
     if (args[1] === "create") return { code: 0, stdout: "https://github.com/example/site/pull/10\n", stderr: "" };
     assert.deepEqual(args, ["pr", "view", "https://github.com/example/site/pull/10", "--repo", "example/site", "--json", "isDraft,labels"]);
     return { ...view, stderr: "" };

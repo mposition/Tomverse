@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { bindProjectRoot } from "../src/host/project-root";
-import { captureTaskReviewBase, readScopeDiff, readTaskReviewPatch } from "../src/host/review-git";
+import { captureTaskReviewBase, disposeTaskReviewBase, readScopeDiff, readTaskReviewPatch } from "../src/host/review-git";
 import { planHunkRevert } from "../src/host/review-diff";
 
 const git = (root: string, ...args: string[]) => execFileSync("git",
@@ -149,6 +149,59 @@ test("automatic review of a task that starts on a dirty tree sends only what cha
   assert.deepEqual(readFileSync(join(root, ".git", "index")), index);
   assert.match(git(root, "status", "--porcelain"), /draft\.ts/);
   assert.equal(state.includes("src/task.ts"), false);
+});
+
+test("automatic review snapshots never touch the repository's objects, run no hook, follow line-ending attributes and keep mode changes", { skip: !gitAvailable }, async (t) => {
+  const { root } = makeRepo(t);
+  const project = bindProjectRoot(root);
+  // CRLF in the working tree, LF in Git: a one-line edit stays a one-line change.
+  writeFileSync(join(root, ".gitattributes"), "*.txt text eol=crlf\n");
+  writeFileSync(join(root, "notes.txt"), "one\r\ntwo\r\nthree\r\n");
+  git(root, "add", ".gitattributes", "notes.txt");
+  git(root, "commit", "-m", "crlf notes");
+  writeFileSync(join(root, "notes.txt"), "one\r\nTWO\r\nthree\r\n");
+  const marker = join(root, "..", "hook-ran");
+  const hooks = join(root, ".git", "hooks");
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(hooks, "post-index-change"), "#!/bin/sh\necho ran > " + JSON.stringify(marker.replaceAll("\\", "/")) + "\n", { mode: 0o755 });
+  const objects = () => git(root, "count-objects", "-v");
+  const before = objects();
+  const base = await captureTaskReviewBase(project);
+  assert.ok(typeof base === "object");
+  writeFileSync(join(root, "notes.txt"), "one\r\nTWO\r\nthree\r\nfour\r\n");
+  writeFileSync(join(root, ".env.local"), "TOKEN=never-stored\n");
+  const result = await readTaskReviewPatch(project, base);
+  assert.deepEqual(result, { reason: "secret" });
+  rmSync(join(root, ".env.local"));
+  const patch = await readTaskReviewPatch(project, base);
+  assert.ok("diff" in patch);
+  assert.match(patch.diff, /^\+four$/m);
+  assert.doesNotMatch(patch.diff, /^[-+](?:one|TWO|three)/m);
+  assert.equal(objects(), before);
+  assert.throws(() => readFileSync(marker), /ENOENT/);
+  disposeTaskReviewBase(base);
+  if (process.platform !== "win32") {
+    const again = await captureTaskReviewBase(project);
+    assert.ok(typeof again === "object");
+    chmodSync(join(root, "README.md"), 0o755);
+    const mode = await readTaskReviewPatch(project, again);
+    assert.ok("diff" in mode);
+    assert.match(mode.diff, /new mode 100755/);
+    disposeTaskReviewBase(again);
+  }
+});
+
+test("automatic review sends nothing once HEAD leaves the line the task started on, and a filter driver stops the snapshot", { skip: !gitAvailable }, async (t) => {
+  const { root } = makeRepo(t);
+  const project = bindProjectRoot(root);
+  const base = await captureTaskReviewBase(project);
+  assert.ok(typeof base === "object");
+  git(root, "checkout", "-q", "--orphan", "elsewhere");
+  git(root, "commit", "-q", "-m", "unrelated");
+  assert.deepEqual(await readTaskReviewPatch(project, base), { reason: "diff" });
+  disposeTaskReviewBase(base);
+  git(root, "config", "filter.custom.clean", "cat");
+  assert.notEqual(typeof await captureTaskReviewBase(project), "object");
 });
 
 test("automatic review captures only changes since the clean starting commit, including new files and edits committed during the task", { skip: !gitAvailable }, async (t) => {

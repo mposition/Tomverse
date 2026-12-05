@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { gitEnv, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import { same } from "../../../tomverse-cli/src/runtime.js";
@@ -27,15 +27,12 @@ export type ScopeDiffOptions = {
   worktreeBase?: { ref: string; commit: string };
 };
 
-async function git(executable: string, cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024, input?: string) {
-  if (input === undefined) {
-    const { stdout } = await exec(executable, [...gitOptions, "-C", cwd, ...args], {
-      env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
-      windowsHide: true, encoding: "utf8", maxBuffer, timeout: 20_000,
-    });
-    return stdout;
-  }
-  return await gitWithIndex(executable, cwd, undefined, args, input, maxBuffer);
+async function git(executable: string, cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024) {
+  const { stdout } = await exec(executable, [...gitOptions, "-C", cwd, ...args], {
+    env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+    windowsHide: true, encoding: "utf8", maxBuffer, timeout: 20_000,
+  });
+  return stdout;
 }
 
 const label = (ref: string) => ref.replace(/^refs\/heads\//, "");
@@ -105,11 +102,14 @@ export async function readScopeDiff(project: ProjectRoot, scope: "uncommitted" |
   } catch { return { status: "unavailable", reason: "failed" }; }
 }
 
-type TaskReviewGit = { executable: string; root: string; head: string; tree: string };
+/** store: a private folder (index, object directory) that holds the task's snapshots; disposeTaskReviewBase removes it. */
+type TaskReviewGit = { executable: string; root: string; head: string; tree: string; store: string; objects: string };
 const taskDiffOptions = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--relative"];
 /** A working tree with more changed files than this, or a changed file larger than this, is not snapshotted. */
 const MAX_SNAPSHOT_PATHS = 2_000;
 const MAX_SNAPSHOT_FILE_BYTES = 8 * 1024 * 1024;
+const stores = new Set<string>();
+process.once("exit", () => { for (const store of stores) rmSync(store, { recursive: true, force: true }); });
 
 async function safeTaskReviewGit(project: ProjectRoot) {
   if (project.remote) return null;
@@ -120,28 +120,38 @@ async function safeTaskReviewGit(project: ProjectRoot) {
   return { executable: repo.executable, root: repo.root, head: repo.bases[0]!.commit };
 }
 
-/** Git with a private index file, so the person's real index is never read or written. */
-async function gitWithIndex(executable: string, cwd: string, index: string | undefined, args: string[], input?: string, maxBuffer = 16 * 1024 * 1024) {
+/**
+ * Git on the snapshot store: objects are written only to the store's own object directory (the repository's objects are read as an
+ * alternate and never written), an optional private index replaces the person's, and no hook runs.
+ */
+async function storeGit(base: { executable: string; root: string; store: string; objects: string }, args: string[],
+  { index, input, maxBuffer = 16 * 1024 * 1024 }: { index?: string; input?: string; maxBuffer?: number } = {}) {
   return await new Promise<string>((resolve, reject) => {
-    const child = execFile(executable, [...gitOptions, "-C", cwd, ...args], {
-      env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", ...(index ? { GIT_INDEX_FILE: index } : {}) },
+    const child = execFile(base.executable, [...gitOptions, "-c", "core.hooksPath=" + join(base.store, "no-hooks"), "-C", base.root, ...args], {
+      env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "",
+        GIT_OBJECT_DIRECTORY: join(base.store, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: base.objects, ...(index ? { GIT_INDEX_FILE: index } : {}) },
       windowsHide: true, encoding: "utf8", maxBuffer, timeout: 60_000,
     }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
-    if (input !== undefined) child.stdin?.end(input);
+    child.stdin?.end(input ?? "");
   });
 }
 
 /**
- * The working tree as a Git tree object, without touching the real index or any file: HEAD's tree with every changed, deleted and
- * untracked (not ignored) file of the working tree written over it. File contents are stored with --no-filters, so no clean filter
- * or other program of the repository runs. A symbolic link, a file that is not a regular file, or a tree too large to copy gives null.
+ * The working tree as a Git tree object, without touching the real index, the repository's objects or any file: HEAD's tree with
+ * every changed, deleted and untracked (not ignored) file of the working tree written over it. Contents are stored the way git add
+ * would (the repository's line-ending and text attributes apply), which is why a repository with a configured filter driver (a
+ * program) is not snapshotted. A symbolic link, a file that is not a regular file, or a tree too large to copy gives null.
  */
-async function snapshotTree(executable: string, root: string, head: string): Promise<string | null> {
+async function snapshotTree(base: { executable: string; root: string; store: string; objects: string }, head: string): Promise<string | null> {
+  const { executable, root } = base;
+  const filters = await exec(executable, [...gitOptions, "-C", root, "config", "--get-regexp", "^filter\\..+\\.(clean|process|smudge)$"], {
+    env: gitEnv(), windowsHide: true, encoding: "utf8", timeout: 20_000 }).then(() => true, (error: { code?: number }) => error.code !== 1);
+  if (filters) return null;
   const status = (await git(executable, root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"]))
     .split("\0").filter(Boolean);
   const changed = [...new Set(status.map((row) => row.slice(3)))];
   if (changed.length > MAX_SNAPSHOT_PATHS) return null;
-  const present: string[] = [];
+  const present: Array<{ path: string; executable: boolean }> = [];
   const removed: string[] = [];
   for (const path of changed) {
     if (path.includes("\uFFFD") || /[\u0000-\u001f]/.test(path)) return null;
@@ -150,63 +160,85 @@ async function snapshotTree(executable: string, root: string, head: string): Pro
     let info: ReturnType<typeof lstatSync> | undefined;
     try { info = lstatSync(absolute); } catch { removed.push(path); continue; }
     if (!info.isFile() || info.size > MAX_SNAPSHOT_FILE_BYTES) return null;
-    present.push(path);
+    present.push({ path, executable: (Number(info.mode) & 0o111) !== 0 });
   }
   const blobs = present.length
-    ? (await git(executable, root, ["hash-object", "-w", "--no-filters", "--stdin-paths"], undefined, present.join("\n") + "\n")).trim().split("\n")
+    ? (await storeGit(base, ["hash-object", "-w", "--stdin-paths"], { input: present.map(({ path }) => path).join("\n") + "\n" })).trim().split("\n")
     : [];
   if (blobs.length !== present.length || blobs.some((id) => !/^[0-9a-f]{40,64}$/.test(id))) return null;
-  const folder = mkdtempSync(join(tmpdir(), "tomverse-review-"));
+  const index = join(base.store, "index-" + process.hrtime.bigint().toString(36));
   try {
-    const index = join(folder, "index");
-    await gitWithIndex(executable, root, index, ["read-tree", head]);
-    const modes = new Map((await gitWithIndex(executable, root, index, ["ls-files", "-s", "-z"])).split("\0").filter(Boolean)
+    await storeGit(base, ["read-tree", head], { index });
+    const modes = new Map((await storeGit(base, ["ls-files", "-s", "-z"], { index })).split("\0").filter(Boolean)
       .map((row) => [row.slice(row.indexOf("\t") + 1), row.slice(0, 6)] as const));
+    // Windows has no executable bit: there the mode Git already records is kept.
+    const mode = (path: string, executable: boolean) => (process.platform === "win32" ? modes.get(path) === "100755" : executable) ? "100755" : "100644";
     const zero = "0".repeat(blobs[0]?.length ?? 40);
     const lines = [
-      ...present.map((path, i) => (modes.get(path) === "100755" ? "100755" : "100644") + " " + blobs[i] + "\t" + path),
+      ...present.map(({ path, executable }, i) => mode(path, executable) + " " + blobs[i] + "\t" + path),
       ...removed.map((path) => "0 " + zero + "\t" + path),
     ];
-    if (lines.length) await gitWithIndex(executable, root, index, ["update-index", "-z", "--index-info"], lines.join("\0") + "\0");
-    const tree = (await gitWithIndex(executable, root, index, ["write-tree"])).trim();
+    if (lines.length) await storeGit(base, ["update-index", "-z", "--index-info"], { index, input: lines.join("\0") + "\0" });
+    const tree = (await storeGit(base, ["write-tree"], { index })).trim();
     return /^[0-9a-f]{40,64}$/.test(tree) ? tree : null;
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    rmSync(index, { force: true });
   }
 }
 
 /**
  * Where a task's own changes start: the working tree as it is before the task, local edits of other work included, so that what
- * the review sends is only what changed during the task.
+ * the review sends is only what changed during the task. The snapshot's objects live in a private folder, not in the repository.
  */
 export async function captureTaskReviewBase(project: ProjectRoot): Promise<TaskReviewGit | "workspace" | "dirty"> {
+  let store: string | undefined;
   try {
     const repo = await safeTaskReviewGit(project);
     if (!repo) return "workspace";
-    const tree = await snapshotTree(repo.executable, repo.root, repo.head);
-    return tree ? { ...repo, tree } : "dirty";
-  } catch { return "workspace"; }
+    const objects = resolve(repo.root, (await git(repo.executable, repo.root, ["rev-parse", "--git-path", "objects"])).trim());
+    store = mkdtempSync(join(tmpdir(), "tomverse-review-"));
+    stores.add(store);
+    mkdirSync(join(store, "objects"));
+    const base = { ...repo, store, objects };
+    const tree = await snapshotTree(base, repo.head);
+    if (tree) return { ...base, tree };
+    disposeTaskReviewBase(base);
+    return "dirty";
+  } catch {
+    if (store) disposeTaskReviewBase({ store });
+    return "workspace";
+  }
 }
 
-/** What changed between the task's starting snapshot and the working tree now, committed or not, without changing the real Git index. */
+/** Removes a task's snapshot folder once its review is read. */
+export function disposeTaskReviewBase(base: { store: string } | string | undefined) {
+  if (!base || typeof base === "string") return;
+  stores.delete(base.store);
+  rmSync(base.store, { recursive: true, force: true });
+}
+
+/**
+ * What changed between the task's starting snapshot and the working tree now, committed or not, without changing the real Git index.
+ * Only while HEAD still descends from where the task started: after a checkout elsewhere the difference would carry other work.
+ */
 export async function readTaskReviewPatch(project: ProjectRoot, base: TaskReviewGit): Promise<{ diff: string } | { reason: "diff" | "secret" | "empty" }> {
   try {
     const current = await safeTaskReviewGit(project);
     if (!current || !same(current.root, base.root) || !same(current.executable, base.executable)) return { reason: "diff" };
-    const { executable, root } = base;
-    const tree = await snapshotTree(executable, root, current.head);
+    await git(base.executable, base.root, ["merge-base", "--is-ancestor", base.head, current.head]);
+    const tree = await snapshotTree(base, current.head);
     if (!tree) return { reason: "diff" };
-    const paths = (await git(executable, root, ["diff", ...taskDiffOptions, "--name-only", "-z", base.tree, tree, "--"])).split("\0").filter(Boolean);
+    const paths = (await storeGit(base, ["diff", ...taskDiffOptions, "--name-only", "-z", base.tree, tree, "--"])).split("\0").filter(Boolean);
     if (!paths.length) return { reason: "empty" };
     if (paths.length > MAX_REVIEW_FILES) return { reason: "diff" };
     if (paths.some(isSecretPath)) return { reason: "secret" };
     if (paths.some((path) => path.includes("\uFFFD") || /[\u0000-\u001f]/.test(path))) return { reason: "diff" };
-    const diff = await git(executable, root, ["diff", ...taskDiffOptions, "--src-prefix=a/", "--dst-prefix=b/", "-U3", base.tree, tree, "--"],
-      MAX_REVIEW_DIFF_CHARACTERS + 1);
+    const diff = await storeGit(base, ["diff", ...taskDiffOptions, "--src-prefix=a/", "--dst-prefix=b/", "-U3", base.tree, tree, "--"],
+      { maxBuffer: MAX_REVIEW_DIFF_CHARACTERS + 1 });
     if (!diff || diff.length > MAX_REVIEW_DIFF_CHARACTERS || diff.includes("\uFFFD") ||
         /^(?:Binary files .* differ|Submodule |[+-]Subproject commit )/m.test(diff) ||
         /^(?:new file mode|deleted file mode|old mode|new mode) (?:120000|160000)$/m.test(diff)) return { reason: "diff" };
-    return { diff: diff.trimEnd() };
+    return { diff };
   } catch {
     return { reason: "diff" };
   }
