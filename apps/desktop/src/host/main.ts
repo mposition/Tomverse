@@ -245,6 +245,11 @@ const fixtureSchema = z.object({
   browserDownloads: z.string().min(1).optional(),
   /** A test lets the agent open public https sites (the person's second browser switch). */
   browserWeb: z.boolean().optional(),
+  /**
+   * The browser switches of a profile that never set them: a test starts with both off (its tool lists stay those of the feature it
+   * tests) unless it names the product's default, "on". Outside a fixture both are on until the person turns them off.
+   */
+  browserDefaults: z.literal("on").optional(),
   /** A test runs the computer tools against a fake desktop (two windows and a picture). */
   computerUse: z.boolean().optional(),
   /** A test runs the provider CLI route (a stand-in script through the saved executable). Read only where fixtures are allowed. */
@@ -1821,7 +1826,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
         provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, ...(fixture ? { ghFixture: ghFixtureFile(fixture.profile) } : {}),
-        // The person's browser switches now (the runner gives them to Claude Code only); every request is checked again when it arrives.
+        // The person's browser switches now (the runner gives the panel to every provider CLI); every request is checked again when it arrives.
         ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}) } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
@@ -4189,10 +4194,12 @@ function currentCodeBrowserScope() {
   return scope ? JSON.stringify([scope.home, state.task?.id ?? null, state.account.stage]) : null;
 }
 
-// The panel is always there for a person looking at a local development server; the agent's use of it is the person's switch.
-const browserAgentSwitch = createBrowserAgentSwitch(() => join(app.getPath("userData"), "code-browser-agent.txt"));
-// Public https sites for the agent are a second switch, off by default and meaningless without the first.
-const browserWebSwitch = createBrowserAgentSwitch(() => join(app.getPath("userData"), "code-browser-web.txt"));
+// The panel is always there for a person looking at a local development server; the agent's use of it is the person's switch, and
+// public https sites for the agent a second one, meaningless without the first. Both are on until the person turns them off (owner
+// decision 2026-12-05): a profile without the file takes the default, the person's "disabled" is kept, and an unreadable file is off.
+const browserSwitchDefault = () => !fixture || fixture.browserDefaults === "on";
+const browserAgentSwitch = createBrowserAgentSwitch(() => join(app.getPath("userData"), "code-browser-agent.txt"), browserSwitchDefault);
+const browserWebSwitch = createBrowserAgentSwitch(() => join(app.getPath("userData"), "code-browser-web.txt"), browserSwitchDefault);
 function browserTools() {
   const fixtureOwned = DESKTOP_FIXTURE_ALLOWED && !!fixture && codeConnection() === fixture;
   const tools = browserToolsFor({ switchOn: browserAgentSwitch.enabled, fixtureAgent: fixtureOwned && fixture?.browserAgent === true,

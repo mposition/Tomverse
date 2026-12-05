@@ -57,7 +57,7 @@ export type WorkerCommand =
     githubSignIn?: DesktopGithubSignIn; projectTrustKey?: string;
     /** Test builds only: the gh-fixture.json that answers the run's GitHub reads instead of the installed gh. */
     ghFixture?: string;
-    /** The person's browser switches when the run started (Claude Code only); the main process checks every request again. */
+    /** The person's browser switches when the run started (every provider CLI); the main process checks every request again. */
     browserAgent?: boolean; browserWeb?: boolean;
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;

@@ -843,8 +843,9 @@ function LaunchMarketingHeader({
   return (
     <>
       <header className="relative z-40 border-b border-white/[0.08] lg:sticky lg:top-0 bg-[rgb(17_19_24/0.82)] text-white backdrop-blur-xl backdrop-saturate-150" data-testid="launch-marketing-header">
-        {/* One row on phones: the language switcher shrinks instead of wrapping under the brand at 320px. */}
-        <div className={`mx-auto ${showMobileEntry ? "grid grid-cols-[minmax(0,1fr)_auto] lg:flex" : "flex"} min-h-[72px] ${maxWidth} items-center justify-between gap-[12px] px-[16px] py-3 sm:px-6 lg:flex-nowrap lg:px-[64px]`}>
+        {/* One row on phones: the language switcher shrinks instead of wrapping under the brand at 320px.
+            Below 300px (390px at 150% zoom is 260px) the row leaves the switcher under 50px, so it wraps under the brand. */}
+        <div className={`mx-auto ${showMobileEntry ? "grid grid-cols-[minmax(0,1fr)_auto] lg:flex" : "flex"} min-h-[72px] max-[299px]:flex-wrap ${maxWidth} items-center justify-between gap-[12px] px-[16px] py-3 sm:px-6 lg:flex-nowrap lg:px-[64px]`}>
           <Link href={localizedHref(lang, "/")} className={`flex shrink-0 ${showMobileEntry ? "min-w-0 flex-wrap" : ""} items-center gap-[8px] ${launchFocus}`} data-testid="marketing-brand-link" onClick={() => setIsMenuOpen(false)}>
             <span className="flex h-[36px] w-[36px] shrink-0 overflow-hidden rounded-[10px] bg-white">
               {/* eslint-disable-next-line @next/next/no-img-element */}
