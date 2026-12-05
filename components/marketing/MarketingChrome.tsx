@@ -861,7 +861,8 @@ function LaunchMarketingHeader({
               </Link>)}
           </nav>
           <div className={`${showMobileEntry ? "contents lg:flex" : "flex"} min-w-0 items-center gap-[8px]`}>
-            <div className="flex min-w-0 [&>label]:h-[44px] [&>label]:max-w-[126px] [&>label]:border-zinc-700 [&>label]:bg-zinc-900 [&>label]:text-zinc-100 [&_select]:text-zinc-100 [&_select]:[color-scheme:dark]">
+            {/* At 320px the row leaves the switcher about 110px; dropping the globe icon on phones keeps "English" whole. */}
+            <div className="flex min-w-0 [&>label]:h-[44px] [&>label]:max-w-[126px] max-sm:[&>label>svg]:hidden [&>label]:border-zinc-700 [&>label]:bg-zinc-900 [&>label]:text-zinc-100 [&_select]:text-zinc-100 [&_select]:[color-scheme:dark]">
               <MarketingLanguageSwitcher />
             </div>
             {status !== "authenticated" && <Link href={loginHref} className={`hidden shrink-0 whitespace-nowrap px-2 py-3 text-sm font-semibold text-zinc-300 hover:text-white lg:inline-flex ${launchFocus}`}>{copy.login}</Link>}
