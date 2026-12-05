@@ -812,6 +812,11 @@ test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and k
       }
 
       const small = (await sharp({ create: { width: 64, height: 64, channels: 3, background: "red" } }).png().toBuffer()).toString("base64");
+      // A generated but unusable image still tells the failure (and a measurement) what it cost.
+      network.mock.mockImplementation(async () => Response.json({ data: [{ b64_json: small }], usage }));
+      await assert.rejects(generateImageWithProvider(request), error =>
+        error.afterGeneration === true && error.reportedCostMicroUsd === Math.ceil(12 * 2.3 + 4096 * 3.8) &&
+        error.providerUsage.output_tokens === 4096);
       for (const [reply, phase, produced] of [
         [() => Response.json({ data: [{ b64_json: small }] }), "provider_failed", true],
         [() => Response.json({ data: [item, item] }), "provider_failed", true],

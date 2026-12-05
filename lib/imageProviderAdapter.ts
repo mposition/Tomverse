@@ -1596,6 +1596,7 @@ const generateWithDirectRaster = async (
     const error = new ImageProviderError("provider_failed", "Direct provider returned an unusable image.", response.status, requestId, requestParams);
     error.afterGeneration = true;
     error.reportedCostMicroUsd = reportedCostMicroUsd;
+    if (isMiniMax) error.providerUsage = numericUsage(usage);
     throw error;
   }
   // Seedream and Recraft include the prompt in the image price, and so does a

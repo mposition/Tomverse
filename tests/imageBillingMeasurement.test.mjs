@@ -586,6 +586,17 @@ test("MiniMax is measured by its image tokens on the one request its adapter sen
   assert.equal(planProblem({ ...plan, options: [{ quality: "high", size: "1024x1024" }] }), "unsupported_option");
   assert.equal(planProblem({ ...plan, options: [{ quality: "medium", size: "1536x1024" }] }), "unsupported_option");
   assert.equal(planProblem({ ...plan, apiModelId: "MiniMax-H3-Image-Highspeed" }), "unsupported_option");
+  // Below the documented $3.80/M the samples and the approved maximum would be under-priced.
+  assert.equal(planProblem({ ...plan, imageOutputUsdPerMTok: 3.79 }), "unsupported_option");
+  // A sample costs no less than the provider's own report, delivered or not.
+  const ceiling = sampleCeilingMicroUsd(plan);
+  const failed = { delivered: false, httpStatus: 200, afterGeneration: true, outputTokens: null, nonImageBillableTokens: null, billedImageTokens: null };
+  assert.equal(sampleCostMicroUsd(plan, failed), ceiling);
+  assert.equal(sampleCostMicroUsd(plan, { ...failed, reportedCostMicroUsd: ceiling + 1 }), ceiling + 1);
+  const delivered = { ...failed, delivered: true, outputTokens: 5_700 };
+  assert.equal(sampleCostMicroUsd(plan, delivered), Math.ceil(5_700 * 3.8) + PROMPT);
+  assert.equal(sampleCostMicroUsd(plan, { ...delivered, reportedCostMicroUsd: 15_000 }), Math.ceil(5_700 * 3.8) + PROMPT);
+  assert.equal(sampleCostMicroUsd(plan, { ...delivered, reportedCostMicroUsd: 40_000.2 }), 40_001);
   assert.equal(suggestsMeasurement("minimax", ["worst_case_cost_unbounded"]), true);
   // The samples' output tokens become the confirmed count the judge requires.
   const samples = [0, 1, 2].map((index) => ({

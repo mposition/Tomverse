@@ -185,7 +185,9 @@ export const planProblem = (plan: MeasurementPlan): string | null => {
   if (plan.method === "tokens_per_image" && plan.provider === "minimax") {
     const contract = DIRECT_RASTER_MODELS.minimax;
     const sizes: readonly string[] = contract.sizes;
+    // The documented rate prices the samples and the maximum the operator approves.
     if (plan.apiModelId !== contract.apiModelId ||
+        plan.imageOutputUsdPerMTok < contract.outputImageUsdPerMillionTokens ||
         plan.options.some((option) => option.quality !== "medium" || !sizes.includes(option.size))) {
       return "unsupported_option";
     }
@@ -213,6 +215,11 @@ export type MeasurementSample = {
   thinkingTokens: number | null;
   nonImageBillableTokens: number | null;
   billedImageTokens: number | null;
+  /**
+   * What the provider's own report says the request cost (MiniMax prices its
+   * token usage), success or failure; the sample costs no less than this.
+   */
+  reportedCostMicroUsd?: number | null;
   /** Numeric usage fields the response reported, flattened ("output_tokens_details.image_tokens"). */
   usage: Record<string, number> | null;
   width: number | null;
@@ -243,13 +250,18 @@ const refusedBeforeWork = (sample: Pick<MeasurementSample, "delivered" | "httpSt
  * is missing, the sample is counted at its ceiling: the spend is unknown, and
  * the budget must not under-count it.
  */
-export const sampleCostMicroUsd = (
-  plan: MeasurementPlan,
-  sample: Pick<
-    MeasurementSample,
-    "delivered" | "httpStatus" | "afterGeneration" | "outputTokens" | "nonImageBillableTokens" | "billedImageTokens"
-  >
-): number => {
+type SampleCostInput = Pick<
+  MeasurementSample,
+  "delivered" | "httpStatus" | "afterGeneration" | "outputTokens" | "nonImageBillableTokens" | "billedImageTokens" | "reportedCostMicroUsd"
+>;
+
+/** What one sample spent: the plan's reading of it, and never less than the provider reported. */
+export const sampleCostMicroUsd = (plan: MeasurementPlan, sample: SampleCostInput): number => {
+  const read = plannedSampleCostMicroUsd(plan, sample);
+  return known(sample.reportedCostMicroUsd) ? Math.max(read, Math.ceil(sample.reportedCostMicroUsd)) : read;
+};
+
+const plannedSampleCostMicroUsd = (plan: MeasurementPlan, sample: SampleCostInput): number => {
   const ceiling = sampleCeilingMicroUsd(plan);
   if (plan.method === "output_limit") {
     if (!known(sample.nonImageBillableTokens) || !known(sample.billedImageTokens)) {

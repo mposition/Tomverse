@@ -200,6 +200,7 @@ const sampleFromError = (error: unknown) => {
       providerRequestId: error.providerRequestId,
       nonImageBillableTokens: error.nonImageBillableTokens,
       billedImageTokens: error.billedImageTokens,
+      reportedCostMicroUsd: error.reportedCostMicroUsd,
       usage: error.providerUsage,
     };
   }
@@ -210,6 +211,7 @@ const sampleFromError = (error: unknown) => {
     providerRequestId: null,
     nonImageBillableTokens: null,
     billedImageTokens: null,
+    reportedCostMicroUsd: null,
     usage: null,
   };
 };
@@ -267,6 +269,7 @@ export const runImageBillingMeasurement = async (input: {
           thinkingTokens: result.thinkingTokens,
           nonImageBillableTokens: result.nonImageBillableTokens ?? null,
           billedImageTokens: result.billedImageTokens ?? null,
+          reportedCostMicroUsd: result.reportedCostMicroUsd ?? null,
           usage: result.providerUsage ?? null,
           width: result.outputWidth,
           height: result.outputHeight,
