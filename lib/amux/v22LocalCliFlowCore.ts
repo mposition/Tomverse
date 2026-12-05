@@ -87,7 +87,7 @@ export const AMUX_V22_CONTEXT_FILES = Object.freeze({
   reviewFindings: "review-findings.md",
 });
 const CONTEXT_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  [AMUX_V22_CONTEXT_FILES.brief]: "the approved execution brief: what to do",
+  [AMUX_V22_CONTEXT_FILES.brief]: "the approved execution brief: what to do, then the card it was approved from",
   [AMUX_V22_CONTEXT_FILES.ownerAnswer]:
     "the owner's answer to your previous run's question, with that question",
   [AMUX_V22_CONTEXT_FILES.priorPatch]:

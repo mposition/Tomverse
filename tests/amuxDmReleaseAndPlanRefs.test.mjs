@@ -38,11 +38,14 @@ test("a plan's local card ids resolve to the registered cards' numbers; anything
 
 test("every reader that hands a card's text on resolves its plan ids", () => {
   const review = read("lib/amux/v22ResultReviewService.ts");
-  assert.match(review, /resolveAmuxPlanCardRefList\(texts, await readAmuxPlanCardRefs\(row\.ideaId\)\)/,
-    "the result review, the owner settlement and the DM workspace's CRITERIA.md read openCompletionCriteria");
+  assert.match(review, /resolveAmuxPlanCardRefList\(texts, await readAmuxPlanCardRefs\(ideaId\)\)/,
+    "the result review, the owner settlement and the DM workspace's CRITERIA.md and CONTEXT.md card read it");
+  assert.match(review, /return resolveRefs\(row\.ideaId, criteria as string\[\]\)/);
+  assert.match(review, /withAmuxCardBodyTexts\(body, await resolveRefs\(row\.ideaId, amuxCardBodyTexts\(body\)\)\)/);
   const delivery = read("lib/amux/delivery.ts");
   assert.match(delivery, /formatAmuxV52ReviewScope\(titleText, resolveAmuxPlanCardRefList\(criteria, planRefs\)\)/);
-  assert.match(delivery, /text: resolveAmuxPlanCardRefs\(plain\.toString\("utf8"\), planRefs\)/);
+  // brief.md: the brief, then its card (2026-12-05), resolved together.
+  assert.match(delivery, /text: resolveAmuxPlanCardRefs\(plain\.toString\("utf8"\) \+ cardSection, planRefs\)/);
   // The read sits outside the delivery's transactions, so their statement budgets are unchanged.
   assert.ok(delivery.indexOf("await readAmuxPlanCardRefs(ideaId)") < delivery.indexOf("const deliveryContent = async"));
   const admin = read("lib/amux/adminExecutionRead.ts");
