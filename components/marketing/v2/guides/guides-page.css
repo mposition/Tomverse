@@ -103,7 +103,8 @@
   .tv-page .gd-tabs[data-more="end"] { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); }
   .tv-page .gd-tabs[data-more="start"] { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); }
   .tv-page .gd-tabs[data-more="both"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
-  .tv-page .gd-row { padding: 36px 0; }
+  /* Stacked rows: keep each heading close to the text it introduces. */
+  .tv-page .gd-row { padding: 36px 0; gap: 14px; }
   .tv-page .gd-formats .fmt-list { display: none; }
   .tv-page .gd-formats .fmt-details { display: grid; }
   .tv-page .seg { width: 100%; }
