@@ -21,6 +21,7 @@ import { AdminStateBlock } from "@/components/admin/ui/AdminStateBlock";
 import { AdminTile } from "@/components/admin/ui/AdminTile";
 import { AdminWriteButton } from "@/components/admin/ui/AdminWriteButton";
 import { adminFetch, isAdminFetchTimeout } from "@/lib/adminFetch";
+import { isDirectRasterProvider } from "@/lib/directRasterModels";
 import { adminCodingCatalogMessages } from "@/lib/adminMessages/codingCatalog";
 import { adminModelCatalogMessages } from "@/lib/adminMessages/modelCatalog";
 import { adminModelsBoardMessages } from "@/lib/adminMessages/modelsBoard";
@@ -69,7 +70,12 @@ const textarea =
   "mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-950 p-2 font-mono text-xs text-zinc-200 outline-none focus:border-blue-500";
 
 const formSizes = (provider: string) => RUNTIME_IMAGE_SIZES.filter(size =>
-  provider === "ideogram" ? size === "1024x1024" : (size === "2048x2048") === (provider === "recraft")
+  provider === "ideogram" || provider === "minimax" ? size === "1024x1024" : (size === "2048x2048") === (provider === "recraft")
+);
+
+// A direct raster request sends one quality (lib/directRasterModels.ts).
+const formQualities = (provider: string) => RUNTIME_IMAGE_QUALITIES.filter(quality =>
+  !isDirectRasterProvider(provider) || quality === "medium"
 );
 
 const emptyForm = (provider = "openai"): ImageModelFormValue => ({
@@ -77,7 +83,7 @@ const emptyForm = (provider = "openai"): ImageModelFormValue => ({
   apiModelId: "",
   name: "",
   sizes: formSizes(provider),
-  qualities: [...RUNTIME_IMAGE_QUALITIES],
+  qualities: formQualities(provider),
   sources: "",
 });
 
@@ -292,7 +298,7 @@ export function AdminModelCatalogPanel() {
     apiModelId: item.apiModelId,
     name: item.name,
     sizes: item.sizes.length ? item.sizes : formSizes(item.provider),
-    qualities: item.qualities.length ? item.qualities : [...RUNTIME_IMAGE_QUALITIES],
+    qualities: item.qualities.length ? item.qualities : formQualities(item.provider),
     sources: "",
   });
 
@@ -587,11 +593,13 @@ export function AdminModelCatalogPanel() {
               if (value.provider === form.value.provider) return setForm({ ...form, value });
               const sizes = formSizes(value.provider);
               const kept = value.sizes.filter(size => sizes.some(supported => supported === size));
-              setForm({ ...form, value: { ...value, sizes: kept.length ? kept : sizes } });
+              const qualities = formQualities(value.provider);
+              const keptQualities = value.qualities.filter(quality => qualities.some(supported => supported === quality));
+              setForm({ ...form, value: { ...value, sizes: kept.length ? kept : sizes, qualities: keptQualities.length ? keptQualities : qualities } });
             }}
             providers={providers}
             sizes={formSizes(form.value.provider)}
-            qualities={RUNTIME_IMAGE_QUALITIES}
+            qualities={formQualities(form.value.provider)}
           />
         ) : null}
       </AdminReasonDialog>

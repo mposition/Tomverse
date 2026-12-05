@@ -10,7 +10,9 @@
 
 import { z } from "zod";
 
+import { DIRECT_RASTER_MODELS } from "@/lib/directRasterModels";
 import { IMAGE_PROMPT_BUDGET_MICRO_USD } from "@/lib/imageGenerationPricing";
+import { IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS } from "@/lib/imageGenerationStateCore";
 import { GOOGLE_IMAGE_OUTPUT_LIMIT_MARGIN, type ConfirmedImageBillingTerms } from "@/lib/imageModelRegistry";
 
 const imageQualityEnum = z.enum(["low", "medium", "high"]);
@@ -58,11 +60,19 @@ export const MEASUREMENT_MAX_COST_MICRO_USD = 10_000_000;
  * How long one run may take, and the slowest one sample can be (a Qwen
  * generation and its download, 150 s each). A sample is sent only while the
  * time so far plus that worst case fits; the route's maxDuration (2,400 s)
- * is above it. The slowest plan -- 12 samples of 150 s, or 6 Qwen samples of
- * 300 s -- is 1,800 s.
+ * is above it. The slowest plan -- 12 samples of 150 s, 6 Qwen samples of
+ * 300 s, or 3 MiniMax samples of 454 s -- is 1,800 s.
  */
 export const MEASUREMENT_RUN_BUDGET_MS = 2_100_000;
 export const MEASUREMENT_SAMPLE_WORST_MS = 300_000;
+
+/**
+ * The slowest one sample of this plan can be. MiniMax's single submission may
+ * wait its whole attempt window (IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS, 454 s), so
+ * its last sample starts early enough to end inside the run budget.
+ */
+export const measurementSampleWorstMs = (plan: Pick<MeasurementPlan, "provider">): number =>
+  plan.provider === "minimax" ? Math.max(MEASUREMENT_SAMPLE_WORST_MS, IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS) : MEASUREMENT_SAMPLE_WORST_MS;
 
 /** The most samples one plan may send. */
 export const MEASUREMENT_MAX_SAMPLES = 12;
@@ -104,11 +114,11 @@ export const measurementPlanSchema = z.discriminatedUnion("method", [
       maxCostMicroUsd,
     })
     .strict(),
-  // OpenAI: how many image output tokens one image of each quality and size bills.
+  // OpenAI and MiniMax: how many image output tokens one image of each quality and size bills.
   z
     .object({
       method: z.literal("tokens_per_image"),
-      provider: z.literal("openai"),
+      provider: z.enum(["openai", "minimax"]),
       apiModelId,
       options: z
         .array(z.object({ quality, size }).strict())
@@ -138,7 +148,9 @@ export type MeasurementMethod = MeasurementPlan["method"];
 
 /** The method a provider's billing is measured by, or null where none applies. */
 export const measurementMethodFor = (provider: string): MeasurementMethod | null =>
-  provider === "google" ? "output_limit" : provider === "openai" ? "tokens_per_image" : provider === "qwen" ? "per_image" : null;
+  provider === "google" ? "output_limit"
+    : provider === "openai" || provider === "minimax" ? "tokens_per_image"
+    : provider === "qwen" ? "per_image" : null;
 
 export type SampleRequest = { quality: "low" | "medium" | "high"; size: "1024x1024" | "1536x1024" | "1024x1536" };
 
@@ -177,8 +189,20 @@ export const planWorstCaseMicroUsd = (plan: MeasurementPlan): number =>
   sampleRequests(plan).length * sampleCeilingMicroUsd(plan);
 
 /** Why a plan cannot be started as approved, or null. */
-export const planProblem = (plan: MeasurementPlan): string | null =>
-  planWorstCaseMicroUsd(plan) > plan.maxCostMicroUsd ? `max_cost_below_worst_case:${planWorstCaseMicroUsd(plan)}` : null;
+export const planProblem = (plan: MeasurementPlan): string | null => {
+  // MiniMax's adapter sends only its contract's request (lib/directRasterModels.ts).
+  if (plan.method === "tokens_per_image" && plan.provider === "minimax") {
+    const contract = DIRECT_RASTER_MODELS.minimax;
+    const sizes: readonly string[] = contract.sizes;
+    // The documented rate prices the samples and the maximum the operator approves.
+    if (plan.apiModelId !== contract.apiModelId ||
+        plan.imageOutputUsdPerMTok < contract.outputImageUsdPerMillionTokens ||
+        plan.options.some((option) => option.quality !== "medium" || !sizes.includes(option.size))) {
+      return "unsupported_option";
+    }
+  }
+  return planWorstCaseMicroUsd(plan) > plan.maxCostMicroUsd ? `max_cost_below_worst_case:${planWorstCaseMicroUsd(plan)}` : null;
+};
 
 /** What one sample did, from the provider's response; the image itself is never kept. */
 export type MeasurementSample = {
@@ -200,6 +224,11 @@ export type MeasurementSample = {
   thinkingTokens: number | null;
   nonImageBillableTokens: number | null;
   billedImageTokens: number | null;
+  /**
+   * What the provider's own report says the request cost (MiniMax prices its
+   * token usage), success or failure; the sample costs no less than this.
+   */
+  reportedCostMicroUsd?: number | null;
   /** Numeric usage fields the response reported, flattened ("output_tokens_details.image_tokens"). */
   usage: Record<string, number> | null;
   width: number | null;
@@ -230,13 +259,18 @@ const refusedBeforeWork = (sample: Pick<MeasurementSample, "delivered" | "httpSt
  * is missing, the sample is counted at its ceiling: the spend is unknown, and
  * the budget must not under-count it.
  */
-export const sampleCostMicroUsd = (
-  plan: MeasurementPlan,
-  sample: Pick<
-    MeasurementSample,
-    "delivered" | "httpStatus" | "afterGeneration" | "outputTokens" | "nonImageBillableTokens" | "billedImageTokens"
-  >
-): number => {
+type SampleCostInput = Pick<
+  MeasurementSample,
+  "delivered" | "httpStatus" | "afterGeneration" | "outputTokens" | "nonImageBillableTokens" | "billedImageTokens" | "reportedCostMicroUsd"
+>;
+
+/** What one sample spent: the plan's reading of it, and never less than the provider reported. */
+export const sampleCostMicroUsd = (plan: MeasurementPlan, sample: SampleCostInput): number => {
+  const read = plannedSampleCostMicroUsd(plan, sample);
+  return known(sample.reportedCostMicroUsd) ? Math.max(read, Math.ceil(sample.reportedCostMicroUsd)) : read;
+};
+
+const plannedSampleCostMicroUsd = (plan: MeasurementPlan, sample: SampleCostInput): number => {
   const ceiling = sampleCeilingMicroUsd(plan);
   if (plan.method === "output_limit") {
     if (!known(sample.nonImageBillableTokens) || !known(sample.billedImageTokens)) {

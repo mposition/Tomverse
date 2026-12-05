@@ -32,7 +32,9 @@ import {
  * lookup, provider health and readiness. Keeping the name attached to that
  * meaning is what makes adding a gateway safe -- nothing has to be re-read.
  */
-export type ImageModelProvider = "openai" | "google" | "xai" | "fal" | "qwen" | "bfl" | "ideogram" | "byteplus" | "recraft";
+// Literals, not DirectRasterProvider: tests/providerDataDestinations.test.mjs reads
+// this declaration to prove every image provider has a privacy destination.
+export type ImageModelProvider = "openai" | "google" | "xai" | "fal" | "qwen" | "bfl" | "ideogram" | "byteplus" | "recraft" | "minimax";
 
 /**
  * Who made the model, which is a different question and is about to stop having
@@ -231,11 +233,12 @@ export type ConfirmedImageBillingTerms =
 
 export type ConfirmedImageBillingKind = ConfirmedImageBillingTerms["kind"];
 
-/** The one provider each kind can describe: the request that provider's adapter sends is what holds it. */
-export const IMAGE_BILLING_TERMS_PROVIDER: Readonly<Record<ConfirmedImageBillingKind, ImageModelProvider>> = {
-  per_image_no_thinking: "qwen",
-  measured_output_limit: "google",
-  tokens_per_image: "openai",
+/** The providers each kind can describe: the request that provider's adapter sends is what holds it. */
+export const IMAGE_BILLING_TERMS_PROVIDER: Readonly<Record<ConfirmedImageBillingKind, readonly ImageModelProvider[]>> = {
+  per_image_no_thinking: ["qwen"],
+  measured_output_limit: ["google"],
+  // MiniMax's adapter sends one fixed 1K request, so its count holds too.
+  tokens_per_image: ["openai", "minimax"],
 };
 
 /** Confirmed terms that this provider's request can hold, else null. */
@@ -243,7 +246,7 @@ export const billingTermsApplyTo = (
   provider: unknown,
   terms: ConfirmedImageBillingTerms | null | undefined
 ): ConfirmedImageBillingTerms | null =>
-  terms && IMAGE_BILLING_TERMS_PROVIDER[terms.kind] === provider ? terms : null;
+  terms && (IMAGE_BILLING_TERMS_PROVIDER[terms.kind] as readonly unknown[]).includes(provider) ? terms : null;
 
 const OPENAI_GPT_IMAGE_2: ImageModelProfile = {
   id: "gpt-image-2",
@@ -814,7 +817,7 @@ const IDEOGRAM_46: ImageModelProfile = {
   },
 };
 
-function directRasterProfile(provider: DirectRasterProvider, name: string, useCase: "edit" | "detail", routingNote: string): ImageModelProfile {
+function directRasterProfile(provider: Exclude<DirectRasterProvider, "minimax">, name: string, useCase: "edit" | "detail", routingNote: string): ImageModelProfile {
   const contract = DIRECT_RASTER_MODELS[provider];
   return {
     id: contract.apiModelId,
@@ -1104,6 +1107,8 @@ const IMAGE_PROVIDER_THINKING_BILLING: Readonly<
   ideogram: "not_billed",
   byteplus: "not_billed",
   recraft: "not_billed",
+  // Prompt enhancement is the only billed rewrite, and the request turns it off.
+  minimax: "not_billed",
 };
 
 /**

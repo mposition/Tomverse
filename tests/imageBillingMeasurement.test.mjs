@@ -11,6 +11,9 @@ import {
   measurementPlanSchema,
   measurementVerdict,
   numericUsage,
+  measurementSampleWorstMs,
+  MEASUREMENT_RUN_BUDGET_MS,
+  MEASUREMENT_MAX_SAMPLES,
   planProblem,
   planWorstCaseMicroUsd,
   sampleCeilingMicroUsd,
@@ -103,6 +106,7 @@ test("measurement is off unless the owner switch is set", () => {
 test("each provider has its one method; the plan schema refuses a mismatch", () => {
   assert.equal(measurementMethodFor("google"), "output_limit");
   assert.equal(measurementMethodFor("openai"), "tokens_per_image");
+  assert.equal(measurementMethodFor("minimax"), "tokens_per_image");
   assert.equal(measurementMethodFor("qwen"), "per_image");
   assert.equal(measurementMethodFor("fal"), null);
   assert.equal(
@@ -314,6 +318,9 @@ test("confirmed terms open only the provider whose request holds them", () => {
   assert.equal(billingTermsApplyTo("qwen", perImage), perImage);
   assert.equal(billingTermsApplyTo("openai", perImage), null);
   assert.equal(billingTermsApplyTo("fal", measured), null);
+  // MiniMax's one fixed request holds a per-option count as OpenAI's does.
+  assert.equal(billingTermsApplyTo("minimax", flareTerms), flareTerms);
+  assert.equal(billingTermsApplyTo("minimax", measured), null);
   // Wan: no bound from the code table, 0 once per-image billing is confirmed.
   assert.equal(imageThinkingCapMinimumMicroUsd("qwen", "wan2.7-image"), null);
   assert.equal(imageThinkingCapMinimumMicroUsd("qwen", "wan2.7-image", perImage), 0);
@@ -550,4 +557,60 @@ test("a draft made after confirming terms is one the judge admits, for Google an
   );
   const flareReview = review(base("openai", "gpt-image-2.6-flare", { outputMimeTypes: ["image/png"] }), [termsRow("t", "openai", "gpt-image-2.6-flare", flareTerms, "2026-11-13")], flare);
   assert.deepEqual(flareReview.reasons, []);
+});
+
+test("drafts: a direct raster provider keeps only the options its adapter sends, never below the contract cost", () => {
+  const sources = ["https://platform.minimax.io/docs/pricing/overview"];
+  const option = (quality, size, outputCostMicroUsd) => ({ quality, size, outputCostMicroUsd, outputTokens: null });
+  // The pages give one 1K price; the draft task spreads it over every quality and 1K size.
+  const answer = {
+    options: ["low", "medium", "high"].flatMap((quality) =>
+      ["1024x1024", "1536x1024", "1024x1536"].map((size) => option(quality, size, 21_000))),
+    outputUsdPerMTok: 3.8, thinkingCapMicroUsd: null, noPriceReason: null,
+  };
+  const draft = imageDraftFromAnswer(answer, sources, "MiniMax-H3-Image", "minimax");
+  assert.deepEqual(draft.prices.map((price) => [price.quality, price.size, price.outputCostMicroUsd]), [["medium", "1024x1024", 21_790]]);
+  assert.equal(draft.verification.thinkingCapMicroUsd, 0);
+  assert.equal(draft.prices[0].credits, 30);
+  // Nothing the adapter can send: refused rather than drafted for the judge to reject.
+  assert.throws(
+    () => imageDraftFromAnswer({ ...answer, options: [option("high", "1536x1024", 50_000)] }, sources, "MiniMax-H3-Image", "minimax"),
+    (error) => error.code === "draft_rejected"
+  );
+});
+
+test("MiniMax is measured by its image tokens on the one request its adapter sends", () => {
+  const plan = {
+    method: "tokens_per_image", provider: "minimax", apiModelId: "MiniMax-H3-Image",
+    options: [{ quality: "medium", size: "1024x1024" }], samplesPerOption: 3, imageOutputUsdPerMTok: 3.8, maxCostMicroUsd: 1_000_000,
+  };
+  assert.equal(measurementPlanSchema.safeParse(plan).success, true);
+  assert.equal(planProblem(plan), null);
+  assert.equal(planProblem({ ...plan, options: [{ quality: "high", size: "1024x1024" }] }), "unsupported_option");
+  assert.equal(planProblem({ ...plan, options: [{ quality: "medium", size: "1536x1024" }] }), "unsupported_option");
+  assert.equal(planProblem({ ...plan, apiModelId: "MiniMax-H3-Image-Highspeed" }), "unsupported_option");
+  // Below the documented $3.80/M the samples and the approved maximum would be under-priced.
+  assert.equal(planProblem({ ...plan, imageOutputUsdPerMTok: 3.79 }), "unsupported_option");
+  // A sample costs no less than the provider's own report, delivered or not.
+  const ceiling = sampleCeilingMicroUsd(plan);
+  const failed = { delivered: false, httpStatus: 200, afterGeneration: true, outputTokens: null, nonImageBillableTokens: null, billedImageTokens: null };
+  assert.equal(sampleCostMicroUsd(plan, failed), ceiling);
+  assert.equal(sampleCostMicroUsd(plan, { ...failed, reportedCostMicroUsd: ceiling + 1 }), ceiling + 1);
+  const delivered = { ...failed, delivered: true, outputTokens: 5_700 };
+  assert.equal(sampleCostMicroUsd(plan, delivered), Math.ceil(5_700 * 3.8) + PROMPT);
+  assert.equal(sampleCostMicroUsd(plan, { ...delivered, reportedCostMicroUsd: 15_000 }), Math.ceil(5_700 * 3.8) + PROMPT);
+  assert.equal(sampleCostMicroUsd(plan, { ...delivered, reportedCostMicroUsd: 40_000.2 }), 40_001);
+  assert.equal(suggestsMeasurement("minimax", ["worst_case_cost_unbounded"]), true);
+  // A MiniMax sample may wait 454 s; the run starts its last one early enough to end in budget,
+  // and the largest MiniMax plan (one option x 3 samples) fits inside the route's 2,400 s.
+  assert.equal(measurementSampleWorstMs(plan), 454_000);
+  assert.equal(measurementSampleWorstMs({ provider: "openai" }), 300_000);
+  assert.ok(3 * measurementSampleWorstMs(plan) <= MEASUREMENT_RUN_BUDGET_MS && MEASUREMENT_RUN_BUDGET_MS < 2_400_000);
+  assert.ok(MEASUREMENT_MAX_SAMPLES >= 3);
+  // The samples' output tokens become the confirmed count the judge requires.
+  const samples = [0, 1, 2].map((index) => ({
+    index, quality: "medium", size: "1024x1024", delivered: true, failure: null, outputTokens: 5_700, usage: { output_tokens: 5_700 },
+  }));
+  const verdict = measurementVerdict(plan, samples);
+  assert.deepEqual(verdict.terms, { kind: "tokens_per_image", imageOutputUsdPerMTok: 3.8, tokens: [{ quality: "medium", size: "1024x1024", tokens: 5_700 }] });
 });

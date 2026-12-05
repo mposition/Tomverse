@@ -107,6 +107,17 @@ export const IMAGE_ATTEMPT_WORST_CASE_MS =
   IMAGE_PROVIDER_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) +
   IMAGE_STORAGE_ALLOWANCE_MS;
 
+/**
+ * The deadline for a call that is submitted once and never retried: the
+ * provider window of a whole attempt (every try and backoff above), so a slow
+ * provider gets that time without moving any deadline derived from the
+ * attempt. MiniMax asks clients to wait up to 600s and still bills an image
+ * finished after a disconnect; a call cut off here fails with the provider
+ * budget still charged.
+ */
+export const IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS =
+  IMAGE_ATTEMPT_WORST_CASE_MS - IMAGE_STORAGE_ALLOWANCE_MS;
+
 // A generation still pending/processing/settling after this long has lost
 // its worker. The worst legitimate run above is a little over eight minutes,
 // so 12 keeps a comfortable margin -- and the margin is the point: a
