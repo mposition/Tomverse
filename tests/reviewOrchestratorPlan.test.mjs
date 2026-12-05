@@ -181,15 +181,17 @@ test("a plan review runs with its key in its environment only, and a missing key
     // The run's profile is gone once the slot closed.
     assert.deepEqual(readdirSync(join(config.stateDir, "plan-profiles")), []);
 
-    // No key: the review never starts, and the slot is not left running.
+    // No key: the review never starts, and the slot goes back to the queue
+    // for another vendor (a reviewer's failure, not an answer).
     rmSync(keyFile);
     const second = JSON.parse(client("submit", "--author", "claude", "--repo", "demo").stdout).jobId;
     const again = new Orchestrator(config);
     again.tick(available);
     await again.idle();
     const refused = new Store(config.stateDir).readSlot(second, 0);
-    assert.notEqual(refused.status, "running", JSON.stringify(refused));
-    assert.equal(refused.reason ?? refused.attempts?.at(-1)?.reason, "plan_key_unavailable", JSON.stringify(refused));
+    assert.equal(refused.status, "queued", JSON.stringify(refused));
+    assert.equal(refused.attempts, 1, JSON.stringify(refused));
+    assert.equal(refused.verdict, undefined, JSON.stringify(refused));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

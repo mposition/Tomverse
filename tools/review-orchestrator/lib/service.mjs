@@ -239,7 +239,7 @@ export const promptForProvider = (provider, prompt) =>
 // (verdict "unknown"), which says nothing about the change either.
 // `reviewer_usage_limit`: the reviewer's plan is spent (usage-limit.mjs); the
 // provider is also held until its reset, whatever its quota probe reads.
-const VENDOR_FAILURES = /^(timeout|output_too_large|reviewer_spawn_failed|reviewer_exit_.+|reviewer_could_not_review|reviewer_usage_limit)$/;
+const VENDOR_FAILURES = /^(timeout|output_too_large|reviewer_spawn_failed|reviewer_exit_.+|reviewer_could_not_review|reviewer_usage_limit|plan_key_unavailable)$/;
 const LOCAL_FAILURES = new Set(["worktree_failed", "prompt_file_failed"]);
 
 const RETRY_BASE_MS = 60_000;
