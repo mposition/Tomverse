@@ -14,6 +14,8 @@ import {
  */
 
 type Out = (message: unknown) => void;
+/** What may wait for the handshake, in all (host.cs uses the same limit). */
+const MAX_QUEUED = 1024 * 1024;
 
 export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream; stdout: NodeJS.WritableStream; exit(code: number): void;
   readFile?(path: string): string; connect?(path: string): Socket }) {
@@ -48,6 +50,7 @@ export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream
   // Set once Desktop's proof checks out: a ready that comes before it is refused.
   let proven = false;
   const queued: unknown[] = [];
+  let queuedBytes = 0;
   const toDesktop: Out = (message) => { if (!pipe.destroyed) pipe.write(encodeFrame(message)); };
   const timer = setTimeout(() => { pipe.destroy(); finish(1, "desktop-unavailable"); }, 5_000);
 
@@ -77,7 +80,11 @@ export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream
 
   io.stdin.on("data", frameReader((message) => {
     if (ready) toDesktop(message);
-    else if (queued.length < 32) queued.push(message);
+    // Before ready only a few small messages wait (an early question); anything past that is dropped, not held.
+    else {
+      const size = JSON.stringify(message).length;
+      if (queued.length < 32 && queuedBytes + size <= MAX_QUEUED) { queued.push(message); queuedBytes += size; }
+    }
   }, () => finish(1), MAX_FROM_CHROME));
   // Chrome closes stdin when the extension disconnects: the host ends and the pipe with it.
   io.stdin.on("end", () => { pipe.destroy(); finish(0); });

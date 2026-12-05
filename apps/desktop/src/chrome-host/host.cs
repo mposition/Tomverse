@@ -23,6 +23,7 @@ static class TomverseChromeHost {
   const int MaxToChrome = 1024 * 1024;
   const int MaxFromChrome = 64 * 1024 * 1024;
   const int MaxFromDesktop = 1024 * 1024;
+  const int MaxQueued = 1024 * 1024;
   const string PipePrefix = @"\\.\pipe\";
 
   static readonly object outLock = new object();
@@ -35,6 +36,7 @@ static class TomverseChromeHost {
   static bool proven;
   static bool ended;
   static readonly List<byte[]> queued = new List<byte[]>();
+  static long queuedBytes;
 
   static int Main(string[] args) {
     stdout = Console.OpenStandardOutput();
@@ -64,9 +66,12 @@ static class TomverseChromeHost {
 
     string nonce = NewNonce();
     // Desktop must finish the handshake within five seconds, as with host.ts.
+    // Decided under the lock that turns ready on: either the handshake finished first or the host ends, never both.
     Timer handshake = new Timer(delegate {
-      lock (stateLock) { if (ready) return; }
-      Finish(1, "desktop-unavailable");
+      lock (stateLock) {
+        if (ready) return;
+        Finish(1, "desktop-unavailable");
+      }
     }, null, 5000, Timeout.Infinite);
 
     Thread fromChrome = new Thread(ReadChrome);
@@ -100,10 +105,11 @@ static class TomverseChromeHost {
       }
       if (type == "ready" && proven) {
         handshake.Dispose();
-        ToChrome(Encoding.UTF8.GetBytes("{\"t\":\"host\",\"status\":\"connected\"}"));
         // The queue goes out under the lock that turns ready on, so a message Chrome sends meanwhile follows it in order.
         lock (stateLock) {
+          if (ended) continue;
           ready = true;
+          ToChrome(Encoding.UTF8.GetBytes("{\"t\":\"host\",\"status\":\"connected\"}"));
           foreach (byte[] item in queued) ToDesktop(Frame(item));
           queued.Clear();
         }
@@ -123,7 +129,11 @@ static class TomverseChromeHost {
       bool send;
       lock (stateLock) {
         send = ready;
-        if (!send && queued.Count < 32) queued.Add(payload);
+        // Before ready only a few small messages wait (an early question); anything past that is dropped, not held.
+        if (!send && queued.Count < 32 && queuedBytes + payload.Length <= MaxQueued) {
+          queued.Add(payload);
+          queuedBytes += payload.Length;
+        }
       }
       if (send) ToDesktop(Frame(payload));
     }

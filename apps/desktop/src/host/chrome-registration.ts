@@ -27,10 +27,10 @@ export type RegistrationIo = {
   remove(path: string): void;
   /** Runs reg.exe with these arguments (Windows only). */
   reg(args: string[]): Promise<void>;
-  /** Copies the host program into the folder and returns the copy's path; earlier copies there are removed when they are not in use. */
+  /** Copies the host program into the folder and returns the copy's path. */
   copyProgram?(file: string, dir: string): string;
-  /** Removes the copies copyProgram made (those not in use). */
-  removePrograms?(dir: string): void;
+  /** Removes the copies copyProgram made (and any it left half written), except `keep` and those in use. */
+  removePrograms?(dir: string, keep?: string): void;
 };
 
 export const CHROME_REGISTRY_KEY = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${CHROME_HOST_NAME}`;
@@ -73,10 +73,13 @@ export async function registerChromeHost(io: RegistrationIo, command: HostComman
     if (!io.copyProgram) throw new Error("The Chrome host program cannot be copied here.");
     command = { ...command, file: io.copyProgram(command.file, files.dir) };
   }
+  const program = command.copy ? command.file : null;
   io.writeFile(files.launcher, launcherText(io.platform, command, files.session), 0o700);
   if (io.platform !== "win32") io.mkdir(posix.dirname(files.manifest));
   io.writeFile(files.manifest, JSON.stringify(hostManifest(files.launcher, extensionId), null, 2), 0o600);
   if (io.platform === "win32") await io.reg(["add", CHROME_REGISTRY_KEY, "/ve", "/t", "REG_SZ", "/d", files.manifest, "/f"]);
+  // Earlier copies go only now: until the new registration is in place, the old one may still name one of them.
+  if (program) io.removePrograms?.(files.dir, (io.platform === "win32" ? win32 : posix).basename(program));
   return files;
 }
 

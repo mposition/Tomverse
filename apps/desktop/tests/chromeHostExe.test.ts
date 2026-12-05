@@ -66,7 +66,8 @@ test("the compiled host proves the secret with Desktop, then relays both ways", 
   const d = await desktop();
   const h = host(["--session", d.sessionFile, chromeExtensionOrigin(), "--parent-window=0"]);
   try {
-    // A question sent before the handshake ends waits for it.
+    // A question sent before the handshake ends waits for it; a message too large to hold meanwhile is dropped, not kept.
+    h.send({ t: "ask", id: "huge", text: "x".repeat(2 * 1024 * 1024) });
     h.send({ t: "ask", id: "early", text: "Before ready" });
     await h.until(() => h.received.some((message) => message.status === "connected"));
     assert.equal(h.raw().readUInt32LE(0), Buffer.byteLength(JSON.stringify(h.received[0])), "stdout holds frames and nothing else");

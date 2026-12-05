@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,7 +12,7 @@ import type { ChromeEvent } from "../src/host/chrome-link";
 import { CHROME_EXTENSION_ID, CHROME_HOST_NAME, MAX_TO_CHROME } from "../src/host/chrome-protocol";
 import { CHROME_REGISTRY_KEY, chromeHostFiles, hostManifest, launcherText, registerChromeHost, unregisterChromeHost, type RegistrationIo } from "../src/host/chrome-registration";
 import { createChromeTarget } from "../src/host/chrome-target";
-import { chromeAskText, chromeFeed, copyHostProgram } from "../src/host/chrome-wiring";
+import { chromeAskText, chromeFeed, copyHostProgram, removeHostPrograms } from "../src/host/chrome-wiring";
 
 const runId = "run-1";
 const taskId = "s-20261205-000000-aaaaaa";
@@ -248,7 +248,7 @@ test("a packaged (MSIX) Windows Desktop keeps the host files where Chrome can se
   const io: RegistrationIo = {
     ...fake.io, hostDir,
     copyProgram: (file) => { copies.push(file); return copy; },
-    removePrograms: (dir) => { fake.removed.push(dir + "\\*.exe"); },
+    removePrograms: (dir, keep) => { fake.removed.push(dir + "\\*.exe except " + (keep ?? "none")); },
   };
   const files = chromeHostFiles(io);
   for (const path of [files.launcher, files.session, files.manifest]) assert.ok(path.startsWith(hostDir + "\\"), path);
@@ -258,12 +258,17 @@ test("a packaged (MSIX) Windows Desktop keeps the host files where Chrome can se
   const launcher = fake.files.get(files.launcher)!;
   assert.equal(launcher, `@echo off\r\n"${copy}" "--session" "${files.session}" %*\r\n`, "no Electron, no ELECTRON_RUN_AS_NODE");
   assert.deepEqual(fake.reg[0], ["add", CHROME_REGISTRY_KEY, "/ve", "/t", "REG_SZ", "/d", files.manifest, "/f"]);
+  assert.deepEqual(fake.removed, [hostDir + "\\*.exe except tomverse-chrome-host-0123456789abcdef.exe"], "earlier copies go once the new one is registered");
   await unregisterChromeHost(io);
-  assert.deepEqual(new Set(fake.removed), new Set([files.manifest, files.launcher, files.session, hostDir + "\\*.exe"]));
+  assert.deepEqual(new Set(fake.removed.slice(1)), new Set([files.manifest, files.launcher, files.session, hostDir + "\\*.exe except none"]));
+  // A registration that fails leaves the earlier copies, which the earlier registration may still name.
+  fake.removed.length = 0;
+  await assert.rejects(registerChromeHost({ ...io, reg: async () => { throw new Error("reg failed"); } }, { file: exe, args: [], copy: true }, CHROME_EXTENSION_ID));
+  assert.deepEqual(fake.removed, []);
   await assert.rejects(registerChromeHost({ ...fake.io, hostDir }, { file: exe, args: [], copy: true }, CHROME_EXTENSION_ID), /cannot be copied/);
 });
 
-test("the host program is copied under a name made from its content, and earlier copies are removed", () => {
+test("the host program is copied under a name made from its content, and earlier or half-written copies can be removed", () => {
   const dir = mkdtempSync(join(tmpdir(), "tomverse-chrome-copy-"));
   try {
     const source = join(dir, "source.exe");
@@ -275,7 +280,12 @@ test("the host program is copied under a name made from its content, and earlier
     const second = copyHostProgram(source, dir);
     assert.notEqual(second, first);
     assert.equal(readFileSync(second, "utf8"), "version two");
-    assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith("tomverse-chrome-host-")), [second.slice(dir.length + 1)]);
+    assert.ok(existsSync(first), "copying alone never removes the copy the current registration names");
+    writeFileSync(join(dir, "tomverse-chrome-host-ffffffffffffffff.exe.partial"), "interrupted");
+    writeFileSync(join(dir, "tomverse-chrome-host-other.txt"), "not ours");
+    removeHostPrograms(dir, second.slice(dir.length + 1));
+    assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith("tomverse-chrome-host-")).sort(),
+      [second.slice(dir.length + 1), "tomverse-chrome-host-other.txt"].sort());
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

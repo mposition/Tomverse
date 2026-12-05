@@ -49,11 +49,11 @@ export function chromeAskText(ask: Pick<ChromeAsk, "text" | "page">): string {
   return `${ask.text}\n\n(Asked from the user's Chrome. The tab they are looking at: ${title ? title + " — " : ""}${address}. It is their own tab: open the address with browser_navigate if you need the page.)`;
 }
 
-const PROGRAM = /^tomverse-chrome-host-[0-9a-f]{16}\.exe$/;
+const PROGRAM = /^tomverse-chrome-host-[0-9a-f]{16}\.exe(\.partial)?$/;
 
 /**
  * Copies the host program next to the launcher under a name made from its content: a copy Chrome is running stays locked and is left
- * alone, the next Desktop version gets a new name, and the copies no longer in use are removed.
+ * alone and the next Desktop version gets a new name. Registration removes the earlier copies once the new one is registered.
  */
 export function copyHostProgram(file: string, dir: string): string {
   const bytes = readFileSync(file);
@@ -64,11 +64,10 @@ export function copyHostProgram(file: string, dir: string): string {
     writeFileSync(partial, bytes);
     renameSync(partial, target);
   }
-  removeHostPrograms(dir, name);
   return target;
 }
 
-function removeHostPrograms(dir: string, keep?: string) {
+export function removeHostPrograms(dir: string, keep?: string) {
   let names: string[] = [];
   try { names = readdirSync(dir); } catch { return; }
   // A copy Chrome is running cannot be removed now; the next turn on or off removes it.
@@ -107,7 +106,7 @@ export function createDesktopChrome(env: {
     remove: (path) => rmSync(path, { force: true }),
     reg: env.reg,
     copyProgram: copyHostProgram,
-    removePrograms: (dir) => removeHostPrograms(dir),
+    removePrograms: removeHostPrograms,
   };
   const enabled = () => env.agentOn() && person.enabled;
   const chromeLink = createChromeLink({
