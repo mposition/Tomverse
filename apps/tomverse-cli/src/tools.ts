@@ -184,7 +184,8 @@ export const planCommandCall = (ctx: Pick<ToolContext, "workspace" | "commandTim
     if (input.background && !ctx.background) throw new CommandError("Background commands are not available here; run the command in the foreground.");
     const cwd = ctx.workspace.resolve(input.cwd ?? ".", "read");
     if (!existsSync(cwd.absolute) || !statSync(cwd.absolute).isDirectory()) throw new CommandError(`${cwd.relative} is not a folder.`);
-    return planCommand(input, cwd.absolute, ctx.commandTimeoutMs, ctx.commandEnv, ctx.grantedEnv?.() ?? {});
+    // A background command gets no granted variable: its output is read in pieces of any size, and a value split between two reads could not be kept out of them.
+    return planCommand(input, cwd.absolute, ctx.commandTimeoutMs, ctx.commandEnv, input.background ? {} : ctx.grantedEnv?.() ?? {});
 };
 
 /**
@@ -662,7 +663,7 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                 return { status: "error", error: `The program now resolves to ${plan.file}, not the ${decision.approval.binding.program} that was approved; not run.` };
             }
             try { ctx.assertAllowed?.(); ctx.signal().throwIfAborted(); ctx.beforeCommand?.(plan, toolCallId); } catch (error) { return toolError(error); }
-            const envNames = Object.keys(commandEnv(ctx.commandEnv, process.env, ctx.grantedEnv?.() ?? {})).sort();
+            const envNames = Object.keys(commandEnv(ctx.commandEnv, process.env, plan.background ? {} : ctx.grantedEnv?.() ?? {})).sort();
             const approvedNames = decision.approval.binding.envNames ?? plan.envNames;
             if (envNames.length !== approvedNames.length || envNames.some((name, index) => name !== approvedNames[index])) {
                 return { status: "error", error: "The command environment changed after approval. Review the command again." };

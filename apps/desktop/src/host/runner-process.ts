@@ -608,7 +608,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   if (active) return;
   // The Z.ai key is the one provider key a run holds: it never appears in what the task shows or saves.
   const zaiKey = command.zai?.key;
-  // Variables the person approved for this turn (an env card): the next passes run with them, and their values never show.
+  // Variables the person approved for this turn (an env card): only the commands Desktop runs for the CLI get them (an outside-the-sandbox
+  // command, a trusted script), never the CLI process, whose model would otherwise be able to read them; their values never show.
   const grantedEnv: Record<string, string> = {};
   const clean = (text: string) => withoutGrantedValues(withoutKey(cleanText(text, noConnectionKey), zaiKey), redactableValues(grantedEnv));
   const prompt = clean(command.prompt);
@@ -819,17 +820,18 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const grantEnv = async (action: EnvGrantAction, signal: AbortSignal) => {
       const request = { names: action.names, reason: action.reason };
       if (command.project.remote) return envGrantResult(request, { approved: false, refused: "A remote project's commands run on the other machine; Desktop does not pass this computer's variables there." });
+      if (runMode === "read_only" || permissionSetting?.mode === "read_only") return envGrantResult(request, { approved: false, refused: "Read only: Desktop runs no command for this task." });
       const { names, already, blocked } = planEnvGrant(action.names, grantedEnv);
-      if (!names.length) return envGrantResult(request, { approved: false, refused: "There is nothing new to ask for.", already, blocked });
+      if (!names.length) return envGrantResult(request, { approved: false, refused: "There is nothing new to ask for.", already, blocked, hostOnly: true });
       if (++envCards > 3) return envGrantResult(request, { approved: false, refused: "This turn reached its limit of environment requests." });
       const decision = await askDecision({ id: randomUUID(), root: clean(command.project.path), tool: "Environment variables", canRemember: false,
         atPcOnly: true, envGrant: { names, reason: clean(action.reason) } }, signal);
-      if (decision.action !== "once" || signal.aborted) return envGrantResult({ ...request, names }, { approved: false, already, blocked });
+      if (decision.action !== "once" || signal.aborted) return envGrantResult({ ...request, names }, { approved: false, already, blocked, hostOnly: true });
       const values = decision.envValues ?? {};
       for (const name of names) if (typeof values[name] === "string") grantedEnv[name] = values[name]!;
       leading.push({ role: "event", text: "Environment · " + names.join(", ") });
       refresh();
-      return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])), already, blocked });
+      return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])), already, blocked, hostOnly: true });
     };
     // One command the CLI's own sandbox stopped (host-command.ts): shown on a card at this computer in every mode, never remembered,
     // and run here once, outside that sandbox, with the variables granted this turn. Project deny rules and the command boundaries
@@ -970,7 +972,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : []),
           ...(memoryGuidance ? ["--- Tomverse Code project memory ---", memoryGuidance] : [])].join("\n\n"), zai: command.zai,
-        mode: runMode, env: process.env, extraEnv: grantedEnv, signal: control.abort.signal,
+        mode: runMode, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
           if (["message", "delta", "command", "tool", "files"].includes(event.type)) {
             proposals.git = null;

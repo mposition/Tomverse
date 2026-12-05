@@ -551,8 +551,6 @@ export type ExecRun = {
   diffOnly?: true;
   mode: PermissionModeId;
   env: NodeJS.ProcessEnv;
-  /** Variables granted on an env card for this turn; the provider's own fixed environment wins over them. */
-  extraEnv?: Record<string, string>;
   signal: AbortSignal;
   onEvent: (event: ExecEvent) => void;
   /** Claude Code and the ACP CLIs: asks the person; false denies. Called one request at a time. */
@@ -690,7 +688,7 @@ async function runProviderCliWith(run: ExecRun, mcpConfigFile: string | undefine
   let child: ChildProcess;
   try {
     child = spawn(launch.file, launch.args, {
-      cwd: run.cwd, env: withBrowserServer({ ...run.extraEnv, ...cliExecEnvironment(run.env, run.provider, run.platform, run.zai), ...(run.provider === "openai" && offered ? codexMcp(offered)?.env : {}) }),
+      cwd: run.cwd, env: withBrowserServer({ ...cliExecEnvironment(run.env, run.provider, run.platform, run.zai), ...(run.provider === "openai" && offered ? codexMcp(offered)?.env : {}) }),
       shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
     });
   } catch (error) {

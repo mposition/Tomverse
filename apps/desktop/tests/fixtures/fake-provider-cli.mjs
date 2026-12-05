@@ -31,17 +31,25 @@ function verificationReply(prompt) {
     : ["Running the trusted verification script.", "", "```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
 }
 
-// A command that needs a variable the command environment withholds: the CLI asks Desktop for it with an env block, and the next
-// pass reports whether the variable arrived. It also prints the value, which Desktop must not show.
+// A command that needs a variable the command environment withholds: the CLI asks Desktop for it with an env block. Once granted,
+// it asks Desktop to run the command (only Desktop's commands get the value; the CLI's own shell never does), and the command prints
+// the value, which Desktop must not show. The last pass reports the result and whether the CLI process itself had the variable.
 function envReply(prompt) {
   const marker = "Desktop project result (data):";
   const start = prompt.lastIndexOf(marker);
-  if (start < 0) {
+  const passes = prompt.split(marker).length - 1;
+  const last = start < 0 ? "" : prompt.slice(start, prompt.indexOf("\n", start));
+  if (passes === 0) {
     return ["The submit command needs a withheld variable.", "", "```tomverse-project",
       JSON.stringify({ kind: "env", names: ["TOMVERSE_FIXTURE_GRANTED"], reason: "npm run amux:idea needs the intake secret" }), "```"].join("\n");
   }
-  const value = process.env.TOMVERSE_FIXTURE_GRANTED;
-  return "Env result: " + prompt.slice(start, prompt.indexOf("\n", start)) + " | variable " + (value ? "present" : "absent") + " | printed " + (value ?? "");
+  if (passes === 1 && last.includes('\\"status\\":\\"granted\\"')) {
+    // process.env[...] rather than process.env.NAME: the latter names ".tomverse" (the app's data folder) and is refused before any card.
+    const probe = "const v = process.env['TOMVERSE_FIXTURE_GRANTED']; console.log((v ? 'variable present ' : 'variable absent ') + (v ?? ''))";
+    return ["Running the submit command through Desktop.", "", "```tomverse-project",
+      JSON.stringify({ kind: "command", argv: [process.execPath, "-e", probe], reason: "the command needs the granted variable" }), "```"].join("\n");
+  }
+  return "Env result: " + last + " | cli shell " + (process.env.TOMVERSE_FIXTURE_GRANTED ? "has it" : "lacks it");
 }
 
 // A verification command the CLI's own sandbox stopped (spawn EPERM): the CLI asks Desktop to run it outside the sandbox with a

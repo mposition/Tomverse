@@ -114,7 +114,8 @@ export function withoutGrantedCuts(text: string, values: readonly string[]) {
 }
 
 /** What the model is told: names only. */
-export function envGrantResult(request: EnvGrantRequest, outcome: { approved: boolean; values?: Record<string, string>; refused?: string; blocked?: string[]; already?: string[] }) {
+/** `hostOnly`: a provider CLI run, where only the commands Desktop runs for the CLI get the variables, never the CLI's own shell. */
+export function envGrantResult(request: EnvGrantRequest, outcome: { approved: boolean; values?: Record<string, string>; refused?: string; blocked?: string[]; already?: string[]; hostOnly?: boolean }) {
   const extra = {
     ...(outcome.already?.length ? { alreadySet: outcome.already } : {}),
     ...(outcome.blocked?.length ? { neverPassed: outcome.blocked, neverPassedReason: "Desktop never passes these names: they are not withheld secrets or Tomverse settings, or they change how a program, a provider CLI, Git or gh runs. Do not ask for them again." } : {}),
@@ -127,14 +128,16 @@ export function envGrantResult(request: EnvGrantRequest, outcome: { approved: bo
   const granted = Object.keys(outcome.values ?? {});
   const missing = request.names.filter((name) => !granted.includes(name));
   return JSON.stringify({ kind: "env", status: "granted", granted, ...(missing.length ? { notSet: missing } : {}), ...extra,
-    note: "These variables are set for the commands you run in the rest of this turn. Run the command again. Never print, echo or write their values." });
+    note: outcome.hostOnly
+      ? "Desktop sets these variables only for the commands it runs for you in the rest of this turn, not in your own shell. Run the command with a tomverse-project command block ({\"kind\":\"command\",...}); Desktop asks the person and runs it. Never print, echo or write their values."
+      : "These variables are set for the commands you run in the rest of this turn. Run the command again. Never print, echo or write their values." });
 }
 
 /** Prompt guidance: ask instead of failing, for this boundary and any other one Desktop can show a card for. */
 export const envGrantGuidance = (blockForm: boolean) => [
   "Permission boundaries: when a step will fail, or has failed, only because of a permission boundary (a variable withheld from the command environment such as a TOMVERSE_ name or a secret, token or key; a file outside the project; network access; another CLI's sign-in), do not tell the person to run it themselves. Ask through Desktop, which shows the person an approval card.",
   blockForm
-    ? 'For withheld environment variables, end the pass with just a fenced tomverse-project JSON block: {"kind":"env","names":["VARIABLE_NAME"],"reason":"why the command needs it"} (at most 8 names). If the person approves, the commands of the next pass have those variables; run the command again then.'
+    ? 'For withheld environment variables, end the pass with just a fenced tomverse-project JSON block: {"kind":"env","names":["VARIABLE_NAME"],"reason":"why the command needs it"} (at most 8 names). If the person approves, Desktop sets them only for commands it runs for you, never in your own shell: then run the command with a {"kind":"command"} block.'
     : "For withheld environment variables, call request_environment with the names and the reason; if the person approves, run the command again.",
   "For a file outside the project or another boundary, make the request with your normal tool: Desktop shows the card. Never print a granted value.",
 ].join(" ");

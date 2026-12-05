@@ -447,8 +447,9 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.getByText("GitHub read · github.com/example/private-docs/docs/AEO-03.md@main").first()).toBeAttached();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       // A command that needs a variable the command environment withholds: the CLI asks with an env block, Desktop shows the names
-      // and the reason on a card even in Allow all, and only after the person allows it do the next pass's commands get the value.
-      // The value itself never shows: not on the card, and not when the CLI prints it.
+      // and the reason on a card even in Allow all. After the person allows it, only the commands Desktop runs for the CLI get the value
+      // (here the command card that follows); the CLI process itself never does, so its model cannot read it.
+      // The value itself never shows: not on the cards, and not when the command prints it.
       await app!.evaluate(() => { process.env.TOMVERSE_FIXTURE_GRANTED = "granted-fixture-value"; });
       await newTask();
       await chooseCli("Claude Fixture Opus");
@@ -458,7 +459,12 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(envCard).toContainText("npm run amux:idea needs the intake secret");
       await expect(envCard).not.toContainText("granted-fixture-value");
       await answerCard("Allow once");
-      await expect(page.getByText(/Env result: .*"status":"granted".*\| variable present \| printed \[granted value withheld\]/).first()).toBeVisible({ timeout: 30_000 });
+      const grantedCommand = await openCard();
+      await expect(grantedCommand.getByTestId("approval-outside-sandbox")).toBeVisible();
+      await expect(grantedCommand.locator("body")).toContainText("TOMVERSE_FIXTURE_GRANTED");
+      await expect(grantedCommand.locator("body")).not.toContainText("granted-fixture-value");
+      await answerCard("Allow once");
+      await expect(page.getByText(/Env result: .*"status":"ran".*variable present \[granted value withheld\].*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
       await expect(page.getByText("Environment · TOMVERSE_FIXTURE_GRANTED").first()).toBeAttached();
       await expect(page.getByText(/granted-fixture-value/)).toHaveCount(0);
       assert.match((await seen()).wirePrompt, /\{"kind":"env","names":\["VARIABLE_NAME"\]/);
@@ -468,7 +474,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await send("Submit again [env-request]");
       await expect((await openCard()).getByTestId("approval-env-grant")).toContainText("TOMVERSE_FIXTURE_GRANTED");
       await answerCard("Deny");
-      await expect(page.getByText(/Env result: .*"status":"declined".*\| variable absent \| printed\s*$/).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(/Env result: .*"status":"declined".*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
       // A verification command the CLI's sandbox stopped (spawn EPERM): the CLI asks with a command block, Desktop shows that one command
       // on a card that says it runs outside the sandbox, and only after Allow once runs it here and gives the exit code and output back.
       await newTask();

@@ -118,7 +118,7 @@ export type RunnerOptions = {
     /**
      * A Desktop task can ask the person for environment variables the command environment withholds (a TOMVERSE_ name, a secret,
      * token or key). The host shows the names and reason on a card at that computer and answers with a result for the model (names
-     * only); grantedEnvironment then gives the approved values to the commands of this task.
+     * only); grantedEnvironment then gives the approved values to the foreground commands of this task (never a background one).
      */
     requestEnvironment?: (input: { names: string[]; reason: string }, signal: AbortSignal) => Promise<string>;
     grantedEnvironment?: () => Record<string, string>;
@@ -402,7 +402,6 @@ export class Runner {
         const window = options.journal.state.model.contextWindowTokens || 128_000;
         this.background = new BackgroundCommands({
             extraEnv: options.commandEnv,
-            granted: options.grantedEnvironment,
             launch: options.launchCommand,
             changed: (info) => {
                 this.recordBackground(info);

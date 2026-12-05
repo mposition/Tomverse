@@ -102,7 +102,7 @@ export class BackgroundCommands {
     private exitHook: (() => void) | null = null;
 
     constructor(
-        private readonly options: { extraEnv?: string[]; granted?: () => Record<string, string>; launch?: CommandLaunch; limit?: number } & BackgroundHooks = {},
+        private readonly options: { extraEnv?: string[]; launch?: CommandLaunch; limit?: number } & BackgroundHooks = {},
     ) {}
 
     get running() {
@@ -127,7 +127,7 @@ export class BackgroundCommands {
         }
         let child: ChildProcess;
         try {
-            child = spawnPlanned(plan, this.options.extraEnv ?? [], this.options.launch, this.options.granted?.() ?? {});
+            child = spawnPlanned(plan, this.options.extraEnv ?? [], this.options.launch);
         } catch (error) {
             throw new CommandError(`The command could not be started: ${(error as Error).message}`);
         }
