@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import sharp from "sharp";
-import { DIRECT_RASTER_MODELS, isDirectRasterProvider, RECRAFT_SIZE, type DirectRasterProvider } from "@/lib/directRasterModels";
+import { DIRECT_RASTER_MODELS, isDirectRasterProvider, promptOverByteLimit, RECRAFT_SIZE, type DirectRasterProvider } from "@/lib/directRasterModels";
 import { FAL_BRIA_BACKGROUND_REMOVAL, IMAGE_PHOTO_TOOL_SIZE, imagePhotoToolContract, RECRAFT_BACKGROUND_REMOVAL } from "@/lib/imagePhotoTools";
 import { IDEOGRAM_MODEL_ID, IDEOGRAM_OUTPUT_COST_MICRO_USD, IDEOGRAM_SIZE, isIdeogramAssetUrl } from "@/lib/ideogramImageRequest";
 
@@ -53,6 +53,7 @@ import { resolveProviderApiKey } from "@/lib/modelRegistryShared";
 import {
   IMAGE_PROVIDER_RETRY_DELAYS_MS,
   IMAGE_PROVIDER_TIMEOUT_MS,
+  IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS,
   type ImageGenerationFailurePhase,
 } from "@/lib/imageGenerationStateCore";
 import {
@@ -1488,6 +1489,10 @@ const generateWithDirectRaster = async (
   }
   const isSeedream = provider === "byteplus";
   const isMiniMax = provider === "minimax";
+  // Refused at request time (lib/imageGenerationService.ts); checked again before the paid call.
+  if (promptOverByteLimit(input.prompt, [provider])) {
+    throw new ImageProviderError("provider_failed", "The prompt exceeds the provider's byte limit.");
+  }
   const apiKey = (isSeedream ? process.env.ARK_API_KEY : isMiniMax ? process.env.MINIMAX_API_KEY : process.env.RECRAFT_API_TOKEN)?.trim();
   if (!apiKey) throw new ImageProviderError("provider_failed", "Image provider API key is not configured.");
   const recraftEdit = provider === "recraft" && Boolean(input.editImage);
@@ -1532,7 +1537,8 @@ const generateWithDirectRaster = async (
     : recraftEdit
       ? "https://external.api.recraft.ai/v1/images/imageToImage"
       : "https://external.api.recraft.ai/v1/images/generations";
-  const signal = AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
+  // MiniMax may take minutes; this single submission gets the attempt's whole provider window.
+  const signal = AbortSignal.timeout(isMiniMax ? IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS : PROVIDER_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(endpoint, {

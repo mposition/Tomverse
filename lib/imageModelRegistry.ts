@@ -32,7 +32,9 @@ import {
  * lookup, provider health and readiness. Keeping the name attached to that
  * meaning is what makes adding a gateway safe -- nothing has to be re-read.
  */
-export type ImageModelProvider = "openai" | "google" | "xai" | "fal" | "qwen" | "bfl" | "ideogram" | DirectRasterProvider;
+// Literals, not DirectRasterProvider: tests/providerDataDestinations.test.mjs reads
+// this declaration to prove every image provider has a privacy destination.
+export type ImageModelProvider = "openai" | "google" | "xai" | "fal" | "qwen" | "bfl" | "ideogram" | "byteplus" | "recraft" | "minimax";
 
 /**
  * Who made the model, which is a different question and is about to stop having

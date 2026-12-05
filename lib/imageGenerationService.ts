@@ -61,6 +61,7 @@ import {
   type ImageModelProvider,
 } from "@/lib/imageModelRegistry";
 import { optionForLegacyImageSize } from "@/lib/imageResolution";
+import { directRasterPromptByteLimit, promptOverByteLimit } from "@/lib/directRasterModels";
 import { refreshImageModelCatalog } from "@/lib/modelCatalog";
 import { imageExecutionDrift, imageExecutionProfile, stalePricingVersions } from "@/lib/modelCatalogCore";
 import {
@@ -534,6 +535,26 @@ export const requestImageGeneration = async (
       `The prompt exceeds the ${IMAGE_PROMPT_MAX_TOKENS}-token limit.`,
       undefined,
       { maxTokens: IMAGE_PROMPT_MAX_TOKENS, estimatedTokens: promptTokens }
+    );
+  }
+  // A model billed by its provider's own prompt tokens has a hard byte cap the
+  // estimate cannot give (lib/directRasterModels.ts). `maxTokens` restates the
+  // cap as the estimate the message shows for this prompt.
+  const overBytes = promptOverByteLimit(input.prompt, resolvedTargets.map((target) => target.model.provider));
+  if (overBytes) {
+    throw new ChatAccessError(
+      400,
+      "IMAGE_PROMPT_TOO_LONG",
+      `The prompt exceeds the ${overBytes.maxBytes}-byte limit of a selected model.`,
+      undefined,
+      {
+        maxTokens: Math.max(1, Math.floor((promptTokens * overBytes.maxBytes) / overBytes.promptBytes)),
+        estimatedTokens: promptTokens,
+        ...overBytes,
+        limitedModels: resolvedTargets
+          .filter((target) => directRasterPromptByteLimit(target.model.provider) !== null)
+          .map((target) => target.modelId),
+      }
     );
   }
 

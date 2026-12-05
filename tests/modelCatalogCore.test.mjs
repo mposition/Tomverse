@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { DIRECT_RASTER_MODELS, promptOverByteLimit } from "../lib/directRasterModels.ts";
+import { IMAGE_PROMPT_BUDGET_MICRO_USD } from "../lib/imageGenerationPricing.ts";
+
 import {
   IMAGE_MODEL_REGISTRY,
   getImageModel,
@@ -179,6 +182,17 @@ test("a runtime MiniMax H3 Image profile is admitted only at the 1K PNG floor an
     { prices: [{ ...price, credits: 29 }] },
     { deliveryMimeType: undefined, outputMimeTypes: ["image/jpeg", "image/png"] },
   ]) assert.equal(judge()({ ...minimax, ...override }).admitted, false, JSON.stringify(override));
+});
+
+test("a MiniMax prompt is capped in bytes so its real prompt cost stays within the reserved prompt budget", () => {
+  const contract = DIRECT_RASTER_MODELS.minimax;
+  // At most one byte-level token per UTF-8 byte, plus 173 tokens for the request wrapper.
+  assert.ok((contract.promptByteLimit + 173) * contract.inputTextUsdPerMillionTokens <= IMAGE_PROMPT_BUDGET_MICRO_USD);
+  assert.equal(promptOverByteLimit("가".repeat(666), ["minimax"]), null);
+  assert.deepEqual(promptOverByteLimit("가".repeat(667), ["minimax"]), { maxBytes: 2_000, promptBytes: 2_001 });
+  assert.deepEqual(promptOverByteLimit("a".repeat(2_001), ["openai", "minimax"]), { maxBytes: 2_000, promptBytes: 2_001 });
+  // Providers whose image price includes the prompt have no byte cap.
+  assert.equal(promptOverByteLimit("a".repeat(10_000), ["byteplus", "recraft", "openai"]), null);
 });
 
 test("direct Ideogram requires an approved square price and a provider budget before admission", () => {

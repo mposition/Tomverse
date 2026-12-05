@@ -9,6 +9,7 @@ import {
   ImageProviderError,
   imageProviderRejectionDetail,
 } from "../lib/imageProviderAdapter.ts";
+import { IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS } from "../lib/imageGenerationStateCore.ts";
 
 // Required, not imported: the adapter reaches the registry through tsx's
 // CommonJS loader, and an ESM import of the same file is a second instance
@@ -754,6 +755,8 @@ test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and k
       await assert.rejects(generateImageWithProvider({ ...request, size: "1536x1024" }), /Unsupported direct/);
       const editImage = { bytes: Buffer.from("photo"), width: 10, height: 10, mimeType: "image/png", sha256: "a".repeat(64) };
       await assert.rejects(generateImageWithProvider({ ...request, editImage }), /cannot edit/);
+      // The prompt is billed by MiniMax tokens: past 2,000 UTF-8 bytes it is refused before the paid call.
+      await assert.rejects(generateImageWithProvider({ ...request, prompt: "가".repeat(667) }), /byte limit/);
       assert.equal(network.mock.callCount(), 0);
 
       network.mock.mockImplementation(async (url, init) => {
@@ -763,7 +766,12 @@ test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and k
         assert.equal(init.headers.Authorization, "Bearer minimax-test-key");
         return Response.json({ created: 1, data: [item], output_format: "png", usage, request_id: "mm-req-1" });
       });
+      // A single submission waits the attempt's whole provider window, not one try's 150s.
+      const timeout = t.mock.method(AbortSignal, "timeout");
       const result = await generateImageWithProvider(request);
+      assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS]);
+      assert.equal(IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS, 454_000);
+      timeout.mock.restore();
       assert.deepEqual(JSON.parse(network.mock.calls.at(-1).arguments[1].body), {
         model: "MiniMax-H3-Image", prompt: "private brief", size: "1024x1024", response_format: "b64_json",
         output_format: "png", n: 1, disable_prompt_enhanced: true,
@@ -778,6 +786,9 @@ test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and k
       // prompt from `inputTokens`: the text count, never the photo's share.
       assert.equal(result.inputTokens, 10);
       assert.equal(result.outputTokens, 4096);
+      // 666 three-byte characters are 1,998 bytes: under the cap, sent as written.
+      await generateImageWithProvider({ ...request, prompt: "가".repeat(666) });
+      assert.equal(JSON.parse(network.mock.calls.at(-1).arguments[1].body).prompt, "가".repeat(666));
       const reply = body => async () => Response.json({ data: [item], request_id: "mm-req-2", ...body });
       network.mock.mockImplementation(reply({ usage: { input_tokens: 7 } }));
       assert.equal((await generateImageWithProvider(request)).inputTokens, 7);

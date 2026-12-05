@@ -33,6 +33,13 @@ export const DIRECT_RASTER_MODELS = {
     apiModelId: MINIMAX_IMAGE_API_MODEL,
     sizes: ["1024x1024"],
     outputCostMicroUsd: 21_790,
+    // The prompt is billed by MiniMax's own tokenizer, which the shared estimate
+    // only approximates. A byte-level tokenizer spends at most one token per
+    // UTF-8 byte, so 2,000 bytes plus a 173-token allowance for the wrapper stays
+    // within 2,173 tokens: 2,173 x $2.30/M = 4,998 micro-USD, under the reserved
+    // prompt budget (5,000).
+    promptByteLimit: 2_000,
+    inputTextUsdPerMillionTokens: 2.3,
     pricing: "https://platform.minimax.io/docs/pricing/overview",
     docs: "https://platform.minimax.io/docs/api-reference/image-generation-h3-generations",
   },
@@ -41,3 +48,19 @@ export const DIRECT_RASTER_MODELS = {
 export type DirectRasterProvider = keyof typeof DIRECT_RASTER_MODELS;
 export const isDirectRasterProvider = (provider: unknown): provider is DirectRasterProvider =>
   provider === "byteplus" || provider === "recraft" || provider === "minimax";
+
+/**
+ * The UTF-8 byte cap on a prompt the provider bills by its own tokens; null
+ * where the image price already includes the prompt.
+ */
+export const directRasterPromptByteLimit = (provider: unknown): number | null =>
+  provider === "minimax" ? DIRECT_RASTER_MODELS.minimax.promptByteLimit : null;
+
+/** The tightest of the providers' byte caps when the prompt exceeds it, else null. */
+export const promptOverByteLimit = (prompt: string, providers: readonly unknown[]) => {
+  const limits = providers.flatMap((provider) => directRasterPromptByteLimit(provider) ?? []);
+  if (limits.length === 0) return null;
+  const maxBytes = Math.min(...limits);
+  const promptBytes = new TextEncoder().encode(prompt).byteLength;
+  return promptBytes > maxBytes ? { maxBytes, promptBytes } : null;
+};

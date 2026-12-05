@@ -640,10 +640,17 @@ MiniMax H3 Image는 채팅과 같은 `MINIMAX_API_KEY`로 `POST https://api.mini
 프롬프트 보강은 `disable_prompt_enhanced: true`로 끈다. 보강은 따로 과금되는 재작성이라 상한을 둘 수 없고,
 Tomverse에는 이미 Prompt Refiner가 있다. MiniMax는 토큰 단위로 과금하므로(1M당 입력 텍스트 $2.30, 출력 이미지 $3.80)
 가격표가 1K 텍스트→이미지 총액으로 보여 주는 $0.02179를 출력 원가 하한(21,790µUSD)으로 두고, 프롬프트는
-기존 프롬프트 예산(1,000토큰을 $5/M로 계산)이 덮는다. 정산은 응답 `usage`의 입력 텍스트 토큰으로
-프롬프트 비용을 매기고, 보고되지 않으면 예약한 프롬프트 상한으로 매긴다. 최악 비용이 26,790µUSD라 크레딧당 900µUSD 상한에서
+기존 프롬프트 예산(5,000µUSD)이 덮는다. 공용 토큰 추정치는 MiniMax 토크나이저의 상한이 아니므로, MiniMax 모델을
+고른 요청은 프롬프트를 UTF-8 2,000바이트로 제한한다(요청 단계에서 `IMAGE_PROMPT_TOO_LONG`, 유료 호출 직전에 한 번 더).
+바이트 단위 토크나이저는 1바이트에 토큰 하나를 넘지 않으므로 요청 포장분 173토큰을 더해도 2,173토큰 × $2.30/M ≈ 4,998µUSD로
+예약한 프롬프트 예산 안이다. 정산은 응답 `usage`의 입력 텍스트 토큰을 공용 단가($5/M)로 매기고(실제 단가보다 높게 기록되는
+보수적인 방향), 보고되지 않으면 예약한 프롬프트 상한(1,000토큰, 5,000µUSD)으로 매긴다. 최악 비용이 26,790µUSD라 크레딧당 900µUSD 상한에서
 최소 판매가는 30크레딧이다. 코드 registry에는 행이 없고, 운영자가 카탈로그 탭에서 공급자 `minimax`로 추가한다.
 HTTP 422와 장별 오류 1026(프롬프트)·1027(결과물)은 검열 거절로 분류하며 과금되지 않는다. 편집(`/v1/images/edits`)은 범위 밖이다.
+MiniMax는 클라이언트에 최대 600초를 기다리라고 안내하고, 연결이 끊겨도 끝난 이미지는 과금한다. 이 호출은 재시도하지 않으므로
+한 시도의 공급자 창 전체(150초 × 3 + 재시도 간격 4초 = 454초, `IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS`)를 시간 제한으로 쓴다.
+이 값은 시도 최악 시간(`IMAGE_ATTEMPT_WORST_CASE_MS`) 안이라 stale 판정·실행기·route 예산은 그대로다. 454초를 넘긴 호출은
+사용자 크레딧을 환불하고 공급자 예산은 예약액을 그대로 차감해 둔다(공급자 호출 실패의 기존 규칙). 실제 지연은 첫 실제 생성에서 확인한다.
 [MiniMax 이미지 API](https://platform.minimax.io/docs/api-reference/image-generation-h3-generations) · [MiniMax 가격](https://platform.minimax.io/docs/pricing/overview)
 
 Ideogram은 서버의 `IDEOGRAM_API_KEY`로 4.6 생성 API에 `quality`를 보내며,
