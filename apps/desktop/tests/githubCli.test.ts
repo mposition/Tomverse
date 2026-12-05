@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { gitInspectionForShell, gitPrGuidance, isGithubSignInProbe, readCliGitProposal, rejectedCliGitProposal, splitCliGitProposal } from "../src/host/provider-cli-github";
+import { describeGitResult, gitInspectionForShell, gitPrGuidance, isGithubSignInProbe, readCliGitProposal, rejectedCliGitProposal, splitCliGitProposal } from "../src/host/provider-cli-github";
 import {
   createPullRequest, checkRunReference, cleanExternalText, createFixtureGhRunner, createGhRunner, githubRepoOfRemote, parseChecks, parseView, readFailedCheckLog, readGhStatus,
   readPullRequestWithGh, type GhRunner,
@@ -102,7 +102,28 @@ test("a PR that exists after a label failure is reported with its URL and missin
     ]) };
   }, "example/site", "feature", { title: "A PR", draft: true, base: "develop", body: "", labels: ["ci:hold"] }, ".");
   assert.equal(created, 1);
-  assert.deepEqual(result, { state: "exists", url: "https://github.com/example/site/pull/9", missingLabels: ["ci:hold"] });
+  assert.deepEqual(result, { state: "exists", url: "https://github.com/example/site/pull/9", missingLabels: ["ci:hold"], labels: [] });
+});
+
+test("a created PR is read back, so the result reports the draft state and labels GitHub has, or says they were not confirmed", async () => {
+  const pr = { title: "A PR", draft: true, base: "develop", body: "", labels: ["ci:hold"] };
+  const answer = (view: { code: number; stdout: string }) => async (args: string[]) => {
+    if (args[1] === "create") return { code: 0, stdout: "https://github.com/example/site/pull/10\n", stderr: "" };
+    assert.deepEqual(args, ["pr", "view", "https://github.com/example/site/pull/10", "--repo", "example/site", "--json", "isDraft,labels"]);
+    return { ...view, stderr: "" };
+  };
+  const held = await createPullRequest(answer({ code: 0, stdout: JSON.stringify({ isDraft: true, labels: [{ name: "ci:hold" }] }) }), "example/site", "feature", pr, ".");
+  assert.deepEqual(held, { state: "created", url: "https://github.com/example/site/pull/10", draft: true, labels: ["ci:hold"] });
+  // Automation readied it and the label did not stick: the result says so instead of echoing the proposal.
+  const readied = await createPullRequest(answer({ code: 0, stdout: JSON.stringify({ isDraft: false, labels: [] }) }), "example/site", "feature", pr, ".");
+  assert.deepEqual(readied, { state: "created", url: "https://github.com/example/site/pull/10", draft: false, labels: [], missingLabels: ["ci:hold"] });
+  const unread = await createPullRequest(answer({ code: 1, stdout: "" }), "example/site", "feature", pr, ".");
+  assert.deepEqual(unread, { state: "created", url: "https://github.com/example/site/pull/10" });
+  const line = (pullRequest: import("../src/git-actions-contract").PullRequestOutcome) =>
+    describeGitResult({ status: "published", remote: "origin", branch: "feature", sha: "a".repeat(40), pullRequest }).split("\n")[1];
+  assert.equal(line(held), "PR · https://github.com/example/site/pull/10 · draft · labels ci:hold");
+  assert.equal(line(readied), "PR · https://github.com/example/site/pull/10 · ready for review · no labels · missing ci:hold");
+  assert.equal(line(unread), "PR · https://github.com/example/site/pull/10 · draft state and labels not confirmed");
 });
 
 const head = "a".repeat(40);
