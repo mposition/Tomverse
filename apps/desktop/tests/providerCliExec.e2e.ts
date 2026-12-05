@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -48,11 +52,13 @@ test("consecutive Claude tools collapse without hiding replies, failures or comm
 
 test("an existing task switches trusted CLI channels and uses the API only after selection and send", cliFixture, () => exerciseProviderCli("handoff"));
 
+test("Claude Code reads and clicks in the Desktop browser panel through its run's browser server, only with the switch on", cliFixture, () => exerciseProviderCli("browser"));
+
 test("a message sent while a CLI turn runs waits in an editable queue and continues the same task in order", cliFixture, () => exerciseProviderCli("queue"));
 
 test("Code acknowledges a delayed send immediately and reports the host GitHub sign-in without another shell approval", cliFixture, () => exerciseProviderCli("github"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github" | "queue") {
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github" | "browser" | "queue") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -216,6 +222,70 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     const seen = async () => JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: string[]; cwd: string; prompt: string; wirePrompt: string; response?: { response: { response: Record<string, unknown> } } };
     const sandbox = (args: string[]) => args[args.indexOf("--sandbox") + 1];
 
+    if (scenario === "browser") {
+      const site = createServer((request, reply) => {
+        reply.setHeader("Content-Type", "text/html; charset=utf-8");
+        reply.end(request.url === "/more" ? "<title>More</title><p>Second page</p>"
+          : '<title>Fixture admin</title><p>Fixture page marker 42</p><p><a id="more" href="/more">More details</a></p>');
+      });
+      site.listen(0, "127.0.0.1");
+      await once(site, "listening");
+      const address = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
+      try {
+        await page.evaluate(() => window.desktop.codeBrowser({ type: "agent-tools", enabled: true }));
+        await expect.poll(async () => (await state()).codeBrowserAgent).toBe(true);
+        await setPermission("allow_all");
+        await chooseCli("Claude Fixture Opus");
+        await send("Check the admin page [browser-panel] " + address);
+        // Reading and opening the local page need no card; the click is a card in Allow all too, offering the run for this origin.
+        const click = await openCard();
+        await expect(click.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        await expect(click.getByText("#more", { exact: true })).toBeVisible();
+        await answerCard("Allow for this run");
+        await expect(page.getByText("Browser page says: Fixture page marker 42; after the click: Second page")).toBeVisible({ timeout: 40_000 });
+        const run = await seen() as Awaited<ReturnType<typeof seen>> & { tools: string[]; opened: { isError?: boolean }; clicked: { isError?: boolean } };
+        assert.deepEqual(run.tools, ["browser_click", "browser_console", "browser_navigate", "browser_read", "browser_screenshot", "browser_type"]);
+        assert.notEqual(run.opened.isError, true);
+        assert.notEqual(run.clicked.isError, true, "the approved click ran");
+        const allowed = run.args[run.args.indexOf("--allowedTools") + 1]!.split(",");
+        assert.ok(allowed.includes("mcp__tomverse_browser__browser_click"));
+        assert.ok(!allowed.includes("Bash"));
+        assert.match(run.wirePrompt, /keeps its own sign-ins/);
+        assert.match(run.wirePrompt, /Grep tool is not available/);
+        // The server's bearer reaches Claude Code in a private file of the run, never on its command line, and the file goes with the run.
+        assert.ok(!run.args.join(" ").includes("Bearer"));
+        const configFile = (run as unknown as { configFile: string }).configFile;
+        assert.match(configFile, /tomverse-mcp-[^\\/]+[\\/]mcp\.json$/);
+        await expect.poll(() => existsSync(configFile)).toBe(false);
+        await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+        // The tab moves to another page of the same site while the card is open: the approved click does nothing there.
+        await newTask();
+        await chooseCli("Claude Fixture Opus");
+        await send("Check the admin page once more [browser-panel] " + address);
+        const moved = await openCard();
+        await expect(moved.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        const tab = app!.windows().find((window) => !window.isClosed() && window.url() === address);
+        assert.ok(tab, "the panel's tab is a page of the app");
+        await tab.evaluate(() => { location.assign(new URL("/more", location.href).href); });
+        await expect.poll(() => tab.url()).toBe(address + "more");
+        await answerCard("Allow once");
+        await expect(page.getByText("after the click: Second page").last()).toBeVisible({ timeout: 40_000 });
+        const refused = await seen() as Awaited<ReturnType<typeof seen>> & { clicked: { isError?: boolean; content: Array<{ text?: string }> } };
+        assert.equal(refused.clicked.isError, true);
+        assert.match(refused.clicked.content.map((part) => part.text ?? "").join(" "), /moved to another page/);
+        // With the person's switch off, the next run has no browser server at all.
+        await newTask();
+        await page.evaluate(() => window.desktop.codeBrowser({ type: "agent-tools", enabled: false }));
+        await expect.poll(async () => (await state()).codeBrowserAgent).toBe(false);
+        await chooseCli("Claude Fixture Opus");
+        await send("Check the admin page again [browser-panel] " + address);
+        await expect(page.getByText("No browser server.")).toBeVisible({ timeout: 30_000 });
+        const off = await seen();
+        assert.equal(off.args[off.args.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
+        assert.doesNotMatch(off.wirePrompt, /tomverse_browser/);
+      } finally { site.close(); }
+      return;
+    }
     if (scenario === "queue") {
       // A CLI reads one prompt per run, so a message written while it works waits in the window's queue and goes out as the
       // next turn of the same task, in order, once the turn completes. "Send now" stops the turn and sends that message first.
