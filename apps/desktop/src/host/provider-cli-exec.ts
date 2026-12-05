@@ -266,8 +266,19 @@ function modelArgument(flag: string, model: string | undefined): string[] {
 const inherited = ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "ProgramData", "ProgramFiles",
   "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "SystemDrive", "PUBLIC", "ALLUSERSPROFILE", "HOMEDRIVE", "HOMEPATH", "USERDOMAIN",
   "COMPUTERNAME", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "USER", "USERNAME", "LOGNAME", "SHELL", "LANG", "LC_ALL",
-  "LC_CTYPE", "TZ", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+  "LC_CTYPE", "TZ", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"];
+
+/**
+ * What a Code runtime process is started with (main.ts forkRunner): the names cliExecEnvironment and the command environment pass on,
+ * so a CLI and the GitHub CLI find the person's own sign-in through the profile folders (APPDATA, HOME, USERPROFILE). Without them
+ * `gh` in a CLI's shell and Desktop's GitHub reads saw no sign-in. Only names on this list: never a token or a Tomverse variable.
+ */
+export function runtimeProcessEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
+  const wanted = new Set(inherited.map((name) => name.toLowerCase()));
+  return Object.fromEntries(Object.entries(source).filter((entry): entry is [string, string] =>
+    typeof entry[1] === "string" && wanted.has(entry[0].toLowerCase())));
+}
 
 /**
  * What the CLI is started with: the system and user-profile variables it needs to find its own sign-in, the PATH its tools run

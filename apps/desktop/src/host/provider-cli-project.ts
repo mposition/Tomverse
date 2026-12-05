@@ -8,6 +8,7 @@ import { assertProjectRoot, type ProjectRoot } from "./project-root";
 import { namesCredential } from "./provider-cli-acp";
 import type { CliApproval } from "./provider-cli-exec";
 import { projectScript, scriptForCommand } from "./project-scripts";
+import { githubRead } from "./provider-cli-github-read";
 
 const path = z.string().min(1).max(512);
 const gitView = z.enum(["status", "branch", "diff-stat", "log"]);
@@ -18,6 +19,7 @@ const localAction = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("list"), path: path.optional() }).strict(),
   z.object({ kind: z.literal("search"), text: z.string().min(1).max(200), path: path.optional() }).strict(),
   projectScript,
+  githubRead,
 ]);
 export type LocalAction = z.infer<typeof localAction>;
 export const localGuidance = 'For local project inspection, end the pass with just a fenced tomverse-project JSON block. Examples: {"kind":"git","view":"status"} (also branch, diff-stat or log), {"kind":"list","path":"."}, {"kind":"search","text":"symbol","path":"src"} (literal search, returns file and line), {"kind":"read","path":"src/example.ts","startLine":1,"endLine":80}. Desktop returns the real result in this turn. Prefer this to issuing shell commands that require a card.';

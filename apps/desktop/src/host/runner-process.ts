@@ -51,6 +51,8 @@ import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileRes
 import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./project-scripts";
 import { TASK_PROPOSAL_GUIDANCE } from "./provider-cli-task";
 import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, rejectedCliGitProposal, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
+import { githubReadForShell, githubReadGuidance, githubReadSummary, readGithubFile, type GithubRead } from "./provider-cli-github-read";
+import { createFixtureGhRunner, createGhRunner } from "./github-cli";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
@@ -768,8 +770,37 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const scriptGrant = () => permissionSetting?.mode === "allow_all" && command.projectTrustKey &&
       command.projectTrustKey === permissionSetting.projectTrustKey && !command.sourceProject ? permissionSetting.trustedScripts : undefined;
     const unconfirmedScripts = new Set<string>();
+    // GitHub reads go through this computer's own gh sign-in (provider-cli-github-read.ts), the same for every CLI. Allow all on a
+    // project without restrictive rules reads at once; any other mode asks the person first. Nothing is written and no token is held.
+    const githubReads = new Set<string>();
+    const readGithub = async (read: GithubRead, signal: AbortSignal) => {
+      if (command.project.remote) return "GitHub reads run on this computer only, not for a remote project.";
+      const summary = githubReadSummary(read);
+      if (githubReads.has(summary)) return "This GitHub read already ran in this turn. Use its earlier result.";
+      if (githubReads.size >= 8) return "This turn reached its GitHub read limit.";
+      // A project rule that refuses fetching github.com (the web_fetch rule the API run applies) refuses this read; unreadable rules refuse it too.
+      try {
+        const url = "https://github.com/" + read.repo;
+        const verdict = evaluatePermission({ approvalId: "github", toolCallId: "github", toolName: "web_fetch", input: { url }, web: { url, host: "github.com" } },
+          { mode: "ask", rules: projectRules() });
+        if (verdict.kind === "deny") return "A project permission rule refuses reading " + summary + ".";
+      } catch { return "The project permission rules could not be read, so Desktop did not read GitHub."; }
+      if (!(runMode === "allow_all" && canInspect("script"))) {
+        const decision = await askDecision({ id: randomUUID(), root: clean(command.project.path), tool: "GitHub read", canRemember: false,
+          inlineCodeApproval: true, atPcOnly: true, explanation: clean("Read " + summary + " with this computer's gh sign-in.") }, signal);
+        if (decision.action !== "once" && decision.action !== "run") return "The person declined this GitHub read.";
+      }
+      signal.throwIfAborted();
+      githubReads.add(summary);
+      leading.push({ role: "event", text: clean("GitHub read · " + summary) });
+      refresh();
+      const run = command.ghFixture && DESKTOP_FIXTURE_ALLOWED ? createFixtureGhRunner(command.ghFixture) : createGhRunner(process.env, command.project.path);
+      const result = await readGithubFile(run, read);
+      return detectSecrets(result).length ? JSON.stringify({ repo: read.repo, path: read.path, error: "The content looks like it holds a credential, so Desktop withheld it." }) : clean(result);
+    };
     const runLocal = async (action: LocalAction, signal: AbortSignal) => {
       signal.throwIfAborted();
+      if (action.kind === "github") return readGithub(action, signal);
       const redact = (text: string) => detectSecrets(text).length ? "[private output withheld]" : clean(text);
       try {
         const permissionKind = action.kind === "script" || action.kind === "git" ? action.kind : "file";
@@ -845,7 +876,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
           ...(claude ? [claudeSearchGuidance(canInspect())] : []),
           ...(browserMcp ? [cliBrowserGuidance({ web: command.browserWeb === true, acts: runMode !== "read_only" })] : []),
-          ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []),
+          ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn), ...(command.project.remote ? [] : [githubReadGuidance])] : []),
           ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : []),
@@ -877,7 +908,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           }
           if (event.type === "message") {
             const local = splitLocalProposal(event.text);
-            if (local && canInspect()) {
+            // A GitHub read is offered in every mode: outside Allow all it asks the person (readGithub).
+            if (local && (canInspect() || (local.proposal.kind === "github" && !command.project.remote))) {
               proposals.local = local.proposal;
               proposals.ssh = null;
               proposals.write = null;
@@ -966,6 +998,18 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           }
           if (runMode === "allow_all" && isGithubSignInProbe(approval)) {
             return { denied: true as const, byHost: true, note: githubCliGuidance(command.githubSignIn) };
+          }
+          // A plain `gh api` contents read is answered by the host with this computer's gh sign-in (asking first outside Allow all).
+          const github = command.project.remote ? null : githubReadForShell(approval);
+          if (github) {
+            if (claude) return { denied: true as const, byHost: true, note: "Desktop read this from GitHub itself (data): " + await readGithub(github, signal) };
+            const request: LocalAction = github;
+            if (acpResults.length < 4 && !acpResults.some(item => JSON.stringify(item.request) === JSON.stringify(request))) {
+              const receipt = { request, result: "Outcome unknown." };
+              acpResults.push(receipt);
+              pendingResults.push(readGithub(github, hostSignal).then(value => { receipt.result = value; }, () => {}));
+            }
+            return false;
           }
           if (canInspect()) {
             if (canInspect("file") && ordinaryFileRequest(approval, command.project, readWorkspace())) return true;

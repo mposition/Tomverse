@@ -93,7 +93,7 @@ import { createProviderCliHost } from "./provider-cli-host";
 import { createIndependentReviews, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
 import { independentReviewDecision, type IndependentReviewCandidate } from "../independent-review-contract";
 import { desktopIndependentReviewCopy } from "../../../../locales/desktopIndependentReview";
-import { readProviderCliModels } from "./provider-cli-exec";
+import { readProviderCliModels, runtimeProcessEnvironment } from "./provider-cli-exec";
 import { loginShellKind } from "./provider-cli-login";
 import { probeIsolatedClaudeAccount } from "./claude-account";
 import { probeIsolatedAcpAccount, probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
@@ -833,7 +833,8 @@ function setCodeTaskTitles(enabled: boolean) {
   broadcast();
 }
 
-// A completed saved task gets one title request. The journal and its messages remain untouched.
+// A completed saved task (an API run or a CLI run alike) gets one title request: the title model of Chat's titles.
+// Until it answers, and if it fails, the task keeps its title from the first question. The journal and its messages remain untouched.
 async function generateSavedCodeTitle(task: Task | null, source = projectRoot) {
   const id = task?.id;
   const file = codeHistoryDisplayFile(source);
@@ -1818,7 +1819,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   try {
     parallel.submit({ kind: "parallel", title: task.title, folder: project.path, isolated: !!worktree, worktree: worktree?.info,
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
-        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission,
+        provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, ...(fixture ? { ghFixture: ghFixtureFile(fixture.profile) } : {}),
         // The person's browser switches now (the runner gives them to Claude Code only); every request is checked again when it arrives.
         ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}) } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
@@ -2435,9 +2436,8 @@ const codeProjectHost = createCodeProjectHost({
 
 /** One Code runtime process. The open task and every task that runs next to it each get one of their own. */
 function forkRunner() {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name, value]) =>
-    value !== undefined && /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(name),
-  )) as Record<string, string>;
+  // The system and profile names a CLI and its tools need (provider-cli-exec.ts): without APPDATA and HOME, `gh` in a CLI's shell found no sign-in.
+  const env = runtimeProcessEnvironment(process.env);
   const child = utilityProcess.fork(join(__dirname, "runner-process.cjs"), [], {
     env: { ...env, TOMVERSE_DESKTOP_PROJECT_LOCKS: codeProjectLocks(), TOMVERSE_DESKTOP_CODE_MEMORY: codeMemoryDirectory(), ...extensionWorkerEnv(),
       TOMVERSE_DESKTOP_GIT_AGENT_SWITCH: gitIntegration.switchFile, TOMVERSE_DESKTOP_CODE_SANDBOX: codeSandboxDirectory(), ...remoteWorkerEnvironment() },
@@ -3698,8 +3698,10 @@ function setBrowserSession(account: BrowserAccount, saved: StoredDesktopSession,
   if (openingAccount) remoteDelegations.clear();
   browserSession = saved;
   if (openingAccount) {
-    try { state.codeTaskTitles = readFileSync(codeTitleConsentPath(saved.accountId), "utf8") === "true"; }
-    catch { state.codeTaskTitles = false; }
+    // Automatic titles are on until the person turns them off (owner direction 2026-12-05): no saved choice means on; a file that
+    // cannot be read keeps them off.
+    try { state.codeTaskTitles = readFileSync(codeTitleConsentPath(saved.accountId), "utf8").trim() !== "false"; }
+    catch (error) { state.codeTaskTitles = (error as NodeJS.ErrnoException).code === "ENOENT"; }
   }
   state.language = deviceLanguage ?? account.language ?? null;
   state.account = { stage: "connected", label: account.email ?? account.name ?? "Tomverse account", storage,

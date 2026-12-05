@@ -11,7 +11,7 @@ export function githubCliGuidance(state?: DesktopGithubSignIn) {
   const status = state === "ready" ? "Desktop verified an active github.com login on this computer."
     : state === "unconfirmed" ? "Desktop could not confirm its github.com login for this turn."
     : "The Desktop github.com login has not been checked for this turn.";
-  return status + " Desktop's Git panel uses the host's own gh sign-in. The provider shell has a separate environment. Never infer the host's sign-in from the sandbox, inspect token variables or GitHub CLI settings, or ask the person to supply credentials. Continue local work with project tools. For a requested PR, use the host Git proposal described below when available. Report publication only from its returned result.";
+  return status + " Desktop reads GitHub and runs its Git panel with this computer's own gh sign-in: read a GitHub file or folder, a private repository included, with the tomverse-project github block described below. Never inspect token variables or GitHub CLI settings, and never ask the person to supply credentials or copy a file. Continue local work with project tools. For a requested PR, use the host Git proposal described below when available. Report publication only from its returned result.";
 }
 
 const relativePath = z.string().max(512).regex(/^[A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*$/)
