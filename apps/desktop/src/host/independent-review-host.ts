@@ -211,9 +211,12 @@ export async function gateAgentGit(deps: { reviews: Pick<ReturnType<typeof creat
   // sign-out is under way, and Allow all would otherwise push without a card.
   if ((active && !active()) || deps.stopped() || owner.aborted) return { status: "error" };
   if (note.status === "findings" && !review.again) return { status: "error", code: "review-findings", review: note };
-  // The proposal after held findings: a person decides, unless this review found nothing.
-  const head = "diff" in review.candidate ? review.candidate.head : undefined;
-  const result = await run({ cardOnly: review.again === true && note.status !== "clean", ...(head ? { head } : {}) });
+  // The proposal after held findings: a person decides, unless this review found nothing. So do changes a paid API review in this run
+  // did not cover (or whose charge is unresolved): they wait for the person, never for Allow all. Only a commit a review actually read
+  // is bound as the head Allow all may push.
+  const waiting = note.status === "skipped" && (note.reason === "api-again" || note.reason === "api-unconfirmed");
+  const head = "diff" in review.candidate && note.status !== "skipped" ? review.candidate.head : undefined;
+  const result = await run({ cardOnly: waiting || (review.again === true && note.status !== "clean"), ...(head ? { head } : {}) });
   return result.status === "published" ? { ...result, review: note } : result;
 }
 

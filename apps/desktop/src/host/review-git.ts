@@ -375,9 +375,15 @@ export async function readTaskReviewPatch(project: ProjectRoot, base: TaskReview
     if (!current || !same(current.root, base.root) || !same(current.executable, base.executable)) return { reason: "diff" };
     await git(base.executable, base.root, ["merge-base", "--is-ancestor", base.head, current.head]);
     // committed: what a push would send, the commits since the task started (its starting commit to HEAD), and nothing uncommitted.
-    const from = committed ? base.head : base.tree;
-    const tree = committed ? current.head : await snapshotTree(base, current.head);
+    let from = committed ? base.head : base.tree;
+    let tree = committed ? current.head : await snapshotTree(base, current.head);
     if (!tree) return { reason: "diff" };
+    // Nothing left uncommitted: the task's changes are its commits, read the way the review before its pull request read them (edits
+    // made before the task that the task committed included), so the run's end does not count the same push as a different change.
+    if (!committed && tree === (await storeGit(base, ["rev-parse", current.head + "^{tree}"])).trim()) {
+      from = base.head;
+      tree = current.head;
+    }
     const paths = (await storeGit(base, ["diff", ...taskDiffOptions, "--name-only", "-z", from, tree, "--"])).split("\0").filter(Boolean);
     if (!paths.length) return { reason: "empty" };
     if (paths.length > MAX_REVIEW_FILES) return { reason: "diff" };

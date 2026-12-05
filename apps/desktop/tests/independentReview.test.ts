@@ -406,3 +406,16 @@ test("a review before a pull request waits for a review of the same changes alre
   assert.equal(pushes, 0);
   assert.equal(calls, 2);
 });
+
+test("changes a paid API review in the same run did not cover go to the person's card, and an unreviewed commit is never bound as the head", async () => {
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(_input, _signal, name) { name("Reviewer"); return { result: { ...goodResult, findings: [] } }; } });
+  const gates: AgentGitGate[] = [];
+  const run = async (gate: AgentGitGate): Promise<AgentGitResult> => { gates.push(gate); return published; };
+  const deps = { reviews, stopped: () => false };
+  const first = { route: "api" as const, providers: ["openai"], diff, head: "c".repeat(40), run: "r1" };
+  assert.equal((await gateAgentGit(deps, proposal(first), signal(), () => true, run)).status, "published");
+  const later = await gateAgentGit(deps, proposal({ ...first, diff: diff + "\n+later", head: "d".repeat(40) }), signal(), () => true, run);
+  assert.equal(later.status === "published" && later.review?.status, "skipped");
+  assert.deepEqual(gates, [{ cardOnly: false, head: "c".repeat(40) }, { cardOnly: true }]);
+});

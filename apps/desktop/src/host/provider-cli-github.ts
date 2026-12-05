@@ -56,7 +56,7 @@ export function describeGitResult(reply: import("../git-actions-contract").Agent
   if (!("url" in pr)) return pushed + "\nPR · " + pr.state + reviewLine(reply.review);
   // What GitHub has now, read back after creation: report this, not the proposal, as the pull request's draft state and labels.
   const state = pr.labels === undefined ? "draft state and labels not confirmed"
-    : (pr.draft === undefined ? "" : pr.draft ? "draft" : "ready for review") + (pr.draft === undefined ? "" : " · ")
+    : (pr.draft === undefined ? "draft state not confirmed" : pr.draft ? "draft" : "ready for review") + " · "
       + (pr.labels.length ? "labels " + pr.labels.join(", ") : "no labels");
   return pushed + "\nPR · " + pr.url + " · " + state + (pr.missingLabels?.length ? " · missing " + pr.missingLabels.join(", ") : "") + reviewLine(reply.review);
 }

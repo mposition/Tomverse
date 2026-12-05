@@ -341,3 +341,23 @@ test("a .gitattributes changed in the working tree stops the snapshot, since att
   writeFileSync(join(root, "src", "a.ts"), "changed\n");
   assert.equal(await captureTaskReviewBase(bindProjectRoot(root), privateDir), "dirty");
 });
+
+test("once everything is committed the run's end reads the same changes as the review before the pull request", { skip: !gitAvailable }, async (t) => {
+  const { root } = makeRepo(t);
+  const project = bindProjectRoot(root);
+  writeFileSync(join(root, "README.md"), "edited before the task\n");
+  const base = await captureTaskReviewBase(project, privateDir);
+  assert.ok(typeof base === "object");
+  writeFileSync(join(root, "src", "task.ts"), "export const task = 1;\n");
+  git(root, "add", "src/task.ts", "README.md");
+  git(root, "commit", "-q", "-m", "task");
+  const committed = await readTaskReviewPatch(project, base, { committed: true });
+  assert.ok("diff" in committed);
+  assert.deepEqual(await readTaskReviewPatch(project, base), committed);
+  // An edit left uncommitted afterwards is read against the starting snapshot again.
+  writeFileSync(join(root, "src", "task.ts"), "export const task = 2;\n");
+  const worktree = await readTaskReviewPatch(project, base);
+  assert.ok("diff" in worktree);
+  assert.doesNotMatch(worktree.diff, /edited before the task/);
+  disposeTaskReviewBase(base);
+});

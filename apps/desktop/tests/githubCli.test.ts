@@ -124,6 +124,7 @@ test("a created PR is read back, so the result reports the draft state and label
   assert.equal(line(held), "PR · https://github.com/example/site/pull/10 · draft · labels ci:hold");
   assert.equal(line(readied), "PR · https://github.com/example/site/pull/10 · ready for review · no labels · missing ci:hold");
   assert.equal(line(unread), "PR · https://github.com/example/site/pull/10 · draft state and labels not confirmed");
+  assert.equal(line({ state: "created", url: "https://github.com/example/site/pull/10", labels: ["ci:hold"] }), "PR · https://github.com/example/site/pull/10 · draft state not confirmed · labels ci:hold");
 });
 
 const head = "a".repeat(40);
