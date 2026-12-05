@@ -311,6 +311,16 @@ test("the demo video keeps its poster visible until a frame is decoded", () => {
   }
 });
 
+test("the compare-ai-models demo video spans the full width under the copy on desktop", () => {
+  let columns = null;
+  root.walkRules((rule) => {
+    if (rule.parent?.type === "atrule") return;
+    if (rule.selector === '.tv-page[data-guide="compare-ai-models"] .gd-top') rule.walkDecls("grid-template-columns", (decl) => { columns = decl.value; });
+  });
+  assert.equal(columns, "minmax(0, 1fr)");
+  assert.match(read("components/marketing/v2/guides/GuidePage.tsx"), /data-guide=\{slug\}/);
+});
+
 test("the Review workspace keeps the per-provider hint visible in the phone chip list", () => {
   // The "model selected for each prompt" line used to be display:none under 768px, so phones
   // only saw provider names while desktop showed the hint.
