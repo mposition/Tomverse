@@ -7,6 +7,7 @@ import { Bot, Radio } from "lucide-react";
 import { useAdminMessages } from "@/components/admin/AdminLocaleProvider";
 import { adminFetch } from "@/lib/adminFetch";
 import { adminAmuxOwnerQueueMessages } from "@/lib/adminMessages/amuxOwnerQueue";
+import { adminRecentAuthenticationHref } from "@/lib/adminReauthenticationCore";
 import { formatAestDateTime } from "@/lib/adminUiCore";
 import {
   AMUX_DM_RELAY_RUNBOOK_URL, amuxOwnerQueueDmButton,
@@ -69,7 +70,7 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
 }) {
   const copy = useAdminMessages(adminAmuxOwnerQueueMessages);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<"done" | "refused" | "failed" | null>(null);
+  const [notice, setNotice] = useState<"done" | "retried" | "reauth" | "refused" | "failed" | null>(null);
   if (!dm) return null;
   // Absent (not read) or null (the read failed): the relay is not judged down.
   const button = amuxOwnerQueueDmButton(dm, relay ?? null);
@@ -85,7 +86,8 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ taskId, source: dm.source, action: dm.action, sourceId: dm.sourceId }),
       });
-      setNotice(response.ok ? "done" : response.status === 409 ? "refused" : "failed");
+      setNotice(response.ok ? (dm.action === "retry" ? "retried" : "done") : response.status === 428 ? "reauth" :
+        response.status === 409 ? "refused" : "failed");
     } catch {
       setNotice("failed");
     } finally {
@@ -128,8 +130,10 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
       </div>
       {button === "relay_check" ? <p className="mt-1 text-xs text-zinc-500">{copy.dmRequest.relay.checkHint}</p> : null}
       {notice ? (
-        <p className={`mt-2 text-sm ${notice === "done" ? "text-emerald-300" : "text-amber-200"}`}
-          role="status" data-testid="amux-owner-queue-dm-request-notice">{copy.dmRequest[notice]}</p>
+        <p className={`mt-2 text-sm ${notice === "done" || notice === "retried" ? "text-emerald-300" : "text-amber-200"}`}
+          role="status" data-testid="amux-owner-queue-dm-request-notice">{notice === "reauth" ? (
+            <Link className="underline" href={adminRecentAuthenticationHref("/admin/amux-execution?tab=review")}>
+              {copy.dmRequest.reauth}</Link>) : copy.dmRequest[notice]}</p>
       ) : null}
       {button === "resend" || button === "request" ? (
         <p className="mt-1 text-xs text-zinc-500">{copy.dmRequest.confirmNote}</p>

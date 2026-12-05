@@ -13,11 +13,12 @@ const mod = (path: string) => pathToFileURL(resolve(root, path)).href;
 const world = {
   session: { user: { id: "operator-1" } } as { user: { id: string } } | null,
   canWrite: true,
+  recent: true,
   calls: [] as Array<Record<string, unknown>>,
   outcome: "done" as "done" | "refused" | "throw",
 };
 const reset = () => {
-  world.session = { user: { id: "operator-1" } }; world.canWrite = true; world.calls = []; world.outcome = "done";
+  world.session = { user: { id: "operator-1" } }; world.canWrite = true; world.recent = true; world.calls = []; world.outcome = "done";
 };
 
 let installed = false;
@@ -41,6 +42,12 @@ async function loadRoute(): Promise<{ POST: (request: Request) => Promise<Respon
         if (!parsed.success) throw new Error("invalid request");
         return parsed.data;
       } } });
+    class StaleStepUp extends Error {}
+    mock.module(mod("lib/adminReauthentication.ts"), { namedExports: {
+      assertRecentAdminAuthentication: async () => { if (!world.recent) throw new StaleStepUp("Sign in again."); } } });
+    mock.module(mod("lib/adminApproval.ts"), { namedExports: {
+      adminApprovalErrorResponse: (error: unknown) => error instanceof StaleStepUp ?
+        Response.json({ error: "Sign in again.", code: "ADMIN_REAUTHENTICATION_REQUIRED" }, { status: 428 }) : null } });
     mock.module(mod("lib/requestOrigin.ts"), { namedExports: {
       hasValidMutationOrigin: (request: Request) => request.headers.get("origin") === "https://tomverse.test" } });
     mock.module(mod("lib/amux/ownerQueueDmRequestService.ts"), { namedExports: {
@@ -74,6 +81,14 @@ test("an operator's press reaches the service once and answers requested", async
   const retry = { ...valid, action: "retry", sourceId: "settlement-1" };
   assert.equal((await POST(post(retry))).status, 200);
   assert.deepEqual(world.calls, [retry]);
+  // It runs the Task again: a stale step-up answers 428 and reaches nothing; asking the DM needs none.
+  reset(); world.recent = false;
+  const stale = await POST(post(retry));
+  assert.equal(stale.status, 428);
+  assert.equal(stale.headers.get("cache-control"), "private, no-store, max-age=0");
+  assert.deepEqual(world.calls, []);
+  assert.equal((await POST(post(valid))).status, 200);
+  assert.deepEqual(world.calls, [valid]);
 });
 
 test("nobody without ops:write from this origin reaches the service, and only the known shapes pass", async () => {

@@ -4,7 +4,9 @@ import { getServerSession } from "next-auth/next";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
+import { adminApprovalErrorResponse } from "@/lib/adminApproval";
 import { hasAdminPermission, isAdminSession } from "@/lib/adminAuth";
+import { assertRecentAdminAuthentication } from "@/lib/adminReauthentication";
 import { apiSecurityResponse, consumeApiRateLimit, readLimitedJson } from "@/lib/apiSecurity";
 import { requestAmuxOwnerQueueDm } from "@/lib/amux/ownerQueueDmRequestService";
 import { authOptions } from "@/lib/auth";
@@ -17,7 +19,8 @@ import { hasValidMutationOrigin } from "@/lib/requestOrigin";
 //
 // It files nothing with the Decision Maker itself: the relay files the card on
 // its next tick, and the answer stays a proposal the owner confirms. `retry`
-// is the person's own decision on a settlement handed to them. `ops:write`,
+// is the person's own decision on a settlement handed to them: it runs the Task
+// again, so like every escalation retry it also needs a recent step-up (428). `ops:write`,
 // the same permission every escalation and proposal route checks.
 
 const noStore = { "Cache-Control": "private, no-store, max-age=0" };
@@ -44,10 +47,16 @@ export async function POST(request: Request): Promise<Response> {
     await consumeApiRateLimit(request, session.user.id, "admin-amux-owner-queue-dm-request",
       { minute: 10, day: 200 });
     const parsed = await readLimitedJson(request, 1_024, body);
+    if (parsed.action === "retry") await assertRecentAdminAuthentication(session);
     const result = await requestAmuxOwnerQueueDm({ session, request, ...parsed });
     if (result.outcome === "refused") return json({ error: "refused", reason: result.reason }, 409);
     return json({ status: "requested", settlementId: result.settlementId });
   } catch (error) {
+    const approval = adminApprovalErrorResponse(error);
+    if (approval) {
+      approval.headers.set("Cache-Control", noStore["Cache-Control"]);
+      return approval;
+    }
     const security = apiSecurityResponse(error);
     if (security) {
       security.headers.set("Cache-Control", noStore["Cache-Control"]);
