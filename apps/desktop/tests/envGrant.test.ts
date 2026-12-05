@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { envGrantGuidance, envGrantRequest, envGrantResult, grantableNames, readGrantedValues, redactableValues, withoutGrantedEdges, withoutGrantedValues } from "../src/host/env-grant";
+import { envGrantGuidance, envGrantRequest, envGrantResult, grantableNames, planEnvGrant, readGrantedValues, redactableValues, withoutGrantedCuts, withoutGrantedEdges, withoutGrantedValues } from "../src/host/env-grant";
 import { readLocalProposal } from "../src/host/provider-cli-project";
 
 test("only plain variable names are asked for, and names that change how programs start are never granted", () => {
@@ -53,4 +53,19 @@ test("a CLI asks with an env block, and the guidance tells every provider to ask
     assert.match(guidance, /do not tell the person to run it themselves/);
     assert.match(guidance, /Never print a granted value/);
   }
+});
+
+test("a value cut by the omission in bounded output shows on neither side, and repeat or never-passed names are reported, not asked again", () => {
+  const value = "s3cret-value";
+  const bounded = "start output s3cr\n[... 5000 bytes omitted ...]\net-value end";
+  assert.equal(withoutGrantedCuts(bounded, [value]), "start output \n[... 5000 bytes omitted ...]\n end");
+  assert.equal(withoutGrantedCuts("ok s3cret-value ok", [value]), "ok [granted value withheld] ok");
+  assert.equal(withoutGrantedCuts("no values here", []), "no values here");
+  assert.deepEqual(planEnvGrant(["my_secret", "OTHER_SECRET", "GIT_ASKPASS", "PLAIN"], { MY_SECRET: value }, "win32"),
+    { names: ["OTHER_SECRET"], already: ["my_secret"], blocked: ["GIT_ASKPASS", "PLAIN"] });
+  assert.deepEqual(planEnvGrant(["my_secret"], { MY_SECRET: value }, "linux").names, ["my_secret"]);
+  const result = JSON.parse(envGrantResult({ names: ["OTHER_SECRET"], reason: "r" }, { approved: true, values: { OTHER_SECRET: "" }, already: ["my_secret"], blocked: ["GIT_ASKPASS"] }));
+  assert.deepEqual(result.alreadySet, ["my_secret"]);
+  assert.deepEqual(result.neverPassed, ["GIT_ASKPASS"]);
+  assert.match(result.neverPassedReason, /never passes/);
 });

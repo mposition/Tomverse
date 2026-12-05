@@ -37,3 +37,12 @@ test("the CLI gets the outcome; a declined card says so, and output that looks l
   assert.equal(long.stdout.length, 12_000);
   assert.ok(long.stdout.endsWith("END"), "the end of the output, where test runners print the summary, is kept");
 });
+
+test("output is redacted whole before it is cut to its end, so a cut never splits a value", () => {
+  const value = "s3cret-value";
+  const redact = (text: string) => text.split(value).join("[granted value withheld]");
+  // Cut to its last 12,000 characters, the raw output would start inside the value ("alue").
+  const stdout = "x".repeat(100) + value + "y".repeat(11_996);
+  const result = JSON.parse(hostCommandResult("npm test", { status: "ran", result: ran({ stdout }), confirmed: true }, redact, () => false));
+  assert.doesNotMatch(result.stdout, /alue/);
+});

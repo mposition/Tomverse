@@ -52,7 +52,7 @@ import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./projec
 import { TASK_PROPOSAL_GUIDANCE } from "./provider-cli-task";
 import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, rejectedCliGitProposal, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
 import { githubReadForShell, githubReadGuidance, githubReadSummary, readGithubFile, type GithubRead } from "./provider-cli-github-read";
-import { envGrantGuidance, envGrantRequest, envGrantResult, grantableNames, redactableValues, withoutGrantedEdges, withoutGrantedValues, type EnvGrantAction } from "./env-grant";
+import { envGrantGuidance, envGrantRequest, envGrantResult, planEnvGrant, redactableValues, withoutGrantedCuts, withoutGrantedEdges, withoutGrantedValues, type EnvGrantAction } from "./env-grant";
 import { HOST_COMMAND_LIMIT, hostCommandGuidance, hostCommandResult, type HostCommandAction } from "./host-command";
 import { CommandError, planCommand, runCommand } from "../../../tomverse-cli/src/commands.js";
 import { createFixtureGhRunner, createGhRunner } from "./github-cli";
@@ -819,17 +819,17 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const grantEnv = async (action: EnvGrantAction, signal: AbortSignal) => {
       const request = { names: action.names, reason: action.reason };
       if (command.project.remote) return envGrantResult(request, { approved: false, refused: "A remote project's commands run on the other machine; Desktop does not pass this computer's variables there." });
-      const names = grantableNames(action.names).filter((name) => !Object.hasOwn(grantedEnv, name));
-      if (!names.length) return envGrantResult(request, { approved: false, refused: "These names are already set for this turn or cannot be passed to a command." });
+      const { names, already, blocked } = planEnvGrant(action.names, grantedEnv);
+      if (!names.length) return envGrantResult(request, { approved: false, refused: "There is nothing new to ask for.", already, blocked });
       if (++envCards > 3) return envGrantResult(request, { approved: false, refused: "This turn reached its limit of environment requests." });
       const decision = await askDecision({ id: randomUUID(), root: clean(command.project.path), tool: "Environment variables", canRemember: false,
         atPcOnly: true, envGrant: { names, reason: clean(action.reason) } }, signal);
-      if (decision.action !== "once" || signal.aborted) return envGrantResult({ ...request, names }, { approved: false });
+      if (decision.action !== "once" || signal.aborted) return envGrantResult({ ...request, names }, { approved: false, already, blocked });
       const values = decision.envValues ?? {};
       for (const name of names) if (typeof values[name] === "string") grantedEnv[name] = values[name]!;
       leading.push({ role: "event", text: "Environment · " + names.join(", ") });
       refresh();
-      return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])) });
+      return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])), already, blocked });
     };
     // One command the CLI's own sandbox stopped (host-command.ts): shown on a card at this computer in every mode, never remembered,
     // and run here once, outside that sandbox, with the variables granted this turn. Project deny rules and the command boundaries
@@ -839,7 +839,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const runOutsideSandbox = async (action: HostCommandAction, signal: AbortSignal) => {
       const display = action.command ?? (action.argv ?? []).join(" ");
       const answer = (outcome: Parameters<typeof hostCommandResult>[1], shown = display) =>
-        hostCommandResult(shown, outcome, clean, (text) => detectSecrets(text).length > 0);
+        hostCommandResult(shown, outcome, (text) => withoutGrantedCuts(clean(text), redactableValues(grantedEnv)), (text) => detectSecrets(text).length > 0);
       if (command.project.remote) return answer({ status: "refused", reason: "A remote project's commands run on the other machine, not here." });
       if (runMode === "read_only" || permissionSetting?.mode === "read_only") return answer({ status: "refused", reason: "Read only: Desktop runs no command for this task." });
       let plan: ReturnType<typeof planCommand>;
@@ -1965,8 +1965,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       if (!parsed.success) return JSON.stringify({ kind: "env", status: "refused", reason: "Give 1 to 8 variable names and a short reason." });
       const request = parsed.data;
       if (remote) return envGrantResult(request, { approved: false, refused: "A remote project's commands run on the other machine; Desktop does not pass this computer's variables there." });
-      const names = grantableNames(request.names).filter((name) => !Object.hasOwn(grantedEnv, name));
-      if (!names.length) return envGrantResult(request, { approved: false, refused: "These names are already set for this task or cannot be passed to a command." });
+      const { names, already, blocked } = planEnvGrant(request.names, grantedEnv);
+      if (!names.length) return envGrantResult(request, { approved: false, refused: "There is nothing new to ask for.", already, blocked });
       if (++envCards > 3 || control.approval || control.cancelled || signal.aborted) {
         return envGrantResult(request, { approved: false, refused: "Desktop could not ask now. Do not repeat this request in this turn." });
       }
@@ -1986,10 +1986,10 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       control.approval = undefined;
       task.status = control.cancelled ? "stopping" : "running";
       publish();
-      if (answer.action !== "once" || control.cancelled || signal.aborted) return envGrantResult({ ...request, names }, { approved: false });
+      if (answer.action !== "once" || control.cancelled || signal.aborted) return envGrantResult({ ...request, names }, { approved: false, already, blocked });
       for (const name of names) if (typeof answer.values?.[name] === "string") grantedEnv[name] = answer.values[name]!;
       addEvent("Environment · " + names.join(", "));
-      return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])) });
+      return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])), already, blocked });
     };
     control.runner = new Runner({
       requestEnvironment, grantedEnvironment: () => ({ ...grantedEnv }),
@@ -2010,7 +2010,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         } : undefined,
       taskSsh: command.taskSsh === true && !remote && !usesCodePlugin && !continuation ? taskSsh : undefined,
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
-      assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
+      assertAllowed, redactText: (text) => withoutGrantedCuts(clean(text), redactableValues(grantedEnv)), captureTransmission: true, echoCommandOutput: false,
       onBackgroundActivity: () => control.refresh?.(),
       web: {},
       // The main process gives it only where the server offers it (desktopCodeWebSearch); each call is an approval card.

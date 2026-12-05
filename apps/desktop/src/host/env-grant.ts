@@ -42,6 +42,19 @@ export function grantableNames(names: readonly string[], platform: NodeJS.Platfo
   });
 }
 
+/**
+ * What a card asks for: the grantable names not already granted in this run (case-insensitively on Windows), and the requested
+ * names Desktop never passes, which the model is told about so it does not assume they are set.
+ */
+export function planEnvGrant(requested: readonly string[], granted: Record<string, string>, platform: NodeJS.Platform = process.platform) {
+  const key = (name: string) => platform === "win32" ? name.toLowerCase() : name;
+  const allowed = grantableNames(requested, platform);
+  const allowedKeys = new Set(allowed.map(key));
+  const grantedKeys = new Set(Object.keys(granted).map(key));
+  const blocked = [...new Set(requested.filter((name) => !allowedKeys.has(key(name))))];
+  return { names: allowed.filter((name) => !grantedKeys.has(key(name))), already: allowed.filter((name) => grantedKeys.has(key(name))), blocked };
+}
+
 /** The values of approved names in Desktop's own environment (main process), and the names that are not set there. */
 export function readGrantedValues(names: readonly string[], env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform) {
   const lower = new Map(Object.keys(env).map((key) => [key.toLowerCase(), key]));
@@ -70,30 +83,50 @@ export function withoutGrantedValues(text: string, values: readonly string[]) {
  * For a window cut out of longer text (an output preview): removes the start when it is the end of a granted value and the
  * end when it is the start of one, so a value split across two windows shows in neither. Run withoutGrantedValues first.
  */
-export function withoutGrantedEdges(text: string, values: readonly string[]) {
+export function withoutGrantedEdges(text: string, values: readonly string[], edges: { start?: boolean; end?: boolean } = { start: true, end: true }) {
   let start = 0;
   let end = text.length;
   for (const value of values) {
-    for (let length = Math.min(value.length - 1, end - start); length > 0; length--) {
+    for (let length = Math.min(value.length - 1, end - start); edges.start && length > 0; length--) {
       if (text.startsWith(value.slice(-length), start)) { start += length; break; }
     }
-    for (let length = Math.min(value.length - 1, end - start); length > 0; length--) {
+    for (let length = Math.min(value.length - 1, end - start); edges.end && length > 0; length--) {
       if (text.slice(0, end).endsWith(value.slice(0, length))) { end -= length; break; }
     }
   }
   return text.slice(start, end);
 }
 
+/** The line a bounded command capture puts where it left output out (BoundedCapture.text in tomverse-cli). */
+const OMITTED = /\n\[\.\.\. \d+ bytes omitted \.\.\.\]\n/;
+
+/**
+ * Removes granted values from command output kept as its first and last part: whole values everywhere, and a value cut by the
+ * omission between the parts from both sides of it, so the two halves cannot be put together.
+ */
+export function withoutGrantedCuts(text: string, values: readonly string[]) {
+  const clean = withoutGrantedValues(text, values);
+  const mark = OMITTED.exec(clean);
+  if (!mark || !values.length) return clean;
+  const head = clean.slice(0, mark.index);
+  const tail = clean.slice(mark.index + mark[0].length);
+  return withoutGrantedEdges(head, values, { end: true }) + mark[0] + withoutGrantedEdges(tail, values, { start: true });
+}
+
 /** What the model is told: names only. */
-export function envGrantResult(request: EnvGrantRequest, outcome: { approved: boolean; values?: Record<string, string>; refused?: string }) {
-  if (outcome.refused) return JSON.stringify({ kind: "env", status: "refused", names: request.names, reason: outcome.refused });
+export function envGrantResult(request: EnvGrantRequest, outcome: { approved: boolean; values?: Record<string, string>; refused?: string; blocked?: string[]; already?: string[] }) {
+  const extra = {
+    ...(outcome.already?.length ? { alreadySet: outcome.already } : {}),
+    ...(outcome.blocked?.length ? { neverPassed: outcome.blocked, neverPassedReason: "Desktop never passes these names: they are not withheld secrets or Tomverse settings, or they change how a program, a provider CLI, Git or gh runs. Do not ask for them again." } : {}),
+  };
+  if (outcome.refused) return JSON.stringify({ kind: "env", status: "refused", names: request.names, reason: outcome.refused, ...extra });
   if (!outcome.approved) {
-    return JSON.stringify({ kind: "env", status: "declined", names: request.names,
+    return JSON.stringify({ kind: "env", status: "declined", names: request.names, ...extra,
       note: "The person declined. Do not ask again for these names in this turn, and do not ask the person to run the command themselves unless they ask how." });
   }
   const granted = Object.keys(outcome.values ?? {});
   const missing = request.names.filter((name) => !granted.includes(name));
-  return JSON.stringify({ kind: "env", status: "granted", granted, ...(missing.length ? { notSet: missing } : {}),
+  return JSON.stringify({ kind: "env", status: "granted", granted, ...(missing.length ? { notSet: missing } : {}), ...extra,
     note: "These variables are set for the commands you run in the rest of this turn. Run the command again. Never print, echo or write their values." });
 }
 

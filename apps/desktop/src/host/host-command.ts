@@ -37,7 +37,8 @@ export function hostCommandResult(display: string, outcome:
       note: "The person declined running this command outside the sandbox. Say that this check did not run and why; do not ask again for it in this turn." });
   }
   const { result, confirmed } = outcome;
-  const stream = (text: string, limit: number) => holdsSecret(text) ? "[private output withheld]" : redact(tail(text, limit));
+  // Redacted whole before it is cut, so no granted value is split by the cut.
+  const stream = (text: string, limit: number) => holdsSecret(text) ? "[private output withheld]" : tail(redact(text), limit);
   return JSON.stringify({ kind: "command", status: "ran", command, exitCode: result.exitCode, confirmed, timedOut: result.timedOut,
     cancelled: result.cancelled, started: !result.spawnError, stdout: stream(result.stdout, 12_000), stderr: stream(result.stderr, 4_000),
     ...(confirmed ? {} : { note: "The outcome is not certain. Do not run this command again in this turn; report what is known." }) });

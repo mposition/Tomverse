@@ -551,7 +551,6 @@ export type ExecRun = {
   diffOnly?: true;
   mode: PermissionModeId;
   env: NodeJS.ProcessEnv;
-  /** Variables the person approved for this turn on an environment card (env-grant.ts), set over the filtered environment. */
   /** Variables granted on an env card for this turn; the provider's own fixed environment wins over them. */
   extraEnv?: Record<string, string>;
   signal: AbortSignal;
