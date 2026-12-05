@@ -1,17 +1,16 @@
+import type { DenyList } from "./computer-backend";
+
 /**
- * Which windows the person can never pick for the computer tools. This is the only list: the window picker, the check at selection
- * and the check before every action all read it. It is by program (the executable name) and window class, never by title, because
- * a title is whatever the program writes; a program that is on the list stays out whatever it calls its window.
+ * The windows the agent never operates on the screen. This is the only list: the Windows script checks it, in the same call and
+ * right before every input, against the window under the point (a click or scroll) or the window with the keyboard (typing and keys),
+ * and the host checks the window with the keyboard before a screenshot. It is by program (the executable name) and window class,
+ * never by title, because a title is whatever the program writes.
  *
- * Why these: a terminal or shell would run commands without the command approvals; a browser may hold a signed-in account, a bank
- * or a payment page (web pages are the browser tools' job); a password manager and system settings hold secrets and security
- * controls; remote desktop and screen sharing tools act on another computer; the shell of the desktop (taskbar, Start, the desktop
- * itself) and the system's own prompts (UAC, sign-in, credential dialogs) are not applications. Tomverse Desktop itself is refused
- * by process id as well, so it cannot be driven by renaming anything.
- *
- * Windows and Linux (X11) have a backend. The names of both are in this one list and are checked on both: a program that is a
- * terminal, browser or password manager is refused wherever it runs. macOS has no backend, so it has no names here: it is "not
- * supported", not "supported with a shorter list". On Linux `app` is the name of the executable of the window's process.
+ * Why these: a terminal or shell would run commands without the command approvals (and the desktop shell starts programs from a
+ * click); a browser may hold a signed-in account, a bank or a payment page (web pages are the browser tools' job); a password
+ * manager and system settings hold secrets and security controls; remote desktop and screen sharing tools act on another
+ * computer; the system's own prompts (UAC, sign-in, credential dialogs) are the person's. Tomverse Desktop itself is refused by
+ * process id as well, so the agent can never answer its own approval card. The Linux names stay for a future backend.
  */
 
 /** Executable names without the extension, lower case. */
@@ -90,7 +89,7 @@ export type DenyReason = "terminal" | "browser" | "secrets" | "system" | "prompt
 
 export type DeniableWindow = { app: string; cls: string; pid: number };
 
-/** Why a window can never be chosen, or null. `ownPids`: the processes of Tomverse Desktop itself. */
+/** Why the agent never operates a window, or null. `ownPids`: the processes of Tomverse Desktop itself. */
 export function windowDenial(window: DeniableWindow, ownPids: readonly number[]): DenyReason | null {
   if (ownPids.includes(window.pid)) return "self";
   const app = window.app.trim().toLowerCase().replace(/\.exe$/, "");
@@ -100,4 +99,9 @@ export function windowDenial(window: DeniableWindow, ownPids: readonly number[])
   if (/^tomverse/.test(app)) return "self";
   const cls = DENIED_CLASSES.find(([name]) => name === window.cls);
   return cls ? cls[1] : null;
+}
+
+/** The list as the backend checks it (computer-backend.ts). */
+export function denyList(ownPids: readonly number[]): DenyList {
+  return { programs: DENIED_PROGRAMS.map(([name]) => name), classes: DENIED_CLASSES.map(([cls]) => cls), pids: ownPids };
 }
