@@ -11,7 +11,7 @@ import { resolveProgram, runProgram } from "./tool-process";
  * The GitHub CLI the person already installed and signed in to. Desktop never stores a GitHub token: every call here runs `gh`, which
  * reads its own saved sign-in. A runner returns `code: null` when `gh` could not start.
  */
-export type GhRunner = (args: readonly string[], options?: { cwd?: string; timeoutMs?: number }) => Promise<{ code: number | null; stdout: string; stderr: string }>;
+export type GhRunner = (args: readonly string[], options?: { cwd?: string; timeoutMs?: number; signal?: AbortSignal }) => Promise<{ code: number | null; stdout: string; stderr: string }>;
 
 const passthrough = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
   "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"];
@@ -34,7 +34,7 @@ export function createGhRunner(source: NodeJS.ProcessEnv = process.env, avoidFol
     (standardInstall ? resolveProgram("gh", { PATH: standardInstall }, avoidFolder) : null);
   if (!file) return null;
   const env = ghEnvironment(source);
-  return (args, options) => runProgram(file, args, { cwd: options?.cwd ?? tmpdir(), env, timeoutMs: options?.timeoutMs ?? 30_000, maxBytes: 8 * 1024 * 1024 });
+  return (args, options) => runProgram(file, args, { cwd: options?.cwd ?? tmpdir(), env, timeoutMs: options?.timeoutMs ?? 30_000, maxBytes: 8 * 1024 * 1024, signal: options?.signal });
 }
 
 /**

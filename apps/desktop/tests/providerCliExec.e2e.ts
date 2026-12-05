@@ -171,7 +171,10 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await page.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
     await expect.poll(async () => (await state()).account.stage).toBe("connected");
     await expect.poll(async () => (await state()).capabilities?.providerCliExec).toBe(true);
-    assert.equal((await state()).codeTaskTitles, false);
+    // Automatic titles are on until the person turns them off; the choice is kept per account.
+    assert.equal((await state()).codeTaskTitles, true);
+    await page.evaluate(() => window.desktop.setCodeTaskTitles(false));
+    await expect.poll(async () => (await state()).codeTaskTitles).toBe(false);
     await page.evaluate(() => window.desktop.setCodeTaskTitles(true));
     await expect.poll(async () => (await state()).codeTaskTitles).toBe(true);
 
@@ -393,6 +396,9 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       const pending = page.getByTestId("pending-code-send");
       await writeFile(join(profile, "gh-fixture.json"), JSON.stringify({ responses: [
         { args: "auth status", code: 0, stdout: "private-gh-account-detail", stderr: "private-gh-status-output" },
+        { args: "api graphql", code: 0, stdout: JSON.stringify({ data: { repository: {
+          target: { __typename: "Blob", text: "# AEO-03 fixture body", isBinary: false, isTruncated: false },
+          parent: { entries: [{ name: "AEO-03.md", mode: 0o100644 }] } } } }) },
       ] }));
       await setPermission("allow_all");
       await send(check);
@@ -429,6 +435,16 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect.poll(async () => (await seen()).response?.response.response.message).toContain("Desktop answered this read-only command itself");
       assert.match(String((await seen()).response?.response.response.message), /"command":"git rev-list --count HEAD","exitCode":0,"output":"1"/);
       await expect(page.getByText(/[$] git rev-list --count HEAD/).first()).toBeAttached();
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // A private GitHub file is read by the host with this computer's gh sign-in: the CLI's `gh api` never runs in its shell,
+      // Allow all needs no card, and the prompt tells every CLI how to ask for one.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Read https://github.com/example/private-docs/blob/main/docs/AEO-03.md [github-read]");
+      await expect.poll(async () => (await seen()).response?.response.response.message).toContain("# AEO-03 fixture body");
+      assert.match((await seen()).wirePrompt, /\{"kind":"github","repo":"OWNER\/REPO"/);
+      assert.doesNotMatch((await seen()).wirePrompt, /provider shell has a separate environment/);
+      await expect(page.getByText("GitHub read · github.com/example/private-docs/docs/AEO-03.md@main").first()).toBeAttached();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
       await chooseCli("Claude Fixture Opus");

@@ -105,7 +105,9 @@ test("Code shows only its task receipts and preserves Smart Adaptive pin and app
     await page.getByText("API requests · 2", { exact: true }).click();
     await expect(page.getByText("2 credits charged · 0 credits held · 0 receipts unconfirmed", { exact: true })).toBeVisible();
     await expect(page.getByText(/reported fake-small · catalog provider deepseek/)).toHaveCount(2);
-    assert.deepEqual(await notifications(), []);
+    // Notifications are on until the person turns them off.
+    const backgroundNotification = { title: "Tomverse Desktop", body: "A Code task finished." };
+    assert.deepEqual(await notifications(), [backgroundNotification]);
 
     const setNotifications = async (enabled: boolean) => {
       await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -117,14 +119,14 @@ test("Code shows only its task receipts and preserves Smart Adaptive pin and app
       assert.equal(await readFile(join(profile, "code-notifications.txt"), "utf8"), enabled ? "enabled" : "disabled");
       await page.getByRole("button", { name: "Code", exact: true }).click();
     };
-    await setNotifications(true);
+    await setNotifications(false);
 
     await select("fake-coder", "low");
     const fixed = await run("Low effort");
     assert.equal(fixed.task?.actual, "low");
     assert.equal(fixed.task?.transmission[0]?.catalogProvider, "openai");
-    const backgroundNotification = { title: "Tomverse Desktop", body: "A Code task finished." };
     assert.deepEqual(await notifications(), [backgroundNotification]);
+    await setNotifications(true);
     await setNotificationFocus(true);
     assert.equal((await run("Malformed effort")).task?.actual, undefined);
     assert.deepEqual(await notifications(), [backgroundNotification]);
