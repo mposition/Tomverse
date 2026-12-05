@@ -423,6 +423,8 @@ export type Snapshot = {
   codeBrowserAgent?: boolean;
   /** The agent may also open public https sites: the person's second switch (on top of codeBrowserAgent), or a test fixture. */
   codeBrowserWeb?: boolean;
+  /** "Let Code control Chrome too": the person's switch and the state of the link to the Tomverse Chrome extension. */
+  codeBrowserChrome?: { enabled: boolean; link: "off" | "waiting" | "connected" | "failed"; failure?: string };
   /** Dictation: the server offers it to this account, or this is a test build with the device fixture. */
   dictationAvailable?: boolean;
   /** A signed-in account can switch "Current location" on in Chat; the host reads the position only for a message sent while it is on. */
@@ -603,6 +605,9 @@ export type DesktopApi = {
   subscribeCodeComputer: (listener: (state: ComputerState) => void) => () => void;
   subscribeCodeBrowser: (listener: (state: BrowserState) => void) => () => void;
   subscribeCodeBrowserPick: (listener: (pick: ElementPick) => void) => () => void;
+  /** A question the person asked from the Tomverse Chrome side panel, to put into the open Code task as if typed there. */
+  subscribeChromeAsk: (listener: (ask: { id: string; text: string }) => void) => () => void;
+  chromeAskResult: (id: string, ok: boolean) => Promise<void>;
   codeTerminal: (command: TerminalCommand) => Promise<TerminalListing | TerminalInfo | TerminalReplayResult | void>;
   subscribeCodeTerminal: (listener: (event: TerminalEvent) => void) => () => void;
   webView: (command: WebViewCommand) => Promise<void>;

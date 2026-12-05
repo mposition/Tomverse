@@ -1,0 +1,22 @@
+:root { color-scheme: light dark; --bg: #0d0d0f; --panel: #17171a; --line: #2a2a2f; --text: #ececf1; --muted: #9a9aa5; --accent: #6fa8dc; }
+@media (prefers-color-scheme: light) { :root { --bg: #fafafa; --panel: #ffffff; --line: #e2e2e8; --text: #16161a; --muted: #62626d; --accent: #2f6fb0; } }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 13px/1.45 system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+header span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#status { padding: 8px 12px; color: var(--muted); }
+#status:empty { display: none; }
+#agent { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+main { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.message { white-space: pre-wrap; word-break: break-word; padding: 8px 10px; border-radius: 10px; max-width: 100%; }
+.message.user { align-self: flex-end; background: var(--panel); border: 1px solid var(--line); }
+.message.assistant { align-self: flex-start; }
+.message.streaming { color: var(--muted); }
+#approval { margin: 0 12px 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--accent); }
+form { margin: 0 12px 12px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+textarea { width: 100%; resize: none; border: 0; outline: none; background: transparent; color: inherit; font: inherit; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.row small { color: var(--muted); }
+button { border: 1px solid var(--line); background: var(--bg); color: inherit; border-radius: 8px; padding: 4px 10px; font: inherit; cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+.page-chip { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

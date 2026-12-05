@@ -26,6 +26,8 @@ export const browserCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("agent-tools"), enabled: z.boolean() }).strict(),
   // The person's second switch: the agent may open public https sites too (on by default; it needs the switch above).
   z.object({ type: z.literal("agent-web"), enabled: z.boolean() }).strict(),
+  // "Let Code control Chrome too": registers the Chrome host for this user and starts the link to the Tomverse extension (off by default).
+  z.object({ type: z.literal("agent-chrome"), enabled: z.boolean() }).strict(),
 ]);
 export type BrowserCommand = z.infer<typeof browserCommand>;
 /** agent: the tab belongs to the agent of the running task; working while one of its requests runs, stopped once the person took it back. */

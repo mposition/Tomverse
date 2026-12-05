@@ -1,0 +1,70 @@
+{
+  "extensionName": {
+    "message": "Tomverse for Chrome"
+  },
+  "extensionDescription": {
+    "message": "Permite que o agente do Code do Tomverse Desktop use um separador deste Chrome e que pergunte à sua tarefa do Code no painel lateral."
+  },
+  "actionTitle": {
+    "message": "Perguntar ao Tomverse"
+  },
+  "send": {
+    "message": "Enviar"
+  },
+  "hint": {
+    "message": "Enter envia. A pergunta vai para a tarefa aberta no Tomverse Desktop."
+  },
+  "placeholder": {
+    "message": "Pergunte à tarefa do Code aberta…"
+  },
+  "noTask": {
+    "message": "Abra um projeto no Code do Tomverse Desktop para perguntar aqui."
+  },
+  "status_connecting": {
+    "message": "A ligar ao Tomverse Desktop…"
+  },
+  "status_disconnected": {
+    "message": "Sem ligação ao Tomverse Desktop."
+  },
+  "status_not_installed": {
+    "message": "Ative «Permitir que o Code controle também o Chrome» nas definições do Tomverse Desktop."
+  },
+  "status_desktop_unavailable": {
+    "message": "O Tomverse Desktop não está em execução. Abra-o e mantenha-o aberto."
+  },
+  "status_desktop_closed": {
+    "message": "O Tomverse Desktop fechou a ligação. A voltar a ligar…"
+  },
+  "status_wrong_extension": {
+    "message": "Esta extensão não é a que o Tomverse Desktop permite."
+  },
+  "approvalInDesktop": {
+    "message": "O Tomverse Desktop aguarda a sua aprovação. Aprove ou recuse no Desktop."
+  },
+  "agentUsing": {
+    "message": "O agente está a usar o separador Tomverse."
+  },
+  "agentStopped": {
+    "message": "Tirou o separador Tomverse ao agente."
+  },
+  "takeOver": {
+    "message": "Assumir o controlo"
+  },
+  "resume": {
+    "message": "Deixar o agente continuar"
+  },
+  "includePage": {
+    "message": "Incluir este separador: $PAGE$",
+    "placeholders": {
+      "page": {
+        "content": "$1"
+      }
+    }
+  },
+  "sending": {
+    "message": "A enviar para o Tomverse Desktop…"
+  },
+  "notSent": {
+    "message": "A pergunta não foi enviada. Verifique a tarefa no Tomverse Desktop."
+  }
+}

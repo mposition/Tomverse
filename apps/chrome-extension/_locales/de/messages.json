@@ -1,0 +1,70 @@
+{
+  "extensionName": {
+    "message": "Tomverse for Chrome"
+  },
+  "extensionDescription": {
+    "message": "Lässt den Code-Agenten von Tomverse Desktop einen Tab dieses Chrome verwenden und Sie Ihre Code-Aufgabe im Seitenbereich fragen."
+  },
+  "actionTitle": {
+    "message": "Tomverse fragen"
+  },
+  "send": {
+    "message": "Senden"
+  },
+  "hint": {
+    "message": "Enter sendet. Ihre Frage geht an die in Tomverse Desktop geöffnete Aufgabe."
+  },
+  "placeholder": {
+    "message": "Die geöffnete Code-Aufgabe fragen…"
+  },
+  "noTask": {
+    "message": "Öffnen Sie ein Projekt in Code von Tomverse Desktop, um hier zu fragen."
+  },
+  "status_connecting": {
+    "message": "Verbindung zu Tomverse Desktop wird hergestellt…"
+  },
+  "status_disconnected": {
+    "message": "Nicht mit Tomverse Desktop verbunden."
+  },
+  "status_not_installed": {
+    "message": "Schalten Sie in den Einstellungen von Tomverse Desktop „Code auch Chrome steuern lassen“ ein."
+  },
+  "status_desktop_unavailable": {
+    "message": "Tomverse Desktop läuft nicht. Öffnen Sie es und lassen Sie es laufen."
+  },
+  "status_desktop_closed": {
+    "message": "Tomverse Desktop hat die Verbindung geschlossen. Neue Verbindung…"
+  },
+  "status_wrong_extension": {
+    "message": "Diese Erweiterung ist nicht die, die Tomverse Desktop erlaubt."
+  },
+  "approvalInDesktop": {
+    "message": "Tomverse Desktop wartet auf Ihre Genehmigung. Genehmigen oder ablehnen Sie sie in Desktop."
+  },
+  "agentUsing": {
+    "message": "Der Agent verwendet seinen Tomverse-Tab."
+  },
+  "agentStopped": {
+    "message": "Sie haben dem Agenten den Tomverse-Tab abgenommen."
+  },
+  "takeOver": {
+    "message": "Übernehmen"
+  },
+  "resume": {
+    "message": "Agent fortfahren lassen"
+  },
+  "includePage": {
+    "message": "Diesen Tab mitsenden: $PAGE$",
+    "placeholders": {
+      "page": {
+        "content": "$1"
+      }
+    }
+  },
+  "sending": {
+    "message": "Wird an Tomverse Desktop gesendet…"
+  },
+  "notSent": {
+    "message": "Die Frage wurde nicht gesendet. Prüfen Sie die Aufgabe in Tomverse Desktop."
+  }
+}

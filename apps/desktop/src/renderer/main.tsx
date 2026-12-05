@@ -941,6 +941,36 @@ function Desktop() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [proposedTick, task, requesting, prompt, canSendCode]);
 
+  // A question from the Tomverse Chrome side panel goes in as if typed here: Code is shown, the question fills the instruction box
+  // and the box is sent, so it follows the same route a typed message would (a new task, a follow-up, a provider CLI turn).
+  // A draft the person is typing is never replaced: the question is refused then and the side panel says so.
+  const chromeAsk = useRef<{ id: string; text: string } | null>(null);
+  const [chromeTick, setChromeTick] = useState(0);
+  useEffect(() => window.desktop.subscribeChromeAsk((ask) => {
+    if (chromeAsk.current) { void window.desktop.chromeAskResult(ask.id, false); return; }
+    chromeAsk.current = { id: ask.id, text: ask.text.slice(0, MAX_CODE_PROMPT_CHARACTERS) };
+    // The question goes to the Code task, so Code comes to the front (only the stable setters of select matter for "code").
+    select("code");
+    setChromeTick((tick) => tick + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), []);
+  useEffect(() => {
+    const ask = chromeAsk.current;
+    if (!ask) return;
+    if (surface !== "code") return;
+    if (prompt !== ask.text) {
+      if (promptValue.current.trim()) { chromeAsk.current = null; void window.desktop.chromeAskResult(ask.id, false); return; }
+      changeDraft(ask.text);
+      return;
+    }
+    chromeAsk.current = null;
+    const form = composerForm.current;
+    if (form) form.requestSubmit();
+    void window.desktop.chromeAskResult(ask.id, Boolean(form));
+    // changeDraft is re-created each render; the effect runs on the listed state changes only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chromeTick, prompt, surface]);
+
   function closeCodeHistorySearch() {
     setSearchOpen(false);
     setSearch("");

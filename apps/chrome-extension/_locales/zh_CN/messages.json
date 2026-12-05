@@ -1,0 +1,70 @@
+{
+  "extensionName": {
+    "message": "Tomverse for Chrome"
+  },
+  "extensionDescription": {
+    "message": "让 Tomverse Desktop 的 Code 智能体使用此 Chrome 的一个标签页，并可在侧边栏向 Code 任务提问。"
+  },
+  "actionTitle": {
+    "message": "向 Tomverse 提问"
+  },
+  "send": {
+    "message": "发送"
+  },
+  "hint": {
+    "message": "按 Enter 发送。问题会发送到 Tomverse Desktop 中打开的任务。"
+  },
+  "placeholder": {
+    "message": "向打开的 Code 任务提问…"
+  },
+  "noTask": {
+    "message": "请在 Tomverse Desktop 的 Code 中打开项目后在此提问。"
+  },
+  "status_connecting": {
+    "message": "正在连接 Tomverse Desktop…"
+  },
+  "status_disconnected": {
+    "message": "未连接到 Tomverse Desktop。"
+  },
+  "status_not_installed": {
+    "message": "请在 Tomverse Desktop 设置中开启“允许 Code 也控制 Chrome”。"
+  },
+  "status_desktop_unavailable": {
+    "message": "Tomverse Desktop 未运行。请打开并保持运行。"
+  },
+  "status_desktop_closed": {
+    "message": "Tomverse Desktop 关闭了连接。正在重新连接…"
+  },
+  "status_wrong_extension": {
+    "message": "此扩展不是 Tomverse Desktop 允许的扩展。"
+  },
+  "approvalInDesktop": {
+    "message": "Tomverse Desktop 正在等待你的批准。请在 Desktop 中批准或拒绝。"
+  },
+  "agentUsing": {
+    "message": "智能体正在使用它的 Tomverse 标签页。"
+  },
+  "agentStopped": {
+    "message": "你已从智能体接管 Tomverse 标签页。"
+  },
+  "takeOver": {
+    "message": "接管"
+  },
+  "resume": {
+    "message": "让智能体继续"
+  },
+  "includePage": {
+    "message": "附带此标签页：$PAGE$",
+    "placeholders": {
+      "page": {
+        "content": "$1"
+      }
+    }
+  },
+  "sending": {
+    "message": "正在发送到 Tomverse Desktop…"
+  },
+  "notSent": {
+    "message": "问题未发送。请在 Tomverse Desktop 中查看任务。"
+  }
+}

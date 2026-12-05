@@ -1,0 +1,70 @@
+{
+  "extensionName": {
+    "message": "Tomverse for Chrome"
+  },
+  "extensionDescription": {
+    "message": "Lets Tomverse Desktop's Code agent use a tab of this Chrome, and lets you ask your Code task from the side panel."
+  },
+  "actionTitle": {
+    "message": "Ask Tomverse"
+  },
+  "send": {
+    "message": "Send"
+  },
+  "hint": {
+    "message": "Enter sends. Your question goes to the task open in Tomverse Desktop."
+  },
+  "placeholder": {
+    "message": "Ask the open Code task…"
+  },
+  "noTask": {
+    "message": "Open a project in Tomverse Desktop's Code to ask a task here."
+  },
+  "status_connecting": {
+    "message": "Connecting to Tomverse Desktop…"
+  },
+  "status_disconnected": {
+    "message": "Not connected to Tomverse Desktop."
+  },
+  "status_not_installed": {
+    "message": "Turn on \"Let Code control Chrome too\" in Tomverse Desktop settings."
+  },
+  "status_desktop_unavailable": {
+    "message": "Tomverse Desktop is not running. Open it and keep it running."
+  },
+  "status_desktop_closed": {
+    "message": "Tomverse Desktop closed the connection. Reconnecting…"
+  },
+  "status_wrong_extension": {
+    "message": "This extension is not the one Tomverse Desktop allows."
+  },
+  "approvalInDesktop": {
+    "message": "Tomverse Desktop is waiting for your approval. Approve or deny it in Desktop."
+  },
+  "agentUsing": {
+    "message": "The agent is using its Tomverse tab."
+  },
+  "agentStopped": {
+    "message": "You took the Tomverse tab from the agent."
+  },
+  "takeOver": {
+    "message": "Take over"
+  },
+  "resume": {
+    "message": "Let the agent continue"
+  },
+  "includePage": {
+    "message": "Include this tab: $PAGE$",
+    "placeholders": {
+      "page": {
+        "content": "$1"
+      }
+    }
+  },
+  "sending": {
+    "message": "Sending to Tomverse Desktop…"
+  },
+  "notSent": {
+    "message": "The question was not sent. Check the task in Tomverse Desktop."
+  }
+}

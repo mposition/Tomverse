@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'">
+  <link rel="stylesheet" href="sidepanel.css">
+  <title>Tomverse</title>
+</head>
+<body>
+  <header>
+    <img src="icon-128.png" alt="" width="18" height="18">
+    <strong>Tomverse</strong>
+    <span id="task-title" data-testid="task-title"></span>
+  </header>
+  <div id="status" data-testid="status" role="status"></div>
+  <div id="agent" data-testid="agent-control" hidden>
+    <span id="agent-text"></span>
+    <button id="agent-button" type="button" data-testid="agent-button"></button>
+  </div>
+  <main id="messages" data-testid="messages" aria-live="polite"></main>
+  <div id="approval" data-testid="approval" hidden></div>
+  <form id="composer" data-testid="composer">
+    <label class="page-chip" id="page-chip" hidden>
+      <input type="checkbox" id="include-page" checked data-testid="include-page">
+      <span id="page-label"></span>
+    </label>
+    <textarea id="question" data-testid="question" rows="3" maxlength="20000"></textarea>
+    <div class="row">
+      <small id="hint"></small>
+      <button type="submit" id="send" data-testid="send"></button>
+    </div>
+  </form>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

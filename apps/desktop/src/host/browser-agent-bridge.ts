@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { browserAgentRequest, type BrowserAgentReply, type BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tools";
 import { MAX_CODE_BROWSER_TABS, webHostKey, type BrowserCommand, type BrowserKind, type BrowserState, type ElementPick } from "../browser-contract";
-import { agentMayUsePage, agentNavigateTarget, agentRequestRefusal, type AgentTab } from "./browser-agent-policy";
+import { agentMayUsePage, agentNavigateTarget, agentRequestRefusal, sameApprovedSite, type AgentTab } from "./browser-agent-policy";
 import { cleanReply } from "./browser-agent-format";
 import type { BrowserDriver } from "./code-browser-driver";
 import { readPick } from "./browser-pick-store";
+import type { ChromeDriver } from "./chrome-driver";
 
 /**
  * The host side of the agent's browser tools and of the element picker. The agent is handed one tab, opened by its own task in the
@@ -32,7 +33,23 @@ export type BridgeDeps = {
   clean(text: string): string;
   /** The person's permission mode lets the agent click and type now (not Read only). Read again before every input event. */
   mayAct?(): boolean;
+  /**
+   * The person's own Chrome, through the Tomverse extension (chrome-target.ts): only when the person turned that on. The last step
+   * of a request goes there instead of the panel; every check above it (the run, the address rules, the sites, Read only) is the same.
+   */
+  chrome?: {
+    enabled(): boolean;
+    /** Opens the address in the agent's own Chrome tab; throws with the reason when the extension is not connected. */
+    open(url: string, signal: AbortSignal): Promise<ChromeDriver>;
+    /** The agent's Chrome tab while the extension is connected and the tab is open. */
+    driver(): ChromeDriver | null;
+    /** The agent no longer uses its Chrome tab: the extension lets go of it (the tab stays for the person). */
+    release(): void;
+  };
 };
+
+/** The id the agent's Chrome tab goes by in the bridge; no panel tab has it (those are UUIDs). */
+export const CHROME_AGENT_TAB = "chrome";
 
 const fail = (message: string): BrowserAgentReply => ({ status: "error", message });
 const READ_ONLY_NOW = "The user switched to Read only, so nothing was clicked or typed.";
@@ -40,7 +57,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 export function createBrowserAgentBridge(deps: BridgeDeps) {
   /** hosts: the sites of a web tab the person approved for this task (each address the agent was allowed to open); empty for a local tab. */
-  let agent: (AgentTab & { hosts: Set<string> }) | undefined;
+  let agent: (AgentTab & { hosts: Set<string>; where?: "chrome"; origin?: string }) | undefined;
   let busy = 0;
   const inflight = new Set<AbortController>();
 
@@ -69,7 +86,51 @@ export function createBrowserAgentBridge(deps: BridgeDeps) {
   const MOVED = "The page tried to go to a site you were not given (";
   const blockedReply = (host: string) => fail(MOVED + host + "), so it was stopped. Open that address with browser_navigate if you need it; the user is asked first.");
 
+  const dropChrome = () => { if (agent?.where === "chrome") deps.chrome?.release(); };
+
+  /** The last step in the person's Chrome: the same checks as the panel's, on the agent's own Chrome tab. */
+  async function executeChrome(request: BrowserAgentRequest, run: BridgeRun, runId: string, signal: AbortSignal): Promise<BrowserAgentReply> {
+    const chrome = deps.chrome;
+    if (!chrome?.enabled()) return fail("Chrome is not turned on for the agent. Open the page without in: chrome to use the Desktop panel.");
+    if (request.tool === "navigate") {
+      const target = agentNavigateTarget(request.url, { web: deps.webEnabled() });
+      if ("error" in target) return fail(target.error);
+      if (agent && (agent.taskId !== run.taskId || agent.scope !== run.scope)) { dropChrome(); agent = undefined; }
+      const same = agent?.where === "chrome" ? agent : undefined;
+      agent = { tab: CHROME_AGENT_TAB, where: "chrome", taskId: run.taskId!, scope: run.scope!, runId, control: same?.control ?? "active",
+        hosts: same ? same.hosts : new Set(), origin: target.kind === "local" ? target.url.origin : undefined };
+      if (target.kind === "web") agent.hosts.add(webHostKey(target.url));
+      let driver: ChromeDriver;
+      try { driver = await chrome.open(target.url.href, signal); }
+      catch (error) { return fail((error as Error).message || "Chrome could not open the page."); }
+      await driver.waitForLoad(15_000);
+      signal.throwIfAborted();
+      if (driver.failed()) return fail(target.kind === "web" ? "The page could not be loaded." : "The page could not be loaded. Is the dev server running at that address?");
+      if (!chromePageAllowed(driver.where().url)) return fail("The page moved to a site you were not given, so nothing on it is used. Open that address with browser_navigate if you need it; the user is asked first.");
+      return { status: "ok", ...driver.where() };
+    }
+    const driver = chrome.driver();
+    if (!driver) return fail("The agent's Chrome tab is closed or the Tomverse extension disconnected. Open the page again with browser_navigate.");
+    await driver.sync(signal);
+    const url = driver.where().url;
+    if (!agent?.origin && !deps.webEnabled()) return fail("Public websites are turned off for the agent. Only a local page can be used.");
+    if (!chromePageAllowed(url)) return fail("The tab is no longer on a site you opened for this task. Open the page again with browser_navigate.");
+    if (request.tool === "read") return driver.read(request.mode, signal);
+    if (request.tool === "console") return driver.console(request.clear);
+    if ((request.tool === "click" || request.tool === "type") && deps.mayAct && !deps.mayAct()) return fail(READ_ONLY_NOW);
+    if (request.tool === "click") return driver.click(request.selector, request.origin, signal, request.url, deps.mayAct);
+    if (request.tool === "type") return driver.type(request, signal, deps.mayAct);
+    return driver.screenshot(request.selector, signal);
+  }
+  /** A local Chrome tab stays on the origin it opened; a web one on the sites the person approved for it. */
+  const chromePageAllowed = (url: string) => agent?.origin ? sameApprovedSite(agent.origin, url) : agentMayUsePage(agent?.hosts ?? new Set(), url);
+
   async function execute(request: BrowserAgentRequest, run: BridgeRun, runId: string, signal: AbortSignal): Promise<BrowserAgentReply> {
+    // The tab the agent holds decides where a request goes; browser_navigate chooses it (target chrome, or the panel).
+    if (request.tool === "navigate" ? request.target === "chrome" : agent?.where === "chrome" && !(request.tool === "screenshot" && request.pick)) {
+      return executeChrome(request, run, runId, signal);
+    }
+    if (request.tool === "navigate" && agent?.where === "chrome") { dropChrome(); agent = undefined; }
     if (request.tool === "screenshot" && request.pick) {
       const stored = readPick(request.pick);
       return stored ? { status: "ok", url: stored.url, image: { mediaType: stored.mediaType, base64: stored.base64 } } : fail("That picked element is no longer available.");
@@ -139,10 +200,11 @@ export function createBrowserAgentBridge(deps: BridgeDeps) {
     dropStale(): string | undefined {
       const run = deps.run();
       if (!agent || (agent.taskId === run.taskId && agent.scope === run.scope)) return undefined;
-      const { tab } = agent;
+      const { tab, where } = agent;
       for (const controller of inflight) controller.abort();
+      dropChrome();
       agent = undefined;
-      return tab;
+      return where === "chrome" ? undefined : tab;
     },
 
     /** Adds the agent and picker marks to a tab's state before it reaches the panel. */
@@ -211,7 +273,21 @@ export function createBrowserAgentBridge(deps: BridgeDeps) {
     /** The browser itself was closed (the task changed, or the person left Code). */
     reset() {
       for (const controller of inflight) controller.abort();
+      dropChrome();
       agent = undefined;
+    },
+
+    /** The agent works in Chrome right now: its tab state, for the side panel. */
+    chromeControl(): "active" | "stopped" | null { return agent?.where === "chrome" ? agent.control : null; },
+
+    /**
+     * The person stopped or resumed the agent's control of its Chrome tab (the side panel, or Chrome's own "cancel" on the debugging
+     * bar, which detaches the extension). Stopping ends what the agent is doing there; nothing more is done until they resume.
+     */
+    chromeCommand(action: "stop" | "resume") {
+      if (agent?.where !== "chrome") return;
+      agent = { ...agent, control: action === "stop" ? "stopped" : "active" };
+      if (action === "stop") for (const controller of inflight) controller.abort();
     },
   };
 }
