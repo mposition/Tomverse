@@ -39,7 +39,7 @@ const providerTiles: Array<{ title: string; icon?: string; target?: boolean }> =
   { title: "OpenAI", icon: "chatgpt" }, { title: "Anthropic", icon: "claude" }, { title: "Google", icon: "gemini", target: true },
   { title: "xAI", icon: "grok" }, { title: "Perplexity", icon: "perplexity" }, { title: "Mistral", icon: "mistral" },
   { title: "DeepSeek", icon: "deepseek" }, { title: "Qwen", icon: "qwen" }, { title: "Moonshot", icon: "kimi" },
-  { title: "Zhipu", icon: "zhipu" }, { title: "MiniMax" }, { title: "Cohere", icon: "cohere" },
+  { title: "Zhipu", icon: "zhipu" }, { title: "MiniMax", icon: "minimax" }, { title: "Cohere", icon: "cohere" },
 ];
 const sourceIcons = ["chatgpt", "claude", "gemini", "perplexity"];
 const askIcons = ["github.png", "notion.png", "slack.png", "sentry.svg"];
