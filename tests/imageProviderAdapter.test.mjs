@@ -812,7 +812,12 @@ test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and k
       }
 
       const small = (await sharp({ create: { width: 64, height: 64, channels: 3, background: "red" } }).png().toBuffer()).toString("base64");
-      // A generated but unusable image still tells the failure (and a measurement) what it cost.
+      // An error body that still reports usage keeps its cost on the error, as does a
+      // generated but unusable image: the failure (and a measurement) sees what it cost.
+      network.mock.mockImplementation(async () => Response.json({ data: [{ error: { code: 1027, message: "withheld" } }], usage }));
+      await assert.rejects(generateImageWithProvider(request), error =>
+        error.failurePhase === "provider_moderation_rejected" && error.reportedCostMicroUsd === Math.ceil(12 * 2.3 + 4096 * 3.8) &&
+        error.providerUsage.output_tokens === 4096);
       network.mock.mockImplementation(async () => Response.json({ data: [{ b64_json: small }], usage }));
       await assert.rejects(generateImageWithProvider(request), error =>
         error.afterGeneration === true && error.reportedCostMicroUsd === Math.ceil(12 * 2.3 + 4096 * 3.8) &&

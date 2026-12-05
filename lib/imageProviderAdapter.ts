@@ -1561,22 +1561,9 @@ const generateWithDirectRaster = async (
   const rawId = response.headers.get("x-request-id") ??
     (isSeedream ? null : isMiniMax ? payload?.request_id : item?.image_id);
   const requestId = typeof rawId === "string" && /^[A-Za-z0-9_.:-]{1,180}$/.test(rawId) ? rawId : null;
-  if (!response.ok || payload?.error || item?.error) {
-    const errorBody = item?.error ? item : payload;
-    // MiniMax: 422 for a flagged prompt or every image withheld; per image, 1026
-    // (prompt) and 1027 (output) are its safety codes. Unbilled either way.
-    const miniMaxModeration = isMiniMax &&
-      (response.status === 422 || [1026, 1027].includes(Number(errorBody?.error?.code)));
-    const phase = miniMaxModeration || /sensitive(content|image)|riskcontrol|content_?moderated/i.test(String(errorBody?.error?.code ?? ""))
-      ? "provider_moderation_rejected" : response.ok || response.status === 402
-        ? "provider_failed" : classifyImageProviderFailure(response.status, errorBody);
-    throw new ImageProviderError(phase, "Direct image provider rejected the request.", response.status, requestId, requestParams);
-  }
-  const b64 = item?.b64_json;
-  const bytes = typeof b64 === "string" && b64.length <= maxEncodedLength ? Buffer.from(b64, "base64") : null;
-  const dimensions = bytes && bytes.byteLength <= FAL_MAX_ASSET_BYTES ? readImageDimensions(bytes, "image/png") : null;
-  // Recraft reports the request's cost in API units (1,000 micro-USD each); read before the image is judged,
-  // so a billed answer that is then refused still tells the failure what it cost.
+  // Recraft reports the request's cost in API units (1,000 micro-USD each). Read before
+  // the answer is judged, so a billed answer that is then refused -- an error body
+  // that still carries usage, or an unusable image -- tells the failure what it cost.
   const units = payload?.credits;
   const tokenCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
   const usage = isMiniMax ? payload?.usage : null;
@@ -1592,6 +1579,24 @@ const generateWithDirectRaster = async (
       ? Math.ceil(miniMaxOutput * DIRECT_RASTER_MODELS.minimax.outputImageUsdPerMillionTokens +
           (miniMaxInput === null ? IMAGE_PROMPT_BUDGET_MICRO_USD : miniMaxInput * DIRECT_RASTER_MODELS.minimax.inputTextUsdPerMillionTokens))
       : null;
+  if (!response.ok || payload?.error || item?.error) {
+    const errorBody = item?.error ? item : payload;
+    // MiniMax: 422 for a flagged prompt or every image withheld; per image, 1026
+    // (prompt) and 1027 (output) are its safety codes, unbilled per MiniMax; a usage
+    // report on the error still wins (above).
+    const miniMaxModeration = isMiniMax &&
+      (response.status === 422 || [1026, 1027].includes(Number(errorBody?.error?.code)));
+    const phase = miniMaxModeration || /sensitive(content|image)|riskcontrol|content_?moderated/i.test(String(errorBody?.error?.code ?? ""))
+      ? "provider_moderation_rejected" : response.ok || response.status === 402
+        ? "provider_failed" : classifyImageProviderFailure(response.status, errorBody);
+    const rejected = new ImageProviderError(phase, "Direct image provider rejected the request.", response.status, requestId, requestParams);
+    rejected.reportedCostMicroUsd = reportedCostMicroUsd;
+    if (isMiniMax) rejected.providerUsage = numericUsage(usage);
+    throw rejected;
+  }
+  const b64 = item?.b64_json;
+  const bytes = typeof b64 === "string" && b64.length <= maxEncodedLength ? Buffer.from(b64, "base64") : null;
+  const dimensions = bytes && bytes.byteLength <= FAL_MAX_ASSET_BYTES ? readImageDimensions(bytes, "image/png") : null;
   if (!bytes || !dimensions || `${dimensions.width}x${dimensions.height}` !== input.size) {
     const error = new ImageProviderError("provider_failed", "Direct provider returned an unusable image.", response.status, requestId, requestParams);
     error.afterGeneration = true;
