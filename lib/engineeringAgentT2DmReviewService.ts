@@ -21,7 +21,13 @@ export const ENGINEERING_AGENT_T2_DM_SYNC_LIMIT = AMUX_DM_TICK_LIMIT;
 type PendingDraft = { workItemId: string; reason: string | null; patchBody: string | null; cardLabel: string | null };
 
 /** Open T2 drafts with a patch and no card yet, and cards of drafts no longer
- * open that the relay has not closed. Two statements. */
+ * open that the relay has not closed. Two statements.
+ *
+ * A draft from a v22 Task's run is left out (owner decision 2026-12-05): that
+ * Task's patch already goes to the Decision Maker as its owner settlement or
+ * result review, with its criteria, report and card. AMUX-PUBLIC-006's +19
+ * patch was asked twice, once here with the patch alone, and the two answers
+ * disagreed (apply here, retry there). One patch, one question. */
 export async function readEngineeringAgentT2DmSyncRows(tx: Prisma.TransactionClient) {
   const pending = await tx.$queryRaw<PendingDraft[]>`
     SELECT w."id" AS "workItemId", w."reason", w."patchBody",
@@ -32,6 +38,7 @@ export async function readEngineeringAgentT2DmSyncRows(tx: Prisma.TransactionCli
     LEFT JOIN "EngineeringAgentDmReview" d ON d."workItemId" = w."id"
     WHERE w."kind" = 't2_draft' AND w."state" = 'open' AND w."patchBody" IS NOT NULL
       AND d."workItemId" IS NULL
+      AND NOT EXISTS (SELECT 1 FROM "AmuxV22WorkerAssignment" a WHERE a."workItemId" = r."cardId")
     ORDER BY w."createdAt", w."id"
     LIMIT ${ENGINEERING_AGENT_T2_DM_SYNC_LIMIT}`;
   const closing = await tx.$queryRaw<Array<{ questionId: string; cardId: string }>>`

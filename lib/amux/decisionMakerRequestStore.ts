@@ -1383,6 +1383,41 @@ export async function readNewestDecisionMakerRequestPerCard(
 }
 
 /**
+ * The Decision Maker's earlier requests about a Task (owner decision
+ * 2026-12-05), oldest first: the newest request of every card the Task's
+ * settlements, result reviews, questions and engineering T2 drafts were filed
+ * as, other than `cardId`. Their bodies, results and judgments are read by
+ * their own stores. One statement.
+ */
+export async function readEarlierDecisionMakerRequestsForTask(
+  client: LedgerReader,
+  taskId: string,
+  cardId: string,
+): Promise<Array<{ id: string; cardId: string; createdAt: Date }>> {
+  return client.$queryRaw<Array<{ id: string; cardId: string; createdAt: Date }>>`
+    WITH cards AS (
+      SELECT s."localCardId" AS "cardId" FROM "AmuxDmOwnerSettlement" s
+        WHERE s."taskId" = ${taskId} AND s."localCardId" IS NOT NULL
+      UNION SELECT v."localCardId" FROM "AmuxV22ResultReview" v
+        WHERE v."taskId" = ${taskId} AND v."localCardId" IS NOT NULL
+      UNION SELECT q."localCardId" FROM "AmuxV22TaskQuestion" q
+        WHERE q."taskId" = ${taskId} AND q."localCardId" IS NOT NULL
+      UNION SELECT e."localCardId" FROM "EngineeringAgentDmReview" e
+        JOIN "EngineeringAgentWorkItem" w ON w."id" = e."workItemId"
+        JOIN "EngineeringAgentRun" r ON r."id" = w."runId"
+        WHERE r."cardId" = ${taskId} AND e."localCardId" IS NOT NULL
+    ), newest AS (
+      SELECT DISTINCT ON (m."cardId") m."id", m."cardId", m."createdAt"
+      FROM "AmuxDecisionMakerRequest" m JOIN cards c ON c."cardId" = m."cardId"
+      WHERE m."cardId" <> ${cardId}
+      ORDER BY m."cardId", m."questionRevision" DESC, m."createdAt" DESC
+    )
+    SELECT n."id", n."cardId", n."createdAt" FROM newest n
+    ORDER BY n."createdAt", n."cardId"
+  `;
+}
+
+/**
  * §10: an open request is closed 30 days after it was created, by the
  * database clock. Statements: 2 for a refusal; 6, or 7.
  */

@@ -472,6 +472,25 @@ export async function readNextDecisionMakerUnsettledDelivery(
 }
 
 /**
+ * What a person did with each of the given requests (the judgment's kind),
+ * for the Decision Maker's workspace of a later request about the same Task
+ * (owner decision 2026-12-05), in one statement. A request without a judgment
+ * is absent.
+ */
+export async function readDecisionMakerJudgmentKinds(
+  client: JudgmentReader,
+  requestIds: readonly string[],
+): Promise<Map<string, string>> {
+  if (!requestIds.every((id) => isDmRequestId(id))) throw new DecisionMakerJudgmentWriteError("invalid_input");
+  if (requestIds.length === 0) return new Map();
+  const rows = await client.$queryRaw<Array<{ requestId: string; kind: string }>>`
+    SELECT "requestId", "kind" FROM "AmuxDecisionMakerJudgment"
+    WHERE "requestId" = ANY(${[...requestIds]}::text[])
+  `;
+  return new Map(rows.map((row) => [row.requestId, row.kind]));
+}
+
+/**
  * The judgment and delivery records of the given requests (at most 100), in
  * one statement: their half of Admin's request list (stage S2,
  * lib/amux/decisionMakerAdminRead.ts). For each request, its judgment's

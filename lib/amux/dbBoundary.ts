@@ -638,11 +638,13 @@ export const AMUX_DB_BOUNDARIES = {
   // (lib/amux/decisionMakerWorkspaceService.ts): setup + the request's card +
   // the one source row of that card + a pull request's patch or else the
   // run's change (AmuxV22TaskPatch, never both) + a settlement Task's
-  // rejected reviews + the cards the Task depends on (2026-11-28) + fence
+  // rejected reviews + the cards the Task depends on (2026-11-28) + the
+  // Decision Maker's earlier requests about the Task (2026-12-05; three
+  // statements, one per store: request, bodies and result, judgment) + fence
   // (the card text read went with the workspace's kill switch, 2026-11-16).
   decisionMakerWorkspaceRead: {
     operation: "decision_maker_workspace_read",
-    prismaCallCeiling: 8,
+    prismaCallCeiling: 10,
     isolation: "read",
   },
   // Drafts no card could be written for, recorded once: setup + insert + fence.

@@ -65,7 +65,9 @@ export async function readAmuxOwnerQueueDmStatus(items: ReadonlyArray<{ taskId: 
       FROM "AmuxV22ResultReview" v
       WHERE v."taskId" = ANY(${taskIds}::text[]) AND v."state" = 'open'
       ORDER BY v."taskId", v."createdAt" DESC`,
-    // A draft with no patch is never put to the Decision Maker, so it is not a path.
+    // A draft with no patch is never put to the Decision Maker, so it is not a path;
+    // nor is a v22 Task's draft, whose patch goes as its settlement or result review
+    // (engineeringAgentT2DmReviewService.ts, owner decision 2026-12-05).
     prisma.$queryRaw<T2Row[]>`
       SELECT DISTINCT ON (r."cardId") i."id" AS "workItemId", r."cardId" AS "taskId",
         d."localCardId", (d."unfilableAt" IS NOT NULL) AS "unfilable"
@@ -74,6 +76,7 @@ export async function readAmuxOwnerQueueDmStatus(items: ReadonlyArray<{ taskId: 
       LEFT JOIN "EngineeringAgentDmReview" d ON d."workItemId" = i."id"
       WHERE r."cardId" = ANY(${taskIds}::text[]) AND i."kind" = 't2_draft' AND i."state" = 'open'
         AND i."patchBody" IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM "AmuxV22WorkerAssignment" a WHERE a."workItemId" = r."cardId")
       ORDER BY r."cardId", i."createdAt" DESC`,
     escalationIds.length === 0 ? Promise.resolve([] as SettlementRow[]) : prisma.$queryRaw<SettlementRow[]>`
       SELECT s."id", s."escalationId", s."state", s."localCardId", s."handoffReason", s."cancelReason"

@@ -178,11 +178,26 @@ export function amuxV22OwnerQuestionSettlement() {
 export const AMUX_V22_OWNER_QUESTION_RULES = [
   "Owner questions:",
   "- If you cannot finish without a decision only the owner can make (product behaviour, scope, a choice between real alternatives), do not guess and do not stop with a partial result.",
+  "- The same holds when a completion criterion cannot be met as written (for example, it names something the code does not have): do not meet it on a different target. Ask which way to go, with what you found.",
   "- Instead, finish the run with your work so far and make the very last line of your final message exactly:",
   `  ${AMUX_V22_OWNER_QUESTION_MARKER} {"question":"<one concrete question ending with ?>","unblocks":"<what the answer lets you finish>","options":[{"id":"a","label":"<option>"}],"context":"<what you found: the code involved, how it behaves now, why this is a decision>","paths":["<repository-relative file the decider should read>"]}`,
   "- options may be empty; option ids are lowercase letters, digits, - or _. Ask one question at a time.",
   "- Give real alternatives as options whenever you can, and fill context and paths: the Decision Maker answers from this line and those files alone, and escalates a question it has no grounds for.",
   "- The Task then waits for the answer and comes back to you with the question, the answer and your previous change. It is not finished until its goal is met.",
+].join("\n");
+
+/**
+ * Read by every v22 worker, after the owner-question rules (owner decision
+ * 2026-12-05). AMUX-PUBLIC-006's worker ran its new test with plain
+ * `node --test`, failed at module loading on the repository's TypeScript
+ * imports, reported the work as unverified, and the Task went round again.
+ */
+export const AMUX_V22_VERIFICATION_RULES = [
+  "Verification:",
+  "- Run every test you add or change before you finish, and report the exact command and its pass and fail counts.",
+  "- This repository's tests import TypeScript. Run one file with `node --import tsx --test <file>`; a file under tests/server-contract/ needs `node --conditions=react-server --experimental-test-module-mocks --import tsx --test <file>`. Plain `node --test` fails at module loading (ERR_UNKNOWN_FILE_EXTENSION): that is the command, not the code. A Rust crate: `cargo test` in its directory.",
+  "- If a test cannot run, fix how you run it. Do not report the work as done but unverified.",
+  "- A test meant to catch a regression: break once, on purpose, the code or copy it guards, confirm the test fails, restore it, and report both results.",
 ].join("\n");
 
 const answerLines = (answer: string, source: AmuxV22OwnerAnswerSource) => [
