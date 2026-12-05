@@ -538,6 +538,20 @@ export class Orchestrator {
     const timeoutMs = (provider.timeoutSeconds ?? this.config.timeoutSeconds) * 1000;
     const maxOutput = this.config.maxOutputBytes;
     return new Promise((resolve) => {
+      // A coding-plan reviewer gets its key and a fresh, empty Claude profile
+      // of its own (profileDir), removed when the slot closes; without a key it
+      // does not run, and nothing of the slot is opened.
+      const profileDir = provider.plan ? planProfileDir(this.config.stateDir, job.id, slot.index) : null;
+      let env = reviewerEnv(provider);
+      if (profileDir) {
+        try { removePlanProfile(profileDir); env = planReviewerEnv(provider, profileDir); }
+        catch { env = null; }
+        if (!env) {
+          try { removePlanProfile(profileDir); } catch { /* nothing was made */ }
+          resolve({ verdict: "unknown", reason: "plan_key_unavailable", findings: [] });
+          return;
+        }
+      }
       const out = createWriteStream(this.store.reviewPath(job.id, slot.index));
       // An event-stream CLI (agy) keeps its raw stream beside the review; the
       // review file gets only its final answer, as for every other reviewer.
@@ -579,7 +593,6 @@ export class Orchestrator {
         ? join(this.config.stateDir, "prompts", `${job.id}-${slot.index}`)
         : null;
       const promptFile = promptDir ? join(promptDir, "prompt.md") : null;
-      const profileDir = provider.plan ? planProfileDir(this.config.stateDir, job.id, slot.index) : null;
       if (promptFile) {
         try {
           mkdirSync(join(this.config.stateDir, "prompts"), { recursive: true, mode: 0o700 });
@@ -591,18 +604,6 @@ export class Orchestrator {
           // A slot must always be closed; a throw here would leave it running.
           this.log(`prompt file failed: ${error.message}`);
           done({ verdict: "unknown", reason: "prompt_file_failed", findings: [] });
-          return;
-        }
-      }
-      // A coding-plan reviewer gets its key and a fresh, empty Claude profile
-      // of its own (profileDir), removed when the slot closes; without a key it
-      // does not run.
-      let env = reviewerEnv(provider);
-      if (profileDir) {
-        try { removePlanProfile(profileDir); env = planReviewerEnv(provider, profileDir); }
-        catch { env = null; }
-        if (!env) {
-          done({ verdict: "unknown", reason: "plan_key_unavailable", findings: [] });
           return;
         }
       }
