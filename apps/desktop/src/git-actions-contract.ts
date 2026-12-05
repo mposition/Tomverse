@@ -137,7 +137,8 @@ export type AgentReviewNote =
   | { status: "clean"; reviewer: string }
   | { status: "skipped"; reason: IndependentReviewReason };
 /** The task's changes as the runtime read them when the agent proposed a pull request: the main process reviews them before it opens the card. */
-export type AgentReviewRequest = { taskId: string; root: string; candidate: IndependentReviewCandidate };
+/** again: the proposal after findings already held this run's push once; it is reviewed but not held, and needs a card unless clean. */
+export type AgentReviewRequest = { taskId: string; root: string; candidate: IndependentReviewCandidate; again?: true };
 
 export type AgentGitResult =
   | { status: "committed"; sha: string }

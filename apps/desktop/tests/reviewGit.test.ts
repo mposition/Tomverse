@@ -267,6 +267,30 @@ test("a tracked file reached through a linked directory outside the project is n
   assert.equal(await reanchorTaskReviewBase(base, { sha: "0".repeat(40), replayed: 1 }), "workspace");
 });
 
+test("the review before a pull request reads the commits a push sends, and a filter attribute stops the snapshot", { skip: !gitAvailable }, async (t) => {
+  const { root } = makeRepo(t);
+  const project = bindProjectRoot(root);
+  writeFileSync(join(root, "README.md"), "edited before the task\n");
+  const base = await captureTaskReviewBase(project, privateDir);
+  assert.ok(typeof base === "object");
+  writeFileSync(join(root, "src", "task.ts"), "export const task = 1;\n");
+  git(root, "add", "src/task.ts", "README.md");
+  git(root, "commit", "-q", "-m", "task");
+  writeFileSync(join(root, "src", "task.ts"), "export const task = 2; // not committed\n");
+  const patch = await readTaskReviewPatch(project, base, { committed: true });
+  assert.ok("diff" in patch);
+  assert.match(patch.diff, /^\+export const task = 1;$/m);
+  assert.match(patch.diff, /^\+edited before the task$/m);
+  assert.doesNotMatch(patch.diff, /not committed/);
+  disposeTaskReviewBase(base);
+  git(root, "checkout", "--", "src/task.ts");
+  writeFileSync(join(root, ".gitattributes"), "*.bin filter=lfs\n");
+  git(root, "add", ".gitattributes");
+  git(root, "commit", "-q", "-m", "lfs attributes");
+  writeFileSync(join(root, "blob.bin"), "large file content\n");
+  assert.equal(await captureTaskReviewBase(project, privateDir), "dirty");
+});
+
 test("a deletion-only change is snapshotted, and an info/attributes that is not a regular file stops the snapshot", { skip: !gitAvailable }, async (t) => {
   const { root } = makeRepo(t);
   const project = bindProjectRoot(root);

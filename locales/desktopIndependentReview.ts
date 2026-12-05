@@ -20,6 +20,7 @@ const en = {
   retryApi: "Retry with Tomverse API",
   retryCli: "Retry with a connected CLI",
   retryConsent: "Send the same diff for another review?",
+  laterConsent: "Send the changes made since the review before the pull request for another review? It is charged as another review.",
   skip: "Don't retry",
   actionFailed: "Your choice could not be applied. Try again.",
   reasons: {
@@ -60,6 +61,7 @@ const ko: typeof en = {
   retryApi: "Tomverse API로 재시도",
   retryCli: "연결된 CLI로 재시도",
   retryConsent: "같은 변경분을 다시 보낼까요?",
+  laterConsent: "PR 전 검토 뒤에 바뀐 변경분을 다시 검토에 보낼까요? 검토 한 번만큼 크레딧이 차감됩니다.",
   skip: "재시도하지 않기",
   actionFailed: "선택을 적용하지 못했습니다. 다시 시도해 주세요.",
   reasons: {

@@ -174,8 +174,9 @@ export function createIndependentReviews(deps: {
  * A run that is no longer active (it was stopped) ends a review in progress.
  */
 export async function gateAgentGit(deps: { reviews: Pick<ReturnType<typeof createIndependentReviews>, "review">; stopped(): boolean },
-  review: AgentReviewRequest | undefined, owner: AbortSignal | undefined, active: (() => boolean) | undefined, run: () => Promise<AgentGitResult>): Promise<AgentGitResult> {
-  if (!review || !owner) return run();
+  review: AgentReviewRequest | undefined, owner: AbortSignal | undefined, active: (() => boolean) | undefined,
+  run: (cardOnly: boolean) => Promise<AgentGitResult>): Promise<AgentGitResult> {
+  if (!review || !owner) return run(false);
   let note: AgentReviewNote;
   if ("diff" in review.candidate) {
     const stop = new AbortController();
@@ -189,8 +190,9 @@ export async function gateAgentGit(deps: { reviews: Pick<ReturnType<typeof creat
   // A run that stopped, or a sign-out or close that cancelled the review, publishes nothing: the lane can still look active while the
   // sign-out is under way, and Allow all would otherwise push without a card.
   if ((active && !active()) || deps.stopped() || owner.aborted) return { status: "error" };
-  if (note.status === "findings") return { status: "error", code: "review-findings", review: note };
-  const result = await run();
+  if (note.status === "findings" && !review.again) return { status: "error", code: "review-findings", review: note };
+  // The proposal after held findings: a person decides, unless this review found nothing.
+  const result = await run(review.again === true && note.status !== "clean");
   return result.status === "published" ? { ...result, review: note } : result;
 }
 

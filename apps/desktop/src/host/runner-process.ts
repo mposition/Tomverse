@@ -601,9 +601,9 @@ async function finishedReview(route: IndependentReviewRoute | undefined, task: T
  * to a reviewer, and what a pull request proposal sends before its card opens, so both read the same changes the same way.
  */
 async function taskReviewCandidate(route: IndependentReviewRoute, project: ProjectRoot,
-  base: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined, checks: ReviewCheck[], providers: string[], credentials: string[]) {
+  base: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined, checks: ReviewCheck[], providers: string[], credentials: string[], committed = false) {
   if (!base || typeof base === "string") return { route, reason: base ?? "workspace" } as const;
-  const patch = await readTaskReviewPatch(project, base);
+  const patch = await readTaskReviewPatch(project, base, { committed });
   if ("reason" in patch) return patch.reason === "empty" ? undefined : { route, reason: patch.reason };
   if (!reviewHasPassedChecks(checks)) return { route, reason: "no-checks" } as const;
   if (credentials.some((key) => key && patch.diff.includes(key))) return { route, reason: "secret" } as const;
@@ -644,7 +644,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   const reviewChecks = new Map<string, ReviewCheck>();
   const publishReview = prePublishReview({ route: command.independentReview, taskId: () => task.id, root: command.project.path,
     candidate: (route) => taskReviewCandidate(route, command.project, reviewBase, [...reviewChecks.values()],
-      independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : []) });
+      independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : [], true) });
   let reviewHeld = false;
   let reviewCliPass = 0;
   const source = () => ({ cli: liveCliNames[command.provider], model: task.liveCliModel ?? undefined });
@@ -1570,7 +1570,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     ...generation, model: generation.routedModel || generation.receipt?.modelId,
   })) : [], undefined, (id) => catalog?.find((item) => item.id === id)?.provider);
   const publishReview = prePublishReview({ route: reviewRoute, taskId: () => task.id, root: command.project.path,
-    candidate: (route) => taskReviewCandidate(route, command.project, reviewBase, reviewChecksNow(), reviewProvidersNow(), [command.connection.key]) });
+    candidate: (route) => taskReviewCandidate(route, command.project, reviewBase, reviewChecksNow(), reviewProvidersNow(), [command.connection.key], true) });
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let outputPreview = "";

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { join, relative } from "node:path";
 import type { ApprovalRequest, Decision } from "../contract";
@@ -44,12 +45,14 @@ export function approvesWithoutCard(view: GitApprovalView) {
  * way a ticket is granted, except an agent's action Allow all approves (approvesWithoutCard). Nothing the renderer sends can grant one.
  */
 export function createGitIntegration(environment: GitIntegrationEnvironment) {
+  /** Set while an action that must show its card runs: request() reads it, so concurrent actions of other tasks are not affected. */
+  const cardOnly = new AsyncLocalStorage<boolean>();
   const ledger = new ApprovalLedger();
   const switchFile = join(environment.userData, "git-agent-actions.json");
   let waiting: { id: string; ticket: string; settle: (approved: boolean) => void } | null = null;
 
   async function request(view: GitApprovalView, ticket: string, unseen?: UnseenCheck) {
-    if (approvesWithoutCard(view) && environment.allowAll?.() === true && unseen && await unseen.safe().catch(() => false) &&
+    if (!cardOnly.getStore() && approvesWithoutCard(view) && environment.allowAll?.() === true && unseen && await unseen.safe().catch(() => false) &&
       environment.allowAll() === true) {
       unseen.holds = () => environment.allowAll?.() === true;
       return (unseen.granted = ledger.grant(ticket));
@@ -124,7 +127,8 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
 
   return {
     handle: (value: unknown) => host.handle(value),
-    agent: (value: unknown, active?: () => boolean) => host.agent(value, active),
+    /** cardOnly: Allow all does not approve this action; its card is shown (the proposal after an independent review held findings). */
+    agent: (value: unknown, active?: () => boolean, card = false) => card ? cardOnly.run(true, () => host.agent(value, active)) : host.agent(value, active),
     agentFor,
     switchFile,
     /** The approval window's answer. Only "once" approves: a git card cannot be remembered. True when the answer was for a Git card. */

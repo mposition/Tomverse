@@ -160,15 +160,16 @@ async function blobGitDir(base: { executable: string; root: string; store: strin
   return dir;
 }
 
-async function hashBlob(base: { executable: string; root: string; store: string }, dir: string, path: string, bytes: Buffer) {
+/** Git in the store's own Git directory (see blobGitDir), reading the repository's objects (HEAD's tree for attributes) as an alternate. */
+async function blobGit(base: { executable: string; root: string; store: string; objects: string }, dir: string, head: string, args: string[], input: string | Buffer) {
   return await new Promise<string>((done, fail) => {
-    const child = execFile(base.executable, [...gitOptions, "-c", "core.hooksPath=" + join(base.store, "no-hooks"), "-C", base.root,
-      "hash-object", "-w", "--stdin", "--path=" + path], {
+    const child = execFile(base.executable, [...gitOptions, "-c", "core.hooksPath=" + join(base.store, "no-hooks"), "-C", base.root, ...args], {
       env: { ...gitEnv(), GIT_DIR: dir, GIT_WORK_TREE: base.root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(dir, "empty-config"),
-        GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OBJECT_DIRECTORY: join(base.store, "objects") },
-      windowsHide: true, encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 60_000,
-    }, (error, stdout) => (error ? fail(error) : done(stdout.trim())));
-    child.stdin?.end(bytes);
+        GIT_ATTR_SOURCE: head, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "",
+        GIT_OBJECT_DIRECTORY: join(base.store, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: base.objects },
+      windowsHide: true, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, timeout: 60_000,
+    }, (error, stdout) => (error ? fail(error) : done(stdout)));
+    child.stdin?.end(input);
   });
 }
 
@@ -247,12 +248,20 @@ async function snapshotTree(base: { executable: string; root: string; store: str
     present.push({ path, ...file });
   }
   // Git gets the bytes Desktop read, not the path: it applies the path's attributes (line endings) without opening the file again,
-  // in a Git directory where no filter program is defined.
+  // in a Git directory where no filter program is defined. Attributes come from HEAD's .gitattributes files and a bounded copy of
+  // info/attributes, never the working tree (a pipe there would block Git). A path with a filter attribute (Git LFS, for one, whose
+  // program lives in the global configuration) is stored differently from its bytes, so such a tree is not snapshotted.
   const dir = present.length ? await blobGitDir(base) : null;
-  if (present.length && !dir) return null;
+  if (present.length) {
+    if (!dir) return null;
+    const attributes = (await blobGit(base, dir, head, ["check-attr", "--source", head, "-z", "filter", "--stdin"],
+      present.map(({ path }) => path).join("\0") + "\0")).split("\0");
+    for (let i = 2; i < attributes.length; i += 3) if (attributes[i] !== "unspecified" && attributes[i] !== "unset") return null;
+  }
   const blobs: string[] = [];
   for (let i = 0; i < present.length; i += 8) {
-    blobs.push(...await Promise.all(present.slice(i, i + 8).map(({ path, bytes }) => hashBlob(base, dir!, path, bytes))));
+    blobs.push(...await Promise.all(present.slice(i, i + 8).map(async ({ path, bytes }) =>
+      (await blobGit(base, dir!, head, ["hash-object", "-w", "--stdin", "--path=" + path], bytes)).trim())));
   }
   if (blobs.length !== present.length || blobs.some((id) => !/^[0-9a-f]{40,64}$/.test(id))) return null;
   const index = join(base.store, "index-" + process.hrtime.bigint().toString(36));
@@ -357,19 +366,22 @@ export async function reanchorTaskReviewBase<T>(base: T, branched: { sha: string
  * What changed between the task's starting snapshot and the working tree now, committed or not, without changing the real Git index.
  * Only while HEAD still descends from where the task started: after a checkout elsewhere the difference would carry other work.
  */
-export async function readTaskReviewPatch(project: ProjectRoot, base: TaskReviewGit): Promise<{ diff: string } | { reason: "diff" | "secret" | "empty" }> {
+export async function readTaskReviewPatch(project: ProjectRoot, base: TaskReviewGit, { committed = false }: { committed?: boolean } = {}):
+  Promise<{ diff: string } | { reason: "diff" | "secret" | "empty" }> {
   try {
     const current = await safeTaskReviewGit(project);
     if (!current || !same(current.root, base.root) || !same(current.executable, base.executable)) return { reason: "diff" };
     await git(base.executable, base.root, ["merge-base", "--is-ancestor", base.head, current.head]);
-    const tree = await snapshotTree(base, current.head);
+    // committed: what a push would send, the commits since the task started (its starting commit to HEAD), and nothing uncommitted.
+    const from = committed ? base.head : base.tree;
+    const tree = committed ? current.head : await snapshotTree(base, current.head);
     if (!tree) return { reason: "diff" };
-    const paths = (await storeGit(base, ["diff", ...taskDiffOptions, "--name-only", "-z", base.tree, tree, "--"])).split("\0").filter(Boolean);
+    const paths = (await storeGit(base, ["diff", ...taskDiffOptions, "--name-only", "-z", from, tree, "--"])).split("\0").filter(Boolean);
     if (!paths.length) return { reason: "empty" };
     if (paths.length > MAX_REVIEW_FILES) return { reason: "diff" };
     if (paths.some(isSecretPath)) return { reason: "secret" };
     if (paths.some((path) => path.includes("\uFFFD") || /[\u0000-\u001f]/.test(path))) return { reason: "diff" };
-    const diff = await storeGit(base, ["diff", ...taskDiffOptions, "--src-prefix=a/", "--dst-prefix=b/", "-U3", base.tree, tree, "--"],
+    const diff = await storeGit(base, ["diff", ...taskDiffOptions, "--src-prefix=a/", "--dst-prefix=b/", "-U3", from, tree, "--"],
       { maxBuffer: MAX_REVIEW_DIFF_CHARACTERS + 1 });
     if (!diff || diff.length > MAX_REVIEW_DIFF_CHARACTERS || diff.includes("\uFFFD") ||
         /^(?:Binary files .* differ|Submodule |[+-]Subproject commit )/m.test(diff) ||

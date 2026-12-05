@@ -76,7 +76,8 @@ export function publishReviewNote(view: IndependentReviewView | undefined): Agen
 /**
  * The independent review before a pull request, as the CLI's own flow runs it (commit, review, fix, then the pull request): a publish
  * that opens a pull request carries the task's changes so far, and the main process reviews them before it opens the card. Findings
- * hold the push back and go to the agent once; the proposal that follows is not held again, so a reviewer cannot loop a task.
+ * hold the push back and go to the agent once; the proposal that follows is reviewed again but not held, so a reviewer cannot loop a
+ * task, and unless that review is clean it needs the person's card even under Allow all.
  */
 export function prePublishReview(options: { route: IndependentReviewRoute | undefined; taskId(): string | null; root: string;
   candidate(route: IndependentReviewRoute): Promise<IndependentReviewCandidate | undefined> }) {
@@ -84,9 +85,9 @@ export function prePublishReview(options: { route: IndependentReviewRoute | unde
   return {
     async request(action: { kind: string; pullRequest?: unknown }): Promise<AgentReviewRequest | undefined> {
       const taskId = options.taskId();
-      if (!options.route || held || !taskId || action.kind !== "publish" || !action.pullRequest) return;
+      if (!options.route || !taskId || action.kind !== "publish" || !action.pullRequest) return;
       const candidate = await options.candidate(options.route);
-      return candidate && { taskId, root: options.root, candidate };
+      return candidate && { taskId, root: options.root, candidate, ...(held ? { again: true as const } : {}) };
     },
     /** True when this reply held the push back for the review's findings. */
     settle(reply: AgentGitResult | null) {

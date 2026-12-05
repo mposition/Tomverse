@@ -330,7 +330,21 @@ test("an API request cut off by a stop leaves the charge unresolved for the task
   assert.deepEqual(sent, [diff, diff + "\n+more"]);
 });
 
-test("only a publish that opens a pull request carries its changes, and findings hold it back once", async () => {
+test("the proposal after held findings is reviewed again and goes to the person's card unless that review is clean", async () => {
+  const verdicts: Array<ReviewModelResult["findings"]> = [[finding("high")], []];
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(_input, _signal, name) { name("Reviewer"); return { result: { ...goodResult, findings: verdicts.shift() ?? [] } }; } });
+  const cards: boolean[] = [];
+  const run = async (cardOnly: boolean): Promise<AgentGitResult> => { cards.push(cardOnly); return published; };
+  const again = (text: string) => ({ ...proposal({ route: "cli", providers: ["openai"], diff: diff + text }), again: true as const });
+  const stillFindings = await gateAgentGit({ reviews, stopped: () => false }, again("1"), signal(), () => true, run);
+  assert.equal(stillFindings.status, "published");
+  assert.equal(stillFindings.status === "published" && stillFindings.review?.status, "findings");
+  assert.equal((await gateAgentGit({ reviews, stopped: () => false }, again("2"), signal(), () => true, run)).status, "published");
+  assert.deepEqual(cards, [true, false]);
+});
+
+test("only a publish that opens a pull request carries its changes, and findings hold it back once, then mark the next proposal", async () => {
   const candidate: IndependentReviewCandidate = { route: "cli", providers: ["openai"], diff };
   let reads = 0;
   const publish = (id: string | null, routed = true) => prePublishReview({ route: routed ? "cli" : undefined, taskId: () => id, root: "root",
@@ -342,8 +356,8 @@ test("only a publish that opens a pull request carries its changes, and findings
   assert.equal(reads, 0);
   assert.deepEqual(await gate.request(pr), { taskId: "task", root: "root", candidate });
   assert.equal(gate.settle({ status: "error", code: "review-findings" }), true);
-  // The proposal after the fixes is not held again.
-  assert.equal(await gate.request(pr), undefined);
+  // The proposal after the fixes is reviewed again but marked, so the gate does not hold it a second time.
+  assert.deepEqual(await gate.request(pr), { taskId: "task", root: "root", candidate, again: true });
   assert.equal(await publish(null).request(pr), undefined);
   assert.equal(await publish("task", false).request(pr), undefined);
   const open = publish("task");
