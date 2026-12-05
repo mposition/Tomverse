@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Bot, Radio } from "lucide-react";
 
 import { useAdminMessages } from "@/components/admin/AdminLocaleProvider";
+import { readAdminApiFailure } from "@/lib/adminApiOutcome";
 import { adminFetch } from "@/lib/adminFetch";
 import { adminAmuxOwnerQueueMessages } from "@/lib/adminMessages/amuxOwnerQueue";
 import { adminRecentAuthenticationHref } from "@/lib/adminReauthenticationCore";
@@ -88,7 +89,10 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ taskId, source: dm.source, action: dm.action, sourceId: dm.sourceId }),
       });
-      setNotice(response.ok ? (dm.action === "retry" ? "retried" : "done") : response.status === 428 ? "reauth" :
+      // A refusal is read with the console's one reader: a stale step-up (428) links to sign in again.
+      const failure = response.ok ? null : await readAdminApiFailure(response, { fallback: "" });
+      setNotice(failure === null ? (dm.action === "retry" ? "retried" : "done") :
+        failure.requiresReauthentication ? "reauth" :
         response.status === 409 ? (dm.action === "retry" ? "retryRefused" : "refused") : "failed");
     } catch {
       setNotice("failed");
