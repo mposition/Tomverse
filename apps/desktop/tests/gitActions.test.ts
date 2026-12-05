@@ -518,14 +518,31 @@ test("An agent's branch is built from the freshly fetched base with only the nam
   assert.match(describeGitResult(agentResult(built)), /^Git branch · task-only from main · [0-9a-f]{12} · 1 replayed$/);
 });
 
-test("An agent's branch is refused before any card for a dirty tree, an existing or default name, an unknown commit, a merge driver, and a conflict", async () => {
+test("An agent's branch keeps the person's uncommitted changes like git switch, and a change the switch would overwrite builds nothing", async () => {
+  const { work, ctx, task } = await staleBranchWithTask();
+  // A change to a file the new branch does not change stays in the working tree, as it was.
+  writeFileSync(join(work, "a.txt"), "other work\n");
+  writeFileSync(join(work, "notes.txt"), "untracked notes\n");
+  const kept = await rebuildBranch(ctx, { name: "kept", base: "main", commits: [task] }, approvals());
+  assert.equal(kept.status, "ok");
+  assert.equal(git(work, "branch", "--show-current"), "kept");
+  assert.equal(readFileSync(join(work, "a.txt"), "utf8"), "other work\n");
+  assert.equal(readFileSync(join(work, "notes.txt"), "utf8"), "untracked notes\n");
+  git(work, "checkout", "-q", "--", "a.txt");
+  git(work, "switch", "-q", "--discard-changes", "feature");
+  // A change to a file the new branch changes would be overwritten: Git stops the switch, no branch is left, the change is intact.
+  writeFileSync(join(work, "b.txt"), "person's edit\n");
+  assert.deepEqual(await rebuildBranch(ctx, { name: "blocked", base: "main", commits: [task] }, approvals()), { status: "error", code: "uncommitted" });
+  assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/blocked"], { cwd: work }).status, 1);
+  assert.equal(git(work, "branch", "--show-current"), "feature");
+  assert.equal(readFileSync(join(work, "b.txt"), "utf8"), "person's edit\n");
+});
+
+test("An agent's branch is refused before any card for an existing or default name, an unknown commit, a merge driver, and a conflict", async () => {
   const { work, ctx, task } = await staleBranchWithTask();
   const head = git(work, "rev-parse", "HEAD");
   const tried = approvals();
   const refused = async (input: Parameters<typeof rebuildBranch>[1]) => (await rebuildBranch(ctx, input, tried));
-  writeFileSync(join(work, "a.txt"), "uncommitted\n");
-  assert.deepEqual(await refused({ name: "x", base: "main", commits: [task] }), { status: "error", code: "uncommitted" });
-  git(work, "checkout", "-q", "--", "a.txt");
   assert.deepEqual(await refused({ name: "feature", base: "main", commits: [task] }), { status: "error", code: "branch-exists" });
   assert.deepEqual(await refused({ name: "main", base: "main", commits: [task] }), { status: "error", code: "default-branch" });
   assert.deepEqual(await refused({ name: "x", base: "main", commits: ["0123456789abcdef"] }), { status: "error", code: "unknown-commit" });
@@ -556,7 +573,7 @@ test("An agent's branch whose commits are all in the base, a denied card, or a t
   git(landed, "reset", "-q", "--hard", "HEAD^");
   git(landed, "push", "-q", "--force", "origin", "main");
   assert.deepEqual(await rebuildBranch(ctx, { name: "x", base: "main", commits: [task] }, approvals(false)), { status: "error", code: "denied" });
-  const dirtied = approvals(() => { writeFileSync(join(work, "a.txt"), "edited while the card was open\n"); });
+  const dirtied = approvals(() => { writeFileSync(join(work, "b.txt"), "edited while the card was open\n"); });
   assert.deepEqual(await rebuildBranch(ctx, { name: "x", base: "main", commits: [task] }, dirtied), { status: "error", code: "uncommitted" });
   assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/x"], { cwd: work }).status, 1);
   assert.equal(git(work, "branch", "--show-current"), "feature");
@@ -572,7 +589,7 @@ test("An agent's branch never replaces an ignored file of the person's that the 
   git(upstream, "push", "-q", "origin", "main");
   writeFileSync(join(work, ".git", "info", "exclude"), "local.conf\n");
   writeFileSync(join(work, "local.conf"), "the person's own settings\n");
-  assert.deepEqual(await rebuildBranch(ctx, { name: "x", base: "main", commits: [task] }, approvals()), { status: "error", code: "unavailable" });
+  assert.deepEqual(await rebuildBranch(ctx, { name: "x", base: "main", commits: [task] }, approvals()), { status: "error", code: "uncommitted" });
   assert.equal(readFileSync(join(work, "local.conf"), "utf8"), "the person's own settings\n");
   assert.equal(git(work, "branch", "--show-current"), "feature");
   assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/x"], { cwd: work }).status, 1);
