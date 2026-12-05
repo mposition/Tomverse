@@ -28,7 +28,7 @@ import {
   imageBillingMeasurementEnabled,
   MEASUREMENT_PROMPT,
   MEASUREMENT_RUN_BUDGET_MS,
-  MEASUREMENT_SAMPLE_WORST_MS,
+  measurementSampleWorstMs,
   MEASUREMENT_STALE_MS,
   type MeasurementPlan,
   measurementPlanSchema,
@@ -47,6 +47,7 @@ import {
   type ImageModelProfile,
 } from "@/lib/imageModelRegistry";
 import { imageProviderBudgetBucketKey, resolveImageProviderBudget } from "@/lib/imageProviderBudget";
+import { DIRECT_RASTER_MODELS } from "@/lib/directRasterModels";
 import { generateImageForMeasurement, ImageProviderError } from "@/lib/imageProviderAdapter";
 import { invalidateImageModelCatalog } from "@/lib/modelCatalog";
 import { billingTermsKey, isOfficialSourceUrl, latestBillingTerms } from "@/lib/modelCatalogCore";
@@ -92,12 +93,16 @@ export const measurementCandidate = (plan: MeasurementPlan): ImageModelProfile =
     disabledReason: null,
     sizes: [...new Set(requests.map((request) => request.size))],
     qualities: [...new Set(requests.map((request) => request.quality))],
-    prices: [],
+    // MiniMax's adapter calls only a priced contract option; the floor stands in for the price it measures.
+    prices: plan.provider === "minimax"
+      ? requests.slice(0, 1).map((request) => ({ ...request, credits: 0, outputCostMicroUsd: DIRECT_RASTER_MODELS.minimax.outputCostMicroUsd }))
+      : [],
     latencyClass: "balanced",
     provenance: [],
     outputMimeTypes:
-      plan.provider === "openai" ? ["image/png"] : ["image/jpeg", "image/png", "image/webp"],
+      plan.provider === "openai" || plan.provider === "minimax" ? ["image/png"] : ["image/jpeg", "image/png", "image/webp"],
     ...(plan.provider === "google" ? { deliveryMimeType: "image/jpeg", maxOutputTokens: plan.maxOutputTokens } : {}),
+    ...(plan.provider === "minimax" ? { deliveryMimeType: "image/png" } : {}),
     pricingVersion: "measurement",
     priceVerification: { verifiedAt: null, sources: [], thinkingCapMicroUsd: null },
   };
@@ -125,7 +130,9 @@ export const startImageBillingMeasurement = async (input: {
   if (!imageBillingMeasurementEnabled(env)) throw new MeasurementRefusal("measurement_disabled");
   const plan = measurementPlanSchema.parse(input.plan);
   const problem = planProblem(plan);
-  if (problem) throw new MeasurementRefusal("max_cost_below_worst_case", [problem], 400);
+  if (problem) {
+    throw new MeasurementRefusal(problem.startsWith("max_cost_below_worst_case") ? "max_cost_below_worst_case" : "invalid_plan", [problem], 400);
+  }
   const limits = resolveImageProviderBudget(env, { provider: plan.provider }).limits;
   if (!limits) throw new MeasurementRefusal("provider_budget_missing", [plan.provider]);
   const now = input.now ?? new Date();
@@ -193,6 +200,7 @@ const sampleFromError = (error: unknown) => {
       providerRequestId: error.providerRequestId,
       nonImageBillableTokens: error.nonImageBillableTokens,
       billedImageTokens: error.billedImageTokens,
+      reportedCostMicroUsd: error.reportedCostMicroUsd,
       usage: error.providerUsage,
     };
   }
@@ -203,6 +211,7 @@ const sampleFromError = (error: unknown) => {
     providerRequestId: null,
     nonImageBillableTokens: null,
     billedImageTokens: null,
+    reportedCostMicroUsd: null,
     usage: null,
   };
 };
@@ -233,6 +242,7 @@ export const runImageBillingMeasurement = async (input: {
     const plan = parsed.data;
     const ceiling = sampleCeilingMicroUsd(plan);
     const candidate = measurementCandidate(plan);
+    const sampleWorstMs = measurementSampleWorstMs(plan);
     const runStarted = clock();
     for (const [index, request] of sampleRequests(plan).entries()) {
       if (spent + ceiling > plan.maxCostMicroUsd) {
@@ -241,7 +251,7 @@ export const runImageBillingMeasurement = async (input: {
       }
       // Stop cleanly inside the route's time limit rather than be cut off
       // with the maximum still held.
-      if (clock() - runStarted + MEASUREMENT_SAMPLE_WORST_MS > MEASUREMENT_RUN_BUDGET_MS) {
+      if (clock() - runStarted + sampleWorstMs > MEASUREMENT_RUN_BUDGET_MS) {
         stopReason = "time_cap";
         break;
       }
@@ -260,6 +270,7 @@ export const runImageBillingMeasurement = async (input: {
           thinkingTokens: result.thinkingTokens,
           nonImageBillableTokens: result.nonImageBillableTokens ?? null,
           billedImageTokens: result.billedImageTokens ?? null,
+          reportedCostMicroUsd: result.reportedCostMicroUsd ?? null,
           usage: result.providerUsage ?? null,
           width: result.outputWidth,
           height: result.outputHeight,

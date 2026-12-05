@@ -14,6 +14,7 @@ export const fr: HelpLocaleCopy = {
     heroTitleLead: "Comment pouvons-nous",
     heroTitleAccent: "vous aider ?",
     heroSubtitle: "Posez votre question telle quelle. L’assistant cherche dans les articles d’aide Tomverse, vous répond étape par étape et vous indique l’écran à ouvrir.",
+    heroSubtitleGuest: "Recherchez dans les guides d’aide Tomverse pour trouver la réponse étape par étape, avec l’écran à ouvrir. Poser une question à l’assistant d’aide nécessite d’être connecté.",
     askPlaceholder: "Ex. : comment changer seulement l’arrière-plan d’une image que j’ai créée ?",
     askButton: "Poser la question",
     askMetaLead: "Assistant d’aide · répond à partir des articles d’aide et cite ses sources",

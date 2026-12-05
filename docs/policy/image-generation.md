@@ -623,15 +623,44 @@ gate 없이 노출되는 배포 창은 금지된다. UI 비노출은 보안 경�
 | Ideogram 4.6 (`ideogram-4-6`, 직접) | 기본 켜짐 (2026-11-25) | 1024×1024 Low $0.03 / Medium $0.06 / High $0.10 | Draft 50 / Standard 90 / Final 150크레딧 |
 | Seedream 5.5 (`dola-seedream-5-5-261028`, BytePlus 직접) | 기본 켜짐 (2026-11-25) | 정사각·가로·세로 출력 한 장 $0.020, 참조 사진 한 장 $0.008 | Standard 생성·사진 한 장 편집 각각 45크레딧 |
 | Recraft V4 Pro (`recraftv4_pro`, Recraft 직접) | 기본 켜짐 (2026-11-25) | 2048×2048 래스터 출력 한 장 $0.25 | Standard 2K PNG 350크레딧 |
+| MiniMax H3 Image (`MiniMax-H3-Image`, MiniMax 직접) | 미등록 — 런타임 카탈로그로만 추가 (어댑터 2026-12-05) | 토큰 과금. 가격표의 1K 텍스트→이미지 예시 총액 $0.02179를 출력 원가 하한으로 사용하고, 장당 출력 토큰은 실측 확정(`tokens_per_image`)이 있어야 승인 | 실측(유료)과 조건 확정·판매 크레딧 승인(최소 30)·`IMAGE_PROVIDER_MINIMAX_COST_*` |
 
-세 공급자의 승인 판매가는 기본 카탈로그에 포함되며, 명시적인 관리자 보류·끄기가 우선한다.
+Ideogram·Seedream·Recraft 세 공급자의 승인 판매가는 기본 카탈로그에 포함되며, 명시적인 관리자 보류·끄기가 우선한다.
 운영 서버에는 공급자별 키와 일·월 예산이 필요하다. 예산 변수명은
 `IMAGE_PROVIDER_{IDEOGRAM,BYTEPLUS,RECRAFT}_COST_MICROUSD_PER_{DAY,MONTH}`이다.
+MiniMax는 모델을 켤 때 같은 형식의 `IMAGE_PROVIDER_MINIMAX_COST_MICROUSD_PER_{DAY,MONTH}`가 필요하다.
 
 Seedream 키는 [BytePlus 싱가포르 ModelArk 콘솔](https://ai.byteplus.com/ark/region:ap-southeast-1/apikey)에서
 Tomverse 프로젝트에 발급해 `ARK_API_KEY`로 저장한다. 사진 편집에는 기존 편집 스위치가 적용된다.
 Recraft는 `RECRAFT_API_TOKEN`을 사용한다. 두 API 모두 요청당 한 번 호출하며 반환된 PNG의 원본 크기를 검증한다.
 [BytePlus 가격](https://ai.byteplus.com/ark/region:ap-southeast-1/docs/model-pricing) · [Recraft 가격](https://www.recraft.ai/docs/api-reference/pricing)
+
+MiniMax H3 Image는 채팅과 같은 `MINIMAX_API_KEY`로 `POST https://api.minimax.io/v1/images/generations`를
+한 번 호출한다. 1024×1024 PNG 한 장(`n: 1`, `response_format: b64_json`)만 요청하고, 기본으로 켜져 있는
+프롬프트 보강은 `disable_prompt_enhanced: true`로 끈다. 보강은 따로 과금되는 재작성이라 상한을 둘 수 없고,
+Tomverse에는 이미 Prompt Refiner가 있다. MiniMax는 토큰 단위로 과금하므로(1M당 입력 텍스트 $2.30, 출력 이미지 $3.80)
+가격표가 1K 텍스트→이미지 총액으로 보여 주는 $0.02179를 출력 원가 하한(21,790µUSD)으로 두고, 프롬프트는
+기존 프롬프트 예산(5,000µUSD)이 덮는다. 공용 토큰 추정치는 MiniMax 토크나이저의 상한이 아니므로, MiniMax 모델을
+고른 요청은 프롬프트를 UTF-8 2,000바이트로 제한한다(요청 단계에서 `IMAGE_PROMPT_TOO_LONG`, 유료 호출 직전에 한 번 더).
+바이트 단위 토크나이저는 1바이트에 토큰 하나를 넘지 않으므로 요청 포장분 173토큰을 더해도 2,173토큰 × $2.30/M ≈ 4,998µUSD로
+예약한 프롬프트 예산 안이다. 응답 `usage`에 입력·출력 토큰이 모두 있으면 어댑터가 요청 총액(입력 $2.30/M + 출력 $3.80/M)을
+보고 비용으로 계산하고, 정산은 출력 하한과 그 보고 비용 중 큰 쪽으로 공급자 예산을 맞춘다(하한을 넘은 몫은
+`image_reported_cost_over_price`로 기록). 이 "보고 비용이 정산이 센 금액을 넘으면 그 차액을 공급자 예산에 더한다" 규칙은
+요청 총액을 보고하는 다른 생성(xAI, Recraft)에도 같이 적용된다. 출력 토큰이 없으면 프롬프트는 입력 텍스트 토큰을 공용 단가($5/M)로,
+그것도 없으면 예약한 프롬프트 상한(1,000토큰, 5,000µUSD)으로 매기고 출력은 하한으로 둔다. 최악 비용이 26,790µUSD라 크레딧당 900µUSD 상한에서
+최소 판매가는 30크레딧이다(실측 토큰 × $3.80/M가 하한보다 크면 그만큼 올라간다). 1K 이미지의 출력 토큰 수는 공개되지 않았으므로
+하한만으로는 최악 비용이 아니다. 판정은 아래 "실측"의 `tokens_per_image` 조건이 확정되고, 그 단가가 $3.80/M 이상이며, 모든 가격 옵션의
+토큰 수가 있을 때만 MiniMax 모델을 승인한다(없으면 `worst_case_cost_unbounded`, 화면이 실측을 제안). 가격은 실측 토큰 × 단가 이상이어야 한다.
+MiniMax 실측 계획은 어댑터가 보내는 요청(`MiniMax-H3-Image`, medium 1024×1024)과 문서 단가($3.80/M) 이상만 받는다.
+실측 표본의 비용은 계획 단가로 읽은 값과 공급자 보고 비용(MiniMax는 `usage` 토큰 × 문서 단가) 중 큰 쪽이며, 이미지가 생성됐지만
+검증에 실패한 표본도 보고 비용을 남긴다. 보고 비용이 표본 상한을 넘으면 실측은 거기서 멈춘다. MiniMax 표본 하나는 454초까지 걸릴 수 있으므로,
+실측 실행기는 MiniMax 계획의 다음 표본을 남은 실행 예산(2,100초)에 454초가 들어갈 때만 보낸다. 코드 registry에는 행이 없고, 운영자가 카탈로그 탭에서 공급자 `minimax`로 추가한다.
+HTTP 422와 장별 오류 1026(프롬프트)·1027(결과물)은 검열 거절로 분류하며 과금되지 않는다. 편집(`/v1/images/edits`)은 범위 밖이다.
+MiniMax는 클라이언트에 최대 600초를 기다리라고 안내하고, 연결이 끊겨도 끝난 이미지는 과금한다. 이 호출은 재시도하지 않으므로
+한 시도의 공급자 창 전체(150초 × 3 + 재시도 간격 4초 = 454초, `IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS`)를 시간 제한으로 쓴다.
+이 값은 시도 최악 시간(`IMAGE_ATTEMPT_WORST_CASE_MS`) 안이라 stale 판정·실행기·route 예산은 그대로다. 454초를 넘긴 호출은
+사용자 크레딧을 환불하고 공급자 예산은 예약액을 그대로 차감해 둔다(공급자 호출 실패의 기존 규칙). 실제 지연은 첫 실제 생성에서 확인한다.
+[MiniMax 이미지 API](https://platform.minimax.io/docs/api-reference/image-generation-h3-generations) · [MiniMax 가격](https://platform.minimax.io/docs/pricing/overview)
 
 Ideogram은 서버의 `IDEOGRAM_API_KEY`로 4.6 생성 API에 `quality`를 보내며,
 1024×1024 텍스트 생성 한 장을 제공한다. `IMAGE_IDEOGRAM_EDIT_ENABLED`가 켜졌을 때는
@@ -872,7 +901,7 @@ env, 그리고 Admin 카탈로그의 켜기. seed는 `operational_hold`·가격 
 |---|---|---|---|
 | `per_image_no_thinking` | qwen | 어댑터가 보내는 요청 그대로 표본 생성, 모든 표본이 이미지 1장이고 생성 토큰 사용량 보고가 없음 | `qwen-image-` 밖의 모델(예: `wan2.7-image`)도 thinking cap 0 |
 | `measured_output_limit` | google | 정한 `max_output_tokens`, thinking level 없이 표본 생성, 모든 표본이 이미지를 반환하고 텍스트·thinking이 한도의 2배 이하 | 위 "측정된 한도 + 여유"와 같은 규칙. 런타임 모델은 그 한도를 보낸다. 코드 seed 모델과 다른 한도는 확정 거절 |
-| `tokens_per_image` | openai | 품질×크기 옵션별 표본, 응답의 `usage.output_tokens` | 초안이 "문서의 이미지 출력 토큰 단가 × 실측 토큰 수"로 장당 원가를 계산. 같은 옵션에서 값이 흔들리면 최댓값의 2배 |
+| `tokens_per_image` | openai, minimax | 품질×크기 옵션별 표본(MiniMax는 medium 1024×1024 하나), 응답의 `usage.output_tokens` | 초안이 "문서의 이미지 출력 토큰 단가 × 실측 토큰 수"로 장당 원가를 계산. 같은 옵션에서 값이 흔들리면 최댓값의 2배 |
 
 - **유료 호출이다.** env `IMAGE_BILLING_MEASUREMENT_ENABLED`가 켜져 있을 때만(기본 꺼짐,
   켜는 것은 운영자 결정) 운영자가 화면에서 표본 수와 최대 비용을 보고 승인해야 시작된다.

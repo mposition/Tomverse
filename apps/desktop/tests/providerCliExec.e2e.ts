@@ -52,7 +52,7 @@ test("consecutive Claude tools collapse without hiding replies, failures or comm
 
 test("an existing task switches trusted CLI channels and uses the API only after selection and send", cliFixture, () => exerciseProviderCli("handoff"));
 
-test("Claude Code reads and clicks in the Desktop browser panel through its run's browser server, only with the switch on", cliFixture, () => exerciseProviderCli("browser"));
+test("Claude Code, Codex and an ACP CLI read and click in the Desktop browser panel through their run's browser server, only with the switch on", cliFixture, () => exerciseProviderCli("browser"));
 
 test("a message sent while a CLI turn runs waits in an editable queue and continues the same task in order", cliFixture, () => exerciseProviderCli("queue"));
 
@@ -122,7 +122,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await writeFile(sshLog, "");
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, projectFolders: [root, otherProject],
       sshFixture: { file: process.execPath, args: [fakeSsh, `--fake-log=${sshLog}`] },
-      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root) })] } }));
+      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root), mcpHttp: true })] } }));
     app = await launchNativeFixture(descriptor, 30_000);
     await app.evaluate(({ shell, dialog, clipboard }, origin) => {
       const realFetch = globalThis.fetch;
@@ -171,7 +171,10 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await page.getByRole("button", { name: "Sign in with your browser", exact: true }).click();
     await expect.poll(async () => (await state()).account.stage).toBe("connected");
     await expect.poll(async () => (await state()).capabilities?.providerCliExec).toBe(true);
-    assert.equal((await state()).codeTaskTitles, false);
+    // Automatic titles are on until the person turns them off; the choice is kept per account.
+    assert.equal((await state()).codeTaskTitles, true);
+    await page.evaluate(() => window.desktop.setCodeTaskTitles(false));
+    await expect.poll(async () => (await state()).codeTaskTitles).toBe(false);
     await page.evaluate(() => window.desktop.setCodeTaskTitles(true));
     await expect.poll(async () => (await state()).codeTaskTitles).toBe(true);
 
@@ -273,6 +276,40 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         const refused = await seen() as Awaited<ReturnType<typeof seen>> & { clicked: { isError?: boolean; content: Array<{ text?: string }> } };
         assert.equal(refused.clicked.isError, true);
         assert.match(refused.clicked.content.map((part) => part.text ?? "").join(" "), /moved to another page/);
+        type PanelRun = Awaited<ReturnType<typeof seen>> & { tools: string[]; clicked: { isError?: boolean } };
+        // Codex gets the same server, as `-c` settings with its bearer in the environment; its click is the same card.
+        await newTask();
+        await chooseCli("GPT 6.2 Astra");
+        await send("Check the admin page with Codex [browser-panel] " + address);
+        const codexClick = await openCard();
+        await expect(codexClick.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        await answerCard("Allow once");
+        await expect(page.getByText("Browser page says: Fixture page marker 42; after the click: Second page").last()).toBeVisible({ timeout: 40_000 });
+        const codexRun = await seen() as PanelRun;
+        assert.deepEqual(codexRun.tools, ["browser_click", "browser_console", "browser_navigate", "browser_read", "browser_screenshot", "browser_type"]);
+        assert.notEqual(codexRun.clicked.isError, true);
+        assert.ok(codexRun.args.some((arg) => arg.startsWith("mcp_servers.tomverse_browser.url=")));
+        assert.ok(!codexRun.args.join(" ").includes("Bearer"), "the bearer is never on Codex's command line");
+        assert.ok(codexRun.env.includes("TOMVERSE_BROWSER_MCP_TOKEN"));
+        assert.match(codexRun.wirePrompt, /keeps its own sign-ins/);
+        // An ACP CLI (Mistral Vibe's stand-in, which reports HTTP MCP servers) gets it in session/new.
+        await newTask();
+        assert.deepEqual(await page.evaluate(path => window.desktop.trustCliPath({ provider: "mistral", path }), vibe), { status: "userTrusted" });
+        await expect.poll(async () => (await state()).providerCliExec).toContain("mistral");
+        await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+        await setPermission("ask");
+        await send("Check the admin page with Vibe [browser-panel] " + address);
+        const vibeClick = await openCard();
+        await expect(vibeClick.getByRole("heading", { name: "Click in the browser tab" })).toBeVisible({ timeout: 40_000 });
+        await answerCard("Allow once");
+        await expect(page.getByText("Browser page says: Fixture page marker 42; after the click: Second page").last()).toBeVisible({ timeout: 40_000 });
+        const vibeRun = await seen() as PanelRun & { sessionNew: { mcpServers: Array<{ type: string; name: string }> } };
+        assert.deepEqual(vibeRun.sessionNew.mcpServers.map(({ type, name }) => ({ type, name })), [{ type: "http", name: "tomverse_browser" }]);
+        assert.deepEqual(vibeRun.tools, ["browser_click", "browser_console", "browser_navigate", "browser_read", "browser_screenshot", "browser_type"]);
+        assert.notEqual(vibeRun.clicked.isError, true);
+        assert.ok(!vibeRun.args.join(" ").includes("Bearer"));
+        assert.match(vibeRun.prompt, /keeps its own sign-ins/);
+        await setPermission("allow_all");
         // With the person's switch off, the next run has no browser server at all.
         await newTask();
         await page.evaluate(() => window.desktop.codeBrowser({ type: "agent-tools", enabled: false }));
@@ -359,6 +396,9 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       const pending = page.getByTestId("pending-code-send");
       await writeFile(join(profile, "gh-fixture.json"), JSON.stringify({ responses: [
         { args: "auth status", code: 0, stdout: "private-gh-account-detail", stderr: "private-gh-status-output" },
+        { args: "api graphql", code: 0, stdout: JSON.stringify({ data: { repository: {
+          target: { __typename: "Blob", text: "# AEO-03 fixture body", isBinary: false, isTruncated: false },
+          parent: { entries: [{ name: "AEO-03.md", mode: 0o100644 }] } } } }) },
       ] }));
       await setPermission("allow_all");
       await send(check);
@@ -395,6 +435,16 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect.poll(async () => (await seen()).response?.response.response.message).toContain("Desktop answered this read-only command itself");
       assert.match(String((await seen()).response?.response.response.message), /"command":"git rev-list --count HEAD","exitCode":0,"output":"1"/);
       await expect(page.getByText(/[$] git rev-list --count HEAD/).first()).toBeAttached();
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // A private GitHub file is read by the host with this computer's gh sign-in: the CLI's `gh api` never runs in its shell,
+      // Allow all needs no card, and the prompt tells every CLI how to ask for one.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Read https://github.com/example/private-docs/blob/main/docs/AEO-03.md [github-read]");
+      await expect.poll(async () => (await seen()).response?.response.response.message).toContain("# AEO-03 fixture body");
+      assert.match((await seen()).wirePrompt, /\{"kind":"github","repo":"OWNER\/REPO"/);
+      assert.doesNotMatch((await seen()).wirePrompt, /provider shell has a separate environment/);
+      await expect(page.getByText("GitHub read · github.com/example/private-docs/docs/AEO-03.md@main").first()).toBeAttached();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await newTask();
       await chooseCli("Claude Fixture Opus");

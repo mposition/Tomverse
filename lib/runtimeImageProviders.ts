@@ -7,7 +7,7 @@ import { IDEOGRAM_SIZE } from "@/lib/ideogramImageRequest";
  * other provider needs an adapter first. Dependency-free so the client panels
  * can read the same list the server's profile schema enforces.
  */
-export const RUNTIME_IMAGE_PROVIDERS = ["openai", "google", "xai", "fal", "qwen", "bfl", "ideogram", "byteplus", "recraft"] as const;
+export const RUNTIME_IMAGE_PROVIDERS = ["openai", "google", "xai", "fal", "qwen", "bfl", "ideogram", "byteplus", "recraft", "minimax"] as const;
 export type RuntimeImageProvider = (typeof RUNTIME_IMAGE_PROVIDERS)[number];
 
 export const isRuntimeImageProvider = (provider: string): provider is RuntimeImageProvider =>

@@ -403,6 +403,17 @@ test("a provider-reported cost above an edit's price is charged to the provider 
   assert.equal(reportedEditOverageMicroUsd(null, 0, 25_000), 0);
 });
 
+test("a generation's reported cost past what settlement counted is charged to the provider budget", async () => {
+  const { reportedGenerationOverageMicroUsd } = await import("../lib/imageGenerationService.ts");
+  // MiniMax at the catalogue floor plus nothing else counted: a report above it is the overage.
+  assert.equal(reportedGenerationOverageMicroUsd(21_790, 22_827.6), 1_038);
+  assert.equal(reportedGenerationOverageMicroUsd(21_790, 15_593), 0);
+  assert.equal(reportedGenerationOverageMicroUsd(250_000, 250_000), 0);
+  for (const reported of [null, undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(reportedGenerationOverageMicroUsd(21_790, reported), 0);
+  }
+});
+
 test("a failed request that the provider billed past its reservation still charges the provider budget", async () => {
   const { failureReportedOverageMicroUsd } = await import("../lib/imageGenerationService.ts");
   // The background remover reserves 15,000 (price plus prompt budget). A refused answer that reported 25 units is 10,000 over.

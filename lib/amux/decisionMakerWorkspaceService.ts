@@ -5,10 +5,15 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 
 import { isDmRequestId } from "@/lib/amux/decisionMakerRequestCore";
-import { readDecisionMakerRequestCardId } from "@/lib/amux/decisionMakerRequestStore";
+import { readDecisionMakerRequestCardId, readEarlierDecisionMakerRequestsForTask } from "@/lib/amux/decisionMakerRequestStore";
+import { readDecisionMakerEarlierRequestBodies } from "@/lib/amux/decisionMakerBodyStore";
+import { readDecisionMakerJudgmentKinds } from "@/lib/amux/decisionMakerJudgmentStore";
 import {
   DM_WORKSPACE_LEGACY_INLINE_MAX_BYTES,
+  dmCardBodyContextText,
   dmDependencyResultsText,
+  dmEarlierJudgmentsText,
+  dmEarlierQuestionSummary,
   dmWorkspaceAcceptFiles,
   dmWorkspacePartOf,
   isDmWorkspaceEvidenceName,
@@ -21,14 +26,14 @@ import { amuxDmOwnerSettlementFindingsText } from "@/lib/amux/dmOwnerSettlementC
 import { readAmuxDmOwnerSettlementPullEvidence } from "@/lib/amux/dmOwnerSettlementRead";
 import { parseAmuxV22Conclusion } from "@/lib/amux/v22ConclusionCore";
 import { parseAmuxV22OwnerQuestion } from "@/lib/amux/v22OwnerQuestionCore";
-import { openCompletionCriteria } from "@/lib/amux/v22ResultReviewService";
+import { openCardBody, openCompletionCriteria } from "@/lib/amux/v22ResultReviewService";
 import { openAmuxV22TaskPatchRow, openAmuxV22TaskResultRow, v22TaskResultIdeaId } from "@/lib/amux/v22TaskResultStore";
 import {
   openAmuxV52RejectedReviewEntries,
   readAmuxV52RejectedReviews,
   type AmuxV52ReviewHistoryRow,
 } from "@/lib/amux/v52ReviewFindingsStore";
-import { isSnapshotTargetSha } from "@/lib/amux/decisionMakerCore";
+import { isSnapshotTargetSha, parseDmCardText } from "@/lib/amux/decisionMakerCore";
 import { readAmuxCardTitle } from "@/lib/amux/adminExecutionRead";
 
 /**
@@ -45,6 +50,16 @@ import { readAmuxCardTitle } from "@/lib/amux/adminExecutionRead";
  *   result review (AmuxV22ResultReview)       CRITERIA.md, FINDINGS.md, the run's change as PATCH.diff
  *                                             on its base commit
  *   (both, when the Task depends on cards)    CONTEXT.md: those cards, each with its newest run result, whole
+ *   (every Task kind, when its card has a body) CONTEXT.md: first, the Task's own card -- problem,
+ *                                             scope in, scope out, criteria -- whole (2026-12-05)
+ *   (every Task kind, when asked before)       CONTEXT.md, last: the Decision Maker's earlier requests
+ *                                             about the Task, each with its proposal and what a person
+ *                                             did with it (2026-12-05); each dependency's newest run
+ *                                             change follows its result (2026-12-05)
+ *
+ * The Task's own card (2026-12-05): a brief or question that names "the
+ * scopeIn candidates" could not be answered without the card, so the Decision
+ * Maker handed AMUX-PUBLIC-003's question CC-314 to a person.
  *
  * The cards a Task depends on (2026-11-28): a criterion that names another
  * card's output could not be checked without it ("The AMUX-PUBLIC-002 audit
@@ -53,7 +68,8 @@ import { readAmuxCardTitle } from "@/lib/amux/adminExecutionRead";
  * The run's change (2026-11-22): a settlement of a card run sent the DM the
  * rejections that named the change but not the change itself, so the DM could
  * not check one finding ("This workspace lacks the proposed diff").
- *   v22 question (AmuxV22TaskQuestion)        CONTEXT.md: what the worker found, whole; develop's public head
+ *   v22 question (AmuxV22TaskQuestion)        CONTEXT.md: what the worker found, whole, then the Task's
+ *                                             own card; develop's public head
  *   anything else (a worker's own typed ask)   no evidence; develop's public head
  *
  * Every file passes the workspace's checks (`dmWorkspaceAcceptFiles`: closed
@@ -84,11 +100,22 @@ type SealedRunPatch = {
   bodyPurgedAt: Date | null; patchSha256: string; baseSha: string;
 };
 
-/** A card the Task depends on, its title and its newest run result sealed; opened outside the read. */
+/** A card the Task depends on, its title, its newest run result and that card's newest run change,
+ * sealed; opened outside the read. */
 type SealedDependency = SealedResult & {
   id: string; label: string; status: string; cardTitle: string; sourceSystem: string | null;
   sourceSnapshot: Prisma.JsonValue; v4TitleCiphertext: Uint8Array | null; v4TitleKeyId: string | null;
   v4TitleKeyVersion: number | null; v4TitleDigest: string | null; v4TitleDigestKeyId: string | null;
+  patchAttemptId: string | null; patchIdeaId: string | null; patchKeyId: string | null;
+  patchKeyVersion: number | null; patchDigest: string | null; patchDigestKeyId: string | null;
+  patchBodyPurgedAt: Date | null; patchSha256: string | null; patchBaseSha: string | null;
+};
+
+/** The Decision Maker's earlier requests about the same Task, with what a person did with each. */
+type EarlierJudgmentRow = {
+  cardId: string; askedAt: Date; cardText: string | null; resultKind: string | null; optionId: string | null;
+  answer: string | null; rationale: string | null; escalationReason: string | null; judgment: string | null;
+  operatorAnswer: string | null;
 };
 
 export type DmWorkspaceSource =
@@ -96,18 +123,19 @@ export type DmWorkspaceSource =
   | { kind: "t2_draft"; patchBody: string | null; baseSha: string | null }
   | ({ kind: "settlement"; settlementKind: string; pullPatch: string | null;
       reviews: AmuxV52ReviewHistoryRow[]; runPatch?: SealedRunPatch | null;
-      dependencies?: SealedDependency[] } & SealedBody & SealedResult)
+      dependencies?: SealedDependency[]; earlier?: EarlierJudgmentRow[] } & SealedBody & SealedResult)
   | ({ kind: "result_review"; runPatch?: SealedRunPatch | null;
-      dependencies?: SealedDependency[] } & SealedBody & SealedResult)
-  | ({ kind: "v22_question" } & SealedResult);
+      dependencies?: SealedDependency[]; earlier?: EarlierJudgmentRow[] } & SealedBody & SealedResult)
+  | ({ kind: "v22_question"; earlier?: EarlierJudgmentRow[] } & SealedBody & SealedResult);
 
 /**
  * The request's card and the one row it was filed from. Null for a request
- * that does not exist. At most five statements past the boundary's own: the
+ * that does not exist. At most eight statements past the boundary's own: the
  * card id, the source row, then for a settlement its pull request's patch (a
  * review PR) or its run's change (any other), its Task's rejected reviews and
  * the cards it depends on; for a result review, its run's change and the
- * cards it depends on.
+ * cards it depends on; and for every Task kind, the Decision Maker's earlier
+ * requests about the same Task, three statements (owner decision 2026-12-05).
  */
 export async function readDecisionMakerWorkspaceSource(tx: Prisma.TransactionClient, requestId: string):
   Promise<DmWorkspaceSource | null> {
@@ -145,10 +173,12 @@ export async function readDecisionMakerWorkspaceSource(tx: Prisma.TransactionCli
     LEFT JOIN "AmuxV22TaskResult" r ON r."attemptId" = v."attemptId" AND r."taskId" = v."taskId"
     WHERE v."localCardId" = ${request.cardId}
     UNION ALL
-    SELECT 'v22_question', NULL, NULL, NULL, NULL, q."taskId", NULL, NULL, NULL, NULL, NULL, NULL,
+    SELECT 'v22_question', NULL, NULL, NULL, NULL, q."taskId", w."sourceSnapshot",
+      w."v4BodyCiphertext", w."v4BodyKeyId", w."v4BodyKeyVersion", w."v4BodyDigest", w."v4BodyDigestKeyId",
       q."attemptId", r."ideaId", r."keyId", r."keyVersion", r."digest", r."digestKeyId",
       r."sourceSha256", r."bodyPurgedAt"
     FROM "AmuxV22TaskQuestion" q
+    LEFT JOIN "AmuxWorkItem" w ON w."id" = q."taskId"
     LEFT JOIN "AmuxV22TaskResult" r ON r."attemptId" = q."attemptId" AND r."taskId" = q."taskId"
     WHERE q."localCardId" = ${request.cardId}
     LIMIT 2`;
@@ -166,12 +196,12 @@ export async function readDecisionMakerWorkspaceSource(tx: Prisma.TransactionCli
   };
   if (row.source === "result_review") {
     const runPatch = await readRunPatch(tx, sealed.attemptId, sealed.taskId);
-    return { kind: "result_review", runPatch, dependencies: await readDependencies(tx, sealed.taskId), ...sealed };
+    const dependencies = await readDependencies(tx, sealed.taskId);
+    return { kind: "result_review", runPatch, dependencies,
+      earlier: await readEarlierJudgments(tx, sealed.taskId, request.cardId), ...sealed };
   }
   if (row.source === "v22_question") {
-    const { attemptId, resultIdeaId, keyId, keyVersion, digest, digestKeyId, sourceSha256, bodyPurgedAt } = sealed;
-    return { kind: "v22_question", attemptId, resultIdeaId, keyId, keyVersion, digest, digestKeyId,
-      sourceSha256, bodyPurgedAt };
+    return { kind: "v22_question", earlier: await readEarlierJudgments(tx, sealed.taskId, request.cardId), ...sealed };
   }
   const pulls = row.settlementKind === "t2_pr" && row.bindingId ?
     await readAmuxDmOwnerSettlementPullEvidence(tx, [row.bindingId]) : [];
@@ -180,14 +210,16 @@ export async function readDecisionMakerWorkspaceSource(tx: Prisma.TransactionCli
   // The card says its rejections' findings are in FINDINGS.md: read every one, as the card's sync did.
   const reviews = await readAmuxV52RejectedReviews(tx, [sealed.taskId]);
   const dependencies = await readDependencies(tx, sealed.taskId);
+  const earlier = await readEarlierJudgments(tx, sealed.taskId, request.cardId);
   return { kind: "settlement", settlementKind: row.settlementKind ?? "", pullPatch: pulls[0]?.patchBody ?? null,
-    runPatch, reviews, dependencies, ...sealed };
+    runPatch, reviews, dependencies, earlier, ...sealed };
 }
 
 /**
  * The cards a Task depends on, in one statement: each one's label, status,
- * sealed title and newest run result row (by when it was recorded), sealed.
- * A card that never ran has no result row.
+ * sealed title, newest run result row (by when it was recorded) and newest
+ * run change (AmuxV22TaskPatch, by when it was captured), sealed. A card that
+ * never ran has no result row; a run that changed nothing has no change.
  */
 async function readDependencies(tx: Prisma.TransactionClient, taskId: string): Promise<SealedDependency[]> {
   return tx.$queryRaw<SealedDependency[]>`
@@ -195,7 +227,10 @@ async function readDependencies(tx: Prisma.TransactionClient, taskId: string): P
       o."sourceSystem", o."sourceSnapshot", o."v4TitleCiphertext", o."v4TitleKeyId", o."v4TitleKeyVersion",
       o."v4TitleDigest", o."v4TitleDigestKeyId",
       r."attemptId", r."ideaId" AS "resultIdeaId", r."keyId", r."keyVersion", r."digest", r."digestKeyId",
-      r."sourceSha256", r."bodyPurgedAt"
+      r."sourceSha256", r."bodyPurgedAt",
+      p."attemptId" AS "patchAttemptId", p."ideaId" AS "patchIdeaId", p."keyId" AS "patchKeyId",
+      p."keyVersion" AS "patchKeyVersion", p."digest" AS "patchDigest", p."digestKeyId" AS "patchDigestKeyId",
+      p."bodyPurgedAt" AS "patchBodyPurgedAt", p."patchSha256", p."baseSha" AS "patchBaseSha"
     FROM "AmuxWorkDependency" d JOIN "AmuxWorkItem" o ON o."id" = d."dependencyId"
     LEFT JOIN LATERAL (
       SELECT x."attemptId", x."ideaId", x."keyId", x."keyVersion", x."digest", x."digestKeyId",
@@ -203,6 +238,12 @@ async function readDependencies(tx: Prisma.TransactionClient, taskId: string): P
       FROM "AmuxV22TaskResult" x WHERE x."taskId" = o."id"
       ORDER BY x."createdAt" DESC, x."attemptId" DESC LIMIT 1
     ) r ON true
+    LEFT JOIN LATERAL (
+      SELECT y."attemptId", y."ideaId", y."keyId", y."keyVersion", y."digest", y."digestKeyId",
+        y."bodyPurgedAt", y."patchSha256", y."baseSha"
+      FROM "AmuxV22TaskPatch" y WHERE y."taskId" = o."id"
+      ORDER BY y."createdAt" DESC, y."attemptId" DESC LIMIT 1
+    ) p ON true
     WHERE d."taskId" = ${taskId}
     ORDER BY coalesce(o."displayKey", o."id"), o."id"`;
 }
@@ -216,9 +257,50 @@ async function openDependencyResults(dependencies: readonly SealedDependency[]):
       v4TitleKeyId: card.v4TitleKeyId, v4TitleKeyVersion: card.v4TitleKeyVersion,
       v4TitleDigest: card.v4TitleDigest, v4TitleDigestKeyId: card.v4TitleDigestKeyId }).catch(() => null),
     result: await openResultText(card),
+    change: card.patchAttemptId && card.patchIdeaId && card.patchDigest && card.patchDigestKeyId &&
+      card.patchSha256 && card.patchBaseSha ?
+      await openRunPatch(card.patchAttemptId, { ideaId: card.patchIdeaId, keyId: card.patchKeyId,
+        keyVersion: card.patchKeyVersion, digest: card.patchDigest, digestKeyId: card.patchDigestKeyId,
+        bodyPurgedAt: card.patchBodyPurgedAt, patchSha256: card.patchSha256, baseSha: card.patchBaseSha }) :
+      card.attemptId ? null : undefined,
   })));
   return dmDependencyResultsText(opened);
 }
+
+/**
+ * The Decision Maker's requests about the same Task, other than this one,
+ * oldest first (owner decision 2026-12-05): every card the Task's
+ * settlements, result reviews, questions and engineering T2 drafts were filed
+ * as, each card's newest revision, its result, its proposal's text and the
+ * person's judgment. Each table through its own store, so three statements, or
+ * one with none earlier. The bodies are the request's own plain rows; none is
+ * opened here.
+ */
+async function readEarlierJudgments(tx: Prisma.TransactionClient, taskId: string, cardId: string):
+  Promise<EarlierJudgmentRow[]> {
+  const requests = await readEarlierDecisionMakerRequestsForTask(tx, taskId, cardId);
+  if (requests.length === 0) return [];
+  const ids = requests.map((request) => request.id);
+  const bodies = await readDecisionMakerEarlierRequestBodies(tx, ids);
+  const judgments = await readDecisionMakerJudgmentKinds(tx, ids);
+  return requests.map((request) => {
+    const body = bodies.get(request.id);
+    return { cardId: request.cardId, askedAt: request.createdAt, cardText: body?.cardText ?? null,
+      resultKind: body?.resultKind ?? null, optionId: body?.optionId ?? null, answer: body?.answer ?? null,
+      rationale: body?.rationale ?? null, escalationReason: body?.escalationReason ?? null,
+      judgment: judgments.get(request.id) ?? null, operatorAnswer: body?.operatorAnswer ?? null };
+  });
+}
+
+/** The earlier requests as CONTEXT.md shows them, or null with none. */
+const earlierJudgmentsText = (rows: readonly EarlierJudgmentRow[] | undefined) =>
+  dmEarlierJudgmentsText((rows ?? []).map((row) => {
+    const card = row.cardText === null ? null : parseDmCardText(row.cardText);
+    return { cardId: row.cardId, askedAt: new Date(row.askedAt),
+      question: card ? dmEarlierQuestionSummary(card.question) : null,
+      resultKind: row.resultKind, optionId: row.optionId, answer: row.answer, rationale: row.rationale,
+      escalationReason: row.escalationReason, judgment: row.judgment, operatorAnswer: row.operatorAnswer };
+  }));
 
 /** The run's captured change, sealed (no body: it is read in slices when opened), or null when it left none. */
 async function readRunPatch(tx: Prisma.TransactionClient, attemptId: string | null, taskId: string):
@@ -251,13 +333,29 @@ const openFindings = async (row: SealedResult) => {
   return text === null ? null : parseAmuxV22Conclusion(text)?.findings ?? text;
 };
 
-const openCriteria = async (row: SealedBody & SealedResult) => {
+const sealedBody = (row: SealedBody & SealedResult) => {
   const ideaId = row.resultIdeaId ?? v22TaskResultIdeaId(row.sourceSnapshot);
-  if (!ideaId) return null;
-  return openCompletionCriteria({ ideaId, taskId: row.taskId, bodyCiphertext: row.bodyCiphertext,
+  return ideaId ? { ideaId, taskId: row.taskId, bodyCiphertext: row.bodyCiphertext,
     bodyKeyId: row.bodyKeyId, bodyKeyVersion: row.bodyKeyVersion, bodyDigest: row.bodyDigest,
-    bodyDigestKeyId: row.bodyDigestKeyId }).catch(() => null);
+    bodyDigestKeyId: row.bodyDigestKeyId } : null;
 };
+
+const openCriteria = async (row: SealedBody & SealedResult) => {
+  const sealed = sealedBody(row);
+  return sealed ? openCompletionCriteria(sealed).catch(() => null) : null;
+};
+
+/** The Task's card as CONTEXT.md shows it (owner decision 2026-12-05), or null for a card with no sealed body. */
+const openCardContext = async (row: SealedBody & SealedResult) => {
+  if (!row.bodyCiphertext) return null;
+  const sealed = sealedBody(row);
+  const body = sealed ? await openCardBody(sealed).catch(() => null) : null;
+  return dmCardBodyContextText(body);
+};
+
+/** CONTEXT.md's parts, in order; null when none has text. */
+const contextText = (...parts: Array<string | null>) =>
+  parts.filter((part): part is string => !!part?.trim()).join("\n\n") || null;
 
 /**
  * The workspace evidence, opened outside the read transaction. The workspace
@@ -299,10 +397,11 @@ export async function openDecisionMakerWorkspaceEvidence(
     } else {
       files.push({ name: "FINDINGS.md", text: report, missing: reportMissing });
     }
-    // The cards the Task depends on. The card does not point at them, so one
-    // that cannot be opened is shown as such and stops nothing.
-    const dependencies = await openDependencyResults(source.dependencies ?? []);
-    if (dependencies) files.push({ name: "CONTEXT.md", text: dependencies, missing: false });
+    // The Task's own card, then the cards it depends on. The card does not
+    // point at them, so one that cannot be opened is shown as such and stops nothing.
+    const context = contextText(await openCardContext(source),
+      await openDependencyResults(source.dependencies ?? []), earlierJudgmentsText(source.earlier));
+    if (context) files.push({ name: "CONTEXT.md", text: context, missing: false });
     // The run's change, on the commit it was made on (a commit the worker
     // fetched, so a public one): repo/ is that commit and repo-patched/ the
     // change applied. The card does not point at it, so a change that cannot
@@ -316,10 +415,14 @@ export async function openDecisionMakerWorkspaceEvidence(
     }
   } else if (source.kind === "v22_question") {
     // The question's own line, read again from its run's result: what the
-    // worker found, whole (the card points at it only when there is some).
+    // worker found, whole (the card points at it only when there is some);
+    // then the Task's own card, which the question may name ("the scopeIn
+    // candidates") and which cannot make the request unreadable.
     const text = await openResultText(source);
-    const context = text === null ? null : parseAmuxV22OwnerQuestion(text)?.context ?? null;
-    files.push({ name: "CONTEXT.md", text: context, missing: text === null && source.resultIdeaId !== null });
+    const found = text === null ? null : parseAmuxV22OwnerQuestion(text)?.context ?? null;
+    files.push({ name: "CONTEXT.md", text: contextText(found, await openCardContext(source),
+      earlierJudgmentsText(source.earlier)),
+      missing: text === null && source.resultIdeaId !== null });
   }
   const accepted = dmWorkspaceAcceptFiles(files.flatMap((file) =>
     file.text ? [{ name: file.name, bytes: Buffer.from(file.text, "utf8") }] : []),

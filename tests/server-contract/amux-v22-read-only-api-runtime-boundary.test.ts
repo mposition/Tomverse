@@ -194,7 +194,7 @@ mock.module(mod("lib/amux/v4TaskCostCeilingCore.ts"), { namedExports: {
 } });
 mock.module(mod("lib/amux/ideaKeyStore.ts"), { namedExports: {
   loadAmuxContentKeyRing: async (identities: Array<{ purpose: string }>) => {
-    loadedKeyPurposes = identities.map((item) => item.purpose);
+    loadedKeyPurposes.push(...identities.map((item) => item.purpose));
     return {};
   },
 } });
@@ -383,7 +383,8 @@ test("an API-only runtime is refused before ordinary delivery decrypt or lease",
     await assert.rejects((await delivery).pullAmuxWorkDelivery({
       worker, instanceId, generation: 1, now,
     }), /ordinary delivery cannot use a read-only API runtime/);
-    assert.deepEqual(loadedKeyPurposes, ["card_brief"]);
+    // The card body's key ring is read for brief.md (2026-12-05); loading a key decrypts nothing.
+    assert.deepEqual(loadedKeyPurposes, ["card_brief", "card_body"]);
     assert.equal(decryptCalls, 0);
     assert.equal(deliveryWrites, 0);
     assert.equal(auditWrites, 0);

@@ -22,9 +22,9 @@ export const browserCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pick"), tab, enabled: z.boolean() }).strict(),
   // The person takes the tab away from the agent, or hands it back.
   z.object({ type: z.enum(["agent-stop", "agent-resume"]), tab }).strict(),
-  // The person's switch for the agent's browser tools (off by default). The panel itself does not depend on it.
+  // The person's switch for the agent's browser tools (on by default). The panel itself does not depend on it.
   z.object({ type: z.literal("agent-tools"), enabled: z.boolean() }).strict(),
-  // The person's second switch: the agent may open public https sites too (off by default; it needs the switch above).
+  // The person's second switch: the agent may open public https sites too (on by default; it needs the switch above).
   z.object({ type: z.literal("agent-web"), enabled: z.boolean() }).strict(),
 ]);
 export type BrowserCommand = z.infer<typeof browserCommand>;

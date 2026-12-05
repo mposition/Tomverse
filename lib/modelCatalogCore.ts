@@ -100,6 +100,7 @@ export const DEFAULT_PRICE_SOURCES: Readonly<Record<string, readonly string[]>> 
   openai: ["https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/guides/image-generation"],
   google: ["https://aistudio.google.com/docs/pricing"],
   qwen: ["https://www.alibabacloud.com/help/en/model-studio/model-pricing"],
+  minimax: [DIRECT_RASTER_MODELS.minimax.pricing, DIRECT_RASTER_MODELS.minimax.docs],
 };
 
 export const defaultPriceSources = (provider: string): readonly string[] =>
@@ -1153,6 +1154,18 @@ export const judgeImageModel = (
           price.outputCostMicroUsd < contract.outputCostMicroUsd) ||
         !model.outputMimeTypes.includes("image/png") || imageDeliveryMimeType(model) !== "image/png") {
       reasons.push("unsupported_direct_raster_option");
+    }
+    // MiniMax bills output image tokens and does not publish how many one image
+    // takes, so its catalogue floor is not a bound: it serves only once a
+    // confirmed measurement gives the count for every option, priced at no less
+    // than the documented rate (the price check below holds the price to it).
+    if (model.provider === "minimax") {
+      const measured = billingTermsApplyTo(model.provider, model.billingTerms);
+      if (measured?.kind !== "tokens_per_image" ||
+          measured.imageOutputUsdPerMTok < DIRECT_RASTER_MODELS.minimax.outputImageUsdPerMillionTokens ||
+          model.prices.some(price => !measured.tokens.some(row => row.quality === price.quality && row.size === price.size))) {
+        reasons.push("worst_case_cost_unbounded");
+      }
     }
   }
   if (model.provider !== "recraft" && (model.sizes.includes(RECRAFT_SIZE) || model.prices.some(price => price.size === RECRAFT_SIZE))) {

@@ -265,6 +265,17 @@ test("the generate prompt makes each title's body cover everything the title nam
   assert.match(prompt, /narrow the title/);
 });
 
+test("the generate prompt keeps later sources out of a period's own evidence", () => {
+  // A "Q1 2026 market summary" PDF cited articles from later months as if
+  // they described Q1. The model picks and dates its sources, so the fix is an
+  // instruction, not a date-parsing pass over the output.
+  const prompt = plan().systemPrompt;
+  assert.match(prompt, /A period is a promise the sources keep/);
+  assert.match(prompt, /published up to the end of that period/);
+  assert.match(prompt, /separate section labelled as later developments/);
+  assert.match(prompt, /State each source's date/);
+});
+
 test("the generate prompt keeps the file's own text in one language", () => {
   // A generated workbook title mixed Korean with an English assumption label.
   // The file is written by the model, so the fix is an instruction, not a

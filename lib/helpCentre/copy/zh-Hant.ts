@@ -14,6 +14,7 @@ export const zhHant: HelpLocaleCopy = {
     heroTitleLead: "需要什麼",
     heroTitleAccent: "協助呢？",
     heroSubtitle: "想問什麼就直接問。我們會從 Tomverse 說明文件中找出答案，一步一步告訴你怎麼做，並指出該前往的畫面。",
+    heroSubtitleGuest: "搜尋 Tomverse 說明指南，即可一步一步找到答案，並看到該前往的畫面。直接向說明助理提問需要先登入。",
     askPlaceholder: "例如：生成圖片後，如何只更換背景？",
     askButton: "提問",
     askMetaLead: "說明助理 · 依說明文件回答，並顯示來源",

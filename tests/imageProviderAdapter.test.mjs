@@ -9,6 +9,7 @@ import {
   ImageProviderError,
   imageProviderRejectionDetail,
 } from "../lib/imageProviderAdapter.ts";
+import { IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS } from "../lib/imageGenerationStateCore.ts";
 
 // Required, not imported: the adapter reaches the registry through tsx's
 // CommonJS loader, and an ESM import of the same file is a second instance
@@ -730,6 +731,118 @@ for (const spec of [
   });
 }
 
+test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and keeps its usage", async t => {
+  const seed = IMAGE_MODEL_REGISTRY.find(model => model.id === "dola-seedream-5-5-261028");
+  const model = {
+    ...seed, id: "MiniMax-H3-Image", apiModelId: "MiniMax-H3-Image", provider: "minimax", name: "MiniMax H3 Image",
+    sizes: ["1024x1024"], disabledReason: null,
+    prices: [{ size: "1024x1024", quality: "medium", credits: 30, outputCostMicroUsd: 21_790 }],
+  };
+  const request = { prompt: "private brief", modelId: model.id, quality: "medium", size: "1024x1024" };
+  const sharp = (await import("sharp")).default;
+  const square = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: "yellow" } }).png().toBuffer();
+  const item = { b64_json: square.toString("base64"), size: "1024x1024", revised_prompt: "private brief" };
+  const usage = {
+    generated_images: 1, input_tokens: 12, output_tokens: 4096,
+    input_tokens_details: { text_tokens: 10, image_tokens: 2 }, output_tokens_details: { image_tokens: 4096 },
+  };
+  const network = t.mock.method(globalThis, "fetch");
+  setActiveImageModelCatalog([model]);
+  try {
+    await withEnv("MINIMAX_API_KEY", "", () => assert.rejects(generateImageWithProvider(request), /key is not configured/));
+    await withEnv("MINIMAX_API_KEY", "minimax-test-key", async () => {
+      await assert.rejects(generateImageWithProvider({ ...request, quality: "high" }), /Unsupported direct/);
+      await assert.rejects(generateImageWithProvider({ ...request, size: "1536x1024" }), /Unsupported direct/);
+      const editImage = { bytes: Buffer.from("photo"), width: 10, height: 10, mimeType: "image/png", sha256: "a".repeat(64) };
+      await assert.rejects(generateImageWithProvider({ ...request, editImage }), /cannot edit/);
+      // The prompt is billed by MiniMax tokens: past 2,000 UTF-8 bytes it is refused before the paid call.
+      await assert.rejects(generateImageWithProvider({ ...request, prompt: "가".repeat(667) }), /byte limit/);
+      assert.equal(network.mock.callCount(), 0);
+
+      network.mock.mockImplementation(async (url, init) => {
+        assert.equal(url, "https://api.minimax.io/v1/images/generations");
+        assert.equal(init.method, "POST");
+        assert.equal(init.redirect, "error");
+        assert.equal(init.headers.Authorization, "Bearer minimax-test-key");
+        return Response.json({ created: 1, data: [item], output_format: "png", usage, request_id: "mm-req-1" });
+      });
+      // A single submission waits the attempt's whole provider window, not one try's 150s.
+      const timeout = t.mock.method(AbortSignal, "timeout");
+      const result = await generateImageWithProvider(request);
+      assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS]);
+      assert.equal(IMAGE_SINGLE_SUBMISSION_TIMEOUT_MS, 454_000);
+      timeout.mock.restore();
+      assert.deepEqual(JSON.parse(network.mock.calls.at(-1).arguments[1].body), {
+        model: "MiniMax-H3-Image", prompt: "private brief", size: "1024x1024", response_format: "b64_json",
+        output_format: "png", n: 1, disable_prompt_enhanced: true,
+      });
+      assert.deepEqual(result.imageBytes, square);
+      assert.equal(result.mimeType, "image/png");
+      assert.equal(result.providerRequestId, "mm-req-1");
+      assert.equal(result.providerUsage.output_tokens, 4096);
+      assert.equal(result.providerUsage["output_tokens_details.image_tokens"], 4096);
+      assert.ok(!Object.hasOwn(result.requestParams, "prompt"));
+      // Full usage prices the whole request (input $2.30/M, output $3.80/M), and the
+      // prompt is inside that cost, so settlement adds none from `inputTokens`.
+      assert.equal(result.reportedCostMicroUsd, Math.ceil(12 * 2.3 + 4096 * 3.8));
+      assert.equal(result.inputTokens, 0);
+      assert.equal(result.outputTokens, 4096);
+      // 666 three-byte characters are 1,998 bytes: under the cap, sent as written.
+      await generateImageWithProvider({ ...request, prompt: "가".repeat(666) });
+      assert.equal(JSON.parse(network.mock.calls.at(-1).arguments[1].body).prompt, "가".repeat(666));
+      const reply = body => async () => Response.json({ data: [item], request_id: "mm-req-2", ...body });
+      network.mock.mockImplementation(reply({ usage: { ...usage, output_tokens: 6_000 } }));
+      assert.equal((await generateImageWithProvider(request)).reportedCostMicroUsd, Math.ceil(12 * 2.3 + 6_000 * 3.8));
+      // A known output count is kept when the input count is not: the prompt stands at its budget.
+      network.mock.mockImplementation(reply({ usage: { input_tokens: -1, output_tokens: 6_000 } }));
+      const outputOnly = await generateImageWithProvider(request);
+      assert.equal(outputOnly.reportedCostMicroUsd, Math.ceil(6_000 * 3.8 + 5_000));
+      assert.equal(outputOnly.inputTokens, 0);
+      // Without an output count there is no reported cost: the prompt settles from the
+      // text tokens, then the input total, then the reserved prompt bound -- never zero.
+      for (const [reported, tokens] of [
+        [{ usage: { input_tokens: 12, input_tokens_details: { text_tokens: 10 } } }, 10],
+        [{ usage: { input_tokens: 7 } }, 7],
+        [{}, 1_000],
+      ]) {
+        network.mock.mockImplementation(reply(reported));
+        const answer = await generateImageWithProvider(request);
+        assert.equal(answer.inputTokens, tokens, JSON.stringify(reported));
+        assert.equal(answer.reportedCostMicroUsd, undefined, JSON.stringify(reported));
+      }
+
+      const small = (await sharp({ create: { width: 64, height: 64, channels: 3, background: "red" } }).png().toBuffer()).toString("base64");
+      // An error body that still reports usage keeps its cost on the error, as does a
+      // generated but unusable image: the failure (and a measurement) sees what it cost.
+      network.mock.mockImplementation(async () => Response.json({ data: [{ error: { code: 1027, message: "withheld" } }], usage }));
+      await assert.rejects(generateImageWithProvider(request), error =>
+        error.failurePhase === "provider_moderation_rejected" && error.reportedCostMicroUsd === Math.ceil(12 * 2.3 + 4096 * 3.8) &&
+        error.providerUsage.output_tokens === 4096);
+      network.mock.mockImplementation(async () => Response.json({ data: [{ b64_json: small }], usage }));
+      await assert.rejects(generateImageWithProvider(request), error =>
+        error.afterGeneration === true && error.reportedCostMicroUsd === Math.ceil(12 * 2.3 + 4096 * 3.8) &&
+        error.providerUsage.output_tokens === 4096);
+      for (const [reply, phase, produced] of [
+        [() => Response.json({ data: [{ b64_json: small }] }), "provider_failed", true],
+        [() => Response.json({ data: [item, item] }), "provider_failed", true],
+        [() => Response.json({ data: [{ url: "https://example.com/h3-image/output-0.jpg" }] }), "provider_failed", true],
+        [() => Response.json({ error: { code: 1026, message: "sensitive" } }, { status: 422 }), "provider_moderation_rejected", false],
+        [() => Response.json({ data: [{ error: { code: 1027, message: "withheld" } }] }), "provider_moderation_rejected", false],
+        [() => Response.json({ error: { code: 1008, message: "balance" } }, { status: 402 }), "provider_failed", false],
+        [() => Response.json({ error: { code: 1002 } }, { status: 429 }), "provider_rate_limited", false],
+        [() => { throw new Error("connection lost"); }, "provider_failed", false],
+      ]) {
+        network.mock.mockImplementation(reply);
+        const before = network.mock.callCount();
+        await assert.rejects(generateImageWithProvider(request), error => error.failurePhase === phase && error.afterGeneration === produced);
+        assert.equal(network.mock.callCount(), before + 1, phase);
+      }
+    });
+  } finally {
+    resetActiveImageModelCatalog();
+  }
+});
+
 const ideogramRequest = { modelId: "ideogram-4-6", prompt: "Grand opening", size: "1024x1024", quality: "medium" };
 const ideogramAsset = "https://ideogram.ai/api/images/ephemeral/sample.png";
 const ideogramItem = { is_image_safe: true, resolution: "1024x1024", url: ideogramAsset };
@@ -1046,4 +1159,20 @@ test("a Recraft answer that is billed and then refused still says what it cost",
   } finally {
     resetActiveImageModelCatalog();
   }
+});
+
+test("a MiniMax measurement sends the adapter's one priced request and reads its image tokens", async t => {
+  const { measurementCandidate } = await import("../lib/imageBillingMeasurement.ts");
+  const plan = {
+    method: "tokens_per_image", provider: "minimax", apiModelId: "MiniMax-H3-Image",
+    options: [{ quality: "medium", size: "1024x1024" }], samplesPerOption: 1, imageOutputUsdPerMTok: 3.8, maxCostMicroUsd: 1_000_000,
+  };
+  const sharp = (await import("sharp")).default;
+  const square = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: "blue" } }).png().toBuffer();
+  const network = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ data: [{ b64_json: square.toString("base64") }], usage: { input_tokens: 9, output_tokens: 5_700 } }));
+  const result = await withEnv("MINIMAX_API_KEY", "minimax-test-key", () =>
+    generateImageForMeasurement(measurementCandidate(plan), { prompt: "p", size: "1024x1024", quality: "medium" }));
+  assert.equal(network.mock.callCount(), 1);
+  assert.equal(result.outputTokens, 5_700);
 });

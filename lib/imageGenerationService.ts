@@ -61,6 +61,7 @@ import {
   type ImageModelProvider,
 } from "@/lib/imageModelRegistry";
 import { optionForLegacyImageSize } from "@/lib/imageResolution";
+import { directRasterPromptByteLimit, promptOverByteLimit } from "@/lib/directRasterModels";
 import { refreshImageModelCatalog } from "@/lib/modelCatalog";
 import { imageExecutionDrift, imageExecutionProfile, stalePricingVersions } from "@/lib/modelCatalogCore";
 import {
@@ -194,6 +195,19 @@ export const reportedEditOverageMicroUsd = (
   snapshotOutputCost !== null && typeof editBudget === "number" &&
   typeof reportedCostMicroUsd === "number" && Number.isFinite(reportedCostMicroUsd)
     ? Math.max(0, reportedCostMicroUsd - (snapshotOutputCost + editBudget))
+    : 0;
+
+/**
+ * What a provider-reported generation cost adds past what settlement already
+ * counted (output, prompt, thinking). 0 when nothing is reported or the report
+ * is within it.
+ */
+export const reportedGenerationOverageMicroUsd = (
+  countedMicroUsd: number,
+  reportedCostMicroUsd: number | null | undefined
+): number =>
+  typeof reportedCostMicroUsd === "number" && Number.isFinite(reportedCostMicroUsd)
+    ? Math.max(0, Math.ceil(reportedCostMicroUsd) - countedMicroUsd)
     : 0;
 
 /**
@@ -534,6 +548,26 @@ export const requestImageGeneration = async (
       `The prompt exceeds the ${IMAGE_PROMPT_MAX_TOKENS}-token limit.`,
       undefined,
       { maxTokens: IMAGE_PROMPT_MAX_TOKENS, estimatedTokens: promptTokens }
+    );
+  }
+  // A model billed by its provider's own prompt tokens has a hard byte cap the
+  // estimate cannot give (lib/directRasterModels.ts). `maxTokens` restates the
+  // cap as the estimate the message shows for this prompt.
+  const overBytes = promptOverByteLimit(input.prompt, resolvedTargets.map((target) => target.model.provider));
+  if (overBytes) {
+    throw new ChatAccessError(
+      400,
+      "IMAGE_PROMPT_TOO_LONG",
+      `The prompt exceeds the ${overBytes.maxBytes}-byte limit of a selected model.`,
+      undefined,
+      {
+        maxTokens: Math.max(1, Math.floor((promptTokens * overBytes.maxBytes) / overBytes.promptBytes)),
+        estimatedTokens: promptTokens,
+        ...overBytes,
+        limitedModels: resolvedTargets
+          .filter((target) => directRasterPromptByteLimit(target.model.provider) !== null)
+          .map((target) => target.modelId),
+      }
     );
   }
 
@@ -1954,9 +1988,9 @@ export const processImageGeneration = async (
               (billedImageCostMicroUsd(reservation.pricingSnapshot, result.billedImageTokens, 1) ?? snapshotOutputCost) -
                 snapshotOutputCost
             );
-      const actualCostMicroUsd =
+      const countedCostMicroUsd =
         snapshotOutputCost === null || thinkingCost === null || editInputCost === null
-          ? Number(reservation.reservedCostMicroUsd)
+          ? null
           : snapshotOutputCost +
             extraImageCost +
             // Reported past the price: the provider budget sees what was actually billed.
@@ -1964,6 +1998,28 @@ export const processImageGeneration = async (
             promptCostMicroUsd(result.inputTokens) +
             editInputCost +
             thinkingCost;
+      // A generation whose provider reports the request's cost (MiniMax, from its
+      // token usage) settles at no less than that report.
+      const reportedGenerationOverage =
+        countedCostMicroUsd === null || typeof editBudget === "number"
+          ? 0
+          : reportedGenerationOverageMicroUsd(countedCostMicroUsd, result.reportedCostMicroUsd);
+      if (reportedGenerationOverage > 0) {
+        console.error(
+          JSON.stringify({
+            event: "image_reported_cost_over_price",
+            generationId,
+            modelId: generation.modelId,
+            reportedCostMicroUsd: result.reportedCostMicroUsd,
+            countedCostMicroUsd,
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+      const actualCostMicroUsd =
+        countedCostMicroUsd === null
+          ? Number(reservation.reservedCostMicroUsd)
+          : countedCostMicroUsd + reportedGenerationOverage;
 
       const entries = parseReservationPayload(reservation.reservationPayload);
       if (entries.length > 0) {

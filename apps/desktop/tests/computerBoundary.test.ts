@@ -22,7 +22,7 @@ test("only the open task's own run gets the window tools: parallel tasks and sch
   const lanes = main.slice(main.indexOf("parallel.submit({ kind: \"parallel\""), main.indexOf("if (parallel.lanes.folderBusy"));
   assert.doesNotMatch(lanes, /codeRunTools|computerUse/);
   // A request from a runtime is answered only by the host of the open task's worker.
-  assert.match(main, /if \(event\.type === "computer-agent"\) \{ void computer\.host\.handle\(event\); return; \}/);
+  assert.match(main, /if \(event\.type === "computer-agent"\) \{ void finishForegroundTool\(computer\.host\.handle\(event\)\); return; \}/);
 });
 
 test("the renderer reaches the window tools only through the typed command, and names a window only by an id the host listed", () => {

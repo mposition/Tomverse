@@ -13,6 +13,7 @@ export const en: HelpLocaleCopy = {
     heroTitleLead: "What can we",
     heroTitleAccent: "help with?",
     heroSubtitle: "Ask your question in your own words. The assistant finds the answer in the Tomverse help articles, replies step by step and points you to the right screen.",
+    heroSubtitleGuest: "Search the Tomverse help guides to find the answer step by step, with the right screen to open. Asking the help assistant in your own words needs a sign-in.",
     askPlaceholder: "e.g. How do I change only the background after creating an image?",
     askButton: "Ask",
     askMetaLead: "Help assistant · Answers from the help articles and shows its sources",

@@ -89,6 +89,8 @@ export type HelpUiCopy = {
   heroTitleLead: string;
   heroTitleAccent: string;
   heroSubtitle: string;
+  /** First line for a visitor who cannot ask the assistant (signed out, or the assistant is off). */
+  heroSubtitleGuest: string;
   askPlaceholder: string;
   askButton: string;
   askMetaLead: string;

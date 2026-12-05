@@ -15,7 +15,7 @@ import { AMUX_V22_SEALED_DELIVERY_MARKER,
   "@/lib/amux/v22TaskExecutionCore";
 import { AMUX_V22_WORKER_AUTHORITY_NOTICE, amuxV22WorkspaceNotice } from
   "@/lib/amux/v22ExternalAuthorityCore";
-import { AMUX_V22_OWNER_QUESTION_RULES, AMUX_V22_RESUME_PROMPT_MAX_BYTES,
+import { AMUX_V22_OWNER_QUESTION_RULES, AMUX_V22_RESUME_PROMPT_MAX_BYTES, AMUX_V22_VERIFICATION_RULES,
   buildAmuxV22ResumeContextFile, buildAmuxV22ResumeSection } from
   "@/lib/amux/v22OwnerQuestionCore";
 import { AMUX_V22_CONCLUSION_ENV, AMUX_V22_CONCLUSION_RULES,
@@ -51,6 +51,7 @@ import { amuxWorkerRuntimeHasExactCapability,
   amuxWorkerRuntimeUsesReadOnlyApi } from "@/lib/amux/workerRuntime";
 import { EMPTY_AMUX_PLAN_CARD_REFS, resolveAmuxPlanCardRefList, resolveAmuxPlanCardRefs } from "@/lib/amux/planLocalRefCore";
 import { readAmuxPlanCardRefs } from "@/lib/amux/planLocalRefRead";
+import { amuxCardBodyText, parseAmuxCardBody } from "@/lib/amux/cardBodyCore";
 import { amuxV52ReviewScopeWithDependencies, formatAmuxV52ReviewScope } from
   "@/lib/amux/v52ReviewCore";
 import { AMUX_V52_REVIEW_HISTORY_PRISMA_CALLS, openAmuxV52ReviewHistory,
@@ -385,6 +386,11 @@ export async function pullAmuxWorkDelivery(input: {
           subjectId: sealedCandidate.taskId },
       ] : []),
     ]) : null;
+  // The card the brief was approved from goes into brief.md (owner decision
+  // 2026-12-05); a body key that cannot be read leaves that section out.
+  const bodyKeys = !sealedCandidate || !ideaId ? null : needReviewKeys ? briefKeys :
+    await loadAmuxContentKeyRing([{ ideaId, purpose: "card_body",
+      subjectId: sealedCandidate.taskId }]).catch(() => null);
   // The cards the plan named by local id, so the brief and the review scope
   // name them by number (planLocalRefCore.ts). Read outside the transaction.
   const planRefs = sealedCandidate && ideaId ? await readAmuxPlanCardRefs(ideaId) :
@@ -661,14 +667,34 @@ export async function pullAmuxWorkDelivery(input: {
           [{ attemptNumber: row.attemptNumber, doc: row.opened.doc }] : []) : [];
       const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
       // The local CLI flow (v22LocalCliFlowCore.ts): a CLI run with a checkout
-      // gets its brief, resume answer, previous change and prior conclusions
+      // gets its brief (then its card), resume answer, previous change and prior conclusions
       // as whole files in that checkout, and a prompt that points at them. No
       // byte budget leaves anything out. A risk-accepted read-only retry (CLI
       // or API) keeps its exact earlier launch and inline prompt.
       if (workspace !== "" && !readOnlyRetry) {
+        // brief.md is the brief, then the card it was approved from, whole
+        // (cardBodyCore.ts; owner decision 2026-12-05). A body that is purged
+        // or cannot be opened leaves that section out; the brief still goes.
+        const cardSection = (() => {
+          let opened: Buffer | null = body;
+          try {
+            if (!opened) {
+              if (!bodyKeys || !card.v4BodyCiphertext || !card.v4BodyKeyId ||
+                  !card.v4BodyKeyVersion || !card.v4BodyDigest ||
+                  !card.v4BodyDigestKeyId || card.v4BodyPurgedAt !== null) return "";
+              opened = openAmuxContent({ ciphertext: Buffer.from(card.v4BodyCiphertext),
+                keyId: card.v4BodyKeyId, keyVersion: card.v4BodyKeyVersion },
+                "card_body", delivery.taskId, bodyKeys as AmuxContentKeys);
+              if (!verifyAmuxContentDigest(opened, "card_body", delivery.taskId,
+                card.v4BodyDigest, card.v4BodyDigestKeyId, bodyKeys as AmuxContentKeys)) return "";
+            }
+            const parsed = parseAmuxCardBody(JSON.parse(opened.toString("utf8")));
+            return parsed ? `\n\n${amuxCardBodyText(parsed, "# The card this brief was approved from")}` : "";
+          } catch { return ""; } finally { if (opened !== body) opened?.fill(0); }
+        })();
         const contextFiles: AmuxV22ContextFile[] = [
           { name: AMUX_V22_CONTEXT_FILES.brief,
-            text: resolveAmuxPlanCardRefs(plain.toString("utf8"), planRefs) }];
+            text: resolveAmuxPlanCardRefs(plain.toString("utf8") + cardSection, planRefs) }];
         if (resume) {
           contextFiles.push({ name: AMUX_V22_CONTEXT_FILES.ownerAnswer,
             text: buildAmuxV22ResumeContextFile({ question: resume.question,
@@ -704,7 +730,9 @@ export async function pullAmuxWorkDelivery(input: {
           input.contextChunks === true);
         return {
           prompt: head + `${amuxV22ContextPromptSection(contextFiles)}\n\n` +
-            `${AMUX_V22_OWNER_QUESTION_RULES}\n\n` + conclusionRules +
+            `${AMUX_V22_OWNER_QUESTION_RULES}\n\n` +
+            // A run with a checkout can run tests; the inline read-only path cannot.
+            `${AMUX_V22_VERIFICATION_RULES}\n\n` + conclusionRules +
             AMUX_V22_WORKER_AUTHORITY_NOTICE + "\n\n" +
             amuxV22EmbedContextFiles(embedded),
           contextParts: parts,
