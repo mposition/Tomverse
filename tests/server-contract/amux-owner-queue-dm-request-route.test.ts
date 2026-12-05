@@ -69,6 +69,11 @@ test("an operator's press reaches the service once and answers requested", async
   assert.deepEqual(await response.json(), { status: "requested", settlementId: "s-1" });
   assert.equal(response.headers.get("cache-control"), "private, no-store, max-age=0");
   assert.deepEqual(world.calls, [valid]);
+  // A person's retry of a settlement handed to them takes the same path.
+  reset();
+  const retry = { ...valid, action: "retry", sourceId: "settlement-1" };
+  assert.equal((await POST(post(retry))).status, 200);
+  assert.deepEqual(world.calls, [retry]);
 });
 
 test("nobody without ops:write from this origin reaches the service, and only the known shapes pass", async () => {

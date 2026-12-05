@@ -50,7 +50,8 @@ const reasonText = (reasons: DmReasonCopy, fallback: (code: string) => string, c
  * calling, the button gives way to the relay check: a card sent now would wait
  * for nothing. Pressing it changes nothing with the DM directly
  * (/api/admin/amux/owner-queue/dm-request); the list is read again after it,
- * whatever came back.
+ * whatever came back. A settlement handed to a person offers the person's own
+ * retry instead, which runs the Task again at once.
  */
 export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChanged, settlementShown = false }: {
   taskId: string;
@@ -120,7 +121,8 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
           <button type="button" onClick={() => void press()} disabled={busy}
             data-testid="amux-owner-queue-dm-request-button" data-action={button}
             className="inline-flex min-h-9 items-center rounded-xl border border-blue-500/50 bg-blue-500/15 px-3 text-sm font-bold text-blue-100 hover:bg-blue-500/25 disabled:opacity-50">
-            {busy ? copy.dmRequest.busy : button === "resend" ? copy.dmRequest.resend : copy.dmRequest.request}
+            {busy ? copy.dmRequest.busy : button === "resend" ? copy.dmRequest.resend
+              : button === "retry" ? copy.dmRequest.retry : copy.dmRequest.request}
           </button>
         ) : null}
       </div>
@@ -131,6 +133,9 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
       ) : null}
       {button === "resend" || button === "request" ? (
         <p className="mt-1 text-xs text-zinc-500">{copy.dmRequest.confirmNote}</p>
+      ) : button === "retry" ? (
+        <p className="mt-1 text-xs text-zinc-500" data-testid="amux-owner-queue-dm-request-retry-note">
+          {copy.dmRequest.retryNote}</p>
       ) : null}
     </div>
   );

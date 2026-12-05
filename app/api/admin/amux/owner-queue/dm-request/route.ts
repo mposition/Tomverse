@@ -13,10 +13,11 @@ import { hasValidMutationOrigin } from "@/lib/requestOrigin";
 // The owner queue's "ask the Decision Maker" button (owner decision 2026-11-14,
 // lib/amux/ownerQueueDmRequestService.ts):
 //
-//   { taskId, source: "result_review" | "settlement", action: "resend" | "request", sourceId }
+//   { taskId, source: "result_review" | "settlement", action: "resend" | "request" | "retry", sourceId }
 //
 // It files nothing with the Decision Maker itself: the relay files the card on
-// its next tick, and the answer stays a proposal the owner confirms. `ops:write`,
+// its next tick, and the answer stays a proposal the owner confirms. `retry`
+// is the person's own decision on a settlement handed to them. `ops:write`,
 // the same permission every escalation and proposal route checks.
 
 const noStore = { "Cache-Control": "private, no-store, max-age=0" };
@@ -26,7 +27,7 @@ const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const body = z.object({
   taskId: id,
   source: z.enum(["result_review", "settlement"]),
-  action: z.enum(["resend", "request"]),
+  action: z.enum(["resend", "request", "retry"]),
   sourceId: id,
 }).strict();
 

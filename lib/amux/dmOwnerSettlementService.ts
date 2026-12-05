@@ -544,6 +544,52 @@ export async function applyAmuxDmOwnerSettlementDecision(tx: Prisma.TransactionC
   return { applied: true, outcome: "closed" };
 }
 
+/** A settlement a person decides once the Decision Maker's path handed it to them. */
+export const AMUX_DM_OWNER_SETTLEMENT_PERSON_DECIDED = "person_decided";
+
+export type AmuxHandedOffSettlementRetry =
+  | { retried: true; fromStatus: string; previousRevision: number; escalationsResolved: number }
+  | { retried: false; reason: "not_handed_off" | "task_moved" | "escalation_resolved" };
+
+/**
+ * A person runs again the Task of a settlement the Decision Maker's path handed
+ * to them (owner decision 2026-12-05, AMUX-PUBLIC-006). A handed-off settlement
+ * takes no later Decision Maker answer, and a review Task with a pull request
+ * has no other retry: the review decision offers one only without a pull
+ * request. The Task write is the Decision Maker retry's above; the settlement
+ * ends `cancelled` (`person_decided`), since `applied` records a Decision
+ * Maker answer only. The caller holds the audit chain lock and writes the
+ * person's own audit entry. Four statements: the lock, the Task, the
+ * escalations, the settlement.
+ */
+export async function retryAmuxHandedOffDmOwnerSettlementWithin(tx: Prisma.TransactionClient, input: {
+  settlementId: string; taskId: string; actorId: string; actorEmail: string | null; now: Date;
+}): Promise<AmuxHandedOffSettlementRetry> {
+  const row = await lockSettlement(tx, input.settlementId);
+  if (!row || row.taskId !== input.taskId || row.state !== "open" || !row.handedOff)
+    return { retried: false, reason: "not_handed_off" };
+  const moved = amuxDmOwnerSettlementMoved(row);
+  if (moved) return { retried: false, reason: moved };
+  const changed = await tx.amuxWorkItem.updateMany({
+    where: { id: row.taskId, revision: row.revision, status: row.status, archivedAt: null },
+    data: { status: "todo", owner: null, claimedAt: null, reviewPrNumber: null,
+      revision: { increment: 1 } } });
+  if (changed.count !== 1) return { retried: false, reason: "task_moved" };
+  const resolved = await tx.amuxHumanEscalation.updateMany({ where: { taskId: row.taskId,
+    status: { in: ["open", "acknowledged"] } }, data: { status: "resolved",
+    resolutionOutcome: "retry",
+    resolution: "Owner queue: run again after the Decision Maker settlement was handed to a person",
+    resolvedById: input.actorId, resolvedByEmail: input.actorEmail, resolvedAt: input.now } });
+  const at = input.now.toISOString();
+  await tx.$executeRaw`
+    UPDATE "AmuxDmOwnerSettlement" SET "state" = 'cancelled',
+      "cancelReason" = ${AMUX_DM_OWNER_SETTLEMENT_PERSON_DECIDED},
+      "updatedAt" = (${at}::timestamptz AT TIME ZONE 'UTC')
+    WHERE "id" = ${row.settlementId} AND "state" = 'open'`;
+  return { retried: true, fromStatus: row.status, previousRevision: row.revision,
+    escalationsResolved: resolved.count };
+}
+
 /**
  * The last step of a claimed remake, once its idea is filed (and named on the
  * claim by the intake's own commit): under the audit

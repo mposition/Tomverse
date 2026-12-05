@@ -863,6 +863,55 @@ test("the owner may still ask for one card from the owner queue; an unreadable o
   });
 });
 
+test("a settlement handed to a person after its card was filed is run again by the person, once, on the chain", async () => {
+  await lifecycle(async (tx) => {
+    const card = await stoppedTask(tx);
+    await sync();
+    const { withAmuxDbBoundary, AMUX_DB_BOUNDARIES, recordDmQuestionLocalCard, recordAmuxDmOwnerSettlementHandoff,
+      AMUX_DM_OWNER_SETTLEMENT_PERSON_DECIDED } = await services();
+    await withAmuxDbBoundary(AMUX_DB_BOUNDARIES.decisionMakerV22QuestionWrite,
+      (inner) => recordDmQuestionLocalCard(inner, { questionId: card.settlementId, cardId: `OS-${randomUUID().slice(0, 8)}` }));
+    const { requestAmuxOwnerQueueDm } = await import("@/lib/amux/ownerQueueDmRequestService");
+    const { AMUX_OWNER_QUEUE_SETTLEMENT_RETRIED_ACTION } = await import("@/lib/amux/ownerQueueDmRequestCore");
+    const { readAmuxOwnerQueueDmStatus } = await import("@/lib/amux/ownerQueueDmStatusRead");
+    const press = (over: Partial<Parameters<typeof requestAmuxOwnerQueueDm>[0]> = {}) => requestAmuxOwnerQueueDm({
+      session: operator(), request: new Request("https://tomverse.app/api/admin/amux/owner-queue/dm-request"),
+      taskId: card.taskId, source: "settlement", action: "retry", sourceId: card.settlementId, ...over });
+    // Still the Decision Maker's: not the person's to run.
+    assert.deepEqual(await press(), { outcome: "refused", reason: "not_handed_off" });
+    assert.deepEqual(await press({ sourceId: card.escalationId }), { outcome: "refused", reason: "invalid" });
+
+    // The confirmed answer could not be read (AMUX-PUBLIC-006): handed to the person.
+    assert.deepEqual(await withAmuxDbBoundary(AMUX_DB_BOUNDARIES.decisionMakerOwnerSettlementHandoff,
+      (inner, context) => recordAmuxDmOwnerSettlementHandoff(inner, { settlementId: card.settlementId,
+        requestId: `req-${randomUUID().slice(0, 8)}`, reason: "answer_unreadable", now: context.dbNow })),
+    { recorded: true });
+    assert.deepEqual(await apply(card.settlementId, { decision: "retry" }), { applied: false, outcome: "handed_off" });
+    const offered = await readAmuxOwnerQueueDmStatus([{ taskId: card.taskId, escalationId: card.escalationId }]);
+    assert.deepEqual([offered.byTask.get(card.taskId)?.action, offered.byTask.get(card.taskId)?.sourceId],
+      ["retry", card.settlementId]);
+    assert.deepEqual(await press({ taskId: "not-the-settlements-task" }), { outcome: "refused", reason: "not_handed_off" });
+
+    assert.deepEqual(await press(), { outcome: "done", settlementId: card.settlementId });
+    const task = await taskRow(tx, card.taskId);
+    assert.deepEqual([task.status, task.revision, task.owner], ["todo", 5, null]);
+    const escalation = await escalationRow(tx, card.escalationId);
+    assert.equal(escalation.status, "resolved");
+    assert.equal(escalation.resolutionOutcome, "retry");
+    assert.equal(escalation.resolvedByEmail, "operator@example.test", "the person's decision, not the system's");
+    const row = await settlementRow(tx, card.settlementId);
+    assert.deepEqual([row?.state, row?.cancelReason], ["cancelled", AMUX_DM_OWNER_SETTLEMENT_PERSON_DECIDED]);
+    const audits = await tx.$queryRaw<Array<{ actorEmail: string | null; entryHash: string | null; metadata: unknown }>>`
+      SELECT "actorEmail", "entryHash", "metadata" FROM "AdminAuditLog"
+      WHERE "targetId" = ${card.settlementId} AND "action" = ${AMUX_OWNER_QUEUE_SETTLEMENT_RETRIED_ACTION}`;
+    assert.equal(audits.length, 1);
+    assert.equal(audits[0]!.actorEmail, "operator@example.test");
+    assert.ok(audits[0]!.entryHash, "on the hash chain");
+    assert.equal((audits[0]!.metadata as Record<string, unknown>).toStatus, "todo");
+    assert.deepEqual(await press(), { outcome: "refused", reason: "not_handed_off" }, "pressed once");
+  });
+});
+
 test("the owner queue names, per card, where the Decision Maker stands and what the owner may press", async () => {
   await lifecycle(async (tx) => {
     const card = await stoppedTask(tx);

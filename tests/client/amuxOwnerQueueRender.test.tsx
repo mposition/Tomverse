@@ -1041,6 +1041,13 @@ test("a settlement the panel above already draws keeps only the button or the re
     /amux-owner-queue-dm-request-button/);
   assert.match(panel({ ...asked, state: "card_filed", requestId: null }, { state: "stale", lastSeenAt: "2026-11-09T00:30:00.000Z" }),
     /amux-owner-queue-dm-request-relay-needed/);
+  // Handed to a person after its card was filed: the person's own retry, whatever the relay is doing.
+  const handed = panel({ ...asked, state: "proposed", reason: "answer_unreadable", action: "retry" },
+    { state: "stale", lastSeenAt: "2026-11-09T00:30:00.000Z" });
+  assert.match(handed, /data-action="retry"/);
+  assert.match(handed, />Run the Task again</);
+  assert.match(handed, /amux-owner-queue-dm-request-retry-note/);
+  assert.doesNotMatch(handed, /amux-owner-queue-dm-request-relay-needed/);
   // A worker question is not the settlement panel's: it is drawn in full.
   assert.match(panel({ ...asked, source: "question" }), /amux-owner-queue-dm-request"/);
 });
