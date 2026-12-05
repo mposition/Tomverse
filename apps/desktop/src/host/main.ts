@@ -92,7 +92,7 @@ import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopProviderCliScanCopy } from "../../../../locales/desktopProviderCliScan";
 import { cliPathStillMatches, inspectCliPath, releaseArchiveName, supportsCliPath, applyCliReleaseFixture, watchVerifiedCliPath } from "./provider-cli-path";
 import { createProviderCliHost } from "./provider-cli-host";
-import { createIndependentReviews, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
+import { createIndependentReviews, gateAgentGit, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
 import { independentReviewDecision, type IndependentReviewCandidate } from "../independent-review-contract";
 import { desktopIndependentReviewCopy } from "../../../../locales/desktopIndependentReview";
 import { readProviderCliModels, runtimeProcessEnvironment } from "./provider-cli-exec";
@@ -156,7 +156,7 @@ import { createGitIntegration } from "./git-integration";
 import { createFixtureGhRunner, createGhRunner, ghFixtureFile, readGhStatus } from "./github-cli";
 import { githubGitAuth } from "./plugin-github-auth";
 import { resolveProgram } from "./tool-process";
-import type { AgentGitResult } from "../git-actions-contract";
+import type { AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
 import {
   DesktopSessionRefused, readBrowserAccount, refreshBrowserSession, revokeBrowserSession, signInByDesktopEmail,
@@ -5250,13 +5250,17 @@ const gitDrafter = createGitDrafter({
   cancel: cancelWorkerRequest,
 });
 
+/** See gateAgentGit: the review of a pull request's changes runs here before its card opens. */
+const gateGitReview = (review: AgentReviewRequest | undefined, owner: AbortSignal | undefined, active: (() => boolean) | undefined, run: () => Promise<AgentGitResult>) =>
+  gateAgentGit({ reviews: independentReviews, stopped: () => closing || signingOut }, review, owner, active, run);
+
 /** An agent's commit or push request: the same approval card as the person's, answered only in the approval window. */
 async function replyToGitAction(event: Extract<WorkerEvent, { type: "git-action" }>) {
   const child = worker;
   const allowed = () => Boolean(child && worker === child && runId === event.runId && event.runId !== discardedRunId && state.busy && !closing && !signingOut);
   let result: AgentGitResult = { status: "error" };
   if (allowed()) {
-    try { result = await gitIntegration.agent(event.action, allowed); }
+    try { result = await gateGitReview(event.review, chatSession.signal, allowed, () => gitIntegration.agent(event.action, allowed)); }
     catch { result = { status: "error" }; }
     if (!allowed() && result.status !== "denied") result = { status: "error" };
   }
@@ -5332,10 +5336,10 @@ const parallel = createParallelHost({
   },
   pumpApprovals: () => setImmediate(pumpApprovals),
   newWindow,
-  gitAction: (lane, action, ask) => gitIntegration.agentFor(() => {
+  gitAction: (lane, action, ask, review) => gateGitReview(review, interactiveCodeRuns.get(lane.key)?.owner, lane.active, () => gitIntegration.agentFor(() => {
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
-  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active),
+  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active)),
   // The open provider CLI task's browser server; browserAgent.run() names that task as the live run, so another lane is refused there.
   browserAgent: async (_lane, event) => {
     let answer: BrowserAgentReply | null = null;

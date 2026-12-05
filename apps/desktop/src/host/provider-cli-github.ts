@@ -28,8 +28,21 @@ export type LocalGitInspection = z.infer<typeof inspect>;
 export const gitInspectGuidance = 'For local commit statistics and path existence, finish a pass with only a fenced tomverse-git JSON block: {"kind":"inspect","commit":"HEAD","ref":"origin/develop","paths":["src/example.ts"]}. The host returns local evidence in this turn. Use this instead of shell loops.';
 export const gitPrGuidance = 'When the person asks for a PR, prepare and verify their changes. Check the diff against the latest base. If the content of this task is already in the base (compare files with git diff against the base), report that and propose nothing. Being behind the base alone needs no new branch: when the commits of the current branch that are not in the base all belong to this task, publish it (remoteBranch may be a new name that follows the repository branch rules). If it carries commits from other work or conflicts with the base, have Desktop build a new branch; uncommitted changes of other work may stay in the folder: commit first, then end a pass with only a fenced tomverse-git JSON block: {"kind":"branch","name":"feature-name","base":"develop","commits":["<full sha of each commit of this task, oldest first>"]}. Desktop fetches the latest base, replays only those commits on it, checks the new branch out and returns the result; never run git switch, checkout, cherry-pick, rebase or worktree commands yourself (your sandbox may keep the Git data read-only). Otherwise clarify an ambiguous scope. A push is always proposed together with its draft pull request against the real base; never push a separate base branch or stack pull requests. Once ready, end the pass with only a fenced tomverse-git JSON block: {"kind":"publish","remote":"origin","remoteBranch":"feature-name","pullRequest":{"title":"...","body":"...","base":"develop","draft":true,"labels":["ci:hold"]}}. Before proposing, read the pull request rules in the repository instruction files (AGENTS.md, CLAUDE.md, CONTRIBUTING.md) and follow them: include a label they require for every new pull request (Desktop accepts ci:hold) and omit labels otherwise, and write the title and body in the language they ask for. Use the actual destination and branch. In the body, list as passed only checks run on this branch and its current base, and name any that were not. For an uncommitted change use paths relative to the selected project folder and first submit {"kind":"commit","message":"...","paths":["src/example.ts"]} in the same format. Desktop presents the action for approval and returns its result here. Never run git push or gh pr create in the provider shell, or ask the person to operate the Git panel.';
 
+/** One line of the independent review that ran before the pull request card (findings are listed by describeGitResult). */
+function reviewLine(note: import("../git-actions-contract").AgentReviewNote | undefined) {
+  if (!note) return "";
+  if (note.status === "clean") return "\nReview · no findings · " + note.reviewer;
+  if (note.status === "skipped") return "\nReview · not reviewed · " + note.reason;
+  return "\nReview · " + note.findings.length + " finding(s) · " + note.reviewer;
+}
+
 export function describeGitResult(reply: import("../git-actions-contract").AgentGitResult | null) {
   if (!reply) return "Git · outcome unknown";
+  if (reply.status !== "published" && reply.status !== "committed" && reply.status !== "branched" && reply.code === "review-findings" && reply.review?.status === "findings") {
+    return "Git · review-findings · The independent review (" + reply.review.reviewer + ") found " + reply.review.findings.length +
+      " issue(s) in this task's changes before the pull request, so nothing was pushed and no card was shown.\n" +
+      reply.review.findings.map((finding) => "- " + finding.severity + " " + finding.file + (finding.line ? ":" + finding.line : "") + " · " + finding.description).join("\n");
+  }
   if (reply.status === "committed") return "Git commit · " + reply.sha;
   if (reply.status === "branched") return "Git branch · " + reply.branch + " from " + reply.base + " · " + reply.sha.slice(0, 12) + " · " + reply.replayed + " replayed" +
     (reply.skipped ? ", " + reply.skipped + " already in the base" : "");
@@ -39,13 +52,13 @@ export function describeGitResult(reply: import("../git-actions-contract").Agent
   if (reply.status !== "published") return "Git · " + (reply.code ?? reply.status);
   const pr = reply.pullRequest;
   const pushed = "Git push · " + reply.remote + "/" + reply.branch + " · " + reply.sha.slice(0, 12);
-  if (!pr) return pushed;
-  if (!("url" in pr)) return pushed + "\nPR · " + pr.state;
+  if (!pr) return pushed + reviewLine(reply.review);
+  if (!("url" in pr)) return pushed + "\nPR · " + pr.state + reviewLine(reply.review);
   // What GitHub has now, read back after creation: report this, not the proposal, as the pull request's draft state and labels.
   const state = pr.labels === undefined ? "draft state and labels not confirmed"
     : (pr.draft === undefined ? "" : pr.draft ? "draft" : "ready for review") + (pr.draft === undefined ? "" : " · ")
       + (pr.labels.length ? "labels " + pr.labels.join(", ") : "no labels");
-  return pushed + "\nPR · " + pr.url + " · " + state + (pr.missingLabels?.length ? " · missing " + pr.missingLabels.join(", ") : "");
+  return pushed + "\nPR · " + pr.url + " · " + state + (pr.missingLabels?.length ? " · missing " + pr.missingLabels.join(", ") : "") + reviewLine(reply.review);
 }
 
 /**

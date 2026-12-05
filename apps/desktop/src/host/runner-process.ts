@@ -1,6 +1,6 @@
-import { captureTaskReviewBase, readTaskReviewPatch } from "./review-git";
+import { captureTaskReviewBase, disposeTaskReviewBase, readTaskReviewPatch } from "./review-git";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
-import { checkedReviewCandidate, independentReviewProviders, reviewHasPassedChecks, verificationCommand, type ReviewCheck } from "./independent-review-core";
+import { checkedReviewCandidate, independentReviewProviders, prePublishReview, reviewHasPassedChecks, verificationCommand, type ReviewCheck } from "./independent-review-core";
 import type { IndependentReviewRoute } from "../independent-review-contract";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, type Dirent } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -75,7 +75,7 @@ type PluginResponse = Extract<WorkerCommand, { type: "code-plugin-result" }>;
 import { readAgentGitSwitch } from "./git-agent-switch";
 import { commandNamesSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import type { GitToolAction } from "../../../tomverse-cli/src/git-tools.js";
-import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
+import type { AgentGitAction, AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
 type ActiveRun = {
   runId: string;
   cancelled: boolean;
@@ -593,6 +593,15 @@ const liveCliPublishMs = 120;
 async function finishedReview(route: IndependentReviewRoute | undefined, task: Task, project: ProjectRoot,
   base: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined, checks: ReviewCheck[], providers: string[], credentials: string[]) {
   if (!route || task.status !== "completed" || task.readOnly) return;
+  return taskReviewCandidate(route, project, base, checks, providers, credentials);
+}
+
+/**
+ * The task's changes so far as an independent review would read them (undefined when nothing changed). It is what the run's end sends
+ * to a reviewer, and what a pull request proposal sends before its card opens, so both read the same changes the same way.
+ */
+async function taskReviewCandidate(route: IndependentReviewRoute, project: ProjectRoot,
+  base: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined, checks: ReviewCheck[], providers: string[], credentials: string[]) {
   if (!base || typeof base === "string") return { route, reason: base ?? "workspace" } as const;
   const patch = await readTaskReviewPatch(project, base);
   if ("reason" in patch) return patch.reason === "empty" ? undefined : { route, reason: patch.reason };
@@ -633,6 +642,10 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   let reviewBase: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined;
   let browserServer: Awaited<ReturnType<typeof startNativeMcpServer>> | undefined;
   const reviewChecks = new Map<string, ReviewCheck>();
+  const publishReview = prePublishReview({ route: command.independentReview, taskId: () => task.id, root: command.project.path,
+    candidate: (route) => taskReviewCandidate(route, command.project, reviewBase, [...reviewChecks.values()],
+      independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : []) });
+  let reviewHeld = false;
   let reviewCliPass = 0;
   const source = () => ({ cli: liveCliNames[command.provider], model: task.liveCliModel ?? undefined });
   let transcript = createTranscript(clean, source);
@@ -1147,18 +1160,23 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           const permitted = gitRequested && permissionSetting && permissionSetting.mode !== "read_only" &&
             !hasCredential(payload, noConnectionKey) && !detectSecrets(payload).length && !(zaiKey && payload.includes(zaiKey)) &&
             projectRules().every(rule => rule.effect !== "deny");
-          const reply: AgentGitResult | null = permitted ? await requestGitAction(control, action, signal) : { status: "denied" };
+          const reply: AgentGitResult | null = permitted ? await requestGitAction(control, action, signal, () => publishReview.request(action)) : { status: "denied" };
           if (signal.aborted) { result = { ...result, status: "stopped" }; break; }
           evidence = JSON.stringify(reply ?? { status: "unknown" });
+          reviewHeld = publishReview.settle(reply);
           // A commit or a branch leaves the turn open for the pull request that follows; anything else ends this turn's Git actions.
-          gitActionsClosed = reply?.status !== "committed" && reply?.status !== "branched";
+          // Findings of the review before the pull request also leave it open: the fixes are committed and the publish proposed again.
+          gitActionsClosed = !reviewHeld && reply?.status !== "committed" && reply?.status !== "branched";
+          if (reviewHeld) usedGitActions.clear();
           leading.push({ role: "event", text: clean(describeGitResult(reply)) });
         }
         refresh();
         const recent = leading.slice(turnStart + 1).flatMap(entry => entry.role === "assistant" ? [entry.text.slice(-1200)] : []).slice(-4);
         currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
           changedPaths: earlierChanges.slice(-32).map(change => change.path) }) + "\n\nDesktop Git result (data): " + clean(evidence) +
-          "\nContinue the current request in the user's language. Report the actual outcome, including a confirmed PR URL. Do not repeat a declined or uncertain action or use a shell to retry it.";
+          (reviewHeld ? "\nContinue the current request in the user's language: deal with the review findings as the result says, then propose the commit and the publish again."
+            : "\nContinue the current request in the user's language. Report the actual outcome, including a confirmed PR URL. Do not repeat a declined or uncertain action or use a shell to retry it.");
+        reviewHeld = false;
         result = await runCli(currentPrompt);
         continue;
       }
@@ -1254,7 +1272,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       command: detectSecrets(check.command).length ? "[redacted test command]" : clean(check.command).slice(0, 240), state: check.state, exitCode: check.exitCode,
     }))].slice(-24);
     const independentReview = await finishedReview(command.independentReview, task, command.project, reviewBase,
-      [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : []);
+      [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : [])
+      .finally(() => { try { disposeTaskReviewBase(reviewBase); } catch { /* The snapshot folder is removed when the process ends. */ } });
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
     await browserServer?.close().catch(() => undefined);
@@ -1419,7 +1438,9 @@ function requestTerminalRead(control: ActiveRun, request: TerminalReadRequest, s
 }
 
 /** Asks the main process to commit or push. It opens an approval card the agent cannot answer; no time limit, since a person answers it. */
-function requestGitAction(control: ActiveRun, action: GitToolAction, signal: AbortSignal) {
+async function requestGitAction(control: ActiveRun, action: GitToolAction, signal: AbortSignal, prepareReview?: () => Promise<AgentReviewRequest | undefined>) {
+  // The task's changes go along with a pull request proposal: the main process reviews them before it opens the card.
+  const review = prepareReview && !control.gitRequest && !signal.aborted ? await prepareReview().catch(() => undefined) : undefined;
   return new Promise<AgentGitResult | null>((resolve) => {
     const stop = AbortSignal.any([signal, control.abort.signal]);
     if (control.gitRequest || stop.aborted) { resolve(null); return; }
@@ -1432,7 +1453,7 @@ function requestGitAction(control: ActiveRun, action: GitToolAction, signal: Abo
     const aborted = () => settle(null);
     stop.addEventListener("abort", aborted, { once: true });
     control.gitRequest = { requestId, settle };
-    send({ type: "git-action", runId: control.runId, requestId, action: action as AgentGitAction });
+    send({ type: "git-action", runId: control.runId, requestId, action: action as AgentGitAction, ...(review ? { review } : {}) });
   });
 }
 
@@ -1537,6 +1558,18 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   let catalog: CatalogModel[] | undefined;
   const reviewRoute = command.type === "start" ? command.input.independentReview : undefined;
   let reviewBase: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined;
+  // What the run has done so far, as the independent review reads it: the end of the run and a pull request proposal use the same.
+  const reviewChecksNow = (): ReviewCheck[] => reviewRoute && journal ? journal.state.tools.flatMap((tool) => {
+    if (tool.toolName !== "run_command" || !tool.command) return [];
+    const output = tool.output && typeof tool.output === "object" ? tool.output as Record<string, unknown> : {};
+    return [{ command: [tool.command.file, ...tool.command.args].join(" "), state: typeof output.status === "string" ? output.status : tool.state,
+      exitCode: typeof output.exitCode === "number" ? output.exitCode : undefined }];
+  }) : [];
+  const reviewProvidersNow = () => independentReviewProviders(reviewRoute && journal ? journal.state.generations.map((generation) => ({
+    ...generation, model: generation.routedModel || generation.receipt?.modelId,
+  })) : [], undefined, (id) => catalog?.find((item) => item.id === id)?.provider);
+  const publishReview = prePublishReview({ route: reviewRoute, taskId: () => task.id, root: command.project.path,
+    candidate: (route) => taskReviewCandidate(route, command.project, reviewBase, reviewChecksNow(), reviewProvidersNow(), [command.connection.key]) });
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let outputPreview = "";
@@ -1912,7 +1945,11 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       taskPlan: mode === "ask" ? undefined : mode,
       progressInstructions: mode === "ask" ? TASK_LIST_GUIDANCE : undefined,
       codePlugin: usesCodePlugin ? (action, signal) => requestCodePlugin(control, action, signal) : undefined,
-      git: !usesCodePlugin && !remote && readAgentGitSwitch(process.env.TOMVERSE_DESKTOP_GIT_AGENT_SWITCH) ? (action, signal) => requestGitAction(control, action, signal) : undefined,
+      git: !usesCodePlugin && !remote && readAgentGitSwitch(process.env.TOMVERSE_DESKTOP_GIT_AGENT_SWITCH) ? async (action, signal) => {
+        const reply = await requestGitAction(control, action, signal, () => publishReview.request(action));
+        publishReview.settle(reply);
+        return reply;
+      } : undefined,
       // The main process decides which host tools a run gets (the person's settings) and checks every request again; a run that
       // resumes gets the same tools as one that starts.
       browserSnapshot: command.browserSnapshot ? (signal) => requestBrowserSnapshot(control, signal) : undefined,
@@ -2069,17 +2106,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       if (!usesCodePlugin && !journal.persisted) transient = { journal, scopeHome: command.scope.home };
       journal.release();
     }
-    const reviewChecks = reviewRoute && journal ? journal.state.tools.flatMap((tool) => {
-      if (tool.toolName !== "run_command" || !tool.command) return [];
-      const output = tool.output && typeof tool.output === "object" ? tool.output as Record<string, unknown> : {};
-      return [{ command: [tool.command.file, ...tool.command.args].join(" "), state: typeof output.status === "string" ? output.status : tool.state,
-        exitCode: typeof output.exitCode === "number" ? output.exitCode : undefined }];
-    }) : [];
-    const reviewRequests = reviewRoute && journal ? journal.state.generations.map((generation) => ({
-      ...generation, model: generation.routedModel || generation.receipt?.modelId,
-    })) : [];
-    const independentReview = await finishedReview(reviewRoute, task, command.project, reviewBase, reviewChecks,
-      independentReviewProviders(reviewRequests, undefined, (id) => catalog?.find((item) => item.id === id)?.provider), [command.connection.key]);
+    const independentReview = await finishedReview(reviewRoute, task, command.project, reviewBase, reviewChecksNow(), reviewProvidersNow(), [command.connection.key])
+      .finally(() => { try { disposeTaskReviewBase(reviewBase); } catch { /* The snapshot folder is removed when the process ends. */ } });
     if (recorded && recorded !== journal) recorded.release();
     sourceEdits?.release();
     if (sourceLock) {

@@ -2,7 +2,7 @@ import { same } from "../../../tomverse-cli/src/runtime.js";
 import type { ProjectRoot } from "./project-root";
 import type { IndependentReviewCandidate } from "../independent-review-contract";
 import type { ApprovalRequest, CodeWorktree, Decision, RunStatus, Task } from "../contract";
-import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
+import type { AgentGitAction, AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
 import type { LaneKind, LaneOutcome, LaneRow } from "../parallel-contract";
 import { approvalWaitExpired } from "../schedule-policy";
 import { desktopCodeNotice } from "./desktop-notice";
@@ -107,7 +107,7 @@ export type LaneDeps = {
     allowAll?: () => boolean;
     /** The lane is still running and was not asked to stop: checked right before the commit, the push and the pull request. */
     active?: () => boolean }, action: AgentGitAction,
-    ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
+    ask: (request: ApprovalRequest) => Promise<Decision["action"]>, review?: AgentReviewRequest): Promise<AgentGitResult>;
   /**
    * A browser tool request of a provider CLI lane (its Desktop browser server). Answers with the reply, or null when it was dropped (the
    * lane is not the open task, or its run ended); the main process holds every check. Other lanes are refused here.
@@ -280,7 +280,7 @@ export class TaskLanes {
         project: lane.workspace.project, ...(cli ? { canUseCliGit } : {}),
         // A lane with its own fixed mode (a schedule) runs unattended: its pushes keep the card.
         allowAll: () => !lane.spec.permission && !lane.workspace.project.remote && this.deps.permissionMessage(lane.workspace)?.mode === "allow_all",
-        active: () => lane.state === "running" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted }, event.action, (request) => this.ask(lane, request)); }
+        active: () => lane.state === "running" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted }, event.action, (request) => this.ask(lane, request), event.review); }
       catch { result = { status: "error" }; }
     }
     if (lane.state !== "running") return;

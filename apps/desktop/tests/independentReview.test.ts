@@ -5,10 +5,14 @@ import { join } from "node:path";
 import test from "node:test";
 import { Gateway, resolveEndpoint } from "../../tomverse-cli/src/runtime.js";
 import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
-import { checkedReviewCandidate, differentReviewProvider, independentReviewProviders, reviewHasPassedChecks } from "../src/host/independent-review-core";
+import { checkedReviewCandidate, differentReviewProvider, independentReviewProviders, prePublishReview, publishReviewNote, reviewFindingsNext, reviewHasPassedChecks } from "../src/host/independent-review-core";
+import type { AgentGitResult, AgentReviewRequest } from "../src/git-actions-contract";
+import type { IndependentReviewCandidate } from "../src/independent-review-contract";
+import type { ReviewModelResult } from "../src/review-contract";
+import { describeGitResult } from "../src/host/provider-cli-github";
 import { claudeArguments } from "../src/host/provider-cli-exec";
 import { cliPermissionPlan } from "../src/provider-cli-exec-contract";
-import { createIndependentReviews, reviewThroughApi, reviewThroughCli } from "../src/host/independent-review-host";
+import { createIndependentReviews, gateAgentGit, reviewThroughApi, reviewThroughCli } from "../src/host/independent-review-host";
 
 const diff = "diff --git a/example.ts b/example.ts\n-old\n+new";
 const signal = () => new AbortController().signal;
@@ -139,4 +143,116 @@ test("a connected CLI gets only the diff from an empty folder and uses its read-
   assert.ok("result" in result, JSON.stringify(result));
   assert.equal(result.result.summary, "Looks good");
   assert.deepEqual(await readdir(temp), ["review.mjs"]);
+});
+
+const finding = (severity: "critical" | "high" | "medium" | "low" | "info", file = "a.ts") => ({ file, line: 3, endLine: null, severity, description: `${severity} problem`, suggestion: null });
+const proposal = (candidate: IndependentReviewCandidate, taskId = "task"): AgentReviewRequest => ({ taskId, root: "root", candidate });
+const published = { status: "published", remote: "origin", branch: "feature", sha: "a".repeat(40) } as const;
+
+test("a review's verdict for the agent lists the most severe findings first and is bounded", () => {
+  assert.deepEqual(publishReviewNote({ status: "done", route: "api", reviewer: "Reviewer", result: { ...goodResult, findings: [] } }), { status: "clean", reviewer: "Reviewer" });
+  const note = publishReviewNote({ status: "done", route: "api", reviewer: "Reviewer",
+    result: { ...goodResult, findings: [finding("low"), finding("critical", "b.ts"), ...Array.from({ length: 20 }, () => finding("info"))] } });
+  assert.equal(note.status, "findings");
+  if (note.status !== "findings") return;
+  assert.equal(note.findings.length, 12);
+  assert.deepEqual(note.findings.slice(0, 2).map(({ severity, file }) => [severity, file]), [["critical", "b.ts"], ["low", "a.ts"]]);
+  assert.equal(note.next, reviewFindingsNext);
+  assert.deepEqual(publishReviewNote({ status: "failed", route: "api", reason: "no-api", canRetry: true }), { status: "skipped", reason: "no-api" });
+  assert.deepEqual(publishReviewNote({ status: "running", route: "api" }), { status: "skipped", reason: "interrupted" });
+  assert.deepEqual(publishReviewNote(undefined), { status: "skipped", reason: "interrupted" });
+});
+
+test("a task that ended with the changes already reviewed before its pull request is not reviewed again", async () => {
+  const diffs: string[] = [];
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(input, _signal, name) { diffs.push(input.diff); name("Reviewer"); return { result: { ...goodResult, findings: [] } }; } });
+  const candidate: IndependentReviewCandidate = { route: "api", providers: ["openai"], diff };
+  const view = await reviews.review("task", "root", candidate, signal());
+  assert.equal(view?.status, "done");
+  // The run's end reads the same changes: the review that is already there stays as it is.
+  reviews.finish("task", "root", candidate, signal());
+  await tick();
+  assert.equal(diffs.length, 1);
+  assert.equal(reviews.view("task", "root")?.status, "done");
+  // The same changes asked for again return the review, and a change made after the review is reviewed once more.
+  assert.equal((await reviews.review("task", "root", candidate, signal()))?.status, "done");
+  assert.equal(diffs.length, 1);
+  reviews.finish("task", "root", { ...candidate, diff: diff + "\n+more" }, signal());
+  await tick();
+  assert.deepEqual(diffs, [diff, diff + "\n+more"]);
+});
+
+test("a review the run's end stopped is dropped without a verdict", async () => {
+  const abort = new AbortController();
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    run: (_input, runSignal) => new Promise((resolve) => runSignal.addEventListener("abort", () => resolve({ result: { ...goodResult, findings: [] } }), { once: true })) });
+  const pending = reviews.review("task", "root", { route: "api", providers: ["openai"], diff }, abort.signal);
+  await tick();
+  abort.abort();
+  assert.equal(await pending, undefined);
+});
+
+test("findings of the review before a pull request hold the push back, anything else lets the card open", async () => {
+  const verdicts: Array<ReviewModelResult["findings"]> = [[finding("high")], [], []];
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(_input, _signal, name) { name("Reviewer"); return { result: { ...goodResult, findings: verdicts.shift() ?? [] } }; } });
+  const deps = { reviews, stopped: () => false };
+  const candidate = (text: string): IndependentReviewCandidate => ({ route: "api", providers: ["openai"], diff: diff + text });
+  let pushes = 0;
+  const run = async (): Promise<AgentGitResult> => { pushes++; return published; };
+
+  const held = await gateAgentGit(deps, proposal(candidate("1")), signal(), undefined, run);
+  assert.equal(held.status, "error");
+  assert.equal(held.status === "error" && held.code, "review-findings");
+  assert.equal(held.status === "error" && held.review?.status, "findings");
+  assert.equal(pushes, 0);
+  assert.match(describeGitResult(held), /^Git · review-findings · .*1 issue\(s\).*nothing was pushed and no card was shown\.\n- high a\.ts:3 · high problem$/s);
+
+  const clean = await gateAgentGit(deps, proposal(candidate("2")), signal(), () => true, run);
+  assert.deepEqual(clean, { ...published, review: { status: "clean", reviewer: "Reviewer" } });
+  assert.match(describeGitResult(clean), /\nReview · no findings · Reviewer$/);
+
+  const unreviewed = await gateAgentGit(deps, proposal({ route: "api", reason: "no-checks" }), signal(), undefined, run);
+  assert.deepEqual(unreviewed, { ...published, review: { status: "skipped", reason: "no-checks" } });
+  assert.match(describeGitResult(unreviewed), /\nReview · not reviewed · no-checks$/);
+  assert.equal(pushes, 2);
+
+  // A proposal without changes to send, or a task with no live owner, goes straight to the card; a result that is not a push is left alone.
+  assert.deepEqual(await gateAgentGit(deps, undefined, signal(), undefined, run), published);
+  assert.deepEqual(await gateAgentGit(deps, proposal(candidate("3")), undefined, undefined, run), published);
+  assert.deepEqual(await gateAgentGit(deps, proposal({ route: "api", reason: "dirty" }), signal(), undefined, async () => ({ status: "denied" })), { status: "denied" });
+});
+
+test("a run that stopped during the review gets no result that could push", async () => {
+  let live = true;
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(_input, _signal, name) { name("Reviewer"); live = false; return { result: { ...goodResult, findings: [] } }; } });
+  let pushes = 0;
+  const result = await gateAgentGit({ reviews, stopped: () => false }, proposal({ route: "api", providers: ["openai"], diff }), signal(), () => live,
+    async () => { pushes++; return published; });
+  assert.deepEqual(result, { status: "error" });
+  assert.equal(pushes, 0);
+});
+
+test("only a publish that opens a pull request carries its changes, and findings hold it back once", async () => {
+  const candidate: IndependentReviewCandidate = { route: "cli", providers: ["openai"], diff };
+  let reads = 0;
+  const publish = (id: string | null, routed = true) => prePublishReview({ route: routed ? "cli" : undefined, taskId: () => id, root: "root",
+    candidate: async () => { reads++; return candidate; } });
+  const pr = { kind: "publish", pullRequest: { title: "t" } };
+  const gate = publish("task");
+  assert.equal(await gate.request({ kind: "commit" }), undefined);
+  assert.equal(await gate.request({ kind: "publish" }), undefined);
+  assert.equal(reads, 0);
+  assert.deepEqual(await gate.request(pr), { taskId: "task", root: "root", candidate });
+  assert.equal(gate.settle({ status: "error", code: "review-findings" }), true);
+  // The proposal after the fixes is not held again.
+  assert.equal(await gate.request(pr), undefined);
+  assert.equal(await publish(null).request(pr), undefined);
+  assert.equal(await publish("task", false).request(pr), undefined);
+  const open = publish("task");
+  assert.equal(open.settle({ status: "denied" }), false);
+  assert.equal(open.settle(null), false);
+  assert.ok(await open.request(pr));
 });

@@ -1,11 +1,13 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { estimateTokens, Workspace, type Gateway } from "../../../tomverse-cli/src/runtime.js";
+import type { AgentGitResult, AgentReviewNote, AgentReviewRequest } from "../git-actions-contract";
 import type { IndependentReviewCandidate, IndependentReviewDecision, IndependentReviewReason, IndependentReviewView } from "../independent-review-contract";
 import { isLiveAcpProvider, liveCliCatalogProvider, liveCliNames, type LiveCliProvider } from "../provider-cli-exec-contract";
 import type { ReviewModelResult } from "../review-contract";
-import { differentReviewProvider, independentReviewPrompt, independentReviewReply } from "./independent-review-core";
+import { differentReviewProvider, independentReviewPrompt, independentReviewReply, publishReviewNote } from "./independent-review-core";
 import { cleanText } from "./journal-view";
 import { runProviderCli, type ZaiRun } from "./provider-cli-exec";
 import { runReadOnlyAsk } from "./review-run";
@@ -13,7 +15,7 @@ import { runReadOnlyAsk } from "./review-run";
 type ReviewInput = Extract<IndependentReviewCandidate, { diff: string }>;
 type ReviewResult = { result: ReviewModelResult } | { reason: IndependentReviewReason };
 type Entry = { owner: string; taskId: string; root: string; input?: ReviewInput; view: IndependentReviewView;
-  signal: AbortSignal; apiUnconfirmed?: true };
+  signal: AbortSignal; apiUnconfirmed?: true; diffHash?: string };
 const reviewTimeout = 5 * 60_000;
 const maxEntries = 40;
 
@@ -59,23 +61,49 @@ export function createIndependentReviews(deps: {
     deps.changed();
   }
 
+  /** A new entry for the task, replacing the earlier one; the earlier one itself (not fresh) when the same changes were already reviewed, or are being reviewed, for it. */
+  function open(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal): { entry: Entry; fresh: boolean } | null {
+    if (signal.aborted) return null;
+    const owner = deps.owner();
+    const id = key(owner, taskId, root);
+    const diffHash = "diff" in candidate ? createHash("sha256").update(candidate.diff).digest("hex") : undefined;
+    const earlier = entries.get(id);
+    // The review before the pull request already covered exactly these changes: do not send them to a reviewer a second time.
+    if (diffHash && earlier && current(earlier) && earlier.diffHash === diffHash && earlier.view.route === candidate.route) return { entry: earlier, fresh: false };
+    const entry: Entry = { taskId, root, owner, signal, diffHash,
+      input: "diff" in candidate ? candidate : undefined,
+      view: "reason" in candidate ? { status: "failed", route: candidate.route, reason: candidate.reason, canRetry: false }
+        : { status: "running", route: candidate.route } };
+    entries.delete(id);
+    entries.set(id, entry);
+    signal.addEventListener("abort", () => {
+      if (entries.get(id) === entry) entries.delete(id);
+    }, { once: true });
+    while (entries.size > maxEntries) entries.delete(entries.keys().next().value!);
+    return { entry, fresh: true };
+  }
+
   return {
     finish(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal) {
-      if (signal.aborted) return;
-      const owner = deps.owner();
-      const entry: Entry = { taskId, root, owner, signal,
-        input: "diff" in candidate ? candidate : undefined,
-        view: "reason" in candidate ? { status: "failed", route: candidate.route, reason: candidate.reason, canRetry: false }
-          : { status: "running", route: candidate.route } };
-      const id = key(owner, taskId, root);
-      entries.delete(id);
-      entries.set(id, entry);
-      signal.addEventListener("abort", () => {
-        if (entries.get(id) === entry) entries.delete(id);
-      }, { once: true });
-      while (entries.size > maxEntries) entries.delete(entries.keys().next().value!);
+      const opened = open(taskId, root, candidate, signal);
+      if (!opened?.fresh) return;
+      const { entry } = opened;
       if (entry.input) void start(entry);
       else deps.changed();
+    },
+
+    /**
+     * The review of changes the agent is about to propose as a pull request, run to its end before the approval card opens. The view is
+     * the one the task shows afterwards, and finish() leaves it alone when the task ends with the same changes. Undefined when it was
+     * dropped (the run stopped, the account changed) or the changes carry no diff to send.
+     */
+    async review(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal) {
+      const opened = open(taskId, root, candidate, signal);
+      if (!opened) return undefined;
+      const { entry } = opened;
+      if (!opened.fresh || !entry.input) return entry.view;
+      await start(entry);
+      return current(entry) ? entry.view : undefined;
     },
 
     view(taskId: string, root: string) {
@@ -100,6 +128,32 @@ export function createIndependentReviews(deps: {
       return true;
     },
   };
+}
+
+/**
+ * A pull request the agent proposes comes with the task's changes so far, and they get the independent review before the card opens
+ * (the CLI's own order: commit, review, fix, pull request). Findings hold the push back and go to the agent; a clean review, or one that
+ * could not be made, lets the card open and is reported in the result. The review is the one the task shows when it ends, so the end of
+ * the run does not send the same changes again. It is the review the person already allowed for this project: nothing new is charged.
+ * A run that is no longer active (it was stopped) ends a review in progress.
+ */
+export async function gateAgentGit(deps: { reviews: Pick<ReturnType<typeof createIndependentReviews>, "review">; stopped(): boolean },
+  review: AgentReviewRequest | undefined, owner: AbortSignal | undefined, active: (() => boolean) | undefined, run: () => Promise<AgentGitResult>): Promise<AgentGitResult> {
+  if (!review || !owner) return run();
+  let note: AgentReviewNote;
+  if ("diff" in review.candidate) {
+    const stop = new AbortController();
+    const watch = setInterval(() => { if ((active && !active()) || deps.stopped()) stop.abort(); }, 1_000);
+    try { note = publishReviewNote(await deps.reviews.review(review.taskId, review.root, review.candidate, AbortSignal.any([owner, stop.signal]))); }
+    catch { note = { status: "skipped", reason: "provider" }; }
+    finally { clearInterval(watch); }
+  } else {
+    note = { status: "skipped", reason: review.candidate.reason };
+  }
+  if (active && !active()) return { status: "error" };
+  if (note.status === "findings") return { status: "error", code: "review-findings", review: note };
+  const result = await run();
+  return result.status === "published" ? { ...result, review: note } : result;
 }
 
 export async function reviewThroughCli(input: ReviewInput, options: {
