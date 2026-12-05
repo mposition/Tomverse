@@ -83,7 +83,7 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
    * folder, and its approval card goes to the shared queue (`ask`) under that task's name. A ticket is granted only by that card's answer, or by Allow all as approvesWithoutCard says.
    */
   async function agentFor(target: () => { folder: string; managed: boolean } | null, ask: (request: ApprovalRequest) => Promise<Decision["action"]>, value: unknown, canUseCliGit?: () => boolean,
-    allowAll?: () => boolean, active?: () => boolean): Promise<AgentGitResult> {
+    allowAll?: () => boolean, active?: () => boolean, linkPull?: (url: string) => void): Promise<AgentGitResult> {
     const selected = target();
     if (!selected) return { status: "error", code: "no-project" };
     const boundTarget = () => {
@@ -116,7 +116,8 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
       },
       hooksOff: join(environment.userData, "disabled-git-hooks"),
       gh: (): GhRunner | null => environment.fixtureProfile ? createFixtureGhRunner(ghFixtureFile(environment.fixtureProfile)) : createGhRunner(),
-      savedLinks: () => [], linkPull: async () => undefined, readPublic: async () => null,
+      // A pull request this run opened is recorded on the run's own task (its sidebar row), not on the open one.
+      savedLinks: () => [], linkPull: async (url) => linkPull?.(url), readPublic: async () => null,
       agentSwitch: { read: () => readAgentGitSwitch(switchFile), write: () => undefined },
     });
     return laneHost.agent(value, active);
