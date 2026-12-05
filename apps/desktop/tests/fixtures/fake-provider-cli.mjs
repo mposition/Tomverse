@@ -6,12 +6,13 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
+import { browserPanel } from "./fake-browser-panel.mjs";
 
 const options = JSON.parse(process.argv[2] ?? "{}");
 const args = process.argv.slice(3);
 const out = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const record = (extra = {}) => {
-  if (options.record) fs.writeFileSync(options.record, JSON.stringify({ args, env: Object.keys(process.env).sort(), cwd: process.cwd(), ...extra }));
+  if (options.record) fs.writeFileSync(options.record, JSON.stringify({ args, env: Object.keys(process.env).sort(), noProxy: process.env.NO_PROXY, cwd: process.cwd(), ...extra }));
 };
 const readAll = () => new Promise((resolve) => {
   let text = "";
@@ -35,6 +36,23 @@ async function codex() {
   const prompt = taskPrompt(wirePrompt);
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
   record({ prompt, wirePrompt });
+  if (prompt.includes("[browser-panel]")) {
+    // As Codex does with `-c mcp_servers.<name>.*`: the URL on the command line, the bearer read from the variable it names.
+    const setting = (key) => { const arg = args.find((value) => value.startsWith(`mcp_servers.tomverse_browser.${key}=`)); return arg?.slice(arg.indexOf("=") + 1); };
+    const url = setting("url");
+    const named = setting("bearer_token_env_var");
+    const headers = named ? { Authorization: `Bearer ${process.env[JSON.parse(named)] ?? ""}` } : {};
+    let text = "No browser server.";
+    if (url) {
+      const panel = await browserPanel({ url: JSON.parse(url), headers }, /\[browser-panel\] (\S+)/.exec(prompt)[1], "fake-codex");
+      text = panel.text;
+      record({ prompt, wirePrompt, tools: panel.tools, opened: panel.opened, clicked: panel.clicked });
+    }
+    out({ type: "thread.started", thread_id: "thread-browser" });
+    out({ type: "item.completed", item: { id: "final", type: "agent_message", text } });
+    out({ type: "turn.completed" });
+    return;
+  }
   // Only the message of this turn counts: a continued task repeats the earlier ones as context.
   if (prompt.split("\n\nCurrent user request:\n").at(-1).includes("[hold]")) {
     const release = `${options.record}.release`;
@@ -262,19 +280,9 @@ function claude() {
       const url = /\[browser-panel\] (\S+)/.exec(prompt)[1];
       let text = "No browser server.";
       if (server) {
-        const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
-        const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
-        const client = new Client({ name: "fake-claude", version: "1.0.0" });
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
-        const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
-        const opened = await client.callTool({ name: "browser_navigate", arguments: { url } });
-        const read = await client.callTool({ name: "browser_read", arguments: {} });
-        const clicked = await client.callTool({ name: "browser_click", arguments: { selector: "#more" } });
-        const after = await client.callTool({ name: "browser_read", arguments: {} });
-        await client.close();
-        const said = (result) => result.content.map((part) => part.text ?? "").join(" ");
-        text = "Browser page says: " + (/Fixture page marker \d+/.exec(said(read))?.[0] ?? "nothing") + "; after the click: " + (/Second page/.exec(said(after))?.[0] ?? "nothing");
-        record({ prompt, wirePrompt: first.message.content[0].text, tools, opened, clicked, configFile: configArg });
+        const panel = await browserPanel(server, url, "fake-claude");
+        text = panel.text;
+        record({ prompt, wirePrompt: first.message.content[0].text, tools: panel.tools, opened: panel.opened, clicked: panel.clicked, configFile: configArg });
       } else record({ prompt, wirePrompt: first.message.content[0].text });
       out({ type: "assistant", uuid: "browser-panel", message: { model, content: [{ type: "text", text }] } });
       out({ type: "result", subtype: "success", is_error: false });

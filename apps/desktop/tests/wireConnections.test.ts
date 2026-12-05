@@ -12,7 +12,35 @@ import { createTestHome } from "../scripts/test-home.mjs";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `tomverse-wire-${name}-`));
 
-test("the agent's browser tools are the person's switch, off by default and off when the file cannot be read", () => {
+test("the browser switches are on until the person turns them off; the person's Off is kept, and a file that cannot be read is off", () => {
+  const on = () => true;
+  const fresh = createBrowserAgentSwitch(() => join(temp("fresh"), "code-browser-agent.txt"), on);
+  assert.equal(fresh.enabled, false, "nothing is on before the file is looked at");
+  fresh.load();
+  assert.equal(fresh.enabled, true, "a profile that never set it takes the default, on");
+  const file = join(temp("kept"), "code-browser-agent.txt");
+  const kept = createBrowserAgentSwitch(() => file, on);
+  kept.load();
+  kept.set(false);
+  assert.equal(readFileSync(file, "utf8"), "disabled");
+  const restarted = createBrowserAgentSwitch(() => file, on);
+  restarted.load();
+  assert.equal(restarted.enabled, false, "the person's Off is kept after a restart");
+  writeFileSync(file, "yes please");
+  restarted.load();
+  assert.equal(restarted.enabled, false, "anything but the exact word is off, default or not");
+  // A path that exists but is not a readable file (here a folder): an error other than "not there" is off.
+  const folder = temp("unreadable");
+  const unreadable = createBrowserAgentSwitch(() => folder, on);
+  unreadable.load();
+  assert.equal(unreadable.enabled, false);
+  // A switch without a default (the computer switch) stays off until turned on.
+  const computer = createBrowserAgentSwitch(() => join(temp("computer"), "code-computer.txt"));
+  computer.load();
+  assert.equal(computer.enabled, false);
+});
+
+test("a switch without a default is off until turned on, and off when the file cannot be read", () => {
   const file = join(temp("switch"), "code-browser-agent.txt");
   const first = createBrowserAgentSwitch(() => file);
   first.load();
@@ -36,7 +64,7 @@ test("a test fixture can still turn the browser tools on, and the person's switc
   assert.deepEqual(browserToolsFor({ switchOn: false, fixtureAgent: false, fixtureInspection: true }), { agent: false, inspection: true });
 });
 
-test("public sites for the agent are a second switch: off by default, and meaningless without the browser tools", () => {
+test("public sites for the agent are a second switch, meaningless without the browser tools", () => {
   assert.equal(browserWebFor({ agent: true, switchOn: false, fixtureWeb: false }), false);
   assert.equal(browserWebFor({ agent: true, switchOn: true, fixtureWeb: false }), true);
   assert.equal(browserWebFor({ agent: true, switchOn: false, fixtureWeb: true }), true);
@@ -44,7 +72,7 @@ test("public sites for the agent are a second switch: off by default, and meanin
   const file = join(temp("web-switch"), "code-browser-web.txt");
   const first = createBrowserAgentSwitch(() => file);
   first.load();
-  assert.equal(first.enabled, false, "a missing file is off");
+  assert.equal(first.enabled, false, "a missing file is off when no default is given");
   first.set(true);
   const second = createBrowserAgentSwitch(() => file);
   second.load();
