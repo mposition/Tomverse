@@ -17,7 +17,7 @@ export type BridgeTab = { kind: BrowserKind; origin: string; driver: BrowserDriv
   takeBlocked(): string | null };
 export type BridgeRun = { runId: string | null; taskId: string | null; running: boolean; toolsGiven: boolean; suspended: boolean; scope: string | null };
 export type BridgeDeps = {
-  /** The browser tools are on (a default-off switch of the fixture). */
+  /** The browser tools are on (the person's switch, or a test fixture's). */
   enabled(): boolean;
   /** The person's second switch: the agent may open public https sites too. Checked again at every address. */
   webEnabled(): boolean;

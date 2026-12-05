@@ -42,7 +42,7 @@ import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-to
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { claudeSearchGuidance, CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
-import { CLI_BROWSER_SERVER, cliBrowserAllowedTools, cliBrowserGuidance, createCliBrowserTools } from "./provider-cli-browser";
+import { CLI_BROWSER_SERVER, cliBrowserGuidance, cliBrowserToolNames, createCliBrowserTools } from "./provider-cli-browser";
 import { startNativeMcpServer } from "./native-mcp-server";
 import { evaluate as evaluatePermission } from "../../../tomverse-cli/src/permissions.js";
 import { inspectLocalGit, readGitInFolder, readLocalGitView } from "./git-worktree";
@@ -802,9 +802,10 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     const acpResults: { request: LocalAction; result: string }[] = [];
     const proposals: { local: LocalAction | null; ssh: TaskSshInput | null; write: string | null; git: NonNullable<ReturnType<typeof splitCliGitProposal>>["proposal"] | null; gitRejected: string | null; memorySearch: string | null } = { local: null, ssh: null, write: null, git: null, gitRejected: null, memorySearch: null };
     let runMode = command.permission;
-    // The browser panel for Claude Code (the person's default-off switch, read by the main process): a loopback server of this run
-    // whose tools take every decision themselves (provider-cli-browser.ts); the main process checks each request against the live run.
-    const browserTools = claude && command.browserAgent && !command.project.remote ? createCliBrowserTools({
+    // The browser panel for every provider CLI (the person's switch, on by default, read by the main process): a loopback server of this
+    // run whose tools take every decision themselves (provider-cli-browser.ts); the main process checks each request against the live run.
+    // Each CLI adapter passes it on in its own way and adds the guidance only when the CLI was given it (provider-cli-exec.ts).
+    const browserTools = command.browserAgent && !command.project.remote ? createCliBrowserTools({
       host: (request, signal) => requestBrowserAgent(control, request, signal), web: command.browserWeb === true,
       // A deny rule for the site (web_fetch, the rule the API run applies to browser_navigate) refuses it; unreadable rules refuse every site.
       siteRule: (url, host) => {
@@ -825,7 +826,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       ask: async (request, signal) => (await askDecision(request, signal)).action, root: command.project.path, clean }) : undefined;
     browserServer = browserTools ? await startNativeMcpServer({ register: browserTools.register }, control.abort.signal, async () => undefined) : undefined;
     const browserMcp = browserServer && { name: CLI_BROWSER_SERVER, url: browserServer.descriptor.url, headers: browserServer.descriptor.headers,
-      allow: cliBrowserAllowedTools(runMode !== "read_only") };
+      tools: cliBrowserToolNames(runMode !== "read_only"), guidance: cliBrowserGuidance({ web: command.browserWeb === true, acts: runMode !== "read_only" }) };
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
       const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
@@ -844,7 +845,6 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         provider: command.provider, file: command.file, argsPrefix: command.argsPrefix, model: command.model, cwd: command.project.path, mcp: browserMcp,
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
           ...(claude ? [claudeSearchGuidance(canInspect())] : []),
-          ...(browserMcp ? [cliBrowserGuidance({ web: command.browserWeb === true, acts: runMode !== "read_only" })] : []),
           ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn)] : []),
           ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
