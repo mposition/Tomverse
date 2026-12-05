@@ -14,6 +14,8 @@ import {
  */
 
 type Out = (message: unknown) => void;
+/** What may wait for the handshake, in all (host.cs uses the same limit). */
+const MAX_QUEUED = 1024 * 1024;
 
 export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream; stdout: NodeJS.WritableStream; exit(code: number): void;
   readFile?(path: string): string; connect?(path: string): Socket }) {
@@ -45,7 +47,10 @@ export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream
   try { pipe = (io.connect ?? ((path) => connect(path)))(session.pipe); } catch { finish(1, "desktop-unavailable"); return; }
   const nonce = newNonce();
   let ready = false;
+  // Set once Desktop's proof checks out: a ready that comes before it is refused.
+  let proven = false;
   const queued: unknown[] = [];
+  let queuedBytes = 0;
   const toDesktop: Out = (message) => { if (!pipe.destroyed) pipe.write(encodeFrame(message)); };
   const timer = setTimeout(() => { pipe.destroy(); finish(1, "desktop-unavailable"); }, 5_000);
 
@@ -58,10 +63,11 @@ export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream
     if (frame.t === "challenge" && typeof frame.nonce === "string" && /^[0-9a-f]{64}$/.test(frame.nonce)) {
       // Desktop proves it holds the secret before anything from Chrome reaches it.
       if (!sameProof(proofOf(secret, "desktop", nonce), frame.proof)) { pipe.destroy(); finish(1, "desktop-unavailable"); return; }
+      proven = true;
       toDesktop({ t: "auth", proof: proofOf(secret, "host", frame.nonce) });
       return;
     }
-    if (frame.t === "ready") {
+    if (frame.t === "ready" && proven) {
       clearTimeout(timer);
       ready = true;
       toChrome({ t: "host", status: "connected" });
@@ -74,7 +80,11 @@ export function runChromeHost(argv: string[], io: { stdin: NodeJS.ReadableStream
 
   io.stdin.on("data", frameReader((message) => {
     if (ready) toDesktop(message);
-    else if (queued.length < 32) queued.push(message);
+    // Before ready only a few small messages wait (an early question); anything past that is dropped, not held.
+    else {
+      const size = Buffer.byteLength(JSON.stringify(message));
+      if (queued.length < 32 && queuedBytes + size <= MAX_QUEUED) { queued.push(message); queuedBytes += size; }
+    }
   }, () => finish(1), MAX_FROM_CHROME));
   // Chrome closes stdin when the extension disconnects: the host ends and the pipe with it.
   io.stdin.on("end", () => { pipe.destroy(); finish(0); });

@@ -47,12 +47,23 @@ try {
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap10 rescap">
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
+  IgnorableNamespaces="uap uap10 rescap desktop6 virtualization">
   <Identity Name="${identity}" Publisher="${publisher}" Version="${version}" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>${name}</DisplayName>
     <PublisherDisplayName>Tomverse</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
+    <!-- Chrome finds the Tomverse native messaging host through one HKCU key, which a packaged app's own writes would hide in the
+      package's private hive. Windows 11 unvirtualizes just that key; Windows 10 knows only the switch for all of HKCU. AppData stays
+      virtualized: the host's files live under the person's home folder instead. -->
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+    <virtualization:RegistryWriteVirtualization>
+      <virtualization:ExcludedKeys>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Google\Chrome\NativeMessagingHosts\app.tomverse.desktop</virtualization:ExcludedKey>
+      </virtualization:ExcludedKeys>
+    </virtualization:RegistryWriteVirtualization>
   </Properties>
   <Dependencies>
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.19045.0" />
@@ -64,7 +75,7 @@ try {
         Square150x150Logo="Assets\Square150x150.png" Square44x44Logo="Assets\Square44x44.png" />
     </Application>
   </Applications>
-  <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
+  <Capabilities><rescap:Capability Name="runFullTrust" /><rescap:Capability Name="unvirtualizedResources" /></Capabilities>
 </Package>
 `);
 
