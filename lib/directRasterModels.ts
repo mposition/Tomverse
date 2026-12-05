@@ -40,6 +40,7 @@ export const DIRECT_RASTER_MODELS = {
     // prompt budget (5,000).
     promptByteLimit: 2_000,
     inputTextUsdPerMillionTokens: 2.3,
+    outputImageUsdPerMillionTokens: 3.8,
     pricing: "https://platform.minimax.io/docs/pricing/overview",
     docs: "https://platform.minimax.io/docs/api-reference/image-generation-h3-generations",
   },

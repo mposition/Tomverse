@@ -1577,23 +1577,32 @@ const generateWithDirectRaster = async (
   // Recraft reports the request's cost in API units (1,000 micro-USD each); read before the image is judged,
   // so a billed answer that is then refused still tells the failure what it cost.
   const units = payload?.credits;
-  const reportedCostMicroUsd = provider === "recraft" && Number.isSafeInteger(units) && units >= 0 && Number.isSafeInteger(units * 1000)
-    ? units * 1000 : null;
+  const tokenCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const usage = isMiniMax ? payload?.usage : null;
+  // MiniMax bills tokens, so its usage prices the whole request: input at the
+  // text rate (no photo is sent) and output at the image rate.
+  const miniMaxInput = tokenCount(usage?.input_tokens);
+  const miniMaxOutput = tokenCount(usage?.output_tokens);
+  const reportedCostMicroUsd = provider === "recraft"
+    ? Number.isSafeInteger(units) && units >= 0 && Number.isSafeInteger(units * 1000) ? units * 1000 : null
+    : isMiniMax && miniMaxInput !== null && miniMaxOutput !== null
+      ? Math.ceil(miniMaxInput * DIRECT_RASTER_MODELS.minimax.inputTextUsdPerMillionTokens +
+          miniMaxOutput * DIRECT_RASTER_MODELS.minimax.outputImageUsdPerMillionTokens)
+      : null;
   if (!bytes || !dimensions || `${dimensions.width}x${dimensions.height}` !== input.size) {
     const error = new ImageProviderError("provider_failed", "Direct provider returned an unusable image.", response.status, requestId, requestParams);
     error.afterGeneration = true;
     error.reportedCostMicroUsd = reportedCostMicroUsd;
     throw error;
   }
-  // Seedream and Recraft include the prompt in the image price. MiniMax bills its
-  // text tokens on top, and settlement charges the prompt from `inputTokens`; an
-  // unreported count settles at the reserved prompt bound rather than at zero.
-  const tokenCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
-  const usage = isMiniMax ? payload?.usage : null;
-  const inputTokens = !isMiniMax ? 0
-    : tokenCount(usage?.input_tokens_details?.text_tokens) ?? tokenCount(usage?.input_tokens) ?? IMAGE_PROMPT_MAX_TOKENS;
+  // Seedream and Recraft include the prompt in the image price, and so does a
+  // MiniMax reported cost: settlement charges it at no less than that report. With
+  // no full usage, MiniMax's prompt settles from its reported text tokens, else at
+  // the reserved prompt bound, and its output at the catalogue floor.
+  const inputTokens = !isMiniMax || reportedCostMicroUsd !== null ? 0
+    : tokenCount(usage?.input_tokens_details?.text_tokens) ?? miniMaxInput ?? IMAGE_PROMPT_MAX_TOKENS;
   return {
-    imageBytes: bytes, mimeType: "image/png", inputTokens, outputTokens: tokenCount(usage?.output_tokens) ?? 0, thinkingTokens: 0,
+    imageBytes: bytes, mimeType: "image/png", inputTokens, outputTokens: miniMaxOutput ?? 0, thinkingTokens: 0,
     providerRequestId: requestId, provenance: [...model.provenance],
     outputWidth: dimensions.width, outputHeight: dimensions.height, requestParams,
     providerUsage: isSeedream || isMiniMax ? numericUsage(payload.usage) : numericUsage({ credits: payload.credits }),

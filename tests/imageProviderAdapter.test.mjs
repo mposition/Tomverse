@@ -782,21 +782,30 @@ test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and k
       assert.equal(result.providerUsage.output_tokens, 4096);
       assert.equal(result.providerUsage["output_tokens_details.image_tokens"], 4096);
       assert.ok(!Object.hasOwn(result.requestParams, "prompt"));
-      // MiniMax bills prompt text on top of the image, and settlement charges the
-      // prompt from `inputTokens`: the text count, never the photo's share.
-      assert.equal(result.inputTokens, 10);
+      // Full usage prices the whole request (input $2.30/M, output $3.80/M), and the
+      // prompt is inside that cost, so settlement adds none from `inputTokens`.
+      assert.equal(result.reportedCostMicroUsd, Math.ceil(12 * 2.3 + 4096 * 3.8));
+      assert.equal(result.inputTokens, 0);
       assert.equal(result.outputTokens, 4096);
       // 666 three-byte characters are 1,998 bytes: under the cap, sent as written.
       await generateImageWithProvider({ ...request, prompt: "가".repeat(666) });
       assert.equal(JSON.parse(network.mock.calls.at(-1).arguments[1].body).prompt, "가".repeat(666));
       const reply = body => async () => Response.json({ data: [item], request_id: "mm-req-2", ...body });
-      network.mock.mockImplementation(reply({ usage: { input_tokens: 7 } }));
-      assert.equal((await generateImageWithProvider(request)).inputTokens, 7);
-      // Unreported: settle at the reserved prompt bound, not at zero.
-      network.mock.mockImplementation(reply({}));
-      assert.equal((await generateImageWithProvider(request)).inputTokens, 1_000);
-      network.mock.mockImplementation(reply({ usage: { input_tokens: -1 } }));
-      assert.equal((await generateImageWithProvider(request)).inputTokens, 1_000);
+      network.mock.mockImplementation(reply({ usage: { ...usage, output_tokens: 6_000 } }));
+      assert.equal((await generateImageWithProvider(request)).reportedCostMicroUsd, Math.ceil(12 * 2.3 + 6_000 * 3.8));
+      // Without both counts there is no reported cost: the prompt settles from the
+      // text tokens, then the input total, then the reserved prompt bound -- never zero.
+      for (const [reported, tokens] of [
+        [{ usage: { input_tokens: 12, input_tokens_details: { text_tokens: 10 } } }, 10],
+        [{ usage: { input_tokens: 7 } }, 7],
+        [{}, 1_000],
+        [{ usage: { input_tokens: -1, output_tokens: 4096 } }, 1_000],
+      ]) {
+        network.mock.mockImplementation(reply(reported));
+        const answer = await generateImageWithProvider(request);
+        assert.equal(answer.inputTokens, tokens, JSON.stringify(reported));
+        assert.equal(answer.reportedCostMicroUsd, undefined, JSON.stringify(reported));
+      }
 
       const small = (await sharp({ create: { width: 64, height: 64, channels: 3, background: "red" } }).png().toBuffer()).toString("base64");
       for (const [reply, phase, produced] of [

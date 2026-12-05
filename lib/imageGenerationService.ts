@@ -198,6 +198,19 @@ export const reportedEditOverageMicroUsd = (
     : 0;
 
 /**
+ * What a provider-reported generation cost adds past what settlement already
+ * counted (output, prompt, thinking). 0 when nothing is reported or the report
+ * is within it.
+ */
+export const reportedGenerationOverageMicroUsd = (
+  countedMicroUsd: number,
+  reportedCostMicroUsd: number | null | undefined
+): number =>
+  typeof reportedCostMicroUsd === "number" && Number.isFinite(reportedCostMicroUsd)
+    ? Math.max(0, Math.ceil(reportedCostMicroUsd) - countedMicroUsd)
+    : 0;
+
+/**
  * What an edit's photo settles at, from the rate and budget its reservation
  * recorded -- never the live constants, which a deploy may have moved since.
  * 0 for a generation; the budget for a photo billed per edit (no rate); the
@@ -1975,9 +1988,9 @@ export const processImageGeneration = async (
               (billedImageCostMicroUsd(reservation.pricingSnapshot, result.billedImageTokens, 1) ?? snapshotOutputCost) -
                 snapshotOutputCost
             );
-      const actualCostMicroUsd =
+      const countedCostMicroUsd =
         snapshotOutputCost === null || thinkingCost === null || editInputCost === null
-          ? Number(reservation.reservedCostMicroUsd)
+          ? null
           : snapshotOutputCost +
             extraImageCost +
             // Reported past the price: the provider budget sees what was actually billed.
@@ -1985,6 +1998,28 @@ export const processImageGeneration = async (
             promptCostMicroUsd(result.inputTokens) +
             editInputCost +
             thinkingCost;
+      // A generation whose provider reports the request's cost (MiniMax, from its
+      // token usage) settles at no less than that report.
+      const reportedGenerationOverage =
+        countedCostMicroUsd === null || typeof editBudget === "number"
+          ? 0
+          : reportedGenerationOverageMicroUsd(countedCostMicroUsd, result.reportedCostMicroUsd);
+      if (reportedGenerationOverage > 0) {
+        console.error(
+          JSON.stringify({
+            event: "image_reported_cost_over_price",
+            generationId,
+            modelId: generation.modelId,
+            reportedCostMicroUsd: result.reportedCostMicroUsd,
+            countedCostMicroUsd,
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+      const actualCostMicroUsd =
+        countedCostMicroUsd === null
+          ? Number(reservation.reservedCostMicroUsd)
+          : countedCostMicroUsd + reportedGenerationOverage;
 
       const entries = parseReservationPayload(reservation.reservationPayload);
       if (entries.length > 0) {
