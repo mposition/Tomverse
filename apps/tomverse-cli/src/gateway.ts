@@ -424,7 +424,8 @@ export class Gateway {
             }
             // The SDK adds reasoning_effort: "none" for models it does not know; the gateway refuses that value, and the
             // CLI's own effort travels as tomverse_effort, so the field is always dropped.
-            const { reasoning_effort: _sdkEffort, ...sdkBody } = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            const sdkBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            delete sdkBody.reasoning_effort;
             const requestBody = JSON.stringify({
                 ...sdkBody,
                 ...(isExplicitEffort(effort) ? { tomverse_effort: effort } : {}),
