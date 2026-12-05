@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { amuxCardBodyText, type AmuxCardBody } from "./cardBodyCore.ts";
 import { dmSnapshotManifestDigest } from "./decisionMakerBodyCore.ts";
 import {
   isSecretRepositoryPath,
@@ -623,7 +624,7 @@ const EVIDENCE_WORDS: Readonly<Record<DmWorkspaceEvidenceName, string>> = Object
   "PATCH.diff": "the whole patch, and repo-patched/ is repo/ with it applied when it applies",
   "FINDINGS.md": "the run's whole report, then every rejected review's findings when the review server rejected it",
   "CRITERIA.md": "the Task's approved completion criteria",
-  "CONTEXT.md": "what the worker found, whole",
+  "CONTEXT.md": "what the worker found, then the card the Task was approved from, whole",
 });
 
 /** One card a Task depends on, as its CONTEXT.md shows it: null title or result when it could not be read. */
@@ -653,6 +654,17 @@ export const dmDependencyResultsText = (dependencies: readonly DmDependencyResul
     ]),
   ].join("\n");
 };
+
+/**
+ * evidence/CONTEXT.md's section for the Task's own card (owner decision
+ * 2026-12-05): its approved problem, scope in, scope out and criteria, whole.
+ * A worker's question named "the scopeIn candidates" and the Decision Maker,
+ * which had only the question, handed it to a person (AMUX-PUBLIC-003, CC-314).
+ * Null `body`: the card has a sealed body that could not be read, said so.
+ */
+export const dmCardBodyContextText = (body: AmuxCardBody | null): string =>
+  body ? amuxCardBodyText(body, "# The card this Task was approved from") :
+    "# The card this Task was approved from\n\n(The card's text could not be read.)";
 
 /** What a card says about its workspace, in its context. */
 export const dmWorkspaceCardPointer = (files: readonly DmWorkspaceEvidenceName[]) =>

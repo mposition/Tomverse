@@ -27,6 +27,8 @@ let deliveryRow: Record<string, unknown> = {};
 let previousPatch: string | null = null;
 let resumed = false;
 let priorEntries: Array<Record<string, unknown>> = [];
+// The card's sealed body as stored (JSON text), or null for a card with none.
+let cardBodyJson: string | null = null;
 
 const baseRow = () => ({
   runtimeLeaseExpiresAt: new Date("2026-11-19T12:01:00.000Z"),
@@ -60,8 +62,10 @@ const tx = {
         v4BriefDigest: "b".repeat(64), v4BriefDigestKeyId: "digest-key-one", v4BriefPurgedAt: null,
         v4TitleCiphertext: null, v4TitleKeyId: null, v4TitleKeyVersion: null,
         v4TitleDigest: null, v4TitleDigestKeyId: null,
-        v4BodyCiphertext: null, v4BodyKeyId: null, v4BodyKeyVersion: null,
-        v4BodyDigest: null, v4BodyDigestKeyId: null, v4BodyPurgedAt: null,
+        ...(cardBodyJson === null ? { v4BodyCiphertext: null, v4BodyKeyId: null, v4BodyKeyVersion: null,
+          v4BodyDigest: null, v4BodyDigestKeyId: null } : { v4BodyCiphertext: sealed, v4BodyKeyId: "body-key",
+          v4BodyKeyVersion: 1, v4BodyDigest: "c".repeat(64), v4BodyDigestKeyId: "digest-key-one" }),
+        v4BodyPurgedAt: null,
         v22AssignmentId: assignmentId };
     },
   },
@@ -115,6 +119,7 @@ mock.module(mod("lib/amux/ideaKeyStore.ts"), { namedExports: {
 mock.module(mod("lib/amux/ideaCrypto.ts"), { namedExports: {
   openAmuxContent: (_sealed: unknown, purpose: string) => {
     if (purpose === "card_brief") return Buffer.from("Approved brief: continue the change.");
+    if (purpose === "card_body" && cardBodyJson !== null) return Buffer.from(cardBodyJson);
     throw new Error(`unexpected purpose ${purpose}`);
   },
   verifyAmuxContentDigest: () => true,
@@ -226,6 +231,34 @@ test("only the files the delivery carries become parts", async () => {
   got = await pull(true);
   assert.equal("contextParts" in got, false);
   assert.deepEqual((await embedded(got.prompt)).map((file) => file.name), ["brief.md"]);
+});
+
+// Owner decision 2026-12-05 (AMUX-PUBLIC-003, CC-314): the brief said
+// "compare the scopeIn candidates" and the worker had no card to read them in.
+test("brief.md is the brief, then the card it was approved from, whole; a body that cannot be read leaves it out", async () => {
+  deliveryRow = {};
+  resumed = false;
+  priorEntries = [];
+  cardBodyJson = JSON.stringify({ problem: "Pick a shape.", scopeIn: ["(A) site-wide", "(B) /pricing only"],
+    scopeOut: ["No file changes."], completionCriteria: ["One is chosen."] });
+  try {
+    const [brief] = await embedded((await pull(false)).prompt);
+    assert.equal(brief!.text, [
+      "Approved brief: continue the change.", "",
+      "# The card this brief was approved from", "",
+      "The card's own approved text, whole: where a brief or a question names its scope, candidates or criteria, they are these.",
+      "", "Problem:", "Pick a shape.",
+      "", "In scope:", "- (A) site-wide", "- (B) /pricing only",
+      "", "Out of scope:", "- No file changes.",
+      "", "Completion criteria:", "- One is chosen.",
+    ].join("\n"));
+    // A body that is not a card body (or cannot be opened) leaves the section out; the brief still goes.
+    cardBodyJson = "not json";
+    const [plain] = await embedded((await pull(false)).prompt);
+    assert.equal(plain!.text, "Approved brief: continue the change.");
+  } finally {
+    cardBodyJson = null;
+  }
 });
 
 test("a previous change past the old 32 MiB backstop is named, not embedded, and the prompt stays small", async () => {

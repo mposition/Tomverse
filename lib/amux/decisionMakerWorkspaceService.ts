@@ -8,6 +8,7 @@ import { isDmRequestId } from "@/lib/amux/decisionMakerRequestCore";
 import { readDecisionMakerRequestCardId } from "@/lib/amux/decisionMakerRequestStore";
 import {
   DM_WORKSPACE_LEGACY_INLINE_MAX_BYTES,
+  dmCardBodyContextText,
   dmDependencyResultsText,
   dmWorkspaceAcceptFiles,
   dmWorkspacePartOf,
@@ -21,7 +22,7 @@ import { amuxDmOwnerSettlementFindingsText } from "@/lib/amux/dmOwnerSettlementC
 import { readAmuxDmOwnerSettlementPullEvidence } from "@/lib/amux/dmOwnerSettlementRead";
 import { parseAmuxV22Conclusion } from "@/lib/amux/v22ConclusionCore";
 import { parseAmuxV22OwnerQuestion } from "@/lib/amux/v22OwnerQuestionCore";
-import { openCompletionCriteria } from "@/lib/amux/v22ResultReviewService";
+import { openCardBody, openCompletionCriteria } from "@/lib/amux/v22ResultReviewService";
 import { openAmuxV22TaskPatchRow, openAmuxV22TaskResultRow, v22TaskResultIdeaId } from "@/lib/amux/v22TaskResultStore";
 import {
   openAmuxV52RejectedReviewEntries,
@@ -45,6 +46,12 @@ import { readAmuxCardTitle } from "@/lib/amux/adminExecutionRead";
  *   result review (AmuxV22ResultReview)       CRITERIA.md, FINDINGS.md, the run's change as PATCH.diff
  *                                             on its base commit
  *   (both, when the Task depends on cards)    CONTEXT.md: those cards, each with its newest run result, whole
+ *   (every Task kind, when its card has a body) CONTEXT.md: first, the Task's own card -- problem,
+ *                                             scope in, scope out, criteria -- whole (2026-12-05)
+ *
+ * The Task's own card (2026-12-05): a brief or question that names "the
+ * scopeIn candidates" could not be answered without the card, so the Decision
+ * Maker handed AMUX-PUBLIC-003's question CC-314 to a person.
  *
  * The cards a Task depends on (2026-11-28): a criterion that names another
  * card's output could not be checked without it ("The AMUX-PUBLIC-002 audit
@@ -53,7 +60,8 @@ import { readAmuxCardTitle } from "@/lib/amux/adminExecutionRead";
  * The run's change (2026-11-22): a settlement of a card run sent the DM the
  * rejections that named the change but not the change itself, so the DM could
  * not check one finding ("This workspace lacks the proposed diff").
- *   v22 question (AmuxV22TaskQuestion)        CONTEXT.md: what the worker found, whole; develop's public head
+ *   v22 question (AmuxV22TaskQuestion)        CONTEXT.md: what the worker found, whole, then the Task's
+ *                                             own card; develop's public head
  *   anything else (a worker's own typed ask)   no evidence; develop's public head
  *
  * Every file passes the workspace's checks (`dmWorkspaceAcceptFiles`: closed
@@ -99,7 +107,7 @@ export type DmWorkspaceSource =
       dependencies?: SealedDependency[] } & SealedBody & SealedResult)
   | ({ kind: "result_review"; runPatch?: SealedRunPatch | null;
       dependencies?: SealedDependency[] } & SealedBody & SealedResult)
-  | ({ kind: "v22_question" } & SealedResult);
+  | ({ kind: "v22_question" } & SealedBody & SealedResult);
 
 /**
  * The request's card and the one row it was filed from. Null for a request
@@ -145,10 +153,12 @@ export async function readDecisionMakerWorkspaceSource(tx: Prisma.TransactionCli
     LEFT JOIN "AmuxV22TaskResult" r ON r."attemptId" = v."attemptId" AND r."taskId" = v."taskId"
     WHERE v."localCardId" = ${request.cardId}
     UNION ALL
-    SELECT 'v22_question', NULL, NULL, NULL, NULL, q."taskId", NULL, NULL, NULL, NULL, NULL, NULL,
+    SELECT 'v22_question', NULL, NULL, NULL, NULL, q."taskId", w."sourceSnapshot",
+      w."v4BodyCiphertext", w."v4BodyKeyId", w."v4BodyKeyVersion", w."v4BodyDigest", w."v4BodyDigestKeyId",
       q."attemptId", r."ideaId", r."keyId", r."keyVersion", r."digest", r."digestKeyId",
       r."sourceSha256", r."bodyPurgedAt"
     FROM "AmuxV22TaskQuestion" q
+    LEFT JOIN "AmuxWorkItem" w ON w."id" = q."taskId"
     LEFT JOIN "AmuxV22TaskResult" r ON r."attemptId" = q."attemptId" AND r."taskId" = q."taskId"
     WHERE q."localCardId" = ${request.cardId}
     LIMIT 2`;
@@ -168,11 +178,7 @@ export async function readDecisionMakerWorkspaceSource(tx: Prisma.TransactionCli
     const runPatch = await readRunPatch(tx, sealed.attemptId, sealed.taskId);
     return { kind: "result_review", runPatch, dependencies: await readDependencies(tx, sealed.taskId), ...sealed };
   }
-  if (row.source === "v22_question") {
-    const { attemptId, resultIdeaId, keyId, keyVersion, digest, digestKeyId, sourceSha256, bodyPurgedAt } = sealed;
-    return { kind: "v22_question", attemptId, resultIdeaId, keyId, keyVersion, digest, digestKeyId,
-      sourceSha256, bodyPurgedAt };
-  }
+  if (row.source === "v22_question") return { kind: "v22_question", ...sealed };
   const pulls = row.settlementKind === "t2_pr" && row.bindingId ?
     await readAmuxDmOwnerSettlementPullEvidence(tx, [row.bindingId]) : [];
   // Not a review PR: the run's own change, the change its rejections are about.
@@ -251,13 +257,29 @@ const openFindings = async (row: SealedResult) => {
   return text === null ? null : parseAmuxV22Conclusion(text)?.findings ?? text;
 };
 
-const openCriteria = async (row: SealedBody & SealedResult) => {
+const sealedBody = (row: SealedBody & SealedResult) => {
   const ideaId = row.resultIdeaId ?? v22TaskResultIdeaId(row.sourceSnapshot);
-  if (!ideaId) return null;
-  return openCompletionCriteria({ ideaId, taskId: row.taskId, bodyCiphertext: row.bodyCiphertext,
+  return ideaId ? { ideaId, taskId: row.taskId, bodyCiphertext: row.bodyCiphertext,
     bodyKeyId: row.bodyKeyId, bodyKeyVersion: row.bodyKeyVersion, bodyDigest: row.bodyDigest,
-    bodyDigestKeyId: row.bodyDigestKeyId }).catch(() => null);
+    bodyDigestKeyId: row.bodyDigestKeyId } : null;
 };
+
+const openCriteria = async (row: SealedBody & SealedResult) => {
+  const sealed = sealedBody(row);
+  return sealed ? openCompletionCriteria(sealed).catch(() => null) : null;
+};
+
+/** The Task's card as CONTEXT.md shows it (owner decision 2026-12-05), or null for a card with no sealed body. */
+const openCardContext = async (row: SealedBody & SealedResult) => {
+  if (!row.bodyCiphertext) return null;
+  const sealed = sealedBody(row);
+  const body = sealed ? await openCardBody(sealed).catch(() => null) : null;
+  return dmCardBodyContextText(body);
+};
+
+/** CONTEXT.md's parts, in order; null when none has text. */
+const contextText = (...parts: Array<string | null>) =>
+  parts.filter((part): part is string => !!part?.trim()).join("\n\n") || null;
 
 /**
  * The workspace evidence, opened outside the read transaction. The workspace
@@ -299,10 +321,11 @@ export async function openDecisionMakerWorkspaceEvidence(
     } else {
       files.push({ name: "FINDINGS.md", text: report, missing: reportMissing });
     }
-    // The cards the Task depends on. The card does not point at them, so one
-    // that cannot be opened is shown as such and stops nothing.
-    const dependencies = await openDependencyResults(source.dependencies ?? []);
-    if (dependencies) files.push({ name: "CONTEXT.md", text: dependencies, missing: false });
+    // The Task's own card, then the cards it depends on. The card does not
+    // point at them, so one that cannot be opened is shown as such and stops nothing.
+    const context = contextText(await openCardContext(source),
+      await openDependencyResults(source.dependencies ?? []));
+    if (context) files.push({ name: "CONTEXT.md", text: context, missing: false });
     // The run's change, on the commit it was made on (a commit the worker
     // fetched, so a public one): repo/ is that commit and repo-patched/ the
     // change applied. The card does not point at it, so a change that cannot
@@ -316,10 +339,13 @@ export async function openDecisionMakerWorkspaceEvidence(
     }
   } else if (source.kind === "v22_question") {
     // The question's own line, read again from its run's result: what the
-    // worker found, whole (the card points at it only when there is some).
+    // worker found, whole (the card points at it only when there is some);
+    // then the Task's own card, which the question may name ("the scopeIn
+    // candidates") and which cannot make the request unreadable.
     const text = await openResultText(source);
-    const context = text === null ? null : parseAmuxV22OwnerQuestion(text)?.context ?? null;
-    files.push({ name: "CONTEXT.md", text: context, missing: text === null && source.resultIdeaId !== null });
+    const found = text === null ? null : parseAmuxV22OwnerQuestion(text)?.context ?? null;
+    files.push({ name: "CONTEXT.md", text: contextText(found, await openCardContext(source)),
+      missing: text === null && source.resultIdeaId !== null });
   }
   const accepted = dmWorkspaceAcceptFiles(files.flatMap((file) =>
     file.text ? [{ name: file.name, bytes: Buffer.from(file.text, "utf8") }] : []),
