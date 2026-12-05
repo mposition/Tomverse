@@ -941,6 +941,41 @@ function Desktop() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [proposedTick, task, requesting, prompt, canSendCode]);
 
+  // A question from the Tomverse Chrome side panel goes in as if typed here: Code is shown, the question fills the instruction box
+  // and the box is sent, so it follows the same route a typed message would (a new task, a follow-up, a provider CLI turn).
+  // A draft the person is typing is never replaced: the question is refused then and the side panel says so.
+  const chromeAsk = useRef<{ id: string; text: string } | null>(null);
+  const [chromeTick, setChromeTick] = useState(0);
+  useEffect(() => window.desktop.subscribeChromeAsk((ask) => {
+    if (chromeAsk.current) { void window.desktop.chromeAskResult(ask.id, false); return; }
+    const held = { id: ask.id, text: ask.text.slice(0, MAX_CODE_PROMPT_CHARACTERS) };
+    chromeAsk.current = held;
+    // Desktop tells the side panel "not taken" after 15 s; a question still held by then is dropped, never sent late.
+    setTimeout(() => { if (chromeAsk.current === held) chromeAsk.current = null; }, 13_000);
+    // The question goes to the Code task, so Code comes to the front (only the stable setters of select matter for "code").
+    select("code");
+    setChromeTick((tick) => tick + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), []);
+  useEffect(() => {
+    const ask = chromeAsk.current;
+    if (!ask) return;
+    if (surface !== "code") return;
+    if (prompt !== ask.text) {
+      if (promptValue.current.trim()) { chromeAsk.current = null; void window.desktop.chromeAskResult(ask.id, false); return; }
+      changeDraft(ask.text);
+      return;
+    }
+    chromeAsk.current = null;
+    // Only when send() will take it (sent, or queued behind the running turn); otherwise the side panel hears it was not sent.
+    const form = composerForm.current;
+    const taken = Boolean(form) && Boolean(canSendCode || (canQueue && task?.pendingFollowUp) || cliQueueTarget);
+    if (taken) form!.requestSubmit();
+    void window.desktop.chromeAskResult(ask.id, taken);
+    // changeDraft is re-created each render; the effect runs on the listed state changes only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chromeTick, prompt, surface, canSendCode]);
+
   function closeCodeHistorySearch() {
     setSearchOpen(false);
     setSearch("");

@@ -1,0 +1,70 @@
+{
+  "extensionName": {
+    "message": "Tomverse for Chrome"
+  },
+  "extensionDescription": {
+    "message": "讓 Tomverse Desktop 的 Code 代理程式使用此 Chrome 的一個分頁，並可在側邊欄向 Code 任務提問。"
+  },
+  "actionTitle": {
+    "message": "向 Tomverse 提問"
+  },
+  "send": {
+    "message": "傳送"
+  },
+  "hint": {
+    "message": "按 Enter 傳送。問題會送到 Tomverse Desktop 中開啟的任務。"
+  },
+  "placeholder": {
+    "message": "向開啟的 Code 任務提問…"
+  },
+  "noTask": {
+    "message": "請在 Tomverse Desktop 的 Code 中開啟專案後在此提問。"
+  },
+  "status_connecting": {
+    "message": "正在連線 Tomverse Desktop…"
+  },
+  "status_disconnected": {
+    "message": "未連線到 Tomverse Desktop。"
+  },
+  "status_not_installed": {
+    "message": "請在 Tomverse Desktop 設定中開啟「允許 Code 也控制 Chrome」。"
+  },
+  "status_desktop_unavailable": {
+    "message": "Tomverse Desktop 未執行。請開啟並保持執行。"
+  },
+  "status_desktop_closed": {
+    "message": "Tomverse Desktop 關閉了連線。正在重新連線…"
+  },
+  "status_wrong_extension": {
+    "message": "此擴充功能不是 Tomverse Desktop 允許的擴充功能。"
+  },
+  "approvalInDesktop": {
+    "message": "Tomverse Desktop 正在等待你的核准。請在 Desktop 中核准或拒絕。"
+  },
+  "agentUsing": {
+    "message": "代理程式正在使用它的 Tomverse 分頁。"
+  },
+  "agentStopped": {
+    "message": "你已從代理程式接手 Tomverse 分頁。"
+  },
+  "takeOver": {
+    "message": "接手"
+  },
+  "resume": {
+    "message": "讓代理程式繼續"
+  },
+  "includePage": {
+    "message": "附上此分頁：$PAGE$",
+    "placeholders": {
+      "page": {
+        "content": "$1"
+      }
+    }
+  },
+  "sending": {
+    "message": "正在傳送到 Tomverse Desktop…"
+  },
+  "notSent": {
+    "message": "問題未傳送。請在 Tomverse Desktop 中查看任務。"
+  }
+}

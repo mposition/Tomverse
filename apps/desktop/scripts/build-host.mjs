@@ -19,10 +19,12 @@ if (updateOrigin && !/^https:\/\/[A-Za-z0-9.-]+$/.test(updateOrigin)) {
 }
 
 const host = await build({
-  entryPoints: ["main", "preload", "runner-process"].map((name) => ({
+  entryPoints: [...["main", "preload", "runner-process"].map((name) => ({
     in: `src/host/${name}.ts`,
     out: name,
   })),
+  // The Chrome native messaging host: a development build runs it through Electron as Node; a packaged build needs its own program.
+  { in: "src/chrome-host/host.ts", out: "chrome-host" }],
   bundle: true,
   platform: "node",
   target: "node22",

@@ -78,4 +78,12 @@ regexes = [
   # quote is required, so a credential after that id is not covered. A
   # credential does not start with `AMUX-`.
   '''sourceKey(?: ===|:)\s*"AMUX(?:-[A-Z0-9]+)+"''',
+  # apps/chrome-extension/manifest.json: Chrome's `"key"` field is the
+  # extension's RSA-2048 *public* key (base64 SubjectPublicKeyInfo); it pins
+  # the extension id the Desktop native host allows, and Chrome documents it
+  # as safe to publish. Owner approved this rule 2026-12-05 (PR #4517). It
+  # requires the exact SPKI prefix of an RSA-2048 public key, so a private key
+  # (PKCS#8 starts `MIIEv...`) or an API token in the same field is still
+  # reported. Canaries in tests/gitleaksAllowlist.test.mjs pin both directions.
+  '''"key":\s*"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA[A-Za-z0-9+/]+={0,2}"''',
 ]

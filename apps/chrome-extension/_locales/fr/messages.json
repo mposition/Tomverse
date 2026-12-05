@@ -1,0 +1,70 @@
+{
+  "extensionName": {
+    "message": "Tomverse for Chrome"
+  },
+  "extensionDescription": {
+    "message": "Permet à l’agent Code de Tomverse Desktop d’utiliser un onglet de ce Chrome, et de poser des questions à votre tâche Code depuis le panneau latéral."
+  },
+  "actionTitle": {
+    "message": "Demander à Tomverse"
+  },
+  "send": {
+    "message": "Envoyer"
+  },
+  "hint": {
+    "message": "Entrée envoie. Votre question va à la tâche ouverte dans Tomverse Desktop."
+  },
+  "placeholder": {
+    "message": "Demandez à la tâche Code ouverte…"
+  },
+  "noTask": {
+    "message": "Ouvrez un projet dans Code de Tomverse Desktop pour poser une question ici."
+  },
+  "status_connecting": {
+    "message": "Connexion à Tomverse Desktop…"
+  },
+  "status_disconnected": {
+    "message": "Non connecté à Tomverse Desktop."
+  },
+  "status_not_installed": {
+    "message": "Activez « Laisser Code contrôler aussi Chrome » dans les réglages de Tomverse Desktop."
+  },
+  "status_desktop_unavailable": {
+    "message": "Tomverse Desktop n’est pas lancé. Ouvrez-le et laissez-le ouvert."
+  },
+  "status_desktop_closed": {
+    "message": "Tomverse Desktop a fermé la connexion. Reconnexion…"
+  },
+  "status_wrong_extension": {
+    "message": "Cette extension n’est pas celle qu’autorise Tomverse Desktop."
+  },
+  "approvalInDesktop": {
+    "message": "Tomverse Desktop attend votre approbation. Approuvez ou refusez dans Desktop."
+  },
+  "agentUsing": {
+    "message": "L’agent utilise son onglet Tomverse."
+  },
+  "agentStopped": {
+    "message": "Vous avez repris l’onglet Tomverse à l’agent."
+  },
+  "takeOver": {
+    "message": "Reprendre la main"
+  },
+  "resume": {
+    "message": "Laisser l’agent continuer"
+  },
+  "includePage": {
+    "message": "Joindre cet onglet : $PAGE$",
+    "placeholders": {
+      "page": {
+        "content": "$1"
+      }
+    }
+  },
+  "sending": {
+    "message": "Envoi à Tomverse Desktop…"
+  },
+  "notSent": {
+    "message": "La question n’a pas été envoyée. Vérifiez la tâche dans Tomverse Desktop."
+  }
+}

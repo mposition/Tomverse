@@ -846,7 +846,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     // run whose tools take every decision themselves (provider-cli-browser.ts); the main process checks each request against the live run.
     // Each CLI adapter passes it on in its own way and adds the guidance only when the CLI was given it (provider-cli-exec.ts).
     const browserTools = command.browserAgent && !command.project.remote ? createCliBrowserTools({
-      host: (request, signal) => requestBrowserAgent(control, request, signal), web: command.browserWeb === true,
+      host: (request, signal) => requestBrowserAgent(control, request, signal), web: command.browserWeb === true, chrome: command.browserChrome === true,
       // A deny rule for the site (web_fetch, the rule the API run applies to browser_navigate) refuses it; unreadable rules refuse every site.
       siteRule: (url, host) => {
         try {
@@ -866,7 +866,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       ask: async (request, signal) => (await askDecision(request, signal)).action, root: command.project.path, clean }) : undefined;
     browserServer = browserTools ? await startNativeMcpServer({ register: browserTools.register }, control.abort.signal, async () => undefined) : undefined;
     const browserMcp = browserServer && { name: CLI_BROWSER_SERVER, url: browserServer.descriptor.url, headers: browserServer.descriptor.headers,
-      tools: cliBrowserToolNames(runMode !== "read_only"), guidance: cliBrowserGuidance({ web: command.browserWeb === true, acts: runMode !== "read_only" }) };
+      tools: cliBrowserToolNames(runMode !== "read_only"), guidance: cliBrowserGuidance({ web: command.browserWeb === true, chrome: command.browserChrome === true, acts: runMode !== "read_only" }) };
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
       const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
@@ -1918,6 +1918,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       browserSnapshot: command.browserSnapshot ? (signal) => requestBrowserSnapshot(control, signal) : undefined,
       browserAgent: command.browserAgent ? (request, signal) => requestBrowserAgent(control, request, signal) : undefined,
       browserWeb: command.browserAgent && command.browserWeb === true,
+      browserChrome: command.browserAgent && command.browserChrome === true,
       computerAgent: command.computerUse ? (request, signal) => requestComputerAgent(control, request, signal) : undefined,
       terminalRead: command.terminalRead ? (request, signal) => requestTerminalRead(control, request, signal) : undefined,
       expandFollowUp: continuation || savedCap !== undefined ? undefined : (text) => {
