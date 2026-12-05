@@ -10,6 +10,7 @@ import type { DesktopApi, TaskSummary } from "../contract";
 import { sidebarCopy } from "./ChatWorkspace";
 import { HistoryActionMenu, openHistoryActionMenu } from "./HistoryActionMenu";
 import { pullStateLabel } from "./TaskGithubPulls";
+import { TaskPullBadge } from "./TaskPullBadge";
 
 const pinTask = {
   en: "Pin task", ko: "작업 고정", zh: "固定任务", "zh-Hant": "釘選工作",
@@ -57,13 +58,16 @@ export function CodeHistoryRow({ row, language, current, busy, canOpen, canShare
     finally { setWorking(false); }
   }
 
+  // A pull request the task opened gets its own badge (a button that opens it); a hand-linked one's state only describes the row.
+  const linkedPull = row.pullRequest ? undefined : row.pull;
   return <li className="code-history-row" onContextMenu={openHistoryActionMenu}>
     {/* The linked PR's state describes the row; the title alone stays its name. */}
     <button type="button" className="code-history-title" disabled={!canOpen} aria-current={current ? "page" : undefined}
-      title={row.title} aria-describedby={row.pull ? pullId : undefined} onClick={onOpen}><span>{row.title}</span>
+      title={row.title} aria-describedby={linkedPull ? pullId : undefined} onClick={onOpen}><span>{row.title}</span>
       {row.pinnedAt && <Pin size={12} aria-hidden="true" />}
-      {row.pull && <><GitPullRequest size={13} className="code-history-pull" data-state={row.pull} aria-hidden="true" />
-        <span id={pullId} hidden>{pullStateLabel(language, row.pull)}</span></>}</button>
+      {linkedPull && <><GitPullRequest size={13} className="code-history-pull" data-state={linkedPull} aria-hidden="true" />
+        <span id={pullId} hidden>{pullStateLabel(language, linkedPull)}</span></>}</button>
+    {row.pullRequest && <TaskPullBadge pull={row.pullRequest} language={language} />}
     <HistoryActionMenu row panel={menu} label={`${copy.conversationActions} · ${row.title}`} onClose={() => {
       setDraft(null);
       setFailed(false);

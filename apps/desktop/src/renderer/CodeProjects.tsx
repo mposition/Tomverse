@@ -15,6 +15,7 @@ import type { CodeGitWorkspace, CodeWorktreeChoice, TaskSummary } from "../contr
 import type { LaneRow } from "../parallel-contract";
 import { HistoryActionMenu, openHistoryActionMenu } from "./HistoryActionMenu";
 import { RemoteProjectPanel } from "./RemoteProject";
+import { TaskPullBadge } from "./TaskPullBadge";
 import "./code-projects.css";
 
 type Copy = DesktopCodeProjectsCopy;
@@ -289,9 +290,10 @@ export function CodeSidebarProject({ project, language, selected, disabled, runs
         {(visibleRuns.length > 0 || !!rows?.length) && <ul>
           {visibleRuns.map((run) => <CodeProjectRunItem key={run.key} run={run} language={language} current={false} disabled={disabled}
             onOpen={() => void open({ kind: "run", id: run.key })} />)}
-          {rows?.map(({ id, title }) => <li className="code-history-row" key={id}>
+          {rows?.map(({ id, title, pullRequest }) => <li className="code-history-row" key={id}>
             <button className="code-history-title" type="button" title={title} disabled={disabled}
               onClick={() => void open({ kind: "history", id })}><span>{title}</span></button>
+            {pullRequest && <TaskPullBadge pull={pullRequest} language={language} />}
           </li>)}
         </ul>}
         {rows?.length === 0 && visibleRuns.length === 0 && <p className="notice" role="status">{filter ? shell.noHistoryMatches : shell.emptyCodeHistory}</p>}

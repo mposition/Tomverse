@@ -19,6 +19,20 @@ export const taskPullCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("read"), link: pullLink }).strict(),
 ]);
 
+/**
+ * A pull request a task opened, as its sidebar row shows it. `state`, `ci` and `labels` are read with this computer's own gh
+ * sign-in; a row without `checkedAt` was recorded and not read yet.
+ */
+export const taskPull = z.object({
+  url: z.string().max(240).refine((url) => githubPullUrl(url)?.url === url),
+  number: z.number().int().positive(),
+  state: z.enum(["draft", "open", "merged", "closed"]).optional(),
+  ci: z.enum(["passed", "failed", "pending"]).optional(),
+  labels: z.array(z.string().max(100)).max(20).optional(),
+  checkedAt: z.number().int().nonnegative().optional(),
+}).strict();
+export type TaskPull = z.infer<typeof taskPull>;
+
 export function githubPullUrl(url: string) {
   const match = /^https:\/\/github\.com\/([a-zA-Z0-9-]{1,39})\/([a-zA-Z0-9_.-]{1,100})\/pull\/([1-9]\d{0,11})\/?$/.exec(url.trim());
   if (!match || match[2] === "." || match[2] === "..") return null;
