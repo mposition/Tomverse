@@ -23,7 +23,12 @@ use crate::tomverse_api::{
 const SCORING_VERSION: &str = "amux-global-priority-v2";
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(30);
 /// Policy version 15: the system consumer of pre-approved promotion grants.
-const AUTO_PROMOTION_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// The v22 worker claim runs inside this tick, and a tick that claims nothing
+/// promotes ready Tasks for the next one to claim, so a new Task waits up to
+/// two of these. Owner decision 2026-12-05: 30 seconds (was 5 minutes), the
+/// same pace as recovery. The next tick is timed from the end of the last, so
+/// a slow tick never overlaps the next.
+const AUTO_PROMOTION_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long `run()` sleeps between ticks when neither recovery nor
 /// auto-promotion preempt it. Each tick calls at most one `queue` read and,

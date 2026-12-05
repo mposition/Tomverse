@@ -892,7 +892,7 @@ owner와 최근 step-up이 backlog 카드 하나의 `kind`, `priority`, `estimat
 버전 8의 졸업(사람 결정 20건, 14일), 비용 상한, 전역 3, worker당 1, grant 7일, 한 트랜잭션 한 카드는 그대로다. 바뀌는 것은 다음이다.
 
 - grant는 승격 항목(kind, priority, classification, execution brief와 그 digest)과 비용 cent를 grant 시점에 결속한다. 사람의 사전 승인은 그 항목에 대한 것이다.
-- 버전 8의 "시스템 actor는 없다"를 이 절로 바꾼다. 시스템 actor `amux-auto-promoter`가 내부 route로 소비할 수 있다. 호출자는 Railway AMUX Orchestrator이고 주기는 5분이다. 시스템 소비는 grant에 결속된 항목만 쓰고, 같은 트랜잭션 안에서 같은 필터로 만든 system snapshot을 쓴다. 사람 owner route의 소비도 남는다.
+- 버전 8의 "시스템 actor는 없다"를 이 절로 바꾼다. 시스템 actor `amux-auto-promoter`가 내부 route로 소비할 수 있다. 호출자는 Railway AMUX Orchestrator이고 주기는 30초다(운영자 결정 2026-12-05, 이전 5분). 시스템 소비는 grant에 결속된 항목만 쓰고, 같은 트랜잭션 안에서 같은 필터로 만든 system snapshot을 쓴다. 사람 owner route의 소비도 남는다.
 - 소비 트랜잭션은 비용 장부 행을 함께 쓴다.
 - 만료된 grant는 소비 시도와 주기 호출에서 `expired`로 바꾸고 감사를 남긴다.
 - 자동 경로의 결과 불명은 기록하고, 버전 8의 halt 조건에 따라 halt 행을 연다. owner와 최근 step-up의 재개 writer를 둔다.
