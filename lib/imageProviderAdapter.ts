@@ -1494,7 +1494,7 @@ const generateWithDirectRaster = async (
   if (promptOverByteLimit(input.prompt, [provider])) {
     throw new ImageProviderError("provider_failed", "The prompt exceeds the provider's byte limit.");
   }
-  const apiKey = (isSeedream ? process.env.ARK_API_KEY : isMiniMax ? process.env.MINIMAX_API_KEY : process.env.RECRAFT_API_TOKEN)?.trim();
+  const apiKey = (isSeedream ? process.env.ARK_API_KEY : isMiniMax ? resolveProviderApiKey("minimax") : process.env.RECRAFT_API_TOKEN)?.trim();
   if (!apiKey) throw new ImageProviderError("provider_failed", "Image provider API key is not configured.");
   const recraftEdit = provider === "recraft" && Boolean(input.editImage);
   let editImage = input.editImage;
