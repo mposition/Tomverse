@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { gitEnv, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
@@ -136,22 +136,67 @@ async function storeGit(base: { executable: string; root: string; store: string;
 }
 
 /**
+ * A Git directory of the store's own, used only to turn file bytes into blobs: it carries the repository's line-ending settings and
+ * info/attributes, but no filter driver, hook or other program, and system and global configuration are not read. A .gitattributes
+ * line that names a filter then names one Git does not know, which Git skips, so nothing the repository configures can run.
+ */
+async function blobGitDir(base: { executable: string; root: string; store: string }) {
+  const dir = join(base.store, "blob-git");
+  mkdirSync(join(dir, "refs"), { recursive: true });
+  mkdirSync(join(dir, "info"), { recursive: true });
+  writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(dir, "empty-config"), "");
+  const setting = async (name: string) => (await git(base.executable, base.root, ["config", "--get", name]).catch(() => "")).trim();
+  const format = await setting("extensions.objectformat");
+  const values: Array<[string, string]> = [["autocrlf", await setting("core.autocrlf")], ["eol", await setting("core.eol")]];
+  const valid = /^[A-Za-z0-9_-]{0,16}$/;
+  if (![format, ...values.map(([, value]) => value)].every((value) => valid.test(value))) return null;
+  writeFileSync(join(dir, "config"), "[core]\n\trepositoryformatversion = " + (format ? 1 : 0) + "\n\tbare = false\n\tsafecrlf = false\n" +
+    values.filter(([, value]) => value).map(([name, value]) => "\t" + name + " = " + value + "\n").join("") +
+    (format ? "[extensions]\n\tobjectformat = " + format + "\n" : ""));
+  const attributes = resolve(base.root, (await git(base.executable, base.root, ["rev-parse", "--git-path", "info/attributes"])).trim());
+  let text = "";
+  try { text = readFileSync(attributes, "utf8"); } catch { /* none */ }
+  writeFileSync(join(dir, "info", "attributes"), text);
+  return dir;
+}
+
+async function hashBlob(base: { executable: string; root: string; store: string }, dir: string, path: string, bytes: Buffer) {
+  return await new Promise<string>((done, fail) => {
+    const child = execFile(base.executable, [...gitOptions, "-c", "core.hooksPath=" + join(base.store, "no-hooks"), "-C", base.root,
+      "hash-object", "-w", "--stdin", "--path=" + path], {
+      env: { ...gitEnv(), GIT_DIR: dir, GIT_WORK_TREE: base.root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(dir, "empty-config"),
+        GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OBJECT_DIRECTORY: join(base.store, "objects") },
+      windowsHide: true, encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 60_000,
+    }, (error, stdout) => (error ? fail(error) : done(stdout.trim())));
+    child.stdin?.end(bytes);
+  });
+}
+
+/**
  * A regular file inside the project, read through the one handle whose real location was checked: the handle's file must be the
  * same file (device and inode) as the project file its real path names, before and after the read, so a link swapped into the path
  * after the check cannot redirect the bytes outside the project. "missing" when it does not exist; null when it cannot be used.
  */
 function readProjectFile(absolute: string, realRoot: string): { bytes: Buffer; executable: boolean } | "missing" | null {
+  const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+  // Only a regular file is opened, and never in a way that waits: a named pipe would otherwise block the runner until a writer came.
+  try { if (!lstatSync(absolute).isFile()) return null; } catch (error) { return missing(error) ? "missing" : null; }
   let handle: number;
-  try { handle = openSync(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); }
-  catch (error) { return ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "") ? "missing" : null; }
+  try { handle = openSync(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); }
+  catch (error) { return missing(error) ? "missing" : null; }
   try {
     const opened = fstatSync(handle, { bigint: true });
     if (!opened.isFile() || opened.nlink > 1n || opened.size > BigInt(MAX_SNAPSHOT_FILE_BYTES)) return null;
     const sameFile = (path: string) => { const info = lstatSync(path, { bigint: true }); return info.isFile() && info.nlink === 1n && info.ino === opened.ino && info.dev === opened.dev; };
     const real = realpathSync.native(absolute);
     if (!inProjectFolder(realRoot, real) || !sameFile(real)) return null;
-    const bytes = readFileSync(handle);
-    if (bytes.length > MAX_SNAPSHOT_FILE_BYTES || realpathSync.native(absolute) !== real || !sameFile(real)) return null;
+    // At most one byte past the limit is read: a file that grows after the size check is refused, not read to its end.
+    const buffer = Buffer.alloc(MAX_SNAPSHOT_FILE_BYTES + 1);
+    let length = 0;
+    for (let read = -1; read !== 0 && length < buffer.length;) { read = readSync(handle, buffer, length, buffer.length - length, null); length += read; }
+    if (length > MAX_SNAPSHOT_FILE_BYTES || realpathSync.native(absolute) !== real || !sameFile(real)) return null;
+    const bytes = Buffer.from(buffer.subarray(0, length));
     return { bytes, executable: (Number(opened.mode) & 0o111) !== 0 };
   } catch {
     return null;
@@ -187,11 +232,13 @@ async function snapshotTree(base: { executable: string; root: string; store: str
     if (!file) return null;
     present.push({ path, ...file });
   }
-  // Git gets the bytes Desktop read, not the path: it applies the path's attributes (line endings) without opening the file again.
+  // Git gets the bytes Desktop read, not the path: it applies the path's attributes (line endings) without opening the file again,
+  // in a Git directory where no filter program is defined.
+  const dir = present.length ? await blobGitDir(base) : null;
+  if (present.length && !dir) return null;
   const blobs: string[] = [];
   for (let i = 0; i < present.length; i += 8) {
-    blobs.push(...await Promise.all(present.slice(i, i + 8).map(async ({ path, bytes }) =>
-      (await storeGit(base, ["hash-object", "-w", "--stdin", "--path=" + path], { input: bytes })).trim())));
+    blobs.push(...await Promise.all(present.slice(i, i + 8).map(({ path, bytes }) => hashBlob(base, dir!, path, bytes))));
   }
   if (blobs.length !== present.length || blobs.some((id) => !/^[0-9a-f]{40,64}$/.test(id))) return null;
   const index = join(base.store, "index-" + process.hrtime.bigint().toString(36));

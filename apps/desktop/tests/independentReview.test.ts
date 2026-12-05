@@ -198,6 +198,12 @@ test("a change made after a paid API review in the same run waits for the person
   assert.deepEqual(diffs, [diff, diff + "\n+more"]);
   assert.equal((await reviews.review("task", "root", { ...candidate, diff: diff + "\n+next" }, signal()))?.status, "done");
   assert.equal(diffs.length, 3);
+  // Many other tasks pushing this one's entry out of the bounded map do not make the run forget the review it already sent.
+  for (let i = 0; i < 50; i++) reviews.finish("other-" + i, "root", { route: "api", reason: "no-checks" }, signal());
+  reviews.finish("task", "root", { ...candidate, diff: diff + "\n+evicted" }, signal());
+  await tick();
+  assert.equal(reviews.view("task", "root")?.status, "failed");
+  assert.equal(diffs.length, 3);
 });
 
 test("a run that ends with the changes its pull request review covered closes that run, so the next run's review is sent", async () => {

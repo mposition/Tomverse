@@ -31,6 +31,16 @@ export function createIndependentReviews(deps: {
   const entries = new Map<string, Entry>();
   /** Tasks with a Tomverse API review whose charge is unresolved: kept apart from the entries, which a stopped run deletes. */
   const unresolved = new Set<string>();
+  /**
+   * Tasks whose current run already sent a Tomverse API review before its pull request, until the run's end (finish) closes it. Kept
+   * apart from the entries, which a newer task can push out of the bounded map while this run is still going.
+   */
+  const sentThisRun = new Set<string>();
+  const remember = (set: Set<string>, id: string) => {
+    set.delete(id);
+    set.add(id);
+    while (set.size > 10_000) set.delete(set.values().next().value!);
+  };
   const key = (owner: string, taskId: string, root: string) => JSON.stringify([owner, taskId, root]);
 
   const current = (entry: Entry) => !entry.signal.aborted && deps.owner() === entry.owner &&
@@ -48,7 +58,10 @@ export function createIndependentReviews(deps: {
     let requested = false;
     const report = await deps.run(input, signal, (name) => {
       requested = true;
-      if (input.route === "api") entry.apiSent = true;
+      if (input.route === "api") {
+        entry.apiSent = true;
+        if (entry.stage === "publish") remember(sentThisRun, key(entry.owner, entry.taskId, entry.root));
+      }
       if (!current(entry)) return;
       reviewer = name;
       entry.view = { status: "running", route: input.route, reviewer };
@@ -58,8 +71,7 @@ export function createIndependentReviews(deps: {
     // whether or not this entry is still the task's.
     if (input.route === "api" && (("reason" in report && report.reason === "api-unconfirmed") || (requested && !("result" in report) && entry.signal.aborted))) {
       entry.apiUnconfirmed = true;
-      unresolved.add(key(entry.owner, entry.taskId, entry.root));
-      while (unresolved.size > maxEntries * 5) unresolved.delete(unresolved.values().next().value!);
+      remember(unresolved, key(entry.owner, entry.taskId, entry.root));
     }
     if (!current(entry)) return;
     if ("reason" in report && report.reason === "api-unconfirmed") {
@@ -88,9 +100,8 @@ export function createIndependentReviews(deps: {
     if (diffHash && earlier && current(earlier) && earlier.diffHash === diffHash && earlier.view.route === candidate.route) return { entry: earlier, fresh: false };
     // Within one run (the review before its pull request, then the one when it ends) the API is sent at most once on its own, and an
     // unresolved charge stays unresolved: changed code after a paid review waits for the person's retry, or a switch to a connected CLI.
-    const sameRun = earlier && current(earlier) && earlier.stage === "publish" ? earlier : undefined;
-    const apiUnconfirmed = unresolved.has(id) || sameRun?.apiUnconfirmed ? true as const : undefined;
-    const apiSent = sameRun?.apiSent;
+    const apiUnconfirmed = unresolved.has(id) ? true as const : undefined;
+    const apiSent = sentThisRun.has(id) ? true as const : undefined;
     const held = "diff" in candidate && candidate.route === "api" && (apiUnconfirmed || apiSent);
     const entry: Entry = { taskId, root, owner, signal, diffHash, stage, apiUnconfirmed, apiSent,
       input: "diff" in candidate ? candidate : undefined,
@@ -109,9 +120,9 @@ export function createIndependentReviews(deps: {
   return {
     finish(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal) {
       const opened = open(taskId, root, candidate, signal, "finish");
-      if (!opened) return;
-      // The run ended with the changes its pull request review already covered: that review now closes the run, so a later run starts anew.
-      if (!opened.fresh) { opened.entry.stage = "finish"; return; }
+      // The run has ended: whatever it sent before its pull request no longer counts for the next run.
+      sentThisRun.delete(key(deps.owner(), taskId, root));
+      if (!opened?.fresh) return;
       const { entry } = opened;
       if (entry.input && entry.view.status === "running") void start(entry);
       else deps.changed();

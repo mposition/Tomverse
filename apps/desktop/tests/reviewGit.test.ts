@@ -267,6 +267,12 @@ test("a tracked file reached through a linked directory outside the project is n
   assert.equal(await reanchorTaskReviewBase(base, { sha: "0".repeat(40), replayed: 1 }), "workspace");
 });
 
+test("a named pipe in the folder is refused at once instead of blocking the snapshot", { skip: !gitAvailable || process.platform === "win32" }, async (t) => {
+  const { root } = makeRepo(t);
+  execFileSync("mkfifo", [join(root, "pipe")]);
+  assert.equal(await captureTaskReviewBase(bindProjectRoot(root), privateDir), "dirty");
+});
+
 test("automatic review captures only changes since the clean starting commit, including new files and edits committed during the task", { skip: !gitAvailable }, async (t) => {
   const { root } = makeRepo(t);
   const project = bindProjectRoot(root);
