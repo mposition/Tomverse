@@ -43,7 +43,8 @@ const UNKNOWN = Object.freeze({ state: "unknown" });
 export function readPlanKey(path, { uid = process.getuid?.() } = {}) {
   let fd;
   try {
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    // O_NONBLOCK: a FIFO at the path opens at once and is then refused as no file.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const info = fstatSync(fd);
     if (!info.isFile() || info.size > 4096 || (uid !== undefined && info.uid !== uid) ||
         (info.mode & 0o077) !== 0) return null;
