@@ -29,6 +29,8 @@ export function createIndependentReviews(deps: {
   run(input: ReviewInput, signal: AbortSignal, reviewer: (name: string) => void): Promise<ReviewResult>;
 }) {
   const entries = new Map<string, Entry>();
+  /** Tasks with a Tomverse API review whose charge is unresolved: kept apart from the entries, which a stopped run deletes. */
+  const unresolved = new Set<string>();
   const key = (owner: string, taskId: string, root: string) => JSON.stringify([owner, taskId, root]);
 
   const current = (entry: Entry) => !entry.signal.aborted && deps.owner() === entry.owner &&
@@ -38,20 +40,29 @@ export function createIndependentReviews(deps: {
     const input = entry.input;
     if (!input || !current(entry)) return;
     entry.view = { status: "running", route: input.route };
-    if (input.route === "api") entry.apiSent = true;
     deps.changed();
     const timeout = AbortSignal.timeout(reviewTimeout);
     const signal = AbortSignal.any([entry.signal, timeout]);
     let reviewer: string | undefined;
+    // The reviewer is named right before the request goes out: from then on an API review counts as sent (and charged).
+    let requested = false;
     const report = await deps.run(input, signal, (name) => {
+      requested = true;
+      if (input.route === "api") entry.apiSent = true;
       if (!current(entry)) return;
       reviewer = name;
       entry.view = { status: "running", route: input.route, reviewer };
       deps.changed();
     }).catch((): ReviewResult => ({ reason: "provider" }));
+    // A request that went out and then could not be confirmed, or was cut off by a stop, leaves the charge unresolved for the task,
+    // whether or not this entry is still the task's.
+    if (input.route === "api" && (("reason" in report && report.reason === "api-unconfirmed") || (requested && !("result" in report) && entry.signal.aborted))) {
+      entry.apiUnconfirmed = true;
+      unresolved.add(key(entry.owner, entry.taskId, entry.root));
+      while (unresolved.size > maxEntries * 5) unresolved.delete(unresolved.values().next().value!);
+    }
     if (!current(entry)) return;
     if ("reason" in report && report.reason === "api-unconfirmed") {
-      entry.apiUnconfirmed = true;
       entry.view = { status: "failed", route: input.route, reason: report.reason, reviewer, canRetry: false, canSwitch: true };
     } else if (timeout.aborted) {
       entry.view = { status: "failed", route: input.route, reason: "timeout", reviewer, canRetry: true, canSwitch: !entry.apiUnconfirmed };
@@ -78,7 +89,7 @@ export function createIndependentReviews(deps: {
     // Within one run (the review before its pull request, then the one when it ends) the API is sent at most once on its own, and an
     // unresolved charge stays unresolved: changed code after a paid review waits for the person's retry, or a switch to a connected CLI.
     const sameRun = earlier && current(earlier) && earlier.stage === "publish" ? earlier : undefined;
-    const apiUnconfirmed = sameRun?.apiUnconfirmed;
+    const apiUnconfirmed = unresolved.has(id) || sameRun?.apiUnconfirmed ? true as const : undefined;
     const apiSent = sameRun?.apiSent;
     const held = "diff" in candidate && candidate.route === "api" && (apiUnconfirmed || apiSent);
     const entry: Entry = { taskId, root, owner, signal, diffHash, stage, apiUnconfirmed, apiSent,
@@ -162,7 +173,9 @@ export async function gateAgentGit(deps: { reviews: Pick<ReturnType<typeof creat
   } else {
     note = { status: "skipped", reason: review.candidate.reason };
   }
-  if (active && !active()) return { status: "error" };
+  // A run that stopped, or a sign-out or close that cancelled the review, publishes nothing: the lane can still look active while the
+  // sign-out is under way, and Allow all would otherwise push without a card.
+  if ((active && !active()) || deps.stopped() || owner.aborted) return { status: "error" };
   if (note.status === "findings") return { status: "error", code: "review-findings", review: note };
   const result = await run();
   return result.status === "published" ? { ...result, review: note } : result;

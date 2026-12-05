@@ -261,6 +261,46 @@ test("a run that stopped during the review gets no result that could push", asyn
     async () => { pushes++; return published; });
   assert.deepEqual(result, { status: "error" });
   assert.equal(pushes, 0);
+  // A sign-out that cancels the review while the lane still looks active publishes nothing either.
+  let signingOut = false;
+  const outReviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(_input, _signal, name) { name("Reviewer"); signingOut = true; return { reason: "provider" }; } });
+  const out = await gateAgentGit({ reviews: outReviews, stopped: () => signingOut }, proposal({ route: "cli", providers: ["openai"], diff }), signal(), () => true,
+    async () => { pushes++; return published; });
+  assert.deepEqual(out, { status: "error" });
+  assert.equal(pushes, 0);
+});
+
+test("an API request cut off by a stop leaves the charge unresolved for the task, and a review that never sent one is not counted", async () => {
+  const sent: string[] = [];
+  let mode: "cut" | "secret" | "ok" = "cut";
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(input, runSignal, name) {
+      if (mode === "secret") return { reason: "no-api" };
+      name("Reviewer");
+      sent.push(input.diff);
+      if (mode === "cut") { await new Promise((resolve) => runSignal.addEventListener("abort", resolve, { once: true })); return { reason: "provider" }; }
+      return { result: { ...goodResult, findings: [] } };
+    } });
+  const stop = new AbortController();
+  const pending = reviews.review("task", "root", { route: "api", providers: ["openai"], diff }, stop.signal);
+  await tick();
+  stop.abort();
+  assert.equal(await pending, undefined);
+  // The entry went with the stop; a later run of the same task still does not send the API on its own.
+  mode = "ok";
+  reviews.finish("task", "root", { route: "api", providers: ["openai"], diff: diff + "\n+later" }, signal());
+  await tick();
+  assert.deepEqual(reviews.view("task", "root"), { status: "failed", route: "api", reason: "api-unconfirmed", canRetry: false, canSwitch: true });
+  assert.deepEqual(sent, [diff]);
+  // No eligible API model: nothing was sent, so the run's end reviews its changes as usual.
+  mode = "secret";
+  assert.equal((await reviews.review("other", "root", { route: "api", providers: ["openai"], diff }, signal()))?.status, "failed");
+  mode = "ok";
+  reviews.finish("other", "root", { route: "api", providers: ["openai"], diff: diff + "\n+more" }, signal());
+  await tick();
+  assert.equal(reviews.view("other", "root")?.status, "done");
+  assert.deepEqual(sent, [diff, diff + "\n+more"]);
 });
 
 test("only a publish that opens a pull request carries its changes, and findings hold it back once", async () => {
