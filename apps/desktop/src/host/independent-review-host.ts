@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { estimateTokens, Workspace, type Gateway } from "../../../tomverse-cli/src/runtime.js";
-import type { AgentGitResult, AgentReviewNote, AgentReviewRequest } from "../git-actions-contract";
+import type { AgentGitGate, AgentGitResult, AgentReviewNote, AgentReviewRequest } from "../git-actions-contract";
 import type { IndependentReviewCandidate, IndependentReviewDecision, IndependentReviewReason, IndependentReviewView } from "../independent-review-contract";
 import { isLiveAcpProvider, liveCliCatalogProvider, liveCliNames, type LiveCliProvider } from "../provider-cli-exec-contract";
 import type { ReviewModelResult } from "../review-contract";
@@ -175,8 +175,8 @@ export function createIndependentReviews(deps: {
  */
 export async function gateAgentGit(deps: { reviews: Pick<ReturnType<typeof createIndependentReviews>, "review">; stopped(): boolean },
   review: AgentReviewRequest | undefined, owner: AbortSignal | undefined, active: (() => boolean) | undefined,
-  run: (cardOnly: boolean) => Promise<AgentGitResult>): Promise<AgentGitResult> {
-  if (!review || !owner) return run(false);
+  run: (gate: AgentGitGate) => Promise<AgentGitResult>): Promise<AgentGitResult> {
+  if (!review || !owner) return run({ cardOnly: false });
   let note: AgentReviewNote;
   if ("diff" in review.candidate) {
     const stop = new AbortController();
@@ -192,7 +192,8 @@ export async function gateAgentGit(deps: { reviews: Pick<ReturnType<typeof creat
   if ((active && !active()) || deps.stopped() || owner.aborted) return { status: "error" };
   if (note.status === "findings" && !review.again) return { status: "error", code: "review-findings", review: note };
   // The proposal after held findings: a person decides, unless this review found nothing.
-  const result = await run(review.again === true && note.status !== "clean");
+  const head = "diff" in review.candidate ? review.candidate.head : undefined;
+  const result = await run({ cardOnly: review.again === true && note.status !== "clean", ...(head ? { head } : {}) });
   return result.status === "published" ? { ...result, review: note } : result;
 }
 

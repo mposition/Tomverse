@@ -367,7 +367,7 @@ export async function reanchorTaskReviewBase<T>(base: T, branched: { sha: string
  * Only while HEAD still descends from where the task started: after a checkout elsewhere the difference would carry other work.
  */
 export async function readTaskReviewPatch(project: ProjectRoot, base: TaskReviewGit, { committed = false }: { committed?: boolean } = {}):
-  Promise<{ diff: string } | { reason: "diff" | "secret" | "empty" }> {
+  Promise<{ diff: string; head: string } | { reason: "diff" | "secret" | "empty" }> {
   try {
     const current = await safeTaskReviewGit(project);
     if (!current || !same(current.root, base.root) || !same(current.executable, base.executable)) return { reason: "diff" };
@@ -386,7 +386,7 @@ export async function readTaskReviewPatch(project: ProjectRoot, base: TaskReview
     if (!diff || diff.length > MAX_REVIEW_DIFF_CHARACTERS || diff.includes("\uFFFD") ||
         /^(?:Binary files .* differ|Submodule |[+-]Subproject commit )/m.test(diff) ||
         /^(?:new file mode|deleted file mode|old mode|new mode) (?:120000|160000)$/m.test(diff)) return { reason: "diff" };
-    return { diff };
+    return { diff, head: current.head };
   } catch {
     return { reason: "diff" };
   }

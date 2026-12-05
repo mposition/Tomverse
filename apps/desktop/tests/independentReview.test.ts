@@ -6,7 +6,7 @@ import test from "node:test";
 import { Gateway, resolveEndpoint } from "../../tomverse-cli/src/runtime.js";
 import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { checkedReviewCandidate, differentReviewProvider, independentReviewProviders, prePublishReview, publishReviewNote, reviewFindingsNext, reviewHasPassedChecks } from "../src/host/independent-review-core";
-import type { AgentGitResult, AgentReviewRequest } from "../src/git-actions-contract";
+import type { AgentGitGate, AgentGitResult, AgentReviewRequest } from "../src/git-actions-contract";
 import type { IndependentReviewCandidate } from "../src/independent-review-contract";
 import type { ReviewModelResult } from "../src/review-contract";
 import { describeGitResult } from "../src/host/provider-cli-github";
@@ -334,14 +334,18 @@ test("the proposal after held findings is reviewed again and goes to the person'
   const verdicts: Array<ReviewModelResult["findings"]> = [[finding("high")], []];
   const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
     async run(_input, _signal, name) { name("Reviewer"); return { result: { ...goodResult, findings: verdicts.shift() ?? [] } }; } });
-  const cards: boolean[] = [];
-  const run = async (cardOnly: boolean): Promise<AgentGitResult> => { cards.push(cardOnly); return published; };
-  const again = (text: string) => ({ ...proposal({ route: "cli", providers: ["openai"], diff: diff + text }), again: true as const });
+  const gates: AgentGitGate[] = [];
+  const run = async (gate: AgentGitGate): Promise<AgentGitResult> => { gates.push(gate); return published; };
+  const head = "b".repeat(40);
+  const again = (text: string) => ({ ...proposal({ route: "cli", providers: ["openai"], diff: diff + text, head }), again: true as const });
   const stillFindings = await gateAgentGit({ reviews, stopped: () => false }, again("1"), signal(), () => true, run);
   assert.equal(stillFindings.status, "published");
   assert.equal(stillFindings.status === "published" && stillFindings.review?.status, "findings");
   assert.equal((await gateAgentGit({ reviews, stopped: () => false }, again("2"), signal(), () => true, run)).status, "published");
-  assert.deepEqual(cards, [true, false]);
+  // Nothing left to review after held findings still goes to the card.
+  await gateAgentGit({ reviews, stopped: () => false }, { ...proposal({ route: "cli", reason: "diff" }), again: true }, signal(), () => true, run);
+  // The reviewed commit is the only one Allow all may push.
+  assert.deepEqual(gates, [{ cardOnly: true, head }, { cardOnly: false, head }, { cardOnly: true }]);
 });
 
 test("only a publish that opens a pull request carries its changes, and findings hold it back once, then mark the next proposal", async () => {
@@ -364,4 +368,15 @@ test("only a publish that opens a pull request carries its changes, and findings
   assert.equal(open.settle({ status: "denied" }), false);
   assert.equal(open.settle(null), false);
   assert.ok(await open.request(pr));
+});
+
+test("after held findings a proposal with nothing left to review keeps its mark", async () => {
+  let empty = false;
+  const gate = prePublishReview({ route: "cli", taskId: () => "task", root: "root",
+    candidate: async () => (empty ? undefined : { route: "cli", providers: ["openai"], diff }) });
+  const pr = { kind: "publish", pullRequest: { title: "t" } };
+  assert.ok(await gate.request(pr));
+  gate.settle({ status: "error", code: "review-findings" });
+  empty = true;
+  assert.deepEqual(await gate.request(pr), { taskId: "task", root: "root", candidate: { route: "cli", reason: "diff" }, again: true });
 });

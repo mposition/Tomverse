@@ -87,7 +87,9 @@ export function prePublishReview(options: { route: IndependentReviewRoute | unde
       const taskId = options.taskId();
       if (!options.route || !taskId || action.kind !== "publish" || !action.pullRequest) return;
       const candidate = await options.candidate(options.route);
-      return candidate && { taskId, root: options.root, candidate, ...(held ? { again: true as const } : {}) };
+      // After held findings even a proposal with no changes to review keeps its mark, so it still needs the person's card.
+      if (!candidate) return held ? { taskId, root: options.root, candidate: { route: options.route, reason: "diff" }, again: true } : undefined;
+      return { taskId, root: options.root, candidate, ...(held ? { again: true as const } : {}) };
     },
     /** True when this reply held the push back for the review's findings. */
     settle(reply: AgentGitResult | null) {

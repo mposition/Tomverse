@@ -607,7 +607,8 @@ async function taskReviewCandidate(route: IndependentReviewRoute, project: Proje
   if ("reason" in patch) return patch.reason === "empty" ? undefined : { route, reason: patch.reason };
   if (!reviewHasPassedChecks(checks)) return { route, reason: "no-checks" } as const;
   if (credentials.some((key) => key && patch.diff.includes(key))) return { route, reason: "secret" } as const;
-  return checkedReviewCandidate(route, patch.diff, providers);
+  const candidate = checkedReviewCandidate(route, patch.diff, providers);
+  return committed && "diff" in candidate ? { ...candidate, head: patch.head } : candidate;
 }
 
 async function executeProviderCli(command: Extract<WorkerCommand, { type: "start-provider-cli" }>) {

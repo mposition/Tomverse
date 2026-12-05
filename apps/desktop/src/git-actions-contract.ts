@@ -139,6 +139,11 @@ export type AgentReviewNote =
 /** The task's changes as the runtime read them when the agent proposed a pull request: the main process reviews them before it opens the card. */
 /** again: the proposal after findings already held this run's push once; it is reviewed but not held, and needs a card unless clean. */
 export type AgentReviewRequest = { taskId: string; root: string; candidate: IndependentReviewCandidate; again?: true };
+/**
+ * How an agent's publish may be approved after the review before it: cardOnly needs the person's card even under Allow all; head, when
+ * set, is the reviewed commit, and Allow all approves only a push of exactly that commit.
+ */
+export type AgentGitGate = { cardOnly: boolean; head?: string };
 
 export type AgentGitResult =
   | { status: "committed"; sha: string }
