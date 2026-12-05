@@ -7,8 +7,10 @@ import { prisma } from "@/lib/prisma";
 import { amuxDmOwnerSettlementId, amuxDmOwnerSettlementKind, isAmuxDmOwnerSettlementId }
   from "./dmOwnerSettlementCore.ts";
 import { scanAmuxDmOwnerSettlementCandidates } from "./dmOwnerSettlementRead.ts";
+import { retryAmuxHandedOffDmOwnerSettlementWithin } from "./dmOwnerSettlementService.ts";
 import {
   AMUX_OWNER_QUEUE_DM_REQUESTED_ACTION, AMUX_OWNER_QUEUE_DM_RESENDABLE_HANDOFF, AMUX_OWNER_QUEUE_DM_RESENT_ACTION,
+  AMUX_OWNER_QUEUE_SETTLEMENT_RETRIED_ACTION,
 } from "./ownerQueueDmRequestCore.ts";
 
 /**
@@ -26,6 +28,10 @@ import {
  *   nothing runs). An open settlement with no card is marked requested. The
  *   owner queue no longer offers it (the tick files every eligible settlement),
  *   but the route still takes it.
+ * - `retry`: a settlement the Decision Maker's path handed to a person (its
+ *   answer could not be read, or could not be applied) is decided by the
+ *   person: the Task runs again (owner decision 2026-12-05). A review Task
+ *   with a pull request has no other retry.
  *
  * Each press is one transaction: the audit chain lock, the change, and the
  * person's hash-chained audit entry. A failure whose outcome is unknown is
@@ -37,17 +43,20 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export type AmuxOwnerQueueDmRequestInput = {
   session: Session; request: Request; taskId: string;
-  source: "result_review" | "settlement"; action: "resend" | "request"; sourceId: string;
+  source: "result_review" | "settlement"; action: "resend" | "request" | "retry"; sourceId: string;
 };
 
 export type AmuxOwnerQueueDmRequestResult =
   | { outcome: "done"; settlementId: string | null }
-  | { outcome: "refused"; reason: "not_resendable" | "not_eligible" | "invalid" };
+  | { outcome: "refused"; reason: "not_resendable" | "not_eligible" | "invalid" | "not_handed_off" | "resendable" |
+      "task_moved" | "escalation_resolved" };
 
 export async function requestAmuxOwnerQueueDm(input: AmuxOwnerQueueDmRequestInput):
   Promise<AmuxOwnerQueueDmRequestResult> {
   if (!ID.test(input.taskId) || !ID.test(input.sourceId)) return { outcome: "refused", reason: "invalid" };
   if (input.source === "result_review" && input.action !== "resend") return { outcome: "refused", reason: "invalid" };
+  if (input.action === "retry" && !isAmuxDmOwnerSettlementId(input.sourceId))
+    return { outcome: "refused", reason: "invalid" };
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`
       SELECT set_config('statement_timeout', '5000', true),
@@ -70,6 +79,20 @@ export async function requestAmuxOwnerQueueDm(input: AmuxOwnerQueueDmRequestInpu
         "Sent a v22 result review back to the Decision Maker relay from the owner queue.",
         { previousHandoffReason: AMUX_OWNER_QUEUE_DM_RESENDABLE_HANDOFF });
       return { outcome: "done" as const, settlementId: null };
+    }
+
+    if (input.action === "retry") {
+      // The database clock, as every other write of this press and the DM retry use.
+      const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
+      const retried = await retryAmuxHandedOffDmOwnerSettlementWithin(tx, { settlementId: input.sourceId,
+        taskId: input.taskId, actorId: input.session.user.id, actorEmail: input.session.user.email ?? null,
+        now: clock!.now });
+      if (!retried.retried) return { outcome: "refused" as const, reason: retried.reason };
+      await audit(AMUX_OWNER_QUEUE_SETTLEMENT_RETRIED_ACTION, "AmuxDmOwnerSettlement", input.sourceId,
+        "Ran a stopped v22 Task again from the owner queue after its Decision Maker settlement was handed to a person.",
+        { fromStatus: retried.fromStatus, previousRevision: retried.previousRevision, toStatus: "todo",
+          escalationsResolved: retried.escalationsResolved });
+      return { outcome: "done" as const, settlementId: input.sourceId };
     }
 
     if (input.action === "resend") {

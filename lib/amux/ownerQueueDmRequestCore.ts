@@ -75,7 +75,7 @@ export type AmuxOwnerQueueDmView = {
   /** The DM request, when one exists: the proposal drawer opens it. */
   requestId: string | null;
   /** What the owner's button does, or null when there is none. */
-  action: "resend" | "request" | null;
+  action: "resend" | "request" | "retry" | null;
   /** The row the action names (a review, a settlement, or the escalation). */
   sourceId: string | null;
 };
@@ -179,10 +179,16 @@ export function amuxOwnerQueueDmView(facts: AmuxOwnerQueueDmFacts,
       { reason: settlement.cancelReason ?? "task_moved", sourceId });
     if (settlement.state !== "open") return view("settlement", "settled",
       { reason: settlement.state, sourceId, requestId: settlement.request?.requestId ?? null });
-    if (settlement.localCardId) return filed("settlement", settlement.request, sourceId);
+    // Handed to a person after its card was filed (its answer could not be read
+    // or applied): no later Decision Maker answer decides it, so the person runs
+    // the Task again here (owner decision 2026-12-05). The kill switch holds the
+    // Decision Maker's paths, not the person's own decision.
+    if (settlement.localCardId) return settlement.handoffReason ?
+      { ...filed("settlement", settlement.request, sourceId), reason: settlement.handoffReason, action: "retry" } :
+      filed("settlement", settlement.request, sourceId);
     if (settlement.handoffReason) return view("settlement", "unfilable", { reason: settlement.handoffReason,
       sourceId,
-      action: settlement.handoffReason === AMUX_OWNER_QUEUE_DM_RESENDABLE_HANDOFF && !held ? "resend" : null });
+      action: settlement.handoffReason === AMUX_OWNER_QUEUE_DM_RESENDABLE_HANDOFF ? (held ? null : "resend") : "retry" });
     if (held) return routingOff("settlement", sourceId);
     return view("settlement", "waiting_relay", { sourceId });
   }
@@ -200,7 +206,9 @@ export function amuxOwnerQueueDmView(facts: AmuxOwnerQueueDmFacts,
  * would wait for a relay that is not there, and so would one already waiting.
  */
 export function amuxOwnerQueueDmButton(dm: AmuxOwnerQueueDmView, relay: AmuxDmRelayView | null):
-  "resend" | "request" | "relay_check" | null {
+  "resend" | "request" | "retry" | "relay_check" | null {
+  // The person's own retry waits for no relay.
+  if (dm.action === "retry") return "retry";
   // A relay read that failed says nothing about the relay: the button stays.
   // So does a relay waiting on a question: it calls again when that ends.
   const relayDown = relay !== null && (relay.state === "stale" || relay.state === "never");
@@ -211,6 +219,8 @@ export function amuxOwnerQueueDmButton(dm: AmuxOwnerQueueDmView, relay: AmuxDmRe
 
 /** The owner asked for a settlement card from the owner queue (the sync files it while the switch is off). */
 export const AMUX_OWNER_QUEUE_DM_REQUESTED_ACTION = "amux.dm_owner_settlement.requested";
+/** The owner ran a Task again whose settlement was handed to them (owner decision 2026-12-05). */
+export const AMUX_OWNER_QUEUE_SETTLEMENT_RETRIED_ACTION = "amux.dm_owner_settlement.person_retried";
 /** The owner sent a card whose evidence could not be read once back to the relay. */
 export const AMUX_OWNER_QUEUE_DM_RESENT_ACTION = "amux.owner_queue.dm_resent";
 
