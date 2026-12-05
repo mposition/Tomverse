@@ -1367,9 +1367,10 @@ const billingWindowHost = createBillingWindowHost({
 });
 
 function loadCodeNotifications() {
-  let enabled = false;
-  try { enabled = readFileSync(codeNotificationsPath(), "utf8") === "enabled"; }
-  catch { /* Notifications are off by default. */ }
+  // A convenience starts on (owner direction 2026-12-05): only a saved "disabled" turns it off. An unreadable file keeps it off.
+  let enabled = true;
+  try { enabled = readFileSync(codeNotificationsPath(), "utf8") !== "disabled"; }
+  catch (error) { enabled = (error as NodeJS.ErrnoException).code === "ENOENT"; }
   // On Windows, probing Electron's notification backend can rewrite the Start menu shortcut.
   const available = (process.platform === "win32" && !enabled) || Notification.isSupported();
   state.codeNotifications = { available, enabled: enabled && available };
