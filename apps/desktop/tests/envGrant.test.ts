@@ -36,8 +36,11 @@ test("granted values are removed from shown text, short values are left alone, a
   assert.equal(withoutGrantedEdges("plain text", ["s3cret-value"]), "plain text");
   const request = { names: ["A", "C"], reason: "r" };
   const granted = envGrantResult(request, { approved: true, values: { A: "" } });
-  assert.deepEqual(JSON.parse(granted), { kind: "env", status: "granted", granted: ["A"], notSet: ["C"],
-    note: "These variables are set for the commands you run in the rest of this turn. Run the command again. Never print, echo or write their values." });
+  const parsed = JSON.parse(granted);
+  assert.deepEqual([parsed.status, parsed.granted, parsed.notSet], ["granted", ["A"], ["C"]]);
+  assert.match(parsed.notSetReason, /Not set/);
+  assert.match(parsed.note, /foreground commands.*never a background command/);
+  assert.match(JSON.parse(envGrantResult(request, { approved: true, values: { A: "" }, hostOnly: true })).note, /only for the commands it runs for you/);
   assert.doesNotMatch(envGrantResult(request, { approved: true, values: { A: "s3cret-value" } }), /s3cret-value/);
   assert.equal(JSON.parse(envGrantResult(request, { approved: false })).status, "declined");
   assert.equal(JSON.parse(envGrantResult(request, { approved: false, refused: "remote" })).status, "refused");

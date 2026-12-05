@@ -127,10 +127,11 @@ export function envGrantResult(request: EnvGrantRequest, outcome: { approved: bo
   }
   const granted = Object.keys(outcome.values ?? {});
   const missing = request.names.filter((name) => !granted.includes(name));
-  return JSON.stringify({ kind: "env", status: "granted", granted, ...(missing.length ? { notSet: missing } : {}), ...extra,
+  return JSON.stringify({ kind: "env", status: "granted", granted,
+    ...(missing.length ? { notSet: missing, notSetReason: "Not set in the environment Desktop was started with, or shorter than 6 or longer than 4096 characters." } : {}), ...extra,
     note: outcome.hostOnly
       ? "Desktop sets these variables only for the commands it runs for you in the rest of this turn, not in your own shell. Run the command with a tomverse-project command block ({\"kind\":\"command\",...}); Desktop asks the person and runs it. Never print, echo or write their values."
-      : "These variables are set for the commands you run in the rest of this turn. Run the command again. Never print, echo or write their values." });
+      : "These variables are set for the foreground commands you run in the rest of this turn (never a background command). Run the command again. Never print, echo or write their values." });
 }
 
 /** Prompt guidance: ask instead of failing, for this boundary and any other one Desktop can show a card for. */
