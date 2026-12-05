@@ -66,3 +66,16 @@ test("a failure card alone is shown as the answer, with no sentence and no empty
   assert.doesNotMatch(html, /Here is the file you asked for\./);
   assert.doesNotMatch(html, /Generating a response/);
 });
+
+test("the section label and the file's type and size are readable, not faint 11px grey", () => {
+  const html = render([question, { id: "a", role: "assistant", status: "normal",
+    content: "", modelId: "claude-haiku-4-5", artifacts: [readyFile] }]);
+  const label = html.match(/<p data-testid="generated-artifact-section-label" class="([^"]*)"/)?.[1] ?? "";
+  assert.match(label, /\btext-xs\b/);
+  assert.match(label, /\btext-zinc-600\b/);
+  assert.doesNotMatch(label, /text-\[11px\]|text-zinc-400/);
+  const meta = html.match(/<p class="([^"]*)"><span data-testid="generated-artifact-meta"/)?.[1] ?? "";
+  assert.match(meta, /text-\[13px\]/);
+  assert.match(meta, /\btext-zinc-600\b/);
+  assert.doesNotMatch(meta, /text-zinc-500/);
+});
