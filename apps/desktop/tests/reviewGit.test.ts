@@ -267,6 +267,18 @@ test("a tracked file reached through a linked directory outside the project is n
   assert.equal(await reanchorTaskReviewBase(base, { sha: "0".repeat(40), replayed: 1 }), "workspace");
 });
 
+test("a deletion-only change is snapshotted, and an info/attributes that is not a regular file stops the snapshot", { skip: !gitAvailable }, async (t) => {
+  const { root } = makeRepo(t);
+  const project = bindProjectRoot(root);
+  rmSync(join(root, "src", "gone.ts"));
+  const base = await captureTaskReviewBase(project, privateDir);
+  assert.ok(typeof base === "object");
+  disposeTaskReviewBase(base);
+  writeFileSync(join(root, "src", "a.ts"), "changed\n");
+  mkdirSync(join(root, ".git", "info", "attributes"), { recursive: true });
+  assert.equal(await captureTaskReviewBase(project, privateDir), "dirty");
+});
+
 test("a named pipe in the folder is refused at once instead of blocking the snapshot", { skip: !gitAvailable || process.platform === "win32" }, async (t) => {
   const { root } = makeRepo(t);
   execFileSync("mkfifo", [join(root, "pipe")]);

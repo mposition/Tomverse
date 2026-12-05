@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, type BigIntStats } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { gitEnv, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
@@ -154,10 +154,9 @@ async function blobGitDir(base: { executable: string; root: string; store: strin
   writeFileSync(join(dir, "config"), "[core]\n\trepositoryformatversion = " + (format ? 1 : 0) + "\n\tbare = false\n\tsafecrlf = false\n" +
     values.filter(([, value]) => value).map(([name, value]) => "\t" + name + " = " + value + "\n").join("") +
     (format ? "[extensions]\n\tobjectformat = " + format + "\n" : ""));
-  const attributes = resolve(base.root, (await git(base.executable, base.root, ["rev-parse", "--git-path", "info/attributes"])).trim());
-  let text = "";
-  try { text = readFileSync(attributes, "utf8"); } catch { /* none */ }
-  writeFileSync(join(dir, "info", "attributes"), text);
+  const attributes = readRegularFile(resolve(base.root, (await git(base.executable, base.root, ["rev-parse", "--git-path", "info/attributes"])).trim()), 1024 * 1024);
+  if (attributes === null) return null;
+  writeFileSync(join(dir, "info", "attributes"), attributes === "missing" ? "" : attributes.bytes);
   return dir;
 }
 
@@ -174,35 +173,50 @@ async function hashBlob(base: { executable: string; root: string; store: string 
 }
 
 /**
- * A regular file inside the project, read through the one handle whose real location was checked: the handle's file must be the
- * same file (device and inode) as the project file its real path names, before and after the read, so a link swapped into the path
- * after the check cannot redirect the bytes outside the project. "missing" when it does not exist; null when it cannot be used.
+ * A regular file, read without waiting and without reading more than `max` bytes: only a regular file (not a link, a pipe or a
+ * device) is opened, non-blocking, and the read stops one byte past the limit. "missing" when it does not exist; null otherwise.
  */
-function readProjectFile(absolute: string, realRoot: string): { bytes: Buffer; executable: boolean } | "missing" | null {
+function readRegularFile(path: string, max: number, check?: (opened: BigIntStats, handle: number) => boolean):
+  { bytes: Buffer; mode: number } | "missing" | null {
   const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
-  // Only a regular file is opened, and never in a way that waits: a named pipe would otherwise block the runner until a writer came.
-  try { if (!lstatSync(absolute).isFile()) return null; } catch (error) { return missing(error) ? "missing" : null; }
+  try { if (!lstatSync(path).isFile()) return null; } catch (error) { return missing(error) ? "missing" : null; }
   let handle: number;
-  try { handle = openSync(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); }
+  try { handle = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); }
   catch (error) { return missing(error) ? "missing" : null; }
   try {
     const opened = fstatSync(handle, { bigint: true });
-    if (!opened.isFile() || opened.nlink > 1n || opened.size > BigInt(MAX_SNAPSHOT_FILE_BYTES)) return null;
-    const sameFile = (path: string) => { const info = lstatSync(path, { bigint: true }); return info.isFile() && info.nlink === 1n && info.ino === opened.ino && info.dev === opened.dev; };
-    const real = realpathSync.native(absolute);
-    if (!inProjectFolder(realRoot, real) || !sameFile(real)) return null;
-    // At most one byte past the limit is read: a file that grows after the size check is refused, not read to its end.
-    const buffer = Buffer.alloc(MAX_SNAPSHOT_FILE_BYTES + 1);
+    if (!opened.isFile() || opened.size > BigInt(max) || (check && !check(opened, handle))) return null;
+    const buffer = Buffer.alloc(max + 1);
     let length = 0;
     for (let read = -1; read !== 0 && length < buffer.length;) { read = readSync(handle, buffer, length, buffer.length - length, null); length += read; }
-    if (length > MAX_SNAPSHOT_FILE_BYTES || realpathSync.native(absolute) !== real || !sameFile(real)) return null;
-    const bytes = Buffer.from(buffer.subarray(0, length));
-    return { bytes, executable: (Number(opened.mode) & 0o111) !== 0 };
+    if (length > max) return null;
+    return { bytes: Buffer.from(buffer.subarray(0, length)), mode: Number(opened.mode) };
   } catch {
     return null;
   } finally {
     closeSync(handle);
   }
+}
+
+/**
+ * A regular file inside the project, read through the one handle whose real location was checked: the handle's file must be the
+ * same file (device and inode) as the project file its real path names, before and after the read, so a link swapped into the path
+ * after the check cannot redirect the bytes outside the project. "missing" when it does not exist; null when it cannot be used.
+ */
+function readProjectFile(absolute: string, realRoot: string): { bytes: Buffer; executable: boolean } | "missing" | null {
+  let checked: { real: string; same: (path: string) => boolean } | undefined;
+  const file = readRegularFile(absolute, MAX_SNAPSHOT_FILE_BYTES, (opened) => {
+    if (opened.nlink > 1n) return false;
+    const same = (path: string) => { const info = lstatSync(path, { bigint: true }); return info.isFile() && info.nlink === 1n && info.ino === opened.ino && info.dev === opened.dev; };
+    const real = realpathSync.native(absolute);
+    if (!inProjectFolder(realRoot, real) || !same(real)) return false;
+    checked = { real, same };
+    return true;
+  });
+  if (!file || file === "missing") return file;
+  // After the read: the same path still resolves to the same single-linked file inside the project.
+  try { if (!checked || realpathSync.native(absolute) !== checked.real || !checked.same(checked.real)) return null; } catch { return null; }
+  return { bytes: file.bytes, executable: (file.mode & 0o111) !== 0 };
 }
 
 /**
@@ -248,7 +262,8 @@ async function snapshotTree(base: { executable: string; root: string; store: str
       .map((row) => [row.slice(row.indexOf("\t") + 1), row.slice(0, 6)] as const));
     // Windows has no executable bit: there the mode Git already records is kept.
     const mode = (path: string, executable: boolean) => (process.platform === "win32" ? modes.get(path) === "100755" : executable) ? "100755" : "100644";
-    const zero = "0".repeat(blobs[0]?.length ?? 40);
+    // The repository's own object id length (40 for SHA-1, 64 for SHA-256), also when only deletions were written.
+    const zero = "0".repeat(head.length);
     const lines = [
       ...present.map(({ path, executable }, i) => mode(path, executable) + " " + blobs[i] + "\t" + path),
       ...removed.map((path) => "0 " + zero + "\t" + path),
