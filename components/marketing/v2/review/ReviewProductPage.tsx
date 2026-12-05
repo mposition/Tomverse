@@ -23,12 +23,12 @@ const MODEL_ICON = (name: string) => `/model-icons/${name}.png`;
 /** Fallback when the catalogue has not loaded: the provider count on 2026-11-19. */
 const FALLBACK_PROVIDER_COUNT = 12;
 
-/** The providers shown in the picker; `icon` is a file under /model-icons, MiniMax has none. */
+/** The providers shown in the picker; `icon` is a file under /model-icons. */
 const providerTiles: Array<{ title: string; icon?: string }> = [
   { title: "OpenAI", icon: "chatgpt" }, { title: "Anthropic", icon: "claude" }, { title: "Google", icon: "gemini" },
   { title: "xAI", icon: "grok" }, { title: "DeepSeek", icon: "deepseek" }, { title: "Perplexity", icon: "perplexity" },
   { title: "Mistral", icon: "mistral" }, { title: "Qwen", icon: "qwen" }, { title: "Moonshot AI", icon: "kimi" },
-  { title: "Zhipu AI", icon: "zhipu" }, { title: "MiniMax" }, { title: "Cohere", icon: "cohere" },
+  { title: "Zhipu AI", icon: "zhipu" }, { title: "MiniMax", icon: "minimax" }, { title: "Cohere", icon: "cohere" },
 ];
 
 const fillNumbers = (text: string, values: Record<string, number>) =>
