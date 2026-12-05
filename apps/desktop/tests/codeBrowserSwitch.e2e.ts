@@ -23,7 +23,7 @@ async function listen(server: Server) {
 type Names = string[];
 const toolNames = (body: { tools?: Array<{ function: { name: string } }> }): Names => (body.tools ?? []).map((tool) => tool.function.name);
 
-test("the browser panel needs no fixture flag, the agent's browser tools are the person's switch (off until turned on), and a task that resumes gets them", { timeout: 120_000 }, async () => {
+test("the browser panel needs no fixture flag, the agent's browser tools are the person's switch (a test profile starts with it off), and a task that resumes gets them", { timeout: 120_000 }, async () => {
   const site = createServer((_request, reply) => {
     reply.setHeader("Content-Type", "text/html; charset=utf-8");
     reply.end("<title>Switch fixture</title><h1>Hello from the dev server</h1><button id='go'>Go</button>");
@@ -46,7 +46,7 @@ test("the browser panel needs no fixture flag, the agent's browser tools are the
   const profile = join(directory, "profile");
   await Promise.all([mkdir(root), mkdir(profile)]);
   await writeFile(join(profile, "language.txt"), "en");
-  // No browserAgent and no browserInspection: nothing in the fixture turns the browser on.
+  // No browserAgent, browserInspection or browserDefaults: nothing in the fixture turns the browser on.
   const descriptor = join(directory, "fixture.json");
   await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY }));
   const app = await electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
@@ -111,6 +111,60 @@ test("the browser panel needs no fixture flag, the agent's browser tools are the
   } finally {
     await app.close();
     site.close();
+    await gateway.stop();
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("with the product's default both browser switches are on in a new profile, and the person's Off is kept across a restart", { timeout: 120_000 }, async () => {
+  const seen: Names[] = [];
+  const gateway = await new FakeGateway({
+    script(body, index) {
+      seen.push(toolNames(body as { tools?: Array<{ function: { name: string } }> }));
+      if (index === 0) return { toolCalls: [{ name: "update_task_plan", args: { revision: 0, items: [], activeId: null, analysis: fixtureWorkAnalysis, clarification: "Which page?" } }] };
+      return { text: "Answered." };
+    },
+  }).start();
+  const directory = await mkdtemp(join(tmpdir(), "tomverse-desktop-browser-default-"));
+  const root = join(directory, "project");
+  const profile = join(directory, "profile");
+  await Promise.all([mkdir(root), mkdir(profile)]);
+  await writeFile(join(profile, "language.txt"), "en");
+  const descriptor = join(directory, "fixture.json");
+  await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, browserDefaults: "on" }));
+  const launch = () => electron.launch({ executablePath: electronPath, args: [desktopDir, "--desktop-fixture", descriptor], timeout: 20_000 });
+  let app = await launch();
+  try {
+    let page = await app.firstWindow();
+    const userData = await app.evaluate(({ app: electronApp }) => electronApp.getPath("userData"));
+    assert.deepEqual(await page.evaluate(() => window.desktop.state().then((state) => [state.codeBrowserAgent, state.codeBrowserWeb])), [true, true]);
+    await expect(readFile(join(userData, "code-browser-agent.txt"), "utf8")).rejects.toThrow(/ENOENT/);
+    await page.getByRole("button", { name: "Desktop settings" }).click();
+    await page.getByRole("button", { name: "Execution and limits", exact: true }).click();
+    const agent = page.getByTestId("code-browser-agent-setting").getByLabel("Let Code use the browser panel");
+    await expect(agent).toHaveValue("on");
+    await expect(page.getByTestId("code-browser-web-setting").getByLabel("Let Code open public websites in the browser panel")).toHaveValue("on");
+    await expect(page.getByTestId("code-browser-agent-setting")).toContainText("On by default.");
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await openCodeProject(page);
+    await selectCodeMode(page, "agent");
+    await page.getByRole("textbox", { name: "Code request" }).fill("Look at my page.");
+    await page.getByRole("button", { name: "Send Code request" }).click();
+    await expect.poll(async () => (await page.evaluate(() => window.desktop.state())).task?.status).toBe("clarification");
+    assert.ok(seen[0]!.includes("browser_navigate") && seen[0]!.includes("browser_read"), "on by default: " + seen[0]!.join());
+    // The person turns it off; the choice is written and kept after a restart, default or not.
+    await page.getByRole("button", { name: "Desktop settings" }).click();
+    await page.getByRole("button", { name: "Execution and limits", exact: true }).click();
+    await agent.selectOption("off");
+    await expect.poll(async () => (await page.evaluate(() => window.desktop.state())).codeBrowserAgent).toBe(false);
+    assert.equal(await readFile(join(userData, "code-browser-agent.txt"), "utf8"), "disabled");
+    await app.close();
+    app = await launch();
+    page = await app.firstWindow();
+    assert.equal(await app.evaluate(({ app: electronApp }) => electronApp.getPath("userData")), userData);
+    await expect.poll(async () => (await page.evaluate(() => window.desktop.state())).codeBrowserAgent).toBe(false);
+  } finally {
+    await app.close();
     await gateway.stop();
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

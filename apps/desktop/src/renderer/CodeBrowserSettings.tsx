@@ -4,7 +4,7 @@ import type { Snapshot } from "../contract";
 
 /**
  * Settings > Execution and limits: the switch for the agent's use of the browser panel and, under it, the one for public https sites.
- * The panel itself does not depend on either. Both are off by default.
+ * The panel itself does not depend on either. Both are on until the person turns them off.
  */
 export function CodeBrowserSettings({ snapshot, language, act }: {
   snapshot: Snapshot | null; language: Language; act: (action: () => Promise<unknown>) => Promise<void>;
