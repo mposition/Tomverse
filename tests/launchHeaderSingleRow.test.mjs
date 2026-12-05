@@ -17,3 +17,8 @@ test("launch header keeps brand, language switcher and menu on one phone row", (
 test("launch header language switcher is a shrinkable flex item", () => {
   assert.match(launchHeader, /<div className="flex min-w-0 \[&>label\]:h-\[44px\][^"]*">\s*<MarketingLanguageSwitcher \/>/);
 });
+
+test("below 300px the header row wraps so the language switcher keeps a usable width", () => {
+  // 390px at 150% zoom is 260px: brand and menu leave the switcher no width on one row.
+  assert.match(launchHeader, /: "flex"\} min-h-\[72px\] max-\[299px\]:flex-wrap /);
+});
