@@ -278,6 +278,19 @@ test("the guide tabs become one sideways scrolling row on phones", () => {
   assert.match(read("components/marketing/v2/guides/GuidePage.tsx"), /ref=\{tabsRef\} className="gd-tabs"/);
 });
 
+test("stacked guide rows keep the heading close to its body on phones", () => {
+  let row = null;
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*639px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      if (rule.selector !== ".tv-page .gd-row") return;
+      row = Object.fromEntries(rule.nodes.filter((node) => node.type === "decl").map((node) => [node.prop, node.value]));
+    });
+  });
+  assert.ok(row, "a phone rule for .gd-row exists");
+  assert.ok(Number.parseFloat(row.gap) <= 16, `phone row gap ${row.gap} is at most 16px`);
+});
+
 test("the phone tab row fades the edge that hides more guides", () => {
   const masks = {};
   root.walkAtRules("media", (at) => {
