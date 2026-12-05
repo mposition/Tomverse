@@ -779,18 +779,26 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (githubReads.has(summary)) return "This GitHub read already ran in this turn. Use its earlier result.";
       if (githubReads.size >= 8) return "This turn reached its GitHub read limit.";
       // A project rule that refuses fetching github.com (the web_fetch rule the API run applies) refuses this read; unreadable rules refuse it too.
-      try {
-        const url = "https://github.com/" + read.repo;
-        const verdict = evaluatePermission({ approvalId: "github", toolCallId: "github", toolName: "web_fetch", input: { url }, web: { url, host: "github.com" } },
-          { mode: "ask", rules: projectRules() });
-        if (verdict.kind === "deny") return "A project permission rule refuses reading " + summary + ".";
-      } catch { return "The project permission rules could not be read, so Desktop did not read GitHub."; }
-      if (!(runMode === "allow_all" && canInspect("script"))) {
+      // Checked before the card and again right before the read, so a rule added while the card waited still applies.
+      const ruleRefusal = () => {
+        try {
+          const url = "https://github.com/" + read.repo;
+          const verdict = evaluatePermission({ approvalId: "github", toolCallId: "github", toolName: "web_fetch", input: { url }, web: { url, host: "github.com" } },
+            { mode: "ask", rules: projectRules() });
+          return verdict.kind === "deny" ? "A project permission rule refuses reading " + summary + "." : null;
+        } catch { return "The project permission rules could not be read, so Desktop did not read GitHub."; }
+      };
+      const refused = ruleRefusal();
+      if (refused) return refused;
+      const direct = () => runMode === "allow_all" && canInspect("script");
+      if (!direct()) {
         const decision = await askDecision({ id: randomUUID(), root: clean(command.project.path), tool: "GitHub read", canRemember: false,
           inlineCodeApproval: true, atPcOnly: true, explanation: clean("Read " + summary + " with this computer's gh sign-in.") }, signal);
         if (decision.action !== "once" && decision.action !== "run") return "The person declined this GitHub read.";
       }
       signal.throwIfAborted();
+      const refusedNow = ruleRefusal();
+      if (refusedNow) return refusedNow;
       githubReads.add(summary);
       leading.push({ role: "event", text: clean("GitHub read · " + summary) });
       refresh();

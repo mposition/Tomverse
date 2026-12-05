@@ -11,13 +11,14 @@ import type { GhRunner } from "./github-cli";
  */
 const repo = z.string().max(141).regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/)
   .refine((value) => ![".", ".."].includes(value.split("/")[1]!));
+/** A path in the repository, or "." for its root folder. */
 const path = z.string().min(1).max(512).regex(/^[^\0-\x1f?#\\]+$/)
-  .refine((value) => value.split("/").every((part) => part && part !== "." && part !== "..") && !isSecretPath(value));
+  .refine((value) => value === "." || (value.split("/").every((part) => part && part !== "." && part !== "..") && !isSecretPath(value)));
 const ref = z.string().max(200).regex(/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/).refine((value) => !value.includes("..") && !value.endsWith(".lock"));
 export const githubRead = z.object({ kind: z.literal("github"), repo, path, ref: ref.optional() }).strict();
 export type GithubRead = z.infer<typeof githubRead>;
 
-export const githubReadGuidance = 'To read a file or folder of a GitHub repository (a private one the person can access included, for example a github.com/OWNER/REPO/blob/REF/PATH link), end the pass with just a fenced tomverse-project JSON block: {"kind":"github","repo":"OWNER/REPO","path":"docs/file.md","ref":"main"}. Desktop reads it with this computer\'s own gh sign-in, after the person approves when the permission mode asks, and returns the content in this turn. Use it instead of gh in the shell. Never ask the person for a token or to copy the file.';
+export const githubReadGuidance = 'To read a file or folder of a GitHub repository (a private one the person can access included, for example a github.com/OWNER/REPO/blob/REF/PATH link), end the pass with just a fenced tomverse-project JSON block: {"kind":"github","repo":"OWNER/REPO","path":"docs/file.md","ref":"main"} (path "." lists the repository root). Desktop reads it with this computer\'s own gh sign-in, after the person approves when the permission mode asks, and returns the content in this turn. Use it instead of gh in the shell. Never ask the person for a token or to copy the file.';
 
 export const githubReadSummary = (read: GithubRead) => `github.com/${read.repo}/${read.path}${read.ref ? "@" + read.ref : ""}`;
 
@@ -26,8 +27,8 @@ export const githubReadSummary = (read: GithubRead) => `github.com/${read.repo}/
  * in-repository symlink to its target), so the host sees what the path really is before any content is returned.
  */
 export function githubReadArgs(read: GithubRead): string[] {
-  const contents = read.path.split("/").map(encodeURIComponent).join("/");
-  return ["api", "--method", "GET", `repos/${read.repo}/contents/${contents}${read.ref ? "?ref=" + encodeURIComponent(read.ref) : ""}`];
+  const contents = read.path === "." ? "" : "/" + read.path.split("/").map(encodeURIComponent).join("/");
+  return ["api", "--method", "GET", `repos/${read.repo}/contents${contents}${read.ref ? "?ref=" + encodeURIComponent(read.ref) : ""}`];
 }
 
 const OUTPUT_LIMIT = 64 * 1024;
@@ -95,9 +96,10 @@ export function githubReadForShell(approval: CliApproval): GithubRead | null {
     if (word.startsWith("-") || endpoint !== undefined) return null;
     endpoint = word;
   }
-  const match = /^\/?repos\/([^/]+\/[^/]+)\/contents\/([^?]+)(?:\?ref=([^&]+))?$/.exec(endpoint ?? "");
+  // `contents` alone (or with a trailing slash) is the repository root.
+  const match = /^\/?repos\/([^/]+\/[^/]+)\/contents(?:\/([^?]*))?(?:\?ref=([^&]+))?$/.exec(endpoint ?? "");
   if (!match) return null;
   try {
-    return githubRead.safeParse({ kind: "github", repo: match[1], path: decodeURIComponent(match[2]!), ...(match[3] ? { ref: decodeURIComponent(match[3]) } : {}) }).data ?? null;
+    return githubRead.safeParse({ kind: "github", repo: match[1], path: match[2] ? decodeURIComponent(match[2]) : ".", ...(match[3] ? { ref: decodeURIComponent(match[3]) } : {}) }).data ?? null;
   } catch { return null; }
 }

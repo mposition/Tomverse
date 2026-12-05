@@ -30,6 +30,8 @@ test("a GitHub read is one GET of a contents path, encoded, with a valid reposit
   assert.deepEqual(githubReadArgs({ kind: "github", repo: "mposition/private-docs", path: "docs/product/work items/AEO-03.md", ref: "main" }),
     ["api", "--method", "GET", "repos/mposition/private-docs/contents/docs/product/work%20items/AEO-03.md?ref=main"]);
   assert.equal(githubReadArgs({ kind: "github", repo: "a/b", path: "README.md" }).at(-1), "repos/a/b/contents/README.md");
+  // "." is the repository root.
+  assert.equal(githubReadArgs({ kind: "github", repo: "a/b", path: ".", ref: "dev" }).at(-1), "repos/a/b/contents?ref=dev");
   const valid = (input: object) => githubRead.safeParse({ kind: "github", ...input }).success;
   assert.equal(valid({ repo: "owner/repo", path: "docs/a.md" }), true);
   assert.equal(valid({ repo: "owner/.github", path: "profile/README.md", ref: "feature/x-1" }), true);
@@ -52,7 +54,11 @@ test("a plain gh api contents read in a shell request becomes a host read; anyth
     { kind: "github", repo: "mposition/tomverse-private-docs", path: "docs/product/work-items/AEO-03.md", ref: "main" });
   assert.deepEqual(githubReadForShell(shell("gh.exe api -X GET /repos/a/b/contents/docs/x%20y.md", "PowerShell")),
     { kind: "github", repo: "a/b", path: "docs/x y.md" });
+  assert.deepEqual(githubReadForShell(shell("gh api repos/a/b/contents?ref=main")), { kind: "github", repo: "a/b", path: ".", ref: "main" });
+  assert.deepEqual(githubReadForShell(shell("gh api repos/a/b/contents/")), { kind: "github", repo: "a/b", path: "." });
   for (const command of [
+    "gh api repos/a/b/contents/docs/",
+    "gh api repos/a/b/contents/./x.md",
     "gh api repos/a/b/contents/x.md --method POST",
     "gh api repos/a/b/contents/x.md -f message=hi",
     "gh api repos/a/b/contents/x.md -H 'Authorization: token abc'",
