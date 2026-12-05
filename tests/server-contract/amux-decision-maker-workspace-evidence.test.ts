@@ -226,6 +226,58 @@ test("a settlement's and a result review's workspace hold the cards the Task dep
   assert.deepEqual(none.files.map((file: { name: string }) => file.name), ["CRITERIA.md", "FINDINGS.md"]);
 });
 
+// 2026-12-05 (AMUX-PUBLIC-006): its criteria named "the keys AMUX-PUBLIC-004
+// corrected"; the change saying which was not in the workspace, and each DM
+// answer about the Task was made without the ones before it.
+test("CONTEXT.md carries each dependency's change after its result, then the earlier questions and their judgments", async () => {
+  const { openDecisionMakerWorkspaceEvidence } = await service;
+  const { dmCardText } = await import(mod("lib/amux/decisionMakerCore.ts"));
+  const dependency = (label: string, patch: boolean) => ({
+    id: `id-${label}`, label, status: "done", cardTitle: "AMUX Task", sourceSystem: "admin-idea-v4", sourceSnapshot: null,
+    v4TitleCiphertext: null, v4TitleKeyId: null, v4TitleKeyVersion: null, v4TitleDigest: null, v4TitleDigestKeyId: null,
+    attemptId: "a4", resultIdeaId: "idea-1", keyId: "k", keyVersion: 1, digest: "d", digestKeyId: "dk",
+    sourceSha256: "s", bodyPurgedAt: null,
+    patchAttemptId: patch ? "a4" : null, patchIdeaId: patch ? "idea-1" : null, patchKeyId: "k", patchKeyVersion: 1,
+    patchDigest: patch ? "d" : null, patchDigestKeyId: patch ? "dk" : null, patchBodyPurgedAt: null,
+    patchSha256: patch ? "p" : null, patchBaseSha: patch ? SHA : null,
+  });
+  const card = dmCardText({ askType: "decision", resolution: null, type: "review", tags: [], title: "AMUX-PUBLIC-006",
+    question: "Should this run's change be applied?\nTask AMUX-PUBLIC-006 (impl).\nA paragraph left out.",
+    options: [], unblocks: "u", context: "c", contextPaths: [] });
+  const earlier = [{ cardId: "AOS-42", askedAt: new Date("2026-12-03T03:00:00Z"), cardText: card, resultKind: "proposal",
+    optionId: "retry", answer: null, rationale: "It tests points.note.", escalationReason: null, judgment: "reject",
+    operatorAnswer: null },
+  { cardId: "ETR-37", askedAt: new Date("2026-12-04T03:00:00Z"), cardText: "not a card", resultKind: "proposal",
+    optionId: "apply", answer: null, rationale: null, escalationReason: null, judgment: null, operatorAnswer: null }];
+  const context = (files: Array<{ name: string; text: string }>) => files.find((file) => file.name === "CONTEXT.md")?.text;
+  const review = (await openDecisionMakerWorkspaceEvidence({ kind: "result_review", ...sealed,
+    dependencies: [dependency("AMUX-PUBLIC-004", true), dependency("AMUX-PUBLIC-005", false)], earlier }))!;
+  const text = context(review.files)!;
+  assert.ok(text.includes(`## AMUX-PUBLIC-004 (done): Audit /pricing copy\n\nThe run's whole report.\n\n### AMUX-PUBLIC-004's change\n\n${PATCH}`),
+    "the change, whole, after the result");
+  assert.ok(text.includes("### AMUX-PUBLIC-005's change\n\n(This card's run left no change that could be read.)"),
+    "a run with a result and no change says so");
+  const judgments = text.slice(text.indexOf("# Earlier Decision Maker questions about this Task"));
+  assert.ok(text.indexOf("# The cards this Task depends on") < text.indexOf("# Earlier Decision Maker questions"));
+  assert.ok(judgments.includes("## AOS-42 (2026-12-03)\n\nShould this run's change be applied?\nTask AMUX-PUBLIC-006 (impl).\n\n" +
+    "Proposed option: retry\nWhy: It tests points.note.\nThe operator rejected this proposal; it was not followed."));
+  assert.ok(!judgments.includes("A paragraph left out."));
+  assert.ok(judgments.includes("## ETR-37 (2026-12-04)\n\n(The question could not be read.)\n\nProposed option: apply\nNo person has judged it."));
+  assert.deepEqual(review.excluded, {});
+  // A question gets the same section after what the worker found; with none earlier, nothing is added.
+  const { AMUX_V22_OWNER_QUESTION_MARKER } = await import(mod("lib/amux/v22OwnerQuestionCore.ts"));
+  resultText = `${AMUX_V22_OWNER_QUESTION_MARKER} ${JSON.stringify({ question: "Which?", unblocks: "u", options: [],
+    context: "Found it." })}`;
+  try {
+    const asked = (await openDecisionMakerWorkspaceEvidence({ kind: "v22_question", ...sealed, earlier }))!;
+    assert.ok(context(asked.files)!.startsWith("Found it.\n\n# Earlier Decision Maker questions about this Task\n"));
+    const first = (await openDecisionMakerWorkspaceEvidence({ kind: "v22_question", ...sealed, earlier: [] }))!;
+    assert.equal(context(first.files), "Found it.");
+  } finally {
+    resultText = "The run's whole report.";
+  }
+});
+
 // 2026-12-05 (AMUX-PUBLIC-003, CC-314): the worker asked for "the scopeIn
 // candidates" and the DM, which had only the question, handed it to a person.
 test("CONTEXT.md carries the Task's own card, whole, and a card that cannot be read stops nothing", async () => {
