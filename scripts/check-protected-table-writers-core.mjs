@@ -762,6 +762,20 @@ export const DELEGATE_NAME_ALLOWLIST = [
  */
 export const RAW_SQL_ALLOWLIST = [
   {
+    path: "lib/amux/decisionMakerRequestStore.ts",
+    table: "EngineeringAgentRun",
+    tableMentions: 1,
+    writeVerbs: 4,
+    reason: "The earlier-judgments read joins a T2 draft's run only to find the card it belongs to (a JOIN in a constant SELECT); the write verbs are the request store's own event INSERT and error words. It writes no run.",
+  },
+  {
+    path: "lib/amux/decisionMakerRequestStore.ts",
+    table: "EngineeringAgentWorkItem",
+    tableMentions: 1,
+    writeVerbs: 4,
+    reason: "The earlier-judgments read joins a T2 draft's work item only to find the card it belongs to (a JOIN in a constant SELECT); the write verbs are the request store's own event INSERT and error words. It writes no work item.",
+  },
+  {
     path: "prisma/migrations/20261122150000_amux_portfolio_node_move/migration.sql",
     table: "AdminAuditLog",
     tableMentions: 1,
@@ -3042,7 +3056,7 @@ export const RAW_SQL_ALLOWLIST = [
   {
     path: "lib/amux/decisionMakerRequestStore.ts",
     table: "AmuxDecisionMakerRequest",
-    tableMentions: 14,
+    tableMentions: 15,
     writeVerbs: 4,
     reason:
       "The request ledger's single writer (docs/policy/amux-decision-maker.md §10). Its raw SQL names the request table in ten constant SELECTs (the throughput count, the request state, the request already recorded for a card revision, -- since S1d, 2026-10-08 -- the open requests created in a key period, read for a digest key's destruction, -- since S1e -- each instance's proposals for section 4's report, -- since S1g, 2026-10-12 -- the stale-close candidates the retention sweep reads, -- since S2, 2026-10-13 -- Admin's newest requests, and -- since S2-2b4, 2026-10-18 -- the id of the one request of a (card, question revision) the operator answered directly, which the store then closes with an event, and -- since 2026-11-07 -- the oldest open proposal no person has judged on one of the app-answered cards, which the Decision Maker as the approver applies, and -- since 2026-11-22 -- the newest request of a result review's card, twice, in the read-only fragment the owner queue settlement's scan embeds to tell whether that request ended) and one constant INSERT ... RETURNING; every value is a bound parameter. The other verbs are the event INSERT and the word in the two errors raised when an insert returns no row. It never updates or deletes a request, and it writes the audit log only through lib/amux/decisionMakerRequestSystemAudit.ts.",
@@ -3058,7 +3072,7 @@ export const RAW_SQL_ALLOWLIST = [
   {
     path: "lib/amux/decisionMakerBodyStore.ts",
     table: "AmuxDecisionMakerBody",
-    tableMentions: 13,
+    tableMentions: 14,
     writeVerbs: 11,
     reason:
       "The Decision Maker body store's single writer (docs/policy/amux-decision-maker.md §10). Its raw SQL names the body table in five constant SELECTs (a request's retention read, its bodies, a key period's state, the purge candidates, and -- since S1g, 2026-10-12 -- whether a key period still has a body, in the key registry the retention sweep reads), two constant DELETE ... RETURNING statements (the expiry purge of a request's bodies and the privacy erase of named fields, each under its audit of the same transaction, which the trigger requires) and, in the one statement that records an accepted result's detail, a constant INSERT ... SELECT FROM unnest(...) RETURNING of a DM output's bodies, written only with the detail; since S1e it also reads a proposal's body digests for a person's judgment and writes an edited answer in one constant INSERT ... SELECT ... WHERE the registry holds the key, RETURNING its digest, under the judgment's audit; since 2026-10-09 the routing composition writes a new DM request's card text in one constant INSERT ... SELECT ... WHERE the registry holds the key, RETURNING its digest, under the route audit the routing wrote in the same transaction, and a constant SELECT reads that card text back for Admin; every value is a bound parameter. The other verbs are the retention and key event INSERTs and the word in the errors raised when an insert returns no row or rows change under the lock. It never updates a body, and it writes the audit log only through writeAdminAuditLog and lib/amux/decisionMakerBodySystemAudit.ts.",
@@ -3082,7 +3096,7 @@ export const RAW_SQL_ALLOWLIST = [
   {
     path: "lib/amux/decisionMakerBodyStore.ts",
     table: "AmuxDecisionMakerResultDetail",
-    tableMentions: 4,
+    tableMentions: 5,
     writeVerbs: 11,
     reason:
       "The same module writes a terminal result's structured detail in one constant data-modifying statement, INSERT ... SELECT ... WHERE the registry holds the key, with the bodies in a second CTE that inserts only beside it, and reads it in three constant SELECTs, the second the proposal a person's judgment checks (S1e) and the third the output kind and irreversible flag of Admin's newest requests (S2, 2026-10-13); every value is a bound parameter. It never updates or deletes a detail.",
@@ -3146,7 +3160,7 @@ export const RAW_SQL_ALLOWLIST = [
   {
     path: "lib/amux/decisionMakerJudgmentStore.ts",
     table: "AmuxDecisionMakerJudgment",
-    tableMentions: 6,
+    tableMentions: 7,
     writeVerbs: 5,
     reason:
       "The Decision Maker judgment and delivery store's single writer (docs/policy/amux-decision-maker.md §10). Its raw SQL names the judgment table in one constant INSERT ... RETURNING of a person's judgment, whose trigger writes the request's closing event, and in five constant SELECTs (a request's judgment, the judgment kind beside a request's delivery events, section 4's per-instance tally, -- since S2, 2026-10-13 -- the declaration accuracy of Admin's newest requests, and -- since S2-2b3, 2026-10-18 -- the next confirmation with no delivery decision, which the bridge delivers); every value is a bound parameter. The other verbs are the delivery INSERTs and the word in the errors raised when an insert returns no row. It never updates or deletes a judgment, and it writes the audit log only through writeAdminAuditLog and lib/amux/decisionMakerJudgmentSystemAudit.ts.",
