@@ -19,7 +19,7 @@ type ReviewResult = { result: ReviewModelResult } | { reason: IndependentReviewR
  * charge) went out for this entry, or for the review before the pull request of the same run.
  */
 type Entry = { owner: string; taskId: string; root: string; input?: ReviewInput; view: IndependentReviewView;
-  signal: AbortSignal; apiUnconfirmed?: true; apiSent?: true; diffHash?: string; stage: "publish" | "finish" };
+  signal: AbortSignal; apiUnconfirmed?: true; apiSent?: true; diffHash?: string; stage: "publish" | "finish"; pending?: Promise<void> };
 const reviewTimeout = 5 * 60_000;
 const maxEntries = 40;
 
@@ -45,6 +45,13 @@ export function createIndependentReviews(deps: {
 
   const current = (entry: Entry) => !entry.signal.aborted && deps.owner() === entry.owner &&
     entries.get(key(entry.owner, entry.taskId, entry.root)) === entry;
+
+  /** Starts the entry's review and keeps its promise, so a caller that reuses the entry while it runs can wait for its end. */
+  function launch(entry: Entry) {
+    const pending = start(entry);
+    entry.pending = pending;
+    return pending;
+  }
 
   async function start(entry: Entry) {
     const input = entry.input;
@@ -131,7 +138,7 @@ export function createIndependentReviews(deps: {
       sentThisRun.delete(key(deps.owner(), taskId, root));
       if (!opened?.fresh) return;
       const { entry } = opened;
-      if (entry.input && entry.view.status === "running") void start(entry);
+      if (entry.input && entry.view.status === "running") void launch(entry);
       else deps.changed();
     },
 
@@ -144,8 +151,14 @@ export function createIndependentReviews(deps: {
       const opened = open(taskId, root, candidate, signal, "publish");
       if (!opened) return undefined;
       const { entry } = opened;
+      // The same changes are already being reviewed for the task (a retry the person started, say): wait for that review's end, so a
+      // view still running never reads as a review that could not be made.
+      if (!opened.fresh && entry.view.status === "running" && entry.pending) {
+        await entry.pending;
+        return current(entry) ? entry.view : undefined;
+      }
       if (!opened.fresh || !entry.input || entry.view.status !== "running") return entry.view;
-      await start(entry);
+      await launch(entry);
       return current(entry) ? entry.view : undefined;
     },
 
@@ -162,7 +175,7 @@ export function createIndependentReviews(deps: {
         if (!entry.input || (route === "api" && entry.apiUnconfirmed) ||
             (route === entry.view.route ? !entry.view.canRetry : !entry.view.canSwitch)) return false;
         entry.input = { ...entry.input, route };
-        void start(entry);
+        void launch(entry);
       } else {
         entry.input = undefined;
         entry.view = { status: "skipped", route: entry.view.route };

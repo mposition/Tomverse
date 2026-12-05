@@ -6269,7 +6269,7 @@ function registerIpc() {
       const route = decision === "retry-api" ? "api" : decision === "retry-cli" ? "cli" : view.route;
       const copy = desktopIndependentReviewCopy[state.language ?? "en"];
       const signal = chatSession.signal;
-      const accepted = await confirmNative({ title: copy.title, message: view.reason === "api-again" ? copy.laterConsent : copy.retryConsent, detail: route === "api" ? copy.apiDetail : copy.cliDetail,
+      const accepted = await confirmNative({ title: copy.title, message: view.reason === "api-again" && route === "api" ? copy.laterConsent : copy.retryConsent, detail: route === "api" ? copy.apiDetail : copy.cliDetail,
         accept: copy.retry, cancel: nativeCopy().cancel });
       if (!accepted) return true;
       if (signal.aborted || state.task !== task || state.busy || signingOut || closing) return false;

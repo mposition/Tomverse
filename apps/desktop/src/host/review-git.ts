@@ -235,6 +235,8 @@ async function snapshotTree(base: { executable: string; root: string; store: str
     .split("\0").filter(Boolean);
   const changed = [...new Set(status.map((row) => row.slice(3)))];
   if (changed.length > MAX_SNAPSHOT_PATHS) return null;
+  // Attributes are read from HEAD (below), so a changed .gitattributes would store blobs other than the ones git add makes.
+  if (changed.some((path) => path === ".gitattributes" || path.endsWith("/.gitattributes"))) return null;
   const present: Array<{ path: string; executable: boolean; bytes: Buffer }> = [];
   const removed: string[] = [];
   const realRoot = realpathSync.native(root);

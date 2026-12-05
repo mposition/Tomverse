@@ -380,3 +380,29 @@ test("after held findings a proposal with nothing left to review keeps its mark"
   empty = true;
   assert.deepEqual(await gate.request(pr), { taskId: "task", root: "root", candidate: { route: "cli", reason: "diff" }, again: true });
 });
+
+test("a review before a pull request waits for a review of the same changes already running, instead of letting the card open", async () => {
+  let release!: (value: { result: ReviewModelResult }) => void;
+  let calls = 0;
+  const reviews = createIndependentReviews({ owner: () => "one", changed: () => undefined,
+    async run(_input, _signal, name) {
+      calls++;
+      name("Reviewer");
+      return calls === 1 ? { reason: "provider" } : new Promise<{ result: ReviewModelResult }>((resolve) => { release = resolve; });
+    } });
+  const candidate: IndependentReviewCandidate = { route: "cli", providers: ["openai"], diff };
+  reviews.finish("task", "root", candidate, signal());
+  await tick();
+  assert.equal(reviews.decide("task", "root", "retry"), true);
+  await tick();
+  assert.equal(reviews.view("task", "root")?.status, "running");
+  let pushes = 0;
+  const gated = gateAgentGit({ reviews, stopped: () => false }, proposal(candidate), signal(), () => true, async () => { pushes++; return published; });
+  await tick();
+  assert.equal(pushes, 0);
+  release({ result: { ...goodResult, findings: [finding("high")] } });
+  const result = await gated;
+  assert.equal(result.status === "error" && result.code, "review-findings");
+  assert.equal(pushes, 0);
+  assert.equal(calls, 2);
+});

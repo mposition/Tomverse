@@ -334,3 +334,10 @@ test("automatic review captures only changes since the clean starting commit, in
   writeFileSync(join(root, "blob.bin"), Buffer.from([0, 255, 12]));
   assert.deepEqual(await readTaskReviewPatch(project, base), { reason: "diff" });
 });
+
+test("a .gitattributes changed in the working tree stops the snapshot, since attributes are read from HEAD", { skip: !gitAvailable }, async (t) => {
+  const { root } = makeRepo(t);
+  writeFileSync(join(root, ".gitattributes"), "*.ts text eol=crlf\n");
+  writeFileSync(join(root, "src", "a.ts"), "changed\n");
+  assert.equal(await captureTaskReviewBase(bindProjectRoot(root), privateDir), "dirty");
+});
