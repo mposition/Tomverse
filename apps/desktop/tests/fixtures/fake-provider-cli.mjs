@@ -310,6 +310,7 @@ function claude() {
     }
     const command = prompt.includes("[shell-read]") ? 'cd "' + process.cwd() + '" && ls notes.txt 2>/dev/null; git log --oneline -1 | head -1; git rev-list --count HEAD 2>/dev/null'
       : prompt.includes("[git-metadata]") ? 'git show --stat --format=%h HEAD | cat; for f in notes.txt missing.txt; do git cat-file -e origin/develop:$f 2>/dev/null && echo "develop has $f" || echo "develop lacks $f"; done'
+      : prompt.includes("[github-read]") ? 'gh api repos/example/private-docs/contents/docs/AEO-03.md?ref=main -H "Accept: application/vnd.github.raw"'
       : prompt.includes("[github-status]") ? "which -a gh; echo \"GH_TOKEN set: ${GH_TOKEN:+yes}\"; echo \"GITHUB_TOKEN set: ${GITHUB_TOKEN:+yes}\"; ls \"$APPDATA/GitHub CLI\" 2>&1 | head; ls ~/.config/gh 2>&1 | head; echo $GH_CONFIG_DIR; echo $HOME" : "echo hi";
     out({ type: "assistant", uuid: "a1", message: { model, content: [{ type: "text", text: "I will run a command." },
       { type: "tool_use", id: "t1", name: "Bash", input: { command } }] } });
