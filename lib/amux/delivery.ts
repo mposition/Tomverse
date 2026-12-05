@@ -15,7 +15,7 @@ import { AMUX_V22_SEALED_DELIVERY_MARKER,
   "@/lib/amux/v22TaskExecutionCore";
 import { AMUX_V22_WORKER_AUTHORITY_NOTICE, amuxV22WorkspaceNotice } from
   "@/lib/amux/v22ExternalAuthorityCore";
-import { AMUX_V22_OWNER_QUESTION_RULES, AMUX_V22_RESUME_PROMPT_MAX_BYTES,
+import { AMUX_V22_OWNER_QUESTION_RULES, AMUX_V22_RESUME_PROMPT_MAX_BYTES, AMUX_V22_VERIFICATION_RULES,
   buildAmuxV22ResumeContextFile, buildAmuxV22ResumeSection } from
   "@/lib/amux/v22OwnerQuestionCore";
 import { AMUX_V22_CONCLUSION_ENV, AMUX_V22_CONCLUSION_RULES,
@@ -730,7 +730,9 @@ export async function pullAmuxWorkDelivery(input: {
           input.contextChunks === true);
         return {
           prompt: head + `${amuxV22ContextPromptSection(contextFiles)}\n\n` +
-            `${AMUX_V22_OWNER_QUESTION_RULES}\n\n` + conclusionRules +
+            `${AMUX_V22_OWNER_QUESTION_RULES}\n\n` +
+            // A run with a checkout can run tests; the inline read-only path cannot.
+            `${AMUX_V22_VERIFICATION_RULES}\n\n` + conclusionRules +
             AMUX_V22_WORKER_AUTHORITY_NOTICE + "\n\n" +
             amuxV22EmbedContextFiles(embedded),
           contextParts: parts,

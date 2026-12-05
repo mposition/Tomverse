@@ -44,7 +44,9 @@ test("a question's relay card names the asking card and carries the worker's con
   assert.match(card.context, /^Card: AMUX-AUTOFILE-003 "File retry trailer signal", question 1 from worker codex-impl\./);
   // With the workspace on (the default) the worker's context is evidence/CONTEXT.md, whole;
   // the workspace route reads it again from the question's run (decisionMakerWorkspaceService.ts).
-  assert.match(card.context, /evidence\/CONTEXT\.md is what the worker found, then the card the Task was approved from, whole\./);
+  assert.match(card.context, /evidence\/CONTEXT\.md is what the worker found \(for a question\), the card the Task was approved from, the cards it depends on with their results and changes, and your earlier questions about this Task with what a person did with each, whole\./);
+  // A question carries no patch, so it is not told to run one.
+  assert.doesNotMatch(card.context, /repo-patched/);
   assert.doesNotMatch(card.context, /has no signal yet/);
   assert.deepEqual(card.context_paths, ["lib/amux/fileRetry.ts"]);
   assert.deepEqual(card.options.map((option: { id: string }) => option.id), ["a", "b"]);
