@@ -497,7 +497,6 @@ export function claudeParser() {
 /** The Z.ai route's key and Claude Code settings folder, from the main process for this run only. */
 export type ZaiRun = { key: string; configDir: string };
 
-/** A loopback MCP server of the Desktop for one Claude Code run: its address, its bearer header and the tool names it pre-approves. */
 /**
  * A Desktop tool server of the run (the browser panel). `tools` are its tool names, which every CLI is told to call without asking
  * (the server takes every decision itself); `guidance` is added to the prompt only when the CLI is actually given the server.
