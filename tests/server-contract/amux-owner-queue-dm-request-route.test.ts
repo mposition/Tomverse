@@ -79,7 +79,9 @@ test("an operator's press reaches the service once and answers requested", async
   // A person's retry of a settlement handed to them takes the same path.
   reset();
   const retry = { ...valid, action: "retry", sourceId: "settlement-1" };
-  assert.equal((await POST(post(retry))).status, 200);
+  const ran = await POST(post(retry));
+  assert.equal(ran.status, 200);
+  assert.deepEqual(await ran.json(), { status: "retried", settlementId: "s-1" }, "already applied, not requested");
   assert.deepEqual(world.calls, [retry]);
   // It runs the Task again: a stale step-up answers 428 and reaches nothing; asking the DM needs none.
   reset(); world.recent = false;

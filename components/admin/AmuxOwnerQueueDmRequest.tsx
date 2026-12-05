@@ -70,7 +70,7 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
 }) {
   const copy = useAdminMessages(adminAmuxOwnerQueueMessages);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<"done" | "retried" | "reauth" | "refused" | "failed" | null>(null);
+  const [notice, setNotice] = useState<"done" | "retried" | "reauth" | "refused" | "retryRefused" | "failed" | null>(null);
   if (!dm) return null;
   // Absent (not read) or null (the read failed): the relay is not judged down.
   const button = amuxOwnerQueueDmButton(dm, relay ?? null);
@@ -87,7 +87,7 @@ export function AmuxOwnerQueueDmRequestPanel({ taskId, dm, relay, canAsk, onChan
         body: JSON.stringify({ taskId, source: dm.source, action: dm.action, sourceId: dm.sourceId }),
       });
       setNotice(response.ok ? (dm.action === "retry" ? "retried" : "done") : response.status === 428 ? "reauth" :
-        response.status === 409 ? "refused" : "failed");
+        response.status === 409 ? (dm.action === "retry" ? "retryRefused" : "refused") : "failed");
     } catch {
       setNotice("failed");
     } finally {

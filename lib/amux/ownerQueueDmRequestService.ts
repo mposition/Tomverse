@@ -82,9 +82,11 @@ export async function requestAmuxOwnerQueueDm(input: AmuxOwnerQueueDmRequestInpu
     }
 
     if (input.action === "retry") {
+      // The database clock, as every other write of this press and the DM retry use.
+      const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
       const retried = await retryAmuxHandedOffDmOwnerSettlementWithin(tx, { settlementId: input.sourceId,
         taskId: input.taskId, actorId: input.session.user.id, actorEmail: input.session.user.email ?? null,
-        now: new Date() });
+        now: clock!.now });
       if (!retried.retried) return { outcome: "refused" as const, reason: retried.reason };
       await audit(AMUX_OWNER_QUEUE_SETTLEMENT_RETRIED_ACTION, "AmuxDmOwnerSettlement", input.sourceId,
         "Ran a stopped v22 Task again from the owner queue after its Decision Maker settlement was handed to a person.",

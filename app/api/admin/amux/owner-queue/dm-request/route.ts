@@ -50,7 +50,7 @@ export async function POST(request: Request): Promise<Response> {
     if (parsed.action === "retry") await assertRecentAdminAuthentication(session);
     const result = await requestAmuxOwnerQueueDm({ session, request, ...parsed });
     if (result.outcome === "refused") return json({ error: "refused", reason: result.reason }, 409);
-    return json({ status: "requested", settlementId: result.settlementId });
+    return json({ status: parsed.action === "retry" ? "retried" : "requested", settlementId: result.settlementId });
   } catch (error) {
     const approval = adminApprovalErrorResponse(error);
     if (approval) {
