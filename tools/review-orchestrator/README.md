@@ -393,6 +393,22 @@ $RO status
     바꿉니다(id는 상태 파일 이름일 뿐이라 바꿔도 잃는 것은 지난 배정 순번 정도입니다).
     두 모델 모두 박스에서 짧은 읽기 프롬프트로 같은 stream-json 형식(`request-review`, `read_file`만, `result.response`)을
     돌려주는 것을 확인했습니다(2026-11-19, tommy 로그인). review 계정의 첫 실제 검토는 아직입니다.
+- **코딩 플랜 검토자(2026-12-05, `zai`·`kimi`).** Z.ai GLM Coding Plan과 Kimi Code 플랜을 Claude Code로
+  씁니다. AMUX의 `zai-impl`·`kimi-impl` 워커와 같은 연결입니다(공급사 공식 안내, 국제판 주소만:
+  `api.z.ai`, `api.kimi.ai`). 항목은 `plan`(`zai`·`kimi`), `planKeyFile`, `quotaProbe: "plan"`, `model`을 둡니다.
+  공급사(vendor)는 플랜이 정합니다: `zai`는 `zai`, `kimi`는 `moonshot`(Copilot의 Kimi K3 lane과 같은 공급사라
+  한 job에 함께 들어가지 않습니다).
+  - 키는 review 계정의 파일(`~/.config/review-orchestrator/plan-keys/<plan>.key`, review 소유, 600)입니다.
+    검토와 쿼터 읽기를 시작할 때 읽어 CLI 환경 변수로만 넘깁니다. 인자와 로그에는 남기지 않습니다.
+    키가 없거나 권한이 넓으면 그 검토는 `plan_key_unavailable`로 끝나고 다른 검토자가 받습니다.
+  - 검토마다 빈 Claude 프로필(`CLAUDE_CONFIG_DIR`, 상태 폴더의 `plan-profiles/`)을 새로 만들고 끝나면 지웁니다.
+    `--setting-sources user`로 프로젝트 설정 파일은 읽지 않습니다. Claude Code는 root 소유 사본
+    (`/opt/tomverse-amux-v22/claude-<version>`)을 씁니다.
+  - 파일 도구는 `--allowedTools "Read(/{workdir}/**)"`로 검토 checkout 안만 읽습니다. 그 밖은 묻는 단계가 되고,
+    print 모드는 묻지 않으므로 거부됩니다. `/proc`와 키 폴더는 이름으로도 막습니다.
+  - 쿼터: Z.ai는 공식 glm-plan-usage 플러그인과 같은 `quota/limit`, Kimi는 kimi-code CLI와 같은
+    `coding/v1/usages`입니다. 아는 형식이 아니면 `unknown`입니다.
+  - 켜기: 키 파일을 두고 `"enabled": true`, `quota check zai`, `quota check kimi`로 잔액을 확인한 뒤 drain 재시작합니다.
 - Devin CLI(2026-10-03 실측, v3000.11.3): `devin -p --prompt-file {promptFile}
   --respect-workspace-trust false --sandbox --permission-mode auto --model swe-2-high`.
   공급사는 모델로 정해지므로 Anthropic·OpenAI·xAI와 겹치지 않는 Cognition의 SWE-2를 고정해

@@ -166,6 +166,46 @@
         "--model", "{model}"
       ],
       "passEnv": ["COPILOT_GITHUB_TOKEN"]
+    },
+    {
+      "id": "zai",
+      "vendor": "zai",
+      "plan": "zai",
+      "planKeyFile": "/home/review/.config/review-orchestrator/plan-keys/zai.key",
+      "quotaProbe": "plan",
+      "enabled": false,
+      "maxConcurrent": 1,
+      "model": "glm-5.3",
+      "command": "/opt/tomverse-amux-v22/claude-2.1.292",
+      "args": [
+        "-p",
+        "--strict-mcp-config",
+        "--setting-sources", "user",
+        "--output-format", "text",
+        "--model", "{model}",
+        "--allowedTools", "Read(/{workdir}/**)",
+        "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,Read(//proc/**),Read(//home/review/.config/review-orchestrator/plan-keys/**)"
+      ]
+    },
+    {
+      "id": "kimi",
+      "vendor": "moonshot",
+      "plan": "kimi",
+      "planKeyFile": "/home/review/.config/review-orchestrator/plan-keys/kimi.key",
+      "quotaProbe": "plan",
+      "enabled": false,
+      "maxConcurrent": 1,
+      "model": "k3.1-pro",
+      "command": "/opt/tomverse-amux-v22/claude-2.1.292",
+      "args": [
+        "-p",
+        "--strict-mcp-config",
+        "--setting-sources", "user",
+        "--output-format", "text",
+        "--model", "{model}",
+        "--allowedTools", "Read(/{workdir}/**)",
+        "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,Read(//proc/**),Read(//home/review/.config/review-orchestrator/plan-keys/**)"
+      ]
     }
   ]
 }

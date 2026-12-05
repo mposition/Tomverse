@@ -8,6 +8,7 @@ import { amuxQuota, codexCreditsOf } from "./amux-usage.mjs";
 import { antigravityQuota } from "./antigravity.mjs";
 import { cursorQuota } from "./cursor-quota.mjs";
 import { copilotQuota } from "./copilot-quota.mjs";
+import { planQuota } from "./plan.mjs";
 
 const PROBE_TIMEOUT_MS = 12_000;
 const CACHE_MS = 60_000;
@@ -250,7 +251,8 @@ export async function probeProviderQuota(provider, stateDir, now = Date.now(), {
   }
   // Claude paces itself (pacedClaudeQuota); the others share the one-minute cache.
   if (provider.quotaProbe === "claude") return pacedClaudeQuota(provider, { now });
-  const probes = { codex: codexQuota, cursor: cursorQuota, copilot: copilotQuota, antigravity: antigravityQuota };
+  const probes = { codex: codexQuota, cursor: cursorQuota, copilot: copilotQuota, antigravity: antigravityQuota,
+    plan: planQuota };
   if (!Object.hasOwn(probes, provider.quotaProbe)) return unknown;
   const cached = cache.get(provider.id);
   if (cached && now - cached.at < CACHE_MS && now >= cached.at) return cached.result;
