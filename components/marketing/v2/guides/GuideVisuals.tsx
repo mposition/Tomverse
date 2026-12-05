@@ -196,6 +196,7 @@ export function FactPair({ copy, gpt, claude, caption }: { copy: GuideCopy; gpt:
           <header>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={`/model-icons/${model.icon}.png`} alt="" />{model.name}
+            <span className="tag" data-testid="guide-example-tag">{facts.example}</span>
           </header>
           <ul>{lines.map((line) => <li key={line}>
             <Marked text={line} marks={marks} render={(phrase, index) => <span className={`fact${index > 0 ? ` f${index + 1}` : ""}`}>{phrase}</span>} />
