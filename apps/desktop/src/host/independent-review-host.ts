@@ -35,7 +35,7 @@ export function createIndependentReviews(deps: {
    * Tasks whose current run already sent a Tomverse API review before its pull request, until the run's end (finish) closes it. Kept
    * apart from the entries, which a newer task can push out of the bounded map while this run is still going.
    */
-  const sentThisRun = new Set<string>();
+  const sentThisRun = new Map<string, string>();
   const remember = (set: Set<string>, id: string) => {
     set.delete(id);
     set.add(id);
@@ -60,7 +60,12 @@ export function createIndependentReviews(deps: {
       requested = true;
       if (input.route === "api") {
         entry.apiSent = true;
-        if (entry.stage === "publish") remember(sentThisRun, key(entry.owner, entry.taskId, entry.root));
+        if (entry.stage === "publish" && input.run) {
+          const id = key(entry.owner, entry.taskId, entry.root);
+          sentThisRun.delete(id);
+          sentThisRun.set(id, input.run);
+          while (sentThisRun.size > 10_000) sentThisRun.delete(sentThisRun.keys().next().value!);
+        }
       }
       if (!current(entry)) return;
       reviewer = name;
@@ -94,14 +99,16 @@ export function createIndependentReviews(deps: {
     if (signal.aborted) return null;
     const owner = deps.owner();
     const id = key(owner, taskId, root);
-    const diffHash = "diff" in candidate ? createHash("sha256").update(candidate.diff).digest("hex") : undefined;
+    // The same changes from the same authors: a review by one of a later author's own providers is never reused as independent.
+    const diffHash = "diff" in candidate ? createHash("sha256").update(JSON.stringify([candidate.diff, candidate.providers.toSorted()])).digest("hex") : undefined;
     const earlier = entries.get(id);
     // The review before the pull request already covered exactly these changes: do not send them to a reviewer a second time.
     if (diffHash && earlier && current(earlier) && earlier.diffHash === diffHash && earlier.view.route === candidate.route) return { entry: earlier, fresh: false };
     // Within one run (the review before its pull request, then the one when it ends) the API is sent at most once on its own, and an
     // unresolved charge stays unresolved: changed code after a paid review waits for the person's retry, or a switch to a connected CLI.
     const apiUnconfirmed = unresolved.has(id) ? true as const : undefined;
-    const apiSent = sentThisRun.has(id) ? true as const : undefined;
+    // Only this run's own API review counts: one stopped before its end (no finish) leaves nothing for the next run.
+    const apiSent = "diff" in candidate && candidate.run && sentThisRun.get(id) === candidate.run ? true as const : undefined;
     const held = "diff" in candidate && candidate.route === "api" && (apiUnconfirmed || apiSent);
     const entry: Entry = { taskId, root, owner, signal, diffHash, stage, apiUnconfirmed, apiSent,
       input: "diff" in candidate ? candidate : undefined,

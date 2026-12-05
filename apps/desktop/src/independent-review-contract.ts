@@ -16,8 +16,11 @@ export type IndependentReviewView =
 
 export type IndependentReviewCandidate =
   | { route: IndependentReviewRoute; reason: IndependentReviewReason }
-  /** head: for the review before a pull request, the commit whose changes these are; only that commit may be pushed without a card. */
-  | { route: IndependentReviewRoute; providers: string[]; diff: string; head?: string };
+  /**
+   * head: for the review before a pull request, the commit whose changes these are; only that commit may be pushed without a card.
+   * run: the task run that read these changes, so what one run sent is not counted against another.
+   */
+  | { route: IndependentReviewRoute; providers: string[]; diff: string; head?: string; run?: string };
 
 export const independentReviewDecision = z.enum(["retry", "retry-cli", "retry-api", "skip"]);
 export type IndependentReviewDecision = z.infer<typeof independentReviewDecision>;

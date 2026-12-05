@@ -591,9 +591,10 @@ const liveCliPublishMs = 120;
  * tree on request. It sends nothing to a Tomverse API and uses no Tomverse credit.
  */
 async function finishedReview(route: IndependentReviewRoute | undefined, task: Task, project: ProjectRoot,
-  base: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined, checks: ReviewCheck[], providers: string[], credentials: string[]) {
+  base: Awaited<ReturnType<typeof captureTaskReviewBase>> | undefined, checks: ReviewCheck[], providers: string[], credentials: string[], run?: string) {
   if (!route || task.status !== "completed" || task.readOnly) return;
-  return taskReviewCandidate(route, project, base, checks, providers, credentials);
+  const candidate = await taskReviewCandidate(route, project, base, checks, providers, credentials);
+  return candidate && "diff" in candidate && run ? { ...candidate, run } : candidate;
 }
 
 /**
@@ -1274,7 +1275,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       command: detectSecrets(check.command).length ? "[redacted test command]" : clean(check.command).slice(0, 240), state: check.state, exitCode: check.exitCode,
     }))].slice(-24);
     const independentReview = await finishedReview(command.independentReview, task, command.project, reviewBase,
-      [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : [])
+      [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : [], publishReview.run)
       .finally(() => { try { disposeTaskReviewBase(reviewBase); } catch { /* The snapshot folder is removed when the process ends. */ } });
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
@@ -2109,7 +2110,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       if (!usesCodePlugin && !journal.persisted) transient = { journal, scopeHome: command.scope.home };
       journal.release();
     }
-    const independentReview = await finishedReview(reviewRoute, task, command.project, reviewBase, reviewChecksNow(), reviewProvidersNow(), [command.connection.key])
+    const independentReview = await finishedReview(reviewRoute, task, command.project, reviewBase, reviewChecksNow(), reviewProvidersNow(), [command.connection.key], publishReview.run)
       .finally(() => { try { disposeTaskReviewBase(reviewBase); } catch { /* The snapshot folder is removed when the process ends. */ } });
     if (recorded && recorded !== journal) recorded.release();
     sourceEdits?.release();

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import type { AgentGitResult, AgentReviewNote, AgentReviewRequest } from "../git-actions-contract";
 import type { IndependentReviewCandidate, IndependentReviewRoute, IndependentReviewView } from "../independent-review-contract";
@@ -82,14 +83,17 @@ export function publishReviewNote(view: IndependentReviewView | undefined): Agen
 export function prePublishReview(options: { route: IndependentReviewRoute | undefined; taskId(): string | null; root: string;
   candidate(route: IndependentReviewRoute): Promise<IndependentReviewCandidate | undefined> }) {
   let held = false;
+  const run = randomUUID();
   return {
+    /** This run's id, carried by its review candidates (the one before a pull request and the one at its end). */
+    run,
     async request(action: { kind: string; pullRequest?: unknown }): Promise<AgentReviewRequest | undefined> {
       const taskId = options.taskId();
       if (!options.route || !taskId || action.kind !== "publish" || !action.pullRequest) return;
       const candidate = await options.candidate(options.route);
       // After held findings even a proposal with no changes to review keeps its mark, so it still needs the person's card.
       if (!candidate) return held ? { taskId, root: options.root, candidate: { route: options.route, reason: "diff" }, again: true } : undefined;
-      return { taskId, root: options.root, candidate, ...(held ? { again: true as const } : {}) };
+      return { taskId, root: options.root, candidate: "diff" in candidate ? { ...candidate, run } : candidate, ...(held ? { again: true as const } : {}) };
     },
     /** True when this reply held the push back for the review's findings. */
     settle(reply: AgentGitResult | null) {
