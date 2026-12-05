@@ -4142,8 +4142,11 @@ async function replyToBrowserSnapshot(event: Extract<WorkerEvent, { type: "brows
 /** How Chrome starts the native messaging host: the packaged program, or this Electron as Node in a development build. */
 function chromeHostCommand(): HostCommand | null {
   if (app.isPackaged) {
-    const file = join(process.resourcesPath, process.platform === "win32" ? "tomverse-chrome-host.exe" : "tomverse-chrome-host");
-    return existsSync(file) ? { file, args: [] } : null;
+    // A packaged Windows build ships the host as its own small program (src/chrome-host/host.cs): RunAsNode is fused off, and the
+    // Electron executable writes a line break to stdout at start, which would break Chrome's frames. Other packaged builds have none yet.
+    const file = join(process.resourcesPath, "tomverse-chrome-host.exe");
+    // Windows refuses to start a program in the MSIX install folder for a process outside the package, so Chrome runs a copy.
+    return process.platform === "win32" && existsSync(file) ? { file, args: [], copy: true } : null;
   }
   return { file: process.execPath, args: [join(__dirname, "chrome-host.cjs")], env: { ELECTRON_RUN_AS_NODE: "1" } };
 }
@@ -4171,6 +4174,8 @@ function askFromChrome(text: string): Promise<{ ok: boolean; message?: string }>
 // and the side panel. The bridge below sends the last step of a request there when browser_navigate asked for Chrome.
 const desktopChrome = createDesktopChrome({
   userData: app.getPath("userData"), home: app.getPath("home"), platform: process.platform, tmp: tmpdir(),
+  // An MSIX package's AppData writes are private to the package, so Chrome would not find the launcher or the session there.
+  ...(process.windowsStore ? { hostDir: join(app.getPath("home"), ".tomverse", "desktop-chrome-host") } : {}),
   hostCommand: chromeHostCommand,
   reg: (args) => new Promise<void>((resolve, reject) => execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe"), args,
     { windowsHide: true, timeout: 10_000 }, (error) => (error ? reject(error) : resolve()))),

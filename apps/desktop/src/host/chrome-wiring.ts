@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import type { Task } from "../contract";
@@ -48,8 +49,36 @@ export function chromeAskText(ask: Pick<ChromeAsk, "text" | "page">): string {
   return `${ask.text}\n\n(Asked from the user's Chrome. The tab they are looking at: ${title ? title + " — " : ""}${address}. It is their own tab: open the address with browser_navigate if you need the page.)`;
 }
 
+const PROGRAM = /^tomverse-chrome-host-[0-9a-f]{16}.exe$/;
+
+/**
+ * Copies the host program next to the launcher under a name made from its content: a copy Chrome is running stays locked and is left
+ * alone, the next Desktop version gets a new name, and the copies no longer in use are removed.
+ */
+export function copyHostProgram(file: string, dir: string): string {
+  const bytes = readFileSync(file);
+  const name = `tomverse-chrome-host-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}.exe`;
+  const target = join(dir, name);
+  if (!existsSync(target)) {
+    const partial = target + ".partial";
+    writeFileSync(partial, bytes);
+    renameSync(partial, target);
+  }
+  removeHostPrograms(dir, name);
+  return target;
+}
+
+function removeHostPrograms(dir: string, keep?: string) {
+  let names: string[] = [];
+  try { names = readdirSync(dir); } catch { return; }
+  // A copy Chrome is running cannot be removed now; the next turn on or off removes it.
+  for (const name of names) if (PROGRAM.test(name) && name !== keep) { try { rmSync(join(dir, name), { force: true }); } catch { /* in use */ } }
+}
+
 export function createDesktopChrome(env: {
   userData: string;
+  /** See RegistrationIo.hostDir: set for a packaged (MSIX) Windows Desktop. */
+  hostDir?: string;
   home: string;
   platform: NodeJS.Platform;
   tmp: string;
@@ -72,11 +101,13 @@ export function createDesktopChrome(env: {
   let pendingFeed: (() => ChromeFeed) | undefined;
 
   const io: RegistrationIo = {
-    platform: env.platform, userData: env.userData, home: env.home,
+    platform: env.platform, userData: env.userData, home: env.home, ...(env.hostDir ? { hostDir: env.hostDir } : {}),
     mkdir: (path) => mkdirSync(path, { recursive: true }),
     writeFile: (path, text, mode) => writeFileSync(path, text, { mode }),
     remove: (path) => rmSync(path, { force: true }),
     reg: env.reg,
+    copyProgram: copyHostProgram,
+    removePrograms: (dir) => removeHostPrograms(dir),
   };
   const enabled = () => env.agentOn() && person.enabled;
   const chromeLink = createChromeLink({

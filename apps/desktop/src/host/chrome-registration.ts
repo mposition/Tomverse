@@ -7,24 +7,37 @@ import { CHROME_HOST_NAME, chromeExtensionOrigin } from "./chrome-protocol";
  * by a key under HKCU (never HKLM), elsewhere it sits in Chrome's own per-user folder. Nothing is written for other users or browsers.
  */
 
-export type HostCommand = { file: string; args: string[]; env?: Record<string, string> };
+/**
+ * How Chrome starts the host. `copy`: Chrome cannot run the file where it is (an MSIX package's install folder refuses to start
+ * programs for processes outside the package), so the registration runs a copy of it from the host folder.
+ */
+export type HostCommand = { file: string; args: string[]; env?: Record<string, string>; copy?: boolean };
 export type RegistrationIo = {
   platform: NodeJS.Platform;
   /** Desktop's own data folder: the manifest, the launcher and the session file live in its chrome-host folder. */
   userData: string;
+  /**
+   * Where those files go instead, when Chrome cannot see Desktop's data folder: an MSIX package's writes to AppData land in a private
+   * copy that only the package reads, so a packaged Windows Desktop keeps them under the person's home folder.
+   */
+  hostDir?: string;
   home: string;
   mkdir(path: string): void;
   writeFile(path: string, text: string, mode?: number): void;
   remove(path: string): void;
   /** Runs reg.exe with these arguments (Windows only). */
   reg(args: string[]): Promise<void>;
+  /** Copies the host program into the folder and returns the copy's path; earlier copies there are removed when they are not in use. */
+  copyProgram?(file: string, dir: string): string;
+  /** Removes the copies copyProgram made (those not in use). */
+  removePrograms?(dir: string): void;
 };
 
 export const CHROME_REGISTRY_KEY = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${CHROME_HOST_NAME}`;
 
-export function chromeHostFiles(io: Pick<RegistrationIo, "platform" | "userData" | "home">) {
+export function chromeHostFiles(io: Pick<RegistrationIo, "platform" | "userData" | "home" | "hostDir">) {
   const join = io.platform === "win32" ? win32.join : posix.join;
-  const dir = join(io.userData, "chrome-host");
+  const dir = io.hostDir ?? join(io.userData, "chrome-host");
   const launcher = join(dir, io.platform === "win32" ? "tomverse-chrome-host.cmd" : "tomverse-chrome-host.sh");
   const session = join(dir, "session.json");
   const manifest = io.platform === "win32" ? join(dir, `${CHROME_HOST_NAME}.json`)
@@ -56,6 +69,10 @@ export function hostManifest(launcher: string, extensionId: string) {
 export async function registerChromeHost(io: RegistrationIo, command: HostCommand, extensionId: string) {
   const files = chromeHostFiles(io);
   io.mkdir(files.dir);
+  if (command.copy) {
+    if (!io.copyProgram) throw new Error("The Chrome host program cannot be copied here.");
+    command = { ...command, file: io.copyProgram(command.file, files.dir) };
+  }
   io.writeFile(files.launcher, launcherText(io.platform, command, files.session), 0o700);
   if (io.platform !== "win32") io.mkdir(posix.dirname(files.manifest));
   io.writeFile(files.manifest, JSON.stringify(hostManifest(files.launcher, extensionId), null, 2), 0o600);
@@ -68,4 +85,5 @@ export async function unregisterChromeHost(io: RegistrationIo) {
   // A key that is not there is already what turning off asks for.
   if (io.platform === "win32") await io.reg(["delete", CHROME_REGISTRY_KEY, "/f"]).catch(() => undefined);
   for (const path of [files.manifest, files.launcher, files.session]) io.remove(path);
+  io.removePrograms?.(files.dir);
 }

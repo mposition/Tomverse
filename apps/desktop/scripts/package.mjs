@@ -6,6 +6,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { flipFuses, FuseVersion, FuseV1Options } from "@electron/fuses";
 import { packager } from "@electron/packager";
+import { buildChromeHostExe, CHROME_HOST_EXE } from "./build-chrome-host.mjs";
 import { localDevPackage } from "./local-dev-package.mjs";
 
 const { values } = parseArgs({
@@ -90,6 +91,9 @@ try {
     header.writeUInt32BE(8 + image.length, 12);
     await writeFile(targetIcon, Buffer.concat([header, image]));
   }
+  // Chrome starts the native messaging host of a Windows build as its own small program (src/chrome-host/host.cs); the
+  // Electron executable cannot serve as one (RunAsNode is fused off, and it writes a line break to stdout at start).
+  const chromeHost = platform === "win32" ? await buildChromeHostExe(join(stage, CHROME_HOST_EXE)) : null;
   const bundles = await packager({
     dir: app, out, platform, arch, asar: bundlesPty ? { unpackDir: "node_modules/node-pty" } : true, prune: false, name,
     appBundleId: appId, executableName: name,
@@ -102,7 +106,7 @@ try {
     osxSign: platform === "darwin" && process.platform === "darwin"
       ? { identity: "-", identityValidation: false, preAutoEntitlements: false, continueOnError: false }
       : undefined,
-    extraResource: platform === "win32" ? [notices, windowsIcon] : [notices],
+    extraResource: platform === "win32" ? [notices, windowsIcon, chromeHost] : [notices],
     afterExtract: [async ({ buildPath, platform: target }) => {
       const executable = target === "darwin" ? "Electron.app" : target === "win32" ? "electron.exe" : "electron";
       if (target === "darwin") {

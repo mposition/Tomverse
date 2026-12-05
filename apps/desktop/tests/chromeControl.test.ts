@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { browserAgentRequest, type BrowserAgentReply } from "../../tomverse-cli/src/browser-tools";
 import { browserCommand } from "../src/browser-contract";
@@ -9,7 +12,7 @@ import type { ChromeEvent } from "../src/host/chrome-link";
 import { CHROME_EXTENSION_ID, CHROME_HOST_NAME, MAX_TO_CHROME } from "../src/host/chrome-protocol";
 import { CHROME_REGISTRY_KEY, chromeHostFiles, hostManifest, launcherText, registerChromeHost, unregisterChromeHost, type RegistrationIo } from "../src/host/chrome-registration";
 import { createChromeTarget } from "../src/host/chrome-target";
-import { chromeAskText, chromeFeed } from "../src/host/chrome-wiring";
+import { chromeAskText, chromeFeed, copyHostProgram } from "../src/host/chrome-wiring";
 
 const runId = "run-1";
 const taskId = "s-20261205-000000-aaaaaa";
@@ -235,6 +238,45 @@ test("on macOS and Linux the manifest goes to Chrome's own per-user folder", asy
     assert.deepEqual(fake.reg, []);
     assert.match(fake.files.get(files.launcher)!, /^#!\/bin\/sh\nexec "\/opt\/tomverse\/host" "--session" ".*" "\$@"/);
   }
+});
+
+test("a packaged (MSIX) Windows Desktop keeps the host files where Chrome can see them and runs its own host program", async () => {
+  const fake = fakeIo("win32");
+  const hostDir = "C:\\Users\\person\\.tomverse\\desktop-chrome-host";
+  const copies: string[] = [];
+  const copy = hostDir + "\\tomverse-chrome-host-0123456789abcdef.exe";
+  const io: RegistrationIo = {
+    ...fake.io, hostDir,
+    copyProgram: (file) => { copies.push(file); return copy; },
+    removePrograms: (dir) => { fake.removed.push(dir + "\\*.exe"); },
+  };
+  const files = chromeHostFiles(io);
+  for (const path of [files.launcher, files.session, files.manifest]) assert.ok(path.startsWith(hostDir + "\\"), path);
+  const exe = "C:\\Program Files\\WindowsApps\\Tomverse.Desktop_0.1.175.0_x64__abc\\resources\\tomverse-chrome-host.exe";
+  await registerChromeHost(io, { file: exe, args: [], copy: true }, CHROME_EXTENSION_ID);
+  assert.deepEqual(copies, [exe], "Windows refuses to start a program in the install folder for Chrome: a copy runs");
+  const launcher = fake.files.get(files.launcher)!;
+  assert.equal(launcher, `@echo off\r\n"${copy}" "--session" "${files.session}" %*\r\n`, "no Electron, no ELECTRON_RUN_AS_NODE");
+  assert.deepEqual(fake.reg[0], ["add", CHROME_REGISTRY_KEY, "/ve", "/t", "REG_SZ", "/d", files.manifest, "/f"]);
+  await unregisterChromeHost(io);
+  assert.deepEqual(new Set(fake.removed), new Set([files.manifest, files.launcher, files.session, hostDir + "\\*.exe"]));
+  await assert.rejects(registerChromeHost({ ...fake.io, hostDir }, { file: exe, args: [], copy: true }, CHROME_EXTENSION_ID), /cannot be copied/);
+});
+
+test("the host program is copied under a name made from its content, and earlier copies are removed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tomverse-chrome-copy-"));
+  try {
+    const source = join(dir, "source.exe");
+    writeFileSync(source, "version one");
+    const first = copyHostProgram(source, dir);
+    assert.match(first, /tomverse-chrome-host-[0-9a-f]{16}\.exe$/);
+    assert.equal(copyHostProgram(source, dir), first, "the same program is not copied again");
+    writeFileSync(source, "version two");
+    const second = copyHostProgram(source, dir);
+    assert.notEqual(second, first);
+    assert.equal(readFileSync(second, "utf8"), "version two");
+    assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith("tomverse-chrome-host-")), [second.slice(dir.length + 1)]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("a path a launcher cannot quote safely is refused instead of written", () => {
