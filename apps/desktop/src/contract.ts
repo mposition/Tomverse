@@ -567,7 +567,7 @@ export type ApprovalRequest = {
   webSearch?: { queries: string[] };
   /** A click or typing in the local browser tab: the site, the page, the element and the text the agent would type. */
   browser?: { action: "click" | "type"; origin: string; url: string; selector: string; text?: string; clear?: boolean; submit?: boolean };
-  /** A click, typing, key or scroll in the one desktop window the person chose for the task. */
+  /** A click, typing, key or scroll on the screen (`window` is the screen; kept for the remembered-answer binding). */
   computer?: { action: "click" | "type" | "key" | "scroll"; window: { title: string; app: string }; x?: number; y?: number; button?: "left" | "right"; double?: boolean;
     text?: string; key?: string; dx?: number; dy?: number };
   /** A call of a tool of an MCP server on this computer: which server and tool, where the server is defined, and the arguments. */
