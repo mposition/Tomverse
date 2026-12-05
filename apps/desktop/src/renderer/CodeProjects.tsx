@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
-import { ChevronDown, ChevronRight, Cloud, Folder, GitBranch, LoaderCircle, Plus, Search, Server, Settings, Star, Terminal, Check } from "lucide-react";
+import { ChevronDown, ChevronRight, Cloud, Folder, GitBranch, LoaderCircle, Pencil, Plus, Search, Server, Settings, Star, Terminal, Trash2, Check } from "lucide-react";
 import type { Language } from "../../../../lib/language";
 import { desktopCodeProjectsCopy, type DesktopCodeProjectsCopy } from "../../../../locales/desktopCodeProjects";
 import { desktopRemoteCopy } from "../../../../locales/desktopRemoteProject";
@@ -133,12 +133,12 @@ export function CreateProjectMenu({ language, disabled, onOpened }: {
   </div>;
 }
 
-function ProjectSettings({ project, language, onBack, onChanged, setMessage }: {
-  project: CodeProject; language: Language; onBack: () => void; onChanged: () => void; setMessage: (text: string) => void;
+function ProjectSettings({ project, language, onBack, onChanged, setMessage, mode = "all" }: {
+  project: CodeProject; language: Language; onBack: () => void; onChanged: () => void; setMessage: (text: string) => void; mode?: "all" | "rename" | "location" | "remove";
 }) {
   const copy = desktopCodeProjectsCopy[language];
   const [name, setName] = useState(project.name);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState(mode === "remove");
   const [working, setWorking] = useState(false);
   async function call(input: CodeProjectInput) {
     setWorking(true);
@@ -156,34 +156,35 @@ function ProjectSettings({ project, language, onBack, onChanged, setMessage }: {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onBack(); }
       else if (event.key === "Enter" && event.target instanceof HTMLInputElement) { event.preventDefault(); void save().then(onBack); }
     }}>
-    <strong>{copy.settingsTitle}</strong>
-    <label>{copy.settingsName}
+    <strong>{mode === "rename" ? copy.rename : mode === "location" ? copy.settingsLocation : mode === "remove" ? copy.remove : copy.settingsTitle}</strong>
+    {(mode === "all" || mode === "rename") && <label>{copy.settingsName}
       <input data-testid="project-settings-name" autoFocus value={name} maxLength={80} onChange={(event) => setName(event.currentTarget.value)} onBlur={() => void save()} />
-    </label>
-    <div className="project-folder-row">
+    </label>}
+    {mode === "all" && <div className="project-folder-row">
       <span>{copy.settingsFolder}</span><code title={project.folder}>{project.folder}</code>
       <button className="soft" type="button" disabled={working} onClick={() => void call({ action: "relocate", id: project.id }).then(onChanged)}>{copy.settingsChangeFolder}</button>
-    </div>
-    <label>{copy.settingsLocation}
-      <select data-testid="project-settings-location" value={project.defaultLocation} disabled={working}
+    </div>}
+    {(mode === "all" || mode === "location") && <label>{mode === "all" && copy.settingsLocation}
+      <select data-testid="project-settings-location" value={project.defaultLocation} disabled={working} autoFocus={mode === "location"}
+        aria-label={mode === "location" ? copy.settingsLocation : undefined}
         onChange={(event) => void call({ action: "set-location", id: project.id, location: event.currentTarget.value as CodeProjectLocation })}>
         <option value="local">{copy.locationLocal}</option>
         <option value="cloud" disabled>{copy.locationCloud}</option>
         <option value="ssh" disabled>{copy.locationSsh}</option>
       </select>
       <small>{copy.locationNote}</small>
-    </label>
+    </label>}
     {confirming
       ? <div className="project-confirm" role="alertdialog" aria-label={copy.remove} data-testid="project-remove-confirm">
         <p>{copy.removeConfirm.replace("{name}", () => project.name)}</p>
         <div className="project-actions">
-          <button className="soft" type="button" onClick={() => setConfirming(false)}>{copy.cancel}</button>
+          <button className="soft" type="button" data-testid="project-remove-cancel" autoFocus onClick={() => mode === "remove" ? onBack() : setConfirming(false)}>{copy.cancel}</button>
           <button className="soft danger" type="button" data-testid="project-remove-accept" disabled={working}
             onClick={() => void call({ action: "remove", id: project.id }).then((ok) => { if (ok) { onChanged(); onBack(); } })}>{copy.removeAccept}</button>
         </div>
       </div>
       : <div className="project-actions">
-        <button className="soft danger" type="button" data-testid="project-remove" onClick={() => setConfirming(true)}>{copy.remove}</button>
+        {mode === "all" && <button className="soft danger" type="button" data-testid="project-remove" onClick={() => setConfirming(true)}>{copy.remove}</button>}
         <button className="primary" type="button" data-testid="project-settings-done" onClick={() => void save().then(onBack)}>{copy.settingsDone}</button>
       </div>}
   </div>;
@@ -224,7 +225,7 @@ export function CodeSidebarProject({ project, language, selected, disabled, runs
     setPreviousSelected(selected);
     if (selected) setExpanded(true);
   }
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<"rename" | "location" | "remove" | null>(null);
   const [message, setMessage] = useState("");
   const [preview, setPreview] = useState<{ folder: string; rows: TaskSummary[] | null }>();
   const body = useId();
@@ -259,6 +260,14 @@ export function CodeSidebarProject({ project, language, selected, disabled, runs
       else setMessage(failureText(copy, reply));
     } catch { setMessage(copy.failure.failed); }
   }
+  async function relocate() {
+    setMessage("");
+    try {
+      const reply = await runProjects({ action: "relocate", id });
+      if (!reply.result.ok && reply.result.failure !== "cancelled") setMessage(failureText(copy, reply));
+      menu.current?.hidePopover();
+    } catch { setMessage(copy.failure.failed); }
+  }
 
   const rows = preview?.folder === folder && preview.rows ? savedCodeRows(preview.rows, runs, filter, language) : undefined;
   const visibleRuns = runs.filter(({ title }) => title.toLowerCase().includes(filter)).toReversed();
@@ -273,13 +282,16 @@ export function CodeSidebarProject({ project, language, selected, disabled, runs
         disabled={disabled && !selected} onClick={() => { if (selected) setExpanded(true); else void open(); }}>
         <Folder size={16} /><span>{name}</span>
       </button>
-      <HistoryActionMenu panel={menu} label={copy.settingsFor.replace("{name}", () => name)} onClose={() => setSettings(false)}>
+      <HistoryActionMenu panel={menu} label={copy.settingsFor.replace("{name}", () => name)} onClose={() => setSettings(null)}>
         {settings ? <div className="sidebar-project-settings">
-          <ProjectSettings project={project} language={language} setMessage={setMessage}
+          <ProjectSettings project={project} language={language} setMessage={setMessage} mode={settings}
             onBack={() => menu.current?.hidePopover()} onChanged={() => undefined} />
         </div> : <>
-          <button type="button" onClick={() => setSettings(true)}><Settings size={15} aria-hidden="true" />{copy.settingsTitle}</button>
           <button type="button" onClick={() => void favorite()}><Star size={15} aria-hidden="true" />{favoriteLabel}</button>
+          <button type="button" onClick={() => setSettings("rename")}><Pencil size={15} aria-hidden="true" />{copy.rename}</button>
+          <button type="button" onClick={() => void relocate()}><Folder size={15} aria-hidden="true" />{copy.settingsChangeFolder}</button>
+          <button type="button" onClick={() => setSettings("location")}><Settings size={15} aria-hidden="true" />{copy.settingsLocation}</button>
+          <button type="button" onClick={() => setSettings("remove")}><Trash2 size={15} aria-hidden="true" />{copy.remove}</button>
         </>}
       </HistoryActionMenu>
     </div>
