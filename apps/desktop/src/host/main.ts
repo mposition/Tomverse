@@ -3,7 +3,7 @@ import { desktopResearchAnswerId } from "../../../../lib/desktopResearchAnswerId
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, nativeImage, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess, WebContentsView } from "electron";
 import { createHash, randomUUID } from "node:crypto";
-import { readCodeHistoryDisplay, writeCodeHistoryDisplay } from "./code-history-display";
+import { addTaskPull, readCodeHistoryDisplay, saveTaskPull, writeCodeHistoryDisplay } from "./code-history-display";
 import { snapshotCodeTask } from "./code-history-share";
 import { codeTaskShareManagement } from "../../../../lib/codeTaskShareContract";
 import { CODE_GITHUB_PROMPT_CONTEXT, CODE_TASK_TITLE_INPUT_LIMIT } from "../../../../lib/codeTaskTitleContract";
@@ -153,7 +153,8 @@ import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBra
 import { configureUpdates } from "./updates";
 import { mentionsGithub, type DesktopGithubSignIn } from "./provider-cli-github";
 import { createGitIntegration } from "./git-integration";
-import { createFixtureGhRunner, createGhRunner, ghFixtureFile, readGhStatus } from "./github-cli";
+import { createFixtureGhRunner, createGhRunner, ghFixtureFile, readGhStatus, readTaskPullWithGh } from "./github-cli";
+import { createLanePullRecorder, createTaskPullRefresher, TASK_PULL_REFRESH_MS } from "./task-pull-status";
 import { githubGitAuth } from "./plugin-github-auth";
 import { resolveProgram } from "./tool-process";
 import type { AgentGitGate, AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
@@ -675,7 +676,8 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
   const display = readCodeHistoryDisplay(codeHistoryDisplayFile(project));
   return rows.map((row) => {
     const item = row.unreadable ? undefined : display[row.id];
-    return item ? { ...row, title: item.title ?? row.title, pinnedAt: item.pinnedAt } : row;
+    const pullRequest = item?.pulls?.[0];
+    return item ? { ...row, title: item.title ?? row.title, pinnedAt: item.pinnedAt, ...(pullRequest ? { pullRequest } : {}) } : row;
   })
     .sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
 }
@@ -720,7 +722,7 @@ async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
   const previous = display[row.id];
   const title = input.action === "rename" ? cleanText(input.title, codeConnection()?.key) : previous?.title;
   const pinnedAt = input.action === "pin" ? (input.pinned ? Date.now() : undefined) : previous?.pinnedAt;
-  if (title || pinnedAt || previous?.titleRequested) display[row.id] = { ...previous, title, pinnedAt };
+  if (title || pinnedAt || previous?.titleRequested || previous?.pulls?.length) display[row.id] = { ...previous, title, pinnedAt };
   else delete display[row.id];
   writeCodeHistoryDisplay(file, display);
   state.history = state.history.map((entry) => entry.id === row.id ? { ...entry, title: title ?? row.title, pinnedAt } : entry);
@@ -5215,7 +5217,58 @@ function gitTarget() {
 const pullLinker = createPullLinker({
   currentTask: () => state.task?.id ?? null,
   ready: () => taskPulls() !== null,
-  link: async (url) => { await readTaskPullCommand({ type: "read", link: { url, environment: "" } }); },
+  link: async (url) => {
+    const id = state.task?.id;
+    if (id) recordTaskPull(codeHistoryDisplayFile(), id, url);
+    await readTaskPullCommand({ type: "read", link: { url, environment: "" } });
+  },
+});
+
+const taskPullGh = () => DESKTOP_FIXTURE_ALLOWED && fixture ? createFixtureGhRunner(ghFixtureFile(fixture.profile)) : createGhRunner();
+
+/** Puts a task's newest pull request on its row, when the row is in the open project's list. */
+function showTaskPull(file: string, id: string) {
+  if (codeHistoryDisplayFile() !== file || !state.history.some((row) => row.id === id)) return;
+  const pullRequest = readCodeHistoryDisplay(file)[id]?.pulls?.[0];
+  if (!pullRequest) return;
+  state.history = state.history.map((row) => row.id === id ? { ...row, pullRequest } : row);
+  broadcast();
+}
+
+/** A pull request a task opened: kept with the task's display data (so a restart keeps it) and read with gh right away. */
+function recordTaskPull(file: string | null, id: string, url: string) {
+  if (!file) return;
+  try { if (!addTaskPull(file, id, url)) return; }
+  catch { return; }
+  showTaskPull(file, id);
+  void taskPullRefresher.refresh("linked");
+}
+
+// Every badge of the open project's list is read with this computer's gh sign-in: on a timer, when the window gets focus, and once
+// when a pull request is recorded. A pass reads only rows that are due (task-pull-status.ts), one at a time.
+const taskPullRefresher = createTaskPullRefresher({
+  rows: () => state.history.flatMap((row) => row.pullRequest && !row.unreadable ? [{ id: row.id, pull: row.pullRequest }] : []),
+  read: async (url) => {
+    const run = taskPullGh();
+    return run ? readTaskPullWithGh(run, url) : "gh-missing";
+  },
+  save: (id, pull) => {
+    const file = codeHistoryDisplayFile();
+    if (!file || closing) return;
+    try { if (saveTaskPull(file, id, pull)) showTaskPull(file, id); }
+    catch { /* The row keeps its last state. */ }
+  },
+});
+setInterval(() => { if (!closing) void taskPullRefresher.refresh("timer"); }, TASK_PULL_REFRESH_MS).unref();
+
+// A run next to the open one (a CLI task, or a scheduled one) that opens a pull request: its task's id is known at once when Desktop
+// started it, and a scheduled run's when its task is saved.
+const lanePulls = createLanePullRecorder({
+  taskOf: (lane) => {
+    const live = interactiveCodeRuns.get(lane);
+    return live?.taskId ? { task: live.taskId, file: codeHistoryDisplayFile(live.source) } : null;
+  },
+  record: (file, task, url) => recordTaskPull(file, task, url),
 });
 
 const gitIntegration = createGitIntegration({
@@ -5332,6 +5385,9 @@ const parallel = createParallelHost({
       }
     }
     refreshHistory();
+    lanePulls.saved(key, live?.owner.aborted ? null : task?.id ?? null, codeHistoryDisplayFile(live?.source ?? projectRoot));
+    // The saved task's row may carry a pull request its run opened, not read yet.
+    void taskPullRefresher.refresh("timer");
     if (!live?.owner.aborted) void generateSavedCodeTitle(task, live?.source ?? projectRoot);
   },
   pumpApprovals: () => setImmediate(pumpApprovals),
@@ -5340,7 +5396,7 @@ const parallel = createParallelHost({
   gitAction: (lane, action, ask, review) => gateGitReview(review, interactiveCodeRuns.get(lane.key)?.owner ?? chatSession.signal, lane.active, (gate) => gitIntegration.withGate(gate, () => gitIntegration.agentFor(() => {
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
-  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active))),
+  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active, (url) => lanePulls.add(lane.key, url)))),
   // The open provider CLI task's browser server; browserAgent.run() names that task as the live run, so another lane is refused there.
   browserAgent: async (_lane, event) => {
     let answer: BrowserAgentReply | null = null;
@@ -6461,7 +6517,7 @@ function createMainWindow() {
     minWidth: Math.min(630, workArea.width), minHeight: Math.min(450, workArea.height),
   });
   mainWindow = window;
-  window.on("focus", () => void checkBrowserSession());
+  window.on("focus", () => { void checkBrowserSession(); void taskPullRefresher.refresh("focus"); });
   function keepWindowOnDisplay() {
     if (window.isDestroyed() || window.isMaximized() || window.isMinimized() || window.isFullScreen()) return;
     const bounds = window.getBounds();

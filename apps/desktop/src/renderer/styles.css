@@ -122,6 +122,15 @@ pre, code { font-family: var(--font-code); }
 .code-history-title > span { min-width: 0; }
 .code-history-title > small { flex: none; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .code-history-title > svg { flex: none; color: var(--muted); }
+/* The badge of a pull request the task opened (its row layout is in code-projects.css). */
+.projects li button.code-history-pr { position: relative; width: 26px; padding: 0; justify-content: center; border-left: 0; color: light-dark(#11664f, #89d2b8); }
+.projects li button.code-history-pr[data-state="draft"], .projects li button.code-history-pr[data-state="unchecked"] { color: var(--muted); }
+.projects li button.code-history-pr[data-state="merged"] { color: light-dark(#6a3fb8, #c7aef5); }
+.projects li button.code-history-pr[data-state="closed"] { color: light-dark(#a31535, #f09ab0); }
+.code-history-pr[data-ci]::after { content: ""; position: absolute; right: 3px; bottom: 7px; width: 6px; height: 6px; border-radius: 50%;
+  border: 1px solid var(--surface); background: light-dark(#11664f, #89d2b8); }
+.code-history-pr[data-ci="failed"]::after { background: light-dark(#a31535, #f09ab0); }
+.code-history-pr[data-ci="pending"]::after { background: light-dark(#a86a07, #f3c57a); }
 
 .desktop-plugins { width: 100%; max-width: 1160px; margin: 32px auto; }
 .desktop-plugins-heading { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }

@@ -39,6 +39,9 @@
 .code-project-tasks .code-history-row { position: relative; grid-template-columns: minmax(0, 1fr); }
 .code-project-tasks .history-action-trigger--row { position: absolute; inset-block-start: 0; inset-inline-end: 0; opacity: 0; background: var(--raised); }
 .code-project-tasks .code-history-row:is(:hover, :focus-within) .history-action-trigger--row { opacity: 1; }
+/* A pull request badge keeps a column at the row's end; the menu button then overlays the title just before it. */
+.code-project-tasks .code-history-row:has(> .code-history-pr) { grid-template-columns: minmax(0, 1fr) auto; }
+.code-project-tasks .code-history-row:has(> .code-history-pr) > .history-action-trigger--row { inset-inline-end: 26px; }
 .code-sidebar-project .code-project-tasks > ul { margin-inline-start: 0; }
 .code-project-tasks .code-history-title { font-size: 13px; font-weight: 400; }
 .code-sidebar-project-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
