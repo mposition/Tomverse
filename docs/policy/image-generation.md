@@ -628,6 +628,7 @@ gate 없이 노출되는 배포 창은 금지된다. UI 비노출은 보안 경�
 Ideogram·Seedream·Recraft 세 공급자의 승인 판매가는 기본 카탈로그에 포함되며, 명시적인 관리자 보류·끄기가 우선한다.
 운영 서버에는 공급자별 키와 일·월 예산이 필요하다. 예산 변수명은
 `IMAGE_PROVIDER_{IDEOGRAM,BYTEPLUS,RECRAFT}_COST_MICROUSD_PER_{DAY,MONTH}`이다.
+MiniMax는 모델을 켤 때 같은 형식의 `IMAGE_PROVIDER_MINIMAX_COST_MICROUSD_PER_{DAY,MONTH}`가 필요하다.
 
 Seedream 키는 [BytePlus 싱가포르 ModelArk 콘솔](https://ai.byteplus.com/ark/region:ap-southeast-1/apikey)에서
 Tomverse 프로젝트에 발급해 `ARK_API_KEY`로 저장한다. 사진 편집에는 기존 편집 스위치가 적용된다.
@@ -639,7 +640,8 @@ MiniMax H3 Image는 채팅과 같은 `MINIMAX_API_KEY`로 `POST https://api.mini
 프롬프트 보강은 `disable_prompt_enhanced: true`로 끈다. 보강은 따로 과금되는 재작성이라 상한을 둘 수 없고,
 Tomverse에는 이미 Prompt Refiner가 있다. MiniMax는 토큰 단위로 과금하므로(1M당 입력 텍스트 $2.30, 출력 이미지 $3.80)
 가격표가 1K 텍스트→이미지 총액으로 보여 주는 $0.02179를 출력 원가 하한(21,790µUSD)으로 두고, 프롬프트는
-기존 프롬프트 예산(1,000토큰을 $5/M로 계산)이 덮는다. 최악 비용이 26,790µUSD라 크레딧당 900µUSD 상한에서
+기존 프롬프트 예산(1,000토큰을 $5/M로 계산)이 덮는다. 정산은 응답 `usage`의 입력 텍스트 토큰으로
+프롬프트 비용을 매기고, 보고되지 않으면 예약한 프롬프트 상한으로 매긴다. 최악 비용이 26,790µUSD라 크레딧당 900µUSD 상한에서
 최소 판매가는 30크레딧이다. 코드 registry에는 행이 없고, 운영자가 카탈로그 탭에서 공급자 `minimax`로 추가한다.
 HTTP 422와 장별 오류 1026(프롬프트)·1027(결과물)은 검열 거절로 분류하며 과금되지 않는다. 편집(`/v1/images/edits`)은 범위 밖이다.
 [MiniMax 이미지 API](https://platform.minimax.io/docs/api-reference/image-generation-h3-generations) · [MiniMax 가격](https://platform.minimax.io/docs/pricing/overview)

@@ -1579,8 +1579,15 @@ const generateWithDirectRaster = async (
     error.reportedCostMicroUsd = reportedCostMicroUsd;
     throw error;
   }
+  // Seedream and Recraft include the prompt in the image price. MiniMax bills its
+  // text tokens on top, and settlement charges the prompt from `inputTokens`; an
+  // unreported count settles at the reserved prompt bound rather than at zero.
+  const tokenCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const usage = isMiniMax ? payload?.usage : null;
+  const inputTokens = !isMiniMax ? 0
+    : tokenCount(usage?.input_tokens_details?.text_tokens) ?? tokenCount(usage?.input_tokens) ?? IMAGE_PROMPT_MAX_TOKENS;
   return {
-    imageBytes: bytes, mimeType: "image/png", inputTokens: 0, outputTokens: 0, thinkingTokens: 0,
+    imageBytes: bytes, mimeType: "image/png", inputTokens, outputTokens: tokenCount(usage?.output_tokens) ?? 0, thinkingTokens: 0,
     providerRequestId: requestId, provenance: [...model.provenance],
     outputWidth: dimensions.width, outputHeight: dimensions.height, requestParams,
     providerUsage: isSeedream || isMiniMax ? numericUsage(payload.usage) : numericUsage({ credits: payload.credits }),

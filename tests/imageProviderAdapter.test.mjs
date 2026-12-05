@@ -741,7 +741,10 @@ test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and k
   const sharp = (await import("sharp")).default;
   const square = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: "yellow" } }).png().toBuffer();
   const item = { b64_json: square.toString("base64"), size: "1024x1024", revised_prompt: "private brief" };
-  const usage = { generated_images: 1, input_tokens: 12, output_tokens: 4096, output_tokens_details: { image_tokens: 4096 } };
+  const usage = {
+    generated_images: 1, input_tokens: 12, output_tokens: 4096,
+    input_tokens_details: { text_tokens: 10, image_tokens: 2 }, output_tokens_details: { image_tokens: 4096 },
+  };
   const network = t.mock.method(globalThis, "fetch");
   setActiveImageModelCatalog([model]);
   try {
@@ -771,6 +774,18 @@ test("MiniMax H3 Image sends one 1K PNG request without prompt enhancement and k
       assert.equal(result.providerUsage.output_tokens, 4096);
       assert.equal(result.providerUsage["output_tokens_details.image_tokens"], 4096);
       assert.ok(!Object.hasOwn(result.requestParams, "prompt"));
+      // MiniMax bills prompt text on top of the image, and settlement charges the
+      // prompt from `inputTokens`: the text count, never the photo's share.
+      assert.equal(result.inputTokens, 10);
+      assert.equal(result.outputTokens, 4096);
+      const reply = body => async () => Response.json({ data: [item], request_id: "mm-req-2", ...body });
+      network.mock.mockImplementation(reply({ usage: { input_tokens: 7 } }));
+      assert.equal((await generateImageWithProvider(request)).inputTokens, 7);
+      // Unreported: settle at the reserved prompt bound, not at zero.
+      network.mock.mockImplementation(reply({}));
+      assert.equal((await generateImageWithProvider(request)).inputTokens, 1_000);
+      network.mock.mockImplementation(reply({ usage: { input_tokens: -1 } }));
+      assert.equal((await generateImageWithProvider(request)).inputTokens, 1_000);
 
       const small = (await sharp({ create: { width: 64, height: 64, channels: 3, background: "red" } }).png().toBuffer()).toString("base64");
       for (const [reply, phase, produced] of [

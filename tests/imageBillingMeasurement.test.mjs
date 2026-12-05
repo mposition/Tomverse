@@ -551,3 +551,23 @@ test("a draft made after confirming terms is one the judge admits, for Google an
   const flareReview = review(base("openai", "gpt-image-2.6-flare", { outputMimeTypes: ["image/png"] }), [termsRow("t", "openai", "gpt-image-2.6-flare", flareTerms, "2026-11-13")], flare);
   assert.deepEqual(flareReview.reasons, []);
 });
+
+test("drafts: a direct raster provider keeps only the options its adapter sends, never below the contract cost", () => {
+  const sources = ["https://platform.minimax.io/docs/pricing/overview"];
+  const option = (quality, size, outputCostMicroUsd) => ({ quality, size, outputCostMicroUsd, outputTokens: null });
+  // The pages give one 1K price; the draft task spreads it over every quality and 1K size.
+  const answer = {
+    options: ["low", "medium", "high"].flatMap((quality) =>
+      ["1024x1024", "1536x1024", "1024x1536"].map((size) => option(quality, size, 21_000))),
+    outputUsdPerMTok: 3.8, thinkingCapMicroUsd: null, noPriceReason: null,
+  };
+  const draft = imageDraftFromAnswer(answer, sources, "MiniMax-H3-Image", "minimax");
+  assert.deepEqual(draft.prices.map((price) => [price.quality, price.size, price.outputCostMicroUsd]), [["medium", "1024x1024", 21_790]]);
+  assert.equal(draft.verification.thinkingCapMicroUsd, 0);
+  assert.equal(draft.prices[0].credits, 30);
+  // Nothing the adapter can send: refused rather than drafted for the judge to reject.
+  assert.throws(
+    () => imageDraftFromAnswer({ ...answer, options: [option("high", "1536x1024", 50_000)] }, sources, "MiniMax-H3-Image", "minimax"),
+    (error) => error.code === "draft_rejected"
+  );
+});
