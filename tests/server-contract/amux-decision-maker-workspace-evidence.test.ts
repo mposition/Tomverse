@@ -23,8 +23,11 @@ mock.module(mod("lib/amux/v22TaskResultStore.ts"), { namedExports: {
   openAmuxV22TaskPatchRow: async () => runPatchText,
   v22TaskResultIdeaId: () => "idea-1",
 } });
+// The Task's whole card body as the content store opens it; null when it cannot.
+let cardBody: Record<string, unknown> | null = null;
 mock.module(mod("lib/amux/v22ResultReviewService.ts"), { namedExports: {
   openCompletionCriteria: async () => criteria,
+  openCardBody: async () => cardBody,
 } });
 // The rejected reviews as the store opens them (the sealed bodies are the DB
 // suite's): rows in, the readable entries and the unread count out.
@@ -44,8 +47,10 @@ const service = import(mod("lib/amux/decisionMakerWorkspaceService.ts"));
 const settlementCore = import(mod("lib/amux/dmOwnerSettlementCore.ts"));
 const findingsCore = import(mod("lib/amux/v52ReviewFindingsCore.ts"));
 
+// No sealed card body (a legacy card), so CONTEXT.md holds only what the
+// tests below give it; the card's own body has its own test.
 const sealed = {
-  taskId: "t", sourceSnapshot: null, bodyCiphertext: new Uint8Array([1]), bodyKeyId: "k", bodyKeyVersion: 1,
+  taskId: "t", sourceSnapshot: null, bodyCiphertext: null as Uint8Array | null, bodyKeyId: "k", bodyKeyVersion: 1,
   bodyDigest: "d", bodyDigestKeyId: "dk", attemptId: "a", resultIdeaId: "idea-1", ciphertext: new Uint8Array([1]),
   keyId: "k", keyVersion: 1, digest: "d", digestKeyId: "dk", sourceSha256: "s", bodyPurgedAt: null,
 };
@@ -219,6 +224,57 @@ test("a settlement's and a result review's workspace hold the cards the Task dep
   // No dependencies, no file: the files the card names, as before.
   const none = (await openDecisionMakerWorkspaceEvidence({ kind: "result_review", ...sealed, dependencies: [] }))!;
   assert.deepEqual(none.files.map((file: { name: string }) => file.name), ["CRITERIA.md", "FINDINGS.md"]);
+});
+
+// 2026-12-05 (AMUX-PUBLIC-003, CC-314): the worker asked for "the scopeIn
+// candidates" and the DM, which had only the question, handed it to a person.
+test("CONTEXT.md carries the Task's own card, whole, and a card that cannot be read stops nothing", async () => {
+  const { openDecisionMakerWorkspaceEvidence } = await service;
+  const { AMUX_V22_OWNER_QUESTION_MARKER } = await import(mod("lib/amux/v22OwnerQuestionCore.ts"));
+  const withBody = { ...sealed, bodyCiphertext: new Uint8Array([1]) };
+  const candidates = ["(A) site-wide SoftwareApplication with a Free Offer", "(B) /pricing-only Offer list",
+    "(C) other minimal schema.org shape"];
+  cardBody = { problem: "Choose the pricing structured data shape.", scopeIn: candidates,
+    scopeOut: ["No file changes."], completionCriteria: ["One candidate is chosen with reasons."] };
+  const cardText = [
+    "# The card this Task was approved from", "",
+    "The card's own approved text, whole: where a brief or a question names its scope, candidates or criteria, they are these.",
+    "", "Problem:", "Choose the pricing structured data shape.",
+    "", "In scope:", ...candidates.map((item) => `- ${item}`),
+    "", "Out of scope:", "- No file changes.",
+    "", "Completion criteria:", "- One candidate is chosen with reasons.",
+  ].join("\n");
+  const context = (files: Array<{ name: string; text: string }>) => files.find((file) => file.name === "CONTEXT.md")?.text;
+  try {
+    // A question: what the worker found, then the card.
+    resultText = `${AMUX_V22_OWNER_QUESTION_MARKER} ${JSON.stringify({ question: "Which candidates?",
+      unblocks: "the design", options: [], context: "The brief names scopeIn candidates." })}`;
+    const asked = (await openDecisionMakerWorkspaceEvidence({ kind: "v22_question", ...withBody }))!;
+    assert.equal(context(asked.files), `The brief names scopeIn candidates.\n\n${cardText}`);
+    assert.deepEqual(asked.excluded, {});
+    // A question with no context of its own still gets the card.
+    resultText = `${AMUX_V22_OWNER_QUESTION_MARKER} ${JSON.stringify({ question: "Which?", unblocks: "u", options: [] })}`;
+    assert.equal(context((await openDecisionMakerWorkspaceEvidence({ kind: "v22_question", ...withBody }))!.files), cardText);
+    // A result review: the card, then the cards the Task depends on.
+    resultText = "The run's whole report.";
+    const review = (await openDecisionMakerWorkspaceEvidence({ kind: "result_review", ...withBody, dependencies: [{
+      id: "id-2", label: "AMUX-PUBLIC-002", status: "done", cardTitle: "AMUX Task", sourceSystem: "admin-idea-v4",
+      sourceSnapshot: null, v4TitleCiphertext: null, v4TitleKeyId: null, v4TitleKeyVersion: null, v4TitleDigest: null,
+      v4TitleDigestKeyId: null, attemptId: "a2", resultIdeaId: "idea-1", keyId: "k", keyVersion: 1, digest: "d",
+      digestKeyId: "dk", sourceSha256: "s", bodyPurgedAt: null }] }))!;
+    assert.deepEqual(review.files.map((file: { name: string }) => file.name), ["CRITERIA.md", "FINDINGS.md", "CONTEXT.md"]);
+    assert.ok(context(review.files)!.startsWith(`${cardText}\n\n# The cards this Task depends on\n`));
+    // A sealed body that cannot be opened is said so; nothing is counted missing.
+    cardBody = null;
+    const unread = (await openDecisionMakerWorkspaceEvidence({ kind: "settlement", settlementKind: "stopped",
+      pullPatch: null, runPatch: null, reviews: [], ...withBody }))!;
+    assert.equal(context(unread.files),
+      "# The card this Task was approved from\n\n(The card's text could not be read.)");
+    assert.deepEqual(unread.excluded, {});
+  } finally {
+    cardBody = null;
+    resultText = "The run's whole report.";
+  }
 });
 
 test("evidence the card points at that cannot be read is left out, by count, so nothing is sent", async () => {

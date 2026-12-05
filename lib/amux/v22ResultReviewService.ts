@@ -6,6 +6,8 @@ import { takeAuditChainLock, writeSystemAuditLog } from "@/lib/adminAudit";
 import { AMUX_SYSTEM_AUDIT_ACTOR } from "@/lib/amux/auditContract";
 import { AMUX_DM_PENDING_SCAN, AMUX_DM_TICK_LIMIT } from "@/lib/amux/decisionMakerCore";
 import { BoardImportError } from "@/lib/amux/boardImportCore";
+import { amuxCardBodyTexts, parseAmuxCardBody, withAmuxCardBodyTexts,
+  type AmuxCardBody } from "@/lib/amux/cardBodyCore";
 import { openAmuxContent, verifyAmuxContentDigest } from "@/lib/amux/ideaCrypto";
 import { loadAmuxContentKeyRing } from "@/lib/amux/ideaKeyStore";
 import { readDecisionMakerSwitchesOrThrow } from "@/lib/amux/decisionMakerSwitchStore";
@@ -78,12 +80,11 @@ export async function readAmuxV22ResultReviewSyncRows(tx: Prisma.TransactionClie
   return { pending, closing };
 }
 
-/** The Task's approved completion criteria, opened from its sealed body, or
- * null when they cannot be read. The owner queue settlement reads them too
- * (dmOwnerSettlementService.ts). */
-export async function openCompletionCriteria(row: Pick<PendingReview, "ideaId" | "taskId" |
-  "bodyCiphertext" | "bodyKeyId" | "bodyKeyVersion" | "bodyDigest" | "bodyDigestKeyId">):
-  Promise<string[] | null> {
+type SealedCardBody = Pick<PendingReview, "ideaId" | "taskId" |
+  "bodyCiphertext" | "bodyKeyId" | "bodyKeyVersion" | "bodyDigest" | "bodyDigestKeyId">;
+
+/** The Task's sealed body as it was stored, or null when it cannot be read. */
+async function openCardBodyJson(row: SealedCardBody): Promise<unknown> {
   if (!row.bodyCiphertext || !row.bodyKeyId || !row.bodyKeyVersion ||
       !row.bodyDigest || !row.bodyDigestKeyId) return null;
   const keys = await loadAmuxContentKeyRing([
@@ -94,16 +95,32 @@ export async function openCompletionCriteria(row: Pick<PendingReview, "ideaId" |
       keyId: row.bodyKeyId, keyVersion: row.bodyKeyVersion }, "card_body", row.taskId, keys);
     if (!verifyAmuxContentDigest(plain, "card_body", row.taskId, row.bodyDigest,
       row.bodyDigestKeyId, keys)) return null;
-    const criteria = (JSON.parse(plain.toString("utf8")) as
-      { completionCriteria?: unknown }).completionCriteria;
-    if (!Array.isArray(criteria) || criteria.length === 0 ||
-        !criteria.every((item) => typeof item === "string" && item.trim().length > 0)) return null;
-    // A criterion that names another card by its plan id reaches the
-    // Decision Maker with that card's number (planLocalRefCore.ts).
-    const texts = criteria as string[];
-    return texts.some(mentionsAmuxPlanCardRef) ?
-      resolveAmuxPlanCardRefList(texts, await readAmuxPlanCardRefs(row.ideaId)) : texts;
+    return JSON.parse(plain.toString("utf8")) as unknown;
   } finally { plain?.fill(0); }
+}
+
+/** A card text that names another card by its plan id reaches the Decision
+ * Maker with that card's number (planLocalRefCore.ts). */
+const resolveRefs = async (ideaId: string, texts: string[]) => texts.some(mentionsAmuxPlanCardRef) ?
+  resolveAmuxPlanCardRefList(texts, await readAmuxPlanCardRefs(ideaId)) : texts;
+
+/** The Task's approved completion criteria, opened from its sealed body, or
+ * null when they cannot be read. The owner queue settlement reads them too
+ * (dmOwnerSettlementService.ts). */
+export async function openCompletionCriteria(row: SealedCardBody): Promise<string[] | null> {
+  const body = await openCardBodyJson(row);
+  const criteria = body && typeof body === "object" ?
+    (body as { completionCriteria?: unknown }).completionCriteria : undefined;
+  if (!Array.isArray(criteria) || criteria.length === 0 ||
+      !criteria.every((item) => typeof item === "string" && item.trim().length > 0)) return null;
+  return resolveRefs(row.ideaId, criteria as string[]);
+}
+
+/** The Task's whole approved body (problem, scope in and out, criteria), or
+ * null when it cannot be read (owner decision 2026-12-05, cardBodyCore.ts). */
+export async function openCardBody(row: SealedCardBody): Promise<AmuxCardBody | null> {
+  const body = parseAmuxCardBody(await openCardBodyJson(row));
+  return body && withAmuxCardBodyTexts(body, await resolveRefs(row.ideaId, amuxCardBodyTexts(body)));
 }
 
 /**
