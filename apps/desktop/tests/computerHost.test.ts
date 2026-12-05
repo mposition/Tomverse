@@ -378,8 +378,8 @@ test("a refusal that sent nothing does not move the baseline, so the person's in
   assert.equal(r.host.state().control, "stopped");
 });
 
-test("a refusal because the pointer, the window under it or the focus changed under the input is the person's: the agent stops", async () => {
-  for (const reason of ["cursor-moved", "changed", "focus-lost", "user-input"]) {
+test("a refusal because the pointer or the focus changed under the input is the person's: the agent stops", async () => {
+  for (const reason of ["cursor-moved", "focus-lost", "user-input"]) {
     const r = rig();
     await r.ask({ tool: "screenshot" });
     r.backend.act = async () => ({ performed: false, reason });
@@ -393,7 +393,8 @@ test("a refusal because the pointer, the window under it or the focus changed un
 });
 
 test("standing refusals do not stop the agent", async () => {
-  for (const reason of ["denied", "resized", "outside", "cursor-failed", "no-focus", "something-new"]) {
+  // "changed": another window came under the point, which the agent's own first click may have opened.
+  for (const reason of ["denied", "resized", "outside", "cursor-failed", "no-focus", "changed", "something-new"]) {
     const r = rig();
     await r.ask({ tool: "screenshot" });
     r.backend.act = async () => ({ performed: false, reason });

@@ -64,7 +64,8 @@ export function keyInput(key: string): { ctrl: boolean; shift: boolean; vk: numb
  * was being sent. A display that changed size, or a window the agent never operates at the point, is a standing condition.
  */
 export function isUserIntervention(reason: string): boolean {
-  return reason === "cursor-moved" || reason === "focus-lost" || reason === "user-input" || reason === "changed";
+  // "changed" (another window came under the point) is not: the agent's own first click may have opened it, so it is a refusal to look again.
+  return reason === "cursor-moved" || reason === "focus-lost" || reason === "user-input";
 }
 
 const INTERRUPTION: Record<string, string> = {
