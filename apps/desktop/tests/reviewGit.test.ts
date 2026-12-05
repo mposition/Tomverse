@@ -20,6 +20,9 @@ const discard = (folder: string) => {
   try { rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }); } catch { /* left for the OS to clean */ }
 };
 
+const privateDir = realpathSync(mkdtempSync(join(tmpdir(), "tomverse-review-private-")));
+process.once("exit", () => rmSync(privateDir, { recursive: true, force: true }));
+
 function makeRepo(t: test.TestContext) {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "tomverse-review-git-")));
   t.after(() => discard(temp));
@@ -135,7 +138,7 @@ test("automatic review of a task that starts on a dirty tree sends only what cha
   writeFileSync(join(root, "draft.ts"), "export const draft = 1;\n");
   const state = git(root, "status", "--porcelain");
   const index = readFileSync(join(root, ".git", "index"));
-  const base = await captureTaskReviewBase(project);
+  const base = await captureTaskReviewBase(project, privateDir);
   assert.ok(typeof base === "object");
   // A task that changed nothing (only Git or questions) has nothing to review.
   assert.deepEqual(await readTaskReviewPatch(project, base), { reason: "empty" });
@@ -166,8 +169,10 @@ test("automatic review snapshots never touch the repository's objects, run no ho
   writeFileSync(join(hooks, "post-index-change"), "#!/bin/sh\necho ran > " + JSON.stringify(marker.replaceAll("\\", "/")) + "\n", { mode: 0o755 });
   const objects = () => git(root, "count-objects", "-v");
   const before = objects();
-  const base = await captureTaskReviewBase(project);
+  const base = await captureTaskReviewBase(project, privateDir);
   assert.ok(typeof base === "object");
+  // The store lives in the app's protected folder, not in the temp folder a CLI sandbox may write.
+  assert.ok(base.store.startsWith(join(privateDir, "review-snapshots")));
   writeFileSync(join(root, "notes.txt"), "one\r\nTWO\r\nthree\r\nfour\r\n");
   writeFileSync(join(root, ".env.local"), "TOKEN=never-stored\n");
   const result = await readTaskReviewPatch(project, base);
@@ -181,7 +186,7 @@ test("automatic review snapshots never touch the repository's objects, run no ho
   assert.throws(() => readFileSync(marker), /ENOENT/);
   disposeTaskReviewBase(base);
   if (process.platform !== "win32") {
-    const again = await captureTaskReviewBase(project);
+    const again = await captureTaskReviewBase(project, privateDir);
     assert.ok(typeof again === "object");
     chmodSync(join(root, "README.md"), 0o755);
     const mode = await readTaskReviewPatch(project, again);
@@ -194,14 +199,14 @@ test("automatic review snapshots never touch the repository's objects, run no ho
 test("automatic review sends nothing once HEAD leaves the line the task started on, and a filter driver stops the snapshot", { skip: !gitAvailable }, async (t) => {
   const { root } = makeRepo(t);
   const project = bindProjectRoot(root);
-  const base = await captureTaskReviewBase(project);
+  const base = await captureTaskReviewBase(project, privateDir);
   assert.ok(typeof base === "object");
   git(root, "checkout", "-q", "--orphan", "elsewhere");
   git(root, "commit", "-q", "-m", "unrelated");
   assert.deepEqual(await readTaskReviewPatch(project, base), { reason: "diff" });
   disposeTaskReviewBase(base);
   git(root, "config", "filter.custom.clean", "cat");
-  assert.notEqual(typeof await captureTaskReviewBase(project), "object");
+  assert.notEqual(typeof await captureTaskReviewBase(project, privateDir), "object");
 });
 
 test("after Desktop rebuilds the branch on a newer base, the review restarts from that base and sends only the replayed commits", { skip: !gitAvailable }, async (t) => {
@@ -215,7 +220,7 @@ test("after Desktop rebuilds the branch on a newer base, the review restarts fro
   const newer = git(root, "rev-parse", "HEAD");
   git(root, "switch", "-q", "main");
   writeFileSync(join(root, "README.md"), "other work in progress\n");
-  const base = await captureTaskReviewBase(project);
+  const base = await captureTaskReviewBase(project, privateDir);
   assert.ok(typeof base === "object");
   writeFileSync(join(root, "src", "task.ts"), "export const task = 1;\n");
   git(root, "add", "src/task.ts");
@@ -254,10 +259,10 @@ test("a tracked file reached through a linked directory outside the project is n
   writeFileSync(join(outside, "a.txt"), "outside bytes\n");
   rmSync(join(root, "linked"), { recursive: true, force: true });
   symlinkSync(outside, join(root, "linked"), process.platform === "win32" ? "junction" : "dir");
-  assert.equal(await captureTaskReviewBase(project), "dirty");
+  assert.equal(await captureTaskReviewBase(project, privateDir), "dirty");
   rmSync(join(root, "linked"), { recursive: true, force: true });
   git(root, "checkout", "--", "linked/a.txt");
-  const base = await captureTaskReviewBase(project);
+  const base = await captureTaskReviewBase(project, privateDir);
   assert.ok(typeof base === "object");
   assert.equal(await reanchorTaskReviewBase(base, { sha: "0".repeat(40), replayed: 1 }), "workspace");
 });
@@ -265,7 +270,7 @@ test("a tracked file reached through a linked directory outside the project is n
 test("automatic review captures only changes since the clean starting commit, including new files and edits committed during the task", { skip: !gitAvailable }, async (t) => {
   const { root } = makeRepo(t);
   const project = bindProjectRoot(root);
-  const base = await captureTaskReviewBase(project);
+  const base = await captureTaskReviewBase(project, privateDir);
   assert.ok(typeof base === "object");
   writeFileSync(join(root, "fresh.ts"), "export const fresh = 1;\n");
   writeFileSync(join(root, "README.md"), "updated readme\n");

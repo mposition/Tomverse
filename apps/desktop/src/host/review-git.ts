@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { gitEnv, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
@@ -125,7 +124,7 @@ async function safeTaskReviewGit(project: ProjectRoot) {
  * alternate and never written), an optional private index replaces the person's, and no hook runs.
  */
 async function storeGit(base: { executable: string; root: string; store: string; objects: string }, args: string[],
-  { index, input, maxBuffer = 16 * 1024 * 1024 }: { index?: string; input?: string; maxBuffer?: number } = {}) {
+  { index, input, maxBuffer = 16 * 1024 * 1024 }: { index?: string; input?: string | Buffer; maxBuffer?: number } = {}) {
   return await new Promise<string>((resolve, reject) => {
     const child = execFile(base.executable, [...gitOptions, "-c", "core.hooksPath=" + join(base.store, "no-hooks"), "-C", base.root, ...args], {
       env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "",
@@ -134,6 +133,31 @@ async function storeGit(base: { executable: string; root: string; store: string;
     }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
     child.stdin?.end(input ?? "");
   });
+}
+
+/**
+ * A regular file inside the project, read through the one handle whose real location was checked: the handle's file must be the
+ * same file (device and inode) as the project file its real path names, before and after the read, so a link swapped into the path
+ * after the check cannot redirect the bytes outside the project. "missing" when it does not exist; null when it cannot be used.
+ */
+function readProjectFile(absolute: string, realRoot: string): { bytes: Buffer; executable: boolean } | "missing" | null {
+  let handle: number;
+  try { handle = openSync(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); }
+  catch (error) { return ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "") ? "missing" : null; }
+  try {
+    const opened = fstatSync(handle, { bigint: true });
+    if (!opened.isFile() || opened.nlink > 1n || opened.size > BigInt(MAX_SNAPSHOT_FILE_BYTES)) return null;
+    const sameFile = (path: string) => { const info = lstatSync(path, { bigint: true }); return info.isFile() && info.ino === opened.ino && info.dev === opened.dev; };
+    const real = realpathSync.native(absolute);
+    if (!inProjectFolder(realRoot, real) || !sameFile(real)) return null;
+    const bytes = readFileSync(handle);
+    if (bytes.length > MAX_SNAPSHOT_FILE_BYTES || realpathSync.native(absolute) !== real || !sameFile(real)) return null;
+    return { bytes, executable: (Number(opened.mode) & 0o111) !== 0 };
+  } catch {
+    return null;
+  } finally {
+    closeSync(handle);
+  }
 }
 
 /**
@@ -151,25 +175,24 @@ async function snapshotTree(base: { executable: string; root: string; store: str
     .split("\0").filter(Boolean);
   const changed = [...new Set(status.map((row) => row.slice(3)))];
   if (changed.length > MAX_SNAPSHOT_PATHS) return null;
-  const present: Array<{ path: string; executable: boolean }> = [];
+  const present: Array<{ path: string; executable: boolean; bytes: Buffer }> = [];
   const removed: string[] = [];
   const realRoot = realpathSync.native(root);
   for (const path of changed) {
     if (path.includes("\uFFFD") || /[\u0000-\u001f]/.test(path)) return null;
     const absolute = join(root, path);
     if (!inProjectFolder(root, absolute)) return null;
-    let info: ReturnType<typeof lstatSync> | undefined;
-    try { info = lstatSync(absolute); } catch { removed.push(path); continue; }
-    if (!info.isFile() || info.size > MAX_SNAPSHOT_FILE_BYTES) return null;
-    // lstat and git follow a linked directory on the way to the file: its real location must still be inside the project.
-    let real: string;
-    try { real = realpathSync.native(absolute); } catch { return null; }
-    if (!inProjectFolder(realRoot, real)) return null;
-    present.push({ path, executable: (Number(info.mode) & 0o111) !== 0 });
+    const file = readProjectFile(absolute, realRoot);
+    if (file === "missing") { removed.push(path); continue; }
+    if (!file) return null;
+    present.push({ path, ...file });
   }
-  const blobs = present.length
-    ? (await storeGit(base, ["hash-object", "-w", "--stdin-paths"], { input: present.map(({ path }) => path).join("\n") + "\n" })).trim().split("\n")
-    : [];
+  // Git gets the bytes Desktop read, not the path: it applies the path's attributes (line endings) without opening the file again.
+  const blobs: string[] = [];
+  for (let i = 0; i < present.length; i += 8) {
+    blobs.push(...await Promise.all(present.slice(i, i + 8).map(async ({ path, bytes }) =>
+      (await storeGit(base, ["hash-object", "-w", "--stdin", "--path=" + path], { input: bytes })).trim())));
+  }
   if (blobs.length !== present.length || blobs.some((id) => !/^[0-9a-f]{40,64}$/.test(id))) return null;
   const index = join(base.store, "index-" + process.hrtime.bigint().toString(36));
   try {
@@ -195,13 +218,16 @@ async function snapshotTree(base: { executable: string; root: string; store: str
  * Where a task's own changes start: the working tree as it is before the task, local edits of other work included, so that what
  * the review sends is only what changed during the task. The snapshot's objects live in a private folder, not in the repository.
  */
-export async function captureTaskReviewBase(project: ProjectRoot): Promise<TaskReviewGit | "workspace" | "dirty"> {
+export async function captureTaskReviewBase(project: ProjectRoot, privateRoot: string): Promise<TaskReviewGit | "workspace" | "dirty"> {
   let store: string | undefined;
   try {
     const repo = await safeTaskReviewGit(project);
     if (!repo) return "workspace";
     const objects = resolve(repo.root, (await git(repo.executable, repo.root, ["rev-parse", "--git-path", "objects"])).trim());
-    store = mkdtempSync(join(tmpdir(), "tomverse-review-"));
+    // The app's own data folder, which no CLI sandbox may write: a hook or a linked object folder planted in the store would otherwise
+    // run, or write, outside the sandbox when the runner calls Git on it.
+    mkdirSync(join(privateRoot, "review-snapshots"), { recursive: true });
+    store = mkdtempSync(join(privateRoot, "review-snapshots", "task-"));
     stores.add(store);
     mkdirSync(join(store, "objects"));
     const base = { ...repo, store, objects };

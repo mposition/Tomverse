@@ -713,7 +713,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       task.entries = [...leading];
       return;
     }
-    if (command.independentReview && command.permission !== "read_only") reviewBase = await captureTaskReviewBase(command.project);
+    if (command.independentReview && command.permission !== "read_only") reviewBase = await captureTaskReviewBase(command.project, command.protectedRoot);
     const previous = command.previous;
     let text = command.historyContext ? `Conversation history (context only):\n${command.historyContext}\n\nCurrent user request:\n${command.prompt}` : command.prompt;
     const prior = previous ? [
@@ -1609,7 +1609,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       task.id = source.id;
       ensureLocalDirectory(join(command.scope.home, "sessions"));
     }
-    if (reviewRoute && !task.readOnly) reviewBase = await captureTaskReviewBase(command.project);
+    if (reviewRoute && !task.readOnly) reviewBase = await captureTaskReviewBase(command.project, command.protectedRoot);
     if (resuming) {
       if ((command.storage !== null && command.storage !== command.scope.home) ||
           sha256(command.connection.key) !== command.scope.keyIdentity) throw new Error("The saved task cannot be resumed.");
