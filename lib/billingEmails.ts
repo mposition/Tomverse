@@ -1,6 +1,10 @@
 import "server-only";
 
 import { EMAIL_FONT_STACK } from "@/lib/emailTypography";
+import {
+  isGoodwillReasonCode,
+  type GoodwillReasonCode,
+} from "@/lib/goodwillCreditGrantCore";
 
 type EmailLanguage = "en" | "ko" | "zh" | "fr" | "de" | "es" | "pt";
 
@@ -1035,6 +1039,214 @@ export function buildAdminPlanChangedEmail(input: {
       <p>You can review the current plan from <strong>Settings &gt; Plan</strong>.</p>
     `,
     "en"
+  );
+  return { subject, text, html };
+}
+
+type GoodwillReasonLabels = Record<GoodwillReasonCode, string>;
+
+const goodwillCreditsCopy: Record<
+  EmailLanguage,
+  {
+    subject: (credits: string) => string;
+    title: string;
+    intro: string;
+    creditsLabel: string;
+    reasonLabel: string;
+    expiresLabel: string;
+    note: string;
+    reasons: GoodwillReasonLabels;
+  }
+> = {
+  en: {
+    subject: (credits) => `You received ${credits} Tomverse credits`,
+    title: "Credits added to your account",
+    intro: "The Tomverse team added credits to your account.",
+    creditsLabel: "Credits",
+    reasonLabel: "Reason",
+    expiresLabel: "Valid until",
+    note: "They are used after your plan credits and purchased credits. You can see your balance in Settings > Plan.",
+    reasons: {
+      service_outage: "Service outage or disruption",
+      failed_response: "A failed or incomplete answer",
+      response_quality: "An answer below our quality standard",
+      billing_error: "A billing error",
+      feature_issue: "A feature that did not work as described",
+      support_delay: "A delayed support response",
+      customer_satisfaction: "A thank-you from the Tomverse team",
+      bug_report_reward: "Thanks for reporting a bug or feedback",
+      event_reward: "An event or promotion reward",
+      other: "A note from the Tomverse team",
+    },
+  },
+  ko: {
+    subject: (credits) => `Tomverse 크레딧 ${credits}이 지급되었습니다`,
+    title: "계정에 크레딧이 추가되었습니다",
+    intro: "Tomverse 팀이 회원님의 계정에 크레딧을 지급했습니다.",
+    creditsLabel: "크레딧",
+    reasonLabel: "지급 사유",
+    expiresLabel: "사용 기한",
+    note: "플랜 크레딧과 구입한 크레딧을 모두 쓴 뒤에 사용됩니다. 잔액은 설정 > 플랜에서 확인할 수 있습니다.",
+    reasons: {
+      service_outage: "서비스 장애 또는 중단",
+      failed_response: "응답 실패 또는 미완성 응답",
+      response_quality: "품질 기준에 못 미친 응답",
+      billing_error: "결제 오류",
+      feature_issue: "안내와 다르게 동작한 기능",
+      support_delay: "고객 지원 답변 지연",
+      customer_satisfaction: "Tomverse 팀의 감사 표시",
+      bug_report_reward: "버그·의견 제보에 대한 감사",
+      event_reward: "이벤트·프로모션 보상",
+      other: "Tomverse 팀의 안내",
+    },
+  },
+  zh: {
+    subject: (credits) => `您已获得 ${credits} 个 Tomverse 积分`,
+    title: "积分已添加到您的账户",
+    intro: "Tomverse 团队已向您的账户添加积分。",
+    creditsLabel: "积分",
+    reasonLabel: "原因",
+    expiresLabel: "有效期至",
+    note: "这些积分会在套餐积分和已购积分用完后使用。您可以在“设置 > 套餐”中查看余额。",
+    reasons: {
+      service_outage: "服务中断或故障",
+      failed_response: "回答失败或不完整",
+      response_quality: "回答未达到质量标准",
+      billing_error: "账单错误",
+      feature_issue: "功能未按说明运行",
+      support_delay: "客服回复延迟",
+      customer_satisfaction: "Tomverse 团队的感谢",
+      bug_report_reward: "感谢您反馈问题或意见",
+      event_reward: "活动或促销奖励",
+      other: "Tomverse 团队的说明",
+    },
+  },
+  fr: {
+    subject: (credits) => `Vous avez reçu ${credits} crédits Tomverse`,
+    title: "Des crédits ont été ajoutés à votre compte",
+    intro: "L'équipe Tomverse a ajouté des crédits à votre compte.",
+    creditsLabel: "Crédits",
+    reasonLabel: "Motif",
+    expiresLabel: "Valables jusqu'au",
+    note: "Ils sont utilisés après les crédits de votre forfait et vos crédits achetés. Votre solde est visible dans Paramètres > Forfait.",
+    reasons: {
+      service_outage: "Panne ou interruption du service",
+      failed_response: "Une réponse échouée ou incomplète",
+      response_quality: "Une réponse en dessous de nos standards",
+      billing_error: "Une erreur de facturation",
+      feature_issue: "Une fonctionnalité qui n'a pas fonctionné comme prévu",
+      support_delay: "Une réponse tardive du support",
+      customer_satisfaction: "Un remerciement de l'équipe Tomverse",
+      bug_report_reward: "Merci pour votre signalement ou vos retours",
+      event_reward: "Une récompense d'événement ou de promotion",
+      other: "Un message de l'équipe Tomverse",
+    },
+  },
+  de: {
+    subject: (credits) => `Du hast ${credits} Tomverse-Credits erhalten`,
+    title: "Deinem Konto wurden Credits gutgeschrieben",
+    intro: "Das Tomverse-Team hat deinem Konto Credits gutgeschrieben.",
+    creditsLabel: "Credits",
+    reasonLabel: "Grund",
+    expiresLabel: "Gültig bis",
+    note: "Sie werden nach deinen Plan-Credits und gekauften Credits verbraucht. Dein Guthaben siehst du unter Einstellungen > Plan.",
+    reasons: {
+      service_outage: "Dienstausfall oder Störung",
+      failed_response: "Eine fehlgeschlagene oder unvollständige Antwort",
+      response_quality: "Eine Antwort unter unserem Qualitätsanspruch",
+      billing_error: "Ein Abrechnungsfehler",
+      feature_issue: "Eine Funktion, die nicht wie beschrieben funktionierte",
+      support_delay: "Eine verspätete Support-Antwort",
+      customer_satisfaction: "Ein Dankeschön vom Tomverse-Team",
+      bug_report_reward: "Danke für deine Fehlermeldung oder dein Feedback",
+      event_reward: "Eine Event- oder Aktionsprämie",
+      other: "Eine Nachricht vom Tomverse-Team",
+    },
+  },
+  es: {
+    subject: (credits) => `Has recibido ${credits} créditos de Tomverse`,
+    title: "Se han añadido créditos a tu cuenta",
+    intro: "El equipo de Tomverse ha añadido créditos a tu cuenta.",
+    creditsLabel: "Créditos",
+    reasonLabel: "Motivo",
+    expiresLabel: "Válidos hasta",
+    note: "Se usan después de los créditos de tu plan y de los créditos comprados. Puedes ver tu saldo en Ajustes > Plan.",
+    reasons: {
+      service_outage: "Caída o interrupción del servicio",
+      failed_response: "Una respuesta fallida o incompleta",
+      response_quality: "Una respuesta por debajo de nuestro estándar",
+      billing_error: "Un error de facturación",
+      feature_issue: "Una función que no funcionó como se describía",
+      support_delay: "Una respuesta tardía de soporte",
+      customer_satisfaction: "Un agradecimiento del equipo de Tomverse",
+      bug_report_reward: "Gracias por informar de un error o enviar comentarios",
+      event_reward: "Una recompensa de evento o promoción",
+      other: "Un mensaje del equipo de Tomverse",
+    },
+  },
+  pt: {
+    subject: (credits) => `Você recebeu ${credits} créditos da Tomverse`,
+    title: "Créditos adicionados à sua conta",
+    intro: "A equipe Tomverse adicionou créditos à sua conta.",
+    creditsLabel: "Créditos",
+    reasonLabel: "Motivo",
+    expiresLabel: "Válidos até",
+    note: "Eles são usados depois dos créditos do seu plano e dos créditos comprados. Veja seu saldo em Configurações > Plano.",
+    reasons: {
+      service_outage: "Queda ou interrupção do serviço",
+      failed_response: "Uma resposta com falha ou incompleta",
+      response_quality: "Uma resposta abaixo do nosso padrão",
+      billing_error: "Um erro de cobrança",
+      feature_issue: "Um recurso que não funcionou como descrito",
+      support_delay: "Uma resposta atrasada do suporte",
+      customer_satisfaction: "Um agradecimento da equipe Tomverse",
+      bug_report_reward: "Obrigado por relatar um erro ou enviar feedback",
+      event_reward: "Uma recompensa de evento ou promoção",
+      other: "Uma mensagem da equipe Tomverse",
+    },
+  },
+};
+
+/**
+ * The notice that an administrator granted goodwill credits
+ * (docs/policy/goodwill-credit-grants.md). The user sees the translated label
+ * of the picked reason code; the administrator's own note never reaches it.
+ */
+export function buildGoodwillCreditsGrantedEmail(input: {
+  credits: number;
+  reasonCode: string;
+  expiresAt: string | null;
+  language?: string | null;
+}) {
+  const language = normalizeLanguage(input.language);
+  const copy = goodwillCreditsCopy[language];
+  const credits = new Intl.NumberFormat(localeForLanguage[language]).format(
+    Math.max(0, Math.trunc(input.credits || 0))
+  );
+  const reason = isGoodwillReasonCode(input.reasonCode)
+    ? copy.reasons[input.reasonCode]
+    : copy.reasons.other;
+  const expiresAt = formatDate(input.expiresAt, language);
+  const subject = copy.subject(credits);
+  const text = [
+    copy.intro,
+    `${copy.creditsLabel}: ${credits}`,
+    `${copy.reasonLabel}: ${reason}`,
+    `${copy.expiresLabel}: ${expiresAt}`,
+    copy.note,
+  ].join("\n");
+  const html = shell(
+    escapeHtml(copy.title),
+    `
+      <p>${escapeHtml(copy.intro)}</p>
+      <div style="margin:20px 0;padding:18px;border:1px solid #dbeafe;border-radius:16px;background:#eff6ff;color:#1e3a8a;">
+        <div style="margin-bottom:8px;"><strong>${escapeHtml(copy.creditsLabel)}:</strong> ${escapeHtml(credits)}</div>
+        <div style="margin-bottom:8px;"><strong>${escapeHtml(copy.reasonLabel)}:</strong> ${escapeHtml(reason)}</div>
+        <div><strong>${escapeHtml(copy.expiresLabel)}:</strong> ${escapeHtml(expiresAt)}</div>
+      </div>
+      <p>${escapeHtml(copy.note)}</p>
+    `,
+    language
   );
   return { subject, text, html };
 }

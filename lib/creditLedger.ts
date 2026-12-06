@@ -3,6 +3,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { offsetCreditDebt } from "@/lib/creditDebt";
+import { orderLotsForConsumption } from "@/lib/goodwillCreditGrantCore";
 
 export type AddOnCreditReservationEntry = {
   lotId: string;
@@ -93,14 +94,15 @@ export const reserveAddOnCredits = async (
         { remainingFundedCostMicroUsd: { gt: 0 } },
       ],
     },
-    orderBy: [{ expiresAt: "asc" }, { createdAt: "asc" }],
+    orderBy: [{ expiresAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     select: {
       id: true,
       purchaseId: true,
+      source: true,
       remainingCredits: true,
       remainingFundedCostMicroUsd: true,
     },
-  });
+  }).then(orderLotsForConsumption);
   const availableCredits = lots.reduce(
     (sum, lot) => sum + lot.remainingCredits,
     0
