@@ -112,17 +112,44 @@ test("a line that does not fit is skipped, not every group after it", () => {
 
 const suggestion = (title) => ({ title, area: "other", severity: "high", evidence: "e", suggestion: "s" });
 
-test("only suggestions tagged with a group shown to the model are kept", () => {
+test("a tag must name a group the model was shown", () => {
   const groups = core.groupSettlementFailures([row(), row({ outcome: "failed" })]);
   const kept = core.verifiedSettlementIdeas(
     "2026-12-05",
     groups.slice(0, 1),
-    [suggestion("[S1] 도구 단계 거절이 공급자 비용으로 정산됨"), suggestion("[S2] 보여 주지 않은 그룹"), suggestion("[S9] 없는 그룹"), suggestion("태그 없음")],
+    [
+      suggestion("[S1] 도구 단계 거절이 공급자 비용으로 정산됨"),
+      suggestion("[S2] 보여 주지 않은 그룹"),
+      suggestion("[S9] 없는 그룹"),
+      { ...suggestion("근거에만 태그"), evidence: "[S2] 쪽 문제" },
+    ],
     [],
   );
   assert.equal(kept.length, 1);
   assert.equal(kept[0].title, "도구 단계 거절이 공급자 비용으로 정산됨");
-  assert.match(kept[0].evidence, /^\[S1\] 2026-12-05 · n=1/);
+  assert.match(kept[0].evidence, /\n\[S1\] 2026-12-05 · n=1/);
+});
+
+/*
+ * The [Sn] instruction sits inside the signals, which the Scout's system
+ * prompt tells the model to treat as data, so an untagged answer is normal
+ * and must not be thrown away.
+ */
+test("an untagged suggestion is kept with the shown groups as its evidence", () => {
+  const groups = core.groupSettlementFailures([row(), row({ outcome: "failed" })]);
+  const [both] = core.verifiedSettlementIdeas("2026-12-05", groups, [suggestion("태그 없는 제안")], []);
+  assert.equal(both.title, "태그 없는 제안");
+  assert.match(both.evidence, /\[S1\] 2026-12-05/);
+  assert.match(both.evidence, /\[S2\] 2026-12-05/);
+  const [one] = core.verifiedSettlementIdeas("2026-12-05", groups.slice(0, 1), [suggestion("태그 없는 제안")], []);
+  assert.doesNotMatch(one.evidence, /\[S2\]/);
+});
+
+test("failures are selected by when they settled or were reconciled, not when they were reserved", () => {
+  const source = readFileSync("lib/settlementFailureScout.ts", "utf8");
+  const where = source.slice(source.indexOf("findMany({"), source.indexOf("orderBy:"));
+  assert.match(where, /OR: \[\{ settledAt: during \}, \{ reconciledAt: during \}\]/);
+  assert.doesNotMatch(where, /createdAt/);
 });
 
 test("the same defect under another day's tag is still a duplicate", () => {

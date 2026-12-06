@@ -210,10 +210,15 @@ export function settlementFailureInput(
 }
 
 /**
- * Suggestions tied to a group the model was shown; anything else is dropped.
- * The [Sn] tag is that day's rank, so it is taken off the stored title and
- * left out of the duplicate check: the same defect under another tag tomorrow
- * is still a duplicate.
+ * The suggestions to keep. A tag ([Sn], in the title or the evidence) must name
+ * a group the model was shown, or the suggestion is dropped: it would carry the
+ * wrong evidence. The tag is only asked for inside the signals, which the
+ * Scout's system prompt treats as data, so a suggestion without one is kept
+ * and carries the shown groups' lines (the one group, when only one was shown).
+ *
+ * The tag is that day's rank, so it is taken off the stored title and left out
+ * of the duplicate check: the same defect under another tag tomorrow is still
+ * a duplicate.
  */
 export function verifiedSettlementIdeas(
   day: string,
@@ -223,18 +228,19 @@ export function verifiedSettlementIdeas(
 ) {
   const seen = new Set(existing.map(untagged));
   return suggestions.flatMap((s) => {
-    const tag = /^\[(S\d+)\]\s+\S/.exec(s.title)?.[1];
-    const group = shown.find((g) => g.tag === tag);
+    const tag = /\[(S\d+)\]/.exec(`${s.title}\n${s.evidence}`)?.[1];
+    const group = tag ? shown.find((g) => g.tag === tag) : undefined;
     const key = untagged(s.title);
-    if (!group || !key || seen.has(key)) return [];
+    if ((tag && !group) || !key || seen.has(key)) return [];
     seen.add(key);
+    const context = group
+      ? [groupEvidence(day, group)]
+      : shown.map((g) => groupEvidence(day, g));
     return [
       {
         ...s,
         title: s.title.replace(/^\[S\d+\]\s*/, "").trim(),
-        evidence: [groupEvidence(day, group), s.evidence]
-          .join("\n")
-          .slice(0, 1000),
+        evidence: [s.evidence, ...context].join("\n").slice(0, 1000),
       },
     ];
   });

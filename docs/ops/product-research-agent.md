@@ -372,7 +372,7 @@ walker는 page origin과 `PRODUCT_RESEARCH_SCOUT_INGEST_URL`의 origin이 같을
 
 별도 스위치가 없습니다. Scout 스위치(`PRODUCT_RESEARCH_SCOUT_ENABLED`)·secret·선택 모델이 켜져 있으면, 매시 walker 중
 14:00 UTC(00:00 브리즈번) 회차가 맨 먼저 `/api/internal/product-research/scout/settlement-failures`를 부릅니다(운영자 결정
-2026-12-06). 앱은 전날 브리즈번 하루의 Chat 예약 중 Refunded, outcome `failed`·`empty`, 또는 재정산된 것을 읽기만 하고
+2026-12-06). 앱은 전날 브리즈번 하루에 정산되거나 재정산된(예약 시각이 아니라 끝난 시각 기준) Chat 예약 중 Refunded, outcome `failed`·`empty`, 또는 재정산된 것을 읽기만 하고
 (사용자가 멈춘 `cancelled`는 제외) 원인별로 묶습니다: source, outcome·status, 저장된 사유 코드, 마지막 실패 routing attempt의
 `failureLayer/errorClass`. 공급자 요청 없이 공급자 비용이 정산된 그룹이 맨 앞입니다. 모델에는 집계와 trace id만 가고
 사용자 id·이메일·대화 내용은 가지 않습니다.

@@ -28,15 +28,21 @@ const usageSourceOf = (snapshot: unknown) =>
  */
 export const SETTLEMENT_FAILURE_READ_MAX = 5000;
 
-/** The previous Brisbane day's failed settlements, read-only. */
+/**
+ * The failed settlements of the previous Brisbane day, read-only. Selected by
+ * when they settled or were reconciled, not when they were reserved: a turn
+ * reserved before midnight that fails after it, or one the sweep reconciles
+ * days later, lands in the day it ended and is never skipped.
+ */
 export async function readSettlementFailures(
   window: { start: Date; end: Date },
 ): Promise<{ rows: SettlementFailureRow[]; readLimited: boolean }> {
+  const during = { gte: window.start, lt: window.end };
   const reservations = await prisma.chatCreditReservation.findMany({
     where: {
-      createdAt: { gte: window.start, lt: window.end },
       OR: [{ outcome: null }, { outcome: { not: "cancelled" } }],
       AND: [
+        { OR: [{ settledAt: during }, { reconciledAt: during }] },
         {
           OR: [
             { status: "refunded" },
