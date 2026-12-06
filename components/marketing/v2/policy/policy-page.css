@@ -79,6 +79,8 @@
   .tv-page.tv-policy .legal-hero .wrap > :not(.crumb, .pol-tabs, .legal-meta) { order: 1; }
   .tv-page.tv-policy .legal-hero .crumb, .tv-page.tv-policy .legal-hero .policy-motion { align-self: flex-start; }
   .tv-page.tv-policy .legal-hero .legal-meta { margin: 0 0 24px; }
+  /* The document tabs are 44px tall on a phone so each one is easy to tap. */
+  .tv-page.tv-policy .pol-tabs a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 /* ===== Safety ===== */
