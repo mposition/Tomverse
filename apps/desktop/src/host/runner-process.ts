@@ -1165,6 +1165,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           // Allow all (owner decision 2026-12-06): like Codex's full access and Claude Code's bypass mode, every request runs
           // without the card. A request naming a credential file or holding a granted value was refused above, and an ACP
           // request its classifier refused stays refused (provider-cli-acp.ts); a project with a restrictive rule still asks.
+          // That refusal reads the names in the request only: a command it approves can read whatever the account can (a link
+          // to a .env, a path built at run time), as under Codex's full access and Claude Code's bypass mode.
           if (canInspect("script") && !hostReadFailed) return true;
           if (!claude) return ask(request, signal);
           const input = approval.tool === "Read" ? claudeReadInput.strict().safeParse(approval.input) : undefined;

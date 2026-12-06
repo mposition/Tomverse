@@ -257,7 +257,8 @@ export function withLoopbackNoProxy(env: Record<string, string>): Record<string,
  * over the stream protocol (`--permission-prompt-tool stdio`; without it Claude Code denies them without asking). Skills are off.
  * Allow all approves every request without the card (owner decision 2026-12-06, as Codex's full access and Claude Code's
  * bypass mode do), except a request naming a credential file, which is refused, and a project with a restrictive rule, which
- * still asks (runner-process.ts). The credential deny rules apply to the commands Claude Code runs without asking too.
+ * still asks (runner-process.ts). That refusal reads names only; an approved command can read whatever the account can.
+ * The credential deny rules apply to the commands Claude Code runs without asking too.
  */
 export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string; diffOnly?: boolean; mcp?: CliMcpServer; mcpConfigFile?: string }): string[] {
   const { grants } = input.plan;
