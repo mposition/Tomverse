@@ -235,6 +235,18 @@ test("main is read again before every deployment request", () => {
   const loop = script.slice(script.indexOf("for (const [index, service] of decision.services.entries())"));
   assert.ok(loop.indexOf("await mainHead()") > 0);
   assert.ok(loop.indexOf("await mainHead()") < loop.indexOf("serviceInstanceDeployV2("));
+  // ...and the service's deployment list, so a deployment a person started
+  // after the decision is not overwritten.
+  assert.ok(loop.indexOf("await readDeployments()") > 0);
+  assert.ok(loop.indexOf("skippedServices(fresh.deployments") < loop.indexOf("serviceInstanceDeployV2("));
+});
+
+test("Dependabot runs still going at the time limit are reported", () => {
+  const classified = classifyCommitRuns([run("CodeQL Advanced"), dependabot("glob", { status: "in_progress", conclusion: null })]);
+  const decision = decide({ classified });
+  assert.equal(decision.action, "report");
+  assert.equal(decision.reason, "dependabot_still_pending");
+  assert.match(buildRecoveryMessage({ decision, sha: SHA, classified }), /still going/);
 });
 
 test("the workflow cannot skip the deployment it watches, and deploys only behind the switch", () => {

@@ -143,7 +143,12 @@ const servicesWhoseLatestIs = (deployments, sha, status) => {
  *   "deploy"   -- start a deployment of `sha` for `services`.
  */
 export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enabled, hasToken }) => {
-  if (classified.failedDependabot.length === 0) return { action: "none", reason: "no_dependabot_failure", services: [] };
+  if (classified.failedDependabot.length === 0) {
+    // A Dependabot run still going at the time limit may yet fail and skip
+    // the deployment after this job has gone, so a person hears about it.
+    if (classified.pendingDependabot.length > 0) return { action: "report", reason: "dependabot_still_pending", services: [] };
+    return { action: "none", reason: "no_dependabot_failure", services: [] };
+  }
   if (classified.failedOther.length > 0) return { action: "hold", reason: "own_lane_failed", services: [] };
   if (classified.pendingOther.length > 0 || classified.pendingDependabot.length > 0) {
     // Only reached at the time limit; nothing re-checks later, so say so.
@@ -187,7 +192,11 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
       deployment_waiting: "Railway still shows the deployment as WAITING, so it was left for a person to check",
       main_moved_during_recovery: "main moved to a newer commit while deployments were being started",
     }[decision.reason] || decision.reason;
-    if (decision.reason === "runs_still_pending") {
+    if (decision.reason === "dependabot_still_pending") {
+      lines.push(
+        `:large_orange_circle: Dependabot runs on ${shortSha} were still going at this job's time limit: ${classified.pendingDependabot.join("; ")}. If one fails, Railway skips the Tomverse web deployment and nothing re-checks it: look at the Tomverse service and press Deploy Latest Commit if its row is SKIPPED.`
+      );
+    } else if (decision.reason === "runs_still_pending") {
       const pending = [...classified.pendingOther, ...classified.pendingDependabot].join("; ");
       lines.push(
         `:large_orange_circle: A Dependabot run failed on ${shortSha}, so Railway has most likely skipped the Tomverse web deployment, but other runs on the commit had not finished within this job's time limit and nothing re-checks them: ${pending}. Once they pass, press Deploy Latest Commit on the Tomverse service if its row is SKIPPED.`

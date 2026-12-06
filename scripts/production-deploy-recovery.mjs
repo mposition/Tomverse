@@ -26,6 +26,7 @@ import {
   isSwitchOn,
   RECOVERY_SWITCH_NAME,
   shouldKeepWaiting,
+  skippedServices,
 } from "./production-deploy-recovery-core.mjs";
 import { resolveWebhookUrl } from "./notify-release-lane-failure-core.mjs";
 
@@ -160,7 +161,9 @@ try {
   }
   console.log(JSON.stringify(classified, null, 2));
 
-  if (classified.failedDependabot.length === 0) done("No Dependabot run failed on this commit; Wait for CI is not affected.");
+  if (classified.failedDependabot.length === 0 && classified.pendingDependabot.length === 0) {
+    done("No Dependabot run failed on this commit; Wait for CI is not affected.");
+  }
 
   const mainHead = async () => (await github("/commits/main")).sha;
   let scope;
@@ -198,6 +201,13 @@ try {
         decision = { action: "report", reason: "main_moved_during_recovery", services: decision.services.slice(index) };
         console.log("main moved to a newer commit; no further deployment started.");
         break;
+      }
+      // And the service's own list, for the same reason: a person may have
+      // deployed it (this commit or a rollback) since the decision was read.
+      const fresh = await readDeployments();
+      if (fresh.deployments === null || !skippedServices(fresh.deployments, sha).some((s) => s.serviceId === service.serviceId)) {
+        console.log(`${service.serviceName} is no longer this commit's SKIPPED row as its newest deployment; left alone.`);
+        continue;
       }
       try {
         const data = await railway(
