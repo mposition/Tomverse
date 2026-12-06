@@ -7,7 +7,7 @@ import type { ProjectToolSource } from "@/lib/projectChatTools";
 import type { WebSearchCitation } from "@/lib/webSearchCitations";
 
 const isBinary = (value: unknown) =>
-    value instanceof Uint8Array ||
+    ArrayBuffer.isView(value) ||
     value instanceof ArrayBuffer ||
     // Buffer#toJSON runs before a replacer sees the value.
     (typeof value === "object" && value !== null &&
