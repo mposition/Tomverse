@@ -23,6 +23,8 @@ const en = {
   laterConsent: "Send the changes made since the review before the pull request for another review? It is charged as another review.",
   skip: "Don't retry",
   actionFailed: "Your choice could not be applied. Try again.",
+  omitted: "{count} less severe findings were not kept with this result.",
+  saved: "Saved from this task's last run. It cannot be retried after Desktop restarts: continue the task to review new changes.",
   reasons: {
     workspace: "This workspace could not provide a safe Git comparison.",
     dirty: "Desktop could not copy the folder's state at the start of the task (too many changed files, a very large file, a link or submodule, or a filter program configured in Git), so the task's own changes could not be separated.",
@@ -64,6 +66,8 @@ const ko: typeof en = {
   laterConsent: "PR 전 검토 뒤에 바뀐 변경분을 다시 검토에 보낼까요? 검토 한 번만큼 크레딧이 차감됩니다.",
   skip: "재시도하지 않기",
   actionFailed: "선택을 적용하지 못했습니다. 다시 시도해 주세요.",
+  omitted: "심각도가 낮은 지적 {count}개는 이 결과에 남기지 않았습니다.",
+  saved: "이 작업의 마지막 실행에서 저장한 결과입니다. Desktop을 다시 연 뒤에는 재시도할 수 없습니다. 새 변경은 작업을 이어 가면 검토합니다.",
   reasons: {
     workspace: "이 작업 공간에서 안전하게 Git 변경분을 확인할 수 없습니다.",
     dirty: "작업 시작 시점의 폴더 상태를 복사하지 못해 이번 작업의 변경만 떼어 내지 못했습니다. 바뀐 파일이 너무 많거나, 아주 큰 파일·링크·서브모듈이 있거나, Git에 filter 프로그램이 설정된 경우입니다.",
