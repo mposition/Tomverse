@@ -11,7 +11,7 @@ import {
 } from "../src/code-project-contract";
 import { createCodeProjectHost, type CodeProjectHostDeps } from "../src/host/code-project-host";
 import {
-  addProject, canonicalProjectFolder, codeProjectFile, createProjectFolder, emptyCodeProjectFile, foldersFromHistory, newFolderIn,
+  ALLOW_ALL_SCOPE, addProject, canonicalProjectFolder, codeProjectFile, createProjectFolder, emptyCodeProjectFile, foldersFromHistory, newFolderIn,
   readCodeProjects, validFolderName, writeCodeProjects,
 } from "../src/host/code-project-store";
 import { codeHistoryScope } from "../src/host/history-scope";
@@ -350,6 +350,7 @@ test("a project remembers the permission mode last picked in it, and a conversat
   t.host.rememberPermission("allow_all");
   assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.permissionMode, "allow_all");
   assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.allowAllIdentity, bindProjectRoot(b).identity + ":1");
+  assert.equal(readCodeProjects(t.file).projects.find((item) => item.id === idB)!.allowAllScope, ALLOW_ALL_SCOPE);
   t.host.rememberPermission("read_only");
 
   // Project A has none yet: it keeps the mode in force, except that Allow all never follows to another project.
@@ -480,4 +481,21 @@ test("WSL distributions are read only on Windows", async () => {
   assert.deepEqual((await missing.host.run({ action: "wsl" })).wsl, { state: "unavailable" });
   const linux = hostWith({ wslList: async () => { throw new Error("must not run"); } });
   assert.deepEqual((await linux.host.run({ action: "wsl" })).wsl, { state: "unsupported" });
+});
+
+test("an Allow all confirmation saved before commands ran without a card is not carried over", () => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "tv-allow-all-scope-")));
+  const file = join(dir, "projects.json");
+  const project = (id: string, extra: Record<string, unknown>) => ({ id, name: "p" + id.slice(0, 1), folder: join(dir, id.slice(0, 1)), favorite: false,
+    createdAt: 1, lastUsedAt: 2, defaultLocation: "local", permissionMode: "allow_all", allowAllIdentity: "1:2:3", worktree: null, ...extra });
+  writeFileSync(file, JSON.stringify({ version: 1, migratedHistory: true, projects: [
+    project("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", {}),
+    project("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", { allowAllScope: ALLOW_ALL_SCOPE }),
+  ] }));
+  const [legacy, current] = readCodeProjects(file).projects;
+  assert.equal(legacy!.permissionMode, null);
+  assert.equal(legacy!.allowAllIdentity, undefined);
+  assert.equal(current!.permissionMode, "allow_all");
+  assert.equal(current!.allowAllIdentity, "1:2:3");
+  assert.equal(current!.allowAllScope, ALLOW_ALL_SCOPE);
 });
