@@ -300,3 +300,24 @@ test("a turn with no routing record is reported as such, and an unnamed usage so
   assert.match(source, /ESTIMATE_SOURCES = new Set\(\["fallback_estimator", "crash_reconciliation"\]\)/);
   assert.match(source, /providerReported: !ESTIMATE_SOURCES\.has\(usageSourceOf\(r\.pricingSnapshot\) \?\? ""\)/);
 });
+
+/*
+ * The external API writes why a request failed on its receipt
+ * (ExternalApiRequest.errorCode), never on the reservation. Production's 30 days
+ * held 199 Gemini failures and 93 client cancellations whose reservations all
+ * read lastError=null; the review could not tell an upstream error from a
+ * request the provider refused.
+ */
+test("an external API failure is grouped by the code on its receipt", () => {
+  const source = readFileSync("lib/settlementFailureScout.ts", "utf8");
+  assert.match(source, /externalApiRequest: \{ select: \{ errorCode: true \} \}/);
+  assert.match(source, /lastError: r\.lastError \?\? r\.externalApiRequest\?\.errorCode \?\? null/);
+  const groups = core.groupSettlementFailures([
+    row({ source: "external_api", lastError: "upstream_error", attempts: [] }),
+    row({ source: "external_api", lastError: "unsupported_request", attempts: [] }),
+  ]);
+  assert.equal(groups.length, 2);
+  const input = core.settlementFailureInput("2026-12-05", groups).submission;
+  assert.match(input.signals, /reason=upstream_error/);
+  assert.match(input.signals, /reason=unsupported_request/);
+});

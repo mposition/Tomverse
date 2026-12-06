@@ -61,6 +61,8 @@ type World = {
   acquire: "stop" | "grant" | { throws: unknown };
   /** Thrown by the dispatch bookkeeping that runs after a reservation exists. */
   dispatchError: unknown | null;
+  /** Runs just before the dispatch seam throws `dispatchError`. */
+  beforeDispatchError?: () => void;
   /** Thrown by `streamText`, i.e. after a provider call has begun. */
   providerError: unknown | null;
   officeBehavior: "ok" | "timeout" | { throws: unknown };
@@ -306,7 +308,10 @@ async function loadRoute(): Promise<{ POST: (req: Request) => Promise<Response> 
       namedExports: {
         ...realDispatch,
         beginInstrumentedDispatch: async (input: unknown) => {
-          if (world.dispatchError) throw world.dispatchError;
+          if (world.dispatchError) {
+            world.beforeDispatchError?.();
+            throw world.dispatchError;
+          }
           return realDispatch.beginInstrumentedDispatch(input);
         },
       },
@@ -337,7 +342,8 @@ async function loadRoute(): Promise<{ POST: (req: Request) => Promise<Response> 
 
 const send = async (
   body: unknown,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  signal?: AbortSignal
 ): Promise<{ response: Response; payload: { code?: string; error?: string; details?: Record<string, unknown> } }> => {
   const { POST } = await loadRoute();
   const response = await POST(
@@ -345,6 +351,7 @@ const send = async (
       method: "POST",
       headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify(body),
+      signal,
     })
   );
   const payload = (await response.clone().json().catch(() => ({}))) as {
@@ -437,6 +444,28 @@ test("a connection lost after the reservation exists releases it and is still a 
   assert.equal(world.releasedLeases, 1, "the concurrency slot is released");
   assert.equal(world.streamTextCalls, 0);
   assertNoProviderBlamed("database error after reservation");
+});
+
+test("a browser that leaves before any provider call is a cancellation, not an application failure", async () => {
+  world = freshWorld();
+  world.acquire = "grant";
+  const browser = new AbortController();
+  // The user pressed Stop while the turn was still being prepared: the
+  // request signal is aborted and the next step throws.
+  world.beforeDispatchError = () => browser.abort();
+  world.dispatchError = Object.assign(new Error("The request was aborted."), { name: "ResponseAborted" });
+
+  await send(
+    { messages: [{ role: "user", content: "hello" }], modelId: "gpt-5-4-mini" },
+    {},
+    browser.signal
+  );
+
+  // Refunded in full either way; recorded as what it was.
+  assert.deepEqual(world.settled, [{ outcome: "cancelled" }]);
+  assert.equal(world.releasedLeases, 1, "the concurrency slot is released");
+  assert.equal(world.streamTextCalls, 0);
+  assertNoProviderBlamed("browser left before dispatch");
 });
 
 test("a retryable database error wrapped as a local failure is a 503 too", async () => {

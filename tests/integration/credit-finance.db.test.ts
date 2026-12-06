@@ -6,6 +6,7 @@ import {
   acquireChatAccess,
   extendChatReservationExpiry,
   getChatCostGuardrails,
+  heartbeatChatAccess,
   preflightChatComparisonAccess,
   publicChatErrorDetails,
   reconcileExpiredChatCreditReservations,
@@ -326,6 +327,96 @@ test("extendChatReservationExpiry heartbeats a reserved row but leaves a settled
   assert.equal(afterSettled.expiresAt.getTime(), settled.expiresAt.getTime());
 
   await releaseChatAccess(acquired.leaseId);
+});
+
+test("extendChatReservationExpiry never pulls a longer expiry in", async () => {
+  const user = await createUser();
+  const acquired = await acquireChatAccess(
+    chatAccess(user, 100),
+    chatBudget({ credits: 5, inputRate: 1, outputRate: 1 })
+  );
+  const reservationId = acquired.usageReservation.reservationId;
+  const longExpiry = new Date(Date.now() + 30 * 60 * 1000);
+  await prisma.chatCreditReservation.update({
+    where: { id: reservationId },
+    data: { expiresAt: longExpiry },
+  });
+
+  await extendChatReservationExpiry(reservationId, 300);
+
+  const after = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(after.expiresAt.getTime(), longExpiry.getTime());
+  await releaseChatAccess(acquired.leaseId);
+});
+
+test("a stream heartbeat renews its open reservation so the expiry sweep leaves a running turn alone", async () => {
+  const user = await createUser();
+  const acquired = await acquireChatAccess(
+    chatAccess(user, 100),
+    chatBudget({ credits: 5, inputRate: 1, outputRate: 1 })
+  );
+  const reservationId = acquired.usageReservation.reservationId;
+  // The turn has run past the reservation's own TTL (production: a first
+  // token after six minutes against a 300 s reservation).
+  const lapsed = new Date(Date.now() - 1_000);
+  await prisma.chatCreditReservation.update({
+    where: { id: reservationId },
+    data: { expiresAt: lapsed },
+  });
+
+  // A lease-only heartbeat (the external API and image paths) leaves it as is.
+  assert.equal(await heartbeatChatAccess(acquired.leaseId), true);
+  const leaseOnly = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(leaseOnly.expiresAt.getTime(), lapsed.getTime());
+
+  assert.equal(await heartbeatChatAccess(acquired.leaseId, reservationId), true);
+  const renewed = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.ok(renewed.expiresAt.getTime() > Date.now(), "the heartbeat renews the reservation");
+
+  await reconcileExpiredChatCreditReservations(new Date());
+  const afterSweep = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(afterSweep.status, "reserved", "a renewed turn is not swept as abandoned");
+  assert.equal(afterSweep.reconciledAt, null);
+
+  // The turn then finishes and is charged, which the sweep used to prevent.
+  await settleChatUsage(acquired.usageReservation, {
+    inputTokens: 100,
+    outputTokens: 900,
+    outcome: "completed",
+  });
+  const settled = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(settled.status, "settled");
+  assert.equal(settled.settledCredits, 5);
+  await releaseChatAccess(acquired.leaseId);
+});
+
+test("a heartbeat on a released lease does not renew the reservation", async () => {
+  const user = await createUser();
+  const acquired = await acquireChatAccess(
+    chatAccess(user, 100),
+    chatBudget({ credits: 5, inputRate: 1, outputRate: 1 })
+  );
+  const reservationId = acquired.usageReservation.reservationId;
+  const before = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  await releaseChatAccess(acquired.leaseId);
+
+  assert.equal(await heartbeatChatAccess(acquired.leaseId, reservationId), false);
+  const after = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(after.expiresAt.getTime(), before.expiresAt.getTime());
 });
 
 test("stores Mistral cached-token usage and the request-time pricing snapshot", async () => {

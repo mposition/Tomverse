@@ -8030,10 +8030,16 @@ async function handleChatPost(
         // on a TTL big enough for the worst case. Production saw a stream still
         // writing at 125s under a flat 120s lease -- with a renewal, a legit
         // ten-minute answer is as safe as a ten-second one, and a process that
-        // dies stops renewing so its slot frees within one TTL.
+        // dies stops renewing so its slot frees within one TTL. The credit
+        // reservation is renewed with it while it is still open, so a turn
+        // running past the reservation's own TTL is not refunded as abandoned
+        // by the expiry sweep (lib/chatSecurity.ts heartbeatChatAccess).
         let heartbeat: ReturnType<typeof setInterval> | null = setInterval(
             () => {
-                void heartbeatChatAccess(activeLeaseId).then((alive) => {
+                void heartbeatChatAccess(
+                    activeLeaseId,
+                    usageReservation?.reservationId ?? null
+                ).then((alive) => {
                     if (alive || !heartbeat) return;
                     clearInterval(heartbeat);
                     heartbeat = null;
@@ -10757,6 +10763,14 @@ async function handleChatPost(
                     { cause: error, storageStatus: storageErrorStatus(error) }
                 )
               : null;
+        // The browser left before any provider call: the user stopped a turn
+        // that had not started, which is a cancellation, not an application
+        // fault. Recording it as `application/request_failed` filed every
+        // early Stop as a failed turn in the attempt record and the daily
+        // failed-settlement review. Nothing is charged either way: a
+        // cancelled turn with no output settles at zero credits.
+        const clientGaveUp =
+            req.signal.aborted && !providerCall && !localFailure;
         stopLeaseHeartbeat?.();
         const orphanedLease = chatLeaseToReleaseOnUnwind(leaseOwnership);
         if (orphanedLease) {
@@ -10878,6 +10892,13 @@ async function handleChatPost(
                 endedAt: Date.now(),
             });
         }
+        if (dispatchRecord && clientGaveUp) {
+            await completeInstrumentedDispatch(dispatchRecord, {
+                outcome: "cancelled",
+                settlementOutcome: "cancelled",
+            });
+            dispatchRecord = null;
+        }
         if (dispatchRecord) {
             await completeInstrumentedDispatch(dispatchRecord, {
                 outcome: "failed_pre_token",
@@ -10910,7 +10931,7 @@ async function handleChatPost(
                 await settleChatUsage(usageReservation, {
                     inputTokens: 0,
                     outputTokens: 0,
-                    outcome: "failed",
+                    outcome: clientGaveUp ? "cancelled" : "failed",
                     ...(presearchSnapshot && presearchSnapshot.backendRequestCount > 0 ? {
                         searchBackendRequestCount: presearchSnapshot.succeededRequestCount,
                         // Successful responses have exact cost. A thrown/aborted
@@ -11291,11 +11312,11 @@ async function handleChatPost(
               down" are different claims and only one of them is true here.
             */
             logRequestError(
-                "chat_unclassified_local_failure",
+                clientGaveUp ? "chat_cancelled_before_dispatch" : "chat_unclassified_local_failure",
                 traceId,
                 providerError,
                 dispatchModelIdForLog,
-                { failureLayer: "application", phase: "request" }
+                { failureLayer: clientGaveUp ? "none" : "application", phase: "request" }
             );
             return withoutRejectionLine(tracedJsonError(
                 "The request could not be processed.",
