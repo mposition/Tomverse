@@ -170,9 +170,13 @@ export const GATE_EVIDENCE = {
         note: "The invariant report exists. AGENTS.md records the remaining step: the CreditLot non-negative CHECK shipped NOT VALID and is validated in a separate migration once the report returns zero against production.",
     },
     "BILLING-04": {
-        capability: [],
-        measurement: ["tests/refundSagaCore.test.mjs", "tests/integration/refund-decision-route.db.test.ts"],
-        note: "The refund saga covers Stripe money refunds, keyed per refund request. A goodwill refund is a discretionary credit grant, and no such path exists: `lib/creditLedger.ts` reserves, settles, expires and purchases, with no administrator grant. Its idempotency key, authority and ledger shape are undecided.",
+        capability: ["lib/goodwillCreditGrant.ts", "app/api/admin/users/[userId]/goodwill-credits/route.ts"],
+        measurement: [
+            "tests/refundSagaCore.test.mjs",
+            "tests/integration/refund-decision-route.db.test.ts",
+            "tests/integration/goodwill-credit-grants.db.test.ts",
+        ],
+        note: "Goodwill grants are keyed by a client-made idempotency key on the ledger entry, checked under the credit-account lock; concurrent duplicates, payload mismatches and refusals are exercised against a database. The gate asks for the duplicate count over a real window.",
     },
 
     "ABUSE-01": {

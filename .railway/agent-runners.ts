@@ -633,8 +633,11 @@ export const AGENT_RUNNER_SERVICES: readonly AgentRunnerService[] = [
     // turn, scoutRunMode in lib/productResearchScoutBrowserPolicy.mjs); once a
     // day at 18:00 UTC (04:00 Brisbane) it also captures the public pages, generated
     // files and catalogue and posts each to its environment's app, which asks
-    // the model. Built from its own Dockerfile because Chromium and its system
-    // libraries come with Playwright's image. Not staging, which builds from
+    // the model; and at 14:00 UTC (00:00 Brisbane), after that hour's build
+    // check, it asks the app to review the previous Brisbane day's failed
+    // settlements (scoutSettlementHour). Built from its own Dockerfile because
+    // Chromium and its system libraries come with Playwright's image. Not
+    // staging, which builds from
     // `test` (docs/ops/dev-test-lanes.md).
     key: "product_research_scout",
     service: "Product Research Scout",

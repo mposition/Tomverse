@@ -25,6 +25,7 @@ export const approvalPermissionForAction = (
     action.startsWith("refund.") ||
     action.startsWith("credit_purchase.refund") ||
     action.startsWith("user.plan_adjust") ||
+    action.startsWith("goodwill.") ||
     action.startsWith("billing_risk.")
   ) {
     return "billing:write";
