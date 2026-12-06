@@ -29,6 +29,7 @@ export type LaneWorkspace = Pick<ApiStart, "type" | "project" | "sourceProject" 
   Pick<CliStart, "type" | "project" | "sourceProject" | "projectTrustKey">;
 type PermissionMessage = Extract<WorkerCommand, { type: "permissions" }>;
 type BrowserReply = Extract<WorkerCommand, { type: "browser-agent-result" }>["reply"];
+type ComputerReply = Extract<WorkerCommand, { type: "computer-agent-result" }>["reply"];
 
 /**
  * The source project mode covers its managed checkout. OS-account script trust belongs only to the exact selected folder.
@@ -113,6 +114,8 @@ export type LaneDeps = {
    * lane is not the open task, or its run ended); the main process holds every check. Other lanes are refused here.
    */
   browserAgent?(lane: { key: string }, event: Extract<WorkerEvent, { type: "browser-agent" }>): Promise<BrowserReply | null>;
+  /** A screen tool request of a provider CLI lane, the same way: the open task's only, every check in the main process. */
+  computerAgent?(lane: { key: string }, event: Extract<WorkerEvent, { type: "computer-agent" }>): Promise<ComputerReply | null>;
 };
 
 /** How long a stopped task gets to end by itself before its process is killed. */
@@ -247,6 +250,8 @@ export class TaskLanes {
       void this.runGit(lane, event);
     } else if (event.type === "browser-agent") {
       void this.runBrowser(lane, event);
+    } else if (event.type === "computer-agent") {
+      void this.runComputer(lane, event);
     }
     this.deps.changed();
   }
@@ -264,6 +269,17 @@ export class TaskLanes {
     if (lane.state !== "running") return;
     try { lane.process?.postMessage({ type: "browser-agent-result", runId: lane.key, requestId: event.requestId,
       reply: reply ?? { status: "error", message: "The browser is available to the open task only." } }); }
+    catch { /* The runtime ended before the reply. */ }
+  }
+
+  private async runComputer(lane: Lane, event: Extract<WorkerEvent, { type: "computer-agent" }>) {
+    let reply: ComputerReply | null = null;
+    if (this.deps.computerAgent && lane.workspace.type === "start-provider-cli" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted) {
+      try { reply = await this.deps.computerAgent({ key: lane.key }, event); } catch { reply = null; }
+    }
+    if (lane.state !== "running") return;
+    try { lane.process?.postMessage({ type: "computer-agent-result", runId: lane.key, requestId: event.requestId,
+      reply: reply ?? { status: "error", message: "The screen is available to the open task only." } }); }
     catch { /* The runtime ended before the reply. */ }
   }
 

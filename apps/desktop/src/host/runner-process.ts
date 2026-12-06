@@ -43,6 +43,7 @@ import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
 import { claudeSearchGuidance, CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
 import { CLI_BROWSER_SERVER, cliBrowserGuidance, cliBrowserToolNames, createCliBrowserTools } from "./provider-cli-browser";
+import { cliComputerGuidance, cliComputerToolNames, createCliComputerTools } from "./provider-cli-computer";
 import { startNativeMcpServer } from "./native-mcp-server";
 import { evaluate as evaluatePermission } from "../../../tomverse-cli/src/permissions.js";
 import { inspectLocalGit, readGitInFolder, readLocalGitView } from "./git-worktree";
@@ -864,9 +865,20 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       // The stricter of the run's grant and the person's mode now; Allow all also needs a project without restrictive rules.
       mode: () => permissionSetting?.mode === "read_only" ? "read_only" : runMode === "allow_all" && !canInspect() ? "ask" : runMode,
       ask: async (request, signal) => (await askDecision(request, signal)).action, root: command.project.path, clean }) : undefined;
-    browserServer = browserTools ? await startNativeMcpServer({ register: browserTools.register }, control.abort.signal, async () => undefined) : undefined;
+    // The screen (the person's switch, off by default) rides on the same loopback server; provider-cli-computer.ts takes its decisions.
+    const computerTools = command.computerUse && !command.project.remote ? createCliComputerTools({
+      host: (request, signal) => requestComputerAgent(control, request, signal),
+      mode: () => permissionSetting?.mode === "read_only" ? "read_only" : runMode,
+      ask: async (request, signal) => (await askDecision(request, signal)).action, root: command.project.path, clean }) : undefined;
+    browserServer = browserTools || computerTools ? await startNativeMcpServer({ register: (server, signalOf) => {
+      browserTools?.register(server, signalOf);
+      computerTools?.register(server, signalOf);
+    } }, control.abort.signal, async () => undefined) : undefined;
+    const acts = runMode !== "read_only";
     const browserMcp = browserServer && { name: CLI_BROWSER_SERVER, url: browserServer.descriptor.url, headers: browserServer.descriptor.headers,
-      tools: cliBrowserToolNames(runMode !== "read_only"), guidance: cliBrowserGuidance({ web: command.browserWeb === true, chrome: command.browserChrome === true, acts: runMode !== "read_only" }) };
+      tools: [...(browserTools ? cliBrowserToolNames(acts) : []), ...(computerTools ? cliComputerToolNames(acts) : [])],
+      guidance: [...(browserTools ? [cliBrowserGuidance({ web: command.browserWeb === true, chrome: command.browserChrome === true, acts })] : []),
+        ...(computerTools ? [cliComputerGuidance(acts)] : [])].join(" ") };
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
       const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);

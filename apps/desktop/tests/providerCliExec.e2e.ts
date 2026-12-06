@@ -54,11 +54,13 @@ test("an existing task switches trusted CLI channels and uses the API only after
 
 test("Claude Code, Codex and an ACP CLI read and click in the Desktop browser panel through their run's browser server, only with the switch on", cliFixture, () => exerciseProviderCli("browser"));
 
+test("Claude Code, Codex and an ACP CLI see the screen and act on it through their run's server, with the same card and the same host checks", cliFixture, () => exerciseProviderCli("computer"));
+
 test("a message sent while a CLI turn runs waits in an editable queue and continues the same task in order", cliFixture, () => exerciseProviderCli("queue"));
 
 test("Code acknowledges a delayed send immediately and reports the host GitHub sign-in without another shell approval", cliFixture, () => exerciseProviderCli("github"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github" | "browser" | "queue") {
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github" | "browser" | "queue" | "computer") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -122,7 +124,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await writeFile(sshLog, "");
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, projectFolders: [root, otherProject],
       sshFixture: { file: process.execPath, args: [fakeSsh, `--fake-log=${sshLog}`] },
-      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root), mcpHttp: true })] } }));
+      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root), mcpHttp: true })] },
+      ...(scenario === "computer" ? { computerUse: true } : {}) }));
     app = await launchNativeFixture(descriptor, 30_000);
     await app.evaluate(({ shell, dialog, clipboard }, origin) => {
       const realFetch = globalThis.fetch;
@@ -321,6 +324,69 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         assert.equal(off.args[off.args.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
         assert.doesNotMatch(off.wirePrompt, /tomverse_browser/);
       } finally { site.close(); }
+      return;
+    }
+    if (scenario === "computer") {
+      // The fixture's fake screen (an app on the left, a browser on the right) stands in for the switch: every CLI gets the same
+      // screen tools on its run's server, the same card for an action, and the same refusal at the point from the host.
+      type ScreenRun = Awaited<ReturnType<typeof seen>> & { tools: string[]; looked: { isError?: boolean; types: string[] };
+        clicked: { isError?: boolean; text: string }; refused: { isError?: boolean; text: string } };
+      const SCREEN_TOOLS = ["computer_click", "computer_key", "computer_screenshot", "computer_scroll", "computer_type"];
+      const check = (run: ScreenRun, who: string) => {
+        assert.deepEqual(run.tools, SCREEN_TOOLS, who);
+        assert.notEqual(run.looked.isError, true, `${who}: the screenshot needed no card`);
+        assert.deepEqual(run.looked.types, ["image", "text"], who);
+        assert.notEqual(run.clicked.isError, true, `${who}: the approved click ran`);
+        assert.equal(run.refused.isError, true, `${who}: the click over the browser was refused`);
+        assert.match(run.refused.text, /a browser \(use the browser_\* tools/, who);
+      };
+      const clickCard = async () => {
+        const card = await openCard();
+        await expect(card.getByRole("heading", { name: "Click on the screen" })).toBeVisible({ timeout: 40_000 });
+        await expect(card.getByText("100, 60", { exact: true })).toBeVisible();
+        // "Allow for this run" covers the second click: the host, not a card, refuses it.
+        await answerCard("Allow for this run");
+      };
+      await setPermission("allow_all");
+      await chooseCli("Claude Fixture Opus");
+      await send("Press the app's button [computer-panel]");
+      await clickCard();
+      await expect(page.getByText("Screen: seen; app click: done; browser click: refused")).toBeVisible({ timeout: 40_000 });
+      const claudeRun = await seen() as ScreenRun;
+      check(claudeRun, "Claude Code");
+      const allowed = claudeRun.args[claudeRun.args.indexOf("--allowedTools") + 1]!.split(",");
+      assert.ok(allowed.includes("mcp__tomverse_browser__computer_click"));
+      await expect(page.getByTestId("code-computer")).toHaveCount(0);
+
+      await newTask();
+      await chooseCli("GPT 6.2 Astra");
+      await send("Press the app's button with Codex [computer-panel]");
+      await clickCard();
+      await expect(page.getByText("Screen: seen; app click: done; browser click: refused").last()).toBeVisible({ timeout: 40_000 });
+      const codexRun = await seen() as ScreenRun;
+      check(codexRun, "Codex");
+      assert.ok(codexRun.args.some((arg) => arg.startsWith("mcp_servers.tomverse_browser.url=")));
+
+      await newTask();
+      assert.deepEqual(await page.evaluate(path => window.desktop.trustCliPath({ provider: "mistral", path }), vibe), { status: "userTrusted" });
+      await expect.poll(async () => (await state()).providerCliExec).toContain("mistral");
+      await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+      await setPermission("ask");
+      await send("Press the app's button with Vibe [computer-panel]");
+      await clickCard();
+      await expect(page.getByText("Screen: seen; app click: done; browser click: refused").last()).toBeVisible({ timeout: 40_000 });
+      check(await seen() as ScreenRun, "ACP");
+      await setPermission("allow_all");
+
+      // Read only: the screenshot alone, no acting tool at all.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await setPermission("read_only");
+      await send("Look at the screen [computer-panel]");
+      await expect(page.getByText(/Screen: seen; app click: refused/).last()).toBeVisible({ timeout: 40_000 });
+      const readOnly = await seen() as ScreenRun;
+      assert.deepEqual(readOnly.tools, ["computer_screenshot"]);
+      await setPermission("allow_all");
       return;
     }
     if (scenario === "queue") {
